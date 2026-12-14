@@ -546,9 +546,12 @@ for (const backend of ["sqlite", "postgres"] as const) {
         );
         // A real canonical source + mark survive the exact v2 structural
         // upgrade. No parsed JSON fallback is read or created during upgrade.
+        if (!admin) await query("DROP TABLE IF EXISTS reader_search_fts");
+        await query("DROP TABLE IF EXISTS reader_search_chunks");
         await query("DROP TABLE reader_import_cache");
         await query("DROP INDEX marks_by_section_user");
         for (const idx of [
+          "books_live_by_owner",
           "reading_sources_by_book",
           "reader_book_events_by_book",
           "reading_ocr_latest",
@@ -563,6 +566,9 @@ for (const backend of ["sqlite", "postgres"] as const) {
             `DROP INDEX ${admin ? `"${schemas.reader}".` : ""}"${idx}"`,
           );
         await query(
+          `ALTER TABLE ${admin ? `"${schemas.reader}".` : ""}books DROP COLUMN archived_at`,
+        );
+        await query(
           "UPDATE reader_schema_version SET version=2,schema_sha256=?",
           [schemaHash(v2Sql)],
         );
@@ -575,7 +581,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             (await query("SELECT version FROM reader_schema_version"))[0]!
               .version,
           ),
-          5,
+          6,
         );
         assert.equal(
           (await query("SELECT * FROM reader_import_cache")).length,
@@ -761,6 +767,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
 // v2 -> v4 upgrade. No dummy schema number or JSON compatibility fallback.
 const v2Sql = readerSchemaSql
   .slice(0, readerSchemaSql.indexOf("\n-- Parsed import cache:"))
+  .replace("\n  archived_at TEXT,", "")
   .replace(
     "CREATE INDEX marks_by_section_user ON reading_marks(tenant_id, reading_source_id, principal_id, section_id, deleted_at, created_at, mark_id, start_offset, end_offset);\n",
     "",
@@ -785,7 +792,7 @@ test("Reader v2 结构升级新增空缓存索引，旧关系/正文不重写且
   assert.equal(
     upgraded.prepare("SELECT version FROM reader_schema_version").get()!
       .version,
-    5,
+    6,
   );
   assert.equal(
     upgraded.prepare("SELECT COUNT(*) AS n FROM reader_import_cache").get()!.n,
@@ -892,7 +899,7 @@ test(
             )
           ).rows[0].version,
         ),
-        5,
+        6,
       );
       assert.equal(
         (

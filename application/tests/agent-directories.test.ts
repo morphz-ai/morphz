@@ -13,10 +13,19 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { LocalFiles } from "../packages/application/src/local-files.js";
+import { Application } from "../packages/application/src/application.js";
+import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
+import { RuntimeBridge } from "../packages/application/src/runtime.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
-import { localAccess } from "../packages/core/src/model.js";
-import { workInputRequest } from "../packages/application/src/session-io.js";
+import { localAccess, type RecordedInput, type Receipt } from "../packages/core/src/model.js";
+import {
+  directoryInputFormat,
+  workInputData,
+  workInputRequest,
+} from "../packages/application/src/session-io.js";
+import type { DirectoryGrant } from "../packages/core/src/local-files.js";
 import {
   assertNoLocalBusinessData,
   localInputFixture,
@@ -263,6 +272,373 @@ test("持久输入固定目录授权，Agent 不可利用另一会话或旧输�
     );
   } finally {
     await inputFixture?.close();
+    f.store.close();
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("项目级默认读写目录由项目内所有对话自动继承，撤销后立即失效", async () => {
+  const f = fixture();
+  let inputFixture: Awaited<ReturnType<typeof localInputFixture>> | null = null;
+  try {
+    const projectGrant = f.files.authorizeProjectDirectory(
+      f.root,
+      "first-project",
+      localAccess,
+    );
+    assert.equal(projectGrant.scope, "project");
+    assert.equal(
+      f.files.directories("first-project", undefined, localAccess).length,
+      1,
+    );
+    const convA = f.files.directories("first-project", "conv-a", localAccess);
+    const convB = f.files.directories("first-project", "conv-b", localAccess);
+    assert.ok(convA.some((g) => g.grantId === projectGrant.grantId && g.scope === "project"));
+    assert.ok(convB.some((g) => g.grantId === projectGrant.grantId && g.scope === "project"));
+    // Conversation grant stays isolated to its conversation, while project grant spans all.
+    const validatedA = f.files.validateDirectory(
+      projectGrant,
+      "first-project",
+      "conv-a",
+      localAccess,
+    );
+    assert.equal(validatedA.id, projectGrant.grantId);
+    assert.equal(
+      f.files.validateDirectory(
+        projectGrant,
+        "first-project",
+        "conv-a",
+        localAccess,
+      ).root,
+      projectGrant.path,
+    );
+    inputFixture = await localInputFixture(f.dir, f.store, f.files);
+    const listProj = await inputFixture.app.directories({
+      projectId: "first-project",
+    });
+    assert.equal(listProj.length, 1);
+    assert.equal(listProj[0]?.grantId, projectGrant.grantId);
+    await assert.rejects(
+      inputFixture.app.directories(
+        {
+          projectId: "first-project",
+          conversationId: "first-project",
+          grantId: projectGrant.grantId,
+        },
+        true,
+      ),
+      /项目默认目录/,
+    );
+    await inputFixture.app.directories(
+      { projectId: "first-project", grantId: projectGrant.grantId },
+      true,
+    );
+    assert.equal(
+      f.files.directories("first-project", "conv-b", localAccess).some((g) => g.grantId === projectGrant.grantId),
+      false,
+    );
+    assert.throws(
+      () =>
+        f.files.validateDirectory(
+          projectGrant,
+          "first-project",
+          "conv-b",
+          localAccess,
+        ),
+      /未获授权/,
+    );
+  } finally {
+    await inputFixture?.close();
+    f.store.close();
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("项目级默认读写目录线缆序列化仅保留 Session IO v3 允许字段，不含 scope", () => {
+  const f = fixture();
+  try {
+    const projectGrant = f.files.authorizeProjectDirectory(
+      f.root,
+      "first-project",
+      localAccess,
+    );
+    assert.equal(projectGrant.scope, "project");
+    const input: RecordedInput = {
+      id: randomUUID(),
+      projectId: "first-project",
+      conversationId: "conv-a",
+      artifactId: null,
+      artifactRevision: null,
+      selection: "",
+      author: localAccess,
+      targetActantId: "morphz-agent",
+      body: "查看项目目录",
+      directories: [projectGrant],
+      status: "recorded",
+      createdAt: "2026-12-13T02:00:00.000Z",
+    };
+    const data = workInputData(input) as {
+      directories?: Array<Record<string, unknown>>;
+    };
+    const request = workInputRequest(input);
+    assert.equal(request.message.format.version, "3");
+    const allowedKeys = Object.keys(
+      directoryInputFormat.schema.properties.directories.items.properties,
+    ).sort();
+    assert.deepEqual(allowedKeys, ["access", "grantId", "name", "path"]);
+    assert.equal(data.directories?.length, 1);
+    assert.deepEqual(Object.keys(data.directories![0]!).sort(), allowedKeys);
+    assert.equal("scope" in data.directories![0]!, false);
+    const wire = data.directories![0]! as DirectoryGrant;
+    assert.equal(
+      f.files.validateDirectory(wire, "first-project", "conv-a", localAccess).id,
+      projectGrant.grantId,
+    );
+    assert.equal(
+      f.files.validateDirectory(wire, "first-project", "conv-b", localAccess).id,
+      projectGrant.grantId,
+    );
+  } finally {
+    f.store.close();
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("项目目录发送不被 Runtime Session IO 严格校验拒绝，且旧带 scope 的失败投递在重试时自动清理并送达", async () => {
+  const f = fixture();
+  const projectGrant = f.files.authorizeProjectDirectory(
+    f.root,
+    "first-project",
+    localAccess,
+  );
+  const allowedKeys = Object.keys(
+    directoryInputFormat.schema.properties.directories.items.properties,
+  ).sort();
+  const sessions = new Map<
+    string,
+    {
+      id: string;
+      context_id: string;
+      permission_mode?: string;
+      sandbox_mode?: string | null;
+    }
+  >();
+  const accepted = new Map<string, { sessionId: string; body: Record<string, any> }>();
+  const rejectedStatuses: number[] = [];
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = chunks.length
+      ? JSON.parse(Buffer.concat(chunks).toString())
+      : null;
+    const path = new URL(request.url!, "http://localhost").pathname;
+    const sessionId = path.split("/")[3]!;
+    response.setHeader("Content-Type", "application/json");
+    const send = (value: unknown) => response.end(JSON.stringify(value));
+    if (path === "/api/admin/status") return send({ model: "fixture" });
+    if (path === "/api/session-io/capabilities")
+      return send({ enabled: true, client_metadata: true, formats: [] });
+    if (path === "/api/admin/approvals") return send({ approvals: [] });
+    if (path === "/api/sessions" && request.method === "POST") {
+      sessions.set(body.id, { id: body.id, context_id: body.mount.context_id });
+      return send(sessions.get(body.id));
+    }
+    if (path.endsWith("/principal"))
+      return send({
+        ...sessions.get(sessionId),
+        session_id: sessionId,
+        principal_id: "fixture-human",
+        capabilities: [],
+      });
+    if (path.endsWith("/events")) return send({ events: [] });
+    if (path.endsWith("/io/messages")) {
+      const dirs = body?.message?.content?.value?.directories;
+      if (Array.isArray(dirs)) {
+        for (const item of dirs) {
+          const extra = Object.keys(item ?? {}).filter(
+            (key) => !allowedKeys.includes(key),
+          );
+          if (extra.length > 0) {
+            rejectedStatuses.push(422);
+            response.statusCode = 422;
+            return send({
+              error: {
+                code: "schema_validation_failed",
+                message: `Additional properties are not allowed (${extra.join(", ")})`,
+              },
+            });
+          }
+        }
+      }
+      assert.deepEqual(body.activation.write_roots, [projectGrant.path]);
+      accepted.set(body.client_message_id, { sessionId, body });
+      return send({
+        accepted: true,
+        write_lease: {
+          id: "lease_write_" + "3".repeat(64),
+          revision: 1,
+          expires_at: "2099-12-01T00:00:00Z",
+        },
+        event_id: `root-${body.client_message_id}`,
+      });
+    }
+    if (request.method === "PATCH") {
+      const session = sessions.get(sessionId);
+      if (session && body && typeof body === "object") {
+        if (typeof body.permission_mode === "string") {
+          session.permission_mode = body.permission_mode;
+          session.sandbox_mode = null;
+        }
+      }
+    }
+    response.statusCode = sessions.has(sessionId) ? 200 : 404;
+    return send(sessions.get(sessionId) ?? {});
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const namespace = randomUUID();
+  const runtimeConfig = {
+    url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    token: "unit-fixture",
+    namespace,
+  };
+  let domains: Awaited<ReturnType<typeof openApplicationDomainsHost>> | undefined;
+  let runtime: RuntimeBridge | undefined;
+  let binding: ReturnType<
+    Awaited<ReturnType<typeof openApplicationDomainsHost>>["bindRuntime"]
+  > | undefined;
+  try {
+    domains = await openApplicationDomainsHost(f.dir, f.store);
+    runtime = new RuntimeBridge(f.store, runtimeConfig);
+    binding = domains.bindRuntime(runtime, f.files);
+    const app = new Application(f.store, {
+      runtime,
+      localFiles: f.files,
+      platformWork: domains.work,
+      platformDocuments: domains.content,
+    }).session(localAccess);
+    await app.createPlatformProject({
+      commandId: randomUUID(),
+      projectId: "first-project",
+      title: "项目目录测试",
+    });
+
+    const conversationId = randomUUID();
+    const freshReceipt = (await app.platformMessage({
+      commandId: randomUUID(),
+      operation: {
+        type: "record-input",
+        projectId: "first-project",
+        conversationId,
+        newConversation: { title: "对话 1" },
+        artifactId: null,
+        artifactRevision: null,
+        selection: "",
+        body: "测试项目级目录",
+        targetActantId: "morphz-agent",
+        directories: [projectGrant],
+      },
+    })) as Receipt;
+    const deliveryOf = (id: string) => {
+      const state = f.store.runtimeState() as {
+        deliveries: Array<{
+          inputId: string;
+          rootId: string | null;
+          state: string;
+          error: string | null;
+          runtimePostAttempted: boolean;
+          request: {
+            message: {
+              content: {
+                value: {
+                  directories?: Array<Record<string, unknown>>;
+                };
+              };
+            };
+          };
+        }>;
+      };
+      const found = state.deliveries.find((d) => d.inputId === id);
+      assert.ok(found);
+      return found;
+    };
+    const deadline1 = Date.now() + 5000;
+    while (!deliveryOf(freshReceipt.entityId).rootId && Date.now() < deadline1) {
+      await runtime.tick();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(
+      deliveryOf(freshReceipt.entityId).rootId,
+      JSON.stringify(deliveryOf(freshReceipt.entityId)),
+    );
+    assert.equal(rejectedStatuses.length, 0);
+    assert.equal(
+      "scope" in
+        accepted.get(freshReceipt.entityId)!.body.message.content.value
+          .directories[0],
+      false,
+    );
+
+    const legacyReceipt = (await app.platformMessage({
+      commandId: randomUUID(),
+      operation: {
+        type: "record-input",
+        projectId: "first-project",
+        conversationId,
+        artifactId: null,
+        artifactRevision: null,
+        selection: "",
+        body: "历史 422 消息重试",
+        targetActantId: "morphz-agent",
+        directories: [projectGrant],
+      },
+    })) as Receipt;
+    await runtime.stop();
+    await domains.unbindRuntime(binding.authority);
+    binding = undefined;
+
+    const corrupted = f.store.runtimeState() as {
+      deliveries: Array<Record<string, any>>;
+    };
+    const legacyDelivery = corrupted.deliveries.find(
+      (d) => d.inputId === legacyReceipt.entityId,
+    )!;
+    legacyDelivery.state = "failed";
+    legacyDelivery.rootId = null;
+    delete legacyDelivery.acceptedEventId;
+    delete legacyDelivery.rejection;
+    legacyDelivery.runtimePostAttempted = true;
+    legacyDelivery.error = "Morphz 请求失败（HTTP 422），可重试发送。";
+    legacyDelivery.request.message.content.value.directories[0].scope = "project";
+    f.store.saveRuntimeState(corrupted);
+
+    runtime = new RuntimeBridge(f.store, runtimeConfig);
+    binding = domains.bindRuntime(runtime, f.files);
+    const reopenedApp = new Application(f.store, {
+      runtime,
+      localFiles: f.files,
+      platformWork: domains.work,
+      platformDocuments: domains.content,
+    }).session(localAccess);
+
+    await reopenedApp.sendInput(legacyReceipt.entityId);
+    const deadline2 = Date.now() + 5000;
+    while (!deliveryOf(legacyReceipt.entityId).rootId && Date.now() < deadline2) {
+      await runtime.tick();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(deliveryOf(legacyReceipt.entityId).rootId);
+    assert.equal(rejectedStatuses.length, 0);
+    const retriedDirs =
+      accepted.get(legacyReceipt.entityId)!.body.message.content.value
+        .directories;
+    assert.deepEqual(Object.keys(retriedDirs[0]).sort(), allowedKeys);
+    assert.equal("scope" in retriedDirs[0], false);
+  } finally {
+    if (runtime) await runtime.stop();
+    if (domains && binding) await domains.unbindRuntime(binding.authority);
+    if (domains) await domains.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     f.store.close();
     rmSync(f.dir, { recursive: true, force: true });
   }

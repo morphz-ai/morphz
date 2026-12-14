@@ -158,12 +158,34 @@ declare global {
           generation: string,
           source: string,
         ): Promise<import("../../../packages/core/src/model.js").InputAttachment>;
+        stageDraft(
+          scope: { projectId: string; conversationId: string },
+          generation: string,
+          key: string,
+          name: string,
+          content: string,
+        ): Promise<{
+          kind: "machine";
+          targetId: string;
+          path: string;
+          name: string;
+        }>;
+        readDraft(
+          scope: { projectId: string; conversationId: string },
+          generation: string,
+          key: string,
+        ): Promise<{ content: string; mtimeMs: number } | null>;
+        clearDraft(
+          scope: { projectId: string; conversationId: string },
+          generation: string,
+          key: string,
+        ): Promise<void>;
       };
       signalStartupReady?: () => void;
       directories?: {
         choose(
           projectId: string,
-          conversationId: string,
+          conversationId?: string | null,
         ): Promise<
           | import("../../../packages/core/src/local-files.js").DirectoryGrant[]
           | null

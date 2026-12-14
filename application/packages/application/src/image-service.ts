@@ -18,7 +18,7 @@ import type {
 const maximumBytes = 6 * 1024 * 1024;
 type Scope = {
   artifactId: string;
-  operation: "write" | "read";
+  operation: "write" | "read" | "delete";
   actor: PlatformActor;
   assertAccess?: () => Promise<void>;
 };
@@ -141,7 +141,7 @@ export class ImageService {
   private async scoped<T>(
     actor: PlatformActor,
     artifactId: string,
-    operation: "write" | "read",
+    operation: "write" | "read" | "delete",
     work: (credential: string) => Promise<T>,
     assertAccess?: () => Promise<void>,
   ) {
@@ -273,6 +273,58 @@ export class ImageService {
     )
       throw new Error("图片字节与 Objects 原件版本不匹配。");
     return { mime: version.mime, bytes };
+  }
+
+  async purgeArtifacts(
+    actor: PlatformActor,
+    refs: Array<{
+      storeId: string;
+      artifactId: string;
+      artifactRevision: number;
+      byteLength: number;
+    }>,
+    commandId: string,
+  ): Promise<{ freedBytes: number }> {
+    await this.principal(actor);
+    const matching = refs.filter((ref) => ref.storeId === this.store.storeId);
+    if (!matching.length) return { freedBytes: 0 };
+    const deletedIds: string[] = [];
+    for (const ref of matching) {
+      const perCommand = createHash("sha256")
+        .update(`${commandId}\0${ref.artifactId}`)
+        .digest("hex")
+        .slice(0, 40);
+      try {
+        await this.scoped(actor, ref.artifactId, "delete", (credential) =>
+          this.store.delete({
+            credential,
+            commandId: `purge_${perCommand}`,
+            artifactId: ref.artifactId,
+            baseRevision: ref.artifactRevision,
+          }),
+        );
+        deletedIds.push(ref.artifactId);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        if (
+          message.includes("不存在") ||
+          message.includes("基准版本冲突")
+        ) {
+          deletedIds.push(ref.artifactId);
+          continue;
+        }
+        throw error;
+      }
+    }
+    const uniqueDeleted = [...new Set(deletedIds)];
+    if (!uniqueDeleted.length) return { freedBytes: 0 };
+    let freedBytes = 0;
+    for (let i = 0; i < uniqueDeleted.length; i += 50) {
+      const chunk = uniqueDeleted.slice(i, i + 50);
+      const purged = await this.store.purgeDeletedArtifacts(chunk);
+      freedBytes += purged.freedBytes;
+    }
+    return { freedBytes };
   }
 
   async close() {

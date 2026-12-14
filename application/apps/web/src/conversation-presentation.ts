@@ -122,9 +122,9 @@ export function responseWaitingPresentation(
       (t) => t.inputId === delivery.inputId && t.lifecycle === "open",
     );
     if (owned.some((t) => t.delegation && t.phase === "running"))
-      return waiting("正在执行子任务…");
+      return waiting("子智能体正在执行…");
     if (owned.some((t) => t.delegation || t.waitKinds?.includes("delegation")))
-      return waiting("等待子任务结果…");
+      return waiting("等待子智能体结果…");
   }
   const hasRuntimeExecution =
     messages.some(

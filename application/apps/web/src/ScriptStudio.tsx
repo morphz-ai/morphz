@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import type { ApplicationInstance } from "../../../packages/core/src/applications.js";
+import { spaceKind } from "../../../packages/core/src/model.js";
 import {
   emptyScriptDraft,
   scriptItemKinds,
@@ -76,6 +77,22 @@ type Props = {
   onLibrary: () => void;
   onNotice: (text: string) => void;
   onNativeDialog?: (open: boolean) => void;
+  onAssociateProject?: (request: {
+    instanceId?: string;
+    resourceId: string;
+    resourceKind: string;
+    title: string;
+    currentProjectId?: string | null;
+  }) => Promise<
+    | {
+        status: "bound";
+        projectId: string;
+        projectTitle: string;
+        linkId: string;
+      }
+    | { status: "unbound" }
+    | { status: "cancelled" }
+  >;
 };
 export type ScriptComposeResult = { ok: true } | { ok: false; error: string };
 export type { ScriptRun } from "./features/script/useScriptStudioWorkspace.js";
@@ -95,7 +112,13 @@ export function ScriptStudio({
   onLibrary,
   onNotice,
   onNativeDialog,
+  onAssociateProject,
 }: Props) {
+  const [associatedProject, setAssociatedProject] = useState<{
+    productionId: string;
+    projectId: string;
+    projectTitle: string;
+  } | null>(null);
   const {
     boot,
     space,
@@ -304,7 +327,6 @@ export function ScriptStudio({
               variant="secondary"
               size="sm"
               type="button"
-              className="secondary-action"
               title="手动新建剧本"
               aria-label="手动新建剧本"
               onClick={openProductionDialog}
@@ -324,6 +346,49 @@ export function ScriptStudio({
             options={studioOptions}
           />
         ) : null}
+        {!library && production && onAssociateProject && (
+          <Button
+            variant="secondary"
+            size="sm"
+            type="button"
+            aria-label="关联项目"
+            title="把此剧本关联到某个项目主页"
+            onClick={() => {
+              const current =
+                associatedProject?.productionId === production.id
+                  ? associatedProject.projectId
+                  : spaceKind(space) === "project" &&
+                      production.projectId === space.id
+                    ? production.projectId
+                    : null;
+              void onAssociateProject({
+                resourceId: production.id,
+                resourceKind: "script",
+                title: production.title,
+                currentProjectId: current,
+              }).then((result) => {
+                if (result.status === "bound") {
+                  setAssociatedProject({
+                    productionId: production.id,
+                    projectId: result.projectId,
+                    projectTitle: result.projectTitle,
+                  });
+                  onNotice(`已关联到项目「${result.projectTitle}」。`);
+                } else if (result.status === "unbound") {
+                  setAssociatedProject(null);
+                  onNotice("已取消项目关联。");
+                }
+              });
+            }}
+          >
+            <Folder className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>
+              {associatedProject?.productionId === production.id
+                ? `已关联：${associatedProject.projectTitle}`
+                : "关联项目"}
+            </span>
+          </Button>
+        )}
         {!library && production && (
           <Button
             unstyled
@@ -454,7 +519,6 @@ export function ScriptStudio({
                       variant="secondary"
                       size="sm"
                       type="button"
-                      className="secondary-action"
                       disabled={!canWrite}
                       onClick={() => openCreate("episode")}
                     >
@@ -514,7 +578,6 @@ export function ScriptStudio({
                       variant="secondary"
                       size="sm"
                       type="button"
-                      className="secondary-action"
                       disabled={!canWrite}
                       onClick={openSettingsDialog}
                     >
@@ -638,7 +701,6 @@ export function ScriptStudio({
                         variant="secondary"
                         size="sm"
                         type="button"
-                        className="secondary-action"
                         disabled={!canWrite}
                         onClick={(event) =>
                           void download(
@@ -866,7 +928,6 @@ function ExportDialog({
         <DialogFooter>
           <Button
             variant="secondary"
-            className="secondary-action"
             onClick={onClose}
           >
             取消
@@ -927,7 +988,6 @@ function CreateDialog({
         <DialogFooter>
           <Button
             variant="secondary"
-            className="secondary-action"
             disabled={busy}
             onClick={onClose}
           >
@@ -1048,7 +1108,6 @@ function CreateItemDialog({
         <DialogFooter>
           <Button
             variant="secondary"
-            className="secondary-action"
             disabled={busy}
             onClick={onClose}
           >
@@ -1325,7 +1384,6 @@ function ProductionSettings({
         <DialogFooter>
           <Button
             variant="secondary"
-            className="secondary-action"
             disabled={busy}
             onClick={onClose}
           >

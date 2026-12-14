@@ -1,11 +1,44 @@
 import { lazy, Suspense, useEffect, useState, useRef } from "react";
 import { SelectionActions } from "./SelectionActions.js";
-import { quoteSource } from "./text-quote-dom.js";
+import { quoteSource, type QuoteSelection } from "./text-quote-dom.js";
 import { ObjectRelations } from "./ObjectRelations.js";
 import { createPortal } from "react-dom";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ModelPicker } from "./ModelPicker.js";
-import { Check, Pencil, X, History, Volume2, Copy, LoaderCircle, RotateCcw } from "lucide-react";
+import { ComposerOptions } from "./ComposerOptions.js";
+import {
+  Archive,
+  BookOpen,
+  CalendarPlus,
+  Check,
+  PenLine,
+  Pencil,
+  Pin,
+  PinOff,
+  Save,
+  Star,
+  X,
+  History,
+  Volume2,
+  Copy,
+  LoaderCircle,
+  RotateCcw,
+} from "lucide-react";
+import { CreateTaskFromContentDialog } from "./features/content/CreateTaskFromContentDialog.js";
+import { DocumentRewritePanel } from "./features/content/DocumentRewritePanel.js";
+import { DocumentMarksBar } from "./features/content/DocumentMarksBar.js";
+import {
+  DocumentMarkPopover,
+  type DocumentMarkPopoverTarget,
+} from "./features/content/DocumentMarkPopover.js";
+import {
+  useDocumentMarks,
+  type MarkColor,
+} from "./features/content/useDocumentMarks.js";
+import {
+  RichMarkdownEditor,
+  type RichMarkdownEditorHandle,
+} from "./features/content/RichMarkdownEditor.js";
 import {
   contentSchema,
   type Artifact,
@@ -15,6 +48,7 @@ import {
 } from "../../../packages/core/src/model.js";
 import {
   actorName,
+  RequestError,
   scopedStorage,
   draftKey,
   type WorkspaceClient,
@@ -63,6 +97,8 @@ import {
   Textarea,
 } from "./components/ui/index.js";
 
+const AUTOSAVE_PREF_KEY = "morphz:doc-autosave";
+
 type Draft = { title: string; content: Content; baseRevision: number };
 export function ArtifactEditor({
   artifact,
@@ -76,6 +112,12 @@ export function ArtifactEditor({
   toolbarTarget,
   onTaskInput,
   onReadAloud,
+  onOpenReader,
+  onOpenWriting,
+  onArchived,
+  onAskRewrite,
+  onMarksChanged,
+  onRegisterMarkJump,
   titleInToolbar = false,
   autoOpenWebsite = false,
 }: {
@@ -99,11 +141,18 @@ export function ArtifactEditor({
     text: string;
     title: string;
   }) => void;
+  onOpenReader?: () => void;
+  onOpenWriting?: () => void;
+  onArchived?: (entry: { id: string; title: string; revision: number }) => void;
+  onAskRewrite?: (instruction: string, quote: string, revision: number) => void;
+  onMarksChanged?: () => void;
+  onRegisterMarkJump?: (jump: ((markId: string) => void) | null) => void;
   titleInToolbar?: boolean;
   autoOpenWebsite?: boolean;
 }) {
   const { readLocal, writeLocal } = useState(() => scopedStorage())[0];
   const selectionRoot = useRef<HTMLDivElement>(null);
+  const richEditorRef = useRef<RichMarkdownEditorHandle>(null);
   const paper = useRef<HTMLElement>(null);
   const [pdfToolbarTarget, setPdfToolbarTarget] =
     useState<HTMLDivElement | null>(null);
@@ -118,13 +167,40 @@ export function ArtifactEditor({
       ? cached
       : null;
   });
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const [saving, setSaving] = useState(false),
     [history, setHistory] = useState<number | null>(initialRevision ?? null),
     [error, setError] = useState("");
   const [confirmAction, setConfirmAction] = useState<
     null | "discard" | "conflict-apply" | "restore"
   >(null);
-  const [docView, setDocView] = useState<"edit" | "split" | "preview">("edit");
+  const [autosaveEnabled, setAutosaveEnabled] = useState<boolean>(() =>
+    Boolean(readLocal<boolean>(AUTOSAVE_PREF_KEY, false)),
+  );
+  const [autosaveNote, setAutosaveNote] = useState("");
+  const [rewriteQuote, setRewriteQuote] = useState<string | null>(null);
+  const [pendingMarkQuote, setPendingMarkQuote] = useState<string | null>(null);
+  const [markPopoverState, setMarkPopoverState] = useState<
+    | {
+        mode: "create";
+        quote: string;
+        quoteSelection: QuoteSelection | null;
+        anchor: { x: number; y: number; rect?: DOMRect };
+      }
+    | {
+        mode: "edit";
+        markId: string;
+        anchor: { x: number; y: number; rect?: DOMRect };
+      }
+    | null
+  >(null);
+  const [taskDialogOpen, setTaskDialogOpen] = useState(false);
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
+  const [protectedArchive, setProtectedArchive] = useState<{
+    revision: number;
+    message: string;
+  } | null>(null);
   const [showValidation, setShowValidation] = useState(false);
   const [pendingInteractiveCell, setPendingInteractiveCell] = useState<{
     rowId: string;
@@ -306,8 +382,8 @@ export function ArtifactEditor({
     setDraft(value);
     if (!value) {
       setShowValidation(false);
-      setDocView("edit");
       setPendingInteractiveCell(null);
+      setAutosaveNote("");
     }
     try {
       writeLocal(key, value);
@@ -316,9 +392,11 @@ export function ArtifactEditor({
     }
   }
   function start() {
+    window.getSelection()?.removeAllRanges();
     setHistory(null);
     setShowValidation(false);
-    setDocView("edit");
+    setRewriteQuote(null);
+    setPendingMarkQuote(null);
     update({
       title: artifact.title,
       content: structuredClone(artifact.content),
@@ -328,7 +406,16 @@ export function ArtifactEditor({
   function content(value: Content) {
     if (draft) update({ ...draft, content: value });
   }
-  async function save() {
+  function toggleAutosave() {
+    const next = !autosaveEnabled;
+    setAutosaveEnabled(next);
+    try {
+      writeLocal(AUTOSAVE_PREF_KEY, next);
+    } catch {
+      // Ignore storage quota issues for preference toggle.
+    }
+  }
+  async function save(options: { stayEditing?: boolean } = {}) {
     if (!draft || saving) return;
     if (draft.content.kind === "interactive") {
       const parsed = interactiveSchema.safeParse(draft.content);
@@ -343,6 +430,9 @@ export function ArtifactEditor({
         return;
       }
     }
+    const savedTitle = draft.title;
+    const savedContent = structuredClone(draft.content);
+    const nextRevision = draft.baseRevision + 1;
     setSaving(true);
     setError("");
     try {
@@ -350,18 +440,44 @@ export function ArtifactEditor({
         type: "revise-artifact",
         artifactId: artifact.id,
         expectedRevision: draft.baseRevision,
-        title: draft.title,
-        content: draft.content,
+        title: savedTitle,
+        content: savedContent,
       });
-      onNotice(`已保存 v${artifact.revision + 1}`);
-      setConfirmAction(null);
-      update(null);
+      if (options.stayEditing) {
+        const latest = draftRef.current;
+        if (latest) {
+          update({ ...latest, baseRevision: nextRevision });
+        }
+        setAutosaveNote(`已自动保存 v${nextRevision}`);
+      } else {
+        onNotice(`已保存 v${artifact.revision + 1}`);
+        setConfirmAction(null);
+        update(null);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "保存失败。");
     } finally {
       setSaving(false);
     }
   }
+  useEffect(() => {
+    if (
+      !autosaveEnabled ||
+      !draft ||
+      draft.content.kind !== "document" ||
+      !dirty ||
+      saving ||
+      conflict ||
+      !client.online ||
+      !draft.title.trim()
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void save({ stayEditing: true });
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [autosaveEnabled, draft, dirty, saving, conflict, client.online]);
   const canRestoreOld =
     !!old &&
     !draft &&
@@ -437,9 +553,38 @@ export function ArtifactEditor({
   }, [draft, dirty, saving, conflict]);
   const editActions = draft && (
     <div className="editor-actions">
+      {draft.content.kind === "document" && (
+        <>
+          <span className="document-save-state" role="status">
+            {saving
+              ? "正在保存…"
+              : conflict
+                ? "存在版本冲突"
+                : dirty
+                  ? "草稿已暂存"
+                  : autosaveNote || `已保存 v${artifact.revision}`}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={`h-7 px-2.5 max-sm:w-7 max-sm:min-w-7 max-sm:px-0 max-sm:gap-0 gap-1.5 text-[12px] rounded-[7px] ${autosaveEnabled ? "bg-brand-soft text-brand border border-brand/25 hover:bg-brand-soft" : "text-ink-secondary hover:bg-hover hover:text-ink"}`}
+            aria-pressed={autosaveEnabled}
+            aria-label="自动保存"
+            title="开启后停笔 650ms 自动提交新版本"
+            onClick={toggleAutosave}
+          >
+            <Save className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="toolbar-action-label">
+              自动保存{autosaveEnabled ? " · 开" : ""}
+            </span>
+          </Button>
+        </>
+      )}
       <Button
-        variant="secondary"
+        variant="ghost"
         size="sm"
+        className="h-7 px-2.5 max-sm:w-7 max-sm:min-w-7 max-sm:px-0 max-sm:gap-0 gap-1.5 text-[12px] rounded-[7px] text-ink-secondary hover:bg-hover hover:text-ink"
         disabled={saving}
         aria-label="取消编辑"
         title="取消编辑 · Esc"
@@ -452,12 +597,13 @@ export function ArtifactEditor({
           }
         }}
       >
-        <X />
+        <X className="w-3.5 h-3.5" aria-hidden="true" />
         <span className="toolbar-action-label">取消编辑</span>
       </Button>
       <Button
-        variant="primary"
+        variant="ghost"
         size="sm"
+        className="library-header-primary-btn h-7 px-2.5 max-sm:w-7 max-sm:min-w-7 max-sm:px-0 max-sm:gap-0 gap-1.5 text-[12px] font-medium rounded-[7px] text-ink border border-brand/25 [background:color-mix(in_oklab,var(--studio-accent)_12%,var(--studio-segment-active))] hover:[background:color-mix(in_oklab,var(--studio-accent)_18%,var(--studio-segment-active))] hover:border-brand/40 shadow-none"
         aria-label={saving ? "保存中…" : "保存版本"}
         aria-busy={saving}
         disabled={saving || !dirty || !draft.title.trim() || conflict}
@@ -465,9 +611,9 @@ export function ArtifactEditor({
         title="保存版本 · ⌘S / Ctrl+S"
       >
         {saving ? (
-          <LoaderCircle className="spin" aria-hidden="true" />
+          <LoaderCircle className="w-3.5 h-3.5 text-brand spin" aria-hidden="true" />
         ) : (
-          <Check />
+          <Check className="w-3.5 h-3.5 text-brand" aria-hidden="true" />
         )}
         <span className="toolbar-action-label">
           {saving ? "保存中…" : "保存版本"}
@@ -475,6 +621,147 @@ export function ArtifactEditor({
       </Button>
     </div>
   );
+  const catalogEntry = client.contentCatalog.find((entry) => entry.id === artifact.id);
+  const isPinned = Boolean(catalogEntry?.pinnedAt);
+  const isStarred = Boolean(catalogEntry?.starredAt);
+  const isUnderstandingDoc =
+    artifact.content.kind === "document" && Boolean(artifact.content.understanding);
+  const detailMoreOptions = [
+    ...(artifact.content.kind === "document" && onOpenReader
+      ? [
+          {
+            label: "阅读模式",
+            icon: <BookOpen />,
+            onSelect: () => onOpenReader(),
+          },
+        ]
+      : []),
+    ...(artifact.content.kind === "document" && !isUnderstandingDoc && onOpenWriting
+      ? [
+          {
+            label: "在写作中打开",
+            icon: <PenLine />,
+            onSelect: () => onOpenWriting(),
+          },
+        ]
+      : []),
+    ...(catalogEntry
+      ? [
+          {
+            label: isPinned ? "取消置顶" : "置顶",
+            icon: isPinned ? <PinOff /> : <Pin />,
+            disabled: !client.online || lifecycleBusy,
+            onSelect: () => void togglePinCurrent(),
+          },
+        ]
+      : []),
+    ...(!isUnderstandingDoc
+      ? [
+          {
+            label: "归档资料",
+            icon: <Archive />,
+            disabled: !client.online || lifecycleBusy,
+            onSelect: () => void archiveCurrent(),
+          },
+        ]
+      : []),
+  ];
+
+  async function toggleStarCurrent() {
+    if (lifecycleBusy || !client.online || !catalogEntry) return;
+    setLifecycleBusy(true);
+    try {
+      await client.starContent({
+        commandId: crypto.randomUUID(),
+        contentId: artifact.id,
+        expectedRevision: catalogEntry.revision,
+        starred: !isStarred,
+      });
+      onNotice(isStarred ? `已取消收藏：${artifact.title}` : `已收藏：${artifact.title}`);
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : "收藏操作失败。");
+    } finally {
+      setLifecycleBusy(false);
+    }
+  }
+
+  async function togglePinCurrent() {
+    if (lifecycleBusy || !client.online || !catalogEntry) return;
+    setLifecycleBusy(true);
+    try {
+      await client.pinContent({
+        commandId: crypto.randomUUID(),
+        contentId: artifact.id,
+        expectedRevision: catalogEntry.revision,
+        pinned: !isPinned,
+      });
+      onNotice(isPinned ? `已取消置顶：${artifact.title}` : `已置顶：${artifact.title}`);
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : "置顶操作失败。");
+    } finally {
+      setLifecycleBusy(false);
+    }
+  }
+
+  async function performArchive(expectedRevision: number, confirmProtected = false) {
+    const receipt = await client.archiveContent({
+      commandId: crypto.randomUUID(),
+      contentId: artifact.id,
+      expectedRevision,
+      ...(confirmProtected ? { confirmProtected: true } : {}),
+    });
+    setProtectedArchive(null);
+    if (onArchived) {
+      onArchived({
+        id: artifact.id,
+        title: artifact.title,
+        revision: receipt.revision,
+      });
+    } else {
+      onNotice(`已归档：${artifact.title}`);
+    }
+  }
+
+  async function archiveCurrent(confirmProtected = false) {
+    if (lifecycleBusy || !client.online) return;
+    setLifecycleBusy(true);
+    let currentExpectedRevision = protectedArchive?.revision;
+    try {
+      if (currentExpectedRevision === undefined) {
+        currentExpectedRevision = catalogEntry?.revision;
+      }
+      if (currentExpectedRevision === undefined) {
+        const lookup = await client.listContentPage({
+          query: artifact.title,
+          archived: "exclude",
+          limit: 20,
+        });
+        currentExpectedRevision = lookup.items.find(
+          (item) => item.id === artifact.id,
+        )?.revision;
+      }
+      if (currentExpectedRevision === undefined) {
+        throw new Error("未能确认资料当前目录版本，请刷新后重试。");
+      }
+      await performArchive(currentExpectedRevision, confirmProtected);
+    } catch (e) {
+      if (
+        !confirmProtected &&
+        e instanceof RequestError &&
+        e.code === "archive_protected" &&
+        currentExpectedRevision !== undefined
+      ) {
+        setProtectedArchive({
+          revision: currentExpectedRevision,
+          message: e.message,
+        });
+      } else {
+        onNotice(e instanceof Error ? e.message : "归档失败。");
+      }
+    } finally {
+      setLifecycleBusy(false);
+    }
+  }
   const toolbar = (
     <div className="object-toolbar">
       {isPdf && <div className="pdf-toolbar-slot" ref={setPdfToolbarTarget} />}
@@ -488,15 +775,15 @@ export function ArtifactEditor({
           </span>
         </span>
       )}
-      <div className="inline">
+      <div className="inline doc-toolbar-actions">
         {!draft &&
           shown.content.kind !== "task" &&
           shown.content.kind !== "website" &&
           shown.content.kind !== "image" && (
             <Button
-              variant="secondary"
-              size="sm"
-              className="secondary-action"
+              variant="ghost"
+              size="icon-sm"
+              className="doc-toolbar-icon-btn hover:bg-hover hover:text-ink"
               aria-label="朗读对象"
               data-compact-doc-action
               title="朗读"
@@ -510,23 +797,21 @@ export function ArtifactEditor({
                 });
               }}
             >
-              <Volume2 />
-              <span className="toolbar-action-label">朗读</span>
+              <Volume2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
             </Button>
           )}
         {!draft && history === null && (
           <Button
-            variant="secondary"
-            size="sm"
-            className="secondary-action"
+            variant="ghost"
+            size="icon-sm"
+            className="doc-toolbar-icon-btn hover:bg-hover hover:text-ink"
             onClick={() => setHistory(artifact.revision)}
             aria-label="版本历史"
-              data-compact-doc-action
+            data-compact-doc-action
             title="版本历史"
             aria-expanded={history !== null}
           >
-            <History />
-            <span className="toolbar-action-label">版本</span>
+            <History className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
           </Button>
         )}
         {!draft && history !== null && (
@@ -547,9 +832,9 @@ export function ArtifactEditor({
             {objectHistory &&
               (historyLoading || historyError || versionPage.nextCursor) && (
                 <Button
-                  variant="secondary"
+                  variant="ghost"
                   size="sm"
-                  className="secondary-action"
+                  className="h-7 px-2 text-[12px] text-ink-secondary hover:bg-hover hover:text-ink"
                   disabled={historyLoading}
                   title={historyError || undefined}
                   onClick={() =>
@@ -580,6 +865,48 @@ export function ArtifactEditor({
             </Button>
           </div>
         )}
+        {!draft && artifact.content.kind !== "task" && (
+          <>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="doc-toolbar-icon-btn hover:bg-hover hover:text-ink"
+              aria-label="基于此新建事项"
+              title="基于此新建事项"
+              disabled={!client.online || lifecycleBusy}
+              onClick={() => setTaskDialogOpen(true)}
+            >
+              <CalendarPlus className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+            </Button>
+            {catalogEntry && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className={`doc-toolbar-icon-btn ${isStarred ? "text-brand bg-brand-soft hover:bg-brand-soft" : "hover:bg-hover hover:text-ink"}`}
+                aria-label={isStarred ? "取消收藏" : "收藏"}
+                aria-pressed={isStarred}
+                title={isStarred ? "取消收藏" : "收藏"}
+                disabled={!client.online || lifecycleBusy}
+                onClick={() => void toggleStarCurrent()}
+              >
+                <Star
+                  className="w-4 h-4"
+                  fill={isStarred ? "currentColor" : "none"}
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              </Button>
+            )}
+            {detailMoreOptions.length > 0 && (
+              <ComposerOptions
+                below
+                label={`资料操作：${artifact.title}`}
+                menuLabel="资料操作"
+                options={detailMoreOptions}
+              />
+            )}
+          </>
+        )}
         {editActions}
         {!draft &&
           artifact.source?.mode !== "linked" &&
@@ -588,9 +915,9 @@ export function ArtifactEditor({
             artifact.content.understanding
           ) && (
             <Button
-              variant="secondary"
-              size="sm"
-              className="secondary-action"
+              variant="ghost"
+              size="icon-sm"
+              className="doc-toolbar-icon-btn text-brand hover:bg-hover hover:text-brand"
               onClick={start}
               data-compact-doc-action
               aria-label={
@@ -608,21 +935,14 @@ export function ArtifactEditor({
                     : "编辑"
               }
             >
-              <Pencil />
-              <span className="toolbar-action-label">
-                {old
-                  ? "编辑当前版本"
-                  : artifact.content.kind === "task"
-                    ? "手动编辑"
-                    : "编辑"}
-              </span>
+              <Pencil className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
             </Button>
           )}
         {artifact.source?.mode === "linked" && (
           <Button
-            variant="secondary"
-            size="sm"
-            className="secondary-action"
+            variant="ghost"
+            size="icon-sm"
+            className="doc-toolbar-icon-btn text-brand hover:bg-hover hover:text-brand"
             aria-label="创建可编辑副本"
             title="创建可编辑副本"
             onClick={async () => {
@@ -639,13 +959,56 @@ export function ArtifactEditor({
               }
             }}
           >
-            <Copy aria-hidden="true" />
-            创建副本
+            <Copy className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
           </Button>
         )}
       </div>
     </div>
   );
+  const shownRevision = draft ? draft.baseRevision : shown.revision;
+  const documentMarks = useDocumentMarks({
+    artifactId: artifact.id,
+    revision: shownRevision,
+    enabled: !draft && shown.content.kind === "document",
+    markdown:
+      !draft && shown.content.kind === "document"
+        ? shown.content.markdown
+        : undefined,
+    rootRef: selectionRoot,
+    client,
+    onChanged: onMarksChanged,
+  });
+
+  useEffect(() => {
+    if (!onRegisterMarkJump) return;
+    onRegisterMarkJump((markId) => {
+      void documentMarks.scrollToMark(markId);
+    });
+    return () => onRegisterMarkJump(null);
+  }, [onRegisterMarkJump, documentMarks.scrollToMark]);
+
+  async function applyLocalRewrite(nextMarkdown: string) {
+    if (saving || !client.online) return;
+    setSaving(true);
+    setError("");
+    try {
+      await client.execute({
+        type: "revise-artifact",
+        artifactId: artifact.id,
+        expectedRevision: artifact.revision,
+        title: artifact.title,
+        content: { kind: "document", markdown: nextMarkdown },
+      });
+      setRewriteQuote(null);
+      onNotice(`已保存局部修改 v${artifact.revision + 1}`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "局部修改保存失败。";
+      setError(msg);
+      throw new Error(msg);
+    } finally {
+      setSaving(false);
+    }
+  }
   return (
     <>
       {toolbarTarget && createPortal(toolbar, toolbarTarget)}
@@ -790,15 +1153,37 @@ export function ArtifactEditor({
           </div>
         )}
         {draft ? (
-          <label className="field">
-            标题
+          draft.content.kind === "document" ? (
             <Input
+              unstyled
+              className="draft-title-input"
               aria-label="对象标题"
+              placeholder="无标题文档"
               value={draft.title}
               maxLength={180}
               onChange={(e) => update({ ...draft, title: e.target.value })}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.nativeEvent.isComposing &&
+                  e.keyCode !== 229
+                ) {
+                  e.preventDefault();
+                  richEditorRef.current?.focus();
+                }
+              }}
             />
-          </label>
+          ) : (
+            <label className="field">
+              标题
+              <Input
+                aria-label="对象标题"
+                value={draft.title}
+                maxLength={180}
+                onChange={(e) => update({ ...draft, title: e.target.value })}
+              />
+            </label>
+          )
         ) : !titleInToolbar || (old && !isPdf) ? (
           <h1>{shown.title}</h1>
         ) : null}
@@ -830,63 +1215,68 @@ export function ArtifactEditor({
           </details>
         )}
         {draft?.content.kind === "document" ? (
-          <div className="document-editor-field">
-            <div className="document-editor-header">
-              <span>正文 · Markdown</span>
-              <div
-                className="filter-tabs document-editor-modes"
-                role="group"
-                aria-label="编辑器视图"
-              >
-                {(["edit", "split", "preview"] as const).map((mode) => (
-                  <Button
-                    unstyled
-                    key={mode}
-                    aria-pressed={docView === mode}
-                    onClick={() => setDocView(mode)}
-                  >
-                    {{ edit: "编辑", split: "分栏", preview: "预览" }[mode]}
-                  </Button>
-                ))}
-              </div>
-            </div>
-            <div
-              className={`document-editor-workspace${docView === "split" ? " document-editor-split" : ""}`}
-            >
-              {docView !== "preview" && (
-                <Textarea
-                  unstyled
-                  className="document-editor"
-                  aria-label="文档正文"
-                  value={draft.content.markdown}
-                  onChange={(e) =>
-                    content({ kind: "document", markdown: e.target.value })
-                  }
-                />
-              )}
-              {docView !== "edit" && (
-                <div
-                  className="document-body document-editor-preview"
-                  aria-label="Markdown 预览"
-                >
-                  <SafeMarkdown
-                    state={state}
-                    catalog={client.contentCatalog}
-                    onOpen={onOpen}
-                    documentTitle={draft.title || shown.title}
-                  >
-                    {draft.content.markdown || "尚未填写正文。"}
-                  </SafeMarkdown>
-                </div>
-              )}
-            </div>
-          </div>
+          <RichMarkdownEditor
+            ref={richEditorRef}
+            value={draft.content.markdown}
+            onChange={(next) => content({ kind: "document", markdown: next })}
+            ariaLabel="文档正文"
+            disabled={saving}
+          />
         ) : shown.content.kind === "document" ? (
           <>
+            {rewriteQuote && !old && (
+              <DocumentRewritePanel
+                selection={rewriteQuote}
+                markdown={shown.content.markdown}
+                saving={saving}
+                online={client.online}
+                onAskAgent={(instruction, quote) => {
+                  if (onAskRewrite) {
+                    onAskRewrite(instruction, quote, shown.revision);
+                  } else {
+                    onSelect(quote, shown.revision);
+                  }
+                  setRewriteQuote(null);
+                }}
+                onApply={(nextMd) => applyLocalRewrite(nextMd)}
+                onClose={() => setRewriteQuote(null)}
+              />
+            )}
             <div
               className="document-body"
               ref={selectionRoot}
               data-quote-menu="local"
+              onClick={(e) => {
+                if (old || draft || isUnderstandingDoc) return;
+                if (window.getSelection()?.toString().trim()) return;
+                const el = e.target as HTMLElement | null;
+                if (el?.closest("a, button, input, textarea, select, pre")) return;
+                const hits = documentMarks.marksAtPoint(e.clientX, e.clientY);
+                const hit = hits[0];
+                if (!hit) return;
+                setRewriteQuote(null);
+                setPendingMarkQuote(null);
+                setMarkPopoverState({
+                  mode: "edit",
+                  markId: hit.id,
+                  anchor: { x: e.clientX, y: e.clientY + 8 },
+                });
+              }}
+              onDoubleClick={(e) => {
+                if (
+                  old ||
+                  draft ||
+                  !client.online ||
+                  isUnderstandingDoc ||
+                  artifact.source?.mode === "linked"
+                )
+                  return;
+                const target = e.target as HTMLElement | null;
+                if (target?.closest("a, button, input, textarea, select, pre"))
+                  return;
+                if (window.getSelection()?.toString().trim()) return;
+                start();
+              }}
             >
               <SafeMarkdown
                 state={state}
@@ -897,8 +1287,59 @@ export function ArtifactEditor({
                 {shown.content.markdown || "尚未填写正文。"}
               </SafeMarkdown>
             </div>
+            <DocumentMarksBar
+              pendingQuote={pendingMarkQuote}
+              marks={documentMarks.marks}
+              loading={documentMarks.loading}
+              busy={documentMarks.busy}
+              error={documentMarks.error}
+              undoMark={documentMarks.undoMark}
+              online={client.online}
+              onAdd={documentMarks.addMark}
+              onUpdate={documentMarks.updateMark}
+              onRemove={documentMarks.removeMark}
+              onRestoreUndo={documentMarks.restoreRemovedMark}
+              onCancelPending={() => setPendingMarkQuote(null)}
+              onOpenReader={onOpenReader}
+              onJumpToMark={(markId) => void documentMarks.scrollToMark(markId)}
+            />
             <SelectionActions
               root={selectionRoot}
+              onRewrite={
+                !old &&
+                !isUnderstandingDoc &&
+                artifact.source?.mode !== "linked"
+                  ? (text) => {
+                      setPendingMarkQuote(null);
+                      setMarkPopoverState(null);
+                      setRewriteQuote(text);
+                    }
+                  : undefined
+              }
+              onQuickHighlight={
+                !old && typeof client.readingMarks === "function"
+                  ? (text, color: MarkColor, quote) => {
+                      setRewriteQuote(null);
+                      setPendingMarkQuote(null);
+                      setMarkPopoverState(null);
+                      void documentMarks.addMark(text, color, "", quote).catch(() => {});
+                    }
+                  : undefined
+              }
+              onAddNote={
+                !old && typeof client.readingMarks === "function"
+                  ? (text, anchor, quote) => {
+                      setRewriteQuote(null);
+                      setPendingMarkQuote(null);
+                      setMarkPopoverState({
+                        mode: "create",
+                        quote: text,
+                        quoteSelection: quote,
+                        anchor,
+                      });
+                    }
+                  : undefined
+              }
               onAction={(action, text) => {
                 if (action === "read")
                   startReading({
@@ -914,6 +1355,41 @@ export function ArtifactEditor({
                     action === "annotate",
                   );
               }}
+            />
+            <DocumentMarkPopover
+              target={(() => {
+                if (!markPopoverState) return null;
+                if (markPopoverState.mode === "create") {
+                  return {
+                    mode: "create",
+                    quote: markPopoverState.quote,
+                    anchor: markPopoverState.anchor,
+                    onSave: async (color, note) => {
+                      await documentMarks.addMark(
+                        markPopoverState.quote,
+                        color,
+                        note,
+                        markPopoverState.quoteSelection,
+                      );
+                    },
+                  } satisfies DocumentMarkPopoverTarget;
+                }
+                const liveMark = documentMarks.marks.find(
+                  (m) => m.id === markPopoverState.markId,
+                );
+                if (!liveMark) return null;
+                return {
+                  mode: "edit",
+                  mark: liveMark,
+                  anchor: markPopoverState.anchor,
+                  onSave: (color, note) =>
+                    documentMarks.updateMark(liveMark, color, note),
+                  onRemove: () => documentMarks.removeMark(liveMark),
+                } satisfies DocumentMarkPopoverTarget;
+              })()}
+              busy={documentMarks.busy}
+              online={client.online}
+              onClose={() => setMarkPopoverState(null)}
             />
           </>
         ) : null}
@@ -1202,6 +1678,62 @@ export function ArtifactEditor({
                 确认继续使用
               </Button>
             )}
+          </DialogFooter>
+        </Dialog>
+      )}
+      {taskDialogOpen && (
+        <CreateTaskFromContentDialog
+          open={taskDialogOpen}
+          content={{
+            id: artifact.id,
+            title: artifact.title,
+            projectId: artifact.projectId,
+            kind: artifact.content.kind,
+          }}
+          state={state}
+          client={client}
+          onClose={() => setTaskDialogOpen(false)}
+          onCreated={(taskId) => onOpen(taskId)}
+          onNotice={onNotice}
+        />
+      )}
+      {protectedArchive && (
+        <Dialog
+          open
+          size="sm"
+          busy={lifecycleBusy}
+          onClose={() => setProtectedArchive(null)}
+          aria-labelledby="artifact-protected-archive-title"
+        >
+          <DialogHeader>
+            <DialogTitle id="artifact-protected-archive-title">
+              确认归档受引用资料？
+            </DialogTitle>
+            <DialogClose
+              disabled={lifecycleBusy}
+              onClick={() => setProtectedArchive(null)}
+            />
+          </DialogHeader>
+          <DialogBody>
+            <DialogDescription>{protectedArchive.message}</DialogDescription>
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={lifecycleBusy}
+              onClick={() => setProtectedArchive(null)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={lifecycleBusy}
+              onClick={() => void archiveCurrent(true)}
+            >
+              {lifecycleBusy ? "归档中…" : "仍要归档"}
+            </Button>
           </DialogFooter>
         </Dialog>
       )}

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { composerSettingsSummary } from "../apps/web/src/composer-settings-summary.js";
+import { resolveReasoningEffort } from "../packages/core/src/inference.js";
 
 const catalog = {
   current: "default-route",
@@ -19,39 +20,46 @@ const catalog = {
   reasoning: { current: "high" as const, levels: ["low", "high"] as const },
 };
 
-test("底栏使用真实物理模型；未指定强度始终显示默认，不冒充继承档位", () => {
+test("底栏使用真实物理模型，并按所选模型支持档位显式解析强度（无隐式默认）", () => {
   assert.deepEqual(
     composerSettingsSummary({
       catalog: {
         ...catalog,
         reasoning: {
-          ...catalog.reasoning,
-          levels: [...catalog.reasoning.levels],
+          current: "high",
+          levels: ["none", "low", "medium", "high"],
         },
       },
     }),
     {
       model: "gpt-6.1-sol",
-      reasoning: "默认",
-      explicit: false,
+      reasoning: "中",
+      resolvedReasoning: "medium",
+      explicit: true,
+      configured: true,
+    },
+  );
+  assert.deepEqual(
+    composerSettingsSummary({
+      catalog: {
+        ...catalog,
+        reasoning: {
+          current: "low",
+          levels: ["low", "high"],
+        },
+      },
+    }),
+    {
+      model: "gpt-6.1-sol",
+      reasoning: "低",
+      resolvedReasoning: "low",
+      explicit: true,
       configured: true,
     },
   );
 });
 
-test("模型默认为轻量也不把本次默认选择改为轻量", () => {
-  assert.equal(
-    composerSettingsSummary({
-      catalog: {
-        ...catalog,
-        reasoning: { current: "low", levels: ["low", "high"] },
-      },
-    }).reasoning,
-    "默认",
-  );
-});
-
-test("本次模型与推理选择优先于默认，省略推理才沿用默认", () => {
+test("本次显式模型与推理选择保留在支持范围内，切模型不兼容时贴近夹紧", () => {
   assert.deepEqual(
     composerSettingsSummary({
       model: "other",
@@ -66,35 +74,59 @@ test("本次模型与推理选择优先于默认，省略推理才沿用默认",
     }),
     {
       model: "actual-one / actual-two",
-      reasoning: "low",
+      reasoning: "低",
+      resolvedReasoning: "low",
+      explicit: true,
+      configured: true,
+    },
+  );
+  assert.deepEqual(
+    composerSettingsSummary({
+      model: "other",
+      reasoning: "xhigh",
+      catalog: {
+        ...catalog,
+        reasoning: {
+          ...catalog.reasoning,
+          levels: ["none", "low", "high", "max"],
+        },
+      },
+    }),
+    {
+      model: "actual-one / actual-two",
+      reasoning: "高",
+      resolvedReasoning: "high",
       explicit: true,
       configured: true,
     },
   );
 });
 
-test("未读取到能力时只保留已知模型，不编造推理档位或权限", () => {
+test("未读取到能力或未配置模型时返回空强度，不编造默认档位", () => {
   assert.deepEqual(composerSettingsSummary({ current: "known-model" }), {
     model: "known-model",
-    reasoning: "默认",
+    reasoning: "",
+    resolvedReasoning: undefined,
     explicit: false,
     configured: true,
   });
   assert.deepEqual(composerSettingsSummary({ model: "unconfirmed-route" }), {
     model: "unconfirmed-route",
-    reasoning: "默认",
+    reasoning: "",
+    resolvedReasoning: undefined,
     explicit: true,
     configured: true,
   });
   assert.deepEqual(composerSettingsSummary({}), {
     model: "未配置模型",
-    reasoning: "默认",
+    reasoning: "",
+    resolvedReasoning: undefined,
     explicit: false,
     configured: false,
   });
 });
 
-test("空模型列表或未设有效默认模型时返回未配置模型", () => {
+test("空模型列表或未设有效默认模型时返回未配置模型与空强度", () => {
   assert.deepEqual(
     composerSettingsSummary({
       current: "stale-default",
@@ -106,7 +138,8 @@ test("空模型列表或未设有效默认模型时返回未配置模型", () =>
     }),
     {
       model: "未配置模型",
-      reasoning: "默认",
+      reasoning: "",
+      resolvedReasoning: undefined,
       explicit: false,
       configured: false,
     },
@@ -121,9 +154,33 @@ test("空模型列表或未设有效默认模型时返回未配置模型", () =>
     }),
     {
       model: "未配置模型",
-      reasoning: "默认",
+      reasoning: "",
+      resolvedReasoning: undefined,
       explicit: false,
       configured: false,
     },
+  );
+});
+
+test("resolveReasoningEffort 初始落到 medium->low->high，切模型等距取低档，支持关闭与空能力", () => {
+  assert.equal(resolveReasoningEffort([]), undefined);
+  assert.equal(resolveReasoningEffort([], "high"), undefined);
+  assert.equal(
+    resolveReasoningEffort(["none", "low", "medium", "high", "max"]),
+    "medium",
+  );
+  assert.equal(resolveReasoningEffort(["low", "high"]), "low");
+  assert.equal(resolveReasoningEffort(["high", "max"]), "high");
+  assert.equal(
+    resolveReasoningEffort(["none", "low", "medium"], "none"),
+    "none",
+  );
+  assert.equal(
+    resolveReasoningEffort(["none", "low", "high", "max"], "xhigh"),
+    "high",
+  );
+  assert.equal(
+    resolveReasoningEffort(["low", "medium", "high"], "none"),
+    "low",
   );
 });

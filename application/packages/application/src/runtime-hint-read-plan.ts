@@ -14,6 +14,8 @@ export function runtimeHintReadPlan(topic?: string) {
       "runtime/thread_cancelled",
       "runtime/thread_completed",
       "runtime/thread_failed",
+      "runtime/thread_terminal",
+      "chat/thread_terminal",
       "runtime/delegation_result",
       "runtime/delegation_failed",
     ].includes(topic!);

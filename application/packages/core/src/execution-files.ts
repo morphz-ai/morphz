@@ -37,7 +37,8 @@ export const browserWorkspaceSelection = z
       .refine(
         (value) =>
           value === "/workspace" ||
-          /^\/workspace\/local\/[0-9a-f-]{36}$/u.test(value),
+          /^\/workspace\/local\/[0-9a-f-]{36}$/u.test(value) ||
+          /^\/workspace\/drafts\/[A-Za-z0-9_-]{1,64}\.md$/u.test(value),
       ),
     name: z.string().min(1).max(180),
   })

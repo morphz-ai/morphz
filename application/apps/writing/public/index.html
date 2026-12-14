@@ -15,6 +15,7 @@
           class="tool documents-button"
           id="documents"
           title="打开文稿目录"
+          aria-label="文稿"
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <rect x="4" y="5" width="16" height="14" rx="2" />
@@ -26,19 +27,77 @@
         <span id="saved" role="status">打开文稿中</span>
         <button class="link-tool" id="keep-draft" hidden>另存草稿</button>
         <div class="toolbar-spacer"></div>
+        <div
+          class="tools host-links"
+          id="host-links"
+          role="group"
+          aria-label="资料联动"
+          hidden
+        >
+          <button
+            class="tool host-link-btn"
+            id="open-in-library"
+            title="在资料中打开详情与版本历史"
+            aria-label="在资料中打开"
+            hidden
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <path d="M14 2v6h6M16 13H8M16 17H8M10 9H8" />
+            </svg>
+            <span class="host-link-label">资料详情</span>
+          </button>
+          <button
+            class="tool host-link-btn"
+            id="open-in-reader"
+            title="在阅读模式中打开"
+            aria-label="在阅读模式中打开"
+            hidden
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+              <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+            </svg>
+            <span class="host-link-label">阅读</span>
+          </button>
+          <button
+            class="tool host-link-btn"
+            id="associate-project"
+            title="关联到系统项目"
+            aria-label="关联到项目"
+            hidden
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+            </svg>
+            <span class="host-link-label">关联项目</span>
+          </button>
+        </div>
         <nav class="tools" aria-label="写作辅助">
-          <button class="tool" id="proof-tab" aria-pressed="false" title="校对">
+          <button
+            class="tool"
+            id="proof-tab"
+            aria-pressed="false"
+            title="校对"
+            aria-label="校对"
+          >
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M4 6h16M4 11h11M4 16h6m3 1 3 3 5-6" />
             </svg>
-            <span>校对</span
+            <span class="tool-label">校对</span
             ><span class="notice-dot" id="proof-dot" hidden></span>
           </button>
-          <button class="tool" id="ideas-tab" aria-pressed="false" title="灵感">
+          <button
+            class="tool"
+            id="ideas-tab"
+            aria-pressed="false"
+            title="灵感"
+            aria-label="灵感"
+          >
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M9 18h6m-5 3h4m-4-6a5.5 5.5 0 1 1 4 0l-.3 1h-3.4Z" />
             </svg>
-            <span>灵感</span
+            <span class="tool-label">灵感</span
             ><span class="notice-dot" id="ideas-dot" hidden></span>
           </button>
           <button

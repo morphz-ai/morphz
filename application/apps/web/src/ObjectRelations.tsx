@@ -1,13 +1,21 @@
 import { useEffect, useState } from "react";
-import { Link2, Plus, X } from "lucide-react";
+import { Link2, Pencil, Plus, X } from "lucide-react";
 import type { Artifact, Workspace } from "../../../packages/core/src/model.js";
+import type { WorkRelationKind } from "../../../packages/core/src/work-relations.js";
 import type { WorkspaceClient } from "./client.js";
 import type {
   PlatformContent,
   PlatformWorkRelation,
 } from "./platform-client.js";
 import { useContentDirectory } from "./useContentDirectory.js";
+import { projectDisplayLabel } from "./project-display-label.js";
 import { Button, Input, Select } from "./components/ui/index.js";
+import { CollectionSearch } from "./CollectionSearch.js";
+import {
+  ALL_RELATION_KINDS,
+  relationDirectionLabel,
+  relationMeta,
+} from "./features/content/relation-meta.js";
 
 /** Existing relationships stay visible; editing one is an explicit secondary action. */
 export function ObjectRelations({
@@ -23,7 +31,17 @@ export function ObjectRelations({
 }) {
   const [editing, setEditing] = useState(false);
   const [target, setTarget] = useState("");
+  const [relationKind, setRelationKind] =
+    useState<WorkRelationKind>("references");
+  const [relationReason, setRelationReason] = useState("");
   const [saving, setSaving] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const [editingRelationId, setEditingRelationId] = useState<string | null>(
+    null,
+  );
+  const [editKind, setEditKind] = useState<WorkRelationKind>("references");
+  const [editReason, setEditReason] = useState("");
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState("");
   const [submitError, setSubmitError] = useState("");
   const [relations, setRelations] = useState<PlatformWorkRelation[]>([]);
@@ -36,7 +54,6 @@ export function ObjectRelations({
   const directory = useContentDirectory(
     client,
     {
-      projectId: artifact.projectId,
       availability: "available",
       query,
       sort: "updated",
@@ -104,7 +121,12 @@ export function ObjectRelations({
         for (let index = 0; index < lookupIds.length; index += 50) {
           const chunk = lookupIds.slice(index, index + 50);
           const page = await client.listContentPage(
-            { contentIds: chunk, limit: chunk.length },
+            {
+              contentIds: chunk,
+              archived: "all",
+              includeDeleted: true,
+              limit: chunk.length,
+            },
             abort.signal,
           );
           if (abort.signal.aborted) return;
@@ -127,20 +149,54 @@ export function ObjectRelations({
     };
   }, [lookupScope]);
   const related = visibleRelations.flatMap((relation) => {
-    const id =
-      relation.fromId === artifact.id
-        ? relation.toId
-        : relation.toId === artifact.id
-          ? relation.fromId
-          : null;
+    const outgoing = relation.fromId === artifact.id;
+    const id = outgoing
+      ? relation.toId
+      : relation.toId === artifact.id
+        ? relation.fromId
+        : null;
     const object =
       state.artifacts.find(
         (entry) => entry.id === id && entry.content.kind === "task",
       ) ??
       (resolved.scope === lookupScope ? resolved.entries.get(id ?? "") : null);
-    return id ? [{ relation, id, object }] : [];
+    return id ? [{ relation, outgoing, id, object }] : [];
   });
+  type RelatedEntry = (typeof related)[number];
+  const groupedRelated: Array<{
+    peerId: string;
+    object: RelatedEntry["object"];
+    items: Array<{ relation: PlatformWorkRelation; outgoing: boolean }>;
+  }> = [];
+  const groupIndex = new Map<string, number>();
+  for (const item of related) {
+    const existingIdx = groupIndex.get(item.id);
+    if (existingIdx !== undefined) {
+      groupedRelated[existingIdx]!.items.push({
+        relation: item.relation,
+        outgoing: item.outgoing,
+      });
+    } else {
+      groupIndex.set(item.id, groupedRelated.length);
+      groupedRelated.push({
+        peerId: item.id,
+        object: item.object,
+        items: [{ relation: item.relation, outgoing: item.outgoing }],
+      });
+    }
+  }
   const search = query.trim().toLocaleLowerCase();
+  const sortTs = (item: { updatedAt?: string; createdAt?: string }) =>
+    item.updatedAt ?? item.createdAt ?? "";
+  const projectLabelFor = (projectId?: string) => {
+    if (!projectId || projectId === artifact.projectId) return undefined;
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return "其他项目";
+    return (
+      projectDisplayLabel(project) ??
+      (project.kind === "project" ? project.title : "无项目")
+    );
+  };
   const candidates = [
     ...state.artifacts.filter(
       (entry) =>
@@ -148,20 +204,28 @@ export function ObjectRelations({
         entry.title.toLocaleLowerCase().includes(search),
     ),
     ...directory.items,
-  ].filter(
-    (a) =>
-      a.projectId === artifact.projectId &&
-      a.id !== artifact.id &&
-      !relatedIds.has(a.id),
-  );
+  ]
+    .filter((a) => a.id !== artifact.id)
+    .sort((a, b) => {
+      const aLinked = relatedIds.has(a.id) ? 1 : 0;
+      const bLinked = relatedIds.has(b.id) ? 1 : 0;
+      if (aLinked !== bLinked) return aLinked - bLinked;
+      return sortTs(b).localeCompare(sortTs(a));
+    });
   const canAdd = artifact.content.kind !== "task";
+  const canUnlink =
+    client.online && typeof client.unlinkWorkRelation === "function";
+  const canUpdate =
+    client.online && typeof client.updateWorkRelation === "function";
   async function linkTarget(targetId: string) {
     if (!targetId || saving) return;
+    const cleanReason = relationReason.trim();
     const optimisticRelation: PlatformWorkRelation = {
-      id: `pending:${targetId}`,
+      id: `pending:${targetId}:${Date.now()}`,
       fromId: artifact.id,
       toId: targetId,
-      type: "references",
+      type: relationKind,
+      ...(cleanReason ? { reason: cleanReason } : {}),
     };
     const previousRelations = relations;
     setTarget(targetId);
@@ -170,15 +234,29 @@ export function ObjectRelations({
     setRelations([...previousRelations, optimisticRelation]);
     setEditing(false);
     try {
-      await client.execute({
-        type: "link-artifacts",
-        fromId: artifact.id,
-        toId: targetId,
-        relation: "references",
-      });
+      if (
+        relationKind === "references" &&
+        !cleanReason
+      ) {
+        await client.execute({
+          type: "link-artifacts",
+          fromId: artifact.id,
+          toId: targetId,
+          relation: "references",
+        });
+      } else {
+        await client.linkWorkRelation({
+          fromId: artifact.id,
+          toId: targetId,
+          kind: relationKind,
+          ...(cleanReason ? { reason: cleanReason } : {}),
+        });
+      }
       setRelations(await client.workRelationsFor(artifact.id));
       setTarget("");
       setQuery("");
+      setRelationReason("");
+      setRelationKind("references");
     } catch (cause) {
       setRelations(previousRelations);
       setEditing(true);
@@ -189,7 +267,59 @@ export function ObjectRelations({
       setSaving(false);
     }
   }
-  if (!related.length && !canAdd && !visibleLoading && !visibleError)
+  async function saveRelationEdit(relationId: string) {
+    if (!canUpdate || saving || updatingId || relationId.startsWith("pending:"))
+      return;
+    setUpdatingId(relationId);
+    setSubmitError("");
+    try {
+      await client.updateWorkRelation({
+        relationId,
+        kind: editKind,
+        reason: editReason.trim() || null,
+      });
+      setRelations(await client.workRelationsFor(artifact.id));
+      setEditingRelationId(null);
+    } catch (cause) {
+      setSubmitError(
+        cause instanceof Error ? cause.message : "关联更新失败，请重试。",
+      );
+    } finally {
+      setUpdatingId(null);
+    }
+  }
+  async function unlinkRelation(relation: PlatformWorkRelation) {
+    if (
+      !canUnlink ||
+      saving ||
+      removingId ||
+      relation.id.startsWith("pending:")
+    )
+      return;
+    const previousRelations = relations;
+    setRemovingId(relation.id);
+    setSubmitError("");
+    if (editingRelationId === relation.id) setEditingRelationId(null);
+    setRelations(previousRelations.filter((item) => item.id !== relation.id));
+    try {
+      await client.unlinkWorkRelation(relation.id);
+      setRelations(await client.workRelationsFor(artifact.id));
+    } catch (cause) {
+      setRelations(previousRelations);
+      setSubmitError(
+        cause instanceof Error ? cause.message : "移除关联失败，请重试。",
+      );
+    } finally {
+      setRemovingId(null);
+    }
+  }
+  function beginEditRelation(relation: PlatformWorkRelation) {
+    setSubmitError("");
+    setEditingRelationId(relation.id);
+    setEditKind(relation.type);
+    setEditReason(relation.reason ?? "");
+  }
+  if (!groupedRelated.length && !canAdd && !visibleLoading && !visibleError)
     return null;
   return (
     <section
@@ -198,37 +328,306 @@ export function ObjectRelations({
     >
       <div className="relation-heading">
         <span>
-          <Link2 />
-          关联{related.length ? ` · ${related.length}` : "对象"}
+          <Link2 aria-hidden="true" strokeWidth={1.75} />
+          关联{groupedRelated.length ? ` · ${groupedRelated.length}` : "对象"}
         </span>
         {canAdd && (
           <Button
-            variant="secondary"
-            size="sm"
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="relation-toggle-btn text-muted-foreground hover:bg-hover hover:text-ink"
             aria-label={editing ? "收起关联工具" : "关联其他对象"}
+            title={editing ? "收起关联工具" : "关联其他对象"}
             aria-expanded={editing}
             onClick={() => {
               setSubmitError("");
               setEditing(!editing);
             }}
           >
-            {editing ? <X /> : <Plus />}
-            {editing ? "收起" : "添加"}
+            {editing ? (
+              <X className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <Plus className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+            )}
           </Button>
         )}
       </div>
-      {related.length > 0 && (
+      {groupedRelated.length > 0 && (
         <div className="relation-list">
-          {related.map(({ relation, id, object }) => (
-            <Button
-              unstyled
-              key={relation.id}
-              disabled={!object}
-              onClick={() => onOpen(id)}
-            >
-              {object?.title ?? "对象暂不可用"}
-            </Button>
-          ))}
+          {groupedRelated.map((group) => {
+            const { peerId, object, items } = group;
+            const isDeleted =
+              !!object &&
+              "availability" in object &&
+              object.availability === "deleted";
+            const label = isDeleted
+              ? `${object.title}（该资料已被彻底清理）`
+              : (object?.title ?? "对象暂不可用");
+            const otherProject = projectLabelFor(object?.projectId);
+            const fullTitle = otherProject ? `${label} · ${otherProject}` : label;
+
+            if (items.length === 1) {
+              const { relation, outgoing } = items[0]!;
+              const meta = relationMeta(relation.type);
+              const showKind =
+                relation.type !== "references" || Boolean(relation.reason);
+              const isEditingThis = editingRelationId === relation.id;
+              return (
+                <div key={relation.id} className="relation-item-wrap">
+                  <span className="relation-chip">
+                    <Button
+                      unstyled
+                      type="button"
+                      className="relation-chip-open"
+                      disabled={!object || isDeleted}
+                      title={
+                        relation.reason
+                          ? `${fullTitle} · ${relationDirectionLabel(relation.type, outgoing)}：${relation.reason}`
+                          : fullTitle
+                      }
+                      onClick={() => onOpen(peerId)}
+                    >
+                      <span>{label}</span>
+                      {showKind && (
+                        <span
+                          className="relation-kind-pill"
+                          data-kind={relation.type}
+                        >
+                          {meta.label}
+                        </span>
+                      )}
+                      {otherProject && (
+                        <span className="relation-chip-project">
+                          {otherProject}
+                        </span>
+                      )}
+                    </Button>
+                    {relation.reason && !isEditingThis && (
+                      <span
+                        className="relation-chip-reason"
+                        title={relation.reason}
+                      >
+                        {relation.reason}
+                      </span>
+                    )}
+                    {canUpdate && !relation.id.startsWith("pending:") && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        className="relation-chip-edit"
+                        disabled={saving || updatingId === relation.id}
+                        aria-label={`编辑关联原因：${label}`}
+                        title={relation.reason ? "编辑关联原因" : "补充关联原因"}
+                        onClick={() =>
+                          isEditingThis
+                            ? setEditingRelationId(null)
+                            : beginEditRelation(relation)
+                        }
+                      >
+                        <Pencil className="w-3 h-3" aria-hidden="true" />
+                      </Button>
+                    )}
+                    {canUnlink && (
+                      <Button
+                        unstyled
+                        type="button"
+                        className="relation-chip-remove"
+                        disabled={
+                          saving ||
+                          removingId === relation.id ||
+                          relation.id.startsWith("pending:")
+                        }
+                        aria-label={`移除关联：${label}`}
+                        title={`移除关联：${label}`}
+                        onClick={() => void unlinkRelation(relation)}
+                      >
+                        <X aria-hidden="true" strokeWidth={1.75} />
+                      </Button>
+                    )}
+                  </span>
+                  {isEditingThis && (
+                    <div className="relation-inline-editor">
+                      <Select
+                        aria-label="编辑关联类型"
+                        value={editKind}
+                        disabled={updatingId === relation.id}
+                        onChange={(e) =>
+                          setEditKind(e.target.value as WorkRelationKind)
+                        }
+                      >
+                        {ALL_RELATION_KINDS.map((kind) => (
+                          <option key={kind} value={kind}>
+                            {relationMeta(kind).label}
+                          </option>
+                        ))}
+                      </Select>
+                      <Input
+                        aria-label="编辑关联原因"
+                        placeholder="补充或修改关联原因…"
+                        maxLength={500}
+                        value={editReason}
+                        disabled={updatingId === relation.id}
+                        onChange={(e) => setEditReason(e.target.value)}
+                      />
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="xs"
+                        disabled={updatingId === relation.id}
+                        onClick={() => void saveRelationEdit(relation.id)}
+                      >
+                        {updatingId === relation.id ? "保存中…" : "保存"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={updatingId === relation.id}
+                        onClick={() => setEditingRelationId(null)}
+                      >
+                        取消
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            return (
+              <div key={peerId} className="relation-group-card">
+                <div className="relation-group-header">
+                  <Button
+                    unstyled
+                    type="button"
+                    className="relation-chip-open"
+                    disabled={!object || isDeleted}
+                    title={fullTitle}
+                    onClick={() => onOpen(peerId)}
+                  >
+                    <span>{label}</span>
+                    <span className="relation-group-count">×{items.length}</span>
+                    {otherProject && (
+                      <span className="relation-chip-project">
+                        {otherProject}
+                      </span>
+                    )}
+                  </Button>
+                </div>
+                <div className="relation-group-reasons">
+                  {items.map(({ relation, outgoing }) => {
+                    const meta = relationMeta(relation.type);
+                    const dirLabel = relationDirectionLabel(
+                      relation.type,
+                      outgoing,
+                    );
+                    const isEditingThis = editingRelationId === relation.id;
+                    return (
+                      <div key={relation.id} className="relation-reason-item">
+                        <div className="relation-reason-row">
+                          <span
+                            className="relation-kind-pill"
+                            data-kind={relation.type}
+                          >
+                            {outgoing ? "→" : "←"} {dirLabel}
+                          </span>
+                          <span
+                            className={`relation-reason-text${relation.reason ? "" : " is-empty"}`}
+                          >
+                            {relation.reason ?? "未填写具体原因"}
+                          </span>
+                          <div className="relation-reason-actions">
+                            {canUpdate &&
+                              !relation.id.startsWith("pending:") && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  disabled={
+                                    saving || updatingId === relation.id
+                                  }
+                                  aria-label={`编辑关联原因：${relation.reason || meta.label}`}
+                                  title="编辑关联原因"
+                                  onClick={() =>
+                                    isEditingThis
+                                      ? setEditingRelationId(null)
+                                      : beginEditRelation(relation)
+                                  }
+                                >
+                                  <Pencil className="w-3 h-3" aria-hidden="true" />
+                                </Button>
+                              )}
+                            {canUnlink && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                disabled={
+                                  saving ||
+                                  removingId === relation.id ||
+                                  relation.id.startsWith("pending:")
+                                }
+                                aria-label={`移除关联：${label} · ${meta.label}`}
+                                title="移除此条关联"
+                                onClick={() => void unlinkRelation(relation)}
+                              >
+                                <X className="w-3 h-3" aria-hidden="true" />
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                        {isEditingThis && (
+                          <div className="relation-inline-editor">
+                            <Select
+                              aria-label="编辑关联类型"
+                              value={editKind}
+                              disabled={updatingId === relation.id}
+                              onChange={(e) =>
+                                setEditKind(e.target.value as WorkRelationKind)
+                              }
+                            >
+                              {ALL_RELATION_KINDS.map((kind) => (
+                                <option key={kind} value={kind}>
+                                  {relationMeta(kind).label}
+                                </option>
+                              ))}
+                            </Select>
+                            <Input
+                              aria-label="编辑关联原因"
+                              placeholder="补充或修改关联原因…"
+                              maxLength={500}
+                              value={editReason}
+                              disabled={updatingId === relation.id}
+                              onChange={(e) => setEditReason(e.target.value)}
+                            />
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="xs"
+                              disabled={updatingId === relation.id}
+                              onClick={() => void saveRelationEdit(relation.id)}
+                            >
+                              {updatingId === relation.id ? "保存中…" : "保存"}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={updatingId === relation.id}
+                              onClick={() => setEditingRelationId(null)}
+                            >
+                              取消
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
       {editing && (
@@ -239,11 +638,13 @@ export function ObjectRelations({
             void linkTarget(target);
           }}
         >
-          <Input
+          <CollectionSearch
             autoFocus
             type="search"
-            aria-label="查找关联对象"
-            placeholder="按标题查找同项目对象"
+            className="w-full"
+            label="查找关联对象"
+            clearLabel="清除查找"
+            placeholder="按标题查找文档或对象"
             value={query}
             onKeyDown={(event) => {
               if (
@@ -255,30 +656,78 @@ export function ObjectRelations({
                 void linkTarget(candidates[0]!.id);
               }
             }}
-            onChange={(event) => {
-              setQuery(event.target.value);
+            onChange={(value) => {
+              setQuery(value);
               setTarget("");
             }}
           />
-          {query.trim() && candidates.length > 0 && (
-            <div
-              className="relation-suggestions"
-              role="list"
-              aria-label="快速关联匹配"
+          <div className="relation-meta-fields">
+            <Select
+              aria-label="关联类型"
+              value={relationKind}
+              disabled={saving}
+              onChange={(e) =>
+                setRelationKind(e.target.value as WorkRelationKind)
+              }
             >
-              {candidates.slice(0, 6).map((a) => (
-                <Button
-                  unstyled
-                  key={a.id}
-                  type="button"
-                  disabled={saving}
-                  aria-label={`立即关联：${a.title}`}
-                  onClick={() => void linkTarget(a.id)}
-                >
-                  <Plus />
-                  <span>{a.title}</span>
-                </Button>
+              {ALL_RELATION_KINDS.map((kind) => (
+                <option key={kind} value={kind}>
+                  {relationMeta(kind).label}
+                </option>
               ))}
+            </Select>
+            <Input
+              aria-label="关联原因"
+              placeholder="可选：说明关联原因…"
+              maxLength={500}
+              value={relationReason}
+              disabled={saving}
+              onChange={(e) => setRelationReason(e.target.value)}
+            />
+          </div>
+          {candidates.length > 0 && (
+            <div className="relation-suggestions-wrap">
+              <div className="relation-suggestions-header">
+                {query.trim() ? "匹配结果" : "最近文档与对象"}
+              </div>
+              <div
+                className="relation-suggestions"
+                role="list"
+                aria-label={query.trim() ? "快速关联匹配" : "最近文档与对象"}
+              >
+                {candidates.slice(0, 10).map((a) => {
+                  const otherProject = projectLabelFor(a.projectId);
+                  const alreadyLinked = relatedIds.has(a.id);
+                  return (
+                    <Button
+                      unstyled
+                      key={a.id}
+                      type="button"
+                      disabled={saving}
+                      title={
+                        otherProject
+                          ? `${a.title} · ${otherProject}`
+                          : a.title
+                      }
+                      aria-label={`立即关联：${a.title}`}
+                      onClick={() => void linkTarget(a.id)}
+                    >
+                      <Plus />
+                      <span>{a.title}</span>
+                      {alreadyLinked && (
+                        <small className="relation-suggestions-project">
+                          已关联
+                        </small>
+                      )}
+                      {otherProject && (
+                        <small className="relation-suggestions-project">
+                          {otherProject}
+                        </small>
+                      )}
+                    </Button>
+                  );
+                })}
+              </div>
             </div>
           )}
           <Select
@@ -287,12 +736,20 @@ export function ObjectRelations({
             disabled={saving}
             onChange={(e) => setTarget(e.target.value)}
           >
-            <option value="">选择同项目的对象…</option>
-            {candidates.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.title}
-              </option>
-            ))}
+            <option value="">选择要关联的对象…</option>
+            {candidates.map((a) => {
+              const otherProject = projectLabelFor(a.projectId);
+              const alreadyLinked = relatedIds.has(a.id);
+              const tags = [
+                otherProject,
+                alreadyLinked ? "已关联" : undefined,
+              ].filter(Boolean);
+              return (
+                <option key={a.id} value={a.id}>
+                  {tags.length ? `${a.title}（${tags.join(" · ")}）` : a.title}
+                </option>
+              );
+            })}
           </Select>
           <Button variant="primary" size="sm" type="submit" disabled={!target || saving}>
             {saving ? "正在关联…" : "添加关联"}
@@ -308,7 +765,7 @@ export function ObjectRelations({
             </Button>
           )}
           {!directory.busy && !directory.error && !candidates.length && (
-            <small>同项目中暂无匹配对象。</small>
+            <small>暂无匹配对象。</small>
           )}
           {directory.error && (
             <small role="alert">

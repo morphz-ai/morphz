@@ -215,7 +215,7 @@ test(
         );
         assert(
           await menu()
-            .getByRole("button", { name: "起草文档，内容库" })
+            .getByRole("button", { name: "起草文档，资料" })
             .isVisible(),
         );
         assert(
@@ -231,7 +231,7 @@ test(
         for (const [index, shortcut] of [
           { intent: "script", label: "构思剧本", application: "剧本工作室" },
           { intent: "task", label: "新建事项", application: "事项" },
-          { intent: "document", label: "起草文档", application: "内容库" },
+          { intent: "document", label: "起草文档", application: "资料" },
         ].entries()) {
           if (index > 0) {
             await load();

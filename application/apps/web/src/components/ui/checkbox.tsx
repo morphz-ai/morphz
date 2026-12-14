@@ -14,7 +14,7 @@ export function Checkbox({
         unstyled
           ? className
           : cn(
-              "h-4 w-4 shrink-0 p-0 rounded-[4px] border border-border-strong accent-brand cursor-pointer",
+              "ui-checkbox shrink-0 cursor-pointer",
               "focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2",
               "disabled:cursor-not-allowed disabled:opacity-45",
               className,

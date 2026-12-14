@@ -8,6 +8,9 @@ export type MessageActionProps = {
   control?: ReactNode;
   share: MessageShareContent;
   client: WorkspaceClient;
+  saveProjectId?: string;
+  onOpen?: (id: string) => void;
+  onNotice?: (text: string) => void;
 };
 
 function sameFields(previous: object, next: object) {

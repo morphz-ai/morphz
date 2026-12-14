@@ -4,7 +4,6 @@ import {
   AlertCircle,
   ChevronDown,
   Cloud,
-  FolderKey,
   Monitor,
   Plus,
   Puzzle,
@@ -32,6 +31,7 @@ export type ComposerExecutionSettingsProps = {
   reasoning?: ReasoningEffort;
   onModelChange(value: string): void;
   onReasoningChange(value?: ReasoningEffort): void;
+  onResolvedReasoningChange?(value?: ReasoningEffort): void;
   disabled?: boolean;
   continuation?: boolean;
   cloudWorkspace?: boolean;
@@ -76,6 +76,7 @@ export function ComposerExecutionSettings({
   reasoning,
   onModelChange,
   onReasoningChange,
+  onResolvedReasoningChange,
   disabled = false,
   continuation = false,
   cloudWorkspace = false,
@@ -213,11 +214,18 @@ export function ComposerExecutionSettings({
   const [summary, setSummary] = useState(() =>
     composerSettingsSummary({ model, current, reasoning }),
   );
+  const handleSummaryChange = useCallback(
+    (next: ReturnType<typeof composerSettingsSummary>) => {
+      setSummary(next);
+      onResolvedReasoningChange?.(next.resolvedReasoning);
+    },
+    [onResolvedReasoningChange],
+  );
   const permissionLabel = !directoryReady
-    ? "正在核对额外目录"
+    ? "正在核对授权目录"
     : directoryCount
-      ? `${directoryCount} 个额外目录可读写`
-      : "未添加额外目录";
+      ? `已授权 ${directoryCount} 个目录`
+      : "未添加授权目录";
   const modelDescription = evaluation
     ? evaluation.scopeKind === "not_started"
       ? "首次发送时保存为会话默认；后续未单独指定的执行跟随此选择。"
@@ -232,7 +240,7 @@ export function ComposerExecutionSettings({
         : "";
   const description = continuation
     ? "补充沿用原工作模型与权限；此处不改变正在执行的工作"
-    : `${summary.model}${summary.configured ? ` · ${summary.reasoning}` : ""} · ${approvalLabel(nextApproval)} · ${permissionLabel}；${modelDescription}${modelState}${nextApproval ? "；审批方式随每次发送提交" : ""}`;
+    : `${summary.model}${summary.configured && summary.reasoning ? ` · ${summary.reasoning}` : ""} · ${approvalLabel(nextApproval)} · ${permissionLabel}；${modelDescription}${modelState}${nextApproval ? "；审批方式随每次发送提交" : ""}`;
   const modelUnconfigured =
     !continuation &&
     !summary.configured &&
@@ -364,7 +372,7 @@ export function ComposerExecutionSettings({
                 ? "读取模型…"
                 : summary.model}
           </span>
-          {!continuation && summary.configured && (
+          {!continuation && summary.configured && summary.reasoning && (
             <span className="composer-settings-effort">
               {summary.reasoning}
             </span>
@@ -381,15 +389,6 @@ export function ComposerExecutionSettings({
               mode={continuation ? null : nextApproval}
             />
           </span>
-          {!continuation && directoryCount > 0 && (
-            <span
-              className="composer-permission-summary"
-              data-authorized
-              aria-label={permissionLabel}
-            >
-              <FolderKey /> <span>读写 {directoryCount}</span>
-            </span>
-          )}
           <ChevronDown className="composer-settings-chevron" />
         </>
       }
@@ -440,7 +439,7 @@ export function ComposerExecutionSettings({
                   onChange: onReasoningChange,
                   label: evaluation ? "会话推理强度" : undefined,
                 }}
-                onSummaryChange={setSummary}
+                onSummaryChange={handleSummaryChange}
               />
             )}
             {!continuation && evaluation?.error && (

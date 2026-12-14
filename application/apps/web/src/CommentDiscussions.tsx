@@ -562,6 +562,22 @@ export function useCommentDiscussions(options: {
       if (rect) setPoint({ x: rect.right, y: rect.bottom, rect });
       void controller.select(discussionId, quote, { messageId, eventId });
     },
+    openItem: (id: string, quote: TextQuote, anchorPoint?: QuotePoint) => {
+      if (!latest.current.enabled) return;
+      const rect = locateTextQuote(quote)?.getBoundingClientRect();
+      if (
+        rect &&
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.bottom > 0 &&
+        rect.top < innerHeight
+      ) {
+        setPoint({ x: rect.right, y: rect.bottom, rect });
+      } else if (anchorPoint) {
+        setPoint(anchorPoint);
+      }
+      void controller.select(id, quote);
+    },
     open: (selection?: QuoteSelection | null) => {
       if (!latest.current.enabled) return;
       const selected = selection ?? captureTextQuote();
@@ -669,12 +685,27 @@ export function CommentDiscussionPanel({
     if (!view || !panel.current) return;
     const node = panel.current;
     return observeTextQuoteLayout(node, () => {
-      const rect = locateTextQuote(view.quote)?.getBoundingClientRect();
+      const rawRect = locateTextQuote(view.quote)?.getBoundingClientRect();
+      const rect =
+        rawRect &&
+        rawRect.width > 0 &&
+        rawRect.height > 0 &&
+        rawRect.bottom > 0 &&
+        rawRect.top < innerHeight &&
+        rawRect.right > 0 &&
+        rawRect.left < innerWidth
+          ? rawRect
+          : undefined;
       void positionTextPopover(
         node,
         rect ? { x: rect.right, y: rect.bottom, rect } : point,
         "right-start",
-      );
+      ).then(() => {
+        const messages = thread.current;
+        if (messages && following.current) {
+          messages.scrollTop = messages.scrollHeight;
+        }
+      });
     });
   }, [view?.id, view?.quote, point]);
   const lastMessage = view?.messages.at(-1);
@@ -856,7 +887,7 @@ export function CommentDiscussionPanel({
         onClick={() => onOpen(view.quote)}
         title={view.quote.text}
       >
-        {view.quote.text}
+        <span className="discussion-source-text">{view.quote.text}</span>
       </Button>
       <div
         className="discussion-messages"

@@ -580,8 +580,8 @@ export const approvedCreationSource = readFileSync(
 );
 assert.equal(
   hash(approvedCreationSource.slice(approvedCreationSource.indexOf("\n") + 1)),
-  "22b3a21bef5f931da9af1d2f0144e5e2904908a3f4805a2e2abb5a21f4b6a8b5",
-  "independent 46feea72 creation source",
+  "03a3cdfe5b0303c617e01d4c65b196a0d06ae8fa649d786da029c7d8e06300d1",
+  "independent approved creation source",
 );
 export const approvedDocumentConsumer = humanCreationFixed.consumers[0].raw
   .replace(
@@ -611,10 +611,20 @@ function creationOrigins(parsed: Parsed) {
   const expected: Record<string, readonly [string, boolean]> = {
     CreateDialog: [componentModule, false],
     useState: ["react", false],
+    useId: ["react", false],
+    useMemo: ["react", false],
     useRef: ["react", false],
     useEffect: ["react", false],
     FormEvent: ["react", true],
     createPortal: ["react-dom", false],
+    Check: ["lucide-react", false],
+    ChevronDown: ["lucide-react", false],
+    Folder: ["lucide-react", false],
+    RichMarkdownEditor: ["../content/RichMarkdownEditor.js", false],
+    RichMarkdownEditorHandle: ["../content/RichMarkdownEditor.js", true],
+    emitStagedDraftChanged: ["../content/staged-drafts.js", false],
+    STAGED_DRAFT_EXTERNAL_EVENT: ["../content/staged-drafts.js", false],
+    StagedDraftExternalDetail: ["../content/staged-drafts.js", true],
     X: ["lucide-react", false],
     WorkspaceClient: ["../../client.js", true],
     scopedStorage: ["../../local-preferences.js", false],

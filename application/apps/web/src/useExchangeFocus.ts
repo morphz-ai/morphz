@@ -28,7 +28,8 @@ export function useExchangeFocus(options: {
             ? target.parentElement
             : null;
       const region = element?.closest(".exchange-panel[data-open]");
-      if (element?.closest("[data-quote-ui]")) return true;
+      if (element?.closest("[data-quote-ui], [data-exchange-popover]"))
+        return true;
       return !!region && !!latest.current.root.current?.contains(region);
     };
     function leave(

@@ -289,7 +289,7 @@ export const cognitionApplication: ApplicationManifest = {
   id: "morphz.cognition",
   version: "1.0.0",
   title: "认知",
-  description: "探索当前活跃的认知图谱、演化脉络与沉淀召回。",
+  description: "探索当前活跃的认知图谱、演化脉络与退役召回。",
   icon: "cognition",
   permissions: [],
   harness: null,

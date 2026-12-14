@@ -1,9 +1,10 @@
 import type { SearchHit } from "../../../packages/core/src/retrieval.js";
 import type { WorkspaceClient } from "./client.js";
-import type {
-  ContentCursor,
-  ContentSort,
-  PlatformContent,
+import {
+  contentCursorFor,
+  type ContentCursor,
+  type ContentSort,
+  type PlatformContent,
 } from "./platform-client.js";
 
 export type DirectoryOptions = {
@@ -12,6 +13,9 @@ export type DirectoryOptions = {
   kind?: string;
   kinds?: string[];
   availability?: string;
+  archived?: "exclude" | "only" | "all";
+  pinnedOnly?: boolean;
+  starredOnly?: boolean;
   query?: string;
   sort: ContentSort;
 };
@@ -57,7 +61,55 @@ export function compareDirectoryContent(
   a: PlatformContent,
   b: PlatformContent,
   sort: ContentSort,
+  options: Pick<DirectoryOptions, "archived" | "pinnedOnly" | "starredOnly"> = {},
 ) {
+  const archived = options.archived ?? "exclude";
+  const pinnedOnly = !!options.pinnedOnly;
+  const starredOnly = !!options.starredOnly;
+  if (sort === "updated" && archived === "exclude" && !pinnedOnly && !starredOnly) {
+    const aPinned = a.pinnedAt ?? null;
+    const bPinned = b.pinnedAt ?? null;
+    if (aPinned && !bPinned) return -1;
+    if (!aPinned && bPinned) return 1;
+    if (aPinned && bPinned) {
+      return (
+        -compareText(aPinned, bPinned) ||
+        -compareText(a.updatedAt, b.updatedAt) ||
+        -compareText(a.id, b.id)
+      );
+    }
+    return (
+      -compareText(a.updatedAt, b.updatedAt) || -compareText(a.id, b.id)
+    );
+  }
+  if (sort === "updated" && starredOnly) {
+    return (
+      -compareText(a.starredAt ?? a.updatedAt, b.starredAt ?? b.updatedAt) ||
+      -compareText(a.updatedAt, b.updatedAt) ||
+      -compareText(a.id, b.id)
+    );
+  }
+  if (sort === "updated" && pinnedOnly) {
+    return (
+      -compareText(a.pinnedAt ?? a.updatedAt, b.pinnedAt ?? b.updatedAt) ||
+      -compareText(a.id, b.id)
+    );
+  }
+  if (sort === "archived") {
+    return (
+      -compareText(a.archivedAt ?? a.updatedAt, b.archivedAt ?? b.updatedAt) ||
+      -compareText(a.id, b.id)
+    );
+  }
+  if (sort === "size") {
+    const delta = (b.byteLength ?? 0) - (a.byteLength ?? 0);
+    if (delta) return delta;
+    const aTime =
+      archived === "only" ? (a.archivedAt ?? a.updatedAt) : a.updatedAt;
+    const bTime =
+      archived === "only" ? (b.archivedAt ?? b.updatedAt) : b.updatedAt;
+    return -compareText(aTime, bTime) || -compareText(a.id, b.id);
+  }
   const field =
     sort === "title" ? "title" : sort === "created" ? "createdAt" : "updatedAt";
   const direction = sort === "title" ? 1 : -1;
@@ -68,16 +120,9 @@ export function compareDirectoryContent(
 export function directoryCursor(
   entry: PlatformContent,
   sort: ContentSort,
+  options: Pick<DirectoryOptions, "archived" | "pinnedOnly" | "starredOnly"> = {},
 ): ContentCursor {
-  return {
-    key:
-      sort === "title"
-        ? entry.title
-        : sort === "created"
-          ? entry.createdAt
-          : entry.updatedAt,
-    contentId: entry.id,
-  };
+  return contentCursorFor(entry, { sort, ...options });
 }
 
 /** Merge two disjoint, authorized, sorted feeds. Never search only the first
@@ -106,7 +151,7 @@ export async function readContentSearchPage(
     state.titleBuffer = page.items.slice(0, PAGE_SIZE);
     state.titlesDone = page.items.length <= PAGE_SIZE;
     const last = state.titleBuffer.at(-1);
-    if (last) state.titleCursor = directoryCursor(last, options.sort);
+    if (last) state.titleCursor = directoryCursor(last, options.sort, options);
     if (state.titleCount === null) {
       const { sort: _sort, ...filter } = options;
       const counts = await client.countContent(filter, signal);
@@ -116,6 +161,10 @@ export async function readContentSearchPage(
   async function bodies() {
     while (!state.bodyBuffer.length && !state.bodiesDone) {
       try {
+        const bodySort =
+          options.sort === "created" || options.sort === "title"
+            ? options.sort
+            : "updated";
         const response = await client.search(
           {
             query: options.query!.trim(),
@@ -124,7 +173,8 @@ export async function readContentSearchPage(
             ...(options.appIds ? { appIds: options.appIds } : {}),
             ...(options.kind ? { kind: options.kind } : {}),
             ...(options.kinds ? { kinds: options.kinds } : {}),
-            sort: options.sort,
+            ...(options.archived ? { archived: options.archived } : {}),
+            sort: bodySort,
             offset: state.bodyOffset,
             limit: PAGE_SIZE,
           },
@@ -139,7 +189,7 @@ export async function readContentSearchPage(
           throw new Error("匹配内容过多，请缩小搜索范围后重试。");
         if (!response.hits.length) return;
         const ids = response.hits.map((hit) => hit.artifactId);
-        const { query: _query, ...filter } = options;
+        const { query: _query, sort: _sort, ...filter } = options;
         const page = await client.listContentPage(
           { ...filter, contentIds: ids, limit: ids.length },
           signal,
@@ -174,7 +224,9 @@ export async function readContentSearchPage(
     if (!title && !body) break;
     if (
       title &&
-      (!body || compareDirectoryContent(title, body.entry, options.sort) <= 0)
+      (!body ||
+        compareDirectoryContent(title, body.entry, options.sort, options) <=
+          0)
     )
       items.push(state.titleBuffer.shift()!);
     else {

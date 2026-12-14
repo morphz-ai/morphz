@@ -346,6 +346,45 @@ test("zero fractional .5px font-size and non-primitive unstyled Button count sta
   );
 });
 
+test("non-text primitives and :has(:focus-visible) outline wrappers guard against pointer focus leaks", () => {
+  const nonTextPrimitives = [
+    "button.tsx",
+    "select.tsx",
+    "checkbox.tsx",
+    "radio.tsx",
+    "switch.tsx",
+    "slider.tsx",
+  ];
+  for (const mod of nonTextPrimitives) {
+    const source = readFileSync(resolve(uiDir, mod), "utf8");
+    assert.equal(
+      /\bfocus:(?:outline|border-brand)/.test(source),
+      false,
+      `${mod} must use focus-visible: rather than focus:outline / focus:border-brand`,
+    );
+  }
+
+  for (const file of walk(stylesDir, ".css")) {
+    const name = basename(file);
+    const clean = stripCssComments(readFileSync(file, "utf8"));
+    for (const m of clean.matchAll(/([^{};]*:has\(:focus-visible\)[^{]*)\{([^}]*)\}/g)) {
+      const selector = m[1]!.trim();
+      const body = m[2]!;
+      const outlineDecls = [...body.matchAll(/\boutline\s*:\s*([^;]+)/gi)];
+      const drawsOutline = outlineDecls.some((decl) => {
+        const val = decl[1]!.trim().toLowerCase();
+        return val !== "none" && val !== "0";
+      });
+      if (drawsOutline) {
+        assert.ok(
+          selector.includes(':root:not([data-ui-focus="pointer"])'),
+          `${name} outline rule for :has(:focus-visible) must scope under :root:not([data-ui-focus="pointer"]): ${selector}`,
+        );
+      }
+    }
+  }
+});
+
 test("DESIGN.md references real CSS tokens, accurate ui primitive modules, and removes DialogContent", () => {
   const designMd = readFileSync(resolve(appRoot, "DESIGN.md"), "utf8");
   assert.equal(

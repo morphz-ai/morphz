@@ -13,6 +13,7 @@ import type {
   ScriptItemRevisionReceipt,
 } from "../../script-studio/src/store.js";
 import { contentIdForAppObject } from "./content-id.js";
+import { buildPreviewExcerpt } from "./document-service.js";
 import type { ScriptWorkflowReport } from "../../core/src/script-tool.js";
 
 const stableId = (prefix: string, values: string[]) =>
@@ -166,6 +167,8 @@ export async function createScriptProduction(request: {
       kind: "script",
       title: original.title,
       observedVersionRef: original.versionRef,
+      previewExcerpt: buildPreviewExcerpt(original.title),
+      byteLength: Buffer.byteLength(original.title, "utf8"),
     },
   );
   await request.studio.markDirectoryProjected(
@@ -199,10 +202,32 @@ export async function updateScriptProduction(request: {
     template: request.template,
   });
   if (original.eventId) {
-    const projected = await projectCommittedScriptItem(request, {
-      ...original,
-      eventId: original.eventId,
-    });
+    const briefSummary = [
+      request.title,
+      request.brief.genre,
+      request.brief.audience,
+      request.brief.style,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const projected = await projectCommittedScriptItem(
+      request,
+      {
+        ...original,
+        eventId: original.eventId,
+      },
+      {
+        previewExcerpt: buildPreviewExcerpt(briefSummary),
+        byteLength: Buffer.byteLength(
+          JSON.stringify({
+            title: request.title,
+            brief: request.brief,
+            template: request.template,
+          }),
+          "utf8",
+        ),
+      },
+    );
     return { original, contentId: projected.contentId };
   }
   return {
@@ -236,10 +261,14 @@ export async function renameScriptProduction(request: {
     currentCatalogRevision: request.currentCatalogRevision,
     title: request.title,
   });
-  return projectCommittedScriptItem(request, {
-    ...original,
-    eventId: original.eventId!,
-  });
+  return projectCommittedScriptItem(
+    request,
+    {
+      ...original,
+      eventId: original.eventId!,
+    },
+    { preserveUpdatedAt: true },
+  );
 }
 
 /** The decision commits in Script Studio first. The directory is a versioned
@@ -571,6 +600,11 @@ async function projectCommittedScriptItem<
     instanceId: string;
   },
   original: T,
+  meta?: {
+    previewExcerpt?: string | null;
+    byteLength?: number;
+    preserveUpdatedAt?: boolean;
+  },
 ): Promise<{ original: T; contentId: string }> {
   const directory = await request.platform.authorizeApplicationObject(
     request.actor,
@@ -608,6 +642,13 @@ async function projectCommittedScriptItem<
         expectedCatalogRevision: directory.catalogRevision,
         title: original.title,
         observedVersionRef: original.versionRef,
+        ...(meta?.previewExcerpt !== undefined
+          ? { previewExcerpt: meta.previewExcerpt }
+          : { previewExcerpt: buildPreviewExcerpt(original.title) }),
+        ...(meta?.byteLength !== undefined
+          ? { byteLength: meta.byteLength }
+          : {}),
+        ...(meta?.preserveUpdatedAt ? { preserveUpdatedAt: true } : {}),
       },
     );
   }

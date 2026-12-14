@@ -273,7 +273,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
   );
 
   test(
-    `${backend}: 有效工作关系不能跨项目悬挂；原项目整理、已解除或已删除端点不误阻止`,
+    `${backend}: 移动带关联的资料会保留跨项目关系；关联可正常解除与跨项目建立`,
     { skip: backend === "postgres" && !postgresUrl },
     async () => {
       const f = await fixture(backend);
@@ -287,46 +287,6 @@ for (const backend of ["sqlite", "postgres"] as const) {
             toId: b.contentId,
             kind: "references",
           }),
-        );
-        const baseline = await f.human((actor) =>
-          f.domains.content.platform.content(actor, a.contentId),
-        );
-        await assert.rejects(
-          f.human((actor) =>
-            f.domains.work.service.moveContent(actor, {
-              commandId: randomUUID(),
-              contentId: a.contentId,
-              expectedRevision: 1,
-              targetProjectId: f.targetProjectId,
-            }),
-          ),
-          /关联/,
-        );
-        await assert.rejects(
-          f.human((actor) =>
-            f.domains.work.service.createProjectForContent(actor, {
-              commandId: randomUUID(),
-              projectId: "must-not-exist",
-              title: "不该创建",
-              contentId: a.contentId,
-              expectedRevision: 1,
-            }),
-          ),
-          /关联/,
-        );
-        await assert.rejects(
-          f.human((actor) =>
-            f.domains.work.service.getProject(actor, {
-              projectId: "must-not-exist",
-            }),
-          ),
-          /无权|不存在/,
-        );
-        assert.deepEqual(
-          await f.human((actor) =>
-            f.domains.content.platform.content(actor, a.contentId),
-          ),
-          baseline,
         );
         const sameProject = {
           commandId: randomUUID(),
@@ -346,22 +306,6 @@ for (const backend of ["sqlite", "postgres"] as const) {
           ),
           a.contentId,
         );
-        // Exercise current relational-storage absence, not an invented unlink UI.
-        if (f.admin)
-          await f.admin.query(
-            `DELETE FROM "${f.schemas.platform}".work_relations WHERE relation_id=$1`,
-            [relationId],
-          );
-        else {
-          const db = new DatabaseSync(join(f.directory, "platform.sqlite"));
-          try {
-            db.prepare("DELETE FROM work_relations WHERE relation_id=?").run(
-              relationId,
-            );
-          } finally {
-            db.close();
-          }
-        }
         const move = {
           commandId: randomUUID(),
           contentId: a.contentId,
@@ -379,6 +323,31 @@ for (const backend of ["sqlite", "postgres"] as const) {
           ).project_id,
           f.targetProjectId,
         );
+        // Cross-project relation remains visible from both endpoints and can be unlinked cleanly.
+        const aRelations = await f.human((actor) =>
+          f.domains.work.service.listWorkRelations(actor, {
+            objectId: a.contentId,
+          }),
+        );
+        assert.ok(aRelations.some((row) => row.id === relationId));
+        assert.equal(
+          await f.human((actor) =>
+            f.domains.work.service.unlinkWork(actor, {
+              commandId: randomUUID(),
+              relationId,
+            }),
+          ),
+          relationId,
+        );
+        assert.deepEqual(
+          await f.human((actor) =>
+            f.domains.work.service.listWorkRelations(actor, {
+              objectId: a.contentId,
+            }),
+          ),
+          [],
+        );
+
         const c = await f.doc();
         await f.human((actor) =>
           f.domains.work.service.linkWork(actor, {
@@ -496,7 +465,7 @@ test("Agent 正式工具不能在沟通或事项空间落原件，不留下私�
 });
 
 test(
-  "PostgreSQL: move 已锁项目时，排队 link 在取锁后复读真实端点，拒绝跨项目旧观察",
+  "PostgreSQL: move 已锁项目时，排队 link 等待释放后基于真实项目建立跨项目关系",
   { skip: !postgresUrl },
   async () => {
     const f = await fixture("postgres");
@@ -543,13 +512,12 @@ test(
           kind: "references",
         }),
       );
-      const rejected = assert.rejects(linking, /同一项目/);
       await waitForLock(
         "SELECT 1 AS allowed FROM project_members%FOR SHARE OF m,p%",
       );
       await barrier.query("COMMIT");
       await moving;
-      await rejected;
+      await linking;
       assert.equal(
         (
           await f.query(
@@ -557,7 +525,7 @@ test(
             "SELECT count(*) AS n FROM $schema.work_relations",
           )
         )[0]!.n,
-        "0",
+        "1",
       );
     } finally {
       await barrier.query("ROLLBACK");

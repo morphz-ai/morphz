@@ -23,6 +23,10 @@ import {
   coherentCognitiveAppInput,
 } from "./cognitive-app-object-locator.js";
 import { textQuotesSchema } from "./text-quotes.js";
+import {
+  WORK_RELATION_REASON_MAX,
+  workRelationKindSchema,
+} from "./work-relations.js";
 import { commentDiscussionReferenceSchema } from "./comment-discussions.js";
 import {
   cognitiveAppApplicationTargetSchema,
@@ -406,6 +410,9 @@ export const stateSchema = z
         .object({
           id,
           title,
+          description: z.string().max(500).nullable().optional(),
+          instructions: z.string().max(12000).nullable().optional(),
+          contextMode: z.enum(["shared", "isolated"]).optional(),
           members: z.array(id).min(1),
           createdAt: timestamp,
           kind: z.enum(["project", "desk", "inbox", "dialogue"]).optional(),
@@ -441,7 +448,8 @@ export const stateSchema = z
           id,
           fromId: id,
           toId: id,
-          type: z.enum(["references", "uses", "produces"]),
+          type: workRelationKindSchema,
+          reason: z.string().max(WORK_RELATION_REASON_MAX).optional(),
           createdBy: authorSchema,
           createdAt: timestamp,
         })
@@ -687,13 +695,23 @@ export const operationSchema = z.discriminatedUnion("type", [
       body: z.string().trim().max(30000).optional(),
     })
     .strict(),
-  z.object({ type: z.literal("create-project"), title }).strict(),
+  z
+    .object({
+      type: z.literal("create-project"),
+      title,
+      description: z.string().max(500).nullable().optional(),
+      instructions: z.string().max(12000).nullable().optional(),
+      contextMode: z.enum(["shared", "isolated"]).optional(),
+    })
+    .strict(),
   z
     .object({
       type: z.literal("update-project"),
       projectId: id,
       expectedRevision: z.number().int().positive(),
       title: title.optional(),
+      description: z.string().max(500).nullable().optional(),
+      instructions: z.string().max(12000).nullable().optional(),
       state: z.enum(["active", "archived", "deleted"]).optional(),
     })
     .strict(),
@@ -744,7 +762,8 @@ export const operationSchema = z.discriminatedUnion("type", [
       type: z.literal("link-artifacts"),
       fromId: id,
       toId: id,
-      relation: z.enum(["references", "uses", "produces"]),
+      relation: workRelationKindSchema,
+      reason: z.string().max(WORK_RELATION_REASON_MAX).optional(),
     })
     .strict(),
   z

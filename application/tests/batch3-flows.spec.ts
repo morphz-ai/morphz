@@ -96,11 +96,13 @@ test("事项流转：快速创建、看板已完成列、清单跨日期拖放�
   const quickInput = page.getByLabel("快速新建事项标题", { exact: true });
   await quickInput.fill(quickTitle);
   await quickInput.press("Enter");
+  await expect(quickInput).toHaveValue("");
+  await quickInput.press("Escape");
   await expect(
     page.getByRole("button", { name: `打开事项：${quickTitle}`, exact: true }),
   ).toBeVisible();
 
-  // 2. 清单跨日期拖放：将「未设截止日期」组内的任务拖入「之后到期」分组
+  // 2. 通过右侧工作台详情面板设置截止日期，并在列表中展示到期标记
   const laterRow = page.locator(`[data-task-id="${laterTaskId}"]`);
   const quickRow = page.locator(".task-row", {
     has: page.getByRole("button", {
@@ -109,25 +111,32 @@ test("事项流转：快速创建、看板已完成列、清单跨日期拖放�
     }),
   });
   await expect(laterRow).toBeVisible();
-  const quickGrip = quickRow.getByRole("button", {
-    name: `排序：${quickTitle}`,
-    exact: true,
-  });
-  await quickGrip.dragTo(
-    page.locator('.task-date-group[aria-label="之后到期"]'),
-  );
+  await quickRow
+    .getByRole("button", { name: `打开事项：${quickTitle}`, exact: true })
+    .click();
+  await expect(
+    page.getByRole("complementary", {
+      name: `事项详情：${quickTitle}`,
+      exact: true,
+    }),
+  ).toBeVisible();
+  await page
+    .getByLabel("详情页截止日期", { exact: true })
+    .fill("2099-09-16");
   await expect(quickRow.locator(".task-due")).toBeVisible();
 
-  // 3. 看板默认「未完成」筛选下，第 4 列「已完成」仍展示已完成事项，且拖放不报错/不消失
-  await page.getByRole("button", { name: "看板视图", exact: true }).click();
-  await expect(page.locator(".task-board-column")).toHaveCount(4);
+  // 3. 在默认「未完成」筛选下，底部「已完成事项」折叠抽屉保留已完成事项
+  const completedDrawer = page.getByRole("region", {
+    name: "已完成事项",
+    exact: true,
+  });
+  await expect(completedDrawer).toBeVisible();
+  await completedDrawer.locator(".task-drawer-toggle").click();
   await expect(
-    page
-      .locator('.task-board-column[aria-label="已完成"]')
-      .locator(`[data-task-id="${completedTaskId}"]`),
+    completedDrawer.locator(`[data-task-id="${completedTaskId}"]`),
   ).toBeVisible();
 
-  // 4. 多成果事项详情页统一文案 + 点击「查看结果」不再无反应，会定位并聚焦成果区
+  // 4. 多成果事项详情面板与版本历史页均完整展示交付产物，点击可直接打开正文
   await page
     .getByRole("group", { name: "事项负责人", exact: true })
     .getByRole("button", { name: "全部", exact: true })
@@ -135,6 +144,18 @@ test("事项流转：快速创建、看板已完成列、清单跨日期拖放�
   await page
     .getByRole("button", {
       name: `打开事项：TEST 多成果任务 ${suffix}`,
+      exact: true,
+    })
+    .click();
+  const inspectorRelations = page.getByRole("region", {
+    name: "来源与关联",
+    exact: true,
+  });
+  await expect(inspectorRelations).toContainText(`TEST 成果一 ${suffix}`);
+  await expect(inspectorRelations).toContainText(`TEST 成果二 ${suffix}`);
+  await page
+    .getByRole("button", {
+      name: `版本与历史：TEST 多成果任务 ${suffix}`,
       exact: true,
     })
     .click();
@@ -328,7 +349,7 @@ test("交互表格：视图切换不污染草稿、删列二次确认、必填�
   expect(reviseRequests).toBe(beforeRevise);
 });
 
-test("编辑器增强：Markdown 分栏与预览切换、历史版本一键恢复与冲突行级差异对照", async ({
+test("编辑器增强：所见即所得实时 Markdown 与源码切换、历史版本一键恢复与冲突行级差异对照", async ({
   page,
   context,
 }) => {
@@ -340,19 +361,22 @@ test("编辑器增强：Markdown 分栏与预览切换、历史版本一键恢�
     markdown: "## 初始段落\n\n第一版正文内容",
   });
 
-  // 1. Markdown 编辑 / 分栏 / 预览切换
+  // 1. 所见即所得实时 Markdown 与源码切换
   await page.getByRole("button", { name: "编辑", exact: true }).click();
-  await page.getByLabel("文档正文", { exact: true }).fill("## 新版段落\n\n第二版正文内容");
-  await page.getByRole("button", { name: "分栏", exact: true }).click();
-  await expect(page.getByLabel("文档正文", { exact: true })).toBeVisible();
-  await expect(page.getByLabel("Markdown 预览", { exact: true })).toContainText(
-    "第二版正文内容",
+  const editor = page.getByLabel("文档正文", { exact: true });
+  await editor.click();
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+a" : "Control+a");
+  await page.keyboard.press("Backspace");
+  await editor.pressSequentially("## 新版段落", { delay: 15 });
+  await expect(editor.locator("h2")).toContainText("新版段落");
+  await page.keyboard.press("Enter");
+  await editor.pressSequentially("第二版正文内容", { delay: 15 });
+  await page.getByRole("toolbar", { name: "Markdown 格式" }).getByRole("button", { name: "源码", exact: true }).click();
+  await expect(page.getByLabel("文档正文", { exact: true })).toHaveValue(
+    /## 新版段落\s+第二版正文内容/,
   );
-  await page.getByRole("button", { name: "预览", exact: true }).click();
-  await expect(page.getByLabel("文档正文", { exact: true })).toHaveCount(0);
-  await expect(page.getByLabel("Markdown 预览", { exact: true })).toContainText(
-    "新版段落",
-  );
+  await page.getByRole("toolbar", { name: "Markdown 格式" }).getByRole("button", { name: "源码", exact: true }).click();
+  await expect(editor.locator("h2")).toContainText("新版段落");
   await page.getByRole("button", { name: "保存版本", exact: true }).click();
   await expect(page.locator(".document-body")).toContainText("第二版正文内容");
 
@@ -377,8 +401,10 @@ test("编辑器增强：Markdown 分栏与预览切换、历史版本一键恢�
     other.getByRole("heading", { name: title, exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "编辑", exact: true }).click();
+  await page.getByRole("toolbar", { name: "Markdown 格式" }).getByRole("button", { name: "源码", exact: true }).click();
   await page.getByLabel("文档正文", { exact: true }).fill("## 初始段落\n\n第一端新保存内容");
   await other.getByRole("button", { name: "编辑", exact: true }).click();
+  await other.getByRole("toolbar", { name: "Markdown 格式" }).getByRole("button", { name: "源码", exact: true }).click();
   await other.getByLabel("文档正文", { exact: true }).fill("## 初始段落\n\n第二端本地草稿");
   await page.getByRole("button", { name: "保存版本", exact: true }).click();
 

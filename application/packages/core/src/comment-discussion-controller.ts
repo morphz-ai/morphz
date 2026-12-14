@@ -237,6 +237,15 @@ export class CommentDiscussionController<Q> {
   sourcePage(quote: Q, signal: AbortSignal) {
     return this.transport.list(quote, null, signal, 10);
   }
+  /** Bounded cursor-paginated listing for a visible surface (e.g. unified annotations tab). */
+  listSource(
+    quote: Q,
+    before: DiscussionDirectoryCursor | null,
+    signal: AbortSignal,
+    limit = 20,
+  ) {
+    return this.transport.list(quote, before, signal, limit);
+  }
   async select(id: string, source?: Q, reply?: DiscussionReplyLocator) {
     const signal = this.own(id);
     let view = this.views.get(id);

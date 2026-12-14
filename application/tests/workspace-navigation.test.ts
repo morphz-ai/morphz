@@ -1349,3 +1349,25 @@ test("从非工作台页面经 Dock 打开应用后再关闭最后一个应用�
   assert.equal(multiTab.prefs().applications?.[multiTab.deskProject.id], null);
   assert.ok(secondInstance);
 });
+
+test("即使当前位于普通项目视图，只要个人工作台可用，launchDockApplication 一律在 desk 启动", async () => {
+  const f = fixture({
+    view: "projects",
+    projectId: "first-project",
+    projectOpen: true,
+  });
+  const desk = f.options.workspace!.projects.find((p) => p.kind === "desk")!;
+  f.options.application.personalDesk = () => desk;
+  await f.commands().launchDockApplication(readerApplication);
+  assert.equal(f.patches.length, 1);
+  assert.deepEqual(f.patches[0], {
+    view: "desk",
+    projectId: desk.id,
+    projectOpen: false,
+    artifactId: null,
+    artifactRevision: null,
+    scriptLocation: null,
+    readerMode: true,
+    applications: { [desk.id]: "instance-A" },
+  });
+});

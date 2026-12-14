@@ -80,8 +80,12 @@ function equivalent(scenario: TopbarScenario) {
     ) ?? [];
   const expectedButtonCount =
     2 +
-    Number(Boolean(scenario.artifact)) +
     Number(!scenario.applicationWorkspaceOpen && !!scenario.artifact) +
+    Number(
+      !scenario.applicationWorkspaceOpen &&
+        !scenario.artifact &&
+        scenario.creating === "document",
+    ) +
     Number(
       !scenario.applicationWorkspaceOpen &&
         scenario.artifact?.content.kind !== "task" &&

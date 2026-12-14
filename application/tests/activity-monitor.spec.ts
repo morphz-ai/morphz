@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openInput } from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 import type {
   MonitorCockpitSnapshot,
@@ -733,24 +734,18 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
   await expect(monitor.getByRole("button", { name: "加载更早记录" })).toBeEnabled();
   expect(monitorCalls).toHaveLength(5);
 
-  // 6. 点击标签栏右侧 + 新建标签页打开第二个应用（应在右侧），依次关闭后应返回对话且实时 SSE 断流
-  const addTabBtn = page.getByRole("button", { name: "应用启动台", exact: true });
-  await addTabBtn.click();
-  await expect(page.getByRole("heading", { name: "工作台", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "继续工作", exact: true })).toBeVisible();
-  await expect(page.getByRole("region", { name: "应用", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: /^写作/ }).click();
+  // 6. 通过 Dock 全部应用打开第二个应用，在左侧栏运行区依次关闭后返回对话且实时 SSE 断流
+  await openInput(page);
+  await page.getByRole("button", { name: "全部应用", exact: true }).click();
+  await page.getByRole("button", { name: "打开写作", exact: true }).click();
 
-  const tabTriggers = page.locator('.topbar .application-tabs [role="tab"]');
-  await expect(tabTriggers).toHaveCount(2);
-  await expect(tabTriggers.nth(0)).toHaveText("活动监视器");
-  await expect(tabTriggers.nth(1)).toHaveText("写作");
-  const lastTabBox = (await tabTriggers.nth(1).boundingBox())!;
-  const addTabBox = (await addTabBtn.boundingBox())!;
-  expect(addTabBox.x).toBeGreaterThanOrEqual(lastTabBox.x + lastTabBox.width);
+  const runningTriggers = page.locator(".sidebar-running-list .sidebar-running-trigger");
+  await expect(runningTriggers).toHaveCount(2);
+  await expect(runningTriggers.nth(0)).toHaveText("活动监视器");
+  await expect(runningTriggers.nth(1)).toHaveText("写作");
 
   await page.getByRole("button", { name: "关闭应用 写作", exact: true }).click();
-  await expect(tabTriggers).toHaveCount(1);
+  await expect(runningTriggers).toHaveCount(1);
   await expect(monitor).toBeVisible();
 
   await page.getByRole("button", { name: "关闭应用 活动监视器", exact: true }).click();

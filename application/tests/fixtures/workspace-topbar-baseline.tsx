@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowRight,
   ChevronRight,
-  MessageSquareText,
 } from "lucide-react";
 import { SidebarToggle } from "../../apps/web/src/SidebarToggle.js";
 import type { WorkspaceToolbarSlots } from "../../apps/web/src/shell/WorkspaceTopbar.js";
@@ -68,7 +67,6 @@ export function OriginalWorkspaceTopbar({
     artifact,
     openingObject,
     creating,
-    collaborationVisible,
   } = scenario;
   const labels = topbarLabels;
   const setToolbarTarget = slots.application,
@@ -129,7 +127,7 @@ export function OriginalWorkspaceTopbar({
         !applicationWorkspaceOpen && (
           <div className="breadcrumb">
             <h1 className="toolbar-title">
-              {artifact ? (
+              {artifact || creating === "document" ? (
                 <button onClick={actions.onNavigateView}>
                   {labels[prefs.view]}
                 </button>
@@ -150,33 +148,26 @@ export function OriginalWorkspaceTopbar({
                 <strong>{artifact.title}</strong>
               </>
             )}
+            {creating === "document" && (
+              <>
+                <ChevronRight />
+                <strong id="create-title">新建文档</strong>
+              </>
+            )}
           </div>
         )
       )}
       <div
         className="page-toolbar-slot"
         ref={setPageToolbarTarget}
-        hidden={applicationWorkspaceOpen || !!artifact}
+        hidden={applicationWorkspaceOpen || !!artifact || creating === "document"}
       ></div>
       <div
         className="detail-toolbar-slot"
         ref={setDetailToolbarTarget}
         hidden={openingObject || (!artifact && creating !== "document")}
       />
-      <div className="top-actions">
-        {artifact && (
-          <button
-            className="icon-button collaboration-panel-toggle"
-            aria-label={collaborationVisible ? "收起批注栏" : "展开批注栏"}
-            title={artifact ? "对象批注" : "打开对象后查看批注"}
-            disabled={!artifact}
-            aria-pressed={collaborationVisible}
-            onClick={actions.onToggleCollaboration}
-          >
-            <MessageSquareText />
-          </button>
-        )}
-      </div>
+      <div className="top-actions"></div>
     </header>,
   );
 }

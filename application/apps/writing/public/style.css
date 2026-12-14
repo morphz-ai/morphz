@@ -123,6 +123,13 @@ svg {
   align-items: center;
   gap: 4px;
 }
+.host-links {
+  gap: 2px;
+  margin-inline-end: 2px;
+}
+.host-link-btn {
+  font-size: 13px;
+}
 .tool,
 .link-tool,
 .action {
@@ -136,6 +143,8 @@ svg {
   padding: 6px 8px;
   min-height: 32px;
   color: var(--muted);
+  white-space: nowrap;
+  flex: none;
 }
 .tool:hover,
 .link-tool:hover {
@@ -458,11 +467,36 @@ dialog::backdrop {
   display: flex;
   width: 100%;
   justify-content: space-between;
+  align-items: center;
   text-align: start;
   gap: 9px;
 }
+.library-item-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.library-item-pin {
+  color: var(--accent);
+  font-size: 11px;
+  flex: none;
+}
 .library-item .name {
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.library-item-project {
+  flex: none;
+  font-size: 11px;
+  color: var(--quiet);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 1px 6px;
+  max-width: 110px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -593,6 +627,15 @@ dialog::backdrop {
   .manuscript {
     padding-inline: 25px;
     padding-top: 37px;
+  }
+  .host-link-label,
+  .tool-label {
+    display: none;
+  }
+  .host-link-btn,
+  #proof-tab,
+  #ideas-tab {
+    padding: 6px;
   }
 }
 @media (max-width: 380px) {

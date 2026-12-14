@@ -68,15 +68,17 @@ test("内容能直接找到对话和项目文档，长文滚动、返回和重�
   await page.goto("/");
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   await expect(page.getByLabel("内容范围", { exact: true })).toHaveValue("all");
+  await expect(page.getByLabel("内容范围", { exact: true })).toContainText("无项目");
   await page
     .getByRole("group", { name: "内容类型" })
     .getByRole("button", { name: "文档", exact: true })
     .click();
   const card = page.locator(".artifact-card").filter({ hasText: title });
-  await expect(card).toContainText("未归项目 · 文档");
+  await expect(card).toContainText("文档");
+  await expect(card.locator(".artifact-caption")).not.toContainText("未归项目");
   await expect(card.locator(".artifact-card-open")).toHaveAttribute(
     "title",
     title + " · v1",
@@ -96,7 +98,7 @@ test("内容能直接找到对话和项目文档，长文滚动、返回和重�
     .toBeGreaterThan(0);
   await page
     .locator(".breadcrumb")
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   await expect(page.getByLabel("内容范围", { exact: true })).toHaveValue("all");
   await expect(card).toBeVisible();
@@ -132,7 +134,7 @@ test("搜索先看到刚创建的对象时，打开会补齐目录而不是无�
   await page.goto("/");
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   const initialContent = await source.content({ limit: 100 });
   const title = "先被搜索发现的新对象-" + randomUUID();
@@ -200,7 +202,7 @@ test("内容排除事项及其计数，事项入口仍能编辑和关联输入�
   });
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "主导航" });
-  await nav.getByRole("button", { name: "内容库", exact: true }).click();
+  await nav.getByRole("button", { name: "资料", exact: true }).click();
   await expect(
     page
       .getByRole("group", { name: "内容类型" })
@@ -210,10 +212,10 @@ test("内容排除事项及其计数，事项入口仍能编辑和关联输入�
     page.getByRole("button", { name: "新建事项", exact: true }),
   ).toHaveCount(0);
   await page.getByLabel("内容范围", { exact: true }).selectOption(projectId);
-  await expect(page.locator(".library-caption")).toContainText("0 项内容");
+  await expect(page.locator(".library-caption")).toContainText("0 项资料");
   await expect(page.locator(".artifact-card")).toHaveCount(0);
   await expect(
-    page.getByText("这个范围内还没有内容", { exact: true }),
+    page.getByText("没有找到匹配的资料", { exact: true }).or(page.getByText("还没有资料", { exact: true })),
   ).toBeVisible();
   await page.getByLabel("搜索内容").fill(title);
   await expect(page.locator(".artifact-card")).toHaveCount(0);
@@ -238,7 +240,7 @@ test("内容排除事项及其计数，事项入口仍能编辑和关联输入�
     .locator(".breadcrumb")
     .getByRole("button", { name: "事项", exact: true })
     .click();
-  await nav.getByRole("button", { name: "内容库", exact: true }).click();
+  await nav.getByRole("button", { name: "资料", exact: true }).click();
   await expect(page.getByLabel("搜索内容")).toHaveValue(title);
   await expect(page.locator(".artifact-card")).toHaveCount(0);
   await nav.getByRole("button", { name: /^事项/ }).click();
@@ -269,12 +271,12 @@ test("内容排除事项及其计数，事项入口仍能编辑和关联输入�
     .getByRole("button", { name: "事项", exact: true })
     .click();
   await expect(page.getByLabel("事项列表")).toBeVisible();
-  await nav.getByRole("button", { name: "内容库", exact: true }).click();
+  await nav.getByRole("button", { name: "资料", exact: true }).click();
   await expect(page.getByLabel("搜索内容")).toHaveValue(title);
   await expect(page.locator(".artifact-card")).toHaveCount(0);
   await page.reload();
   await expect(
-    nav.getByRole("button", { name: "内容库", exact: true }),
+    nav.getByRole("button", { name: "资料", exact: true }),
   ).toHaveAttribute("aria-current", "page");
   await expect(page.locator(".artifact-card")).toHaveCount(0);
   expect((await source.tasks({ projectId, query: title })).items).toHaveLength(
@@ -301,7 +303,7 @@ test("内容排除事项及其计数，事项入口仍能编辑和关联输入�
   await page.getByLabel("清除搜索", { exact: true }).click();
   await expect(page.locator(".artifact-card")).toHaveCount(1);
   await expect(page.locator(".artifact-card")).toContainText(documentTitle);
-  await expect(page.locator(".library-caption")).toContainText("1 项内容");
+  await expect(page.locator(".library-caption")).toContainText("1 项资料");
   await page.evaluate(() => {
     const key = Object.keys(localStorage).find((key) =>
       key.endsWith("library-view:all-content"),
@@ -348,13 +350,13 @@ test("内容库快捷入口与主导航打开同一固定目录；全局输入�
     .locator(".application-tile")
     .filter({ hasText: /^(资料|内容)/ });
   await expect(shortcut).toHaveCount(1);
-  await expect(shortcut.locator("strong")).toHaveText("内容库");
+  await expect(shortcut.locator("strong")).toHaveText("资料");
   await shortcut.click();
   await expect(page.locator(".library-collection")).toBeVisible();
   await expect(page.getByRole("tablist", { name: "已打开的应用" })).toHaveCount(0);
-  await nav.getByRole("button", { name: "内容库", exact: true }).click();
+  await nav.getByRole("button", { name: "资料", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "内容库", exact: true }),
+    page.getByRole("heading", { name: "资料", exact: true }),
   ).toHaveCount(1);
   await expect(page.getByRole("tablist", { name: "已打开的应用" })).toHaveCount(
     0,
@@ -380,7 +382,7 @@ test("内容库快捷入口与主导航打开同一固定目录；全局输入�
       const actions = await page
         .getByRole("group", { name: "创建内容" })
         .boundingBox();
-      const toolbar = await page.getByLabel("内容库工具栏").boundingBox();
+      const toolbar = await page.getByLabel("资料工具栏").boundingBox();
       expect(actions!.y + actions!.height).toBeLessThanOrEqual(
         toolbar!.y + toolbar!.height,
       );
@@ -391,7 +393,7 @@ test("内容库快捷入口与主导航打开同一固定目录；全局输入�
   }
   await openWorkspaceDesk(page);
   await expect(await openInput(page)).toHaveValue(deskDraft);
-  await nav.getByRole("button", { name: "内容库", exact: true }).click();
+  await nav.getByRole("button", { name: "资料", exact: true }).click();
   await expect(await openInput(page)).toHaveValue("内容目录草稿");
 });
 
@@ -410,13 +412,13 @@ test("内容空态和起草使用所选范围，不改变持续会话", async ({
   await page.goto("/");
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   const scope = page.getByLabel("内容范围", { exact: true });
   await scope.selectOption(empty);
   await expect(page.locator(".artifact-card")).toHaveCount(0);
   await expect(
-    page.getByText("这个范围内还没有内容", { exact: true }),
+    page.getByText("没有找到匹配的资料", { exact: true }).or(page.getByText("还没有资料", { exact: true })),
   ).toBeVisible();
   await page.reload();
   await expect(scope).toHaveValue(empty);
@@ -441,7 +443,7 @@ test("内容空态和起草使用所选范围，不改变持续会话", async ({
   await page
     .getByRole("button", { name: "收起 AI 输入框", exact: true })
     .click();
-  await page.getByRole("button", { name: "显示全部内容", exact: true }).click();
+  await page.getByRole("button", { name: "显示全部资料", exact: true }).click();
   await expect(scope).toHaveValue("all");
   await expect(page.locator(".artifact-card").first()).toBeVisible();
   for (const width of [1440, 760]) {

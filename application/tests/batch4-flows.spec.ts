@@ -28,9 +28,6 @@ if (process.env.MORPHZ_TEST_BROWSER_EXECUTABLE) {
 async function openReaderLibrary(page: Page) {
   await page.goto("/");
   await openWorkspaceDesk(page);
-  const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
-  if (await exit.isVisible()) await exit.click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "阅读 1.0.0" })
@@ -45,9 +42,6 @@ async function openReaderLibrary(page: Page) {
 async function openScriptStudio(page: Page) {
   await page.goto("/");
   await openWorkspaceDesk(page);
-  const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
-  if (await exit.isVisible()) await exit.click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "剧本工作室 1.0.0" })
@@ -76,7 +70,7 @@ test("Reader & PDF: 章内查找、一步快捷高亮、真实书签摘录、PDF
   await expect(reader.locator(".reader-text")).toContainText("宇宙洪荒");
 
   // 1. 章内查找
-  await reader.getByRole("button", { name: "章内查找", exact: true }).click();
+  await page.getByRole("button", { name: "章内查找", exact: true }).click();
   const findBar = reader.getByRole("search", { name: "章内查找" });
   await expect(findBar).toBeVisible();
   await findBar.getByLabel("章内查找输入框").fill("天地玄黄");
@@ -110,7 +104,7 @@ test("Reader & PDF: 章内查找、一步快捷高亮、真实书签摘录、PDF
   await expect(reader.getByRole("status")).toContainText("已高亮");
 
   // 3. 真实书签摘录（不使用无意义的"从这里继续"）
-  await reader.getByRole("button", { name: "书签与批注", exact: true }).click();
+  await page.getByRole("button", { name: "书签与批注", exact: true }).click();
   const drawer = reader.getByRole("complementary", { name: "阅读标注" });
   await drawer.getByRole("button", { name: "保存当前位置", exact: true }).click();
   const bookmarkCard = drawer
@@ -122,7 +116,7 @@ test("Reader & PDF: 章内查找、一步快捷高亮、真实书签摘录、PDF
   await expect(bookmarkCard).toContainText(/天地|宇宙/);
 
   // 4. Reader 内置 PDF 缩放控制
-  await reader.getByRole("button", { name: "全部读物", exact: true }).click();
+  await page.getByRole("button", { name: "全部读物", exact: true }).click();
   const pdfPicker = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "导入读物", exact: true }).first().click();
   await (await pdfPicker).setFiles("tests/fixtures/reader.pdf");
@@ -134,7 +128,7 @@ test("Reader & PDF: 章内查找、一步快捷高亮、真实书签摘录、PDF
     .locator(".pdf-page canvas")
     .first()
     .boundingBox())!.width;
-  await pdfReader.getByRole("button", { name: "阅读设置", exact: true }).click();
+  await page.getByRole("button", { name: "阅读设置", exact: true }).click();
   const pdfSettings = pdfReader.getByRole("complementary", {
     name: "阅读设置",
   });
@@ -349,7 +343,7 @@ test("Appearance, ReadAloud 跨文档持久化与 Cmd+K 搜索剧本及事项", 
   );
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   await openLibrary(page);
   await seedLibraryArtifact(page, docATitle, {

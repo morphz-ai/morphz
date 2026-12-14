@@ -428,6 +428,28 @@ export class BrowserWorkspace {
       },
     );
   }
+
+  async remove(path: string, signal?: AbortSignal) {
+    const [root, key] = workspaceParts(path);
+    if (
+      root?.toLowerCase() === programStorage ||
+      (root === programDirectory && key && programKeyPattern.test(key)) ||
+      root === "imports"
+    )
+      return;
+    const { directory, leaf } = await this.parent(path);
+    await navigator.locks.request(
+      `morphz-edge-file:${this.root.name}/${path}`,
+      { signal },
+      async () => {
+        await directory.removeEntry(leaf).catch((error) => {
+          if (error instanceof DOMException && error.name === "NotFoundError")
+            return;
+          throw error;
+        });
+      },
+    );
+  }
 }
 
 export type BrowserReadArgs = {

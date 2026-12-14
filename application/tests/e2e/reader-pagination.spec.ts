@@ -67,18 +67,19 @@ async function createBook(page: Page, title: string, markdown: string) {
     },
   });
   expect(project.ok(), await project.text()).toBe(true);
-  const document = await page.request.post("/api/platform/documents", {
-    headers: auth,
-    data: {
-      commandId: randomUUID(),
-      objectId: randomUUID(),
-      projectId,
-      title,
-      markdown,
+  const imported = await page.request.post("/api/import/reading", {
+    headers: {
+      ...auth,
+      "X-Command-Id": randomUUID(),
+      "X-Project-Id": projectId,
+      "X-Source-Path": encodeURIComponent(`${title}.md`),
     },
+    data: Buffer.from(markdown, "utf8"),
   });
-  expect(document.ok(), await document.text()).toBe(true);
-  const { contentId } = (await document.json()) as { contentId: string };
+  expect(imported.ok(), await imported.text()).toBe(true);
+  const { entityId: contentId } = (await imported.json()) as {
+    entityId: string;
+  };
   const outline = await page.request.get(
     `/api/reader/contents?artifactId=${contentId}&revision=1`,
   );
@@ -151,7 +152,6 @@ async function openReader(page: Page, title: string) {
   await openWorkspaceDesk(page);
   const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
   if (await exit.isVisible()) await exit.click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "阅读 1.0.0" })
@@ -990,14 +990,16 @@ test("迟到标注页：同 CSRF 撤权后不回填旧书，重新授权的新�
       projectId,
       title: `TEST GUI 标注项目 ${index}`,
     });
-    const created = (await call(owner, "documents.create", {
+    const imported = (await call(owner, "reader.import", {
       commandId: randomUUID(),
-      objectId: randomUUID(),
       projectId,
-      title: titles[index],
-      markdown: `# 阅读章节\n\n${index ? "仍获授权原文" : "旧书私有原文"}，这是实际应用原件。`,
-    })) as { contentId: string };
-    contents.push(created.contentId);
+      relativePath: `${titles[index]}.md`,
+      data: Buffer.from(
+        `# 阅读章节\n\n${index ? "仍获授权原文" : "旧书私有原文"}，这是实际应用原件。`,
+        "utf8",
+      ),
+    })) as { entityId: string };
+    contents.push(imported.entityId);
   }
   const grants = [members[0]!, { ...members[1]!, projectIds }];
   await domains.content.platform.reconcileOperatorMembers(
@@ -1169,7 +1171,13 @@ test("迟到标注页：同 CSRF 撤权后不回填旧书，重新授权的新�
     await expect(text(page)).not.toContainText("旧书私有原文");
     await expect(input).toHaveValue("其他读物的未发送草稿不受迟到页影响");
     await openReader(page, titles[0]!);
-    await page.getByRole("button", { name: "书签与批注", exact: true }).click();
+    const marksToggle = page.getByRole("button", {
+      name: "书签与批注",
+      exact: true,
+    });
+    if ((await marksToggle.getAttribute("aria-expanded")) !== "true") {
+      await marksToggle.click();
+    }
     await expect(marksPanel(page)).toContainText("REGRANTED_NEW_NOTE");
     await expect(marksPanel(page)).not.toContainText("REVOKED_OLD_NOTE");
     expect((await headers(page))["X-Morphz-Token"]).toBe(

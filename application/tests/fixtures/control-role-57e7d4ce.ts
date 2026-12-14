@@ -841,7 +841,7 @@ const props=['font-size','font-weight','line-height','width','height','min-width
  'margin-top','margin-right','margin-bottom','margin-left','gap','display','align-items','justify-content','flex-shrink','text-align','white-space',
  'border-top-width','border-top-style','border-top-color','border-radius','background-color','background-image','color','box-shadow','outline-width',
  'outline-style','outline-color','outline-offset','opacity','cursor','transition-property','transition-duration','animation-name','transform'];
-const parts=()=>[...document.querySelectorAll('input,textarea,select,button,label.field')];
+const parts=()=>[...document.querySelectorAll('input,textarea,select,button,label.field,[role="textbox"]')];
 function snapshot(){return {facts:activeFacts,media:{coarse:matchMedia('(pointer:coarse)').matches,reduced:matchMedia('(prefers-reduced-motion:reduce)').matches,contrast:matchMedia('(prefers-contrast:more)').matches},
  parts:parts().map(node=>{if(!ids.has(node))ids.set(node,++nextId);const r=node.getBoundingClientRect(),style=getComputedStyle(node);return {
  identity:ids.get(node),tag:node.tagName,label:node.getAttribute('aria-label')??node.textContent.trim(),classes:node.className,type:node.getAttribute('type'),

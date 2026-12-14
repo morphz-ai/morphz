@@ -6,7 +6,6 @@ const draft = "TEST 悬浮操作层：保留原草稿，不发送。\n第二行�
 async function workbench(page: Page) {
   await page.goto("/");
   await navigateWorkspace(page, "工作台");
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = await openInput(page);
   const show = page.getByRole("button", {
     name: "查看交流记录",

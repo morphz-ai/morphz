@@ -115,7 +115,7 @@ test("分页目录首帧不从旧快照或本地目录补出对象", () => {
     }),
   );
   assert.match(html, /全部内容/);
-  assert.match(html, /正在查找/);
+  assert.match(html, /正在加载资料/);
   assert.doesNotMatch(html, /共享文档/);
   assert.doesNotMatch(html, /可以阅读的共享正文/);
   assert.doesNotMatch(html, /不进入内容目录的事项|只在事项视图中显示|新建事项/);

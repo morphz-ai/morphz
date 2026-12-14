@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { interactiveRowEdits } from "../../../packages/core/src/interactive.js";
 import { migrateContentLocalState } from "./content-local-migration.js";
 import { z } from "zod";
+import type { WorkRelationKind } from "../../../packages/core/src/work-relations.js";
 import { scriptOutputSchema } from "../../../packages/core/src/script-delivery.js";
 import {
   speechStreamStateSchema,
@@ -304,7 +305,13 @@ export async function executePlatformOperation(
     // The command identity is also the new object identity. A lost response
     // must never create a second object when the saved command is retried.
     const projectId = commandId;
-    await source.createProject(op.title, commandId, projectId);
+    await source.createProject(op.title, commandId, projectId, {
+      ...(op.description !== undefined ? { description: op.description } : {}),
+      ...(op.instructions !== undefined
+        ? { instructions: op.instructions }
+        : {}),
+      ...(op.contextMode !== undefined ? { contextMode: op.contextMode } : {}),
+    });
     return finishOther(projectId);
   }
   if (op.type === "organize-content") {
@@ -370,6 +377,23 @@ export async function executePlatformOperation(
     );
   if (op.type === "link-artifacts")
     return linkWorkOperation(source, op, commandId, done);
+  if (
+    op.type === "update-project" &&
+    (op.description !== undefined || op.instructions !== undefined) &&
+    !op.title &&
+    !op.state
+  ) {
+    await source.updateProject({
+      projectId: op.projectId,
+      expectedRevision: op.expectedRevision,
+      ...(op.description !== undefined ? { description: op.description } : {}),
+      ...(op.instructions !== undefined
+        ? { instructions: op.instructions }
+        : {}),
+      commandId,
+    });
+    return finishOther(op.projectId);
+  }
   if (op.type === "update-project" && op.title && !op.state) {
     await source.renameProject(
       op.projectId,
@@ -1711,6 +1735,7 @@ export function useWorkspace() {
                 artifactId: delivery.contentId,
                 revision,
                 createdAt: delivery.committedAt,
+                availability: delivery.availability,
               },
             ];
           }),
@@ -2677,6 +2702,131 @@ export function useWorkspace() {
       ),
     listContentPage: contentReads.listContentPage,
     readProjectUnderstanding: contentReads.readProjectUnderstanding,
+    readProjectOverview: async (projectId: string, signal?: AbortSignal) => {
+      const source = platform.current;
+      if (!source) throw new Error("项目概览暂不可用，请稍后重试。");
+      return source.projectOverview(projectId, signal);
+    },
+    listProjectAppLinks: async (
+      projectId: string,
+      options?: Parameters<PlatformClient["projectAppLinks"]>[1],
+      signal?: AbortSignal,
+    ) => {
+      const source = platform.current;
+      if (!source) throw new Error("项目关联应用暂不可用，请稍后重试。");
+      return source.projectAppLinks(projectId, options, signal);
+    },
+    upsertProjectAppLink: async (request: {
+      commandId: string;
+      linkId: string;
+      projectId: string;
+      appId: string;
+      instanceId?: string;
+      resourceId: string;
+      resourceKind: string;
+      title: string;
+      summary?: string | null;
+    }) => {
+      const source = platform.current;
+      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      const link = await source.upsertProjectAppLink(request);
+      await refreshAfterMutation();
+      return link;
+    },
+    removeProjectAppLink: async (request: {
+      commandId: string;
+      linkId?: string;
+      projectId?: string;
+      appId?: string;
+      instanceId?: string;
+      resourceId?: string;
+    }) => {
+      const source = platform.current;
+      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      const receipt = await source.removeProjectAppLink(request);
+      await refreshAfterMutation();
+      return receipt;
+    },
+    archiveContent: async (request: {
+      commandId: string;
+      contentId: string;
+      expectedRevision: number;
+      confirmProtected?: boolean;
+    }) => {
+      const source = platform.current;
+      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      const receipt = await source.archiveContent(request);
+      await refreshAfterMutation();
+      return receipt;
+    },
+    unarchiveContent: async (request: {
+      commandId: string;
+      contentId: string;
+      expectedRevision: number;
+    }) => {
+      const source = platform.current;
+      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      const receipt = await source.unarchiveContent(request);
+      await refreshAfterMutation();
+      return receipt;
+    },
+    pinContent: async (request: {
+      commandId: string;
+      contentId: string;
+      expectedRevision: number;
+      pinned: boolean;
+    }) => {
+      const source = platform.current;
+      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      const receipt = await source.pinContent(request);
+      await refreshAfterMutation();
+      return receipt;
+    },
+    starContent: async (request: {
+      commandId: string;
+      contentId: string;
+      expectedRevision: number;
+      starred: boolean;
+    }) => {
+      const source = platform.current;
+      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      const receipt = await source.starContent(request);
+      await refreshAfterMutation();
+      return receipt;
+    },
+    purgeContent: async (request: {
+      commandId: string;
+      contentId: string;
+      expectedRevision: number;
+    }) => {
+      const source = platform.current;
+      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      const receipt = await source.purgeContent(request);
+      await refreshAfterMutation();
+      return receipt;
+    },
+    storageCandidates: async (
+      options?: Parameters<PlatformClient["storageCandidates"]>[0],
+      signal?: AbortSignal,
+    ) => {
+      const source = platform.current;
+      if (!source) throw new Error("内容目录暂不可用，请稍后重试。");
+      return source.storageCandidates(options, signal);
+    },
+    importAttachment: async (request: {
+      commandId: string;
+      projectId: string;
+      conversationId: string;
+      inputId: string;
+      assetId: string;
+      title?: string;
+    }) => {
+      const source = platform.current;
+      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      const receipt = await source.importAttachment(request);
+      await refreshAfterMutation();
+      return receipt;
+    },
     countContent: contentReads.countContent,
     // Read the refreshed identity-bound snapshot after an awaited command.
     // React's captured boot value may still refer to the previous render.
@@ -2751,6 +2901,59 @@ export function useWorkspace() {
     readScriptOverview,
     listObjectAnnotations: objectInteractions.listObjectAnnotations,
     workRelationsFor: objectInteractions.workRelationsFor,
+    linkWorkRelation: async (input: {
+      fromId: string;
+      toId: string;
+      kind: WorkRelationKind;
+      reason?: string | null;
+    }) => {
+      const source = platform.current;
+      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      return source.linkWork({
+        commandId: crypto.randomUUID(),
+        fromId: input.fromId,
+        toId: input.toId,
+        kind: input.kind,
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
+      });
+    },
+    updateWorkRelation: async (input: {
+      relationId: string;
+      kind?: WorkRelationKind;
+      reason?: string | null;
+    }) => {
+      const source = platform.current;
+      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      return source.updateWorkRelation({
+        commandId: crypto.randomUUID(),
+        relationId: input.relationId,
+        ...(input.kind !== undefined ? { kind: input.kind } : {}),
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
+      });
+    },
+    readContentGraph: async (
+      options: {
+        projectId?: string;
+        kinds?: WorkRelationKind[];
+        includeIsolated?: boolean;
+        includeArchived?: boolean;
+        focusContentId?: string;
+        limit?: number;
+      } = {},
+      signal?: AbortSignal,
+    ) => {
+      const source = platform.current;
+      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      return source.contentGraph(options, signal);
+    },
+    unlinkWorkRelation: async (relationId: string) => {
+      const source = platform.current;
+      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      return source.unlinkWork({
+        commandId: crypto.randomUUID(),
+        relationId,
+      });
+    },
     execute: applicationViewDelivery.execute,
     bookmarkList: bookmarkInteractions.bookmarkList,
     bookmarkCommand: bookmarkInteractions.bookmarkCommand,

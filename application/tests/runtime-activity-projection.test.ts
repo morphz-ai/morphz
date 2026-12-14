@@ -8,6 +8,7 @@ import { localAccess, initialWorkspace } from "../packages/core/src/model.js";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
 import { executionActivityScope } from "../apps/web/src/execution-activity.js";
 import { executionControlSchema } from "../packages/core/src/execution.js";
+import { executionRecordThread } from "../packages/application/src/execution-thread-tree.js";
 import { createAppServer } from "../apps/service/src/http.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 
@@ -1857,6 +1858,59 @@ test("满历史页保持有界披露，未知roots每次刷新最多16次读取"
       0,
       "missing execution owner still cannot fabricate a read grant",
     );
+  } finally {
+    await f.close();
+  }
+});
+
+test("委派回传 JSON intent 在主活动与执行树投影中不会原样暴露", async () => {
+  const { f, internal, thread, bounds } = await fixture();
+  try {
+    const rawDelegationIntent = JSON.stringify({
+      delegation_id: "del_1797146998905333000",
+      status: "completed",
+      subagent_session_id: "sess-sub",
+    });
+    const base = thread(
+      "thread-delegation-ret",
+      "completed",
+      "delegation_result_abc",
+    );
+    Object.assign(base.thread, {
+      initiating_principal_id: localAccess.principalId,
+    });
+    internal.request = async () => ({
+      detail_bounds: bounds,
+      objectives: [],
+      threads: [
+        {
+          ...base,
+          source: null,
+          intent: rawDelegationIntent,
+        },
+      ],
+    });
+    await internal.refreshActivity();
+    const projected = f.runtime.platformNavigationSnapshot(localAccess, [])
+      .runtime.activity!;
+    assert.equal(projected.threads[0]!.title, "子智能体结果回传");
+
+    const treeThread = executionRecordThread({
+      id: "thread-delegation-ret",
+      session_id: "sess-main",
+      context_id: "ctx-main",
+      root_turn_id: "delegation_result_abc",
+      parent_thread_id: null,
+      generation: 1,
+      revision: 1,
+      lifecycle: "completed",
+      control_state: "active",
+      phase: "idle",
+      created_at: now,
+      updated_at: now,
+      intent: rawDelegationIntent,
+    });
+    assert.equal(treeThread.title, "子智能体结果回传");
   } finally {
     await f.close();
   }

@@ -209,7 +209,12 @@ export function createPrivateProjectConversationScope({
     // keyed by their original workspace, not copied into the new destination.
     prefer({ artifactId: null, scriptLocation: null });
   }
-  function selectConversation(workspaceId: string, id: string, focus = false) {
+  function selectConversation(
+    workspaceId: string,
+    id: string,
+    focus = false,
+    defaultInteraction: "recent" | "hidden" = "recent",
+  ) {
     if (!origin.isActive()) return;
     setWebsiteIntent(null);
     const sameProject =
@@ -235,9 +240,11 @@ export function createPrivateProjectConversationScope({
       },
       interactions: {
         [selectedExchange]:
-          prefs.interactions?.[selectedExchange] === "history"
-            ? "history"
-            : "recent",
+          defaultInteraction === "hidden"
+            ? "hidden"
+            : prefs.interactions?.[selectedExchange] === "history"
+              ? "history"
+              : "recent",
       },
     });
     if (focus) {
@@ -280,6 +287,8 @@ export function createPrivateProjectConversationScope({
     selectConversation(
       id,
       sharedDefault ? (personalSpace("dialogue")?.id ?? id) : id,
+      false,
+      "hidden",
     );
   }
   function prepareCreatedProject() {
@@ -299,13 +308,18 @@ export function createPrivateProjectConversationScope({
         );
       const current = host.currentProjection();
       if (!current || !destination(current)) return;
-      const conversation = current.capabilities.teamAuthentication
-        ? id
-        : (current.workspace.projects.find(
-            (value) =>
-              value.kind === "dialogue" &&
-              value.ownerPrincipalId === current.principalId,
-          )?.id ?? id);
+      const createdProject = current.workspace.projects.find(
+        (value) => value.id === id,
+      );
+      const conversation =
+        current.capabilities.teamAuthentication ||
+        createdProject?.contextMode === "isolated"
+          ? id
+          : (current.workspace.projects.find(
+              (value) =>
+                value.kind === "dialogue" &&
+                value.ownerPrincipalId === current.principalId,
+            )?.id ?? id);
       // This is the original default-conversation route only. No old child
       // draft, focus, notice or creation setter is transferred to the new tree.
       continueNavigation(
@@ -316,7 +330,7 @@ export function createPrivateProjectConversationScope({
           artifactId: null,
           selectedConversations: { [id]: conversation },
           interactions: {
-            [id]: prefs.interactions?.[id] === "history" ? "history" : "recent",
+            [id]: "hidden",
           },
         },
         intent,

@@ -113,9 +113,6 @@ async function setup(page: Page) {
   expect(bootstrap.ok()).toBe(true);
   expect((await bootstrap.json()).capabilities.runtime).toBe(false);
   await openWorkspaceDesk(page);
-  const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
-  if (await exit.isVisible()) await exit.click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "阅读 1.0.0" })
@@ -660,7 +657,7 @@ test("常见阅读格式走同一导入、选文标注和恢复流程，不隐�
     const body = page.locator(".reading-app:visible .reader-text");
     await expect(body).toContainText(format.text);
     const title = await page
-      .locator(".reading-app:visible > header h2")
+      .locator(".reader-toolbar h2")
       .innerText();
     await body.evaluate((root, expected) => {
       const nodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);

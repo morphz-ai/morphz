@@ -16,6 +16,11 @@ export function mountWriting({
   createEmptyOnOpen = true,
   editorInstanceId,
   saveDelayMs = 0,
+  initialDocumentId = null,
+  onActiveDocumentChange,
+  onOpenInLibrary,
+  onOpenReader,
+  onAssociateProject,
 } = {}) {
   const $ = (id) => root.getElementById(id);
   const lifetime = new AbortController();
@@ -40,6 +45,7 @@ export function mountWriting({
     unsaved = false;
   let navigation = false;
   let directory;
+  let pendingExternalOpenId = initialDocumentId || null;
   let revision = 0,
     composing = false,
     applying = false;
@@ -60,6 +66,34 @@ export function mountWriting({
     const node = $(id);
     node.textContent = value;
     node.dataset.tone = warning ? "warning" : "";
+  }
+
+  function activeDocumentSummary() {
+    if (!current || !current.revision) return null;
+    return {
+      id: current.id,
+      revision: current.revision,
+      title:
+        current.title || (title.value.trim() || "未命名文稿"),
+      ...(current.projectId ? { projectId: current.projectId } : {}),
+    };
+  }
+
+  function syncHostControls() {
+    const summary = activeDocumentSummary();
+    const canLink = Boolean(summary);
+    const hasAnyHostAction =
+      canLink &&
+      Boolean(onOpenInLibrary || onOpenReader || onAssociateProject);
+    const linksGroup = $("host-links");
+    if (linksGroup) linksGroup.hidden = !hasAnyHostAction;
+    const libBtn = $("open-in-library");
+    if (libBtn) libBtn.hidden = !canLink || !onOpenInLibrary;
+    const readerBtn = $("open-in-reader");
+    if (readerBtn) readerBtn.hidden = !canLink || !onOpenReader;
+    const assocBtn = $("associate-project");
+    if (assocBtn) assocBtn.hidden = !canLink || !onAssociateProject;
+    onActiveDocumentChange?.(summary);
   }
 
   function showSaved(message, warning = false) {
@@ -111,9 +145,14 @@ export function mountWriting({
             const firstSave = current.revision === 0;
             current.id = result.record.id;
             current.revision = result.record.revision;
+            current.title = result.record.title;
+            if (result.record.projectId) {
+              current.projectId = result.record.projectId;
+            }
             if (firstSave) await db.preference("active-document", current.id);
             blocked = null;
             showSaved(recovery ? "有待恢复草稿" : "已保存");
+            syncHostControls();
           }
         } catch (error) {
           unsaved = true;
@@ -189,7 +228,12 @@ export function mountWriting({
       stopReview();
       blocked = null;
       recovery = recovered;
-      current = { id: record.id, revision: record.revision };
+      current = {
+        id: record.id,
+        revision: record.revision,
+        title: record.title,
+        projectId: record.projectId,
+      };
       revision++;
       reviewResult = reviewError = lastAutomaticFocus = unseen = null;
       title.value = record.title === "未命名文稿" ? "" : record.title;
@@ -202,6 +246,7 @@ export function mountWriting({
       documentMetrics();
       renderEditor();
       renderReview();
+      syncHostControls();
       if (focus) editor.focus({ preventScroll: true });
       if (record.revision > 0)
         await db.preference("active-document", current.id);
@@ -287,7 +332,26 @@ export function mountWriting({
         time.dateTime = new Date(modified).toISOString();
         time.textContent = dateFormat.format(modified);
         time.title = new Date(modified).toLocaleString("zh-CN");
-        item.append(name, time);
+        if (entry.pinnedAt || entry.projectTitle) {
+          const main = document.createElement("span");
+          main.className = "library-item-main";
+          if (entry.pinnedAt) {
+            const pin = document.createElement("span");
+            pin.className = "library-item-pin";
+            pin.textContent = "置顶";
+            main.append(pin);
+          }
+          main.append(name);
+          if (entry.projectTitle) {
+            const projectTag = document.createElement("span");
+            projectTag.className = "library-item-project";
+            projectTag.textContent = entry.projectTitle;
+            main.append(projectTag);
+          }
+          item.append(main, time);
+        } else {
+          item.append(name, time);
+        }
         item.addEventListener("click", () =>
           withLibrary(async () => {
             if (entry.id === current?.id) {
@@ -886,6 +950,29 @@ export function mountWriting({
   $("documents").addEventListener("click", () => {
     if (loaded) void openLibrary();
   });
+  $("open-in-library")?.addEventListener("click", () => {
+    const doc = activeDocumentSummary();
+    if (!doc || !onOpenInLibrary) return;
+    void (async () => {
+      await flushSave();
+      const updated = activeDocumentSummary();
+      if (updated) onOpenInLibrary(updated);
+    })();
+  });
+  $("open-in-reader")?.addEventListener("click", () => {
+    const doc = activeDocumentSummary();
+    if (!doc || !onOpenReader) return;
+    void (async () => {
+      await flushSave();
+      const updated = activeDocumentSummary();
+      if (updated) onOpenReader(updated);
+    })();
+  });
+  $("associate-project")?.addEventListener("click", () => {
+    const doc = activeDocumentSummary();
+    if (!doc || !onAssociateProject) return;
+    onAssociateProject(doc);
+  });
   $("more-documents").addEventListener("click", () => void listDocuments());
   $("new-document").addEventListener(
     "click",
@@ -979,29 +1066,131 @@ export function mountWriting({
       }
       const activeId = await db.preference("active-document");
       const staged = await db.pendingDraft?.();
+      const requestedId = pendingExternalOpenId;
+      pendingExternalOpenId = null;
+      const requestedRecord = requestedId ? await db.read(requestedId) : null;
+      let activeRecord = null;
+      if (!requestedRecord && activeId) {
+        activeRecord = await db.read(activeId);
+        if (!activeRecord) {
+          await db.preference("active-document", null);
+        }
+      }
       const record =
+        requestedRecord ??
         (staged?.revision ? await db.read(staged.id) : null) ??
         (staged && !staged.revision
           ? { id: staged.id, title: "", revision: 0, text: "" }
           : null) ??
-        (activeId && (await db.read(activeId))) ??
+        activeRecord ??
         (createEmptyOnOpen
           ? await makeDocument()
           : { id: uuid(), title: "", revision: 0, text: "" });
       if (lifetime.signal.aborted) return;
-      await openDocument(record, { focus: false });
+      await openDocument(record, { focus: Boolean(requestedRecord) });
       loaded = true;
       refreshSettings();
-      void settings().then(loadModels, () =>
-        setStatus("writing-status", "写作服务暂未连接", true),
-      );
+      void settings().then(loadModels, () => {
+        /* 写作助手未连接时保持状态栏显示字数，点击设置或请求辅助时再提示。 */
+      });
     } catch {
       showSaved("无法打开文稿存储", true);
+    }
+  }
+  async function openDocumentById(id) {
+    if (!id) return false;
+    if (!loaded) {
+      pendingExternalOpenId = id;
+      return true;
+    }
+    if (current?.id === id && current.revision > 0) {
+      await refreshActive();
+      editor.focus({ preventScroll: true });
+      return true;
+    }
+    try {
+      await flushSave();
+      if (unsaved) return false;
+      const record = await db.read(id);
+      if (!record || lifetime.signal.aborted) return false;
+      await openDocument(record, { focus: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  async function refreshActive() {
+    if (
+      !loaded ||
+      !current ||
+      !current.revision ||
+      navigation ||
+      unsaved ||
+      savePromise ||
+      blocked ||
+      lifetime.signal.aborted
+    )
+      return;
+    const expectedId = current.id;
+    try {
+      const latest = await db.read(expectedId);
+      if (
+        lifetime.signal.aborted ||
+        !current ||
+        current.id !== expectedId ||
+        unsaved ||
+        savePromise ||
+        blocked
+      )
+        return;
+      if (!latest) {
+        showSaved("原资料已不可用，请导出或另存", true);
+        return;
+      }
+      const nextTitle = latest.title === "未命名文稿" ? "" : latest.title;
+      if (
+        latest.revision <= current.revision &&
+        title.value === nextTitle &&
+        editor.value === latest.text
+      ) {
+        if (latest.projectId && current.projectId !== latest.projectId) {
+          current.projectId = latest.projectId;
+          syncHostControls();
+        }
+        return;
+      }
+      const hadFocus = root.activeElement === editor;
+      const startSel = hadFocus ? editor.selectionStart : editor.value.length;
+      const endSel = hadFocus ? editor.selectionEnd : editor.value.length;
+      stopCompletion();
+      stopReview();
+      current.revision = latest.revision;
+      current.title = latest.title;
+      current.projectId = latest.projectId;
+      revision++;
+      title.value = nextTitle;
+      editor.value = latest.text;
+      if (hadFocus) {
+        const bound = latest.text.length;
+        editor.setSelectionRange(
+          Math.min(startSel, bound),
+          Math.min(endSel, bound),
+        );
+      }
+      documentMetrics();
+      renderEditor();
+      renderReview();
+      showSaved("已保存");
+      syncHostControls();
+    } catch {
+      // Transient refresh failures leave active editing untouched.
     }
   }
   void start();
   return {
     suspend,
+    openDocumentById,
+    refreshActive,
     close() {
       clearTimeout(searchDelay);
       lifetime.abort();

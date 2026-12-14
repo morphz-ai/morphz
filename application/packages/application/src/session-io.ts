@@ -657,7 +657,18 @@ export function workInputData(
           })),
         }
       : {}),
-    ...(input.directories?.length ? { directories: input.directories } : {}),
+    ...(input.directories?.length
+      ? {
+          directories: input.directories.map(
+            ({ grantId, name, path, access }) => ({
+              grantId,
+              name,
+              path,
+              access,
+            }),
+          ),
+        }
+      : {}),
     ...(input.artifactId
       ? {
           object: {

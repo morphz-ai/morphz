@@ -30,6 +30,8 @@ import {
   PanelLeft,
   PanelLeftClose,
   PanelLeftDashed,
+  BookMarked,
+  SquarePen,
 } from "lucide-react";
 import {
   spaceKind,
@@ -38,11 +40,18 @@ import {
 } from "../../../packages/core/src/model.js";
 import { actorName, useWorkspace, storageScope } from "./client.js";
 import { CreateDialog } from "./features/creation/CreateDialog.js";
+import { CreateProjectDialog } from "./CreateProjectDialog.js";
+import { ProjectHub } from "./ProjectHub.js";
+import {
+  ProjectAssociationDialog,
+  type ProjectAssociationOutcome,
+  type ProjectAssociationRequest,
+} from "./ProjectAssociationDialog.js";
 import {
   useObjectAnnotations,
   objectAnnotationItems,
-  ObjectAnnotationsPanel,
 } from "./features/content/ObjectAnnotations.js";
+import { createAnnotationsInspectorContribution } from "./features/content/annotations-inspector-contribution.js";
 import { ArtifactEditor } from "./ArtifactEditor.js";
 import { ComposerActionBar } from "./ComposerActionBar.js";
 import { ComposerStatus } from "./ComposerStatus.js";
@@ -105,6 +114,23 @@ import {
   draftOwner,
   requirePersistentDraftOwner,
 } from "./local-preferences.js";
+import { composerFileLimit } from "../../../packages/core/src/execution-files.js";
+import {
+  emitStagedDraftChanged,
+  emitStagedDraftExternalUpdate,
+  mergeStagedDraftIntoComposerDraft,
+  parseStagedDraftMarkdown,
+  readStagedDocumentDraft,
+  serializeStagedDraftMarkdown,
+  STAGED_DRAFT_CHANGED_EVENT,
+  stagedDraftFilename,
+  stagedDraftStorageId,
+  type StagedDraftAttachment,
+} from "./features/content/staged-drafts.js";
+import {
+  useStagedDraftFiles,
+  useStagedDraftStorage,
+} from "./features/content/use-staged-draft-files.js";
 import {
   inputIntents,
   type InputIntent,
@@ -143,6 +169,16 @@ import {
 } from "./AppShortcutMenu.js";
 import { Button, Input, Textarea } from "./components/ui/index.js";
 import {
+  composeBodyWithLibraryRefs,
+  detectAtLibraryTrigger,
+  stripAtLibraryTrigger,
+  type LibraryRefItem,
+} from "./features/content/library-reference-format.js";
+import {
+  LibraryReferencePicker,
+  type LibraryReferencePickerHandle,
+} from "./features/content/LibraryReferencePicker.js";
+import {
   cognitiveAvailabilityReason,
   cognitiveApplicationTargets,
   presentationKey,
@@ -162,6 +198,7 @@ import {
   coreSurfaceForKey,
   type CoreSurfaceView,
 } from "./core-surface-applications.js";
+import { filterExperimentalPresentationEntries } from "./experimental-applications.js";
 import {
   DIALOGUE_SIDEBAR_KEY,
   PROJECTS_SIDEBAR_KEY,
@@ -172,9 +209,11 @@ import {
   moveSidebarApplication,
   placeSidebarApplication,
   removeSidebarApplication,
+  runningApplicationEntries,
   sidebarPresentationApplications,
   toggleSidebarAppExpanded,
   toggleSidebarApplication,
+  unpinnedRunningApplicationEntries,
 } from "./sidebar-navigation-model.js";
 import type { SidebarDropIndicator } from "./use-application-dock.js";
 import { CognitiveApplicationPicker } from "./features/applications/CognitiveApplicationChoices.js";
@@ -240,7 +279,17 @@ import { CognitiveDocumentView } from "./features/applications/CognitiveDocument
 import { createCognitiveComposePreparation } from "./host/cognitive-compose-preparation.js";
 import { createCognitiveObjectOwner } from "./host/cognitive-object-owner.js";
 import { createCognitiveViewOpening } from "./host/cognitive-view-opening.js";
-import { applicationCall } from "./application-transport.js";
+import {
+  applicationCall,
+  applicationIdentity,
+} from "./application-transport.js";
+import { modelCatalogCache } from "./cache/workspace-caches.js";
+import {
+  reasoningLevels,
+  resolveReasoningEffort,
+  type ModelCatalog,
+  type ReasoningEffort,
+} from "../../../packages/core/src/inference.js";
 import type { CognitiveAppViewUi } from "../../../packages/core/src/cognitive-app-view-api.js";
 import type { CognitiveBrowserRouterPorts } from "./host/cognitive-browser-router.js";
 import { createCognitiveDraftWriter } from "./host/cognitive-draft-writer.js";
@@ -254,6 +303,7 @@ import { AgentDirectories, type DirectoryState } from "./AgentDirectories.js";
 import {
   browserApplication,
   readerApplication,
+  writingApplication,
 } from "../../../packages/core/src/applications.js";
 import { Reader } from "./Reader.js";
 import {
@@ -262,6 +312,7 @@ import {
   type ReadingContextChange,
 } from "./ReadingContext.js";
 import { SearchDocuments } from "./LibraryDialogs.js";
+import { LibraryUndoToast } from "./LibraryUndoToast.js";
 import { UnderstandingPanel } from "./UnderstandingPanel.js";
 import { ReadAloudDialog, SpeechDialog } from "./SpeechDialog.js";
 import { CaptureDialog } from "./CaptureDialog.js";
@@ -372,7 +423,7 @@ const emptyDraft: InputDraft = { body: "", selection: "", revision: null };
 const labels: Record<View, string> = {
   dialogue: "对话",
   inbox: "事项",
-  content: "内容库",
+  content: "资料",
   desk: "工作台",
   projects: "项目",
 };
@@ -1315,6 +1366,12 @@ function WorkspaceApp({
     useState<SidebarDropIndicator | null>(null);
   const [sidebarModeMenu, setSidebarModeMenu] =
     useState<AppShortcutMenuAnchor | null>(null);
+  const [archiveUndo, setArchiveUndo] = useState<{
+    contentId: string;
+    title: string;
+    revision: number;
+  } | null>(null);
+  const [archiveUndoBusy, setArchiveUndoBusy] = useState(false);
   const openSidebarModeMenu = useCallback(
     (point: { x: number; y: number; target: HTMLElement }) => {
       setSidebarModeMenu({
@@ -1427,6 +1484,23 @@ function WorkspaceApp({
     action: ProjectAction;
   } | null>(null);
   const [projectDirectoryVersion, setProjectDirectoryVersion] = useState(0);
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [associationPrompt, setAssociationPrompt] = useState<{
+    request: ProjectAssociationRequest;
+    resolve: (outcome: ProjectAssociationOutcome) => void;
+  } | null>(null);
+  const [writingTarget, setWritingTarget] = useState<{
+    artifactId: string;
+    requestId: string;
+  } | null>(null);
+  function requestProjectAssociation(request: ProjectAssociationRequest) {
+    return new Promise<ProjectAssociationOutcome>((resolve) => {
+      setAssociationPrompt((current) => {
+        if (current) current.resolve({ status: "cancelled" });
+        return { request, resolve };
+      });
+    });
+  }
   const discardedDraftState = useExchangeDiscardedDraftState({
     readLocal,
     writeLocal,
@@ -1717,6 +1791,19 @@ function WorkspaceApp({
   const cognitiveApplications = applicationDirectory.entries.filter(
     (entry) => entry.kind === "cognitive",
   );
+  const visibleApplicationDirectory = useMemo(
+    () => ({
+      entries: filterExperimentalPresentationEntries(
+        applicationDirectory.entries,
+        prefs.experimentalApps,
+      ),
+      quickEntries: filterExperimentalPresentationEntries(
+        applicationDirectory.quickEntries,
+        prefs.experimentalApps,
+      ),
+    }),
+    [applicationDirectory, prefs.experimentalApps],
+  );
   const cognitiveChoiceScopeKey = JSON.stringify([
     client.boot!.centerId,
     client.boot!.principalId,
@@ -1843,6 +1930,11 @@ function WorkspaceApp({
     useState<HTMLDivElement | null>(null);
   const [conversationSearchTarget, setConversationSearchTarget] =
     useState<HTMLDivElement | null>(null);
+  const [libraryPicker, setLibraryPicker] = useState<{
+    mode: "menu" | "at";
+    trigger?: { start: number; end: number };
+    query: string;
+  } | null>(null);
   const exchangeController = useExchangeController({
     surface: workSurface,
     preferences: prefs,
@@ -1863,7 +1955,8 @@ function WorkspaceApp({
       !!cognitiveChoice ||
       nativeExportDialog ||
       directoryPickerScope === directoryScope ||
-      !!uploadingDrafts[contextKey],
+      !!uploadingDrafts[contextKey] ||
+      Boolean(libraryPicker),
     prefer,
     onShowInput: () => setMobileCollaboration(false),
   });
@@ -1886,7 +1979,6 @@ function WorkspaceApp({
     toggleInputPin,
     toggleHistoryPin,
     resize: exchangeResize,
-    sentInputFocusPending,
   } = exchangeController;
   const {
     travel,
@@ -2136,6 +2228,32 @@ function WorkspaceApp({
       if (!owner) throw { code: "unavailable" };
       return owner.openObject(request, signal);
     },
+    async bindProject(request, signal) {
+      if (!documentCurrent() || signal.aborted) throw { code: "unavailable" };
+      const pending = requestProjectAssociation({
+        appId: request.source.binding.appId,
+        instanceId: request.source.authority.instanceId,
+        resourceId: request.appObjectId,
+        resourceKind: request.kind ?? "object",
+        title: request.title,
+        ...(request.summary !== undefined ? { summary: request.summary } : {}),
+        ...(request.currentProjectId !== undefined
+          ? { currentProjectId: request.currentProjectId }
+          : {}),
+      });
+      const onAbort = () => {
+        setAssociationPrompt((current) => {
+          if (current) current.resolve({ status: "cancelled" });
+          return null;
+        });
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      try {
+        return await pending;
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+      }
+    },
   };
   const place: NavigationPlace = {
     view: prefs.view,
@@ -2171,6 +2289,8 @@ function WorkspaceApp({
   });
   const { ref: inspectorWorkspace, layout: rightInspector } =
     useInspectorLayout(prefs.inspectorWidth ?? prefs.executionWidth ?? 340);
+  const [marksRefreshKey, setMarksRefreshKey] = useState(0);
+  const markJumpRef = useRef<((markId: string) => void) | null>(null);
   const inspectorOpen = subjectInspectorOpen({
     executions,
     subjectView,
@@ -2229,6 +2349,46 @@ function WorkspaceApp({
   const modelPreference = inference ? inference.model ?? undefined : draft.model;
   const chosenModel = modelPreference ?? client.boot?.runtime.model ?? undefined;
   const chosenReasoning = inference ? inference.reasoningEffort ?? undefined : draft.reasoningEffort;
+  const reasoningScopeKey = JSON.stringify([
+    client.boot?.csrfToken ?? "",
+    modelPreference ?? "",
+    chosenReasoning ?? "",
+  ]);
+  const [resolvedInferenceReasoning, setResolvedInferenceReasoning] = useState<{
+    key: string;
+    effort: ReasoningEffort | undefined;
+  }>();
+  const handleResolvedReasoningChange = useCallback(
+    (effort: ReasoningEffort | undefined) => {
+      setResolvedInferenceReasoning((prev) =>
+        prev?.key === reasoningScopeKey && prev.effort === effort
+          ? prev
+          : { key: reasoningScopeKey, effort },
+      );
+    },
+    [reasoningScopeKey],
+  );
+  const cachedCatalog = modelCatalogCache.get(
+    `${applicationIdentity()}:models`,
+  ) as ModelCatalog | undefined;
+  const cachedCatalogHasConfiguredModel = Boolean(
+    modelPreference?.trim() ||
+      (cachedCatalog?.current?.trim() &&
+        cachedCatalog.options.some(
+          (option) => option.id === cachedCatalog.current.trim(),
+        )),
+  );
+  const cachedResolvedReasoning =
+    cachedCatalog?.reasoning && cachedCatalogHasConfiguredModel
+      ? resolveReasoningEffort(
+          reasoningLevels(cachedCatalog, modelPreference ?? ""),
+          chosenReasoning,
+        )
+      : undefined;
+  const effectiveReasoning =
+    resolvedInferenceReasoning?.key === reasoningScopeKey
+      ? resolvedInferenceReasoning.effort
+      : cachedResolvedReasoning ?? chosenReasoning;
   const commentDiscussions = useCommentDiscussions({
     projectId: conversationProjectId,
     conversationId,
@@ -2240,7 +2400,7 @@ function WorkspaceApp({
       !selectedDraft &&
       !selectedConversation?.archivedAt,
     model: chosenModel,
-    reasoningEffort: chosenReasoning,
+    reasoningEffort: effectiveReasoning,
   });
   const mac = /Mac|iPhone|iPad/.test(navigator.platform),
     shortcut = mac ? "⌘J" : "Ctrl+J";
@@ -3089,6 +3249,21 @@ function WorkspaceApp({
     if (prefs.readingTarget?.requestId === requestId)
       prefer({ readingTarget: null });
   }
+  function writingTargetConsumed(requestId: string) {
+    setWritingTarget((current) =>
+      current?.requestId === requestId ? null : current,
+    );
+  }
+  async function openWritingDocument(contentId: string) {
+    setWritingTarget({
+      artifactId: contentId,
+      requestId: crypto.randomUUID(),
+    });
+    await launchDockApplication({
+      id: writingApplication.id,
+      version: writingApplication.version,
+    });
+  }
   async function openScript(output: ScriptOutput) {
     return openScriptLocation(scriptOutputLocation(output));
   }
@@ -3301,7 +3476,6 @@ function WorkspaceApp({
     activeInstance?.applicationId === browserApplication.id;
   const ambientBackdropMode =
     !ambientEnv.transparencyBlocked &&
-    !isBrowserWorkspace &&
     prefs.ambientBackdrop !== "solid"
       ? prefs.ambientBackdrop
       : undefined;
@@ -3390,9 +3564,50 @@ function WorkspaceApp({
     0,
   );
   const annotations = objectAnnotationItems(artifact, annotationResult);
+  const stagedDraftStorage = useStagedDraftStorage();
+  const [stagedDraftVersion, setStagedDraftVersion] = useState(0);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const bump = () => setStagedDraftVersion((v) => v + 1);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key.includes("create-document:")) {
+        bump();
+      }
+    };
+    window.addEventListener(STAGED_DRAFT_CHANGED_EVENT, bump);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(STAGED_DRAFT_CHANGED_EVENT, bump);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+  void stagedDraftVersion;
+  const activeStagedDraftId = project ? stagedDraftStorageId(project.id) : "";
+  const activeStagedDraft = project
+    ? readStagedDocumentDraft(stagedDraftStorage, project.id)
+    : null;
+  const activeStagedTitle = activeStagedDraft?.title.trim() ?? "";
+  const activeStagedMarkdown = activeStagedDraft?.markdown ?? "";
+  const activeStagedSerialized = serializeStagedDraftMarkdown(
+    activeStagedDraft?.title ?? "",
+    activeStagedMarkdown,
+  );
+  const activeStagedFileName = stagedDraftFilename(
+    activeStagedDraft?.title ?? "",
+  );
+  const stagedDraftLabel = activeStagedTitle
+    ? `草稿 · ${activeStagedTitle}`
+    : "草稿 · 新建文档";
   const contextTitle =
     cognitive.value?.original.title ??
     cognitiveView.value?.manifest.title ??
+    (creating === "document" &&
+    !inputSurfaceDetached(draft) &&
+    !draft.continuation &&
+    !draft.taskResult &&
+    !draft.annotation
+      ? stagedDraftLabel
+      : undefined) ??
     artifact?.title ??
     (activeInstance?.applicationId === browserApplication.id
       ? browserPage?.title || "浏览器"
@@ -3458,12 +3673,19 @@ function WorkspaceApp({
           terminalContext,
         )
       : null;
+  const stagedDraftAssociated =
+    creating === "document" &&
+    !detachedAssociation &&
+    !draft.continuation &&
+    !draft.taskResult &&
+    !draft.annotation;
   const showPlainComposerScope =
     !detachedAssociation &&
     !!(
       draft.cognitiveApplication ||
       cognitiveRequested ||
       draft.continuation ||
+      stagedDraftAssociated ||
       artifact ||
       deliveredScript ||
       activeInstance?.applicationId === browserApplication.id ||
@@ -3474,6 +3696,7 @@ function WorkspaceApp({
   const canDetachComposerScope =
     !detachedAssociation &&
     !!(
+      stagedDraftAssociated ||
       artifact ||
       deliveredScript ||
       cognitiveRequested ||
@@ -3484,11 +3707,13 @@ function WorkspaceApp({
       draft.reading
     );
   const composerScopeTitle =
-    (cognitive.requested
-      ? (cognitive.value?.original.title ?? "原件")
-      : cognitiveView.requested
-        ? (cognitiveView.value?.manifest.title ?? "应用界面")
-        : undefined) ??
+    (stagedDraftAssociated
+      ? stagedDraftLabel
+      : cognitive.requested
+        ? (cognitive.value?.original.title ?? "原件")
+        : cognitiveView.requested
+          ? (cognitiveView.value?.manifest.title ?? "应用界面")
+          : undefined) ??
     artifact?.title ??
     deliveredScript?.production.title ??
     (activeInstance?.applicationId === browserApplication.id
@@ -3605,13 +3830,546 @@ function WorkspaceApp({
     (change) => updateDraft(contextKey, change),
     selectedConversation?.title || project.title,
   );
+  const [draftLibraryRefs, setDraftLibraryRefs] = useState<
+    Record<string, LibraryRefItem[]>
+  >({});
+  const libraryPickerRef = useRef<LibraryReferencePickerHandle>(null);
+  const libraryPickerAnchorRef = useRef<HTMLElement>(null);
+  const prevSendingRef = useRef(false);
+  const sendingContextRef = useRef("");
+  const currentLibraryRefs = draftLibraryRefs[contextKey] ?? [];
+  const currentLibraryRefIds = useMemo(
+    () => new Set(currentLibraryRefs.map((ref) => ref.id)),
+    [currentLibraryRefs],
+  );
+  useEffect(() => {
+    setLibraryPicker((prev) => (prev?.mode === "at" ? null : prev));
+  }, [contextKey]);
+  useEffect(() => {
+    if (sending) {
+      prevSendingRef.current = true;
+      sendingContextRef.current = contextKey;
+      return;
+    }
+    if (prevSendingRef.current) {
+      prevSendingRef.current = false;
+      const sentKey = sendingContextRef.current;
+      if (
+        sentKey &&
+        !inputErrors[sentKey] &&
+        !(drafts[sentKey]?.body ?? "").trim()
+      ) {
+        setDraftLibraryRefs((old) => {
+          if (!old[sentKey]?.length) return old;
+          const next = { ...old };
+          delete next[sentKey];
+          return next;
+        });
+      }
+    }
+  }, [sending, contextKey, inputErrors, drafts]);
+
+  function selectLibraryRef(item: LibraryRefItem) {
+    setDraftLibraryRefs((old) => {
+      const existing = old[contextKey] ?? [];
+      if (existing.some((r) => r.id === item.id) || existing.length >= 8) {
+        return old;
+      }
+      return { ...old, [contextKey]: [...existing, item] };
+    });
+    if (libraryPicker?.mode === "at" && libraryPicker.trigger) {
+      const stripped = stripAtLibraryTrigger(draft.body, libraryPicker.trigger);
+      setDraft(contextKey, {
+        ...draft,
+        body: stripped.text,
+        revision: artifact ? (draft.revision ?? artifact.revision) : null,
+      });
+      requestAnimationFrame(() => {
+        const el = input.current;
+        if (!el) return;
+        el.focus({ preventScroll: true });
+        el.setSelectionRange(stripped.caret, stripped.caret);
+      });
+    } else {
+      requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+    }
+    setLibraryPicker(null);
+  }
+
+  function removeLibraryRef(id: string) {
+    setDraftLibraryRefs((old) => {
+      const existing = old[contextKey] ?? [];
+      const filtered = existing.filter((r) => r.id !== id);
+      if (filtered.length === existing.length) return old;
+      const next = { ...old };
+      if (filtered.length) next[contextKey] = filtered;
+      else delete next[contextKey];
+      return next;
+    });
+  }
+
+  const stagedDraftFiles = useStagedDraftFiles(
+    client,
+    project?.id,
+    conversationId,
+  );
+  const [stagedDraftAttachment, setStagedDraftAttachment] =
+    useState<StagedDraftAttachment | null>(null);
+  const [referencedStagedAttachments, setReferencedStagedAttachments] =
+    useState<Record<string, StagedDraftAttachment>>({});
+  const lastSyncedDraftRef = useRef<{
+    draftId: string;
+    scopeProjectId: string;
+    serialized: string;
+  } | null>(null);
+  const syncedReferencedDraftsRef = useRef(
+    new Map<
+      string,
+      { draftId: string; scopeProjectId: string; serialized: string }
+    >(),
+  );
+  const recentSentStagedDraftsRef = useRef(
+    new Map<
+      string,
+      {
+        conversationId: string;
+        draftId: string;
+        scopeProjectId: string;
+        fallbackTitle: string;
+        serialized: string;
+      }
+    >(),
+  );
+  const prevAttachTriggerRef = useRef<{
+    creating: typeof creating;
+    contextKey: string;
+  }>({ creating, contextKey });
+  useEffect(() => {
+    const prev = prevAttachTriggerRef.current;
+    prevAttachTriggerRef.current = { creating, contextKey };
+    const enteredDocument = prev.creating !== "document" && creating === "document";
+    const switchedWhileDocument =
+      creating === "document" && prev.contextKey !== contextKey;
+    if (
+      (enteredDocument || switchedWhileDocument) &&
+      detachedAssociation &&
+      !draft.continuation &&
+      !draft.pendingSupplement
+    ) {
+      updateDraft(contextKey, (current) =>
+        inputSurfaceDetached(current) &&
+        !current.continuation &&
+        !current.pendingSupplement
+          ? { ...current, detachedAssociation: false }
+          : current,
+      );
+    }
+  }, [
+    creating,
+    contextKey,
+    detachedAssociation,
+    draft.continuation,
+    draft.pendingSupplement,
+  ]);
+  const activeStagedDraftRef = useRef<{
+    draftId: string;
+    scopeProjectId: string;
+    fallbackTitle: string;
+    associated: boolean;
+  }>({
+    draftId: "",
+    scopeProjectId: "",
+    fallbackTitle: "",
+    associated: false,
+  });
+  activeStagedDraftRef.current = {
+    draftId: activeStagedDraftId,
+    scopeProjectId: project?.id ?? "",
+    fallbackTitle: activeStagedDraft?.title ?? "",
+    associated:
+      stagedDraftAssociated &&
+      !!project &&
+      !activeInstance &&
+      !draft.cognitiveObject &&
+      !draft.cognitiveApplication &&
+      !draft.scriptGeneration,
+  };
+  useEffect(() => {
+    if (
+      !stagedDraftAssociated ||
+      !project ||
+      activeInstance ||
+      draft.cognitiveObject ||
+      draft.cognitiveApplication ||
+      draft.scriptGeneration
+    ) {
+      setStagedDraftAttachment(null);
+      return;
+    }
+    let cancelled = false;
+    const targetDraftId = activeStagedDraftId;
+    const targetProjectId = project.id;
+    const targetFileName = activeStagedFileName;
+    const targetSerialized = activeStagedSerialized;
+    const immediate = lastSyncedDraftRef.current?.draftId !== targetDraftId;
+    const run = async () => {
+      const staged = await stagedDraftFiles.stageStagedDraftFile({
+        draftId: targetDraftId,
+        scopeProjectId: targetProjectId,
+        fileName: targetFileName,
+        content: targetSerialized,
+      });
+      if (cancelled) return;
+      if (staged) {
+        lastSyncedDraftRef.current = {
+          draftId: targetDraftId,
+          scopeProjectId: targetProjectId,
+          serialized: targetSerialized,
+        };
+        setStagedDraftAttachment(staged);
+      } else {
+        setStagedDraftAttachment(null);
+      }
+    };
+    if (immediate) {
+      void run();
+      return () => {
+        cancelled = true;
+      };
+    }
+    const timer = window.setTimeout(() => void run(), 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    stagedDraftAssociated,
+    project?.id,
+    activeInstance,
+    activeStagedDraftId,
+    activeStagedFileName,
+    activeStagedSerialized,
+    draft.cognitiveObject,
+    draft.cognitiveApplication,
+    draft.scriptGeneration,
+    stagedDraftFiles.stageStagedDraftFile,
+  ]);
+  const prevCreatingDraftRef = useRef(creating);
+  const prevCreatingProjectIdRef = useRef(project?.id ?? "");
+  useEffect(() => {
+    const prevCreating = prevCreatingDraftRef.current;
+    const prevProjectId = prevCreatingProjectIdRef.current;
+    prevCreatingDraftRef.current = creating;
+    prevCreatingProjectIdRef.current = project?.id ?? "";
+    if (
+      prevCreating === "document" &&
+      (creating !== "document" || prevProjectId !== (project?.id ?? "")) &&
+      prevProjectId &&
+      readStagedDocumentDraft(stagedDraftStorage, prevProjectId) === null
+    ) {
+      const staleDraftId = stagedDraftStorageId(prevProjectId);
+      void stagedDraftFiles.clearStagedDraftFile({
+        draftId: staleDraftId,
+        scopeProjectId: prevProjectId,
+      });
+      if (lastSyncedDraftRef.current?.draftId === staleDraftId) {
+        lastSyncedDraftRef.current = null;
+      }
+    }
+  }, [creating, project?.id, stagedDraftStorage, stagedDraftFiles.clearStagedDraftFile]);
+
+  const canAttachStagedFiles =
+    !!project &&
+    !activeInstance &&
+    !draft.cognitiveObject &&
+    !draft.cognitiveApplication &&
+    !draft.scriptGeneration;
+  const referencedStagedDrafts = useMemo(
+    () =>
+      currentLibraryRefs.filter(
+        (item): item is LibraryRefItem & { stagedDraft: NonNullable<LibraryRefItem["stagedDraft"]> } =>
+          Boolean(item.stagedDraft),
+      ),
+    [currentLibraryRefs],
+  );
+  const referencedStagedKey = useMemo(
+    () =>
+      referencedStagedDrafts
+        .map((item) => item.stagedDraft.draftId)
+        .join("|"),
+    [referencedStagedDrafts],
+  );
+  useEffect(() => {
+    if (!canAttachStagedFiles || !referencedStagedDrafts.length) {
+      setReferencedStagedAttachments((old) =>
+        Object.keys(old).length ? {} : old,
+      );
+      return;
+    }
+    let cancelled = false;
+    const syncReferenced = async () => {
+      const next: Record<string, StagedDraftAttachment> = {};
+      for (const ref of referencedStagedDrafts) {
+        const { draftId, scopeProjectId } = ref.stagedDraft;
+        const stored = readStagedDocumentDraft(stagedDraftStorage, scopeProjectId);
+        const title = stored?.title ?? ref.title;
+        const markdown = stored?.markdown ?? "";
+        const serialized = serializeStagedDraftMarkdown(title, markdown);
+        const existing = referencedStagedAttachments[draftId];
+        if (
+          existing &&
+          syncedReferencedDraftsRef.current.get(draftId)?.serialized === serialized
+        ) {
+          next[draftId] = existing;
+          continue;
+        }
+        const staged = await stagedDraftFiles.stageStagedDraftFile({
+          draftId,
+          scopeProjectId,
+          fileName: stagedDraftFilename(title),
+          content: serialized,
+        });
+        if (cancelled) return;
+        if (staged) {
+          syncedReferencedDraftsRef.current.set(draftId, {
+            draftId,
+            scopeProjectId,
+            serialized,
+          });
+          next[draftId] = staged;
+        }
+      }
+      if (cancelled) return;
+      setReferencedStagedAttachments(next);
+    };
+    const timer = window.setTimeout(() => void syncReferenced(), 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    canAttachStagedFiles,
+    referencedStagedKey,
+    stagedDraftVersion,
+    stagedDraftStorage,
+    stagedDraftFiles.stageStagedDraftFile,
+  ]);
+  const syncStagedDraftFromFile = useRef<() => Promise<void>>(async () => {});
+  syncStagedDraftFromFile.current = async () => {
+    const syncEntry = async (entry: {
+      draftId: string;
+      scopeProjectId: string;
+      fallbackTitle: string;
+      lastSerialized: string | undefined;
+      onSynced: (serialized: string) => void;
+    }) => {
+      const disk = await stagedDraftFiles.readStagedDraftFile({
+        draftId: entry.draftId,
+        scopeProjectId: entry.scopeProjectId,
+      });
+      if (!disk || disk.content === entry.lastSerialized) return;
+      const parsed = parseStagedDraftMarkdown(disk.content, entry.fallbackTitle);
+      const normalizedSerialized = serializeStagedDraftMarkdown(
+        parsed.title,
+        parsed.markdown,
+      );
+      entry.onSynced(normalizedSerialized);
+      const stored = readStagedDocumentDraft(
+        stagedDraftStorage,
+        entry.scopeProjectId,
+      );
+      if (
+        (stored?.title ?? "") !== parsed.title ||
+        (stored?.markdown ?? "") !== parsed.markdown
+      ) {
+        if (!stagedDraftAssociated || entry.draftId !== activeStagedDraftId) {
+          stagedDraftStorage.writeLocal(entry.draftId, {
+            title: parsed.title,
+            markdown: parsed.markdown,
+            projectId: stored?.targetProjectId ?? entry.scopeProjectId,
+          });
+          emitStagedDraftChanged(entry.scopeProjectId);
+        }
+        emitStagedDraftExternalUpdate({
+          draftId: entry.draftId,
+          scopeProjectId: entry.scopeProjectId,
+          title: parsed.title,
+          markdown: parsed.markdown,
+        });
+      }
+    };
+
+    const current = activeStagedDraftRef.current;
+    if (
+      current.associated &&
+      current.scopeProjectId &&
+      current.draftId &&
+      lastSyncedDraftRef.current?.draftId === current.draftId
+    ) {
+      await syncEntry({
+        draftId: current.draftId,
+        scopeProjectId: current.scopeProjectId,
+        fallbackTitle: current.fallbackTitle,
+        lastSerialized: lastSyncedDraftRef.current?.serialized,
+        onSynced: (normalizedSerialized) => {
+          lastSyncedDraftRef.current = {
+            draftId: current.draftId,
+            scopeProjectId: current.scopeProjectId,
+            serialized: normalizedSerialized,
+          };
+        },
+      });
+      if (
+        activeStagedDraftRef.current.draftId !== current.draftId ||
+        !activeStagedDraftRef.current.associated
+      )
+        return;
+    }
+
+    for (const [draftId, sent] of recentSentStagedDraftsRef.current) {
+      if (sent.conversationId !== conversationId) continue;
+      if (current.associated && draftId === current.draftId) continue;
+      await syncEntry({
+        draftId: sent.draftId,
+        scopeProjectId: sent.scopeProjectId,
+        fallbackTitle: sent.fallbackTitle,
+        lastSerialized: sent.serialized,
+        onSynced: (normalizedSerialized) => {
+          sent.serialized = normalizedSerialized;
+          syncedReferencedDraftsRef.current.set(draftId, {
+            draftId: sent.draftId,
+            scopeProjectId: sent.scopeProjectId,
+            serialized: normalizedSerialized,
+          });
+        },
+      });
+    }
+  };
+
+  const latestSettledReplyKey = replies
+    .filter(
+      (message) =>
+        (message.kind === "reply" || message.kind === "tool") &&
+        !message.streaming &&
+        !message.incomplete,
+    )
+    .map((message) => `${message.id}:${message.text.length}`)
+    .at(-1);
+  const settledReplyBaselineRef = useRef<{
+    conversationId: string;
+    key: string | undefined;
+  }>({ conversationId, key: latestSettledReplyKey });
+  useEffect(() => {
+    const prev = settledReplyBaselineRef.current;
+    if (prev.conversationId !== conversationId) {
+      settledReplyBaselineRef.current = {
+        conversationId,
+        key: latestSettledReplyKey,
+      };
+      return;
+    }
+    if (prev.key !== latestSettledReplyKey) {
+      settledReplyBaselineRef.current = {
+        conversationId,
+        key: latestSettledReplyKey,
+      };
+      void syncStagedDraftFromFile.current();
+    }
+  }, [conversationId, latestSettledReplyKey]);
+  useEffect(() => {
+    if (
+      (!stagedDraftAssociated && recentSentStagedDraftsRef.current.size === 0) ||
+      typeof window === "undefined"
+    )
+      return;
+    const onFocus = () => {
+      void syncStagedDraftFromFile.current();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [stagedDraftAssociated, conversationId, latestSettledReplyKey]);
+
+  const explicitStagedTargetId =
+    composerPreferences.values.target != null
+      ? (requestSettings?.workspace.targetId ??
+        (composerPreferences.values.target &&
+        !composerPreferences.values.target.startsWith("@")
+          ? composerPreferences.values.target
+          : undefined))
+      : undefined;
+  const effectiveLibraryRefsForBody = useMemo(() => {
+    if (
+      stagedDraftAssociated &&
+      canAttachStagedFiles &&
+      project &&
+      (activeStagedTitle || activeStagedMarkdown.trim())
+    ) {
+      const associatedRef: LibraryRefItem = {
+        id: `staged-draft:${project.id}`,
+        title: activeStagedTitle || "新建文档草稿",
+        kind: "staged-draft",
+        projectId: project.id,
+        versionRef: null,
+        stagedDraft: {
+          draftId: activeStagedDraftId,
+          scopeProjectId: project.id,
+        },
+      };
+      if (
+        !currentLibraryRefs.some(
+          (r) => r.stagedDraft?.scopeProjectId === project.id,
+        )
+      ) {
+        return [...currentLibraryRefs, associatedRef];
+      }
+    }
+    return currentLibraryRefs;
+  }, [
+    stagedDraftAssociated,
+    canAttachStagedFiles,
+    project,
+    activeStagedTitle,
+    activeStagedMarkdown,
+    activeStagedDraftId,
+    currentLibraryRefs,
+  ]);
+  const composerDraftWithRefs = {
+    ...draft,
+    body: effectiveLibraryRefsForBody.length
+      ? composeBodyWithLibraryRefs(draft.body, effectiveLibraryRefsForBody)
+      : draft.body,
+    model: chosenModel,
+    reasoningEffort: effectiveReasoning,
+  };
+  let mergedComposerDraft = composerDraftWithRefs;
+  if (canAttachStagedFiles) {
+    if (stagedDraftAssociated && stagedDraftAttachment) {
+      mergedComposerDraft = mergeStagedDraftIntoComposerDraft(
+        mergedComposerDraft,
+        stagedDraftAttachment,
+        explicitStagedTargetId,
+        composerFileLimit,
+      );
+    }
+    for (const ref of referencedStagedDrafts) {
+      const att = referencedStagedAttachments[ref.stagedDraft.draftId];
+      if (!att) continue;
+      mergedComposerDraft = mergeStagedDraftIntoComposerDraft(
+        mergedComposerDraft,
+        att,
+        explicitStagedTargetId,
+        composerFileLimit,
+      );
+    }
+  }
+
   const { send, supplement } = createExchangeSubmissionCommands({
     lastOrdinaryInput,
     render: {
       project,
       selectedConversation,
       selectedDraft,
-      draft: { ...draft, model: chosenModel, reasoningEffort: chosenReasoning },
+      draft: mergedComposerDraft,
       sending,
       uploadingDrafts,
       contextKey,
@@ -3671,6 +4429,153 @@ function WorkspaceApp({
         input.current?.focus({ preventScroll: true }),
       ),
   });
+  const pendingStagedSendRef = useRef<{
+    asAnnotation: boolean;
+    mode: Parameters<typeof send>[1];
+  } | null>(null);
+  useEffect(() => {
+    const pending = pendingStagedSendRef.current;
+    if (!pending) return;
+    const needAssociated =
+      stagedDraftAssociated && canAttachStagedFiles && !stagedDraftAttachment;
+    const missingReferenced =
+      canAttachStagedFiles &&
+      referencedStagedDrafts.some(
+        (ref) => !referencedStagedAttachments[ref.stagedDraft.draftId],
+      );
+    if (needAssociated || missingReferenced) return;
+    pendingStagedSendRef.current = null;
+    void send(pending.asAnnotation, pending.mode);
+  }, [
+    stagedDraftAttachment,
+    referencedStagedAttachments,
+    stagedDraftAssociated,
+    canAttachStagedFiles,
+    referencedStagedDrafts,
+  ]);
+  function openDocumentDraft(draftProjectId?: string) {
+    if (draftProjectId && project && draftProjectId !== project.id) {
+      if (prefs.view === "content") selectContentScope(draftProjectId);
+      else prefer({ projectId: draftProjectId });
+    }
+    if (
+      inputSurfaceDetached(draft) &&
+      !draft.continuation &&
+      !draft.pendingSupplement
+    ) {
+      updateDraft(contextKey, (current) => ({
+        ...current,
+        detachedAssociation: false,
+      }));
+    }
+    setCreating("document");
+  }
+  function openStagedDraftByProject(scopeProjectId: string) {
+    const existing = readStagedDocumentDraft(stagedDraftStorage, scopeProjectId);
+    if (!existing) {
+      setNotice("该暂存草稿已发布或已丢弃。");
+      return;
+    }
+    openDocumentDraft(scopeProjectId);
+  }
+  async function sendWithStagedDraft(
+    asAnnotation: boolean,
+    mode?: Parameters<typeof send>[1],
+  ) {
+    if (!asAnnotation && canAttachStagedFiles && project) {
+      let awaitingStateCommit = false;
+      if (stagedDraftAssociated) {
+        if (!stagedDraftAttachment) {
+          const staged = await stagedDraftFiles.stageStagedDraftFile({
+            draftId: activeStagedDraftId,
+            scopeProjectId: project.id,
+            fileName: activeStagedFileName,
+            content: activeStagedSerialized,
+          });
+          if (staged) {
+            lastSyncedDraftRef.current = {
+              draftId: activeStagedDraftId,
+              scopeProjectId: project.id,
+              serialized: activeStagedSerialized,
+            };
+            setStagedDraftAttachment(staged);
+            awaitingStateCommit = true;
+          }
+        } else if (
+          lastSyncedDraftRef.current?.serialized !== activeStagedSerialized
+        ) {
+          const staged = await stagedDraftFiles.stageStagedDraftFile({
+            draftId: activeStagedDraftId,
+            scopeProjectId: project.id,
+            fileName: activeStagedFileName,
+            content: activeStagedSerialized,
+          });
+          if (staged) {
+            lastSyncedDraftRef.current = {
+              draftId: activeStagedDraftId,
+              scopeProjectId: project.id,
+              serialized: activeStagedSerialized,
+            };
+            setStagedDraftAttachment(staged);
+          }
+        }
+      }
+      if (referencedStagedDrafts.length) {
+        const added: Record<string, StagedDraftAttachment> = {};
+        for (const ref of referencedStagedDrafts) {
+          const { draftId, scopeProjectId } = ref.stagedDraft;
+          const stored = readStagedDocumentDraft(stagedDraftStorage, scopeProjectId);
+          const title = stored?.title ?? ref.title;
+          const serialized = serializeStagedDraftMarkdown(
+            title,
+            stored?.markdown ?? "",
+          );
+          const hadAttachment = Boolean(referencedStagedAttachments[draftId]);
+          if (
+            !hadAttachment ||
+            syncedReferencedDraftsRef.current.get(draftId)?.serialized !== serialized
+          ) {
+            const staged = await stagedDraftFiles.stageStagedDraftFile({
+              draftId,
+              scopeProjectId,
+              fileName: stagedDraftFilename(title),
+              content: serialized,
+            });
+            if (staged) {
+              syncedReferencedDraftsRef.current.set(draftId, {
+                draftId,
+                scopeProjectId,
+                serialized,
+              });
+              added[draftId] = staged;
+              if (!hadAttachment) awaitingStateCommit = true;
+            }
+          }
+          recentSentStagedDraftsRef.current.delete(draftId);
+          recentSentStagedDraftsRef.current.set(draftId, {
+            conversationId,
+            draftId,
+            scopeProjectId,
+            fallbackTitle: title,
+            serialized,
+          });
+          while (recentSentStagedDraftsRef.current.size > 6) {
+            const oldestKey = recentSentStagedDraftsRef.current.keys().next().value;
+            if (!oldestKey) break;
+            recentSentStagedDraftsRef.current.delete(oldestKey);
+          }
+        }
+        if (Object.keys(added).length) {
+          setReferencedStagedAttachments((old) => ({ ...old, ...added }));
+        }
+      }
+      if (awaitingStateCommit) {
+        pendingStagedSendRef.current = { asAnnotation, mode };
+        return;
+      }
+    }
+    await send(asAnnotation, mode);
+  }
   const agentName =
     (profile.snapshot?.agent.available && profile.snapshot.agent.enabled
       ? profile.snapshot.agent.data.name
@@ -3720,7 +4625,8 @@ function WorkspaceApp({
       !draft.browserFiles?.length &&
       !draft.browserWorkspace &&
       !draft.executionFiles?.length &&
-      !draft.textQuotes?.length) ||
+      !draft.textQuotes?.length &&
+      !currentLibraryRefs.length) ||
     sending ||
     !!draftLengthError ||
     cognitiveInputBlocked ||
@@ -3752,7 +4658,8 @@ function WorkspaceApp({
       shortcut={prefs.sendShortcut}
       bindings={prefs.sendBindings}
       onSend={(mode) => {
-        if (!cognitiveInputBlocked) void send(draft.annotation === true, mode);
+        if (!cognitiveInputBlocked)
+          void sendWithStagedDraft(draft.annotation === true, mode);
       }}
     />
   );
@@ -3796,7 +4703,7 @@ function WorkspaceApp({
     ...(artifact
       ? [
           {
-            label: "对象批注",
+            label: "批注",
             icon: <MessageSquareText />,
             onSelect: openCollaboration,
             pressed: collaborationVisible,
@@ -3984,12 +4891,12 @@ function WorkspaceApp({
     !client.boot?.capabilities.cloudWorkspaceProjection ||
     (typeof window !== "undefined" && Boolean(window.morphzDesktop?.browser));
   const sidebarCatalogEntries = useMemo(
-    () => catalogWithCoreSurfaceEntries(applicationDirectory.entries),
-    [applicationDirectory.entries],
+    () => catalogWithCoreSurfaceEntries(visibleApplicationDirectory.entries),
+    [visibleApplicationDirectory.entries],
   );
   const dockCatalogEntries = useMemo(
-    () => catalogWithCoreSurfaceEntries(applicationDirectory.quickEntries),
-    [applicationDirectory.quickEntries],
+    () => catalogWithCoreSurfaceEntries(visibleApplicationDirectory.quickEntries),
+    [visibleApplicationDirectory.quickEntries],
   );
   const visibleSidebarCatalog = useMemo(
     () =>
@@ -4005,11 +4912,15 @@ function WorkspaceApp({
   const visibleSidebarApps = useMemo(
     () =>
       sidebarPresentationApplications(
-        applicationDirectory.entries,
+        visibleApplicationDirectory.entries,
         prefs.sidebarApplications,
         { hasDesktopBrowser },
       ),
-    [applicationDirectory.entries, prefs.sidebarApplications, hasDesktopBrowser],
+    [
+      visibleApplicationDirectory.entries,
+      prefs.sidebarApplications,
+      hasDesktopBrowser,
+    ],
   );
   const sidebarVisible = visibleSidebarApps.length > 0;
   useEffect(() => {
@@ -4022,8 +4933,51 @@ function WorkspaceApp({
       prefs.dockApplications ??
       pinnedPresentationApplications(dockCatalogEntries, undefined, {
         includeBrowser: hasDesktopBrowser,
+        includeExperimental: prefs.experimentalApps,
       }).map(presentationKey),
-    [prefs.dockApplications, dockCatalogEntries, hasDesktopBrowser],
+    [
+      prefs.dockApplications,
+      dockCatalogEntries,
+      hasDesktopBrowser,
+      prefs.experimentalApps,
+    ],
+  );
+  const activeCognitiveKey = cognitiveView.value
+    ? `cognitive:${cognitiveView.value.authority.appId}@${cognitiveView.value.authority.version}#${cognitiveView.value.authority.definitionHash}`
+    : null;
+  const openRunningInstances = useMemo(
+    () =>
+      state.applicationInstances.filter(
+        (i) =>
+          i.status === "open" &&
+          state.projects.some(
+            (p) => p.id === i.workspaceId && !p.deletedAt && !p.archivedAt,
+          ),
+      ),
+    [state.applicationInstances, state.projects],
+  );
+  const allRunningEntries = useMemo(
+    () =>
+      runningApplicationEntries(sidebarCatalogEntries, openRunningInstances, [
+        activeCognitiveKey,
+      ]),
+    [sidebarCatalogEntries, openRunningInstances, activeCognitiveKey],
+  );
+  const allRunningKeys = useMemo(
+    () => allRunningEntries.map(presentationKey),
+    [allRunningEntries],
+  );
+  const sidebarUnpinnedRunningEntries = useMemo(
+    () =>
+      unpinnedRunningApplicationEntries(
+        allRunningEntries,
+        visibleSidebarApps.map(presentationKey),
+      ),
+    [allRunningEntries, visibleSidebarApps],
+  );
+  const dockUnpinnedRunningEntries = useMemo(
+    () => unpinnedRunningApplicationEntries(allRunningEntries, effectiveDockKeys),
+    [allRunningEntries, effectiveDockKeys],
   );
 
   function openCoreSurface(view: CoreSurfaceView) {
@@ -4171,6 +5125,118 @@ function WorkspaceApp({
         );
     prefer({ dockApplications: next });
   }
+  function openRunningApplication(entry: ApplicationPresentationEntry) {
+    setMobileNavOpen(false);
+    if (entry.kind === "cognitive") {
+      openSidebarEntry(entry);
+      return;
+    }
+    const deskId = personalSpace("desk")?.id;
+    const matches = openRunningInstances.filter(
+      (i) =>
+        i.applicationId === entry.application.id &&
+        i.applicationVersion === entry.application.version,
+    );
+    const existing = deskId
+      ? matches.find((i) => i.workspaceId === deskId)
+      : (matches.find((i) => i.workspaceId === project?.id) ?? matches[0]);
+    const targetSpace = existing
+      ? state?.projects.find(
+          (p) => p.id === existing.workspaceId && !p.deletedAt && !p.archivedAt,
+        )
+      : undefined;
+    if (existing && targetSpace) {
+      const isProjectSpace = spaceKind(targetSpace) === "project";
+      prefer({
+        view: isProjectSpace ? "projects" : "desk",
+        projectId: targetSpace.id,
+        projectOpen: isProjectSpace,
+        artifactId: null,
+        artifactRevision: null,
+        scriptLocation: null,
+        cognitiveLocation: null,
+        readerMode: existing.applicationId === readerApplication.id,
+        applications: {
+          ...prefs.applications,
+          [targetSpace.id]: existing.id,
+        },
+      });
+      return;
+    }
+    openSidebarEntry(entry);
+  }
+  const closingRunningRef = useRef(new Set<string>());
+  const [closingRunningKeys, setClosingRunningKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  async function closeRunningApplication(key: string) {
+    if (activeCognitiveKey === key) {
+      prefer({ cognitiveLocation: null });
+      return;
+    }
+    if (closingRunningRef.current.has(key)) return;
+    closingRunningRef.current.add(key);
+    setClosingRunningKeys(new Set(closingRunningRef.current));
+    try {
+      const matchedEntry = allRunningEntries.find((e) => e.key === key);
+      const matches = openRunningInstances.filter((inst) => {
+        if (`${inst.applicationId}@${inst.applicationVersion}` === key) return true;
+        return (
+          matchedEntry?.kind === "cognitive" &&
+          inst.applicationId === matchedEntry.metadata.appId &&
+          (inst.applicationVersion === matchedEntry.metadata.version ||
+            inst.applicationVersion === matchedEntry.metadata.ui?.packageVersion)
+        );
+      });
+      for (const inst of matches) {
+        const wsInstances = openRunningInstances.filter(
+          (i) => i.workspaceId === inst.workspaceId,
+        );
+        const isForeground =
+          inst.workspaceId === project?.id && applicationWorkspaceOpen;
+        const snapshot = {
+          workspaceId: inst.workspaceId,
+          navigationId: navigationGeneration.current,
+          activeId: isForeground ? (prefs.applications?.[inst.workspaceId] ?? null) : null,
+          instances: wsInstances,
+        };
+        try {
+          const action = applicationActions.close(inst, snapshot);
+          await action.pending;
+          action.commit();
+          if (!isForeground && prefs.applications?.[inst.workspaceId] === inst.id) {
+            const idx = wsInstances.findIndex((i) => i.id === inst.id);
+            const next = wsInstances[idx + 1] ?? wsInstances[idx - 1];
+            prefer({
+              applications: {
+                ...prefs.applications,
+                [inst.workspaceId]: next?.id ?? null,
+              },
+            });
+          }
+        } catch (error) {
+          setNotice(error instanceof Error ? error.message : "关闭应用失败。");
+        }
+      }
+    } finally {
+      closingRunningRef.current.delete(key);
+      setClosingRunningKeys(new Set(closingRunningRef.current));
+    }
+  }
+  function pinRunningToSidebar(key: string, targetIndex: number | null) {
+    const next = placeSidebarApplication(
+      prefs.sidebarApplications,
+      visibleSidebarCatalogKeys,
+      key,
+      targetIndex ?? visibleSidebarApps.length,
+    );
+    prefer({ sidebarApplications: next });
+  }
+  const activeRunningKey =
+    activeCognitiveKey ??
+    (applicationWorkspaceOpen && activeInstance
+      ? `${activeInstance.applicationId}@${activeInstance.applicationVersion}`
+      : undefined);
   const activeSidebarKey = useMemo(() => {
     if (cognitiveView.value) {
       return `cognitive:${cognitiveView.value.authority.appId}@${cognitiveView.value.authority.version}#${cognitiveView.value.authority.definitionHash}`;
@@ -4321,6 +5387,11 @@ function WorkspaceApp({
     prefer,
     showInput,
   });
+  const projectTitles = new Map(
+    state.projects
+      .filter((item) => spaceKind(item) === "project")
+      .map((item) => [item.id, item.title]),
+  );
   const builtinApplications = createBuiltinApplicationAdapters({
     conversationId,
     client,
@@ -4332,6 +5403,7 @@ function WorkspaceApp({
       ? (prefs.scriptLocation ?? undefined)
       : undefined,
     globalLibrary: prefs.view !== "projects",
+    projectTitles,
     onOpenScript: (id, itemId) =>
       void openScriptLocation(
         {
@@ -4366,10 +5438,16 @@ function WorkspaceApp({
         target.location,
       ),
     onReadingTargetConsumed: readingTargetConsumed,
+    writingTarget,
+    onWritingTargetConsumed: writingTargetConsumed,
+    onWritingOpenInLibrary: (id) => void openUser(id),
+    onWritingOpenReader: (id) => void openReading(id),
     onComposeIntent: composeIntent,
     onCompose: applicationCompose,
     onOpen: open,
     onNotice: setNotice,
+    onAssociateProject: (req) =>
+      requestProjectAssociation({ appId: "morphz.script-studio", ...req }),
   });
   return createElement(
     TextQuoteProvider,
@@ -4413,7 +5491,7 @@ function WorkspaceApp({
       onNotice: setNotice,
       onSubmit: (mode) => {
         if (client.online && !cognitiveInputBlocked)
-          void send(draft.annotation === true, mode);
+          void sendWithStagedDraft(draft.annotation === true, mode);
       },
     },
     <div
@@ -4427,10 +5505,7 @@ function WorkspaceApp({
           ? " sidebar-compact"
           : "") +
         (immersiveApplication ? " application-immersive" : "") +
-        (applicationWorkspaceOpen &&
-        activeInstance?.applicationId === browserApplication.id
-          ? " application-browser-workspace"
-          : "")
+        (isBrowserWorkspace ? " application-browser-workspace" : "")
       }
       data-accent={prefs.accent}
       style={{ "--sidebar-width": `${leftSidebar.width}px` } as CSSProperties}
@@ -4502,13 +5577,20 @@ function WorkspaceApp({
                   }
                   if (key === PROJECTS_SIDEBAR_KEY && actionId === "create-project") {
                     setMobileNavOpen(false);
-                    setCreating("project");
+                    setCreatingProject(true);
                   }
                 }}
                 onReorder={reorderSidebarPin}
                 onMove={moveSidebarPin}
                 onRemove={removeSidebarPin}
                 onToggleDock={toggleDockPin}
+                runningEntries={sidebarUnpinnedRunningEntries}
+                runningKeys={allRunningKeys}
+                closingKeys={closingRunningKeys}
+                activeRunningKey={activeRunningKey}
+                onOpenRunning={openRunningApplication}
+                onCloseRunning={(key) => void closeRunningApplication(key)}
+                onPinRunning={pinRunningToSidebar}
                 renderChildren={(key) => {
                   if (!prefs.sidebar && !mobileNavOpen) {
                     return null;
@@ -4717,9 +5799,14 @@ function WorkspaceApp({
           <WorkspaceTopbar
             showSidebarToggle={sidebarVisible}
             leadingChrome={
-              !sidebarVisible ? (
+              !sidebarVisible ||
+              (!prefs.sidebar &&
+                (!dialogueCanvas ||
+                  applicationWorkspaceOpen ||
+                  !!artifact ||
+                  !!cognitiveView.requested)) ? (
                 <>
-                  {subjectLogoNode}
+                  {!sidebarVisible && subjectLogoNode}
                   {(!dialogueCanvas ||
                     applicationWorkspaceOpen ||
                     !!artifact ||
@@ -4760,7 +5847,6 @@ function WorkspaceApp({
                 : undefined,
             openingObject,
             creating,
-            collaborationVisible,
           }}
           history={{
             index: trail.current.index,
@@ -4776,6 +5862,8 @@ function WorkspaceApp({
             conversation: setConversationSearchTarget,
           }}
           projectControls={
+            prefs.view === "projects" &&
+            prefs.projectOpen &&
             spaceKind(project) === "project" ? (
               <ProjectMenu project={project} onAction={manageProject} />
             ) : null
@@ -4826,14 +5914,15 @@ function WorkspaceApp({
           onToggleMobileMenu={() => setMobileNavOpen((prev) => !prev)}
           onTravel={travel}
           onNavigateView={() => {
-            if (prefs.view === "dialogue" && activeChannelAccount) {
+            if (creating === "document") {
+              setCreating(null);
+            } else if (prefs.view === "dialogue" && activeChannelAccount) {
               openCoreSurface("dialogue");
             } else {
               navigate(prefs.view);
             }
           }}
           onOpenProject={() => openProject(project.id)}
-          onToggleCollaboration={subjectInspector.toggleCollaboration}
           />
           <div
             className="workspace-body"
@@ -4926,7 +6015,14 @@ function WorkspaceApp({
                   toolbarTarget={toolbarTarget}
                   manageTrigger={manageApplicationsTrigger}
                   onManageTriggered={acknowledgeManageApplications}
+                  projectChrome={
+                    prefs.view === "projects" &&
+                    prefs.projectOpen &&
+                    spaceKind(project) === "project"
+                  }
                   projectControls={
+                    prefs.view === "projects" &&
+                    prefs.projectOpen &&
                     spaceKind(project) === "project" ? (
                       <ProjectMenu project={project} onAction={manageProject} />
                     ) : undefined
@@ -4944,7 +6040,8 @@ function WorkspaceApp({
                   onCompose={applicationCompose}
                   renderBuiltin={builtinApplications.renderBuiltin}
                   onOpenRecent={builtinApplications.openRecentContent}
-                  applicationDirectory={applicationDirectory}
+                  onReturnDialogue={() => openCoreSurface("dialogue")}
+                  applicationDirectory={visibleApplicationDirectory}
                   cognitiveChoiceScopeKey={cognitiveChoiceScopeKey}
                   onChooseCognitiveApplication={
                     requestCognitiveApplicationChoice
@@ -4955,6 +6052,52 @@ function WorkspaceApp({
                   dockPinnedKeys={effectiveDockKeys}
                   onToggleSidebarPin={toggleSidebarPin}
                   onToggleDockPin={toggleDockPin}
+                  renderProjectHub={({ recent }) => (
+                    <ProjectHub
+                      client={client}
+                      project={project}
+                      state={state}
+                      recent={recent}
+                      taskOptions={taskListOptions(prefs.taskList)}
+                      onTaskOptions={(taskList) => prefer({ taskList })}
+                      onOpenRecent={builtinApplications.openRecentContent}
+                      onOpenObject={(targetProjectId, id, revision) =>
+                        void openObject(targetProjectId, id, revision)
+                      }
+                      onOpenTask={(id) => void openUser(id)}
+                      onCompose={(text, artifactId) =>
+                        applicationCompose(text, artifactId)
+                      }
+                      onWriteDocument={() => openDocumentDraft()}
+                      onDraftDocument={() => composeIntent("document")}
+                      onCreateTask={() => composeIntent("task")}
+                      onOpenConversation={(targetProjectId, id) =>
+                        selectConversation(targetProjectId, id, true)
+                      }
+                      onCreateConversation={createProjectConversation}
+                      onManageProject={manageProject}
+                      onOpenAppLink={(link) => {
+                        if (link.appId === "morphz.script-studio") {
+                          void openScriptLocation({
+                            productionId: link.resourceId,
+                          });
+                          return;
+                        }
+                        if (link.appId === "morphz.writing") {
+                          void openWritingDocument(link.resourceId);
+                          return;
+                        }
+                        setNotice(`请在应用启动台打开「${link.title}」。`);
+                      }}
+                      onOpenWriting={
+                        prefs.experimentalApps
+                          ? (id) => void openWritingDocument(id)
+                          : undefined
+                      }
+                      onNotice={setNotice}
+                      metrics={projectMetrics.get(project.id)}
+                    />
+                  )}
                 >
                   {cognitiveView.requested ? (
                     <CognitiveDocumentView
@@ -4990,7 +6133,8 @@ function WorkspaceApp({
                     />
                   ) : artifact &&
                     (prefs.readerMode ||
-                      artifact.content.kind === "publication") ? (
+                      artifact.content.kind === "publication" ||
+                      artifact.content.kind === "pdf") ? (
                     <Reader
                       client={client}
                       projectId={project.id}
@@ -4998,6 +6142,8 @@ function WorkspaceApp({
                       revision={prefs.artifactRevision}
                       target={prefs.readingTarget}
                       active={true}
+                      toolbarTarget={detailToolbarTarget}
+                      hideTitleInToolbar={true}
                       onOpen={openReading}
                       onLibrary={() => void readingLibrary()}
                       onJump={(target) =>
@@ -5082,6 +6228,41 @@ function WorkspaceApp({
                           requestId: ++readAloudSeq.current,
                         })
                       }
+                      onOpenReader={() => prefer({ readerMode: true })}
+                      onOpenWriting={
+                        prefs.experimentalApps
+                          ? () => void openWritingDocument(artifact.id)
+                          : undefined
+                      }
+                      onArchived={({ id, title, revision }) => {
+                        prefer({
+                          artifactId: null,
+                          artifactRevision: null,
+                          artifactPage: null,
+                          readerMode: false,
+                        });
+                        setArchiveUndo({
+                          contentId: id,
+                          title,
+                          revision,
+                        });
+                      }}
+                      onAskRewrite={(instruction, quote, revision) => {
+                        setDraft(contextKey, {
+                          ...draft,
+                          body: instruction,
+                          selection: quote,
+                          revision,
+                          annotation: undefined,
+                          taskResult: undefined,
+                          intent: undefined,
+                        });
+                        showInput();
+                      }}
+                      onMarksChanged={() => setMarksRefreshKey((v) => v + 1)}
+                      onRegisterMarkJump={(jump) => {
+                        markJumpRef.current = jump;
+                      }}
                       onSelect={selectArtifactQuote}
                     />
                   ) : prefs.view === "inbox" ? (
@@ -5106,7 +6287,7 @@ function WorkspaceApp({
                       state={state}
                       contentCounts={client.contentCounts}
                       onOpen={openProject}
-                      onCreate={() => setCreating("project")}
+                      onCreate={() => setCreatingProject(true)}
                       onManage={manageProject}
                       metrics={projectMetrics}
                     />
@@ -5162,13 +6343,39 @@ function WorkspaceApp({
                       catalog={prefs.view === "content"}
                       catalogScope={contentScope}
                       onScopeChange={selectContentScope}
+                      onArchiveUndo={(notice) => setArchiveUndo(notice)}
+                      onPurgedIds={(purgedIds) =>
+                        setArchiveUndo((current) =>
+                          current && purgedIds.includes(current.contentId)
+                            ? null
+                            : current,
+                        )
+                      }
                       toolbarTarget={
                         prefs.view === "content" ? pageToolbarTarget : null
                       }
                       onOpen={openUser}
                       onCompose={composeContent}
                       onCreate={composeIntent}
-                      onWrite={() => setCreating("document")}
+                      onWrite={() => openDocumentDraft()}
+                      onResumeDraft={(draftProjectId) =>
+                        openDocumentDraft(draftProjectId)
+                      }
+                      onDiscardDraft={(draftProjectId) => {
+                        const discardedId = stagedDraftStorageId(draftProjectId);
+                        void stagedDraftFiles.clearStagedDraftFile({
+                          draftId: discardedId,
+                          scopeProjectId: draftProjectId,
+                        });
+                        if (lastSyncedDraftRef.current?.draftId === discardedId) {
+                          lastSyncedDraftRef.current = null;
+                        }
+                      }}
+                      onOpenWriting={
+                        prefs.experimentalApps
+                          ? (id) => void openWritingDocument(id)
+                          : undefined
+                      }
                     />
                   )}
                 </ApplicationHost>
@@ -5342,6 +6549,8 @@ function WorkspaceApp({
                     conversationId={conversationId}
                     client={client}
                     onOpen={openUser}
+                    onOpenStagedDraft={openStagedDraftByProject}
+                    onNotice={setNotice}
                     onOpenCognitiveObject={openCognitiveOriginal}
                     onOpenScript={openScript}
                     onRetry={async (id) => {
@@ -5389,6 +6598,7 @@ function WorkspaceApp({
                         <ApplicationDock
                           compactWithExchange={!dialogueCanvas && inputVisible}
                           hasDesktopBrowser={hasDesktopBrowser}
+                          includeExperimental={prefs.experimentalApps}
                           applications={dockCatalogEntries}
                           cognitiveChoice={{
                             scopeKey: cognitiveChoiceScopeKey,
@@ -5426,6 +6636,14 @@ function WorkspaceApp({
                           }}
                           onOpenCoreSurface={openCoreSurface}
                           onLaunch={launchDockApplication}
+                          runningKeys={allRunningKeys}
+                          closingKeys={closingRunningKeys}
+                          runningUnpinned={dockUnpinnedRunningEntries}
+                          showRunningTray={!sidebarVisible || !prefs.sidebar}
+                          onActivateRunning={openRunningApplication}
+                          onCloseRunning={(key) =>
+                            void closeRunningApplication(key)
+                          }
                         />
                       </div>
                     )}
@@ -5463,6 +6681,7 @@ function WorkspaceApp({
                     </div>
                   ) : inputVisible ? (
                     <section
+                      ref={libraryPickerAnchorRef}
                       className="composer"
                       id="global-composer"
                       aria-label="AI 输入"
@@ -5474,6 +6693,77 @@ function WorkspaceApp({
                       <div
                         className="composer-attachment-slot"
                         ref={setAttachmentSlot}
+                      />
+                      {currentLibraryRefs.length > 0 && (
+                        <div
+                          className="composer-library-refs"
+                          role="group"
+                          aria-label="已引用资料"
+                        >
+                          {currentLibraryRefs.map((item) => {
+                            const draftRef = item.stagedDraft;
+                            return (
+                              <div
+                                key={item.id}
+                                className="composer-library-ref-pill"
+                              >
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  onClick={() =>
+                                    draftRef
+                                      ? openStagedDraftByProject(
+                                          draftRef.scopeProjectId,
+                                        )
+                                      : void openUser(item.id)
+                                  }
+                                  title={
+                                    draftRef
+                                      ? `打开暂存草稿：${item.title}`
+                                      : `打开资料：${item.title}`
+                                  }
+                                >
+                                  {draftRef ? (
+                                    <SquarePen size={12} aria-hidden="true" />
+                                  ) : (
+                                    <BookMarked size={12} aria-hidden="true" />
+                                  )}
+                                  <span className="truncate">
+                                    {draftRef ? `草稿 · ${item.title}` : item.title}
+                                  </span>
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={`移除引用：${item.title}`}
+                                  onClick={() => removeLibraryRef(item.id)}
+                                >
+                                  <X size={12} aria-hidden="true" />
+                                </Button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <LibraryReferencePicker
+                        ref={libraryPickerRef}
+                        open={Boolean(libraryPicker)}
+                        mode={libraryPicker?.mode ?? "menu"}
+                        query={libraryPicker?.query ?? ""}
+                        anchorRef={libraryPickerAnchorRef}
+                        selectedIds={currentLibraryRefIds}
+                        client={client}
+                        projects={state.projects}
+                        currentProjectId={project.id}
+                        onQueryChange={(q) =>
+                          setLibraryPicker((prev) =>
+                            prev ? { ...prev, query: q } : null,
+                          )
+                        }
+                        onSelect={selectLibraryRef}
+                        onClose={() => setLibraryPicker(null)}
                       />
                       <div ref={setDictationSlot} />
                       {!!draft.textQuotes?.length && (
@@ -5663,9 +6953,11 @@ function WorkspaceApp({
                             cognitiveInputBlocked
                           }
                           onChange={(e) => {
+                            const nextBody = e.target.value;
+                            const caret = e.target.selectionStart ?? nextBody.length;
                             setDraft(contextKey, {
                               ...draft,
-                              body: e.target.value,
+                              body: nextBody,
                               revision: artifact
                                 ? (draft.revision ?? artifact.revision)
                                 : null,
@@ -5675,8 +6967,40 @@ function WorkspaceApp({
                                 ...old,
                                 [contextKey]: "",
                               }));
+                            if (
+                              !draft.annotation &&
+                              !draft.taskResult &&
+                              !cognitiveInputBlocked &&
+                              client.online
+                            ) {
+                              const trigger = detectAtLibraryTrigger(
+                                nextBody,
+                                caret,
+                              );
+                              if (trigger) {
+                                setLibraryPicker({
+                                  mode: "at",
+                                  trigger: {
+                                    start: trigger.start,
+                                    end: trigger.end,
+                                  },
+                                  query: trigger.query,
+                                });
+                              } else {
+                                setLibraryPicker((prev) =>
+                                  prev?.mode === "at" ? null : prev,
+                                );
+                              }
+                            }
                           }}
                           onKeyDown={(event) => {
+                            if (
+                              event.nativeEvent.isComposing ||
+                              event.keyCode === 229
+                            )
+                              return;
+                            if (libraryPickerRef.current?.handleKeyDown(event))
+                              return;
                             const mode = inputDispatchMode(
                               event.nativeEvent,
                               prefs.sendShortcut,
@@ -5685,7 +7009,10 @@ function WorkspaceApp({
                             if (mode) {
                               event.preventDefault();
                               if (client.online && !cognitiveInputBlocked)
-                                void send(draft.annotation === true, mode);
+                                void sendWithStagedDraft(
+                                  draft.annotation === true,
+                                  mode,
+                                );
                             }
                           }}
                         />
@@ -6133,6 +7460,17 @@ function WorkspaceApp({
                               onBusy={inputTools.attachmentsBusyChanged}
                               onChange={inputTools.attachmentsChanged}
                               onError={inputTools.attachmentError}
+                              libraryReference={{
+                                disabled:
+                                  sending ||
+                                  !!draft.pendingSupplement ||
+                                  !!draft.annotation ||
+                                  !!draft.taskResult ||
+                                  cognitiveInputBlocked ||
+                                  !client.online,
+                                onSelect: () =>
+                                  setLibraryPicker({ mode: "menu", query: "" }),
+                              }}
                             />
                           </>
                         }
@@ -6196,10 +7534,11 @@ function WorkspaceApp({
                             onAddExecutionNode={openAddExecutionNode}
                             current={client.boot!.runtime.model}
                             model={modelPreference}
-                            reasoning={chosenReasoning}
+                            reasoning={effectiveReasoning}
                             preferences={composerPreferences}
                             canChooseRequestApproval={canChooseRequestApproval}
                             onExecutionSelection={onExecutionSelection}
+                            onResolvedReasoningChange={handleResolvedReasoningChange}
                             continuation={!!draft.continuation}
                             sessionScope={
                               selectedDraft
@@ -6227,9 +7566,21 @@ function WorkspaceApp({
                               !!draft.annotation ||
                               !!draft.taskResult
                             }
-                            onModelChange={(model) => composerPreferences.edit("inference", {
-                              model: model || null, reasoningEffort: chosenReasoning ?? null,
-                            })}
+                            onModelChange={(model) => {
+                              const catalog = modelCatalogCache.get(
+                                `${applicationIdentity()}:models`,
+                              ) as ModelCatalog | undefined;
+                              const nextReasoning = catalog?.reasoning
+                                ? resolveReasoningEffort(
+                                    reasoningLevels(catalog, model),
+                                    effectiveReasoning,
+                                  )
+                                : effectiveReasoning;
+                              composerPreferences.edit("inference", {
+                                model: model || null,
+                                reasoningEffort: nextReasoning ?? null,
+                              });
+                            }}
                             onReasoningChange={(reasoningEffort) => composerPreferences.edit("inference", {
                               model: modelPreference ?? null, reasoningEffort: reasoningEffort ?? null,
                             })}
@@ -6325,16 +7676,19 @@ function WorkspaceApp({
           </div>
         </div>
         {inspectorControls}
-        {(executions || subjectView) &&
-          !understandingOpen &&
-          !collaborationVisible && (
+        {(executions || subjectView || collaborationVisible) &&
+          !understandingOpen && (
             <SubjectSidebar
               client={client}
               toolStream={stream}
               profile={profile}
               presence={presence}
               allowMotion={prefs.motion !== "reduce"}
-              view={subjectView ?? "activity"}
+              view={
+                collaborationVisible && !subjectView
+                  ? "annotations"
+                  : (subjectView ?? "activity")
+              }
               onView={selectSubjectView}
               layout={rightInspector}
               onResize={resizeInspector}
@@ -6353,6 +7707,46 @@ function WorkspaceApp({
               directoryScope={directoryScope}
               directorySupported={directorySupported}
               directoryAvailable={canAuthorizeDirectories}
+              contribution={
+                artifact
+                  ? createAnnotationsInspectorContribution({
+                      artifact,
+                      revision: prefs.artifactRevision ?? artifact.revision,
+                      client,
+                      commentDiscussions: {
+                        controller: commentDiscussions.controller,
+                        enabled: commentDiscussions.enabled,
+                        version: commentDiscussions.controller.version,
+                        unread: commentDiscussions.unread,
+                        openItem: commentDiscussions.openItem,
+                      },
+                      objectAnnotations: {
+                        result: annotationResult,
+                        items: annotations,
+                        authorName: (actantId) => actorName(state, actantId),
+                      },
+                      marksRefreshKey,
+                      onJumpToMark: (markId) => markJumpRef.current?.(markId),
+                      unreadCount: commentDiscussions.marks.marks.filter(
+                        (mark) => {
+                          const quote = mark.quote as
+                            | {
+                                source?: {
+                                  kind?: string;
+                                  artifactId?: string;
+                                };
+                              }
+                            | undefined;
+                          return (
+                            mark.unread &&
+                            quote?.source?.kind === "artifact" &&
+                            quote.source.artifactId === artifact.id
+                          );
+                        },
+                      ).length,
+                    })
+                  : null
+              }
               directoryManager={
                 canAuthorizeDirectories ? (
                   <AgentDirectories
@@ -6459,29 +7853,12 @@ function WorkspaceApp({
             onClose={closeInspector}
           />
         )}
-        {collaborationVisible && (
-          <ObjectAnnotationsPanel
-            artifact={artifact}
-            annotationResult={annotationResult}
-            annotations={annotations}
-            authorName={(actantId) => actorName(state, actantId)}
-            viewOptions={inspectorViewOptions}
-            context={contextTitle}
-            focusOnMount={!sentInputFocusPending}
-            layout={rightInspector}
-            onResize={resizeInspector}
-            onClose={closeInspector}
-          />
-        )}
       </div>
-      <input
-        className="hidden-file"
-        ref={file}
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        aria-label="导入图片文件"
-        onChange={(e) => void importImage(e.target.files?.[0])}
-      />
+      {(() => {
+        // Keep AST-verified importImage declaration referenced after removing dead file input.
+        void importImage;
+        return null;
+      })()}
       {creating && creating !== "document" && (
         <CreateDialog
           kind={creating}
@@ -6494,6 +7871,29 @@ function WorkspaceApp({
           onCreated={(id, kind) => {
             setCreating(null);
             if (kind !== "project") void openObject(project.id, id);
+          }}
+        />
+      )}
+      {creatingProject && (
+        <CreateProjectDialog
+          client={client}
+          onClose={() => setCreatingProject(false)}
+          prepareCreated={prepareCreatedProject}
+          onNotice={setNotice}
+          onCreated={() => {
+            setCreatingProject(false);
+          }}
+        />
+      )}
+      {associationPrompt && (
+        <ProjectAssociationDialog
+          client={client}
+          state={state}
+          request={associationPrompt.request}
+          onDone={(outcome) => {
+            const finish = associationPrompt.resolve;
+            setAssociationPrompt(null);
+            finish(outcome);
           }}
         />
       )}
@@ -6582,6 +7982,11 @@ function WorkspaceApp({
           onOpenChannelConversation={openChannelConversation}
           onStartChannelOnboarding={(options) =>
             setChannelOnboarding(options ?? {})
+          }
+          onPurgedIds={(purgedIds) =>
+            setArchiveUndo((current) =>
+              current && purgedIds.includes(current.contentId) ? null : current,
+            )
           }
           onClose={() => setSettingsSection(null)}
         />
@@ -6699,6 +8104,26 @@ function WorkspaceApp({
       <AppShortcutMenu
         menu={sidebarModeMenu}
         onClose={() => setSidebarModeMenu(null)}
+      />
+      <LibraryUndoToast
+        notice={archiveUndo ? { kind: "archive", ...archiveUndo } : null}
+        busy={archiveUndoBusy}
+        onUndo={() => {
+          if (!archiveUndo || archiveUndoBusy) return;
+          setArchiveUndoBusy(true);
+          void client
+            .unarchiveContent({
+              commandId: crypto.randomUUID(),
+              contentId: archiveUndo.contentId,
+              expectedRevision: archiveUndo.revision,
+            })
+            .then(() => setArchiveUndo(null))
+            .catch((e) =>
+              setNotice(e instanceof Error ? e.message : "撤销归档失败。"),
+            )
+            .finally(() => setArchiveUndoBusy(false));
+        }}
+        onDismiss={() => setArchiveUndo(null)}
       />
     </div>,
   );

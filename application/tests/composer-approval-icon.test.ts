@@ -7,7 +7,7 @@ import {
   ComposerApprovalIcon,
 } from "../apps/web/src/ComposerApprovalIcon.js";
 
-test("approval presets use a hand, terminal shield and warning shield on one shared icon", () => {
+test("approval presets use a hand, terminal shield and open lock on one shared icon", () => {
   const modes = ["request_approval", "auto_review", "full_access"] as const;
   const drawings = modes.map((mode) =>
     renderToStaticMarkup(createElement(ComposerApprovalIcon, { mode })),
@@ -16,7 +16,7 @@ test("approval presets use a hand, terminal shield and warning shield on one sha
   assert.match(drawings[0]!, /M7\.5 13V6\.5/);
   assert.doesNotMatch(drawings[0]!, /lucide-hand(?:\s|\")/);
   assert.match(drawings[1]!, /d="m8 10 3 3-3 3m5 0h3"/);
-  assert.match(drawings[2]!, /lucide-shield-alert/);
+  assert.match(drawings[2]!, /lucide-lock-open/);
   for (const [index, drawing] of drawings.entries()) {
     assert.match(drawing, new RegExp(`data-approval-mode="${modes[index]}"`));
     assert.match(drawing, /viewBox="0 0 24 24"/);
@@ -27,7 +27,7 @@ test("approval presets use a hand, terminal shield and warning shield on one sha
     assert.match(drawing, /fill="none"/);
     assert.doesNotMatch(
       drawing,
-      /lucide-shield-user|lucide-shield-check|lucide-lock-open/,
+      /lucide-shield-user|lucide-shield-check|lucide-shield-alert/,
     );
   }
   assert.deepEqual(modes.map(approvalLabel), [

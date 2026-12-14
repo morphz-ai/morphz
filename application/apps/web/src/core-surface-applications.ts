@@ -38,7 +38,7 @@ export const inboxCoreApplication: ApplicationManifest = {
 
 export const contentCoreApplication: ApplicationManifest = {
   ...objectsApplication,
-  title: "内容库",
+  title: "资料",
   description: objectsApplication.description,
 };
 

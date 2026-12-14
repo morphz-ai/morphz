@@ -76,9 +76,15 @@ function close() {
 }
 function view() { return preferences.subjectOpen ? (preferences.subjectTab ?? "activity") : null; }
 function visible() { return !executions && !subjectView && !understandingOpen && !!artifact && (compact ? mobileCollaboration : preferences.collaboration); }
+function unifiedVisible() { return !understandingOpen && !!artifact && (subjectView === "annotations" || (!executions && !subjectView && (compact ? mobileCollaboration : preferences.collaboration))); }
 function opened() { return !!executions || !!subjectView || understandingOpen || collaborationVisible; }
 function presentation() {
   const inspectorTitle = understandingOpen ? "已发布摘要" : collaborationVisible ? "对象批注" : "Morphz 信息";
+  const activityScope = executions ?? {projectId: conversationProjectId, conversationId, artifactId: null};
+  return {inspectorTitle, activityScope};
+}
+function unifiedPresentation() {
+  const inspectorTitle = understandingOpen ? "已发布摘要" : collaborationVisible ? "批注" : "Morphz 信息";
   const activityScope = executions ?? {projectId: conversationProjectId, conversationId, artifactId: null};
   return {inspectorTitle, activityScope};
 }
@@ -816,9 +822,11 @@ function ownership(contents = sources, historical = false) {
   rule("pure-projections-and-artifact-narrowing-witness", () => {
     for (const [name, old] of Object.entries({
       subjectInspectorView: "view",
-      subjectCollaborationVisible: "visible",
+      subjectCollaborationVisible: historical ? "visible" : "unifiedVisible",
       subjectInspectorOpen: "opened",
-      subjectInspectorPresentation: "presentation",
+      subjectInspectorPresentation: historical
+        ? "presentation"
+        : "unifiedPresentation",
     }))
       same(fn(owner, name).body, fn(expected, old).body);
     assert.equal(
@@ -1033,7 +1041,9 @@ function ownership(contents = sources, historical = false) {
     const symbol = app.symbols.get(declaration.name);
     assert.ok(symbol !== undefined);
     for (const [tag, attribute, member] of [
-      ["WorkspaceTopbar", "onToggleCollaboration", "toggleCollaboration"],
+      ...(historical
+        ? [["WorkspaceTopbar", "onToggleCollaboration", "toggleCollaboration"]]
+        : []),
       ["SubjectSidebar", "onBack", "back"],
       ["SubjectSidebar", "onInspect", "selectScope"],
       ...(historical

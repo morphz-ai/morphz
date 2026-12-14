@@ -367,14 +367,14 @@ test("正式 Host 从 Platform 目录打开、创建和修订文档原件，不�
         assert.equal(titles.hits[0]?.artifactId, original.contentId);
         assert.equal(titles.hits[0]?.revision, 2);
         assert.equal(titles.hits[0]?.matchedIn, "title");
-        assert.equal(titles.hits[0]?.quote, "");
+        assert.match(titles.hits[0]!.quote, /第二版正文/);
         assert.equal(
           (
             (await call("search", {
               query: "第二版正文",
             })) as { total: number }
           ).total,
-          0,
+          1,
         );
       } finally {
         legacySnapshot.restore();
@@ -1063,7 +1063,7 @@ test("普通聊天的 Agent 凭 Runtime 原始输入和 Platform 成员资格访
             { query: "只在人工原件中", projectId: "platform-only-project" },
           ),
       );
-      assert.equal(humanOriginSearch.total, 0);
+      assert.equal(humanOriginSearch.total, 1);
       const tableInput = {
         ...emptyInteractive,
         rows: [{ id: "first", cells: { name: "待办", value: 2 } }],

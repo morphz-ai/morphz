@@ -30,7 +30,7 @@ export function AgentDirectories({
   variant = "tool",
 }: {
   projectId: string;
-  conversationId: string;
+  conversationId?: string;
   identity: string;
   previewTarget: HTMLElement | null;
   disabled: boolean;
@@ -39,7 +39,13 @@ export function AgentDirectories({
   onError(message: string): void;
   variant?: "tool" | "settings";
 }) {
-  const scope = `${projectId}:${conversationId}`;
+  const projectMode = !conversationId;
+  const scope = conversationId
+    ? `${projectId}:${conversationId}`
+    : `${projectId}:project`;
+  const scopePayload = conversationId
+    ? { projectId, conversationId }
+    : { projectId };
   const cacheKey = `${identity}:${scope}`;
   const initialCached = directoriesListCache.lists.get(cacheKey);
   const [grants, setGrants] = useState<DirectoryGrant[]>(() => initialCached ?? []);
@@ -70,7 +76,7 @@ export function AgentDirectories({
           .parse(
             await applicationCall(
               "directories.list",
-              { projectId, conversationId },
+              scopePayload,
               { identityGeneration: identity },
             ),
           );
@@ -112,8 +118,15 @@ export function AgentDirectories({
     try {
       if (!window.morphzDesktop?.directories)
         throw new Error("当前桌面尚未加载目录授权，请重开应用。");
-      await window.morphzDesktop.directories.choose(projectId, conversationId);
-      directoriesListCache.lists.delete(cacheKey);
+      await window.morphzDesktop.directories.choose(
+        projectId,
+        conversationId ?? null,
+      );
+      if (projectMode) {
+        directoriesListCache.lists.deleteByPrefix(`${identity}:${projectId}:`);
+      } else {
+        directoriesListCache.lists.delete(cacheKey);
+      }
       publish(await list(true));
     } catch (e) {
       if (alive.current) {
@@ -142,11 +155,14 @@ export function AgentDirectories({
           .parse(
             await applicationCall(
               "directories.revoke",
-              { projectId, conversationId, grantId: grant.grantId },
+              { ...scopePayload, grantId: grant.grantId },
               { identityGeneration: identity },
             ),
           ),
       );
+      if (projectMode) {
+        directoriesListCache.lists.deleteByPrefix(`${identity}:${projectId}:`);
+      }
     } catch (e) {
       if (alive.current) {
         callbacks.current.onError((e as Error).message);
@@ -163,33 +179,55 @@ export function AgentDirectories({
     }
   }
   const grantList = grants.length > 0 && (
-    <div className="agent-directories" aria-label="此对话的目录读写权限">
-      <span className="directory-scope">Agent 可读写</span>
-      {grants.map((grant) => (
-        <span className="directory-grant" key={grant.grantId}>
-          <span title={`${grant.path}\n仅此对话在本机执行时可用，可随时撤销。`}>
-            {variant === "settings" ? (
-              <>
-                <strong>{grant.name}</strong>
-                <small>{grant.path}</small>
-              </>
-            ) : (
-              grant.name
+    <div
+      className="agent-directories"
+      aria-label={projectMode ? "此项目的默认目录读写权限" : "此对话的目录读写权限"}
+    >
+      <span className="directory-scope">
+        {projectMode ? "项目默认可读写" : "Agent 可读写"}
+      </span>
+      {grants.map((grant) => {
+        const inheritedInConversation =
+          !projectMode && grant.scope === "project";
+        return (
+          <span className="directory-grant" key={grant.grantId}>
+            <span
+              title={
+                projectMode
+                  ? `${grant.path}\n此项目在本机执行时默认可读写，移除后立即收回全部对话的访问权限。`
+                  : inheritedInConversation
+                    ? `${grant.path}\n继承自项目默认读写目录；如需移除，请前往「项目概览」。`
+                    : `${grant.path}\n仅此对话在本机执行时可用，可随时撤销。`
+              }
+            >
+              {variant === "settings" ? (
+                <>
+                  <strong>{grant.name}</strong>
+                  {inheritedInConversation && <small>项目默认</small>}
+                  <small>{grant.path}</small>
+                </>
+              ) : inheritedInConversation ? (
+                `${grant.name} · 项目`
+              ) : (
+                grant.name
+              )}
+            </span>
+            {!inheritedInConversation && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                disabled={disabled || busy}
+                aria-label={`撤销 ${grant.name} 的读写权限`}
+                title="撤销权限，包括进行中工作的后续文件访问"
+                onClick={() => void revoke(grant)}
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </Button>
             )}
           </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            disabled={disabled || busy}
-            aria-label={`撤销 ${grant.name} 的读写权限`}
-            title="撤销权限，包括进行中工作的后续文件访问"
-            onClick={() => void revoke(grant)}
-          >
-            <X className="w-3.5 h-3.5" aria-hidden="true" />
-          </Button>
-        </span>
-      ))}
+        );
+      })}
     </div>
   );
   return (
@@ -204,19 +242,25 @@ export function AgentDirectories({
             : "icon-button"
         }
         type="button"
-        aria-label="授权 Agent 读写目录"
-        title="仅此对话在本机执行时，可读写所选目录"
+        aria-label={projectMode ? "添加项目读写目录" : "授权 Agent 读写目录"}
+        title={
+          projectMode
+            ? "项目内的对话在本机执行时，可读写所选目录"
+            : "仅此对话在本机执行时，可读写所选目录"
+        }
         disabled={disabled || busy || grants.length >= 8}
         onClick={() => void choose()}
       >
         <FolderKey className="w-4 h-4" aria-hidden="true" />
-        {variant === "settings" && <span>添加读写目录</span>}
+        {variant === "settings" && (
+          <span>{projectMode ? "添加项目目录" : "添加读写目录"}</span>
+        )}
       </Button>
       {variant === "settings" && (
         <>
           {!ready && (
             <p role="status" className="text-xs text-muted-foreground">
-              正在读取此对话的目录权限…
+              {projectMode ? "正在读取项目默认目录…" : "正在读取此对话的目录权限…"}
             </p>
           )}
           {grantList}

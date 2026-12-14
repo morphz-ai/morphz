@@ -186,6 +186,7 @@ function unit(initial = source()) {
   const router = createCognitiveBrowserRouter(initial, ports);
   return {
     router,
+    ports,
     context: router.context(presentation),
     calls,
     owners,
@@ -826,3 +827,45 @@ for (const backend of ["sqlite", "postgres"] as const) {
     });
   });
 }
+
+test("router validates bindProject through view authorization and delegates bound/unbound/cancelled results", async () => {
+  const { ports, router } = unit();
+  const ctx = router.context(presentation);
+  await assert.rejects(
+    router.request(
+      { method: "bindProject", appObjectId: "prod-1", title: "测试剧本" },
+      ctx,
+      signal(),
+    ),
+  );
+  const seen: unknown[] = [];
+  const withBind = createCognitiveBrowserRouter(source(), {
+    ...ports,
+    async bindProject(request) {
+      seen.push(request);
+      return {
+        status: "bound",
+        projectId: "proj-1",
+        projectTitle: "关联目标项目",
+        linkId: "link-1",
+      };
+    },
+  });
+  const bound = await withBind.request(
+    {
+      method: "bindProject",
+      appObjectId: "prod-1",
+      title: "测试剧本",
+      kind: "script",
+    },
+    withBind.context(presentation),
+    signal(),
+  );
+  assert.deepEqual(bound, {
+    status: "bound",
+    projectId: "proj-1",
+    projectTitle: "关联目标项目",
+    linkId: "link-1",
+  });
+  assert.equal(seen.length, 1);
+});

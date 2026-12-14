@@ -221,14 +221,18 @@ test("unrelated updates preserve focused native controls and actions dispatch ex
   });
   await page.getByRole("button", { name: "项目", exact: true }).click();
   await page.getByRole("button", { name: "项目 B", exact: true }).click();
-  await page.getByRole("button", { name: "收起批注栏", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "收起批注栏", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "展开批注栏", exact: true }),
+  ).toHaveCount(0);
   assert.deepEqual((await report(page)).events, [
     "travel:-1",
     "travel:1",
     "sidebar",
     "view",
     "project",
-    "collaboration",
   ]);
   await run(page, { history: { index: 0, length: 1 } });
   await expect(back).toBeDisabled();

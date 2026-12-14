@@ -23,6 +23,7 @@ import {
   subscribeMonitorEvents,
 } from "../../application-transport.js";
 import { Button } from "../../components/ui/index.js";
+import { cn } from "../../lib/utils.js";
 import { CollectionSearch } from "../../CollectionSearch.js";
 import {
   applyLiveMonitorEvent,
@@ -635,7 +636,7 @@ export function ActivityMonitor({
         "objective-pause": "已暂停目标执行。",
         "objective-resume": "已恢复目标执行。",
         "job-cancel": "已请求停止作业。",
-        "delegation-cancel": "已请求取消子任务。",
+        "delegation-cancel": "已请求取消子智能体。",
         "schedule-cancel": "已清除该计划。",
       };
       onNotice?.(labels[action] ?? "操作已提交。");
@@ -742,17 +743,27 @@ export function ActivityMonitor({
         </div>
         <div className="monitor-topbar-right">
           <div className="monitor-filter-group" role="group" aria-label="进程过滤">
-            <Button size="xs"
+            <Button
+              size="xs"
               type="button"
-              className={!activeOnly ? "monitor-filter-btn is-active" : "monitor-filter-btn"}
+              className={cn(
+                "monitor-filter-btn",
+                !activeOnly &&
+                  "[background:var(--studio-control-glass)] text-ink [box-shadow:var(--studio-elevation-small),var(--studio-glass-specular-edge)] is-active",
+              )}
               aria-pressed={!activeOnly}
               onClick={() => setActiveOnly(false)}
             >
               全部 ({allRows.length})
             </Button>
-            <Button size="xs"
+            <Button
+              size="xs"
               type="button"
-              className={activeOnly ? "monitor-filter-btn is-active" : "monitor-filter-btn"}
+              className={cn(
+                "monitor-filter-btn",
+                activeOnly &&
+                  "[background:var(--studio-control-glass)] text-ink [box-shadow:var(--studio-elevation-small),var(--studio-glass-specular-edge)] is-active",
+              )}
               aria-pressed={activeOnly}
               onClick={() => setActiveOnly(true)}
             >
@@ -762,7 +773,7 @@ export function ActivityMonitor({
           <Button
             variant="secondary"
             size="sm"
-            className="secondary-action monitor-refresh-btn"
+            className="monitor-refresh-btn"
             disabled={loading || !client.online}
             onClick={() => void fetchCockpit()}
           >

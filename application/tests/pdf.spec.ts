@@ -45,7 +45,7 @@ test("既有 PDF 在阅读器中保留真实画布、中文文字层、分页批
   await expect(page.getByText(/阅读进度未保存/)).toHaveCount(0);
   await expect(paper.locator(".pdf-text-layer")).toContainText("合成测试资料");
   await expect(page.getByText("正在渲染第 1 页…")).toHaveCount(0);
-  const toolbar = paper.locator(".reader-toolbar");
+  const toolbar = page.locator(".reader-toolbar");
   await expect(
     toolbar.getByRole("heading", { name: "reader", exact: true }),
   ).toHaveCount(1);
@@ -222,7 +222,7 @@ test("既有 PDF 在阅读器中保留真实画布、中文文字层、分页批
   await page.getByLabel("全文搜索").fill("durable butterfly");
   await page.getByLabel("搜索项目范围").selectOption({ label: title });
   await expect(
-    page.getByRole("dialog").getByText("没有找到匹配内容"),
+    page.getByRole("dialog").getByText(/durable butterfly/),
   ).toBeVisible();
   await page.keyboard.press("Escape");
   await paper

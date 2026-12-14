@@ -12,6 +12,16 @@
         },
         "source": "@emnapi/runtime@1.11.3"
       },
+      "node_modules/@floating-ui/dom": {
+        "package": {
+          "name": "@floating-ui/dom",
+          "version": "1.8.0",
+          "license": "MIT",
+          "resolved": "https://registry.npmjs.org/@floating-ui/dom/-/dom-1.8.0.tgz",
+          "integrity": "sha512-yXSrzeHZBTZadLOlfyhCkJHNeLJnHRnRInwdZ40L7ZiaAtrBwoYlsDrX3v5zB1Utk7CLfzcOVnVVWoXEky7Ceg=="
+        },
+        "source": "@floating-ui/dom@1.8.0"
+      },
       "node_modules/@img/sharp-darwin-arm64": {
         "package": {
           "name": "@img/sharp-darwin-arm64",
@@ -635,6 +645,26 @@
         },
         "source": "@tailwindcss/oxide-win32-x64-msvc@4.2.1"
       },
+      "node_modules/@tiptap/extension-bubble-menu": {
+        "package": {
+          "name": "@tiptap/extension-bubble-menu",
+          "version": "3.35.2",
+          "license": "MIT",
+          "resolved": "https://registry.npmjs.org/@tiptap/extension-bubble-menu/-/extension-bubble-menu-3.35.2.tgz",
+          "integrity": "sha512-1Prc19k75sNLUa7cJLTcsdKx1h2uH53DN3ycs3X72DtvyxSdeKZ1aTTG0zK4cCpflXoouU7yuV3wrmLwtSl2SA=="
+        },
+        "source": "@tiptap/extension-bubble-menu@3.35.2"
+      },
+      "node_modules/@tiptap/extension-floating-menu": {
+        "package": {
+          "name": "@tiptap/extension-floating-menu",
+          "version": "3.35.2",
+          "license": "MIT",
+          "resolved": "https://registry.npmjs.org/@tiptap/extension-floating-menu/-/extension-floating-menu-3.35.2.tgz",
+          "integrity": "sha512-FRsHNpRIiShDONXZVNY+nkbgW49l0Li4YtrCn4DjkKHS6LCA+6vMwisg97wELm62f+wkbr/9tON0OkIpefTnCg=="
+        },
+        "source": "@tiptap/extension-floating-menu@3.35.2"
+      },
       "node_modules/@types/trusted-types": {
         "package": {
           "name": "@types/trusted-types",
@@ -672,6 +702,24 @@
         {
           "path": "third_party/licenses/npm/2088f55c6731498410b20c95ebd345ed4a4a800bf74c0fba4d282fd2a021daaa.txt",
           "sha256": "2088f55c6731498410b20c95ebd345ed4a4a800bf74c0fba4d282fd2a021daaa",
+          "archive_path": "package/LICENSE"
+        }
+      ]
+    },
+    "@floating-ui/dom@1.8.0": {
+      "kind": "npm-archive",
+      "lock_path": "node_modules/@floating-ui/dom",
+      "package": {
+        "name": "@floating-ui/dom",
+        "version": "1.8.0",
+        "license": "MIT",
+        "resolved": "https://registry.npmjs.org/@floating-ui/dom/-/dom-1.8.0.tgz",
+        "integrity": "sha512-yXSrzeHZBTZadLOlfyhCkJHNeLJnHRnRInwdZ40L7ZiaAtrBwoYlsDrX3v5zB1Utk7CLfzcOVnVVWoXEky7Ceg=="
+      },
+      "files": [
+        {
+          "path": "third_party/licenses/npm/0e4c9a9b6c71019cbbea3bdc20b01223110a9035700f9c960c8fcbf78c2325ce.txt",
+          "sha256": "0e4c9a9b6c71019cbbea3bdc20b01223110a9035700f9c960c8fcbf78c2325ce",
           "archive_path": "package/LICENSE"
         }
       ]
@@ -1541,6 +1589,42 @@
           "path": "third_party/licenses/npm/60e0b68c0f35c078eef3a5d29419d0b03ff84ec1df9c3f9d6e39a519a5ae7985.txt",
           "sha256": "60e0b68c0f35c078eef3a5d29419d0b03ff84ec1df9c3f9d6e39a519a5ae7985",
           "archive_path": "package/LICENSE"
+        }
+      ]
+    },
+    "@tiptap/extension-bubble-menu@3.35.2": {
+      "kind": "npm-archive",
+      "lock_path": "node_modules/@tiptap/extension-bubble-menu",
+      "package": {
+        "name": "@tiptap/extension-bubble-menu",
+        "version": "3.35.2",
+        "license": "MIT",
+        "resolved": "https://registry.npmjs.org/@tiptap/extension-bubble-menu/-/extension-bubble-menu-3.35.2.tgz",
+        "integrity": "sha512-1Prc19k75sNLUa7cJLTcsdKx1h2uH53DN3ycs3X72DtvyxSdeKZ1aTTG0zK4cCpflXoouU7yuV3wrmLwtSl2SA=="
+      },
+      "files": [
+        {
+          "path": "third_party/licenses/npm/c96e5ecb55ac593157ad1d21d1f44a611187f494a0f04c235a1ae692c88d6ba9.txt",
+          "sha256": "c96e5ecb55ac593157ad1d21d1f44a611187f494a0f04c235a1ae692c88d6ba9",
+          "archive_path": "package/LICENSE.md"
+        }
+      ]
+    },
+    "@tiptap/extension-floating-menu@3.35.2": {
+      "kind": "npm-archive",
+      "lock_path": "node_modules/@tiptap/extension-floating-menu",
+      "package": {
+        "name": "@tiptap/extension-floating-menu",
+        "version": "3.35.2",
+        "license": "MIT",
+        "resolved": "https://registry.npmjs.org/@tiptap/extension-floating-menu/-/extension-floating-menu-3.35.2.tgz",
+        "integrity": "sha512-FRsHNpRIiShDONXZVNY+nkbgW49l0Li4YtrCn4DjkKHS6LCA+6vMwisg97wELm62f+wkbr/9tON0OkIpefTnCg=="
+      },
+      "files": [
+        {
+          "path": "third_party/licenses/npm/c96e5ecb55ac593157ad1d21d1f44a611187f494a0f04c235a1ae692c88d6ba9.txt",
+          "sha256": "c96e5ecb55ac593157ad1d21d1f44a611187f494a0f04c235a1ae692c88d6ba9",
+          "archive_path": "package/LICENSE.md"
         }
       ]
     },

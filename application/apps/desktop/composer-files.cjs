@@ -1,4 +1,9 @@
-const { createHmac, randomBytes, timingSafeEqual } = require("node:crypto");
+const {
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} = require("node:crypto");
 const {
   constants,
   lstatSync,
@@ -9,7 +14,16 @@ const {
   closeSync,
   writeFileSync,
 } = require("node:fs");
-const { open, realpath, stat } = require("node:fs/promises");
+const {
+  mkdir,
+  open,
+  readFile,
+  realpath,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} = require("node:fs/promises");
 const { join, sep } = require("node:path");
 
 const selectionError = "本机文件或文件夹已移动、替换或不可访问，请重新添加。";
@@ -183,6 +197,82 @@ function createComposerFileSelections(profile, fileLimit, attachmentSizeIssue) {
         await handle.close();
       }
     },
+    async stageDraft(scope, targetId, draft) {
+      if (
+        !targetId ||
+        !scopePart.test(targetId) ||
+        targetId.startsWith("browser-edge-") ||
+        !draft ||
+        typeof draft.key !== "string" ||
+        !draft.key.trim() ||
+        draft.key.length > 256 ||
+        typeof draft.content !== "string"
+      )
+        throw new Error(selectionError);
+      const maxDraftBytes = 2 * 1024 * 1024;
+      if (Buffer.byteLength(draft.content, "utf8") > maxDraftBytes)
+        throw new Error("暂存草稿体积超出限制（2 MB）。");
+      const rawName =
+        typeof draft.name === "string"
+          ? draft.name
+              .replace(/[/\\:*?"<>|\p{Cc}]+/gu, " ")
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 180)
+          : "";
+      const name = rawName
+        ? rawName.endsWith(".md")
+          ? rawName
+          : `${rawName}.md`
+        : "新建文档草稿.md";
+      const slot = createHash("sha256")
+        .update(JSON.stringify([scope, draft.key]))
+        .digest("hex")
+        .slice(0, 32);
+      const dir = join(profile, "staged-drafts");
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      const filePath = join(dir, `${slot}.md`);
+      const tempPath = join(
+        dir,
+        `.${slot}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`,
+      );
+      await writeFile(tempPath, draft.content, { encoding: "utf8", mode: 0o600 });
+      await rename(tempPath, filePath);
+      return { kind: "machine", targetId, path: filePath, name };
+    },
+    async readDraft(scope, key) {
+      if (typeof key !== "string" || !key.trim() || key.length > 256)
+        return null;
+      const slot = createHash("sha256")
+        .update(JSON.stringify([scope, key]))
+        .digest("hex")
+        .slice(0, 32);
+      const filePath = join(profile, "staged-drafts", `${slot}.md`);
+      const info = await stat(filePath).catch((error) => {
+        if (error && error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (!info || !info.isFile() || info.size > 2 * 1024 * 1024) return null;
+      const content = await readFile(filePath, "utf8").catch((error) => {
+        if (error && error.code === "ENOENT") return null;
+        throw error;
+      });
+      return typeof content === "string"
+        ? { content, mtimeMs: info.mtimeMs }
+        : null;
+    },
+    async clearDraft(scope, key) {
+      if (typeof key !== "string" || !key.trim() || key.length > 256) return;
+      const slot = createHash("sha256")
+        .update(JSON.stringify([scope, key]))
+        .digest("hex")
+        .slice(0, 32);
+      const filePath = join(profile, "staged-drafts", `${slot}.md`);
+      await unlink(filePath).catch((error) => {
+        if (error && error.code === "ENOENT") return;
+        throw error;
+      });
+    },
   };
 }
 
@@ -266,6 +356,33 @@ function registerComposerFiles(
     );
     current.assertCurrent();
     return { assetId: receipt.assetId, mime: receipt.mime, name };
+  });
+  handle(
+    "composer-files:stage-draft",
+    async (event, scope, generation, key, name, content) => {
+      const current = await verify(event, scope, generation);
+      const target = await currentNode(current.boot);
+      current.assertCurrent();
+      if (!target) throw new Error("本机执行节点未连接，请恢复连接后重试。");
+      const reference = await files.stageDraft(current.scope, target, {
+        key,
+        name,
+        content,
+      });
+      current.assertCurrent();
+      return reference;
+    },
+  );
+  handle("composer-files:read-draft", async (event, scope, generation, key) => {
+    const current = await verify(event, scope, generation);
+    const result = await files.readDraft(current.scope, key);
+    current.assertCurrent();
+    return result;
+  });
+  handle("composer-files:clear-draft", async (event, scope, generation, key) => {
+    const current = await verify(event, scope, generation);
+    await files.clearDraft(current.scope, key);
+    current.assertCurrent();
   });
 }
 

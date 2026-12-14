@@ -1,15 +1,15 @@
-import { useId, useRef, type CSSProperties } from "react";
-import { flushSync } from "react-dom";
-import { RotateCcw } from "lucide-react";
-import { Button, Slider } from "./components/ui/index.js";
+import { useId, type CSSProperties } from "react";
+import { Radio } from "./components/ui/index.js";
 import {
+  reasoningDisplayLabels,
   reasoningEffortSchema,
   reasoningLabels,
+  resolveReasoningEffort,
   type ReasoningEffort,
 } from "../../../packages/core/src/inference.js";
 
-/** An ordinal control over existing Runtime values, not a new effort protocol.
- * Inherited and incompatible values deliberately have no selected rail point. */
+/** Stepped intensity segmented control over Runtime-declared effort levels.
+ * Every supported model selects an explicit effort without an implicit default. */
 export function ComposerReasoningControl({
   value,
   levels,
@@ -17,7 +17,6 @@ export function ComposerReasoningControl({
   label = "本次输入推理强度",
   title,
   disabled = false,
-  invalid = false,
   onChange,
 }: {
   value?: ReasoningEffort;
@@ -26,144 +25,84 @@ export function ComposerReasoningControl({
   label?: string;
   title: string;
   disabled?: boolean;
-  invalid?: boolean;
   onChange(value?: ReasoningEffort): void;
 }) {
   const id = useId();
-  const control = useRef<HTMLDivElement>(null);
-  const range = useRef<HTMLInputElement>(null);
   const stops = reasoningEffortSchema.options.filter((level) =>
     levels.includes(level),
   );
-  const index = value ? stops.indexOf(value) : -1;
-  const state = invalid ? "unsupported" : value ? "explicit" : "default";
-  const caption = invalid
-    ? `${reasoningLabels[value!]} · 不支持`
-    : value
-      ? reasoningLabels[value]
-      : "默认";
-  const choose = (next: number) => {
-    if (!disabled && stops.length)
-      onChange(stops[Math.max(0, Math.min(stops.length - 1, next))]);
-  };
+  const activeLevel = resolveReasoningEffort(stops, value);
+  const activeIndex = activeLevel ? stops.indexOf(activeLevel) : -1;
+  const caption = activeLevel ? reasoningDisplayLabels[activeLevel] : "不可调";
+
   return (
     <div
-      ref={control}
       tabIndex={-1}
       className="composer-reasoning composer-setting-row composer-reasoning-control"
-      data-state={state}
+      data-state={activeLevel ? "explicit" : "unavailable"}
+      data-level={activeLevel ?? "none"}
       title={title}
     >
-      <label className="composer-reasoning-heading" htmlFor={`${id}-range`}>
-        <span>推理强度</span>
-        <span className="composer-reasoning-value" id={`${id}-value`}>
+      <div className="composer-reasoning-heading">
+        <span id={`${id}-label`}>思考强度</span>
+        <span
+          className="composer-reasoning-value"
+          id={`${id}-value`}
+          data-level={activeLevel ?? undefined}
+        >
           {caption}
         </span>
-      </label>
+      </div>
       <div
-        className="composer-reasoning-rail"
+        className="composer-reasoning-segments"
+        role="radiogroup"
+        aria-label={label}
+        aria-disabled={disabled || !stops.length ? "true" : undefined}
+        data-efforts={stops.join(",")}
+        data-count={stops.length}
         data-empty={!stops.length || undefined}
-        data-selected={index >= 0 || undefined}
         style={
           {
-            "--reasoning-position": `${stops.length > 1 && index >= 0 ? (index / (stops.length - 1)) * 100 : 0}%`,
+            "--reasoning-count": Math.max(1, stops.length),
           } as CSSProperties
         }
       >
-        <Slider
-          unstyled
-          ref={range}
-          id={`${id}-range`}
-          aria-label={label}
-          aria-valuetext={caption}
-          aria-description={stops
-            .map((level) => reasoningLabels[level])
-            .join("、")}
-          aria-describedby={invalid ? `${id}-invalid` : undefined}
-          title={`${model} · ${title}`}
-          min={0}
-          max={Math.max(0, stops.length - 1)}
-          step={1}
-          value={Math.max(0, index)}
-          data-efforts={stops.join(",")}
-          disabled={disabled || !stops.length}
-          onChange={(event) => choose(Number(event.target.value))}
-          onPointerDown={(event) => {
-            if (disabled || !stops.length || event.button !== 0) return;
-            // The inherited range DOM value is min, so choosing that first
-            // point might not emit a native change. Resolve pointer admission
-            // as well, including real CSS zoom, then let native drag continue.
-            const element = event.currentTarget;
-            const rect = element.getBoundingClientRect();
-            const scale = rect.width / element.offsetWidth;
-            const inset = 12 * scale;
-            const fraction =
-              (event.clientX - rect.left - inset) /
-              Math.max(1, rect.width - 2 * inset);
-            choose(Math.round(fraction * (stops.length - 1)));
-          }}
-          onKeyDown={(event) => {
-            if (disabled || !stops.length) return;
-            const direction = ["ArrowLeft", "ArrowDown"].includes(event.key)
-              ? -1
-              : ["ArrowRight", "ArrowUp"].includes(event.key)
-                ? 1
-                : 0;
-            if (direction || event.key === "Home" || event.key === "End") {
-              event.preventDefault();
-              choose(
-                event.key === "Home"
-                  ? 0
-                  : event.key === "End"
-                    ? stops.length - 1
-                    : index < 0
-                      ? 0
-                      : index + direction,
-              );
-            }
-          }}
-        />
-        <div className="composer-reasoning-stops" aria-hidden="true">
-          {stops.map((level, point) => (
-            <span
+        {stops.map((level, point) => {
+          const isSelected = activeLevel === level;
+          const isTrail =
+            activeLevel !== undefined &&
+            activeLevel !== "none" &&
+            level !== "none" &&
+            point < activeIndex;
+          return (
+            <label
               key={level}
-              data-selected={level === value || undefined}
-              data-filled={point < index || undefined}
-              style={{
-                left: `${stops.length > 1 ? (point / (stops.length - 1)) * 100 : 0}%`,
-              }}
+              className="composer-reasoning-segment"
+              data-level={level}
+              data-selected={isSelected ? "true" : undefined}
+              data-trail={isTrail ? "true" : undefined}
+              data-disabled={disabled ? "true" : undefined}
+              title={`${model} · ${reasoningDisplayLabels[level]} (${reasoningLabels[level]})`}
             >
-              <i />
-            </span>
-          ))}
-        </div>
+              <Radio
+                unstyled
+                className="visually-hidden"
+                name={`${id}-effort`}
+                value={level}
+                checked={isSelected}
+                disabled={disabled || !stops.length}
+                onChange={() => onChange(level)}
+              />
+              <span className="composer-reasoning-segment-label">
+                {reasoningDisplayLabels[level]}
+              </span>
+            </label>
+          );
+        })}
       </div>
-      <Button
-        unstyled
-        className="icon-button composer-reasoning-reset"
-        data-size="icon-xs"
-        aria-label="恢复默认推理强度"
-        title="恢复默认 · 沿用模型设置"
-        disabled={disabled || !value}
-        onClick={(event) => {
-          const ownedFocus = document.activeElement === event.currentTarget;
-          flushSync(() => onChange(undefined));
-          // Reset disables itself; keep focus on the still-valid rail without
-          // stealing it from a newer surface or changing the selected model.
-          if (ownedFocus)
-            (!disabled && stops.length
-              ? range.current
-              : control.current
-            )?.focus({
-              preventScroll: true,
-            });
-        }}
-      >
-        <RotateCcw aria-hidden="true" />
-      </Button>
-      {invalid && (
-        <small role="alert" id={`${id}-invalid`}>
-          请重新选择推理强度
+      {stops.length === 0 && (
+        <small className="composer-reasoning-unavailable">
+          当前模型不支持调节思考强度
         </small>
       )}
     </div>

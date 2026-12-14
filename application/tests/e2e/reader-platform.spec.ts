@@ -5,12 +5,28 @@ import { readFileSync } from "node:fs";
 
 async function openReader(page: Page, title: string) {
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "阅读 1.0.0" })
     .click();
   await page.getByRole("button", { name: `阅读：${title}` }).click();
+  await expect(page.locator(".reading-app:visible .reader-text")).toContainText(
+    "真实阅读原文",
+  );
+}
+
+async function openLibraryDocumentInReader(page: Page, title: string) {
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "资料", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: `打开内容：${title}`, exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: `资料操作：${title}`, exact: true })
+    .click();
+  await page.locator(".composer-options button", { hasText: "阅读模式" }).click();
   await expect(page.locator(".reading-app:visible .reader-text")).toContainText(
     "真实阅读原文",
   );
@@ -47,7 +63,7 @@ test("正式界面通过 Reader 私库读取 Objects Markdown、取消高亮并�
   expect(createdDocument.ok()).toBeTruthy();
   const { contentId } = (await createdDocument.json()) as { contentId: string };
   await page.reload();
-  await openReader(page, title);
+  await openLibraryDocumentInReader(page, title);
   const text = page.locator(".reading-app:visible .reader-text");
   await text.evaluate((root) => {
     const nodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -110,7 +126,7 @@ test("正式界面通过 Reader 私库读取 Objects Markdown、取消高亮并�
   });
   try {
     await page.reload();
-    await openReader(page, title);
+    await openLibraryDocumentInReader(page, title);
     await startedMarks;
     const point = await page
       .locator(".reading-app:visible .reader-text p")
@@ -190,7 +206,6 @@ test("正式界面导入书籍并打开，PDF 原件按授权范围读取", asyn
   expect(Buffer.from(await response.body())).toEqual(pdf.subarray(0, 128));
   await page.reload();
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "阅读 1.0.0" })

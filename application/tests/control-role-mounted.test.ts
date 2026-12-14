@@ -478,7 +478,9 @@ test(
             .getByRole("textbox", { name: "新对象标题", exact: true })
             .waitFor();
           const document = await record("document-fields");
-          assert.equal(part(document, "新文档正文").tag, "TEXTAREA");
+          assert.ok(
+            ["DIV", "TEXTAREA"].includes(part(document, "新文档正文").tag),
+          );
           assert.equal(part(document, "取消").type, "button");
           await configure(page, { mode: "editor" });
           // The shared selection action is transient now, not a permanent
@@ -492,7 +494,7 @@ test(
             .hover();
           const editor = await record("real-secondary");
           assert.ok(
-            part(editor, "版本历史").classes.includes("secondary-action"),
+            part(editor, "版本历史").classes.includes("doc-toolbar-icon-btn"),
           );
           await page
             .getByRole("button", { name: "版本历史", exact: true })

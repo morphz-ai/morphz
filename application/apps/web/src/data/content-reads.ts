@@ -363,14 +363,17 @@ export function createContentReads<Projection extends ContentReadProjection>(
     checkRead();
     return current.current?.workspace.artifacts.find((a) => a.id === id);
   }
-  async function resolveCatalogContent(contentId: string) {
+  async function resolveCatalogContent(
+    contentId: string,
+    options: { includeDeleted?: boolean } = {},
+  ) {
     const readGeneration = protectedReadGeneration.current;
     const identity = current.current;
     const source = platform.current;
     if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
       throw new Error("身份已变化，内容未读取。");
     try {
-      const entry = await source.getContent(contentId);
+      const entry = await source.getContent(contentId, undefined, options);
       if (
         current.current?.csrfToken !== identity.csrfToken ||
         protectedReadGeneration.current !== readGeneration

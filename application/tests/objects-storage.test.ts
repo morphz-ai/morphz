@@ -14,10 +14,9 @@ import { objectsSchemaSql } from "../packages/objects/src/schema.js";
 import { schemaHash, sqliteQuery } from "../packages/storage/src/sql.js";
 import { seedExistingPdf } from "./objects-existing-pdf-fixture.js";
 
-const objectsSchemaV3Sql = objectsSchemaSql.slice(
-  0,
-  objectsSchemaSql.indexOf("\n-- Search is an Objects-owned"),
-);
+const objectsSchemaV3Sql = objectsSchemaSql
+  .slice(0, objectsSchemaSql.indexOf("\n-- Search is an Objects-owned"))
+  .replace("\n  archived_at TEXT,", "");
 const at = "2026-09-25T00:00:00.000Z";
 const author = { principalId: "alice", actantId: "agent-one" };
 
@@ -124,7 +123,7 @@ test("Objects v1 原子补图片摘要索引，不重写原件或版本", async 
             .prepare("SELECT version,schema_sha256 FROM objects_schema_version")
             .get(),
         },
-        { version: 6, schema_sha256: schemaHash(objectsSchemaSql) },
+        { version: 7, schema_sha256: schemaHash(objectsSchemaSql) },
       );
       assert.equal(
         (
@@ -187,7 +186,7 @@ test("Objects v2 原子补批注列表索引，保留已有批注", async () => 
             .prepare("SELECT version,schema_sha256 FROM objects_schema_version")
             .get(),
         },
-        { version: 6, schema_sha256: schemaHash(objectsSchemaSql) },
+        { version: 7, schema_sha256: schemaHash(objectsSchemaSql) },
       );
       assert.equal(
         (
@@ -207,7 +206,7 @@ test("Objects v2 原子补批注列表索引，保留已有批注", async () => 
   }
 });
 
-test("Objects v3 升级时保留原件且不猜测旧对象的创建者类型", async () => {
+test("Objects v3 升级时保留原件并有界回填正文检索投影", async () => {
   const directory = mkdtempSync(
     join(tmpdir(), "morphz-objects-search-upgrade-"),
   );
@@ -253,9 +252,13 @@ test("Objects v3 升级时保留原件且不猜测旧对象的创建者类型", 
 
     const store = await ObjectsStore.sqlite(filename, originalAuthority());
     try {
+      const candidates = await store.searchCandidates({
+        tenantId: "tenant-a",
+        query: "旧正文",
+      });
       assert.deepEqual(
-        await store.searchCandidates({ tenantId: "tenant-a", query: "旧正文" }),
-        [],
+        candidates.map((row) => row.objectId),
+        ["older-document"],
       );
       assert.equal(
         (
@@ -278,7 +281,7 @@ test("Objects v3 升级时保留原件且不猜测旧对象的创建者类型", 
             .prepare("SELECT version,schema_sha256 FROM objects_schema_version")
             .get(),
         },
-        { version: 6, schema_sha256: schemaHash(objectsSchemaSql) },
+        { version: 7, schema_sha256: schemaHash(objectsSchemaSql) },
       );
     } finally {
       checked.close();
@@ -349,8 +352,8 @@ async function exerciseSearchProjection(store: ObjectsStore) {
     query: "准确原文 检索内容",
   });
   assert.deepEqual(
-    found.map((row) => row.objectId),
-    ["search-agent-document"],
+    found.map((row) => row.objectId).sort(),
+    ["search-agent-document", "search-human-document", "search-import-document"],
   );
   assert.equal(found[0]?.revision, 1);
   assert.deepEqual(
@@ -366,8 +369,12 @@ async function exerciseSearchProjection(store: ObjectsStore) {
     markdown: "更新后的文字讨论事务一致性。",
   });
   assert.deepEqual(
-    await store.searchCandidates({ tenantId: "tenant-a", query: "准确原文" }),
-    [],
+    (
+      await store.searchCandidates({ tenantId: "tenant-a", query: "准确原文" })
+    )
+      .map((row) => row.objectId)
+      .sort(),
+    ["search-human-document", "search-import-document"],
   );
   const updated = await store.searchCandidates({
     tenantId: "tenant-a",
@@ -381,7 +388,7 @@ async function exerciseSearchProjection(store: ObjectsStore) {
   assert.equal(updated[0]?.body, "更新后的文字讨论事务一致性。");
 }
 
-test("Objects SQLite 搜索投影只索引 Agent 原创，并随人工修订原子更新", async () => {
+test("Objects SQLite 搜索投影索引人类、导入与 Agent 文档，并随修订原子更新", async () => {
   const directory = mkdtempSync(join(tmpdir(), "morphz-objects-search-"));
   const filename = join(directory, "objects.sqlite");
   try {

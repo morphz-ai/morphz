@@ -8,6 +8,7 @@ import {
 import { createPortal, flushSync } from "react-dom";
 import {
   AppWindow,
+  BookMarked,
   CloudUpload,
   FilePenLine,
   Film,
@@ -79,6 +80,7 @@ export function MessageAttachments({
   capture,
   creation,
   association,
+  libraryReference,
   fileDrop,
 }: {
   previewTarget: HTMLElement | null;
@@ -108,6 +110,7 @@ export function MessageAttachments({
     onCognitive(choice: CognitiveCreationChoice): void;
   };
   association?: { disabled?: boolean; onRestore(): void };
+  libraryReference?: { disabled?: boolean; onSelect(): void };
   fileDrop?: ComposerFileDrop;
 }) {
   const file = useRef<HTMLInputElement>(null);
@@ -243,7 +246,7 @@ export function MessageAttachments({
   const hasLocalDestination = Boolean(fileDrop?.addLocal);
   const cloud = Boolean(client.boot?.capabilities.cloudWorkspaceProjection);
   const attachmentLabel = cloud ? "上传到云端" : "上传到会话";
-  const localLabel = "供 AI 读取本地文件";
+  const localLabel = "访问本地文件";
   const desktopFile = fileDrop?.localSource === "desktop";
   const acceptsDirectories = Boolean(fileDrop?.acceptsDirectories);
   const LocalIcon = desktopFile ? Monitor : AppWindow;
@@ -278,6 +281,9 @@ export function MessageAttachments({
         Array.from(event.dataTransfer.items).some(
           (item) => item.kind === "file",
         ));
+    function hasLibraryDropZone() {
+      return Boolean(panel?.querySelector('[data-library-dropzone="true"]'));
+    }
     function destination(event: DragEvent): Destination {
       return hasLocalDestination && composer?.contains(event.target as Node)
         ? "local"
@@ -285,6 +291,12 @@ export function MessageAttachments({
     }
     function indicate(event: DragEvent) {
       if (!hasFiles(event)) {
+        clear();
+        return;
+      }
+      const inComposer = Boolean(composer?.contains(event.target as Node));
+      const libraryZone = hasLibraryDropZone();
+      if (libraryZone && !inComposer) {
         clear();
         return;
       }
@@ -300,8 +312,9 @@ export function MessageAttachments({
       if (panel) {
         const over = destination(event);
         const bounds = panel.getBoundingClientRect();
-        const contentHeight =
-          composer && bounds.height
+        const contentHeight = libraryZone
+          ? 0
+          : composer && bounds.height
             ? Math.round(
                 ((composer.getBoundingClientRect().top - bounds.top) /
                   bounds.height) *
@@ -332,6 +345,10 @@ export function MessageAttachments({
     };
     const drop = (event: DragEvent) => {
       if (!hasFiles(event)) return;
+      if (hasLibraryDropZone() && !composer?.contains(event.target as Node)) {
+        clear();
+        return;
+      }
       event.preventDefault();
       const intent = destination(event);
       clear();
@@ -483,7 +500,7 @@ export function MessageAttachments({
               <span className="composer-drop-copy">
                 <strong>
                   {acceptsDirectories
-                    ? "供 AI 读取本地文件或文件夹"
+                    ? "访问本地文件或文件夹"
                     : localLabel}
                 </strong>
                 <small>{localDetail}</small>
@@ -641,6 +658,22 @@ export function MessageAttachments({
                     >
                       <Link2 />
                       <span>关联当前页面</span>
+                    </Button>
+                  )}
+                  {libraryReference && (
+                    <Button
+                      unstyled
+                      className="composer-creation-attachment composer-file-destination"
+                      aria-label="引用资料"
+                      disabled={disabled || libraryReference.disabled}
+                      onClick={() => {
+                        close();
+                        libraryReference.onSelect();
+                      }}
+                    >
+                      <BookMarked />
+                      <span>引用资料</span>
+                      <small>关联已有文档或文件</small>
                     </Button>
                   )}
                   {capture && (

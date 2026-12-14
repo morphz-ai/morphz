@@ -128,12 +128,16 @@ async function seedInspectorObject(
 
 async function openObjectAnnotations(page: Page) {
   const panel = page.getByRole("complementary", {
-    name: "对象批注",
+    name: "Morphz 信息",
     exact: true,
   });
   if (!(await panel.isVisible()))
-    await page.getByRole("button", { name: "展开批注栏", exact: true }).click();
+    await page.getByRole("button", { name: "显示右侧栏", exact: true }).click();
   await expect(panel).toBeVisible();
+  const annotationsTab = panel.getByRole("tab", { name: "批注", exact: true });
+  await expect(annotationsTab).toBeVisible();
+  await annotationsTab.click();
+  await expect(annotationsTab).toHaveAttribute("aria-selected", "true");
   return panel;
 }
 
@@ -187,7 +191,7 @@ async function geometry(
   await expect(panel.locator("textarea")).toHaveCount(profileSettings ? 1 : 0);
 }
 
-test("原生拖动区不覆盖右栏开关，菜单和背景不继承窗口拖动", async ({ page }) => {
+test("原生拖动区不覆盖右栏开关，顶部胶囊导航可交互且不继承窗口拖动", async ({ page }) => {
   const fixture = await enableExecution(page);
   await page.goto("/");
   // Object creation needs the actual application host, not the pure dialogue
@@ -199,8 +203,9 @@ test("原生拖动区不覆盖右栏开关，菜单和背景不继承窗口拖�
     (element as HTMLElement).dataset.desktop = "mac";
   });
   const right = page.locator(".inspector-toggle");
-  // Default subject tabs no longer have the withdrawn content-switch menu.
-  // The actual annotation inspector retains that same popover contract.
+  await expect(
+    page.getByRole("button", { name: "展开批注栏", exact: true }),
+  ).toHaveCount(0);
   await openObjectAnnotations(page);
   const header = page.locator(".inspector-header");
   const headerBounds = (await header.boundingBox())!;
@@ -210,45 +215,36 @@ test("原生拖动区不覆盖右栏开关，菜单和背景不继承窗口拖�
   expect
     .soft(headerBounds.x + headerBounds.width)
     .toBeLessThanOrEqual(controls.x);
-  await page.getByRole("button", { name: "切换右栏内容" }).click();
-  const menu = page.getByRole("group", { name: "右栏内容" });
-  await expect(menu).toBeVisible();
-  const regions = await menu.evaluate((element) => ({
-    menu: getComputedStyle(element).getPropertyValue("-webkit-app-region"),
-    backdrop: getComputedStyle(element, "::backdrop").getPropertyValue(
-      "-webkit-app-region",
-    ),
-    backdropPointerEvents: getComputedStyle(element, "::backdrop")
-      .pointerEvents,
-  }));
-  expect.soft(regions.menu).toBe("no-drag");
-  expect.soft(regions.backdrop).toBe("no-drag");
-  expect.soft(regions.backdropPointerEvents).toBe("none");
-  // The visibility toggle must still work while a real inspector menu is open.
+  await expect(
+    page.getByRole("tablist", { name: "Morphz 信息分类", exact: true }),
+  ).toHaveCSS("-webkit-app-region", "no-drag");
   await right.click();
   await expect(page.locator(".workspace-inspector")).toHaveCount(0);
-  await expect(page.locator(".composer-options:popover-open")).toHaveCount(0);
-  await openObjectAnnotations(page);
-  await page.getByRole("button", { name: "切换右栏内容", exact: true }).click();
-  await expect(menu).toBeVisible();
-  // Outside clicks must perform the requested action as well as dismiss the menu.
+  await expect(page.getByRole("button", { name: "显示右侧栏", exact: true })).toBeVisible();
+  // Reopening restores the annotations tab symmetrically instead of jumping to activity.
+  await right.click();
+  const reopened = page.getByRole("complementary", {
+    name: "Morphz 信息",
+    exact: true,
+  });
+  await expect(
+    reopened.getByRole("tab", { name: "批注", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   await expect(
     page
       .getByRole("navigation", { name: "主导航" })
-      .getByRole("button", { name: "内容库", exact: true }),
+      .getByRole("button", { name: "资料", exact: true }),
   ).toHaveAttribute("aria-current", "page");
-  await expect(page.locator(".composer-options:popover-open")).toHaveCount(0);
   await openWorkspaceDesk(page);
   const returnToWorkspace = page.getByRole("button", {
     name: "返回工作空间",
     exact: true,
   });
   if (await returnToWorkspace.isVisible()) await returnToWorkspace.click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await openExecutionPanel(page);
   await expect(
     page.getByRole("tablist", { name: "Morphz 信息分类", exact: true }),
@@ -408,7 +404,6 @@ test("右栏按工作现场记住内容，关闭与导航不串用选择", async
     exact: true,
   });
   if (await returnToWorkspace.isVisible()) await returnToWorkspace.click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await (await openInput(page)).fill(deskDraft);
   await openExecutionPanel(page);
   await page.locator(`[data-thread-id="${threads[1]!.id}"]`).click();
@@ -456,29 +451,27 @@ test("对象批注和主体活动、设定共用全高列、调宽、焦点和�
   const box = await openInput(page);
   await box.fill("检查器验收草稿，不发送");
   const finish = await preserveReadOnlyState(page, client);
-  // Visibility now restores the subject, not an implicit annotation/understanding
-  // feature. Choose the existing object annotation action explicitly.
   await openObjectAnnotations(page);
   await page.getByRole("button", { name: "隐藏右侧栏" }).click();
-  await openObjectAnnotations(page);
+  await page.getByRole("button", { name: "显示右侧栏" }).click();
+  const subject = page.getByRole("complementary", {
+    name: "Morphz 信息",
+    exact: true,
+  });
+  const annotationsTab = subject.getByRole("tab", { name: "批注", exact: true });
+  await expect(annotationsTab).toHaveAttribute("aria-selected", "true");
   await geometry(page, "docked");
-  await expect(page.locator(".inspector-header h2")).toBeFocused();
+  await annotationsTab.focus();
   await page
     .locator(".workspace-inspector")
-    .getByRole("separator", { name: "调整批注栏宽度" })
+    .getByRole("separator", { name: "调整 Morphz 信息栏宽度" })
     .press("ArrowLeft");
   await expect(
     page.locator(".workspace-inspector").getByRole("separator"),
   ).toHaveAttribute("aria-valuenow", "356");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "显示右侧栏" })).toBeFocused();
-  // The understanding entrance was removed before the icon-owner change. Use
-  // the current activity/settings presentations, without claiming it still exists.
   await openExecutionPanel(page);
-  const subject = page.getByRole("complementary", {
-    name: "Morphz 信息",
-    exact: true,
-  });
   const activityTab = subject.getByRole("tab", { name: "活动", exact: true });
   const settingsTab = subject.getByRole("tab", { name: "设定", exact: true });
   await expect(activityTab).toHaveAttribute("aria-selected", "true");
@@ -535,12 +528,7 @@ test("对象批注和主体活动、设定共用全高列、调宽、焦点和�
   await expect(box).toHaveValue("检查器验收草稿，不发送");
   await page.setViewportSize({ width: 1440, height: 960 });
   await openObjectAnnotations(page);
-  // This remaining annotation menu performs the real switch to activity.
-  await page.getByRole("button", { name: "切换右栏内容", exact: true }).click();
-  await page
-    .getByRole("group", { name: "右栏内容", exact: true })
-    .getByRole("button", { name: "执行记录", exact: true })
-    .click();
+  await activityTab.click();
   await expect(activityTab).toHaveAttribute("aria-selected", "true");
   await activityTab.focus();
   const hint = page.getByRole("tooltip").filter({ hasText: /^活动 ·/ });
@@ -611,10 +599,7 @@ test("网页与窄窗检查器、悬浮 Dock 叠放，不改变网页尺寸或�
     exact: true,
   });
   if (await returnToWorkspace.isVisible()) await returnToWorkspace.click();
-  await expect(
-    page.getByRole("button", { name: "应用启动台", exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+  await expect(page.locator(".application-launcher")).toBeVisible();
   await page.locator(".application-launcher").screenshot();
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
   await page
@@ -698,21 +683,16 @@ test("760px 窄窗打开长文件名文档时，右栏标题保持单行且文�
   const finish = await preserveReadOnlyState(page, client);
   try {
     await openObjectAnnotations(page);
-    const title = page.locator(".inspector-header > h2");
-    const context = page.locator(".inspector-header > .inspector-context");
+    const context = page.locator(".unified-annotations-doc-title");
     const header = page.locator(".inspector-header");
-    await expect(title).toHaveText("批注");
-    await expect(title).toHaveCSS("white-space", "nowrap");
     await expect(context).toHaveCSS("white-space", "nowrap");
     await expect(context).toHaveCSS("text-overflow", "ellipsis");
     await expect(context).toHaveCSS("overflow", "hidden");
-    const titleBox = (await title.boundingBox())!;
     const contextBox = (await context.boundingBox())!;
     const headerBox = (await header.boundingBox())!;
     const controlsBox = (await page
       .locator(".workspace-inspector-controls")
       .boundingBox())!;
-    expect(titleBox.height).toBeLessThanOrEqual(24);
     expect(contextBox.width).toBeGreaterThan(20);
     expect(headerBox.x + headerBox.width).toBeLessThanOrEqual(controlsBox.x);
     expect(

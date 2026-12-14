@@ -280,14 +280,36 @@ export function executionActivityGroupStatus(
   );
   if (approvals.length || replies.length) {
     const labels = [];
-    if (approvals.length)
+    if (approvals.length) {
+      const childApprovals = approvals.filter(
+        (entry) => !approvalBelongsTo(entry, thread),
+      );
+      const subagentApproval =
+        childApprovals.length > 0 &&
+        childApprovals.every((entry) =>
+          children.some((c) => !!c.delegation && approvalBelongsTo(entry, c)),
+        );
       labels.push(
         approvals.some((entry) => approvalBelongsTo(entry, thread))
           ? "等待你的批准"
-          : "子任务等待你的批准",
+          : subagentApproval
+            ? "子智能体等待你的批准"
+            : "子任务等待你的批准",
       );
-    if (replies.length)
-      labels.push(replies.includes(thread) ? "等待你回复" : "子任务等待你回复");
+    }
+    if (replies.length) {
+      const childReplies = replies.filter((value) => value !== thread);
+      const subagentReply =
+        childReplies.length > 0 &&
+        childReplies.every((value) => !!value.delegation);
+      labels.push(
+        replies.includes(thread)
+          ? "等待你回复"
+          : subagentReply
+            ? "子智能体等待你回复"
+            : "子任务等待你回复",
+      );
+    }
     return {
       kind: approvals.length ? "approval" : "input",
       label: labels.length > 1 ? "等你审批和回复" : labels[0]!,
@@ -299,22 +321,27 @@ export function executionActivityGroupStatus(
     (value) => value.lifecycle === "open",
   );
   if (open.length) {
-    const statuses = open.map((value) =>
-      executionActivityStatus(value, isAvailable(value)),
-    );
-    const status =
-      statuses.find((value) => value.kind === "running") ??
-      statuses.find((value) => value.kind === "waiting") ??
-      statuses[0]!;
-    return thread.lifecycle !== "open" && status.kind !== "unknown"
-      ? { ...status, label: `子任务${status.label}` }
-      : status;
+    const candidates = open.map((value) => ({
+      thread: value,
+      status: executionActivityStatus(value, isAvailable(value)),
+    }));
+    const picked =
+      candidates.find((item) => item.status.kind === "running") ??
+      candidates.find((item) => item.status.kind === "waiting") ??
+      candidates[0]!;
+    const rolePrefix = picked.thread.delegation ? "子智能体" : "子任务";
+    return thread.lifecycle !== "open" && picked.status.kind !== "unknown"
+      ? { ...picked.status, label: `${rolePrefix}${picked.status.label}` }
+      : picked.status;
   }
-  if (
-    children.some((value) => value.lifecycle === "failed") &&
-    thread.lifecycle === "completed"
-  )
-    return { kind: "failed", label: "子任务执行失败" };
+  const failedChildren = children.filter((value) => value.lifecycle === "failed");
+  if (failedChildren.length > 0 && thread.lifecycle === "completed")
+    return {
+      kind: "failed",
+      label: failedChildren.every((value) => !!value.delegation)
+        ? "子智能体执行失败"
+        : "子任务执行失败",
+    };
   return executionActivityStatus(thread, isAvailable(thread));
 }
 
@@ -451,7 +478,7 @@ export function executionActivityScope(
 ): ExecutionReadScope {
   if (thread.delegation) {
     if (!thread.contextId)
-      throw new Error("子任务的读取范围缺失，请刷新后查看。");
+      throw new Error("子智能体的读取范围缺失，请刷新后查看。");
     return {
       runtime: {
         sessionId: thread.sessionId,

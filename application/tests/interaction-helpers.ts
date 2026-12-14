@@ -30,16 +30,26 @@ export async function openWorkspaceDesk(page: Page) {
     exact: true,
   });
   if (await exitImmersive.isVisible()) await exitImmersive.click();
+  const returnDialogue = page.getByRole("button", {
+    name: "返回对话",
+    exact: true,
+  });
+  const browserClose = page.getByRole("button", {
+    name: "关闭浏览器",
+    exact: true,
+  });
+  if (
+    (await browserClose.isVisible()) &&
+    (await returnDialogue.isVisible())
+  ) {
+    await returnDialogue.click();
+  }
 
   const titleLocator = page.locator(".topbar .toolbar-title");
   const toolbarTitle =
     (await titleLocator.count()) > 0
       ? (await titleLocator.first().textContent())?.trim() ?? null
       : null;
-  const returnDialogue = page.getByRole("button", {
-    name: "返回对话",
-    exact: true,
-  });
   if (toolbarTitle !== "对话" && toolbarTitle !== "工作台") {
     if (await returnDialogue.isVisible()) {
       await returnDialogue.click();

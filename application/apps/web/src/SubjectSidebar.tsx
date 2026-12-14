@@ -6,15 +6,25 @@ import {
   type ReactNode,
 } from "react";
 import {
-  List,
-  ShieldCheck,
-  Clock3,
-  SlidersHorizontal,
   ArrowLeft,
-  Settings2,
-  FolderKey,
-  ChevronRight,
   Blocks,
+  BookOpen,
+  Bookmark,
+  ChevronRight,
+  Clock3,
+  FileText,
+  FolderKey,
+  Info,
+  Layers,
+  List,
+  ListTree,
+  MessageSquareText,
+  Settings2,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Users,
+  type LucideIcon,
 } from "lucide-react";
 import { BrandMark } from "./BrandMark.js";
 import { InspectorPanel } from "./InspectorPanel.js";
@@ -27,6 +37,13 @@ import type { DirectoryState } from "./AgentDirectories.js";
 import { ApprovalCard } from "./ApprovalCard.js";
 import { SubjectSchedules } from "./SubjectSchedules.js";
 import { subjectStatus, type SubjectView } from "./subject-sidebar-model.js";
+import {
+  isIntrinsicSubjectView,
+  normalizeInspectorContribution,
+  resolveActiveInspectorTab,
+  type InspectorContributionIcon,
+  type InspectorPanelContribution,
+} from "./host/inspector-contributions.js";
 import { ProfileEditor } from "./ProfileEditor.js";
 import { PersistentDetails } from "./PersistentDetails.js";
 import { ProfileAvatar } from "./ProfileAvatar.js";
@@ -44,12 +61,25 @@ import {
   type SubjectLogoState,
 } from "./subject-sidebar-model.js";
 
-const tabs = [
+const intrinsicTabs = [
   { id: "activity", label: "活动", icon: List },
   { id: "permissions", label: "授权", icon: ShieldCheck },
   { id: "schedules", label: "定时任务", icon: Clock3 },
   { id: "settings", label: "设定", icon: BrandMark },
 ] as const;
+
+const CONTRIBUTION_ICONS: Record<InspectorContributionIcon, LucideIcon> = {
+  annotations: MessageSquareText,
+  outline: ListTree,
+  book: BookOpen,
+  users: Users,
+  sparkles: Sparkles,
+  layers: Layers,
+  sliders: SlidersHorizontal,
+  bookmark: Bookmark,
+  "file-text": FileText,
+  info: Info,
+};
 
 export function SubjectSidebar({
   client,
@@ -75,6 +105,9 @@ export function SubjectSidebar({
   profile,
   allowMotion = true,
   presence,
+  contribution,
+  activeContributionId,
+  onSelectContribution,
 }: {
   client: WorkspaceClient;
   toolStream?: ConversationStream;
@@ -102,7 +135,28 @@ export function SubjectSidebar({
   profile?: ProfileController;
   allowMotion?: boolean;
   presence?: SubjectLogoState;
+  contribution?: InspectorPanelContribution | null;
+  activeContributionId?: string | null;
+  onSelectContribution?: (id: string | null) => void;
 }) {
+  const appPanel = normalizeInspectorContribution(contribution);
+  const requestedTabId = activeContributionId ?? view;
+  const activeTabId = resolveActiveInspectorTab(requestedTabId, appPanel);
+  const activeContribution =
+    appPanel && appPanel.id === activeTabId ? appPanel : null;
+  function selectTab(id: string) {
+    if (isIntrinsicSubjectView(id)) {
+      onSelectContribution?.(null);
+      onView(id);
+      return;
+    }
+    if (id === "annotations") {
+      onSelectContribution?.(null);
+      onView("annotations");
+      return;
+    }
+    onSelectContribution?.(id);
+  }
   const [activityPageLoading, setActivityPageLoading] = useState(false);
   const [activityPageError, setActivityPageError] = useState("");
   const [approvalPageLoading, setApprovalPageLoading] = useState(false);
@@ -112,7 +166,7 @@ export function SubjectSidebar({
   const pendingApprovalFocus = useRef<string | null>(null);
   useEffect(() => {
     setManagingDirectories(false);
-  }, [directoryScope, view]);
+  }, [directoryScope, activeTabId]);
   const permissionsPanel = useRef<HTMLElement>(null);
   const bar = useRef<HTMLDivElement>(null),
     boot = client.boot!,
@@ -120,32 +174,38 @@ export function SubjectSidebar({
   const subject = boot.workspace.actants.find(
     (actor) => actor.kind === "agent",
   );
-  // Only the mounted Activity surface owns retained-history reads. Keep this
-  // read owner through ordinary renders and do not fetch for a hidden tab.
+  // Only the mounted Activity surface (both list and thread detail) owns
+  // retained-history reads. Keep this read owner through ordinary renders and
+  // do not fetch for a hidden tab.
   const visibleReader = useRef(client);
   visibleReader.current = client;
   const historyOwner = useRef("");
   const historyKey = `${boot.centerId}:${boot.principalId}:${runtime.activity?.historyVersion ?? 0}`;
   useEffect(() => {
     if (
-      view !== "activity" ||
-      detail ||
+      activeTabId !== "activity" ||
       !client.online ||
       !runtime.connected ||
       historyOwner.current === historyKey
     )
       return;
     historyOwner.current = historyKey;
-    void visibleReader.current.refresh({ refreshActivity: true }).catch(() => {
-      if (historyOwner.current === historyKey) historyOwner.current = "";
-    });
-  }, [view, detail, client.online, runtime.connected, historyKey]);
+    void visibleReader.current.refresh({ refreshActivity: true }).then(
+      (ok) => {
+        if (!ok && historyOwner.current === historyKey)
+          historyOwner.current = "";
+      },
+      () => {
+        if (historyOwner.current === historyKey) historyOwner.current = "";
+      },
+    );
+  }, [activeTabId, client.online, runtime.connected, historyKey]);
   useEffect(() => {
-    if (view !== "permissions") setApprovalNotice("");
-  }, [view]);
+    if (activeTabId !== "permissions") setApprovalNotice("");
+  }, [activeTabId]);
   const attention = runtime.attention;
   useLayoutEffect(() => {
-    if (view !== "permissions" || !pendingApprovalFocus.current) return;
+    if (activeTabId !== "permissions" || !pendingApprovalFocus.current) return;
     const fingerprint = pendingApprovalFocus.current;
     pendingApprovalFocus.current = null;
     const card = permissionsPanel.current?.querySelector<HTMLElement>(
@@ -153,9 +213,10 @@ export function SubjectSidebar({
     );
     card?.focus({ preventScroll: true });
     card?.scrollIntoView({ block: "start" });
-  }, [view]);
+  }, [activeTabId, view]);
   function openApproval(fingerprint: string) {
     pendingApprovalFocus.current = fingerprint;
+    onSelectContribution?.(null);
     onView("permissions");
   }
   const pendingApprovals = attention?.approvals.length ?? 0;
@@ -172,6 +233,11 @@ export function SubjectSidebar({
   const avatarState = logo.state === "unknown" ? "unavailable" : logo.state;
   const permissionsReady =
     directories.scope === directoryScope && directories.ready;
+  const orderedTabIds = [
+    ...(appPanel ? [appPanel.id] : []),
+    ...intrinsicTabs.map((item) => item.id),
+  ];
+  const AppPanelIcon = appPanel ? CONTRIBUTION_ICONS[appPanel.icon] : null;
   return (
     <InspectorPanel
       className="subject-sidebar"
@@ -192,25 +258,52 @@ export function SubjectSidebar({
             if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
               return;
             event.preventDefault();
-            const index = tabs.findIndex((tab) => tab.id === view);
+            const index = orderedTabIds.indexOf(activeTabId);
+            const start = index === -1 ? 0 : index;
             const next =
               event.key === "Home"
                 ? 0
                 : event.key === "End"
-                  ? tabs.length - 1
-                  : (index +
+                  ? orderedTabIds.length - 1
+                  : (start +
                       (event.key === "ArrowLeft" ? -1 : 1) +
-                      tabs.length) %
-                    tabs.length;
-            onView(tabs[next]!.id);
+                      orderedTabIds.length) %
+                    orderedTabIds.length;
+            const nextId = orderedTabIds[next]!;
+            selectTab(nextId);
             bar.current
-              ?.querySelector<HTMLButtonElement>(
-                `[data-view="${tabs[next]!.id}"]`,
-              )
+              ?.querySelector<HTMLButtonElement>(`[data-view="${nextId}"]`)
               ?.focus();
           }}
         >
-          {tabs.map(({ id, label, icon: Icon }) => {
+          {appPanel && AppPanelIcon && (
+            <>
+              <Tooltip label={appPanel.tooltip || appPanel.label}>
+                <TabsTrigger
+                  unstyled
+                  data-view={appPanel.id}
+                  data-contribution="app"
+                  data-app-id={appPanel.appId}
+                  id={`subject-tab-${appPanel.id}`}
+                  active={activeTabId === appPanel.id}
+                  aria-label={appPanel.label}
+                  aria-controls={`subject-view-${appPanel.id}`}
+                  onClick={() => selectTab(appPanel.id)}
+                >
+                  <AppPanelIcon />
+                  {(appPanel.badgeCount ?? 0) > 0 && (
+                    <span className="subject-tab-dot" aria-hidden="true" />
+                  )}
+                </TabsTrigger>
+              </Tooltip>
+              <span
+                className="subject-tabs-divider"
+                role="presentation"
+                aria-hidden="true"
+              />
+            </>
+          )}
+          {intrinsicTabs.map(({ id, label, icon: Icon }) => {
             const tabTitle =
               id === "activity"
                 ? `${label} · ${subjectStatus(withLiveToolActivity(runtime, toolStream), client.online)}`
@@ -223,13 +316,13 @@ export function SubjectSidebar({
                   unstyled
                   data-view={id}
                   id={`subject-tab-${id}`}
-                  active={view === id}
+                  active={activeTabId === id}
                   aria-label={label}
                   aria-description={
                     id === "permissions" ? approvalHint || undefined : undefined
                   }
                   aria-controls={`subject-view-${id}`}
-                  onClick={() => onView(id)}
+                  onClick={() => selectTab(id)}
                 >
                   {id === "settings" && profile ? (
                     <ProfileAvatar
@@ -260,26 +353,32 @@ export function SubjectSidebar({
     >
       <div
         role="tabpanel"
-        id={`subject-view-${view}`}
-        aria-labelledby={`subject-tab-${view}`}
+        id={`subject-view-${activeTabId}`}
+        aria-labelledby={`subject-tab-${activeTabId}`}
         className="subject-content"
       >
-        {view === "activity" &&
-          activity(
-            detail ? (
-              <Button
-                unstyled
-                className="subject-back"
-                aria-label="返回活动列表"
-                onClick={onBack}
-              >
-                <ArrowLeft />
-                活动
-              </Button>
-            ) : null,
-            openApproval,
-          )}
-        {view === "activity" && !detail && client.activityPage?.hasMore && (
+        {activeContribution ? (
+          activeContribution.render()
+        ) : (
+          <>
+            {activeTabId === "activity" &&
+              activity(
+                detail ? (
+                  <Button
+                    unstyled
+                    className="subject-back"
+                    aria-label="返回活动列表"
+                    onClick={onBack}
+                  >
+                    <ArrowLeft />
+                    活动
+                  </Button>
+                ) : null,
+                openApproval,
+              )}
+            {activeTabId === "activity" &&
+              !detail &&
+              client.activityPage?.hasMore && (
           <div className="subject-section">
             <Button
               variant="outline"
@@ -326,7 +425,7 @@ export function SubjectSidebar({
             )}
           </div>
         )}
-        {view === "permissions" && (
+        {activeTabId === "permissions" && (
           <section className="subject-section" ref={permissionsPanel}>
             <h3>授权</h3>
             {approvalNotice && <p role="status">{approvalNotice}</p>}
@@ -452,14 +551,14 @@ export function SubjectSidebar({
             )}
           </section>
         )}
-        {view === "schedules" && (
+        {activeTabId === "schedules" && (
           <SubjectSchedules
             client={client}
             onOpen={onOpen}
             onInspect={onInspect}
           />
         )}
-        {view === "settings" && (
+        {activeTabId === "settings" && (
           <section className="subject-section subject-settings">
             {!profile && <h3>设定</h3>}
             {profile && (
@@ -550,6 +649,8 @@ export function SubjectSidebar({
               </div>
             </PersistentDetails>
           </section>
+        )}
+          </>
         )}
       </div>
     </InspectorPanel>

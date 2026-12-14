@@ -748,6 +748,25 @@ test("Host 工具凭据保持稳定、只在主机文件中，不接受不同中
   assert.deepEqual(teamData.tools[0].context_id_prefixes, [
     `mw-context-${namespace}-`,
   ]);
+  const legacyPersonalDir = mkdtempSync(
+    join(tmpdir(), "morphz-application-legacy-personal-tools-"),
+  );
+  const initialPersonal = prepareHostTools(legacyPersonalDir, 65420, namespace);
+  const initialJson = JSON.parse(readFileSync(initialPersonal.path, "utf8"));
+  assert.deepEqual(initialJson.tools[0].context_id_prefixes, [
+    `morphz-context-${namespace}-`,
+  ]);
+  // Simulate an older personal host-tools.json without context_id_prefixes and verify lossless upgrade.
+  for (const t of initialJson.tools) delete t.context_id_prefixes;
+  writeFileSync(initialPersonal.path, JSON.stringify(initialJson), {
+    mode: 0o600,
+  });
+  const upgraded = prepareHostTools(legacyPersonalDir, 65420, namespace);
+  assert.equal(upgraded.token, initialPersonal.token);
+  const upgradedJson = JSON.parse(readFileSync(upgraded.path, "utf8"));
+  assert.deepEqual(upgradedJson.tools[0].context_id_prefixes, [
+    `morphz-context-${namespace}-`,
+  ]);
 });
 
 test("Host HTTP rejects UI credentials, browser origins and missing service credentials", async () => {

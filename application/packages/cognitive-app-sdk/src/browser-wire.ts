@@ -183,6 +183,27 @@ const requestShape = z.discriminatedUnion("method", [
       state: navigation,
     })
     .strict(),
+  z
+    .object({
+      method: z.literal("bindProject"),
+      appObjectId: opaque,
+      title: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .refine(isPortableText),
+      kind: z
+        .string()
+        .trim()
+        .min(1)
+        .max(100)
+        .refine(isPortableText)
+        .optional(),
+      summary: z.string().max(500).refine(isPortableText).optional(),
+      currentProjectId: id.nullable().optional(),
+    })
+    .strict(),
   z.object({ method: z.literal("commandStatus"), commandId: id }).strict(),
   z.object({ method: z.literal("recoverReceipt"), commandId: id }).strict(),
 ]);
@@ -313,6 +334,15 @@ export type BrowserResultMap = {
     readonly revision: number;
     readonly state: BrowserNavigationState;
   };
+  bindProject:
+    | {
+        readonly status: "bound";
+        readonly projectId: string;
+        readonly projectTitle: string;
+        readonly linkId: string;
+      }
+    | { readonly status: "unbound" }
+    | { readonly status: "cancelled" };
   commandStatus: BrowserCommandFacts;
   recoverReceipt: BrowserCommandResult;
 };
@@ -517,6 +547,22 @@ export function parseBrowserResult(
       );
       same(response.state, request.state);
       return response;
+    }
+    case "bindProject": {
+      return z
+        .discriminatedUnion("status", [
+          z
+            .object({
+              status: z.literal("bound"),
+              projectId: id,
+              projectTitle: z.string().min(1).max(200),
+              linkId: id,
+            })
+            .strict(),
+          z.object({ status: z.literal("unbound") }).strict(),
+          z.object({ status: z.literal("cancelled") }).strict(),
+        ])
+        .parse(raw);
     }
     case "commandStatus": {
       const command = parseBrowserCommandFacts(raw);

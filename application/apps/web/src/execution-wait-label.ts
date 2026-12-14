@@ -8,7 +8,7 @@ const reasons: Record<string, string> = {
   thread: "关联执行结束",
   thread_group: "子任务结果",
   tool_task: "工具结果",
-  delegation: "委派结果",
+  delegation: "子智能体结果",
   external_event: "外部事件",
   resource: "资源可用",
   schedule_resume: "恢复定时任务",

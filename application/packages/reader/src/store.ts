@@ -15,6 +15,7 @@ import {
   ocrResultSchema,
   type ReadingOcr,
 } from "../../core/src/reader-ocr.js";
+import { searchTerms } from "../../core/src/retrieval.js";
 import {
   acquireSharedPostgresPool,
   postgresQuery,
@@ -150,13 +151,22 @@ function parsedImportHash(parsed: ReaderParsedImport) {
 
 // Structure upgrade only: existing immutable sources remain authoritative;
 // new imports populate the empty provenance index, never a JSON fallback.
+const v6Marker = "\n-- BEGIN library-lifecycle-v6";
+const v6Offset = readerSchemaSql.indexOf(v6Marker);
+if (v6Offset < 0) throw new Error("阅读器生命周期定义缺失。");
+const readerV6DeltaSql = readerSchemaSql.slice(v6Offset + 1);
+const readerV5SchemaSql = readerSchemaSql
+  .slice(0, v6Offset)
+  .replace("\n  archived_at TEXT,", "");
+if (readerV5SchemaSql === readerSchemaSql.slice(0, v6Offset))
+  throw new Error("阅读器归档列定义缺失。");
 const perfMarker = "\n-- BEGIN performance-indexes-v5";
-const readerV5IndexesSql = readerSchemaSql.slice(
-  readerSchemaSql.indexOf(perfMarker) + 1,
+const readerV5IndexesSql = readerV5SchemaSql.slice(
+  readerV5SchemaSql.indexOf(perfMarker) + 1,
 );
-const readerV4SchemaSql = readerSchemaSql.slice(
+const readerV4SchemaSql = readerV5SchemaSql.slice(
   0,
-  readerSchemaSql.indexOf(perfMarker),
+  readerV5SchemaSql.indexOf(perfMarker),
 );
 const cacheMarker = "\n-- Parsed import cache:";
 const marksIndexSql =
@@ -170,6 +180,14 @@ const cacheSchemaSql = readerV3SchemaSql.slice(
 const readerV2SchemaSql = readerV3SchemaSql
   .slice(0, readerV3SchemaSql.indexOf(cacheMarker))
   .replace("-- Reader schema v3.", "-- Reader schema v2.");
+
+const sqliteReaderSearchTables = [
+  "reader_search_fts",
+  "reader_search_fts_data",
+  "reader_search_fts_idx",
+  "reader_search_fts_docsize",
+  "reader_search_fts_config",
+];
 
 const actionSchema = z.discriminatedUnion("action", [
   z
@@ -498,8 +516,9 @@ export class ReaderStore {
         throw new Error("目标 schema 含非阅读器表，拒绝混用。");
       if (!tables.length) {
         await q.exec(readerSchemaSql);
+        await this.initializeSearchBackend(q);
         await q.change(
-          "INSERT INTO reader_schema_version(version,schema_sha256) VALUES(5,?)",
+          "INSERT INTO reader_schema_version(version,schema_sha256) VALUES(6,?)",
           [schemaHash(readerSchemaSql)],
         );
         return;
@@ -570,16 +589,42 @@ export class ReaderStore {
         await q.exec(readerV5IndexesSql);
         await q.change(
           "UPDATE reader_schema_version SET version=5,schema_sha256=? WHERE version=4",
-          [schemaHash(readerSchemaSql)],
+          [schemaHash(readerV5SchemaSql)],
         );
         versions[0] = {
           version: 5,
+          schema_sha256: schemaHash(readerV5SchemaSql),
+        };
+      }
+      if (
+        versions.length === 1 &&
+        Number(versions[0]!.version) === 5 &&
+        versions[0]!.schema_sha256 === schemaHash(readerV5SchemaSql) &&
+        tables.length > 1
+      ) {
+        await verifySchemaObjects(
+          q,
+          this.backend.kind,
+          readerV5SchemaSql,
+          [],
+          ["morphz_app_binding"],
+        );
+        await q.exec("ALTER TABLE books ADD COLUMN archived_at TEXT;");
+        await q.exec(readerV6DeltaSql);
+        await this.initializeSearchBackend(q);
+        await this.backfillSearchChunks(q);
+        await q.change(
+          "UPDATE reader_schema_version SET version=6,schema_sha256=? WHERE version=5",
+          [schemaHash(readerSchemaSql)],
+        );
+        versions[0] = {
+          version: 6,
           schema_sha256: schemaHash(readerSchemaSql),
         };
       }
       if (
         versions.length !== 1 ||
-        Number(versions[0]!.version) !== 5 ||
+        Number(versions[0]!.version) !== 6 ||
         versions[0]!.schema_sha256 !== schemaHash(readerSchemaSql) ||
         tables.length === 1
       )
@@ -588,10 +633,148 @@ export class ReaderStore {
         q,
         this.backend.kind,
         readerSchemaSql,
-        [],
+        this.backend.kind === "sqlite" ? sqliteReaderSearchTables : [],
         ["morphz_app_binding"],
       );
+      await this.verifySearchBackend(q);
     });
+  }
+
+  private async initializeSearchBackend(q: SqlQuery) {
+    if (this.backend.kind === "sqlite") {
+      await q.exec(`
+        CREATE VIRTUAL TABLE reader_search_fts USING fts5(
+          search_fold, content='reader_search_chunks', content_rowid='rowid',
+          tokenize='trigram case_sensitive 1'
+        );
+        CREATE TRIGGER reader_search_insert AFTER INSERT ON reader_search_chunks BEGIN
+          INSERT INTO reader_search_fts(rowid,search_fold) VALUES(new.rowid,new.search_fold);
+        END;
+        CREATE TRIGGER reader_search_delete AFTER DELETE ON reader_search_chunks BEGIN
+          INSERT INTO reader_search_fts(reader_search_fts,rowid,search_fold)
+            VALUES('delete',old.rowid,old.search_fold);
+        END;
+        CREATE TRIGGER reader_search_update AFTER UPDATE OF search_fold ON reader_search_chunks BEGIN
+          INSERT INTO reader_search_fts(reader_search_fts,rowid,search_fold)
+            VALUES('delete',old.rowid,old.search_fold);
+          INSERT INTO reader_search_fts(rowid,search_fold) VALUES(new.rowid,new.search_fold);
+        END;
+      `);
+    } else {
+      await q.all(
+        "SELECT pg_advisory_xact_lock(hashtextextended('morphz:reader:pg_trgm', 0)) AS locked",
+      );
+      await q.exec("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;");
+      const installed = await q.all<{ namespace: string }>(
+        `SELECT n.nspname AS namespace FROM pg_catalog.pg_extension e
+         JOIN pg_catalog.pg_namespace n ON n.oid=e.extnamespace
+         WHERE e.extname='pg_trgm'`,
+      );
+      if (installed.length !== 1 || installed[0]!.namespace !== "public")
+        throw new Error(
+          "Reader 的 pg_trgm 扩展必须位于 public；拒绝自动迁移已有共享扩展。",
+        );
+      await q.exec(`
+        CREATE INDEX reader_search_trigram ON reader_search_chunks
+          USING gin (search_fold public.gin_trgm_ops);
+      `);
+    }
+  }
+
+  private async verifySearchBackend(q: SqlQuery) {
+    if (this.backend.kind === "sqlite") {
+      const rows = await q.all<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE (type='table' AND name='reader_search_fts') OR (type='trigger' AND name IN ('reader_search_insert','reader_search_delete','reader_search_update'))",
+      );
+      if (rows.length !== 4)
+        throw new Error("阅读器搜索索引或同步触发器缺失，拒绝打开。");
+    } else {
+      const rows = await q.all<{ name: string }>(
+        "SELECT indexname AS name FROM pg_catalog.pg_indexes WHERE schemaname=current_schema() AND indexname='reader_search_trigram'",
+      );
+      if (rows.length !== 1)
+        throw new Error("阅读器 PostgreSQL 搜索索引缺失，拒绝打开。");
+    }
+  }
+
+  private async backfillSearchChunks(q: SqlQuery) {
+    let lastTenantId = "";
+    let lastSourceId = "";
+    let lastSectionId = "";
+    let lastChunkIndex = -1;
+    while (true) {
+      const batch = await q.all<{
+        tenant_id: string;
+        book_id: string;
+        book_revision: number | string;
+        reading_source_id: string;
+        section_id: string;
+        chunk_index: number | string;
+        body_text: string;
+      }>(
+        `SELECT c.tenant_id, rs.book_id, rs.book_revision, c.reading_source_id,
+                c.section_id, c.chunk_index, c.body_text
+         FROM book_text_chunks c
+         JOIN reading_sources rs
+           ON rs.tenant_id=c.tenant_id AND rs.reading_source_id=c.reading_source_id
+         JOIN books b
+           ON b.tenant_id=rs.tenant_id AND b.book_id=rs.book_id
+         WHERE rs.source_kind='reader_book' AND rs.book_id IS NOT NULL AND rs.book_revision IS NOT NULL
+           AND b.deleted_at IS NULL
+           AND (c.tenant_id > ?
+             OR (c.tenant_id = ? AND c.reading_source_id > ?)
+             OR (c.tenant_id = ? AND c.reading_source_id = ? AND c.section_id > ?)
+             OR (c.tenant_id = ? AND c.reading_source_id = ? AND c.section_id = ? AND c.chunk_index > ?))
+         ORDER BY c.tenant_id, c.reading_source_id, c.section_id, c.chunk_index
+         LIMIT 200`,
+        [
+          lastTenantId,
+          lastTenantId,
+          lastSourceId,
+          lastTenantId,
+          lastSourceId,
+          lastSectionId,
+          lastTenantId,
+          lastSourceId,
+          lastSectionId,
+          lastChunkIndex,
+        ],
+      );
+      if (!batch.length) break;
+      const rows: SqlScalar[][] = [];
+      for (const row of batch) {
+        lastTenantId = row.tenant_id;
+        lastSourceId = row.reading_source_id;
+        lastSectionId = row.section_id;
+        lastChunkIndex = safeInteger(row.chunk_index, "文本分块序号");
+        rows.push([
+          row.tenant_id,
+          row.book_id,
+          safeInteger(row.book_revision, "书籍版本"),
+          row.reading_source_id,
+          row.section_id,
+          lastChunkIndex,
+          row.body_text.toLocaleLowerCase(),
+          row.body_text.slice(0, 600),
+        ]);
+      }
+      await insertBatch(
+        q,
+        "reader_search_chunks",
+        [
+          "tenant_id",
+          "book_id",
+          "book_revision",
+          "reading_source_id",
+          "section_id",
+          "chunk_index",
+          "search_fold",
+          "snippet_text",
+        ],
+        rows,
+        200,
+      );
+    }
   }
 
   async close() {
@@ -736,6 +919,7 @@ export class ReaderStore {
       });
       const sectionRows: SqlScalar[][] = [];
       const chunkRows: SqlScalar[][] = [];
+      const searchChunkRows: SqlScalar[][] = [];
       const ocrRows: SqlScalar[][] = [];
       for (const [ordinal, section] of source.sections.entries()) {
         ensureId(section.id, "章节");
@@ -752,6 +936,7 @@ export class ReaderStore {
         ]);
         for (let start = 0, index = 0; start < section.text.length; index++) {
           const end = Math.min(start + 4000, section.text.length);
+          const slice = section.text.slice(start, end);
           chunkRows.push([
             source.tenantId,
             source.readingSourceId,
@@ -760,9 +945,21 @@ export class ReaderStore {
             start,
             end,
             section.pageNumber ?? null,
-            section.text.slice(start, end),
+            slice,
             section.ocr ? "ocr" : "native",
           ]);
+          if (source.book) {
+            searchChunkRows.push([
+              source.tenantId,
+              source.book.bookId,
+              source.book.revision,
+              source.readingSourceId,
+              section.id,
+              index,
+              slice.toLocaleLowerCase(),
+              slice.slice(0, 600),
+            ]);
+          }
           start = end;
         }
         if (section.ocr) {
@@ -830,6 +1027,23 @@ export class ReaderStore {
         chunkRows,
         200,
       );
+      if (searchChunkRows.length)
+        await insertBatch(
+          q,
+          "reader_search_chunks",
+          [
+            "tenant_id",
+            "book_id",
+            "book_revision",
+            "reading_source_id",
+            "section_id",
+            "chunk_index",
+            "search_fold",
+            "snippet_text",
+          ],
+          searchChunkRows,
+          200,
+        );
       await insertBatch(
         q,
         "reading_ocr_versions",
@@ -2248,6 +2462,7 @@ export class ReaderStore {
       });
       for (let start = 0, index = 0; start < text.length; index++) {
         const end = Math.min(start + 4000, text.length);
+        const slice = text.slice(start, end);
         await insert(q, "book_text_chunks", {
           tenant_id: request.tenantId,
           reading_source_id: request.readingSourceId,
@@ -2256,9 +2471,21 @@ export class ReaderStore {
           start_offset: start,
           end_offset: end,
           page_number: request.page,
-          body_text: text.slice(start, end),
+          body_text: slice,
           extraction_kind: "ocr",
         });
+        if (source.book_id && source.book_revision !== null && source.book_revision !== undefined) {
+          await insert(q, "reader_search_chunks", {
+            tenant_id: request.tenantId,
+            book_id: String(source.book_id),
+            book_revision: safeInteger(source.book_revision as number | string, "书籍版本"),
+            reading_source_id: request.readingSourceId,
+            section_id: sectionId,
+            chunk_index: index,
+            search_fold: slice.toLocaleLowerCase(),
+            snippet_text: slice.slice(0, 600),
+          });
+        }
         start = end;
       }
       await insert(q, "reading_ocr_versions", {
@@ -2274,6 +2501,214 @@ export class ReaderStore {
         created_at: now,
       });
       return sectionId;
+    });
+  }
+
+  /** Bounded full-text search across explicitly authorized Reader books only. */
+  async searchBookChunks(request: {
+    tenantId: string;
+    allowedBookIds: string[];
+    query: string;
+    limit?: number;
+  }): Promise<
+    Array<{
+      bookId: string;
+      bookRevision: number;
+      readingSourceId: string;
+      sectionId: string;
+      chunkIndex: number;
+      snippet: string;
+    }>
+  > {
+    ensureId(request.tenantId, "租户");
+    if (!request.allowedBookIds.length) return [];
+    if (request.allowedBookIds.length > 50)
+      throw new ReaderStorageError("invalid", "读物搜索授权范围过大。");
+    for (const bookId of request.allowedBookIds) ensureId(bookId, "书籍");
+    if (
+      typeof request.query !== "string" ||
+      !request.query.trim() ||
+      request.query.length > 200
+    )
+      throw new ReaderStorageError("invalid", "搜索关键词无效。");
+    const limit = request.limit ?? 20;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
+      throw new ReaderStorageError("invalid", "读物搜索分页大小无效。");
+    const terms = searchTerms(request.query);
+    if (!terms.length) return [];
+    const contains = (column: string) =>
+      this.backend.kind === "sqlite"
+        ? `instr(${column},?)>0`
+        : `POSITION(? IN ${column})>0`;
+    const exact = terms.map(() => contains("c.search_fold")).join(" AND ");
+    const values: SqlScalar[] = [
+      request.tenantId,
+      ...request.allowedBookIds,
+      ...terms,
+    ];
+    let indexed = "";
+    if (this.backend.kind === "sqlite") {
+      const indexTerms = terms.filter(
+        (term) => [...term].length >= 3 && !term.includes("\0"),
+      );
+      if (indexTerms.length) {
+        indexed =
+          " AND c.rowid IN (SELECT rowid FROM reader_search_fts WHERE reader_search_fts MATCH ?)";
+        values.push(
+          indexTerms
+            .map((term) => `"${term.replaceAll('"', '""')}"`)
+            .join(" AND "),
+        );
+      }
+    } else {
+      for (const term of terms) {
+        if ([...term].length < 3 || /[%_\\\0]/u.test(term)) continue;
+        indexed += " AND c.search_fold LIKE ?";
+        values.push(`%${term}%`);
+      }
+    }
+    const placeholders = request.allowedBookIds.map(() => "?").join(",");
+    values.push(Math.min(limit * 4, 200));
+    return this.transaction(async (q) => {
+      const rows = await q.all<{
+        book_id: string;
+        book_revision: number | string;
+        reading_source_id: string;
+        section_id: string;
+        chunk_index: number | string;
+        snippet_text: string;
+      }>(
+        `SELECT c.book_id,c.book_revision,c.reading_source_id,c.section_id,c.chunk_index,c.snippet_text
+         FROM reader_search_chunks c
+         JOIN books b
+           ON b.tenant_id=c.tenant_id AND b.book_id=c.book_id AND b.head_revision=c.book_revision
+         WHERE c.tenant_id=? AND c.book_id IN (${placeholders})
+           AND b.deleted_at IS NULL
+           AND ${exact}${indexed}
+         ORDER BY b.updated_at DESC, c.book_id ASC, c.chunk_index ASC
+         LIMIT ?`,
+        values,
+      );
+      const bestByBook = new Map<
+        string,
+        {
+          bookId: string;
+          bookRevision: number;
+          readingSourceId: string;
+          sectionId: string;
+          chunkIndex: number;
+          snippet: string;
+        }
+      >();
+      for (const row of rows) {
+        if (bestByBook.has(row.book_id)) continue;
+        bestByBook.set(row.book_id, {
+          bookId: row.book_id,
+          bookRevision: safeInteger(row.book_revision, "书籍版本"),
+          readingSourceId: row.reading_source_id,
+          sectionId: row.section_id,
+          chunkIndex: safeInteger(row.chunk_index, "文本分块序号"),
+          snippet: row.snippet_text,
+        });
+        if (bestByBook.size >= limit) break;
+      }
+      return [...bestByBook.values()];
+    }, true);
+  }
+
+  async setBookArchived(
+    tenantId: string,
+    bookId: string,
+    archivedAt: string | null,
+  ) {
+    ensureId(tenantId, "租户");
+    ensureId(bookId, "书籍");
+    await this.transaction(async (q) => {
+      await q.change(
+        "UPDATE books SET archived_at=? WHERE tenant_id=? AND book_id=? AND deleted_at IS NULL",
+        [archivedAt, tenantId, bookId],
+      );
+    });
+  }
+
+  /** Permanently purge one Reader book, all its immutable revisions, derived
+   * chunks, marks, OCR records and search index rows, returning exact
+   * ManagedArtifactStore object refs for downstream deletion & blob GC. */
+  async purgeBook(
+    tenantId: string,
+    bookId: string,
+  ): Promise<
+    Array<{
+      revision: number;
+      providerId: string;
+      objectRef: string;
+      byteLength: number;
+    }>
+  > {
+    ensureId(tenantId, "租户");
+    ensureId(bookId, "书籍");
+    return this.transaction(async (q) => {
+      const revisions = await q.all<{
+        revision: number | string;
+        storage_kind: string;
+        provider_id: string;
+        object_ref: string;
+        byte_length: number | string;
+      }>(
+        "SELECT revision,storage_kind,provider_id,object_ref,byte_length FROM book_revisions WHERE tenant_id=? AND book_id=?",
+        [tenantId, bookId],
+      );
+      const sourceRows = await q.all<{ reading_source_id: string }>(
+        "SELECT reading_source_id FROM reading_sources WHERE tenant_id=? AND book_id=?",
+        [tenantId, bookId],
+      );
+      const sourceIds = sourceRows.map((row) => row.reading_source_id);
+      await q.change(
+        "DELETE FROM reader_search_chunks WHERE tenant_id=? AND book_id=?",
+        [tenantId, bookId],
+      );
+      if (sourceIds.length) {
+        const placeholders = sourceIds.map(() => "?").join(",");
+        for (const table of [
+          "book_text_chunks",
+          "reading_positions",
+          "reading_marks",
+          "reading_ocr_versions",
+          "ocr_jobs",
+          "reader_import_cache",
+          "book_sections",
+          "reading_sources",
+        ]) {
+          await q.change(
+            `DELETE FROM ${table} WHERE tenant_id=? AND reading_source_id IN (${placeholders})`,
+            [tenantId, ...sourceIds],
+          );
+        }
+      }
+      await q.change(
+        "DELETE FROM reader_book_events WHERE tenant_id=? AND book_id=?",
+        [tenantId, bookId],
+      );
+      await q.change(
+        "DELETE FROM book_revisions WHERE tenant_id=? AND book_id=?",
+        [tenantId, bookId],
+      );
+      await q.change(
+        "DELETE FROM books WHERE tenant_id=? AND book_id=?",
+        [tenantId, bookId],
+      );
+      return revisions
+        .filter(
+          (row) =>
+            row.storage_kind === "app_private" ||
+            row.storage_kind === "artifact_store",
+        )
+        .map((row) => ({
+          revision: safeInteger(row.revision, "书籍版本"),
+          providerId: row.provider_id,
+          objectRef: row.object_ref,
+          byteLength: safeInteger(row.byte_length, "书籍字节大小"),
+        }));
     });
   }
 
@@ -2829,5 +3264,113 @@ export class ReaderStore {
       action: "read",
     });
     return result;
+  }
+
+  /** Host-internal cleanup for derived external_object reading sources, marks,
+   * positions, sections, and OCR records when the owning Objects entry is purged. */
+  async purgeExternalObject(
+    tenantId: string,
+    sourceInstanceId: string,
+    sourceObjectId: string,
+  ): Promise<number> {
+    ensureId(tenantId, "租户");
+    ensureId(sourceInstanceId, "来源应用实例");
+    ensureId(sourceObjectId, "来源对象");
+    return this.transaction(async (q) => {
+      const sourceRows = await q.all<{ reading_source_id: string }>(
+        "SELECT reading_source_id FROM reading_sources WHERE tenant_id=? AND source_instance_id=? AND source_object_id=? AND source_kind='external_object'",
+        [tenantId, sourceInstanceId, sourceObjectId],
+      );
+      if (!sourceRows.length) return 0;
+      const sourceIds = sourceRows.map((row) => row.reading_source_id);
+      for (let i = 0; i < sourceIds.length; i += 50) {
+        const chunk = sourceIds.slice(i, i + 50);
+        const placeholders = chunk.map(() => "?").join(",");
+        for (const table of [
+          "book_text_chunks",
+          "reading_positions",
+          "reading_marks",
+          "reading_ocr_versions",
+          "ocr_jobs",
+          "reader_import_cache",
+          "book_sections",
+          "reading_sources",
+        ]) {
+          await q.change(
+            `DELETE FROM ${table} WHERE tenant_id=? AND reading_source_id IN (${placeholders})`,
+            [tenantId, ...chunk],
+          );
+        }
+      }
+      return sourceIds.length;
+    });
+  }
+
+  /** Host-internal bounded point read for historical content_entries metadata backfill. */
+  async readBooksMetadataBatch(
+    tenantId: string,
+    bookIds: readonly string[],
+  ): Promise<Map<string, { bookId: string; previewText: string; byteLength: number }>> {
+    ensureId(tenantId, "租户");
+    const unique = [...new Set(bookIds.filter(Boolean))].slice(0, 50);
+    const out = new Map<
+      string,
+      { bookId: string; previewText: string; byteLength: number }
+    >();
+    if (!unique.length) return out;
+    const ph = unique.map(() => "?").join(",");
+    return this.transaction(async (q) => {
+      const rows = await q.all<{
+        book_id: string;
+        head_revision: number | string;
+        byte_length: number | string;
+      }>(
+        `SELECT b.book_id,b.head_revision,r.byte_length
+         FROM books b
+         JOIN book_revisions r ON r.tenant_id=b.tenant_id AND r.book_id=b.book_id AND r.revision=b.head_revision
+         WHERE b.tenant_id=? AND b.book_id IN (${ph}) AND b.deleted_at IS NULL`,
+        [tenantId, ...unique],
+      );
+      if (!rows.length) return out;
+      const sourceRows = await q.all<{
+        book_id: string;
+        book_revision: number | string;
+        reading_source_id: string;
+      }>(
+        `SELECT book_id,book_revision,reading_source_id
+         FROM reading_sources
+         WHERE tenant_id=? AND source_kind='reader_book' AND book_id IN (${ph})`,
+        [tenantId, ...unique],
+      );
+      const sourceByBook = new Map<string, string>();
+      for (const s of sourceRows) {
+        sourceByBook.set(`${s.book_id}:${s.book_revision}`, s.reading_source_id);
+      }
+      for (const row of rows) {
+        const sourceId = sourceByBook.get(`${row.book_id}:${row.head_revision}`);
+        let previewText = "";
+        if (sourceId) {
+          const chunks = await q.all<{ snippet_text: string }>(
+            "SELECT snippet_text FROM reader_search_chunks WHERE tenant_id=? AND book_id=? AND book_revision=? AND reading_source_id=? ORDER BY section_id,chunk_index LIMIT 3",
+            [tenantId, row.book_id, row.head_revision, sourceId],
+          );
+          if (chunks.length) {
+            previewText = chunks.map((c) => c.snippet_text).join(" ");
+          } else {
+            const textChunks = await q.all<{ body_text: string }>(
+              "SELECT body_text FROM book_text_chunks WHERE tenant_id=? AND reading_source_id=? ORDER BY section_id,chunk_index LIMIT 3",
+              [tenantId, sourceId],
+            );
+            previewText = textChunks.map((c) => c.body_text).join(" ");
+          }
+        }
+        out.set(row.book_id, {
+          bookId: row.book_id,
+          previewText,
+          byteLength: safeInteger(row.byte_length ?? 0, "书籍字节大小"),
+        });
+      }
+      return out;
+    }, true);
   }
 }

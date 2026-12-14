@@ -75,9 +75,9 @@ test("委派等待使用同一输入的真实子执行，不把无关、结束�
   const activity = { available: true, threads: [thread], truncated: false };
   const label = () =>
     responseWaitingPresentation(delivery, [], true, false, activity).label;
-  assert.equal(label(), "正在执行子任务…");
+  assert.equal(label(), "子智能体正在执行…");
   thread.phase = "waiting";
-  assert.equal(label(), "等待子任务结果…");
+  assert.equal(label(), "等待子智能体结果…");
   thread.lifecycle = "completed";
   assert.equal(label(), "等待回复…");
   thread.lifecycle = "open";
@@ -258,7 +258,7 @@ test("等待区只展示实际模型阶段；新工具和恢复状态按各自�
           ],
         },
       ).label,
-      "正在执行子任务…",
+      "子智能体正在执行…",
     );
   }
 });

@@ -1,9 +1,26 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { createPortal } from "react-dom";
+import { Check, ChevronDown, Folder } from "lucide-react";
 import type { Workspace } from "../../../../../packages/core/src/model.js";
 import { contentOwnershipTitle } from "../../../../../packages/core/src/content.js";
 import type { WorkspaceClient } from "../../client.js";
 import { scopedStorage, draftKey } from "../../local-preferences.js";
+import {
+  emitStagedDraftChanged,
+  STAGED_DRAFT_EXTERNAL_EVENT,
+  type StagedDraftExternalDetail,
+} from "../content/staged-drafts.js";
+import {
+  RichMarkdownEditor,
+  type RichMarkdownEditorHandle,
+} from "../content/RichMarkdownEditor.js";
 import {
   Button,
   Dialog,
@@ -13,7 +30,6 @@ import {
   DialogTitle,
   Input,
   Select,
-  Textarea,
 } from "../../components/ui/index.js";
 
 export function CreateDialog({
@@ -36,7 +52,9 @@ export function CreateDialog({
   toolbarTarget?: HTMLElement | null;
 }) {
   const [storage] = useState(() => scopedStorage());
+  const draftFormId = useId();
   const alive = useRef(true);
+  const richEditorRef = useRef<RichMarkdownEditorHandle>(null);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -82,13 +100,27 @@ export function CreateDialog({
           markdown,
           projectId: resolvedProjectId,
         });
+        emitStagedDraftChanged(projectId);
       } catch {
         setError("草稿未能保存，请保留当前页面。\n");
       }
     }
   }, [title, markdown, resolvedProjectId, kind, draftId, storage]);
-  async function submit(e: FormEvent) {
-    e.preventDefault();
+
+  useEffect(() => {
+    if (kind !== "document" || typeof window === "undefined") return;
+    const onExternal = (event: Event) => {
+      const detail = (event as CustomEvent<StagedDraftExternalDetail>).detail;
+      if (!detail || detail.draftId !== draftId) return;
+      setTitle(detail.title);
+      setMarkdown(detail.markdown);
+    };
+    window.addEventListener(STAGED_DRAFT_EXTERNAL_EVENT, onExternal);
+    return () =>
+      window.removeEventListener(STAGED_DRAFT_EXTERNAL_EVENT, onExternal);
+  }, [kind, draftId]);
+  async function submit(e?: FormEvent) {
+    e?.preventDefault();
     if (!title.trim() || busy) return;
     setBusy(true);
     setError("");
@@ -108,6 +140,7 @@ export function CreateDialog({
       if (kind === "document") {
         try {
           storage.writeLocal(draftId, { title: "", markdown: "" });
+          emitStagedDraftChanged(projectId);
         } catch {
           /* Creation already succeeded; never repeat it on a local storage failure. */
         }
@@ -121,80 +154,161 @@ export function CreateDialog({
       if (alive.current) setBusy(false);
     }
   }
+  const currentProjectObj = eligibleProjects.find(
+    (p) => p.id === resolvedProjectId,
+  );
+  const currentProjectTitle = currentProjectObj
+    ? contentOwnershipTitle(currentProjectObj)
+    : "无项目";
+  const charCount = useMemo(
+    () => markdown.replace(/\s/g, "").length,
+    [markdown],
+  );
+  if (kind === "document") {
+    const draftToolbar = (
+      <div className="draft-toolbar">
+        <span className="draft-toolbar-meta">
+          {charCount > 0 ? `草稿已暂存 · ${charCount} 字` : "本地草稿"}
+        </span>
+        <span
+          className="library-header-divider"
+          role="separator"
+          aria-orientation="vertical"
+          aria-hidden="true"
+        />
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-7 px-2.5 text-[12px] text-ink-secondary hover:bg-hover hover:text-ink"
+          disabled={busy}
+          onClick={onClose}
+        >
+          取消
+        </Button>
+        <Button
+          type="submit"
+          form={draftFormId}
+          variant="ghost"
+          size="sm"
+          className="library-header-primary-btn h-7 px-2.5 gap-1.5 text-[12px] font-medium rounded-[7px] text-ink border border-brand/25 [background:color-mix(in_oklab,var(--studio-accent)_12%,var(--studio-segment-active))] hover:[background:color-mix(in_oklab,var(--studio-accent)_18%,var(--studio-segment-active))] hover:border-brand/40 shadow-none"
+          disabled={busy || !title.trim()}
+          title="创建文档 · ⌘Enter / Ctrl+Enter"
+        >
+          <Check className="w-3.5 h-3.5 text-brand" aria-hidden="true" />
+          <span>{busy ? "保存中…" : "创建"}</span>
+        </Button>
+      </div>
+    );
+    return (
+      <section
+        className="document-draft"
+        aria-label="新建文档编辑区"
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === "Escape" && !busy) {
+            e.preventDefault();
+            onClose();
+            return;
+          }
+          if ((e.metaKey || e.ctrlKey) && (e.key === "Enter" || e.key === "s")) {
+            e.preventDefault();
+            void submit();
+          }
+        }}
+      >
+        {toolbarTarget ? createPortal(draftToolbar, toolbarTarget) : draftToolbar}
+        <form
+          id={draftFormId}
+          className="draft-canvas-form"
+          onSubmit={(e) => void submit(e)}
+        >
+          {eligibleProjects.length > 1 && (
+            <div className="draft-context-row">
+              <span
+                className="library-select-pill"
+                title={`归属项目：${currentProjectTitle}`}
+              >
+                <Folder className="library-select-icon" aria-hidden="true" />
+                <span className="library-select-value" aria-hidden="true">
+                  {currentProjectTitle}
+                </span>
+                <ChevronDown
+                  className="library-select-chevron"
+                  aria-hidden="true"
+                />
+                <Select
+                  unstyled
+                  className="library-select-native"
+                  aria-label="文档归属项目"
+                  value={resolvedProjectId}
+                  disabled={busy}
+                  onChange={(e) => setTargetProjectId(e.target.value)}
+                >
+                  {eligibleProjects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {contentOwnershipTitle(p)}
+                    </option>
+                  ))}
+                </Select>
+              </span>
+            </div>
+          )}
+          <Input
+            unstyled
+            autoFocus
+            className="draft-title-input"
+            aria-label="新对象标题"
+            placeholder="无标题文档"
+            maxLength={180}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                !e.nativeEvent.isComposing &&
+                e.keyCode !== 229
+              ) {
+                e.preventDefault();
+                richEditorRef.current?.focus();
+              }
+            }}
+            required
+          />
+          {error && (
+            <div role="alert" className="form-error">
+              {error}
+            </div>
+          )}
+          <RichMarkdownEditor
+            ref={richEditorRef}
+            value={markdown}
+            onChange={setMarkdown}
+            ariaLabel="新文档正文"
+          />
+        </form>
+      </section>
+    );
+  }
   const heading = (
-    <DialogHeader className={kind === "document" ? "draft-toolbar items-center" : "items-center"}>
-      <DialogTitle id="create-title">
-        {kind === "project" ? "新建项目" : "新建文档"}
-      </DialogTitle>
+    <DialogHeader className="items-center">
+      <DialogTitle id="create-title">新建项目</DialogTitle>
       <DialogClose aria-label="关闭新建窗口" disabled={busy} onClick={onClose} />
     </DialogHeader>
   );
   const form = (
-    <form
-      className="flex flex-col gap-3"
-      onSubmit={(e) => void submit(e)}
-    >
-      {kind === "document"
-        ? toolbarTarget && createPortal(heading, toolbarTarget)
-        : heading}
-      {kind === "document" ? (
-        <div className="draft-meta-row">
-          <label className="field draft-title-field">
-            标题
-            <Input
-              unstyled
-              autoFocus
-              aria-label="新对象标题"
-              maxLength={180}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              required
-            />
-          </label>
-          {eligibleProjects.length > 1 && (
-            <label className="field draft-project-field">
-              归属项目
-              <Select
-                aria-label="文档归属项目"
-                value={resolvedProjectId}
-                disabled={busy}
-                onChange={(e) => setTargetProjectId(e.target.value)}
-              >
-                {eligibleProjects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {contentOwnershipTitle(p)}
-                  </option>
-                ))}
-              </Select>
-            </label>
-          )}
-        </div>
-      ) : (
-        <label className="field">
-          项目名称
-          <Input
-            aria-label="项目名称"
-            placeholder="输入项目名称"
-            maxLength={180}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            required
-          />
-        </label>
-      )}
-      {kind === "document" && (
-        <label className="field">
-          正文 · Markdown
-          <Textarea
-            unstyled
-            aria-label="新文档正文"
-            value={markdown}
-            onChange={(e) => setMarkdown(e.target.value)}
-            rows={eligibleProjects.length > 1 ? 6 : 8}
-            placeholder="开始写作…"
-          />
-        </label>
-      )}
+    <form className="flex flex-col gap-3" onSubmit={(e) => void submit(e)}>
+      {heading}
+      <label className="field">
+        项目名称
+        <Input
+          aria-label="项目名称"
+          placeholder="输入项目名称"
+          maxLength={180}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          required
+        />
+      </label>
       {error && (
         <div role="alert" className="form-error">
           {error}
@@ -204,18 +318,17 @@ export function CreateDialog({
         <Button variant="secondary" onClick={onClose} disabled={busy}>
           取消
         </Button>
-        <Button type="submit" variant="primary" className="primary" disabled={busy || !title.trim()}>
+        <Button
+          type="submit"
+          variant="primary"
+          className="primary"
+          disabled={busy || !title.trim()}
+        >
           {busy ? "保存中…" : "创建"}
         </Button>
       </DialogFooter>
     </form>
   );
-  if (kind === "document")
-    return (
-      <section className="document-draft" aria-label="新建文档编辑区">
-        {form}
-      </section>
-    );
   return (
     <Dialog
       className="project-dialog"

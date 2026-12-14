@@ -799,7 +799,6 @@ export function Terminal({
             <Button
               variant="secondary"
               size="sm"
-              className="secondary-action"
               disabled={opening || selecting || !client.online}
               onClick={() => void openTerminal()}
             >

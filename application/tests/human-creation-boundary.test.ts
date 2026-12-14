@@ -184,8 +184,8 @@ test("current Human creation preserves the reviewed submit/lifetime/portal and p
   );
   const portal = changed(
     feature,
-    "toolbarTarget && createPortal(heading, toolbarTarget)",
-    "toolbarTarget ? createPortal(heading, toolbarTarget) : heading",
+    "toolbarTarget ? createPortal(draftToolbar, toolbarTarget) : draftToolbar",
+    "draftToolbar",
   );
   rejected(
     app,
@@ -255,8 +255,8 @@ test("current Human: imported and const component/dependency aliases retain actu
   );
   let aliasedFeature = changed(
     feature,
-    "useEffect, useRef, useState,",
-    "useEffect as creationEffect, useRef, useState,",
+    "  useEffect,\n  useId,",
+    "  useEffect as creationEffect,\n  useId,",
   ).replaceAll("useEffect(() =>", "creationEffect(() =>");
   verifyCurrentHumanCreationConsumption(alias, aliasedFeature, client, storage);
 });
@@ -264,8 +264,8 @@ test("current Human: independently consumed complete React feature with a new im
   const growth =
     changed(
       feature,
-      "useEffect, useRef, useState,",
-      "useEffect, useRef, useState, useCallback,",
+      "  useState,\n  type FormEvent,",
+      "  useState,\n  useCallback,\n  type FormEvent,",
     ) +
     "\nexport function IndependentCreationFeature() { const [value] = useState(0); const read = useCallback(() => value, [value]); useEffect(() => {}, []); return <span>{read()}</span>; }";
   const used = changed(
@@ -288,8 +288,8 @@ test("current Human: foreign same export, unused correct import, consumed mirror
   rejected(foreign, feature, /real imported creation symbol, not local shadow/);
   const dependency = changed(
     feature,
-    'import { useEffect, useRef, useState, type FormEvent } from "react";',
-    'import { useEffect, useRef, useState, type FormEvent } from "react";\nimport { useState as foreignState } from "foreign-react";',
+    'import {\n  useEffect,\n  useId,\n  useMemo,\n  useRef,\n  useState,\n  type FormEvent,\n} from "react";',
+    'import {\n  useEffect,\n  useId,\n  useMemo,\n  useRef,\n  useState,\n  type FormEvent,\n} from "react";\nimport { useState as foreignState } from "foreign-react";',
   ).replaceAll("= useState(", "= foreignState(");
   rejected(
     app,

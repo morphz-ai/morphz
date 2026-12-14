@@ -129,8 +129,9 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
     .getByRole("button", { name: readerApplication.title, exact: true })
     .click();
   await expect(
-    page.getByRole("tab", { name: readerApplication.title, exact: true }),
-  ).toHaveAttribute("aria-selected", "true");
+    page.locator(".topbar .toolbar-title"),
+  ).toHaveText(readerApplication.title);
+  await expect(readerSidebarTrigger).toHaveAttribute("aria-current", "page");
   await nav.getByRole("button", { name: "对话", exact: true }).click();
   await expect(await openInput(page)).toHaveValue(draft);
 
@@ -271,7 +272,6 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
 
   // Desk management grid "…" menu also supports pinning without persistent thumbtacks.
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const manageReaderBtn = page.getByRole("button", {
     name: "管理阅读快捷入口",
     exact: true,
@@ -796,5 +796,131 @@ test("唯一对话保留显示、全部移出进入纯净空侧栏顶栏接管�
     });
   } finally {
     await mobile.close();
+  }
+});
+
+test("左侧栏临时运行区支持关闭与拖拽固定；隐藏或清空侧栏永不自动弹开，改走 Dock 运行区且应用跨视图保活", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.addInitScript(() => {
+    (window as any).__morphzKeepAliveProbe = 1;
+  });
+  await openWorkspaceDesk(page);
+
+  const nav = page.getByRole("navigation", { name: "主导航", exact: true });
+  const runningList = page.getByRole("region", {
+    name: "运行中的应用",
+    exact: true,
+  });
+
+  try {
+    // 1. 打开未固定的「写作」，出现在左侧栏分隔线下方临时运行区；不出现在顶部标签栏。
+    await page.getByRole("button", { name: "写作 1.0.0", exact: true }).click();
+    await expect(page.locator(".topbar .toolbar-title")).toHaveText("写作");
+    await expect(page.locator(".topbar .application-tabs")).toHaveCount(0);
+    await expect(page.locator(".sidebar-running-divider")).toBeVisible();
+    const writingRunning = runningList.locator(
+      '[data-sidebar-running-key="morphz.writing@1.0.0"]',
+    );
+    await expect(writingRunning).toBeVisible();
+
+    // 2. 在写作草稿或视图标记状态后切到「对话」再通过运行区恢复，应保活不重载。
+    await page.locator('[data-sidebar-key="morphz.dialogue@1.0.0"]').click();
+    await expect(page.locator(".topbar .toolbar-title")).toHaveText("对话");
+    const paneAttached = await page.evaluate(() => {
+      const pane = document.querySelector(
+        '.application-pane[aria-label="写作"]',
+      ) as HTMLElement | null;
+      if (!pane) return false;
+      pane.dataset.keepAliveProbe = "kept";
+      return true;
+    });
+    expect(paneAttached).toBe(true);
+    await writingRunning.getByRole("button", { name: "写作", exact: true }).click();
+    await expect(page.locator(".topbar .toolbar-title")).toHaveText("写作");
+    expect(
+      await page.evaluate(
+        () =>
+          (
+            document.querySelector(
+              '.application-pane[aria-label="写作"]',
+            ) as HTMLElement | null
+          )?.dataset.keepAliveProbe,
+      ),
+    ).toBe("kept");
+
+    // 3. 将运行区条目拖拽上拉到固定区，变为永久固定；之后再移除。
+    const pinnedLast = nav.locator("[data-sidebar-key]").last();
+    const pinnedLastBox = (await pinnedLast.boundingBox())!;
+    await mouseDragBetween(
+      page,
+      writingRunning.locator(".sidebar-running-trigger"),
+      {
+        x: pinnedLastBox.x + pinnedLastBox.width / 2,
+        y: pinnedLastBox.y + pinnedLastBox.height - 2,
+      },
+      async () => {
+        await expect(
+          page.locator('.app-drag-ghost[data-intent="pin-sidebar"]'),
+        ).toBeVisible();
+      },
+    );
+    await expect(
+      nav.locator('[data-sidebar-key="morphz.writing@1.0.0"]'),
+    ).toBeVisible();
+    await expect(
+      runningList.locator('[data-sidebar-running-key="morphz.writing@1.0.0"]'),
+    ).toHaveCount(0);
+    await nav.locator('[data-sidebar-key="morphz.writing@1.0.0"]').focus();
+    await page.keyboard.press("Delete");
+    await expect(
+      nav.locator('[data-sidebar-key="morphz.writing@1.0.0"]'),
+    ).toHaveCount(0);
+    await expect(writingRunning).toBeVisible();
+
+    // 4. 隐藏侧栏（!prefs.sidebar）时，切换运行中/打开应用绝不自动弹开侧栏，
+    // 且顶栏提供「返回对话」，Dock 展示未固定运行区，支持 hover 关闭。
+    await page.getByRole("button", { name: "隐藏侧边栏", exact: true }).click();
+    await expect(page.locator(".app")).toHaveClass(/sidebar-hidden/);
+    await expect(
+      page.getByRole("button", { name: "返回对话", exact: true }),
+    ).toBeVisible();
+
+    await openInput(page);
+    const dockRunning = page.locator(".application-dock-running");
+    await expect(dockRunning).toBeVisible();
+    await expect(
+      dockRunning.getByRole("button", { name: "切换到运行中的写作", exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".app")).toHaveClass(/sidebar-hidden/);
+
+    // 切到「对话」后再通过 Dock 运行区回到「写作」，侧栏仍保持隐藏。
+    await page.getByRole("button", { name: "返回对话", exact: true }).click();
+    await expect(page.locator(".topbar .toolbar-title")).toHaveText("对话");
+    await openInput(page);
+    await dockRunning
+      .getByRole("button", { name: "切换到运行中的写作", exact: true })
+      .click();
+    await expect(page.locator(".topbar .toolbar-title")).toHaveText("写作");
+    await expect(page.locator(".app")).toHaveClass(/sidebar-hidden/);
+
+    // 通过 Dock 运行区 × 关闭应用后恢复对话，展开侧栏也再无运行条目。
+    await openInput(page);
+    await dockRunning.locator(".application-dock-running-item").first().hover();
+    await dockRunning
+      .getByRole("button", { name: "关闭应用 写作", exact: true })
+      .click();
+    await expect(dockRunning).toHaveCount(0);
+    await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
+    await expect(writingRunning).toHaveCount(0);
+  } finally {
+    const closeBtn = page.getByRole("button", {
+      name: "关闭应用 写作",
+      exact: true,
+    });
+    if ((await closeBtn.count()) > 0 && (await closeBtn.first().isVisible())) {
+      await closeBtn.first().click();
+    }
   }
 });

@@ -37,5 +37,5 @@ export function contentEntry(
   return entry;
 }
 export function contentOwnershipTitle(project: Workspace["projects"][number]) {
-  return project.kind === "desk" ? "未归项目" : project.title;
+  return project.kind === "desk" ? "无项目" : project.title;
 }

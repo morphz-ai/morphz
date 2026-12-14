@@ -1,7 +1,7 @@
 import {
+  Ban,
   CircleCheck,
   CircleHelp,
-  CircleSlash,
   CircleX,
   Clock3,
   MessageCircle,
@@ -29,7 +29,7 @@ export function ExecutionStatusIcon({
     paused: Pause,
     ended: CircleCheck,
     failed: CircleX,
-    cancelled: CircleSlash,
+    cancelled: Ban,
     unknown: CircleHelp,
   }[kind ?? "unknown"];
   return <Icon size={size} aria-hidden="true" />;

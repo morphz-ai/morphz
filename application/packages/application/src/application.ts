@@ -491,7 +491,10 @@ export function applicationFailure(error: unknown): ApplicationFailure {
       status: { not_found: 404, forbidden: 403, conflict: 409, invalid: 400 }[
         error.code
       ],
-      code: error.code,
+      code:
+        error instanceof PlatformStorageError && error.wireCode
+          ? error.wireCode
+          : error.code,
       message: error.message,
     };
   if (error instanceof ApplicationUnavailable)
@@ -590,6 +593,7 @@ const documentCreate = z
     projectId: identifier,
     title: z.string().trim().min(1).max(180),
     markdown: z.string().max(500_000),
+    sourceAppId: z.string().regex(/^[a-z][a-z0-9.-]{2,80}$/).optional(),
   })
   .strict();
 const documentImport = z
@@ -599,6 +603,7 @@ const documentImport = z
     projectId: identifier,
     relativePath: z.string().min(1).max(1000),
     text: z.string().max(maxDocumentCharacters),
+    sourceAppId: z.string().regex(/^[a-z][a-z0-9.-]{2,80}$/).optional(),
   })
   .strict();
 const documentRevise = z
@@ -659,7 +664,12 @@ const interactivePatch = z
     operations: z.array(interactiveRowOperationSchema).min(1).max(100),
   })
   .strict();
-const contentLookup = z.object({ contentId: identifier }).strict();
+const contentLookup = z
+  .object({
+    contentId: identifier,
+    includeDeleted: z.boolean().optional(),
+  })
+  .strict();
 const scriptLookup = contentLookup;
 const scriptItems = scriptLookup
   .extend({
@@ -1642,19 +1652,41 @@ export class ApplicationSession {
   ensurePlatformSpaces() {
     return this.work((service, actor) => service.ensurePersonalSpaces(actor));
   }
-  listPlatformProjects(raw: unknown) {
-    return this.work((service, actor) => service.listProjects(actor, raw));
+  async listPlatformProjects(raw: unknown) {
+    const projects = await this.work((service, actor) =>
+      service.listProjects(actor, raw),
+    );
+    this.options.runtime?.syncProjectContextModes(
+      projects.map((item) => [item.id, item.contextMode ?? "shared"] as const),
+    );
+    return projects;
   }
-  getPlatformProject(raw: unknown) {
-    return this.work((service, actor) => service.getProject(actor, raw));
+  async getPlatformProject(raw: unknown) {
+    const project = await this.work((service, actor) =>
+      service.getProject(actor, raw),
+    );
+    this.options.runtime?.setProjectContextMode(
+      project.id,
+      project.contextMode ?? "shared",
+    );
+    return project;
   }
   getPlatformProjectUnderstanding(raw: unknown) {
     return this.work((service, actor) =>
       service.getProjectUnderstanding(actor, raw),
     );
   }
-  createPlatformProject(raw: unknown) {
-    return this.work((service, actor) => service.createProject(actor, raw));
+  async createPlatformProject(raw: unknown) {
+    const id = await this.work((service, actor) =>
+      service.createProject(actor, raw),
+    );
+    const parsed =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as { contextMode?: unknown })
+        : {};
+    if (parsed.contextMode === "isolated")
+      this.options.runtime?.setProjectContextMode(id, "isolated");
+    return id;
   }
   listPlatformAppViews() {
     return this.work((service, actor) => service.listAppViews(actor));
@@ -1670,6 +1702,41 @@ export class ApplicationSession {
   }
   renamePlatformProject(raw: unknown) {
     return this.work((service, actor) => service.renameProject(actor, raw));
+  }
+  async updatePlatformProject(raw: unknown) {
+    const project = await this.work((service, actor) =>
+      service.updateProject(actor, raw),
+    );
+    this.options.runtime?.setProjectContextMode(
+      project.id,
+      project.contextMode ?? "shared",
+    );
+    return project;
+  }
+  async getPlatformProjectOverview(raw: unknown) {
+    const overview = await this.work((service, actor) =>
+      service.getProjectOverview(actor, raw),
+    );
+    this.options.runtime?.setProjectContextMode(
+      overview.project.id,
+      overview.project.contextMode ?? "shared",
+    );
+    return overview;
+  }
+  listPlatformProjectAppLinks(raw: unknown) {
+    return this.work((service, actor) =>
+      service.listProjectAppLinks(actor, raw),
+    );
+  }
+  upsertPlatformProjectAppLink(raw: unknown) {
+    return this.work((service, actor) =>
+      service.upsertProjectAppLink(actor, raw),
+    );
+  }
+  removePlatformProjectAppLink(raw: unknown) {
+    return this.work((service, actor) =>
+      service.removeProjectAppLink(actor, raw),
+    );
   }
   changePlatformProjectState(raw: unknown) {
     return this.work((service, actor) =>
@@ -2110,8 +2177,10 @@ export class ApplicationSession {
     return this.work((service, actor) => service.contentCounts(actor, raw));
   }
   getPlatformContent(raw: unknown) {
-    const { contentId } = contentLookup.parse(raw);
-    return this.work((service, actor) => service.content(actor, contentId));
+    const { contentId, includeDeleted } = contentLookup.parse(raw);
+    return this.work((service, actor) =>
+      service.content(actor, contentId, includeDeleted ? { includeDeleted } : {}),
+    );
   }
   resolvePlatformContent(raw: unknown) {
     return this.work((service, actor) => service.resolveContent(actor, raw));
@@ -2124,11 +2193,299 @@ export class ApplicationSession {
       service.createProjectForContent(actor, raw),
     );
   }
+  async archivePlatformContent(raw: unknown) {
+    const result = await this.work((service, actor) =>
+      service.archiveContent(actor, raw),
+    );
+    const entry = await this.work((service, actor) =>
+      service.content(actor, result.contentId),
+    );
+    if (entry.appId === "morphz.objects" && this.options.platformDocuments) {
+      await this.options.platformDocuments.objects.setObjectArchived(
+        this.options.platformDocuments.authority.tenantId,
+        entry.appObjectId,
+        result.archivedAt,
+      );
+    } else if (entry.appId === "morphz.reader" && this.options.platformReader) {
+      await this.options.platformReader.service.setBookArchived(
+        this.options.platformReader.authority.tenantId,
+        entry.appObjectId,
+        result.archivedAt,
+      );
+    }
+    this.active();
+    return result;
+  }
+  async unarchivePlatformContent(raw: unknown) {
+    const result = await this.work((service, actor) =>
+      service.unarchiveContent(actor, raw),
+    );
+    const entry = await this.work((service, actor) =>
+      service.content(actor, result.contentId),
+    );
+    if (entry.appId === "morphz.objects" && this.options.platformDocuments) {
+      await this.options.platformDocuments.objects.setObjectArchived(
+        this.options.platformDocuments.authority.tenantId,
+        entry.appObjectId,
+        null,
+      );
+    } else if (entry.appId === "morphz.reader" && this.options.platformReader) {
+      await this.options.platformReader.service.setBookArchived(
+        this.options.platformReader.authority.tenantId,
+        entry.appObjectId,
+        null,
+      );
+    }
+    this.active();
+    return result;
+  }
+  pinPlatformContent(raw: unknown) {
+    return this.work((service, actor) => service.pinContent(actor, raw));
+  }
+  starPlatformContent(raw: unknown) {
+    return this.work((service, actor) => service.starContent(actor, raw));
+  }
+  async purgePlatformContent(raw: unknown) {
+    const { commandId } = z
+      .object({
+        commandId: identifier,
+        contentId: identifier,
+        expectedRevision: z.number().int().positive(),
+      })
+      .strict()
+      .parse(raw);
+    const result = await this.work((service, actor) =>
+      service.purgeContent(actor, raw),
+    );
+    let storeFreedBytes = 0;
+    if (result.appId === "morphz.objects" && this.options.platformDocuments) {
+      storeFreedBytes = await this.document(async (domain, docActor) => {
+        const refs = await domain.objects.purgeObject(
+          domain.authority.tenantId,
+          result.appObjectId,
+        );
+        if (!refs.length) return 0;
+        return (await domain.images.purgeArtifacts(docActor, refs, commandId))
+          .freedBytes;
+      });
+      if (this.options.platformReader) {
+        await this.options.platformReader.service.purgeExternalObject(
+          this.options.platformReader.authority.tenantId,
+          result.instanceId,
+          result.appObjectId,
+        );
+      }
+    } else if (
+      result.appId === "morphz.reader" &&
+      this.options.platformReader
+    ) {
+      storeFreedBytes = await this.reader(
+        async (readerService, readerActor) => {
+          const tenantId = this.options.platformReader!.authority.tenantId;
+          return (
+            await readerService.purgeBook(
+              readerActor,
+              tenantId,
+              result.appObjectId,
+              commandId,
+            )
+          ).freedBytes;
+        },
+      );
+    }
+    this.active();
+    return {
+      contentId: result.contentId,
+      revision: result.revision,
+      freedBytes: Math.max(result.freedBytes, storeFreedBytes),
+      tombstoneRetained: result.tombstoneRetained,
+    };
+  }
+  listPlatformContentStorageCandidates(raw: unknown) {
+    return this.work((service, actor) =>
+      service.listArchivedStorageCandidates(actor, raw),
+    );
+  }
+  async importPlatformContentAttachment(raw: unknown) {
+    this.active();
+    const request = z
+      .object({
+        commandId: z.uuid(),
+        projectId: identifier,
+        conversationId: z.string().min(1).max(200),
+        inputId: z.string().min(1).max(200),
+        assetId: z.string().regex(/^[a-f0-9]{64}$/),
+        title: z.string().trim().min(1).max(180).optional(),
+      })
+      .strict()
+      .parse(raw);
+    const attachment = await this.runtime().platformAcceptedAttachment(
+      { projectId: request.projectId, conversationId: request.conversationId },
+      this.access,
+      request.inputId,
+      request.assetId,
+    );
+    if (!attachment)
+      throw new DomainError("not_found", "消息附件不存在或无权访问。");
+    const rawName =
+      (attachment.name || "")
+        .split("/")
+        .at(-1)
+        ?.replace(/[\u0000-\u001f\\/]/g, "")
+        .trim() || "导入资料";
+    const ext = rawName.includes(".")
+      ? rawName.split(".").at(-1)!.toLowerCase()
+      : "";
+    const mime = attachment.mime.toLowerCase().split(";")[0]!.trim();
+    const derivedTitle =
+      request.title ??
+      (rawName.replace(/\.[^.]{1,12}$/, "").slice(0, 180) || "导入资料");
+    const sourceProject = await this.work((service, actor) =>
+      service.getProject(actor, { projectId: request.projectId }),
+    );
+    const targetProjectId =
+      sourceProject.kind === "dialogue" || sourceProject.kind === "inbox"
+        ? (
+            await this.work((service, actor) =>
+              service.ensurePersonalSpaces(actor),
+            )
+          ).deskId
+        : request.projectId;
+    if (
+      mime === "text/markdown" ||
+      mime === "text/plain" ||
+      ["md", "markdown", "txt"].includes(ext)
+    ) {
+      const text = attachment.bytes.toString("utf8");
+      const textIssue = documentTextIssue(text);
+      if (textIssue) throw new DomainError("invalid", textIssue);
+      const safeRelPath = /\.(md|markdown|txt)$/i.test(rawName)
+        ? rawName.slice(0, 180)
+        : `${derivedTitle.slice(0, 160)}.md`;
+      return this.document(async (domain, actor) => {
+        const objectId = `doc_${createHash("sha256")
+          .update(request.commandId)
+          .digest("hex")
+          .slice(0, 40)}`;
+        const result = await createDocument({
+          platform: domain.platform,
+          objects: domain.objects,
+          actor,
+          instanceId: domain.instanceIds.objects,
+          commandId: request.commandId,
+          objectId,
+          projectId: targetProjectId,
+          title: derivedTitle,
+          markdown: text,
+          relativePath: safeRelPath,
+        });
+        return {
+          contentId: result.contentId,
+          appId: "morphz.objects",
+          kind: "document",
+          projectId: result.original.projectId,
+          versionRef: result.original.versionRef,
+          title: derivedTitle,
+        };
+      });
+    }
+    if (["image/png", "image/jpeg", "image/webp"].includes(mime)) {
+      return this.document(async (domain, actor) => {
+        const uploaded = await domain.images.upload(actor, attachment.bytes);
+        const reference = await domain.images.uploadedReference(
+          actor,
+          uploaded.assetId,
+        );
+        const objectId = `img_${createHash("sha256")
+          .update(request.commandId)
+          .digest("hex")
+          .slice(0, 40)}`;
+        const result = await createImage({
+          platform: domain.platform,
+          objects: domain.objects,
+          actor,
+          instanceId: domain.instanceIds.objects,
+          commandId: request.commandId,
+          objectId,
+          projectId: targetProjectId,
+          title: derivedTitle,
+          assetId: uploaded.assetId,
+          alt: derivedTitle,
+          reference,
+          authorKind: "imported",
+        });
+        return {
+          contentId: result.contentId,
+          appId: "morphz.objects",
+          kind: "image",
+          projectId: result.original.projectId,
+          versionRef: result.original.versionRef,
+          title: derivedTitle,
+        };
+      });
+    }
+    const readerExts = ["pdf", "epub", "docx", "rtf", "html", "htm"];
+    const readerMimes = [
+      "application/pdf",
+      "application/epub+zip",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "application/rtf",
+      "text/rtf",
+      "text/html",
+    ];
+    if (readerMimes.includes(mime) || readerExts.includes(ext)) {
+      const fallbackExt = mime.includes("pdf")
+        ? "pdf"
+        : mime.includes("epub")
+          ? "epub"
+          : mime.includes("wordprocessingml")
+            ? "docx"
+            : mime.includes("rtf")
+              ? "rtf"
+              : "html";
+      const safeReaderName = (
+        readerExts.includes(ext)
+          ? rawName
+          : `${derivedTitle}.${fallbackExt}`
+      ).slice(0, 180);
+      return this.reader(async (service, actor) => {
+        const imported = await service.import(actor, {
+          commandId: request.commandId,
+          projectId: targetProjectId,
+          name: safeReaderName,
+          bytes: attachment.bytes,
+        });
+        return {
+          contentId: imported.entityId,
+          appId: "morphz.reader",
+          kind: "publication",
+          projectId: targetProjectId,
+          versionRef: String(imported.revision),
+          title: derivedTitle,
+        };
+      });
+    }
+    throw new DomainError(
+      "invalid",
+      `暂不支持将该附件类型（${attachment.mime}）直接保存到资料。`,
+    );
+  }
   linkPlatformWork(raw: unknown) {
     return this.work((service, actor) => service.linkWork(actor, raw));
   }
+  updatePlatformWorkRelation(raw: unknown) {
+    return this.work((service, actor) =>
+      service.updateWorkRelation(actor, raw),
+    );
+  }
+  unlinkPlatformWork(raw: unknown) {
+    return this.work((service, actor) => service.unlinkWork(actor, raw));
+  }
   listPlatformWorkRelations(raw: unknown) {
     return this.work((service, actor) => service.listWorkRelations(actor, raw));
+  }
+  readPlatformContentGraph(raw: unknown) {
+    return this.work((service, actor) => service.contentGraph(actor, raw));
   }
   private async document<T>(
     operation: (
@@ -2246,6 +2603,7 @@ export class ApplicationSession {
         markdown: version.content.markdown,
         author: version.author,
         createdAt: version.createdAt,
+        sourceAppId: entry.source_app_id ?? null,
       };
     });
   }
@@ -2309,6 +2667,7 @@ export class ApplicationSession {
         title,
         markdown: request.text,
         relativePath: request.relativePath,
+        ...(request.sourceAppId ? { sourceAppId: request.sourceAppId } : {}),
       });
       return {
         contentId: result.contentId,
@@ -3783,6 +4142,12 @@ export class ApplicationSession {
           work,
           objectsInstanceId: domain.instanceIds.objects,
           provider: domain.provider,
+          ...(this.options.platformReader
+            ? {
+                reader: this.options.platformReader.service,
+                readerInstanceId: domain.instanceIds.reader,
+              }
+            : {}),
         },
         actor,
         raw,
@@ -3791,16 +4156,24 @@ export class ApplicationSession {
   }
   async directoryScope(raw: unknown) {
     this.active();
-    const request = conversationScope.parse(raw);
+    const request = z
+      .object({
+        projectId: identifier,
+        conversationId: identifier.optional(),
+      })
+      .strict()
+      .parse(raw);
     if (!this.options.localFiles)
       throw new DomainError("invalid", "目录授权仅在本机桌面应用可用。");
     await this.work((service, actor) =>
-      service.authorizeLocalDirectory(
-        actor,
-        request.projectId,
-        request.conversationId,
-        true,
-      ),
+      request.conversationId
+        ? service.authorizeLocalDirectory(
+            actor,
+            request.projectId,
+            request.conversationId,
+            true,
+          )
+        : service.authorizeLocalFileProject(actor, request.projectId, true),
     );
     this.active();
     return { authorized: true };
@@ -3810,7 +4183,7 @@ export class ApplicationSession {
     const request = z
       .object({
         projectId: identifier,
-        conversationId: identifier,
+        conversationId: identifier.optional(),
         grantId: z.uuid().optional(),
       })
       .strict()
@@ -3819,22 +4192,36 @@ export class ApplicationSession {
     if (!files)
       throw new DomainError("invalid", "目录授权仅在本机桌面应用可用。");
     await this.work((service, actor) =>
-      service.authorizeLocalDirectory(
-        actor,
-        request.projectId,
-        request.conversationId,
-        false,
-      ),
+      request.conversationId
+        ? service.authorizeLocalDirectory(
+            actor,
+            request.projectId,
+            request.conversationId,
+            false,
+          )
+        : service.authorizeLocalFileProject(actor, request.projectId, false),
     );
     this.active();
     if (revoke) {
-      if (
-        !request.grantId ||
-        !files
+      if (!request.grantId)
+        throw new DomainError("forbidden", "目录不属于此范围。");
+      if (request.conversationId) {
+        const match = files
           .directories(request.projectId, request.conversationId, this.access)
-          .some((g) => g.grantId === request.grantId)
-      )
-        throw new DomainError("forbidden", "目录不属于此对话。");
+          .find((g) => g.grantId === request.grantId);
+        if (!match) throw new DomainError("forbidden", "目录不属于此对话。");
+        if (match.scope === "project")
+          throw new DomainError(
+            "forbidden",
+            "这是项目默认目录，请在「项目概览」中移除。",
+          );
+      } else {
+        const match = files
+          .projectDirectories(request.projectId, this.access)
+          .find((g) => g.grantId === request.grantId);
+        if (!match)
+          throw new DomainError("forbidden", "目录不属于此项目默认授权。");
+      }
       const grantId = request.grantId;
       await this.runtime().removeDirectorySelection(
         grantId,
@@ -5973,14 +6360,24 @@ export function invokeApplication(
       return session.listPlatformProjects(params);
     case "projects.get":
       return session.getPlatformProject(params);
+    case "projects.overview":
+      return session.getPlatformProjectOverview(params);
     case "projects.understanding":
       return session.getPlatformProjectUnderstanding(params);
     case "projects.create":
       return session.createPlatformProject(params);
     case "projects.rename":
       return session.renamePlatformProject(params);
+    case "projects.update":
+      return session.updatePlatformProject(params);
     case "projects.state":
       return session.changePlatformProjectState(params);
+    case "projects.app-links.list":
+      return session.listPlatformProjectAppLinks(params);
+    case "projects.app-links.upsert":
+      return session.upsertPlatformProjectAppLink(params);
+    case "projects.app-links.remove":
+      return session.removePlatformProjectAppLink(params);
     case "conversations.list":
       return session.listPlatformConversations(params);
     case "conversations.navigation":
@@ -6047,8 +6444,28 @@ export function invokeApplication(
       return session.movePlatformContent(params);
     case "content.move-new-project":
       return session.createPlatformProjectForContent(params);
+    case "content.archive":
+      return session.archivePlatformContent(params);
+    case "content.unarchive":
+      return session.unarchivePlatformContent(params);
+    case "content.pin":
+      return session.pinPlatformContent(params);
+    case "content.star":
+      return session.starPlatformContent(params);
+    case "content.purge":
+      return session.purgePlatformContent(params);
+    case "content.storage-candidates":
+      return session.listPlatformContentStorageCandidates(params);
+    case "content.import-attachment":
+      return session.importPlatformContentAttachment(params);
+    case "content.graph":
+      return session.readPlatformContentGraph(params);
     case "work.link":
       return session.linkPlatformWork(params);
+    case "work.update-relation":
+      return session.updatePlatformWorkRelation(params);
+    case "work.unlink":
+      return session.unlinkPlatformWork(params);
     case "work.relations":
       return session.listPlatformWorkRelations(params);
     case "documents.read":

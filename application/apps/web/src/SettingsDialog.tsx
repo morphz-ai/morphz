@@ -4,7 +4,9 @@ import {
   Bell,
   Cloud,
   Compass,
+  FlaskConical,
   Globe,
+  HardDrive,
   Keyboard,
   Laptop,
   MessageSquare,
@@ -29,6 +31,8 @@ import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { AppearanceChoices } from "./AppearanceControls.js";
 import { CloudWorkspaceSettings } from "./CloudWorkspaceSettings.js";
 import { LocalExecutionNodesSettings } from "./LocalExecutionNodesSettings.js";
+import { StorageCleanupPanel } from "./features/settings/StorageCleanupPanel.js";
+import { EXPERIMENTAL_APPS_INFO } from "./experimental-applications.js";
 import { SendModeIcon } from "./ComposerSendButton.js";
 import {
   defaultSendBindings,
@@ -59,7 +63,9 @@ export type SettingsSection =
   | "web-search"
   | "connection"
   | "execution-nodes"
-  | "cloud";
+  | "cloud"
+  | "labs"
+  | "storage";
 
 export function SettingsDialog({
   client,
@@ -74,6 +80,7 @@ export function SettingsDialog({
   composerPreferences,
   onOpenChannelConversation,
   onStartChannelOnboarding,
+  onPurgedIds,
 }: {
   client: WorkspaceClient;
   initialSection?: SettingsSection;
@@ -90,6 +97,7 @@ export function SettingsDialog({
     channel?: ChannelKind;
     account?: ChannelAccountView;
   }) => void;
+  onPurgedIds?: (purgedIds: string[]) => void;
 }) {
   const canManageLocalExecutionNodes = Boolean(
     !client.boot?.capabilities.cloudWorkspaceProjection &&
@@ -129,6 +137,8 @@ export function SettingsDialog({
           },
         ]
       : []),
+    { id: "labs" as const, label: "实验室", icon: FlaskConical },
+    { id: "storage" as const, label: "存储与清理", icon: HardDrive },
   ];
   const first =
     sections.find((s) => s.id === initialSection)?.id ?? sections[0]!.id;
@@ -151,6 +161,7 @@ export function SettingsDialog({
   const [channelsBusy, setChannelsBusy] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [webSearchBusy, setWebSearchBusy] = useState(false);
+  const [storageBusy, setStorageBusy] = useState(false);
   const [, setProfileBusy] = useState(false);
   const busy =
     modelBusy ||
@@ -159,7 +170,8 @@ export function SettingsDialog({
     notificationBusy ||
     channelsBusy ||
     cloudBusy ||
-    webSearchBusy;
+    webSearchBusy ||
+    storageBusy;
   const content = useRef<HTMLDivElement>(null),
     closeButton = useRef<HTMLButtonElement>(null),
     titleId = useId();
@@ -582,6 +594,44 @@ export function SettingsDialog({
                 />
               </div>
             )}
+          {active === "labs" && (
+            <section className="settings-labs-section" aria-label="实验室功能">
+              <header>
+                <h2>实验室</h2>
+              </header>
+              <label className="settings-row">
+                <span>显示实验性应用</span>
+                <Switch
+                  aria-label="显示实验性应用"
+                  checked={prefs.experimentalApps}
+                  onChange={(event) =>
+                    onPreference({ experimentalApps: event.target.checked })
+                  }
+                />
+              </label>
+              <p className="settings-description">
+                以下内置应用仍在密集打磨交互与功能，默认对外隐藏；开启后会在启动台和快捷入口中带「实验版」标记展示，既有资料仍可直接在资料库中打开查看。
+              </p>
+              <ul className="settings-labs-list" aria-label="实验性应用清单">
+                {EXPERIMENTAL_APPS_INFO.map((item) => (
+                  <li key={item.id} className="settings-labs-item">
+                    <div className="settings-labs-item-head">
+                      <strong>{item.title}</strong>
+                      <span className="app-experimental-badge">实验版</span>
+                    </div>
+                    <p>{item.summary}</p>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {active === "storage" && (
+            <StorageCleanupPanel
+              client={client}
+              onBusy={setStorageBusy}
+              onPurgedIds={onPurgedIds}
+            />
+          )}
         </div>
       </div>
     </Dialog>
@@ -615,6 +665,9 @@ function BrowserAccessSettings({ generation }: { generation: string }) {
   }
   return (
     <>
+      <header>
+        <h2>内置浏览器</h2>
+      </header>
       <label className="settings-row">
         <span>允许 Agent 使用内置浏览器</span>
         <Switch

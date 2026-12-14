@@ -370,8 +370,8 @@ registerHistoricalObjectCounterfactuals();
 test("object annotations consume actual runtime sources, rejecting type imports and foreign shadows", () => {
   const type = changed(
     app,
-    "import {\n  useObjectAnnotations,\n  objectAnnotationItems,\n  ObjectAnnotationsPanel,",
-    "import type {\n  useObjectAnnotations,\n  objectAnnotationItems,\n  ObjectAnnotationsPanel,",
+    "import {\n  useObjectAnnotations,\n  objectAnnotationItems,",
+    "import type {\n  useObjectAnnotations,\n  objectAnnotationItems,",
   );
   rejected(type, feature, /actual runtime object annotation import/);
   const shadow = changed(
@@ -386,7 +386,7 @@ test("object annotations consume actual runtime sources, rejecting type imports 
   );
   const without = changed(
     app,
-    'import {\n  useObjectAnnotations,\n  objectAnnotationItems,\n  ObjectAnnotationsPanel,\n} from "./features/content/ObjectAnnotations.js";\n',
+    'import {\n  useObjectAnnotations,\n  objectAnnotationItems,\n} from "./features/content/ObjectAnnotations.js";\n',
     "",
   );
   rejected(without, feature, /one actual object annotation runtime import/);
@@ -502,11 +502,11 @@ test("object annotations retain the complete original panel tree, focus, keys an
   rejected(
     changed(
       app,
-      "authorName={(actantId) => actorName(state, actantId)}",
-      "authorName={(actantId) => actorName(client.getSnapshot()!.workspace, actantId)}",
+      "authorName: (actantId) => actorName(state, actantId)",
+      "authorName: (actantId) => actorName(client.getSnapshot()!.workspace, actantId)",
     ),
     feature,
-    /complete original annotation props and captured render authorName/,
+    /author reads original render workspace, not latest projection/,
   );
   rejected(
     changed(
@@ -548,15 +548,15 @@ test("current annotation contracts accept aliases and consumed independent React
       "  objectAnnotationItems as annotationItems,",
     )
     .replace(
-      "  ObjectAnnotationsPanel,",
-      "  ObjectAnnotationsPanel as AnnotationView,",
+      'import { SubjectSidebar } from "./SubjectSidebar.js";',
+      'import { SubjectSidebar as AnnotationSidebar } from "./SubjectSidebar.js";',
     )
     .replace(" = useObjectAnnotations({", " = readAnnotations({")
     .replace(
       "objectAnnotationItems(artifact, annotationResult)",
       "annotationItems(artifact, annotationResult)",
     )
-    .replace("<ObjectAnnotationsPanel", "<AnnotationView")
+    .replace("<SubjectSidebar", "<AnnotationSidebar")
     .replace(
       "  const state = client.boot?.workspace;",
       "  const readAnnotations = annotationHook;\n  const state = client.boot?.workspace;",
@@ -566,8 +566,8 @@ test("current annotation contracts accept aliases and consumed independent React
     "\nexport function IndependentAnnotationFeature() { const [n] = useState(0); useEffect(() => {}, []); return <span>{n}</span>; }";
   const independent = aliased
     .replace(
-      "  ObjectAnnotationsPanel as AnnotationView,",
-      "  ObjectAnnotationsPanel as AnnotationView,\n  IndependentAnnotationFeature,",
+      "  objectAnnotationItems as annotationItems,",
+      "  objectAnnotationItems as annotationItems,\n  IndependentAnnotationFeature,",
     )
     .replace(
       "<WorkspaceTopbar",
@@ -646,7 +646,6 @@ test("current annotation source origins reject unused-correct plus consumed fore
   for (const name of [
     "useObjectAnnotations",
     "objectAnnotationItems",
-    "ObjectAnnotationsPanel",
   ] as const) {
     const foreign = app
       .replace(
@@ -654,16 +653,12 @@ test("current annotation source origins reject unused-correct plus consumed fore
         `import { ${name} as ForeignAnnotation } from "./foreign-annotation.js";\ntype View = WorkSurfaceView;`,
       )
       .replace(
-        name === "ObjectAnnotationsPanel"
-          ? "<ObjectAnnotationsPanel"
-          : name === "useObjectAnnotations"
-            ? " = useObjectAnnotations({"
-            : "objectAnnotationItems(artifact, annotationResult)",
-        name === "ObjectAnnotationsPanel"
-          ? "<ForeignAnnotation"
-          : name === "useObjectAnnotations"
-            ? " = ForeignAnnotation({"
-            : "ForeignAnnotation(artifact, annotationResult)",
+        name === "useObjectAnnotations"
+          ? " = useObjectAnnotations({"
+          : "objectAnnotationItems(artifact, annotationResult)",
+        name === "useObjectAnnotations"
+          ? " = ForeignAnnotation({"
+          : "ForeignAnnotation(artifact, annotationResult)",
       );
     rejected(
       foreign,

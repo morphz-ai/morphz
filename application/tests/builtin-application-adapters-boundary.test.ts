@@ -359,7 +359,11 @@ function verify(values: typeof sources) {
     // Agent compose shortcut inside the terminal itself.
     .replace(
       "createFixedBuiltinAdapters({client,",
-      "createFixedBuiltinAdapters({conversationId,onTerminalContext,client,",
+      "createFixedBuiltinAdapters({conversationId,onTerminalContext,onAssociateProject,writingTarget,onWritingTargetConsumed,onWritingOpenInLibrary,onWritingOpenReader,projectTitles,client,",
+    )
+    .replace(
+      "                onLibrary={onScriptLibrary}\n                onNotice={onNotice}\n              />",
+      "                onLibrary={onScriptLibrary}\n                onNotice={onNotice}\n                onAssociateProject={onAssociateProject}\n              />",
     )
     .replace(
       "return view==='browser'?",
@@ -373,7 +377,7 @@ function verify(values: typeof sources) {
     // Browser home reset retains the same revision check as navigation.
     .replace(
       "):view==='browser'?",
-      "):view==='writing'?(<WritingWorkspace client={client} projectId={workspaceId} viewId={instance.id} active={activeView} />):view==='browser'?",
+      "):view==='writing'?(<WritingWorkspace client={client} projectId={workspaceId} viewId={instance.id} active={activeView} instance={instance} target={writingTarget} globalLibrary={globalLibrary} projectTitles={projectTitles} onOpenInLibrary={onWritingOpenInLibrary} onOpenReader={onWritingOpenReader} onAssociateProject={onAssociateProject} onTargetConsumed={onWritingTargetConsumed} onNotice={onNotice} />):view==='browser'?",
     )
     .replace(
       "import {BrowserHost}",
@@ -487,6 +491,8 @@ function verify(values: typeof sources) {
       "selected",
       "activeView",
       "onReturn",
+      "onReturnDialogue",
+      "onClose",
       "returnLabel",
       "fallback",
     ],
@@ -494,20 +500,20 @@ function verify(values: typeof sources) {
   );
   for (const [field, expectedText] of [
     ["view", "app.ui.view"],
-    ["selected", "active?.id===instance.id"],
-    ["activeView", "foreground&&active?.id===instance.id"],
+    ["workspaceId", "instance.workspaceId"],
+    ["selected", "isCurrent"],
+    ["activeView", "foreground&&isCurrent"],
     ["onReturn", "()=>onActivate(null)"],
-    ["returnLabel", 'spaceKind(space)==="desk"?"工作台":"项目"'],
+    ["onClose", "()=>voidclose(instance)"],
+    ["returnLabel", 'spaceKind(instanceSpace)==="desk"?"工作台":"项目"'],
+    ["fallback", "isCurrent?children:null"],
   ] as const)
     assert.equal(
       squashed(fields.find((n) => n.name === field)!.value),
       expectedText,
       "builtin-host-context:" + field,
     );
-  for (const [field, port] of [
-    ["workspaceId", "workspaceId"],
-    ["fallback", "children"],
-  ])
+  for (const [field, port] of [["onReturnDialogue", "onReturnDialogue"]])
     assert.equal(
       id(host, fields.find((n) => n.name === field)!.value),
       id(host, getPort(port!)),
@@ -568,7 +574,7 @@ function verify(values: typeof sources) {
   );
   assert.equal(
     squashed(attribute(pane, "hidden", "builtin-stable-pane")),
-    "active?.id!==instance.id",
+    "!isCurrent",
     "builtin-stable-pane",
   );
   const sandbox = one(
@@ -851,29 +857,29 @@ test("finite actual consumer/context/trust counterfactuals reject their specifie
     [
       "foreground incorrectly gates context",
       "Host",
-      "selected: active?.id === instance.id",
-      "selected: foreground && active?.id === instance.id",
+      "selected: isCurrent,",
+      "selected: foreground && isCurrent,",
       /builtin-host-context:selected/,
     ],
     [
       "foreign instance",
       "Host",
-      "                instance,\n                workspaceId,",
-      "                instance: latestInstance,\n                workspaceId,",
+      "                instance,\n                workspaceId: instance.workspaceId,",
+      "                instance: latestInstance,\n                workspaceId: instance.workspaceId,",
       /builtin-host-captured-instance/,
     ],
     [
       "missing activity gate",
       "Host",
-      "activeView: foreground && active?.id === instance.id",
-      "activeView: active?.id === instance.id",
+      "activeView: foreground && isCurrent,",
+      "activeView: isCurrent,",
       /builtin-host-context:activeView/,
     ],
     [
       "remount generation key",
       "Host",
-      "hidden={active?.id !== instance.id}\n            key={instance.id}",
-      "hidden={active?.id !== instance.id}\n            key={instance.id + navigationId}",
+      "            hidden={!isCurrent}\n            data-closing={closingIds.has(instance.id) || undefined}\n            key={instance.id}",
+      "            hidden={!isCurrent}\n            data-closing={closingIds.has(instance.id) || undefined}\n            key={instance.id + navigationId}",
       /builtin-stable-pane/,
     ],
     [

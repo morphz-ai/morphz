@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import Markdown from "react-markdown";
 import {
   Activity,
   ArrowLeft,
@@ -10,6 +11,7 @@ import {
   FolderOpen,
   GitBranch,
   History,
+  Pencil,
   Play,
   Repeat,
   RotateCcw,
@@ -18,6 +20,9 @@ import {
   Timer,
   User,
 } from "lucide-react";
+import { MarkdownTable } from "./MarkdownTable.js";
+import { markdownRemarkPlugins } from "./markdown-parsing.js";
+import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
 import type {
   TaskContent,
   TaskResponseKind,
@@ -157,6 +162,12 @@ export function TaskInspectorPanel({
   const [inspectorTab, setInspectorTab] = useState<"detail" | "trace">(
     "detail",
   );
+  const [editingDoc, setEditingDoc] = useState(false);
+  const [focusDocTarget, setFocusDocTarget] = useState<"title" | "desc">(
+    "desc",
+  );
+  const titleEditRef = useRef<HTMLTextAreaElement>(null);
+  const descEditRef = useRef<HTMLTextAreaElement>(null);
   const [responsesVersion, setResponsesVersion] = useState(0);
 
   const [runtimeState, setRuntimeState] = useState<{
@@ -186,7 +197,29 @@ export function TaskInspectorPanel({
   if (syncedTaskId !== rawTask.id) {
     setSyncedTaskId(rawTask.id);
     setInspectorTab("detail");
+    setEditingDoc(false);
   }
+
+  useLayoutEffect(() => {
+    if (!editingDoc) return;
+    const resize = (el: HTMLTextAreaElement | null, minHeight: number) => {
+      if (!el) return;
+      el.style.height = "0px";
+      el.style.height = `${Math.max(minHeight, el.scrollHeight)}px`;
+    };
+    resize(titleEditRef.current, 34);
+    resize(descEditRef.current, 160);
+  }, [editingDoc, titleDraft, descDraft]);
+
+  useEffect(() => {
+    if (!editingDoc) return;
+    const targetEl =
+      focusDocTarget === "title" ? titleEditRef.current : descEditRef.current;
+    if (!targetEl) return;
+    targetEl.focus({ preventScroll: true });
+    const end = targetEl.value.length;
+    targetEl.setSelectionRange(end, end);
+  }, [editingDoc, focusDocTarget]);
 
   const actors = new Map(state.actants.map((a) => [a.id, a]));
   const assignee = actors.get(content.assigneeId);
@@ -343,7 +376,11 @@ export function TaskInspectorPanel({
         const batch = await Promise.all(
           missingResultIds
             .slice(i, i + 8)
-            .map((id) => client.resolveCatalogContent(id).catch(() => null)),
+            .map((id) =>
+              client
+                .resolveCatalogContent(id, { includeDeleted: true })
+                .catch(() => null),
+            ),
         );
         if (!active) return;
         for (const entry of batch) if (entry) entries.set(entry.id, entry);
@@ -361,7 +398,16 @@ export function TaskInspectorPanel({
       (resolvedResults.scope === missingScope
         ? resolvedResults.entries.get(id)
         : undefined);
-    return { id, title: entry?.title ?? "查看交付产物" };
+    const isDeleted =
+      !!entry &&
+      "availability" in entry &&
+      entry.availability === "deleted";
+    return {
+      id,
+      title: entry?.title ?? "查看交付产物",
+      deleted: isDeleted,
+      unavailable: !entry,
+    };
   });
 
   async function runAction(fn: () => Promise<unknown>) {
@@ -377,21 +423,38 @@ export function TaskInspectorPanel({
     }
   }
 
+  function openDocEditor(focusOn: "title" | "desc" = "desc") {
+    setFocusDocTarget(focusOn);
+    setEditingDoc(true);
+  }
+
+  function cancelCoreEdits() {
+    setTitleDraft(task.title);
+    setDescDraft(content.description);
+    setEditingDoc(false);
+    setError("");
+  }
+
   async function saveCoreEdits() {
     const trimmedTitle = titleDraft.trim();
     if (!trimmedTitle) {
       setError("事项标题不能为空。");
       return;
     }
-    await runAction(() =>
-      client.execute({
+    if (!dirty) {
+      setEditingDoc(false);
+      return;
+    }
+    await runAction(async () => {
+      await client.execute({
         type: "revise-artifact",
         artifactId: task.id,
         expectedRevision: task.revision,
         title: trimmedTitle,
         content: { ...content, description: descDraft },
-      }),
-    );
+      });
+      setEditingDoc(false);
+    });
   }
 
   async function sendComment() {
@@ -605,6 +668,18 @@ export function TaskInspectorPanel({
                 <span>执行过程</span>
               </Button>
             ))}
+          {inspectorTab === "detail" && !editingDoc && (
+            <Button
+              variant="ghost"
+              size="xs"
+              aria-label="编辑事项"
+              disabled={!client.online || busy}
+              onClick={() => openDocEditor("desc")}
+            >
+              <Pencil aria-hidden="true" />
+              <span>编辑</span>
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="xs"
@@ -658,53 +733,113 @@ export function TaskInspectorPanel({
             {arrangement.feedback}
 
             <section className="task-detail-doc">
-          <Input
-            unstyled
-            aria-label="事项标题"
-            className="task-detail-title-input"
-            maxLength={180}
-            value={titleDraft}
-            disabled={allBusy}
-            onChange={(e) => setTitleDraft(e.target.value)}
-          />
-          <Textarea
-            unstyled
-            aria-label="事项说明"
-            className="task-detail-desc-input resize-none"
-            placeholder="添加说明…"
-            rows={Math.min(
-              8,
-              Math.max(2, descDraft ? descDraft.split("\n").length : 2),
-            )}
-            maxLength={30000}
-            value={descDraft}
-            disabled={allBusy}
-            onChange={(e) => setDescDraft(e.target.value)}
-          />
-          {dirty && (
-            <div className="task-detail-save-row">
-              <Button
-                variant="primary"
-                size="xs"
-                disabled={allBusy || !titleDraft.trim()}
-                onClick={() => void saveCoreEdits()}
-              >
-                保存修改
-              </Button>
-              <Button
-                variant="ghost"
-                size="xs"
-                disabled={busy}
-                onClick={() => {
-                  setTitleDraft(task.title);
-                  setDescDraft(content.description);
-                }}
-              >
-                放弃
-              </Button>
-            </div>
-          )}
-        </section>
+              {editingDoc ? (
+                <>
+                  <Textarea
+                    ref={titleEditRef}
+                    unstyled
+                    aria-label="事项标题"
+                    className="task-detail-title-input resize-none"
+                    rows={1}
+                    maxLength={180}
+                    value={titleDraft}
+                    disabled={allBusy}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        cancelCoreEdits();
+                      } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                        e.preventDefault();
+                        void saveCoreEdits();
+                      }
+                    }}
+                  />
+                  <Textarea
+                    ref={descEditRef}
+                    unstyled
+                    aria-label="事项说明"
+                    className="task-detail-desc-input"
+                    placeholder="添加说明（支持 Markdown 格式）…"
+                    rows={7}
+                    maxLength={30000}
+                    value={descDraft}
+                    disabled={allBusy}
+                    onChange={(e) => setDescDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        cancelCoreEdits();
+                      } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                        e.preventDefault();
+                        void saveCoreEdits();
+                      }
+                    }}
+                  />
+                  <div className="task-detail-save-row">
+                    <Button
+                      variant="primary"
+                      size="xs"
+                      disabled={allBusy || !titleDraft.trim() || !dirty}
+                      onClick={() => void saveCoreEdits()}
+                    >
+                      保存修改
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      disabled={busy}
+                      onClick={cancelCoreEdits}
+                    >
+                      取消
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <h2
+                    className="task-detail-title"
+                    title={client.online ? "点击编辑标题" : undefined}
+                    onClick={() => {
+                      if (!client.online || busy) return;
+                      if (window.getSelection()?.toString()) return;
+                      openDocEditor("title");
+                    }}
+                  >
+                    {task.title}
+                  </h2>
+                  {content.description ? (
+                    <div
+                      className="task-detail-desc-markdown task-description"
+                      aria-label="事项说明"
+                    >
+                      <Markdown
+                        skipHtml
+                        remarkPlugins={markdownRemarkPlugins}
+                        rehypePlugins={[preserveMarkdownLineBreaks]}
+                        components={{
+                          table: MarkdownTable,
+                          a: ({ children }) => <span>{children}</span>,
+                          img: ({ alt }) => <span>[图片：{alt}]</span>,
+                        }}
+                      >
+                        {content.description}
+                      </Markdown>
+                    </div>
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="task-detail-desc-empty"
+                      disabled={allBusy}
+                      onClick={() => openDocEditor("desc")}
+                    >
+                      添加说明（支持 Markdown）…
+                    </Button>
+                  )}
+                </>
+              )}
+            </section>
 
         {(!ended || decisionMode) && (
           <section className="task-detail-actions-block" aria-label="事项决策操作">
@@ -1321,9 +1456,17 @@ export function TaskInspectorPanel({
                       key={item.id}
                       variant="outline"
                       size="xs"
+                      disabled={item.deleted || (item.unavailable && !client.online)}
+                      title={
+                        item.deleted
+                          ? `${item.title}（该资料已被彻底清理）`
+                          : item.title
+                      }
                       onClick={() => onOpenArtifact(item.id)}
                     >
-                      {item.title}
+                      {item.deleted
+                        ? `${item.title}（该资料已被彻底清理）`
+                        : item.title}
                     </Button>
                   ))}
                 </div>

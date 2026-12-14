@@ -105,3 +105,37 @@ test("new or removed presentation fields fail closed rather than retain stale da
     assert.equal(sameMessageActionPresentation(newValue, oldValue), false);
   }
 });
+
+test("M3 optional saveProjectId, onOpen and onNotice keep memoization when stable and invalidate when changed", () => {
+  const onOpen = () => {};
+  const onNotice = () => {};
+  const withSave: MessageActionProps = {
+    ...original(),
+    saveProjectId: "proj-1",
+    onOpen,
+    onNotice,
+  };
+  assert.equal(
+    sameMessageActionPresentation(withSave, {
+      ...withSave,
+      share: {
+        ...withSave.share,
+        quotes: withSave.share.quotes.map((q) => ({ ...q })),
+        attachments: [...withSave.share.attachments],
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    sameMessageActionPresentation(withSave, { ...withSave, saveProjectId: "proj-2" }),
+    false,
+  );
+  assert.equal(
+    sameMessageActionPresentation(withSave, { ...withSave, onOpen: () => {} }),
+    false,
+  );
+  assert.equal(
+    sameMessageActionPresentation(withSave, { ...withSave, onNotice: () => {} }),
+    false,
+  );
+});

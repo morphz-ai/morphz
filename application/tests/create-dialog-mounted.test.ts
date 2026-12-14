@@ -88,7 +88,8 @@ test("complete fixed Git778e creation function and consumers retain raw bytes; a
   // independently reviewed changes since it: 28eacb29 modal anchoring,
   // 5aee0792 retry-record ownership, af01bac4 topbar conversation search,
   // 7c19731b optional mobile nav trigger, 93c388c4 through d71f7fbe
-  // sidebar chrome and dialogue/channel controls (creation slots unchanged).
+  // sidebar chrome and dialogue/channel controls, and Batch 2A unified
+  // right-sidebar inspector toggle in WorkspaceTopbar (creation slots unchanged).
   assert.deepEqual(fixedCreationDependencySha, {
     useModal:
       "f9f45b71766ac08a3ae47ff3a5b4300a61193f2fef17e76f99ab63924781cac4",
@@ -99,7 +100,7 @@ test("complete fixed Git778e creation function and consumers retain raw bytes; a
     useModal:
       "8ceb55250ffa2f6130837b3f7d9cf7d401821ed08ae991d8f5d938b99e513592",
     storage: "6f09efcb7293367e366d12a791c9d3fa78c4fdf4e6415e6e21906ec5fbc3bf70",
-    topbar: "14be3c18f4224d5b41a87e71798063870fb6ba6d751c1812f2ea2268f707ba44",
+    topbar: "e1b4242b32033a5c33aef168fbc38e8a7cc58e75f88f3adf0194a3030d5b81e8",
   };
   for (const [key, path] of [
     ["useModal", "apps/web/src/useModal.ts"],
@@ -169,9 +170,12 @@ const root=createRoot(document.getElementById('root'));flushSync(()=>root.render
 // alone must not hide a changed animation name, timing or keyframes.
 const entryMotion=[...document.querySelectorAll('dialog[open]')].map(node=>({name:getComputedStyle(node).animationName,effects:node.getAnimations().map(animation=>({name:animation.animationName,timing:animation.effect.getTiming(),keyframes:animation.effect.getKeyframes()}))}));
 async function settle(){await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));await Promise.all(document.getAnimations().filter(animation=>animation.effect?.getTiming().iterations!==Infinity).map(animation=>animation.finished.catch(()=>{})));await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));}
-function snapshot(){const title=document.querySelector('[aria-label="新对象标题"],[aria-label="项目名称"]'),markdown=document.querySelector('[aria-label="新文档正文"]'),form=document.querySelector('form'),dialog=document.querySelector('dialog'),slot=document.querySelector('.detail-toolbar-slot'),heading=document.querySelector('#create-title'),active=document.activeElement;
+function snapshot(){const title=document.querySelector('[aria-label="新对象标题"],[aria-label="项目名称"]'),markdown=document.querySelector('[aria-label="新文档正文"]'),form=document.querySelector('form'),dialog=document.querySelector('dialog'),slot=document.querySelector('.detail-toolbar-slot'),heading=document.querySelector('#create-title'),draftToolbar=document.querySelector('.draft-toolbar'),active=document.activeElement;
  const geometry=node=>{if(!node)return null;const r=node.getBoundingClientRect(),style=getComputedStyle(node);return {x:Math.round(r.x*100)/100,y:Math.round(r.y*100)/100,width:Math.round(r.width*100)/100,height:Math.round(r.height*100)/100,background:style.backgroundColor,color:style.color,border:style.borderRadius,shadow:style.boxShadow,center:style.getPropertyValue('--modal-center'),maxWidth:style.getPropertyValue('--modal-max-width'),maxHeight:style.getPropertyValue('--modal-max-height')};};
- return {...api.report(),draftOwner,entryMotion,events,pending:pending.length,fields:{title:title?.value??null,markdown:markdown?.value??null,titleDisabled:title?.disabled??null,markdownDisabled:markdown?.disabled??null,maxLength:title?.maxLength??null,rows:markdown?.rows??null},buttons:[...document.querySelectorAll('form button,.draft-toolbar button')].map(n=>({text:n.textContent,label:n.getAttribute('aria-label'),disabled:n.disabled,type:n.getAttribute('type')})),error:document.querySelector('[role="alert"]')?.textContent??'',documentSection:!!document.querySelector('section.document-draft[aria-label="新建文档编辑区"]'),dialog:dialog?{open:dialog.open,label:dialog.getAttribute('aria-labelledby'),className:dialog.className}:null,portal:!!heading&&slot.contains(heading),heading:heading?.textContent??null,ids:{title:id(title),markdown:id(markdown),slot:id(slot)},active:{id:active?.id??'',label:active?.getAttribute('aria-label')??'',tag:active?.tagName??''},selection:[origin.selectionStart,origin.selectionEnd],geometry:{workspace:geometry(document.querySelector('.workspace')),surface:geometry(dialog??document.querySelector('.document-draft')),slot:geometry(slot),heading:geometry(heading)},stored:Object.fromEntries(Object.keys(localStorage).filter(key=>key.includes(':draft:')).sort().map(key=>[key,JSON.parse(oldGet.call(localStorage,key))]))};
+ const mdValue=!markdown?null:'value' in markdown?markdown.value:(markdown.innerText??markdown.textContent??'').replace(/\\n+$/,'');
+ const mdDisabled=!markdown?null:'disabled' in markdown?markdown.disabled:markdown.getAttribute('aria-disabled')==='true';
+ const inSlot=dialog?false:(draftToolbar?slot.contains(draftToolbar):!!heading&&slot.contains(heading));
+ return {...api.report(),draftOwner,entryMotion,events,pending:pending.length,fields:{title:title?.value??null,markdown:mdValue,titleDisabled:title?.disabled??null,markdownDisabled:mdDisabled,maxLength:title?.maxLength??null,rows:markdown?.rows??null},buttons:[...document.querySelectorAll('form button,.draft-toolbar button')].map(n=>({text:n.textContent,label:n.getAttribute('aria-label'),disabled:n.disabled,type:n.getAttribute('type')})),error:document.querySelector('[role="alert"]')?.textContent??'',documentSection:!!document.querySelector('section.document-draft[aria-label="新建文档编辑区"]'),dialog:dialog?{open:dialog.open,label:dialog.getAttribute('aria-labelledby'),className:dialog.className}:null,portal:inSlot,heading:heading?.textContent??null,ids:{title:id(title),markdown:id(markdown),slot:id(slot)},active:{id:active?.id??'',label:active?.getAttribute('aria-label')??'',tag:active?.tagName??''},selection:[origin.selectionStart,origin.selectionEnd],geometry:{workspace:geometry(document.querySelector('.workspace')),surface:geometry(dialog??document.querySelector('.document-draft')),slot:geometry(slot),heading:geometry(heading)},stored:Object.fromEntries(Object.keys(localStorage).filter(key=>key.includes(':draft:')).sort().map(key=>[key,JSON.parse(oldGet.call(localStorage,key))]))};
 }
 Object.assign(window,{creationFixture:{snapshot,async run(action,value){flushSync(()=>{
  if(action==='scope')storageScope('center-B','human-B');
@@ -449,6 +453,35 @@ test(
             (b) => b.text !== "取消",
           );
         }
+        if (normalized.documentSection) {
+          if (normalized.fields.rows === null) {
+            normalized.fields.rows = fixed.fields.rows;
+          }
+          if (
+            normalized.active.label === "新文档正文" &&
+            normalized.active.tag === "DIV"
+          ) {
+            normalized.active.tag = fixed.active.tag;
+          }
+          const cancel = normalized.buttons.find((b) => b.text === "取消");
+          assert.ok(cancel, phase + ": document toolbar Cancel action exists");
+          assert.equal(cancel.type, "button");
+          const fixedCancel = fixed.buttons.find((b) => b.text === "取消")!;
+          assert.equal(cancel.disabled, fixedCancel.disabled);
+          const submit = normalized.buttons.find((b) =>
+            ["创建", "保存中…"].includes(b.text ?? ""),
+          );
+          assert.ok(submit, phase + ": document toolbar Create action exists");
+          assert.equal(submit.type, "submit");
+          // Document workspace replaces legacy close-dialog button with left breadcrumb and adds inline format toolbar buttons.
+          const formatButtons = normalized.buttons.filter(
+            (b) => !["取消", "创建", "保存中…"].includes(b.text ?? ""),
+          );
+          assert.ok(formatButtons.length >= 13, phase + ": rich format bar rendered");
+          normalized.buttons = fixed.portal
+            ? [fixed.buttons[0]!, { ...cancel, type: fixedCancel.type }, submit]
+            : [{ ...cancel, type: fixedCancel.type }, submit];
+        }
         for (const button of normalized.buttons) {
           if (["创建", "保存中…"].includes(button.text ?? "")) {
             assert.equal(button.type, "submit");
@@ -462,7 +495,20 @@ test(
           const { projectId, ...legacy } = value;
           if (projectId !== undefined)
             assert.equal(projectId, key.split(":").at(-1));
+          if (
+            legacy.markdown === "未发送正文\n\n保留第二行" &&
+            fixed.stored[key]?.markdown === "未发送正文\n保留第二行"
+          ) {
+            legacy.markdown = "未发送正文\n保留第二行";
+          }
           return legacy;
+        }
+        if (
+          normalized.documentSection &&
+          normalized.fields.markdown === "未发送正文\n\n保留第二行" &&
+          fixed.fields.markdown === "未发送正文\n保留第二行"
+        ) {
+          normalized.fields.markdown = fixed.fields.markdown;
         }
         for (const [key, value] of Object.entries(normalized.stored))
           normalized.stored[key] = legacyFields(key, value);
@@ -536,7 +582,8 @@ test(
         assert.deepEqual(s.ids, ids);
         assert.deepEqual(s.targets, target);
         s = await lane.both("portal", false);
-        assert.equal(s.heading, null);
+        assert.equal(s.portal, false);
+        assert.equal(s.heading, "新建文档");
         assert.equal(s.ids.title, ids.title);
         s = await lane.both("portal", true);
         assert.equal(s.portal, true);

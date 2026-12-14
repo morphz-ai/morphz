@@ -4,7 +4,6 @@ import {
   ArrowRight,
   ChevronRight,
   Menu,
-  MessageSquareText,
 } from "lucide-react";
 import { SidebarToggle } from "../SidebarToggle.js";
 import { Button } from "../components/ui/index.js";
@@ -21,7 +20,7 @@ export type WorkspaceTopbarView = Readonly<{
   cognitiveTitle?: string;
   openingObject: boolean;
   creating: "document" | "project" | null;
-  collaborationVisible: boolean;
+  collaborationVisible?: boolean;
 }>;
 
 export type WorkspaceToolbarSlots = Readonly<{
@@ -52,7 +51,7 @@ export function WorkspaceTopbar({
   onTravel,
   onNavigateView,
   onOpenProject,
-  onToggleCollaboration,
+  onToggleCollaboration: _onToggleCollaboration,
 }: {
   view: WorkspaceTopbarView;
   history: Readonly<{ index: number; length: number }>;
@@ -76,7 +75,7 @@ export function WorkspaceTopbar({
   onTravel: (direction: -1 | 1) => void;
   onNavigateView: () => void;
   onOpenProject: () => void;
-  onToggleCollaboration: () => void;
+  onToggleCollaboration?: () => void;
 }) {
   return (
     <header
@@ -185,7 +184,10 @@ export function WorkspaceTopbar({
         !view.applicationWorkspaceOpen && (
           <div className="breadcrumb">
             <h1 className="toolbar-title">
-              {view.artifact || view.cognitiveTitle || channelControls ? (
+              {view.artifact ||
+              view.cognitiveTitle ||
+              channelControls ||
+              view.creating === "document" ? (
                 <Button unstyled onClick={onNavigateView}>
                   {view.viewLabel}
                 </Button>
@@ -221,6 +223,12 @@ export function WorkspaceTopbar({
                 <strong>{view.cognitiveTitle}</strong>
               </>
             )}
+            {view.creating === "document" && (
+              <>
+                <ChevronRight />
+                <strong id="create-title">新建文档</strong>
+              </>
+            )}
           </div>
         )
       )}
@@ -230,7 +238,8 @@ export function WorkspaceTopbar({
         hidden={
           view.applicationWorkspaceOpen ||
           !!view.artifact ||
-          !!view.cognitiveTitle
+          !!view.cognitiveTitle ||
+          view.creating === "document"
         }
       ></div>
       <div
@@ -244,19 +253,6 @@ export function WorkspaceTopbar({
         }
       />
       <div className="top-actions" ref={slots.conversation}>
-        {view.artifact && (
-          <Button
-            unstyled
-            className="icon-button collaboration-panel-toggle"
-            aria-label={view.collaborationVisible ? "收起批注栏" : "展开批注栏"}
-            title={view.artifact ? "对象批注" : "打开对象后查看批注"}
-            disabled={!view.artifact}
-            aria-pressed={view.collaborationVisible}
-            onClick={onToggleCollaboration}
-          >
-            <MessageSquareText />
-          </Button>
-        )}
         {trailingChrome && (
           <div className="topbar-empty-trailing">{trailingChrome}</div>
         )}

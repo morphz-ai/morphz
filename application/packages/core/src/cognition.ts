@@ -52,7 +52,7 @@ export type CognitionMutateRequest = z.infer<typeof cognitionMutateRequestSchema
 
 export type CognitionRelationKind = string;
 export type CognitionNodeKind = "frame" | "message" | "observation";
-export type CognitionActivityState = "active" | "cooling" | "retiring";
+export type CognitionActivityState = "active" | "retiring";
 
 export type CognitionGraphNode = {
   id: string;
@@ -100,7 +100,6 @@ export type CognitionGraphSnapshot = {
     activeFrames: number;
     protectedFrames: number;
     retiringFrames: number;
-    coolingFrames: number;
     retiredFrames: number;
     messageObservations: number;
     otherObservations: number;

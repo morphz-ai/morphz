@@ -418,3 +418,68 @@ test("截止时间与定时触发辅助函数兼容纯日期和精确到分钟�
     ],
   );
 });
+
+test("已完成与已取消事项按最近更新倒序排列（总览抽屉与状态筛选一致）", () => {
+  const fixture = viewModelFixture();
+  const pushEnded = (
+    id: string,
+    title: string,
+    execution: "completed" | "cancelled",
+    updatedAt: string,
+  ) => {
+    const seededId = create(fixture, title, {
+      assigneeId: localAccess.actantId,
+      execution,
+    });
+    const artifact = fixture.state.artifacts.find((a) => a.id === seededId)!;
+    artifact.id = id;
+    artifact.createdAt = "2026-10-01T00:00:00.000Z";
+    artifact.updatedAt = updatedAt;
+    fixture.state.taskOrder = fixture.state.taskOrder.map((t) =>
+      t === seededId ? id : t,
+    );
+  };
+
+  pushEnded("c-old", "更早完成事项", "completed", "2026-10-24T08:00:00.000Z");
+  pushEnded("c-mid", "中间完成事项", "completed", "2026-11-15T08:00:00.000Z");
+  pushEnded("c-new", "最近完成事项", "completed", "2026-12-13T10:00:00.000Z");
+  pushEnded("x-old", "更早取消事项", "cancelled", "2026-10-10T08:00:00.000Z");
+  pushEnded("x-new", "最近取消事项", "cancelled", "2026-12-12T10:00:00.000Z");
+
+  const overview = taskOverviewModel(
+    fixture.state,
+    localAccess.principalId,
+    defaultTaskList,
+    "2026-12-13",
+    "2026-12-13T10:00:00.000Z",
+  );
+  assert.deepEqual(
+    overview.completedTasks.map((t) => t.id),
+    ["c-new", "c-mid", "c-old"],
+  );
+  assert.deepEqual(
+    overview.cancelledTasks.map((t) => t.id),
+    ["x-new", "x-old"],
+  );
+
+  const completedOnly = taskGroups(
+    fixture.state,
+    localAccess.principalId,
+    { ...defaultTaskList, status: "completed" },
+    "2026-12-13",
+  );
+  assert.deepEqual(
+    completedOnly[0]?.tasks.map((t) => t.id),
+    ["c-new", "c-mid", "c-old"],
+  );
+  const cancelledOnly = taskGroups(
+    fixture.state,
+    localAccess.principalId,
+    { ...defaultTaskList, status: "cancelled" },
+    "2026-12-13",
+  );
+  assert.deepEqual(
+    cancelledOnly[0]?.tasks.map((t) => t.id),
+    ["x-new", "x-old"],
+  );
+});

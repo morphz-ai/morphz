@@ -855,10 +855,11 @@ test("当前页就绪后自动可用，停止只作用于眼前动作，原生�
     f.guest.emit("before-input-event", input, { type: "keyDown", key: "Escape" });
     await run;
     assert.equal(f.evaluations, 0);
-    assert.equal(f.browser.state(false).paused, true);
+    assert.equal(f.browser.state(false).paused, false);
     assert.notEqual(f.c.state.epoch, epoch);
+    assert.equal(f.c.state.granted, true);
     f.guest.emit("dom-ready");
-    assert.equal(f.c.state.granted, false);
+    assert.equal(f.c.state.granted, true);
     await f.browser.control(pageId, "grant");
     assert.equal(f.c.state.granted, true);
     f.c.access.enabled = false;

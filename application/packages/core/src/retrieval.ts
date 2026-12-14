@@ -26,6 +26,7 @@ export const searchSchema = z
       .min(1)
       .max(16)
       .optional(),
+    archived: z.enum(["exclude", "only", "all"]).optional(),
     sort: z.enum(["updated", "created", "title"]).optional(),
   })
   .strict()
@@ -58,6 +59,7 @@ export type SearchHit = {
   quote: string;
   createdAt: string;
   updatedAt: string;
+  archivedAt?: string | null;
   source: Artifact["source"];
   page?: number;
 };

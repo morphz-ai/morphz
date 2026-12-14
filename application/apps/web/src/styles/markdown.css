@@ -33,6 +33,14 @@
     user-select: text;
   }
 
+  .understanding-content {
+    font-size: 14px;
+    line-height: 1.72;
+    color: color-mix(in oklab, var(--studio-ink) 88%, var(--studio-ink-secondary));
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
   .conversation
     .reply-content
     > :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote) {
@@ -43,16 +51,23 @@
     margin-block: 0 0.75em;
   }
 
+  .understanding-content p {
+    margin-block: 0 0.7em;
+  }
+
   .document-body p {
     margin: 16px 0;
   }
 
   .conversation .reply-content :is(h1, h2, h3, h4, h5, h6),
-  .document-body :is(h1, h2, h3, h4, h5, h6) {
+  .document-body :is(h1, h2, h3, h4, h5, h6),
+  .understanding-content :is(h1, h2, h3, h4, h5, h6) {
     margin-block: 1.4em 0.5em;
     line-height: 1.4;
     font-weight: 600;
     text-wrap: pretty;
+    color: var(--studio-ink);
+    white-space: normal;
   }
 
   .conversation .reply-content h1 {
@@ -68,6 +83,26 @@
     font-size: 1em;
   }
 
+  .understanding-content h1 {
+    font-size: 16px;
+    margin-block: 1.25em 0.5em;
+  }
+  .understanding-content h2 {
+    font-size: 14px;
+    letter-spacing: 0.01em;
+    margin-block: 1.25em 0.45em;
+    padding-top: 0.9em;
+    border-top: 1px solid var(--studio-hairline);
+  }
+  .understanding-content h3 {
+    font-size: 13px;
+    margin-block: 1em 0.35em;
+  }
+  .understanding-content :is(h4, h5, h6) {
+    font-size: 13px;
+    margin-block: 0.85em 0.3em;
+  }
+
   .document-body h1 {
     font-size: 22px;
   }
@@ -79,11 +114,11 @@
   }
 
   .app:is([data-text-size="large"], [data-text-size="larger"])
-    :is(.document-body, .conversation-message > p, .reply-content) {
+    :is(.document-body, .conversation-message > p, .reply-content, .understanding-content) {
     font-size: calc(15px + var(--reading-increment));
   }
   .app:is([data-text-size="large"], [data-text-size="larger"])
-    :is(.document-body, .reply-content)
+    :is(.document-body, .reply-content, .understanding-content)
     pre {
     font-size: calc(12px + var(--reading-increment));
   }
@@ -98,22 +133,26 @@
   }
 
   .conversation .reply-content strong,
-  .document-body strong {
+  .document-body strong,
+  .understanding-content strong {
     font-weight: 600;
   }
 
   .conversation .reply-content ul,
-  .document-body ul {
+  .document-body ul,
+  .understanding-content ul {
     list-style-type: disc;
   }
 
   .conversation .reply-content ul ul,
-  .document-body ul ul {
+  .document-body ul ul,
+  .understanding-content ul ul {
     list-style-type: circle;
   }
 
   .conversation .reply-content ol,
-  .document-body ol {
+  .document-body ol,
+  .understanding-content ol {
     list-style-type: decimal;
   }
 
@@ -123,28 +162,41 @@
     padding-inline-start: 1.5em;
   }
 
+  .understanding-content :is(ul, ol) {
+    margin-block: 0 0.8em;
+    padding-inline-start: 1.35em;
+  }
+
   .conversation .reply-content li,
   .document-body li {
     margin-block: 0.3em;
   }
 
+  .understanding-content li {
+    margin-block: 0.35em;
+  }
+
   .conversation .reply-content li > p,
-  .document-body li > p {
+  .document-body li > p,
+  .understanding-content li > p {
     margin-block: 0.35em;
   }
 
   .conversation .reply-content li > :is(ul, ol),
-  .document-body li > :is(ul, ol) {
+  .document-body li > :is(ul, ol),
+  .understanding-content li > :is(ul, ol) {
     margin-block: 0.35em 0;
   }
 
   .conversation .reply-content li::marker,
-  .document-body li::marker {
+  .document-body li::marker,
+  .understanding-content li::marker {
     color: var(--studio-muted);
   }
 
   .conversation .reply-content blockquote,
-  .document-body blockquote {
+  .document-body blockquote,
+  .understanding-content blockquote {
     margin-block: 0.9em;
     margin-inline: 0;
     padding: 10px 14px;
@@ -159,7 +211,8 @@
   }
 
   .conversation .reply-content :not(pre) > code,
-  .document-body :not(pre) > code {
+  .document-body :not(pre) > code,
+  .understanding-content :not(pre) > code {
     padding: 0.1em 0.35em;
     border-radius: var(--radius-xs);
     background: var(--studio-surface-subtle);
@@ -169,13 +222,15 @@
   }
 
   .conversation .reply-content a,
-  .document-body a {
+  .document-body a,
+  .understanding-content a {
     color: var(--markdown-link-color);
     text-underline-offset: 3px;
   }
 
   .reply-content img,
-  .document-body img {
+  .document-body img,
+  .understanding-content img {
     display: block;
     max-width: 100%;
     max-height: 420px;
@@ -185,7 +240,8 @@
   }
 
   .conversation .reply-content hr,
-  .document-body hr {
+  .document-body hr,
+  .understanding-content hr {
     margin-block: 1.4em;
     border: 0;
     border-block-start: 1px solid var(--studio-border);
@@ -195,18 +251,28 @@
   .document-body > :first-child {
     margin-block-start: 0;
   }
+  .understanding-content > :first-child {
+    margin-block-start: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
   .conversation .reply-content > :last-child,
   .document-body > :last-child,
+  .understanding-content > :last-child,
   .conversation .reply-content blockquote > :last-child,
   .document-body blockquote > :last-child,
+  .understanding-content blockquote > :last-child,
   .conversation .reply-content blockquote > :is(ul, ol):last-child > li:last-child,
-  .document-body blockquote > :is(ul, ol):last-child > li:last-child {
+  .document-body blockquote > :is(ul, ol):last-child > li:last-child,
+  .understanding-content blockquote > :is(ul, ol):last-child > li:last-child {
     margin-block-end: 0;
   }
   .conversation .reply-content blockquote > :first-child,
   .document-body blockquote > :first-child,
+  .understanding-content blockquote > :first-child,
   .conversation .reply-content blockquote > :is(ul, ol):first-child > li:first-child,
-  .document-body blockquote > :is(ul, ol):first-child > li:first-child {
+  .document-body blockquote > :is(ul, ol):first-child > li:first-child,
+  .understanding-content blockquote > :is(ul, ol):first-child > li:first-child {
     margin-block-start: 0;
   }
 

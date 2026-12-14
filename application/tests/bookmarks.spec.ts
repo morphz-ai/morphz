@@ -14,10 +14,7 @@ test.afterEach(async ({ page }, info) => {
   if (info.status !== info.expectedStatus) return;
   await page.unroute("**/api/bookmarks/commands");
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "返回工作空间", exact: true }).click();
-  await page
-    .getByRole("button", { name: "关闭应用 浏览器", exact: true })
-    .click();
+  await page.getByRole("button", { name: "关闭浏览器", exact: true }).click();
 });
 
 async function browser(page: Page) {
@@ -56,7 +53,6 @@ async function browser(page: Page) {
   await page.goto("/");
   await openWorkspaceDesk(page);
   if (await page.getByRole("textbox", { name: "网站地址" }).count()) return;
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
 }
 const platform = () =>

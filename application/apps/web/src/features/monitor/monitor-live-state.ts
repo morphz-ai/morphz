@@ -659,7 +659,7 @@ export function buildUnifiedProcessRows(
         id: `del:${del.id}`,
         tier: isLive ? 1 : 2,
         kind: "delegation",
-        title: del.title || `子任务 ${del.id.slice(0, 12)}`,
+        title: del.title || `子智能体 ${del.id.slice(0, 12)}`,
         subtitle: del.childContextId ?? del.id,
         phase: del.status,
         phaseLabel: pres.label,

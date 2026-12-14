@@ -51,9 +51,9 @@
   }
 
   .app .secondary-action,
-  .app .create-dialog > footer > button:not(.primary),
-  .app .create-dialog > form > footer > button:not(.primary),
-  .app .editor-actions > button:not(.primary) {
+  .app .create-dialog > footer > button:not(.primary):not([data-slot="button"]),
+  .app .create-dialog > form > footer > button:not(.primary):not([data-slot="button"]),
+  .app .editor-actions > button:not(.primary):not([data-variant="ghost"]) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -76,9 +76,9 @@
   }
 
   .app .secondary-action:hover:not(:disabled),
-  .app .create-dialog > footer > button:not(.primary):hover:not(:disabled),
-  .app .create-dialog > form > footer > button:not(.primary):hover:not(:disabled),
-  .app .editor-actions > button:not(.primary):hover:not(:disabled) {
+  .app .create-dialog > footer > button:not(.primary):not([data-slot="button"]):hover:not(:disabled),
+  .app .create-dialog > form > footer > button:not(.primary):not([data-slot="button"]):hover:not(:disabled),
+  .app .editor-actions > button:not(.primary):not([data-variant="ghost"]):hover:not(:disabled) {
     background: var(--studio-control-glass-hover);
     border-color: var(--studio-border-strong);
   }
@@ -461,7 +461,11 @@
   .app .settings-dialog[open] {
     display: flex;
     flex-direction: column;
-    height: min(480px, var(--modal-max-height, calc(100dvh - 32px)));
+    height: min(
+      580px,
+      var(--modal-max-height, calc(100dvh - 32px)),
+      var(--modal-visual-height, calc(100dvh - 32px))
+    );
     overflow: hidden;
   }
 
@@ -515,17 +519,24 @@
   .settings-layout {
     display: grid;
     grid-template-columns: 144px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     gap: 20px;
     min-height: 0;
     flex: 1;
+    overflow: hidden;
   }
 
   .settings-navigation {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    align-self: start;
-    padding-right: 12px;
+    align-self: stretch;
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: 4px 12px 6px 4px;
     border-right: 1px solid var(--studio-hairline);
   }
 
@@ -533,6 +544,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-shrink: 0;
     width: 100%;
     min-height: 32px;
     padding: 6px 10px;
@@ -569,11 +581,12 @@
     min-width: 0;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     touch-action: pan-y;
-    padding: 2px 4px 2px 2px;
-    margin: -2px;
+    padding: 4px 6px 12px 4px;
+    margin: 0;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -627,6 +640,7 @@
   }
 
   .settings-row > span:not([data-slot="switch"]) small,
+  .settings-description,
   .settings-note {
     display: block;
     color: var(--studio-muted);
@@ -679,9 +693,13 @@
     }
     .settings-navigation {
       flex-direction: row;
-      flex-wrap: wrap;
-      overflow-x: visible;
-      padding: 0 0 8px;
+      flex-wrap: nowrap;
+      align-self: auto;
+      max-height: none;
+      overflow-y: visible;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 2px 2px 8px;
       border-right: 0;
       border-bottom: 1px solid var(--studio-hairline);
       gap: 4px;
@@ -708,9 +726,13 @@
     }
     .settings-navigation {
       flex-direction: row;
-      flex-wrap: wrap;
-      overflow-x: visible;
-      padding: 0 0 8px;
+      flex-wrap: nowrap;
+      align-self: auto;
+      max-height: none;
+      overflow-y: visible;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 2px 2px 8px;
       border-right: 0;
       border-bottom: 1px solid var(--studio-hairline);
       gap: 4px;
@@ -730,7 +752,12 @@
     padding: 0;
     width: min(640px, calc(100vw - var(--workspace-offset, 0px) - 40px));
     max-width: calc(100vw - var(--workspace-offset, 0px) - 40px);
-    max-height: min(65dvh, 660px, var(--modal-max-height, 100dvh));
+    max-height: min(
+      65dvh,
+      660px,
+      var(--modal-max-height, 100dvh),
+      var(--modal-visual-height, 100dvh)
+    );
     transform: none;
     overflow: hidden;
     border-radius: var(--radius-dialog);
@@ -750,7 +777,11 @@
   @media (max-height: 650px) {
     .app .search-dialog {
       top: 8dvh;
-      max-height: min(78dvh, var(--modal-max-height, 100dvh));
+      max-height: min(
+        78dvh,
+        var(--modal-max-height, 100dvh),
+        var(--modal-visual-height, 100dvh)
+      );
     }
   }
 

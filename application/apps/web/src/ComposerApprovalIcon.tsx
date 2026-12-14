@@ -1,4 +1,4 @@
-import { createLucideIcon, Shield, ShieldAlert } from "lucide-react";
+import { createLucideIcon, LockOpen, Shield } from "lucide-react";
 import type { SessionPermissionsSnapshot } from "../../../packages/core/src/session-permissions.js";
 
 // A compact upright palm, reviewed at the composer's actual 16px size. Keep
@@ -25,7 +25,7 @@ export function ComposerApprovalIcon({
     mode === "request_approval"
       ? ApprovalHand
       : mode === "full_access"
-        ? ShieldAlert
+        ? LockOpen
         : Shield;
   return (
     <Icon

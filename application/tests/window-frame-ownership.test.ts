@@ -45,12 +45,14 @@ test("main.tsx loads the exact 9 ordered layered CSS files and zero legacy CSS f
 
 test("macOS Studio shell wraps WorkspaceTopbar and .workspace-body inside .workspace-canvas", () => {
   const shellCss = readFileSync(resolve(root, "styles/shell.css"), "utf8");
+  const viewsCss = readFileSync(resolve(root, "styles/views.css"), "utf8");
   const appTsx = readFileSync(resolve(root, "App.tsx"), "utf8");
   const writingTsx = readFileSync(resolve(root, "features/writing/WritingWorkspace.tsx"), "utf8");
   assert.ok(shellCss.startsWith("@layer components {"));
   assert.ok(shellCss.includes(".app .workspace > .workspace-canvas"));
   assert.ok(shellCss.includes(".app .workspace-canvas > .workspace-body"));
   assert.ok(appTsx.includes('className="workspace-canvas"'));
-  assert.ok(writingTsx.includes("--studio-canvas"), "Writing Shadow DOM must inherit --studio-* host tokens");
+  assert.ok(writingTsx.includes("RichMarkdownEditor"), "WritingWorkspace must share RichMarkdownEditor with Library");
+  assert.ok(viewsCss.includes(".writing-workspace"), "views.css must style native WritingWorkspace");
   assert.equal(existsSync(resolve(root, "visual-system.css")), false);
 });

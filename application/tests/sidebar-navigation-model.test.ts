@@ -24,10 +24,12 @@ import {
   moveSidebarApplication,
   placeSidebarApplication,
   removeSidebarApplication,
+  runningApplicationEntries,
   sidebarCapabilityForKey,
   sidebarPresentationApplications,
   toggleSidebarAppExpanded,
   toggleSidebarApplication,
+  unpinnedRunningApplicationEntries,
 } from "../apps/web/src/sidebar-navigation-model.js";
 
 function builtinEntry(
@@ -241,5 +243,45 @@ test("projects expands by default while dialogue and other apps default collapse
   assert.equal(
     isSidebarAppExpanded(expandedDialogue, DIALOGUE_SIDEBAR_KEY),
     true,
+  );
+});
+
+test("runningApplicationEntries deduplicates instances, excludes core surfaces, and splits unpinned tray", () => {
+  const browserKey = `${browserApplication.id}@${browserApplication.version}`;
+  const readerKey = `${readerApplication.id}@${readerApplication.version}`;
+  const terminalKey = `${terminalApplication.id}@${terminalApplication.version}`;
+  const entries: ApplicationPresentationEntry[] = [
+    { kind: "builtin", key: browserKey, application: browserApplication },
+    { kind: "builtin", key: readerKey, application: readerApplication },
+    { kind: "builtin", key: terminalKey, application: terminalApplication },
+  ];
+  const running = runningApplicationEntries(
+    entries,
+    [
+      { applicationId: "morphz.dialogue", applicationVersion: "1.0.0" },
+      {
+        applicationId: browserApplication.id,
+        applicationVersion: browserApplication.version,
+      },
+      {
+        applicationId: readerApplication.id,
+        applicationVersion: readerApplication.version,
+      },
+      {
+        applicationId: browserApplication.id,
+        applicationVersion: browserApplication.version,
+      },
+    ],
+    [terminalKey, browserKey],
+  );
+  assert.deepEqual(
+    running.map((entry) => entry.key),
+    [browserKey, readerKey, terminalKey],
+  );
+  assert.deepEqual(
+    unpinnedRunningApplicationEntries(running, [browserKey]).map(
+      (entry) => entry.key,
+    ),
+    [readerKey, terminalKey],
   );
 });

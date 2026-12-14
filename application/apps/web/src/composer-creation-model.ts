@@ -23,7 +23,7 @@ export const builtinCreationIntents: readonly Readonly<{
 }>[] = Object.freeze([
   { intent: "script", label: "构思剧本", application: "剧本工作室" },
   { intent: "task", label: "新建事项", application: "事项" },
-  { intent: "document", label: "起草文档", application: "内容库" },
+  { intent: "document", label: "起草文档", application: "资料" },
 ]);
 
 /** The selected shortcut keeps its name in the composer. Historical intents

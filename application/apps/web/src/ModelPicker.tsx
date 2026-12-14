@@ -12,6 +12,7 @@ import {
   modelLabel,
   reasoningLabels,
   reasoningLevels,
+  resolveReasoningEffort,
   type ModelCatalog,
   type ReasoningEffort,
 } from "../../../packages/core/src/inference.js";
@@ -122,7 +123,10 @@ export function ModelPicker({
   );
   const levels = catalog ? reasoningLevels(catalog, value) : [];
   const invalidEffort =
-    !!reasoning?.value && !!catalog && !levels.includes(reasoning.value);
+    !menu && !!reasoning?.value && !!catalog && !levels.includes(reasoning.value);
+  const resolvedEffort = catalog?.reasoning
+    ? resolveReasoningEffort(levels, reasoning?.value)
+    : undefined;
   const defaultName = hasValidDefault
     ? catalog?.options.find((m) => m.id === catalog.current)
     : undefined;
@@ -136,20 +140,20 @@ export function ModelPicker({
     defaultName?.label ||
     defaultLabel;
   const reasoningTitle = disabled
-    ? "连接智能体后可设置推理强度。"
+    ? "连接智能体后可设置思考强度。"
     : error
       ? "暂时无法读取模型设置，请重试。"
       : !catalog
         ? "正在读取模型设置…"
         : !catalog.reasoning
-          ? "当前运行服务不支持推理强度设置。"
+          ? "当前运行服务不支持思考强度设置。"
           : description
             ? description
             : reasoning?.label
-              ? "用于这件事项的后续执行；默认沿用模型设置，不改变其他事项。"
+              ? "用于这件事项的后续执行，不改变其他事项；档位按所选模型能力提供。"
               : menu
-                ? "用于后续新输入，不改变已提交工作；默认沿用模型设置。实际支持以所选模型为准。"
-                : "仅用于下一次发送；默认沿用模型设置。实际支持以所选模型为准。";
+                ? "用于后续新输入，不改变已提交工作；档位按所选模型能力提供。"
+                : "仅用于下一次发送；实际支持以所选模型为准。";
   useEffect(() => {
     onSummaryChange?.(
       composerSettingsSummary({
@@ -299,7 +303,7 @@ export function ModelPicker({
       {modelControl}
       {reasoning && menu && !showUnconfiguredGuide && (
         <ComposerReasoningControl
-          value={reasoning.value}
+          value={resolvedEffort}
           onChange={reasoning.onChange}
           levels={levels}
           model={
@@ -311,7 +315,6 @@ export function ModelPicker({
           label={reasoning.label}
           title={reasoningTitle}
           disabled={disabled || !runtimeConnected || !catalog?.reasoning}
-          invalid={invalidEffort}
         />
       )}
       {reasoning && !menu && (

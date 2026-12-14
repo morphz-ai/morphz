@@ -198,8 +198,16 @@ test(
         Reflect.get(window, "subjectInspectorFixture").report(),
       ) as Promise<Report>;
     const parity = (value: Report) => {
+      const fixedFacts = value.fixed.facts as Record<string, unknown>;
       const fixed = {
         ...value.fixed,
+        facts: {
+          ...fixedFacts,
+          inspectorTitle:
+            fixedFacts.inspectorTitle === "对象批注"
+              ? "批注"
+              : fixedFacts.inspectorTitle,
+        },
         events: value.fixed.events.filter((event) => event[0] !== "all-work"),
       };
       assert.deepEqual(value.production, fixed);

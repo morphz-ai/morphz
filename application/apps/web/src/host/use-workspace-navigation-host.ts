@@ -109,13 +109,20 @@ export function useWorkspaceNavigationHost({
       ...p,
       ...interfacePreferences(p),
       ...sidebarPreference(p.sidebarWidth, p.sidebarCompact),
-      subjectOpen: p.subjectOpen === true,
-      subjectTab: ["activity", "permissions", "schedules", "settings"].includes(
-        p.subjectTab ?? "",
-      )
+      subjectOpen:
+        p.subjectOpen === true || (p.subjectOpen === undefined && p.collaboration === true),
+      subjectTab: [
+        "activity",
+        "permissions",
+        "schedules",
+        "annotations",
+        "settings",
+      ].includes(p.subjectTab ?? "")
         ? p.subjectTab
-        : "activity",
-      collaboration: p.subjectOpen === true ? false : p.collaboration === true,
+        : p.subjectOpen !== true && p.collaboration === true
+          ? "annotations"
+          : "activity",
+      collaboration: false,
       projectOpen: p.projectOpen ?? p.view === "projects",
       view: ["dialogue", "inbox", "content", "desk", "projects"].includes(
         p.view ?? "",

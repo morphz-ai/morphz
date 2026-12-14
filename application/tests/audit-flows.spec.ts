@@ -126,7 +126,7 @@ test("模型列表按实际目录选择；失败气泡保留冻结模型与推�
   await openComposerSettings(page);
   await expect(retry).toBeVisible();
   expect(submissions).toHaveLength(1); // Reload must not silently resend.
-  await expect(effort).toHaveAttribute("aria-valuetext", "high");
+  await expect(effort.getByRole("radio", { name: "高", exact: true })).toBeChecked();
   await expect(select).toHaveValue("model-b");
   await expect(input).toHaveValue("");
   await page.keyboard.press("Escape");
@@ -137,15 +137,10 @@ test("模型列表按实际目录选择；失败气泡保留冻结模型与推�
   await chooseReasoning(effort, "high");
   await select.selectOption("model-c");
   await expect(effort).toBeDisabled();
-  await expect(effort).toHaveAttribute("aria-valuetext", "high · 不支持");
+  await expect(page.locator(".composer-reasoning-value")).toHaveText("不可调");
   await expect(
-    page.getByText("请重新选择推理强度", { exact: true }),
+    page.getByText("当前模型不支持调节思考强度", { exact: true }),
   ).toBeVisible();
-  await page
-    .getByRole("button", { name: "恢复默认推理强度", exact: true })
-    .click();
-  await expect(effort).toBeDisabled();
-  await expect(page.locator(".composer-reasoning-value")).toHaveText("默认");
   await page.keyboard.press("Escape");
   await retry.click();
   await expect.poll(() => submissions.length).toBe(2);
@@ -161,7 +156,8 @@ test("模型列表按实际目录选择；失败气泡保留冻结模型与推�
   await expect(input).toHaveValue(nextDraft);
   await openComposerSettings(page);
   await expect(select).toHaveValue("model-c");
-  await expect(effort).toHaveAttribute("aria-valuetext", "默认");
+  await expect(effort).toBeDisabled();
+  await expect(page.locator(".composer-reasoning-value")).toHaveText("不可调");
   await page.screenshot({ path: "test-results/audit-model-picker.png" });
 });
 
@@ -675,7 +671,7 @@ test("推理设置区分加载、读取失败和旧服务缺少能力，不误�
     await expect(page.getByLabel("本次输入模型")).toBeFocused();
     await expect(hint).toHaveAttribute(
       "title",
-      "当前运行服务不支持推理强度设置。",
+      "当前运行服务不支持思考强度设置。",
     );
     await expect(effort).toBeDisabled();
     await expect(input).toHaveValue("模型设置异常时保留草稿");
@@ -686,7 +682,7 @@ test("推理设置区分加载、读取失败和旧服务缺少能力，不误�
     await expect(effort).toBeEnabled();
     await expect(hint).toHaveAttribute(
       "title",
-      "用于后续新输入，不改变已提交工作；默认沿用模型设置。实际支持以所选模型为准。",
+      "用于后续新输入，不改变已提交工作；档位按所选模型能力提供。",
     );
     await expect(input).toHaveValue("模型设置异常时保留草稿");
   } finally {

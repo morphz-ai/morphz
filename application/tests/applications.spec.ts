@@ -9,14 +9,7 @@ import { readFileSync } from "node:fs";
 
 async function launcher(page: Page) {
   await openWorkspaceDesk(page);
-  const home = page.getByRole("button", {
-    name: "返回工作空间",
-    exact: true,
-  });
-  const launch = page.getByRole("button", { name: "应用启动台", exact: true });
-  await expect(home.or(launch).first()).toBeVisible();
-  if (await home.isVisible()) await home.click();
-  await launch.click();
+  await expect(page.locator(".application-launcher")).toBeVisible();
 }
 
 async function installScratchpad(page: Page, suffix: string) {
@@ -48,20 +41,22 @@ test("正常关闭应用不产生常驻提示，关闭失败仍显示错误且�
   const { tile: card, title } = await installScratchpad(page, "close-check");
   // Server failures belong to installed views; built-ins intentionally make
   // no view RPC. Use the supported sandbox view to test the actual receipt.
-  const tab = page.getByRole("tab", { name: title, exact: true });
+  const runningEntry = page
+    .locator(".sidebar-running-list")
+    .getByRole("button", { name: title, exact: true });
   const close = page.getByRole("button", {
     name: `关闭应用 ${title}`,
     exact: true,
   });
   await card.click();
-  await expect(tab).toBeVisible();
+  await expect(runningEntry).toBeVisible();
   await close.click();
-  await expect(tab).toHaveCount(0);
+  await expect(runningEntry).toHaveCount(0);
   await launcher(page);
   await expect(card).toBeVisible();
   await expect(page.locator(".statusbar")).toHaveCount(0);
   await card.click();
-  await expect(tab).toBeVisible();
+  await expect(runningEntry).toBeVisible();
   await expect(page.locator(".statusbar")).toHaveCount(0);
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
@@ -82,7 +77,7 @@ test("正常关闭应用不产生常驻提示，关闭失败仍显示错误且�
     const hit = (await close.boundingBox())!;
     await page.mouse.click(hit.x + hit.width / 2, hit.y + hit.height / 2);
     expect(closeRequests).toBe(1);
-    await expect(tab).toBeVisible();
+    await expect(runningEntry).toBeVisible();
   } finally {
     release();
   }
@@ -91,11 +86,11 @@ test("正常关闭应用不产生常驻提示，关闭失败仍显示错误且�
   expect(closeRequests).toBe(1);
   expect(await page.locator(".workspace-body").boundingBox()).toEqual(before);
   await expect(page.locator(".statusbar")).toHaveCount(0);
-  await expect(tab).toBeVisible();
+  await expect(runningEntry).toBeVisible();
   await page.getByRole("button", { name: "关闭提示", exact: true }).click();
   await page.unroute("**/api/platform/app-views/close");
   await close.click();
-  await expect(tab).toHaveCount(0);
+  await expect(runningEntry).toHaveCount(0);
   await expect(page.locator(".statusbar")).toHaveCount(0);
   await launcher(page);
   await expect(card).toBeVisible();
@@ -158,18 +153,26 @@ test("应用卡片单击打开，忙碌时不重复请求，失败后可重试",
   expect(opened.filter((item) => !existingIds.has(item.id))).toHaveLength(1);
   release();
   await expect(
-    page.getByRole("tab", { name: title, exact: true }),
-  ).toHaveAttribute("aria-selected", "true");
+    page
+      .locator(".sidebar-running-list")
+      .getByRole("button", { name: title, exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await expect(
     page.locator(`iframe[title="${title}应用界面"]`),
   ).toBeVisible();
   await expect(
-    page.getByRole("tab", { name: title, exact: true }),
+    page
+      .locator(".sidebar-running-list")
+      .getByRole("button", { name: title, exact: true }),
   ).toHaveCount(1);
   await page
     .getByRole("button", { name: `关闭应用 ${title}`, exact: true })
     .click();
-  await expect(page.getByRole("tab", { name: title, exact: true })).toHaveCount(0);
+  await expect(
+    page
+      .locator(".sidebar-running-list")
+      .getByRole("button", { name: title, exact: true }),
+  ).toHaveCount(0);
   await launcher(page);
   await expect(tile).toBeVisible();
 });
@@ -211,11 +214,10 @@ test("多应用启动、对象协作及状态恢复；创建项目不转换工�
   };
   await content();
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("button", { name: "继续打开：空间原文", exact: true })
     .click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await page
     .getByLabel("应用包文件")
     .setInputFiles("examples/applications/scratchpad.json");
@@ -280,10 +282,7 @@ test("多应用启动、对象协作及状态恢复；创建项目不转换工�
   ).toHaveCount(2);
   await content();
   await page.getByRole("button", { name: "关闭应用 工作便笺" }).click();
-  await expect(
-    page.getByRole("tab", { name: "内容", exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await page
     .getByRole("button", { name: "工作便笺 1.3.0", exact: true })
     .press("Space");
@@ -380,13 +379,9 @@ test("多应用启动、对象协作及状态恢复；创建项目不转换工�
     animations: "disabled",
   });
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "应用启动台", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
   await expect(
     page.getByRole("heading", { name: "工作台", exact: true }),
-  ).toHaveCount(0);
+  ).toBeVisible();
   await expect(
     page.getByRole("region", { name: "应用", exact: true }),
   ).toBeVisible();
@@ -422,12 +417,14 @@ test("独立应用界面拒绝宿主访问、外连和越权命令", async ({ pa
   });
   await page.getByRole("button", { name: "允许并安装" }).click();
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("button", { name: `${manifest.title} ${manifest.version}` })
     .click();
   await page.reload();
-  await page.getByRole("tab", { name: "隔离验收" }).click();
+  await page
+    .locator(".sidebar-running-list")
+    .getByRole("button", { name: "隔离验收", exact: true })
+    .click();
   const frame = page.frameLocator('iframe[title="隔离验收应用界面"]');
   await expect(frame.locator("#status")).toContainText("已连接");
   const deniedQuote = await frame.locator("body").evaluate(async () => {

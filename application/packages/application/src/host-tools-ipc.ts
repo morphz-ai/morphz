@@ -77,7 +77,9 @@ export function prepareLocalHostTools(
   const context = `mw-context-${namespace}`;
   const scope = {
     context_ids: teamIdentity ? [] : [context],
-    ...(teamIdentity ? { context_id_prefixes: [context + "-"] } : {}),
+    context_id_prefixes: teamIdentity
+      ? [context + "-"]
+      : [`morphz-context-${namespace}-`],
   };
   let token = randomBytes(32).toString("hex");
   if (existsSync(path)) {
@@ -104,6 +106,11 @@ export function prepareLocalHostTools(
       .passthrough()
       .parse(JSON.parse(readFileSync(path, "utf8")));
     const tool = previous.tools[0]!;
+    const allowedPrefixes = (valuePrefixes: string[]) => {
+      const actual = JSON.stringify(valuePrefixes);
+      if (actual === JSON.stringify(scope.context_id_prefixes)) return true;
+      return !teamIdentity && actual === "[]";
+    };
     if (
       previous.tools.some(
         (value) =>
@@ -111,8 +118,7 @@ export function prepareLocalHostTools(
           value.ipc_path !== endpoint ||
           JSON.stringify(value.context_ids) !==
             JSON.stringify(scope.context_ids) ||
-          JSON.stringify(value.context_id_prefixes) !==
-            JSON.stringify(scope.context_id_prefixes ?? []),
+          !allowedPrefixes(value.context_id_prefixes),
       )
     )
       throw new Error("本地 Host 配置与此工作区不匹配；原配置未覆盖。");

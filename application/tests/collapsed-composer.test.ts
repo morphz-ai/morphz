@@ -439,7 +439,8 @@ test("real collapsed button keeps keyboard/expand action, escaped text, unread s
   );
   assert.equal(html.match(/data-animated/g)?.length, 1);
   assert.match(html, /aria-expanded="false"/);
-  assert.match(html, /⌘J/);
+  assert.doesNotMatch(html, /<kbd>/);
+  assert.doesNotMatch(html, /⌘J/);
 });
 
 test("collapsed entry prefers verified tool intent when a live tool call is running", () => {

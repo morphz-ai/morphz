@@ -90,21 +90,22 @@ test("Reader真实外部标注通知重读打开面板，不换正文DOM、选�
     { commandId: randomUUID(), projectId, title: "TEST 通知阅读项目" },
     fixture.options,
   );
-  const createdDocument = (await fixture.client.call(
-    "documents.create",
+  const importedReading = (await fixture.client.call(
+    "reader.import",
     {
       commandId: randomUUID(),
-      objectId: randomUUID(),
       projectId,
-      title,
-      markdown:
+      relativePath: `${title}.md`,
+      data: Buffer.from(
         "# 通知章节\n\n真实通知阅读原文，后台新增批注不应打断当前选文。",
+        "utf8",
+      ),
     },
     fixture.options,
-  )) as { contentId: string };
+  )) as { entityId: string };
+  const createdDocument = { contentId: importedReading.entityId };
   await page.goto(fixture.origin);
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "阅读 1.0.0" })
@@ -113,7 +114,7 @@ test("Reader真实外部标注通知重读打开面板，不换正文DOM、选�
   const reading = page.locator(".reading-app:visible");
   const text = reading.locator(".reader-text");
   await expect(text).toContainText("真实通知阅读原文");
-  await reading
+  await page
     .getByRole("button", { name: "书签与批注", exact: true })
     .click();
   const marks = reading.getByRole("complementary", {
@@ -203,7 +204,6 @@ test("Browser已打开收藏列表消费真实外部提交，不导航或发起�
 }) => {
   await page.goto(fixture.origin);
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "浏览器 1.0.0" })
@@ -250,11 +250,12 @@ test("Objects已打开批注栏消费真实外部提交，当前未发送草稿�
   await page.goto(fixture.origin);
   await openLibrary(page);
   await page.getByLabel(`打开内容：${title}`, { exact: true }).click();
-  await page.getByRole("button", { name: "展开批注栏", exact: true }).click();
+  await page.getByRole("button", { name: "显示右侧栏", exact: true }).click();
   const panel = page.getByRole("complementary", {
-    name: "对象批注",
+    name: "Morphz 信息",
     exact: true,
   });
+  await panel.getByRole("tab", { name: "批注", exact: true }).click();
   await expect(panel).toContainText("暂无批注");
   const input = await openInput(page);
   const draft = "TEST 未发送内容，不因批注通知丢失";

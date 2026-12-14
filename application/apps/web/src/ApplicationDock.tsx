@@ -6,7 +6,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
-import { ChevronDown, PanelLeft, PanelLeftClose, Pin, PinOff } from "lucide-react";
+import { ChevronDown, PanelLeft, PanelLeftClose, Pin, PinOff, X } from "lucide-react";
 import type { ApplicationCatalogEntry } from "../../../packages/core/src/applications.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import {
@@ -44,6 +44,7 @@ import {
   coreSurfaceForApplication,
   type CoreSurfaceView,
 } from "./core-surface-applications.js";
+import { isExperimentalPresentationEntry } from "./experimental-applications.js";
 
 export function ApplicationDock({
   applications,
@@ -51,6 +52,7 @@ export function ApplicationDock({
   activeKey,
   compactWithExchange = false,
   hasDesktopBrowser = true,
+  includeExperimental = true,
   onPinned,
   onLaunch,
   cognitiveChoice,
@@ -61,6 +63,12 @@ export function ApplicationDock({
   sidebarDropTargetRef,
   onSidebarDragState,
   onOpenCoreSurface,
+  runningKeys,
+  closingKeys,
+  runningUnpinned,
+  showRunningTray = false,
+  onActivateRunning,
+  onCloseRunning,
 }: {
   applications: readonly (
     ApplicationCatalogEntry | ApplicationPresentationEntry
@@ -69,6 +77,7 @@ export function ApplicationDock({
   activeKey?: string;
   compactWithExchange?: boolean;
   hasDesktopBrowser?: boolean;
+  includeExperimental?: boolean;
   onPinned(keys: string[]): void;
   onLaunch(app: ApplicationCatalogEntry): Promise<void>;
   cognitiveChoice?: {
@@ -85,6 +94,12 @@ export function ApplicationDock({
   sidebarDropTargetRef?: RefObject<HTMLElement | null>;
   onSidebarDragState?: (state: SidebarDropIndicator | null) => void;
   onOpenCoreSurface?: (view: CoreSurfaceView) => void;
+  runningKeys?: readonly string[];
+  closingKeys?: ReadonlySet<string>;
+  runningUnpinned?: readonly ApplicationPresentationEntry[];
+  showRunningTray?: boolean;
+  onActivateRunning?: (entry: ApplicationPresentationEntry) => void;
+  onCloseRunning?: (key: string) => void;
 }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -211,9 +226,11 @@ export function ApplicationDock({
       document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [mobileDrawer, mobileExpanded, menuOpen]);
+  const runningSet = new Set(runningKeys ?? []);
   const entries = normalizeApplicationPresentation(applications);
   const fixed = pinnedPresentationApplications(entries, pinned, {
     includeBrowser: hasDesktopBrowser,
+    includeExperimental,
   });
   // A project-local catalog can hide pins belonging to another work scene.
   // Editing one visible shortcut must not remove those saved preferences.
@@ -264,6 +281,14 @@ export function ApplicationDock({
         onPinned(inDock ? keys.filter((id) => id !== key) : [...keys, key]);
       },
     });
+    if (runningSet.has(key) && onCloseRunning) {
+      items.push({
+        id: "close-running",
+        label: "关闭应用",
+        icon: <X />,
+        onSelect: () => onCloseRunning(key),
+      });
+    }
     setShortcutMenu({
       x,
       y,
@@ -447,6 +472,7 @@ export function ApplicationDock({
               aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Delete"
               data-dock-key={presentationKey(app)}
               data-dock-source="dock"
+              data-running={runningSet.has(presentationKey(app)) || undefined}
               data-drag-source={
                 interaction.preview?.key === presentationKey(app) || undefined
               }
@@ -497,6 +523,84 @@ export function ApplicationDock({
             </Button>
           ))}
         </div>
+        {showRunningTray && runningUnpinned && runningUnpinned.length > 0 && (
+          <>
+            <span
+              className="application-dock-running-divider"
+              aria-hidden="true"
+            />
+            <div
+              className="application-dock-running"
+              role="group"
+              aria-label="运行中的应用"
+            >
+              {runningUnpinned.map((app) => {
+                const key = presentationKey(app);
+                const title = presentationTitle(app);
+                return (
+                  <div key={key} className="application-dock-running-item">
+                    <Button
+                      unstyled
+                      className="application-dock-shortcut"
+                      data-running="true"
+                      aria-label={`切换到运行中的${title}`}
+                      title={`${title} · 运行中`}
+                      disabled={busy}
+                      aria-pressed={activeKey === key}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        openAppContextMenu(
+                          app,
+                          event.clientX,
+                          event.clientY,
+                          event.currentTarget,
+                        );
+                      }}
+                      onClick={() => {
+                        if (onActivateRunning) {
+                          onActivateRunning(app);
+                          if (mobileDrawer) collapseMobile(true);
+                          return;
+                        }
+                        void launch(app, cognitiveChoice?.scopeKey);
+                      }}
+                      {...longPress(app)}
+                    >
+                      {app.kind === "builtin" ? (
+                        <AppIcon app={app.application} />
+                      ) : (
+                        <ApplicationImage
+                          app={
+                            app.kind === "cognitive"
+                              ? app.metadata
+                              : app.application
+                          }
+                        />
+                      )}
+                    </Button>
+                    {onCloseRunning && (
+                      <Button
+                        unstyled
+                        className="application-dock-close"
+                        aria-label={`关闭应用 ${title}`}
+                        title={`关闭 ${title}`}
+                        disabled={closingKeys?.has(key)}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onCloseRunning(key);
+                        }}
+                      >
+                        <X aria-hidden="true" />
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
         {mobileDrawer && mobileExpanded && fixed.length > 0 && (
           <span className="application-dock-divider" aria-hidden="true" />
         )}
@@ -613,6 +717,9 @@ export function ApplicationDock({
                           {app.kind === "cognitive"
                             ? ` ${presentationVersion(app)}`
                             : ""}
+                          {isExperimentalPresentationEntry(app) && (
+                            <span className="app-experimental-badge">实验版</span>
+                          )}
                         </span>
                       </Button>
                     </div>

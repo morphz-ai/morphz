@@ -545,3 +545,152 @@ test("一项活动包含真实父子层级，各自步骤结果状态独立，�
     path: info.outputPath("nested-thread-200-percent.png"),
   });
 });
+
+test("长等待状态文案不会挤压执行详情标题栏宽度的布局回归", async ({
+  page,
+}, info) => {
+  const longStatuses = [
+    {
+      label: "unknown-fallback",
+      waitKinds: [] as string[],
+      expectedText: "等待中（未提供具体原因）",
+    },
+    {
+      label: "long-resource",
+      waitKinds: ["resource"],
+      waitResources: ["model-route:openai/gpt-6.3-astra-preview-long-route-name"],
+      expectedText:
+        "等待模型恢复 · openai/gpt-6.3-astra-preview-long-route-name",
+    },
+  ];
+
+  for (const scenario of longStatuses) {
+    const primary: ExecutionActivity["threads"][number] = {
+      id: `TEST-primary-${scenario.label}`,
+      kind: "execution",
+      projectId: null,
+      conversationId: null,
+      inputId: null,
+      sessionId: "TEST-session-layout",
+      contextId: "TEST-context-layout",
+      rootId: `TEST-root-${scenario.label}`,
+      title: "采集最近两天的匿名动态",
+      phase: "waiting",
+      lifecycle: "open",
+      revision: 1,
+      updatedAt: "2026-10-24T01:00:00Z",
+      executionModel: {
+        model_attempt_id: `attempt-${scenario.label}`,
+        activation_id: `work-${scenario.label}`,
+        requested_alias: "gpt-6.3-astra",
+        model: "gpt-6.3-astra",
+        reasoning_effort: "high",
+        observed_at: "2026-10-24T01:00:00Z",
+      },
+      executionTarget: {
+        id: "target-default",
+        kind: "in_process_local",
+        name: "本机",
+      },
+    };
+    const child: ExecutionActivity["threads"][number] = {
+      ...primary,
+      id: `TEST-child-${scenario.label}`,
+      rootId: `TEST-child-root-${scenario.label}`,
+      parentThreadId: primary.id,
+      title: "TEST 远端采集任务",
+      phase: "running",
+    };
+
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await mockPlatformConversation(page, () => ({
+      inputs: [],
+      runtime: {
+        ...disconnectedRuntime,
+        configured: true,
+        connected: true,
+        activity: {
+          available: true,
+          truncated: false,
+          openWorkComplete: true,
+          threads: [primary, child],
+        },
+      },
+    }));
+    await page.route("**/api/executions?*", (route) =>
+      route.fulfill({
+        json: {
+          jobs: [],
+          approvals: [],
+          limit: 100,
+          threadsTruncated: false,
+          threads: [primary, child].map((thread) => ({
+            id: thread.id,
+            parentThreadId: thread.parentThreadId ?? null,
+            sessionId: thread.sessionId,
+            contextId: thread.contextId!,
+            rootId: thread.rootId,
+            title: thread.title,
+            phase: thread.phase,
+            lifecycle: thread.lifecycle,
+            controlState: "active",
+            revision: thread.revision,
+            updatedAt: thread.updatedAt,
+            executionModel: thread.executionModel,
+            executionTarget: thread.executionTarget,
+            ...(thread.id === primary.id
+              ? {
+                  waitKinds: scenario.waitKinds,
+                  ...(scenario.waitResources
+                    ? { waitResources: scenario.waitResources }
+                    : {}),
+                }
+              : {}),
+          })),
+        },
+      }),
+    );
+
+    await page.setViewportSize({ width: 1280, height: 840 });
+    await page.goto("/");
+    await openExecutionPanel(page);
+    const panel = page.getByRole("complementary", {
+      name: "Morphz 信息",
+      exact: true,
+    });
+    await panel.locator(`[data-thread-id="${primary.id}"]`).click();
+
+    const main = panel.locator(`[data-execution-thread="${primary.id}"]`);
+    const body = main.locator(".execution-thread-heading-body");
+    const status = main.locator(".execution-thread-status");
+    const title = main.locator(".execution-thread-heading strong");
+
+    await expect(status).toHaveText(scenario.expectedText);
+
+    for (const width of [1280, 760]) {
+      await page.setViewportSize({ width, height: 840 });
+      const [bodyBox, statusBox, titleBox] = await Promise.all([
+        body.boundingBox(),
+        status.boundingBox(),
+        title.boundingBox(),
+      ]);
+      expect(bodyBox).not.toBeNull();
+      expect(statusBox).not.toBeNull();
+      expect(titleBox).not.toBeNull();
+      expect(titleBox!.width).toBeGreaterThanOrEqual(bodyBox!.width - 4);
+      expect(statusBox!.y + statusBox!.height).toBeLessThanOrEqual(
+        titleBox!.y + 2,
+      );
+      expect(statusBox!.x + statusBox!.width).toBeLessThanOrEqual(
+        bodyBox!.x + bodyBox!.width + 1,
+      );
+      expect(
+        await panel.evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+      ).toBe(true);
+    }
+
+    await panel.screenshot({
+      path: info.outputPath(`thread-header-layout-${scenario.label}.png`),
+    });
+  }
+});

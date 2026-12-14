@@ -501,13 +501,17 @@ async function expectApprovalPresentation(page: Page, mode: Mode) {
     ],
     full_access: [
       {
-        tag: "path",
+        tag: "rect",
         attributes: {
-          d: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",
+          width: "18",
+          height: "11",
+          x: "3",
+          y: "11",
+          rx: "2",
+          ry: "2",
         },
       },
-      { tag: "path", attributes: { d: "M12 8v4" } },
-      { tag: "path", attributes: { d: "M12 16h.01" } },
+      { tag: "path", attributes: { d: "M7 11V7a5 5 0 0 1 9.9-1" } },
     ],
   } satisfies Record<Mode, unknown>;
   // The user-selected hand / terminal shield / warning shield stay distinct
@@ -1238,26 +1242,51 @@ test("390 窄窗和 200% 放大不溢出；键盘可抵达审批和目录，不�
   await trigger.focus();
   await page.keyboard.press("Enter");
   await expect(f.settings).toBeFocused();
-  for (const name of ["本次输入模型", "本次输入推理强度", "审批方式"]) {
-    const select = f.settings.getByLabel(name, { exact: true });
-    const idleBackground = await select
-      .locator("..")
-      .evaluate((element) => getComputedStyle(element).backgroundColor);
-    if (name === "审批方式")
-      expect(idleBackground).toBe(
-        await f.settings
-          .locator("summary")
-          .evaluate((element) => getComputedStyle(element).backgroundColor),
-      );
-    else expect(idleBackground).toBe("rgba(0, 0, 0, 0)");
-    await page.keyboard.press("Tab");
-    await expect(select).toBeFocused();
-    await expect(select).toHaveCSS("outline-width", "1px");
-    await expect(select.locator("..")).toHaveCSS(
-      "background-color",
-      idleBackground,
-    );
-  }
+  const summaryBackground = await f.settings
+    .locator("summary")
+    .evaluate((element) => getComputedStyle(element).backgroundColor);
+
+  const modelSelect = f.settings.getByLabel("本次输入模型", { exact: true });
+  const modelRow = modelSelect.locator("..");
+  expect(
+    await modelRow.evaluate(
+      (element) => getComputedStyle(element).backgroundColor,
+    ),
+  ).toBe(summaryBackground);
+  await page.keyboard.press("Tab");
+  await expect(modelSelect).toBeFocused();
+  await expect(modelSelect).toHaveCSS("outline-width", "1px");
+  await expect(modelRow).toHaveCSS("background-color", summaryBackground);
+
+  const reasoningGroup = f.settings.getByLabel("本次输入推理强度", {
+    exact: true,
+  });
+  const reasoningControl = f.settings.locator(".composer-reasoning-control");
+  expect(
+    await reasoningControl.evaluate(
+      (element) => getComputedStyle(element).backgroundColor,
+    ),
+  ).toBe("rgba(0, 0, 0, 0)");
+  await page.keyboard.press("Tab");
+  const checkedRadio = reasoningGroup.getByRole("radio", { checked: true });
+  await expect(checkedRadio).toBeFocused();
+  await expect(checkedRadio.locator("..")).toHaveCSS("outline-style", "solid");
+  await expect(reasoningControl).toHaveCSS(
+    "background-color",
+    "rgba(0, 0, 0, 0)",
+  );
+
+  const approvalSelect = f.settings.getByLabel("审批方式", { exact: true });
+  const approvalRow = approvalSelect.locator("..");
+  expect(
+    await approvalRow.evaluate(
+      (element) => getComputedStyle(element).backgroundColor,
+    ),
+  ).toBe(summaryBackground);
+  await page.keyboard.press("Tab");
+  await expect(approvalSelect).toBeFocused();
+  await expect(approvalSelect).toHaveCSS("outline-width", "1px");
+  await expect(approvalRow).toHaveCSS("background-color", summaryBackground);
   await page.keyboard.press("Tab");
   await expect(f.settings.locator("summary")).toBeFocused();
   await page.keyboard.press("Space");
@@ -1323,8 +1352,11 @@ test("真正可操作的事项关联仍可展开，移除意图后隐藏空范�
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: /^事项/ })
     .click();
-  await page.getByRole("button", { name: "新建事项", exact: true }).click();
   const input = await openInput(page);
+  const media = await openComposerMedia(page);
+  await media
+    .getByRole("button", { name: "新建事项，事项", exact: true })
+    .click();
   await input.fill("TEST 有明确事项意图的草稿，暂不发送");
   const readCount = f.reads().length;
   await page.getByRole("button", { name: "输入关联", exact: true }).click();

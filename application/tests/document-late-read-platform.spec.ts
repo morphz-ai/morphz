@@ -22,7 +22,11 @@ async function openProjectContent(page: Page, title: string) {
     .getByRole("button", { name: "项目", exact: true })
     .click();
   await page.getByRole("button", { name: title, exact: true }).click();
-  await page.getByRole("button", { name: "查看项目内容", exact: true }).click();
+  const returnOverview = page
+    .getByRole("banner")
+    .getByRole("button", { name: title, exact: true });
+  if (await returnOverview.isVisible()) await returnOverview.click();
+  await page.getByRole("tab", { name: /资料/ }).click();
 }
 
 test("文档实际授权响应迟到，同一登录撤权后不能回填原件，新授权必须重新读取且保留允许项目草稿", async ({
@@ -248,7 +252,10 @@ test("文档实际授权响应迟到，同一登录撤权后不能回填原件�
       page.getByRole("button", { name: projectTitles[0], exact: true }),
     ).toHaveCount(0);
     await openProjectContent(page, projectTitles[1]!);
-    await page.getByLabel(`打开内容：${titles[1]}`, { exact: true }).click();
+    await page
+      .locator(".project-hub")
+      .getByLabel(`打开内容：${titles[1]}`, { exact: true })
+      .click();
     await expect(page.locator(".object-paper")).toContainText(markdowns[1]!);
     const draft = "TEST 允许项目尚未发送的草稿";
     await (await openInput(page)).fill(draft);
@@ -296,7 +303,10 @@ test("文档实际授权响应迟到，同一登录撤权后不能回填原件�
       initialIdentity.csrfToken,
     );
     await openProjectContent(page, projectTitles[1]!);
-    await page.getByLabel(`打开内容：${titles[1]}`, { exact: true }).click();
+    await page
+      .locator(".project-hub")
+      .getByLabel(`打开内容：${titles[1]}`, { exact: true })
+      .click();
     await expect(page.locator(".object-paper")).toContainText(markdowns[1]!);
     await expect(await openInput(page)).toHaveValue(draft);
   } finally {

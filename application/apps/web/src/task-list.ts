@@ -10,6 +10,21 @@ import {
 } from "../../../packages/core/src/task-runtime.js";
 
 export type TaskArtifact = Artifact & { content: TaskContent };
+function cmpIsoDesc(a: string, b: string) {
+  return a === b ? 0 : b > a ? 1 : -1;
+}
+function byRecentDesc(
+  a: TaskArtifact,
+  b: TaskArtifact,
+  order: Map<string, number>,
+) {
+  return (
+    cmpIsoDesc(a.updatedAt, b.updatedAt) ||
+    cmpIsoDesc(a.createdAt, b.createdAt) ||
+    (order.get(b.id) ?? 0) - (order.get(a.id) ?? 0) ||
+    cmpIsoDesc(a.id, b.id)
+  );
+}
 export const taskOwners = {
   mine: "我的",
   agent: "智能体",
@@ -252,7 +267,11 @@ export function taskGroups(
       label,
       tasks: filtered
         .filter((a) => group(a) === label)
-        .sort((a, b) => order.get(a.id)! - order.get(b.id)!),
+        .sort((a, b) =>
+          label === "已完成" || label === "已取消"
+            ? byRecentDesc(a, b, order)
+            : order.get(a.id)! - order.get(b.id)!,
+        ),
     }))
     .filter((g) => g.tasks.length);
 }
@@ -497,8 +516,8 @@ export function taskOverviewModel(
     return aa - ab || byOrder(a, b);
   });
   snoozedTasks.sort(byOrder);
-  completedTasks.sort(byOrder);
-  cancelledTasks.sort(byOrder);
+  completedTasks.sort((a, b) => byRecentDesc(a, b, order));
+  cancelledTasks.sort((a, b) => byRecentDesc(a, b, order));
 
   const activeSections: OverviewSection[] = [];
   if (decisionTasks.length) {

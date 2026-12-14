@@ -646,4 +646,39 @@ test("activityIntentTitle 剥离 quotedInputText 包装，提取用户消息、�
     activityIntentTitle("定时问候任务：早上好", { body: "原始消息" }),
     "定时问候任务：早上好",
   );
+  // Raw delegation envelope JSON never surfaces verbatim as an activity title.
+  assert.equal(
+    activityIntentTitle(
+      JSON.stringify({
+        delegation_id: "del-123",
+        status: "completed",
+        subagent_session_id: "sess-1",
+        result: "ok",
+      }),
+    ),
+    "子智能体结果回传",
+  );
+  assert.equal(
+    activityIntentTitle(
+      JSON.stringify({
+        delegation_id: "del-124",
+        status: "completed",
+        task: "整理《正念花心》诗学附录",
+      }),
+    ),
+    "整理《正念花心》诗学附录",
+  );
+  // Truncated JSON (>1000 chars preview) also resolves status safely without failing.
+  assert.equal(
+    activityIntentTitle(
+      '{"delegation_id":"del-125","status":"failed","error":"truncated',
+    ),
+    "子智能体执行失败",
+  );
+  assert.equal(
+    activityIntentTitle(
+      '{"delegation_id":"del-126","status":"cancelled","guidance":"cut',
+    ),
+    "子智能体任务已取消",
+  );
 });

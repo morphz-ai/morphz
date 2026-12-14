@@ -7,7 +7,6 @@ import {
   ExternalLink,
   Home,
   RotateCw,
-  Play,
   Globe,
   PanelsTopLeft,
   Square,
@@ -32,6 +31,8 @@ export function BrowserHost({
   onPage,
   onResetHome,
   onReturn,
+  onReturnDialogue,
+  onClose,
   onInput,
   returnLabel = "工作空间",
   activeView = true,
@@ -43,6 +44,8 @@ export function BrowserHost({
   onPage?: (page: BrowserView | null) => void;
   onResetHome?: () => void;
   onReturn?: () => void;
+  onReturnDialogue?: () => void;
+  onClose?: () => void;
   onInput?: () => void;
   returnLabel?: string;
   activeView?: boolean;
@@ -580,17 +583,30 @@ export function BrowserHost({
   return (
     <section className="browser-host">
       <div className="browser-toolbar">
-        {onReturn && (
+        {returnLabel === "工作台" && onReturnDialogue ? (
           <Button
             unstyled
             className="application-return"
-            aria-label="返回工作空间"
-            title="返回工作空间，保留浏览位置"
-            onClick={onReturn}
+            aria-label="返回对话"
+            title="返回对话，保留浏览页面"
+            onClick={onReturnDialogue}
           >
             <ArrowLeft />
-            <span>{returnLabel}</span>
+            <span>对话</span>
           </Button>
+        ) : (
+          onReturn && (
+            <Button
+              unstyled
+              className="application-return"
+              aria-label="返回工作空间"
+              title="返回工作空间，保留浏览位置"
+              onClick={onReturn}
+            >
+              <ArrowLeft />
+              <span>{returnLabel}</span>
+            </Button>
+          )
         )}
         <div className="browser-navigation" role="group" aria-label="网页导航">
           <Button
@@ -834,7 +850,7 @@ export function BrowserHost({
           <Button
             unstyled
             aria-label="任务页"
-            title="查看和接管本机任务页"
+            title="查看本机任务页"
             onClick={() => void desktop.tasks?.(projectId).catch((e) =>
               setError(e instanceof Error ? e.message : "暂时无法查看任务页。"),
             )}
@@ -854,16 +870,6 @@ export function BrowserHost({
             <span>停止</span>
           </Button>
         )}
-        {desktop && page?.paused && page.agentAllowed && (
-          <Button
-            unstyled
-            aria-label="恢复 Agent 操作"
-            title="恢复 Agent 操作"
-            onClick={() => void control("grant")}
-          >
-            <Play />
-          </Button>
-        )}
         {onInput && (
           <Button
             unstyled
@@ -872,6 +878,17 @@ export function BrowserHost({
             onClick={onInput}
           >
             <MessageCircle />
+          </Button>
+        )}
+        {onClose && (
+          <Button
+            unstyled
+            className="browser-close"
+            aria-label="关闭浏览器"
+            title="关闭浏览器"
+            onClick={onClose}
+          >
+            <X />
           </Button>
         )}
       </div>
@@ -887,7 +904,7 @@ export function BrowserHost({
           </p>
           {desktop && (
             <p className="muted">
-              登录网站后，Morphz 可在授权范围内用任务页工作。也可以打开网页，让它协助当前页。
+              登录网站后，Morphz 可直接使用当前浏览器与任务页为你工作。
             </p>
           )}
           {artifact &&

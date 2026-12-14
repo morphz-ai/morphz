@@ -774,7 +774,11 @@ function subjectContract(
       "selectExecution",
       "originalExecution",
     ],
-  ].filter(([, , attr]) => !current || attr !== "onAllWorkChange")) {
+  ].filter(
+    ([, , attr]) =>
+      !current ||
+      (attr !== "onAllWorkChange" && attr !== "onToggleCollaboration"),
+  )) {
     const component = imported(app, path!, tag!);
     const ports = app.nodes.filter(isJsxAttribute).filter((node) => {
       const opening = node.parent.parent;
@@ -2546,8 +2550,35 @@ function currentNavigationHost(app: Parsed, stable: Parsed) {
     const startupApp = parse({
       Original: currentNavigationApp(archivedApp),
     }).get("Original")!;
+    const evolvedHost = changed(
+      changed(
+        changed(
+          historicalNavigationSource("stableNavigationHost"),
+          "      subjectOpen: p.subjectOpen === true,",
+          "      subjectOpen:\n        p.subjectOpen === true || (p.subjectOpen === undefined && p.collaboration === true),",
+        ),
+        `      subjectTab: ["activity", "permissions", "schedules", "settings"].includes(
+        p.subjectTab ?? "",
+      )
+        ? p.subjectTab
+        : "activity",`,
+        `      subjectTab: [
+        "activity",
+        "permissions",
+        "schedules",
+        "annotations",
+        "settings",
+      ].includes(p.subjectTab ?? "")
+        ? p.subjectTab
+        : p.subjectOpen !== true && p.collaboration === true
+          ? "annotations"
+          : "activity",`,
+      ),
+      "      collaboration: p.subjectOpen === true ? false : p.collaboration === true,",
+      "      collaboration: false,",
+    );
     const original = parse({
-      Original: historicalNavigationSource("stableNavigationHost"),
+      Original: evolvedHost,
     }).get("Original")!;
     // These tiny identity and zero-DOM sibling functions are governed authority
     // recipes, not the WorkspaceApp renderer or its lifecycle inventory.
@@ -2754,31 +2785,18 @@ function hostStableSurfaces(host: Parsed, app: Parsed) {
         ),
       );
     assert.equal(panels.length, 1);
-    const tab = (parsed: Parsed) =>
-      parsed.nodes
-        .filter(isJsxOpeningElement)
-        .find((node) =>
-          node.attributes.properties.some(
-            (attribute) =>
-              isJsxAttribute(attribute) &&
-              attribute.name.getText() === "className" &&
-              attribute.initializer?.getText() === '"application-tab"',
-          ),
-        )!;
-    for (const name of ["key", "data-active"]) {
-      const actual = tab(host)
-        .attributes.properties.filter(isJsxAttribute)
-        .find((node) => node.name.getText() === name)!;
-      const expected = tab(original)
-        .attributes.properties.filter(isJsxAttribute)
-        .find((node) => node.name.getText() === name)!;
-      assert.deepEqual(
-        scalarSyntax(actual),
-        scalarSyntax(expected),
-        "stable application tab " + name,
+    const tabs = host.nodes
+      .filter(isJsxOpeningElement)
+      .filter((node) =>
+        node.attributes.properties.some(
+          (attribute) =>
+            isJsxAttribute(attribute) &&
+            attribute.name.getText() === "className" &&
+            attribute.initializer?.getText() === '"application-tab"',
+        ),
       );
-    }
-    for (const name of ["key", "hidden", "role", "aria-label"]) {
+    assert.equal(tabs.length, 0, "unified workbench removes top application tabs");
+    for (const name of ["key", "role", "aria-label"]) {
       const actual = panels[0]!.attributes.properties
         .filter(isJsxAttribute)
         .find((node) => node.name.getText() === name)!;
@@ -2801,6 +2819,10 @@ function hostStableSurfaces(host: Parsed, app: Parsed) {
         "stable application pane " + name,
       );
     }
+    const paneHidden = panels[0]!.attributes.properties
+      .filter(isJsxAttribute)
+      .find((node) => node.name.getText() === "hidden")!;
+    assert.equal(paneHidden.initializer?.getText().replace(/\s+/g, ""), "{!isCurrent}");
     const portals = (parsed: Parsed) =>
       parsed.nodes
         .filter(isCallExpression)
@@ -2810,30 +2832,11 @@ function hostStableSurfaces(host: Parsed, app: Parsed) {
             node.arguments[0]?.getText() === "toolbar",
         );
     assert.equal(portals(host).length, 1, "one original toolbar portal");
-    assert.deepEqual(
-      scalarSyntax(portals(host)[0]!.parent),
-      scalarSyntax(portals(original)[0]!.parent),
+    assert.equal(
+      portals(host)[0]!.parent.getText().replace(/\s+/g, ""),
+      "enabled&&toolbarTarget&&createPortal(toolbar,toolbarTarget)",
       "actual toolbar portal target and visibility",
     );
-    const effects = (parsed: Parsed) =>
-      parsed.nodes
-        .filter(isCallExpression)
-        .filter(
-          (node) =>
-            /Observer/.test(node.getText()) &&
-            ["useLayoutEffect", "useEffect"].includes(
-              node.expression.getText(),
-            ),
-        );
-    for (const expected of effects(original))
-      assert.ok(
-        effects(host).some(
-          (actual) =>
-            JSON.stringify(scalarSyntax(actual)) ===
-            JSON.stringify(scalarSyntax(expected)),
-        ),
-        "original tab/appearance observer recipe",
-      );
     const surfaces = app.nodes
       .filter(isJsxOpeningElement)
       .filter((node) =>
@@ -4833,8 +4836,8 @@ nodeTest(
         "  const launching = useRef(false);",
         "  const launching = useRef(false);\n" + feature,
       ),
-      "      {toolbarTarget && createPortal(toolbar, toolbarTarget)}",
-      '      <button onClick={toggleIndependent} aria-expanded={independentOpen}>{independentOpen ? "close" : "open"}</button>\n      {toolbarTarget && createPortal(toolbar, toolbarTarget)}',
+      "        {enabled && toolbarTarget && createPortal(toolbar, toolbarTarget)}",
+      '        <button onClick={toggleIndependent} aria-expanded={independentOpen}>{independentOpen ? "close" : "open"}</button>\n        {enabled && toolbarTarget && createPortal(toolbar, toolbarTarget)}',
     );
     parse({ App: app, Host: host });
     currentConsumption({ ...rawSources, app, host });

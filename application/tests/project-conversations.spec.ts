@@ -346,6 +346,7 @@ test("项目本身选默认会话，子项只列显式 Session；折叠不切换
   let box = await openInput(page);
   await box.fill("入口默认消息");
   await box.press("Enter");
+  await openExchangeReading(page);
   await expect(page.getByRole("log")).toContainText("入口默认消息");
   await box.fill("项目默认草稿");
   await group.getByLabel("新建项目对话：" + title, { exact: true }).click();
@@ -359,6 +360,7 @@ test("项目本身选默认会话，子项只列显式 Session；折叠不切换
   box = await openInput(page);
   await box.fill("入口独立消息");
   await box.press("Enter");
+  await openExchangeReading(page);
   await expect(page.getByRole("log")).toContainText("入口独立消息");
   await expect(child).toHaveAttribute("aria-current", "true");
   await box.fill("独立会话草稿");
@@ -492,7 +494,10 @@ test("项目多对话：不切应用，独立草稿、引用和消息，重命�
   await page.goto("/");
   await newProject(page, "多对话界面验收");
   await openLibrary(page);
-  const app = page.getByRole("button", { name: "关闭应用 内容", exact: true });
+  const libraryTab = page
+    .locator(".project-hub")
+    .getByRole("tab", { name: /^资料/ });
+  await expect(libraryTab).toHaveAttribute("aria-selected", "true");
   let box = await openInput(page);
   await box.fill("默认记录");
   await box.press("Enter");
@@ -513,7 +518,7 @@ test("项目多对话：不切应用，独立草稿、引用和消息，重命�
     "aria-current",
     "true",
   );
-  await expect(app).toBeVisible();
+  await expect(libraryTab).toHaveAttribute("aria-selected", "true");
   box = await openInput(page);
   await expect(box).toHaveValue("");
   await expect(page.getByRole("log")).toHaveCount(0);
@@ -534,6 +539,7 @@ test("项目多对话：不切应用，独立草稿、引用和消息，重命�
     ),
   ).toHaveCount(0);
   await expect(await openInput(page)).toHaveValue("默认未发送草稿");
+  await openExchangeReading(page);
   await expect(page.getByRole("log")).toContainText("默认记录");
   await expect(page.getByRole("log")).not.toContainText("第二条记录");
   await choose(page, "对话 1");
@@ -549,7 +555,7 @@ test("项目多对话：不切应用，独立草稿、引用和消息，重命�
   await page.getByLabel("归档：架构讨论").click();
   await expect(page.getByLabel("AI 输入内容")).toHaveCount(0);
   await expect(page.getByRole("log")).toContainText("第二条记录");
-  await expect(app).toBeVisible();
+  await expect(libraryTab).toHaveAttribute("aria-selected", "true");
   await page.reload();
   await expect(
     page.getByRole("button", { name: "恢复对话", exact: true }),
@@ -590,6 +596,7 @@ test("迟到回复与执行记录按独立 Session 归属，默认 Session 不�
   const defaultId = (await boot.source.ensurePersonalSpaces()).dialogueId;
   await (await openInput(page)).fill("默认会话的原始输入");
   await page.getByLabel("AI 输入内容").press("Enter");
+  await openExchangeReading(page);
   await expect(page.getByRole("log")).toContainText("默认会话的原始输入");
   const inputId = messageHost.deliveries().at(-1)!.inputId;
   let c = "";
@@ -649,9 +656,10 @@ test("迟到回复与执行记录按独立 Session 归属，默认 Session 不�
       exact: true,
     }),
   ).toHaveAttribute("aria-current", "true");
-  await openInput(page);
+  await openExchangeReading(page);
   await expect(page.getByRole("log")).not.toContainText("默认对话的迟到回复");
   await projectGroup(page).locator(".project-link").click();
+  await openExchangeReading(page);
   await expect(page.getByRole("log")).toContainText("默认对话的迟到回复");
   await choose(page, "对话 1");
   await openInput(page);

@@ -27,9 +27,9 @@ Morphz Desktop 构建于 **Vite 8 + React 19 + Tailwind CSS v4 (`@tailwindcss/po
 - **所有除 `app.css` 与 `tokens.css` 外的业务样式文件必须包裹在 `@layer components { ... }` 内**，严禁编写裸顶层样式覆盖 Tailwind `@layer utilities`（否则 `p-*`、`gap-*`、`h-*` 等工具类失效）。
 - `@theme inline` 在 [`app.css`](apps/web/src/styles/app.css) 中将 `--studio-*`、字体、圆角、阴影映射为 Tailwind 工具类（如 `bg-surface`、`text-ink-secondary`、`rounded-control`、`shadow-popover`）。
 
-### 1.3 Shadow DOM 隔离视图（内置写作应用）
+### 1.3 内置写作应用视图
 
-- 内置写作应用 [`WritingWorkspace.tsx`](apps/web/src/features/writing/WritingWorkspace.tsx) 运行于 Shadow DOM 内部：在 `:host` 中把宿主 `--studio-*` 变量（`--studio-shell`、`--studio-canvas`、`--studio-surface`、`--studio-hover`、`--studio-ink`、`--studio-ink-secondary`、`--studio-muted`、`--studio-border`、`--studio-accent`、`--studio-accent-soft`、`--studio-approval-ink`、`--studio-elevation-modal`）重新绑定到内部局域变量（`--canvas`、`--panel`、`--surface`、`--hover`、`--ink`、`--line`、`--muted`、`--quiet`、`--accent`、`--accent-wash`、`--warning`、`--shadow`），禁止在 `:host` 内使用同名自引用死循环，以确保浅/暗色模式、4 种强调色与对比度模式同步生效。
+- 内置写作应用 [`WritingWorkspace.tsx`](apps/web/src/features/writing/WritingWorkspace.tsx) 直接运行于 Morphz Studio 主 DOM 中，正文编辑器与资料详情统一复用 [`RichMarkdownEditor.tsx`](apps/web/src/features/content/RichMarkdownEditor.tsx)，弹窗与辅助控件均使用 `components/ui/` 原语与 `--studio-*` 语义令牌，自动同步浅/暗色模式、4 种强调色与对比度模式。
 
 ---
 

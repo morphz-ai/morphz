@@ -18,6 +18,7 @@ CREATE TABLE books (
   head_revision BIGINT NOT NULL CHECK (head_revision > 0),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  archived_at TEXT,
   deleted_at TEXT,
   PRIMARY KEY (tenant_id, book_id)
 );
@@ -251,3 +252,20 @@ CREATE INDEX marks_deleted_source_user ON reading_marks(tenant_id, reading_sourc
 CREATE INDEX marks_by_user_source ON reading_marks(tenant_id, principal_id, reading_source_id);
 CREATE INDEX positions_by_user_source ON reading_positions(tenant_id, principal_id, reading_source_id);
 -- END performance-indexes-v5
+
+-- BEGIN library-lifecycle-v6
+CREATE INDEX books_live_by_owner ON books(tenant_id, owner_principal_id, updated_at DESC, book_id) WHERE archived_at IS NULL AND deleted_at IS NULL;
+CREATE TABLE reader_search_chunks (
+  tenant_id TEXT NOT NULL,
+  book_id TEXT NOT NULL,
+  book_revision BIGINT NOT NULL CHECK (book_revision > 0),
+  reading_source_id TEXT NOT NULL,
+  section_id TEXT NOT NULL,
+  chunk_index BIGINT NOT NULL CHECK (chunk_index >= 0),
+  search_fold TEXT NOT NULL,
+  snippet_text TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, book_id, book_revision, section_id, chunk_index),
+  FOREIGN KEY (tenant_id, book_id, book_revision) REFERENCES book_revisions(tenant_id, book_id, revision)
+);
+CREATE INDEX reader_search_by_book ON reader_search_chunks(tenant_id, book_id, book_revision);
+-- END library-lifecycle-v6

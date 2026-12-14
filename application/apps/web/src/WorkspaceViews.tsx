@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { spaceKind, type Workspace } from "../../../packages/core/src/model.js";
 import type { PlatformContentCount } from "./platform-client.js";
-import { Button, Card, EmptyState, Select } from "./components/ui/index.js";
+import { Badge, Button, Card, EmptyState, Select } from "./components/ui/index.js";
 const dateLabel = (value: string) =>
   new Date(value).toLocaleDateString("zh-CN", {
     month: "short",
@@ -193,7 +193,17 @@ export function ProjectDirectory({
                 onClick={() => onOpen(p.id)}
               >
                 <Folder className="project-folder" aria-hidden="true" />
-                <h2>{p.title}</h2>
+                <div className="project-card-heading">
+                  <h2>{p.title}</h2>
+                  {p.contextMode === "isolated" && (
+                    <Badge variant="outline" className="project-context-badge">
+                      独立上下文
+                    </Badge>
+                  )}
+                </div>
+                {p.description && (
+                  <p className="project-card-desc">{p.description}</p>
+                )}
                 <span className="project-card-facts">
                   <span>{countsByProject.get(p.id) ?? 0} 项内容</span>
                   {todo > 0 && <strong>{todo} 项待推进</strong>}

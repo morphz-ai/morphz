@@ -8,6 +8,7 @@ import {
   type ContentRow,
   type ConversationRow,
   type PlatformActor,
+  type ProjectAppLinkRow,
   type ProjectRow,
   type TaskListRow,
   type TaskResponseRow,
@@ -17,6 +18,10 @@ import {
 } from "../../platform/src/store.js";
 import type { RuntimeBridge } from "./runtime.js";
 import { morphzAgentAccess } from "../../core/src/model.js";
+import {
+  WORK_RELATION_REASON_MAX,
+  workRelationKindSchema,
+} from "../../core/src/work-relations.js";
 import {
   searchSchema,
   type SearchHit,
@@ -53,7 +58,14 @@ const projectPage = z
   })
   .strict();
 const projectCreate = z
-  .object({ commandId: id, projectId: id, title: z.string() })
+  .object({
+    commandId: id,
+    projectId: id,
+    title: z.string(),
+    description: z.string().max(500).nullable().optional(),
+    instructions: z.string().max(12000).nullable().optional(),
+    contextMode: z.enum(["shared", "isolated"]).optional(),
+  })
   .strict();
 const projectRename = z
   .object({
@@ -61,6 +73,15 @@ const projectRename = z
     projectId: id,
     expectedRevision: z.number().int().positive(),
     title: z.string(),
+  })
+  .strict();
+const projectUpdate = z
+  .object({
+    commandId: id,
+    projectId: id,
+    expectedRevision: z.number().int().positive(),
+    description: z.string().max(500).nullable().optional(),
+    instructions: z.string().max(12000).nullable().optional(),
   })
   .strict();
 const projectState = z
@@ -72,6 +93,40 @@ const projectState = z
   })
   .strict();
 const projectLookup = z.object({ projectId: id }).strict();
+const projectAppLinksLookup = z
+  .object({
+    projectId: id,
+    appId: z.string().regex(/^[a-z][a-z0-9.-]{2,80}$/).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+    after: z
+      .object({ updatedAt: timestamp, linkId: id })
+      .strict()
+      .optional(),
+  })
+  .strict();
+const projectAppLinkUpsert = z
+  .object({
+    commandId: id,
+    linkId: id,
+    projectId: id,
+    appId: z.string().regex(/^[a-z][a-z0-9.-]{2,80}$/),
+    instanceId: id.optional(),
+    resourceId: z.string().min(1).max(200),
+    resourceKind: z.string().min(1).max(80),
+    title: z.string().min(1).max(180),
+    summary: z.string().max(500).nullable().optional(),
+  })
+  .strict();
+const projectAppLinkRemove = z
+  .object({
+    commandId: id,
+    linkId: id.optional(),
+    projectId: id.optional(),
+    appId: z.string().regex(/^[a-z][a-z0-9.-]{2,80}$/).optional(),
+    instanceId: id.optional(),
+    resourceId: z.string().min(1).max(200).optional(),
+  })
+  .strict();
 const projectUnderstandingLookup = z
   .object({
     projectId: id,
@@ -377,6 +432,10 @@ const contentPage = z
       .max(16)
       .refine((ids) => new Set(ids).size === ids.length)
       .optional(),
+    sourceAppId: z
+      .string()
+      .regex(/^[a-z][a-z0-9.-]{2,80}$/)
+      .optional(),
     kind: z.string().min(1).max(80).optional(),
     kinds: z
       .array(z.string().min(1).max(80))
@@ -385,8 +444,12 @@ const contentPage = z
       .refine((kinds) => new Set(kinds).size === kinds.length)
       .optional(),
     availability: z.string().min(1).max(80).optional(),
+    archived: z.enum(["exclude", "only", "all"]).optional(),
+    includeDeleted: z.boolean().optional(),
+    pinnedOnly: z.boolean().optional(),
+    starredOnly: z.boolean().optional(),
     query: z.string().max(200).optional(),
-    sort: z.enum(["updated", "created", "title"]).optional(),
+    sort: z.enum(["updated", "created", "title", "archived", "size"]).optional(),
     limit: pageSize.optional(),
     before: z
       .object({ key: z.string().min(1).max(180), contentId: id })
@@ -437,12 +500,70 @@ const contentMoveToNewProject = z
     expectedRevision: z.number().int().positive(),
   })
   .strict();
+const contentArchive = z
+  .object({
+    commandId: id,
+    contentId: id,
+    expectedRevision: z.number().int().positive(),
+    confirmProtected: z.boolean().optional(),
+  })
+  .strict();
+const contentPin = z
+  .object({
+    commandId: id,
+    contentId: id,
+    expectedRevision: z.number().int().positive(),
+    pinned: z.boolean(),
+  })
+  .strict();
+const contentStar = z
+  .object({
+    commandId: id,
+    contentId: id,
+    expectedRevision: z.number().int().positive(),
+    starred: z.boolean(),
+  })
+  .strict();
+const contentStorageCandidatesPage = z
+  .object({
+    projectId: id.optional(),
+    minBytes: z.number().int().min(0).optional(),
+    olderThanIso: timestamp.optional(),
+    maxExcerptChars: z.number().int().min(0).max(240).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+    before: z
+      .object({ key: z.string().min(1).max(180), contentId: id })
+      .strict()
+      .optional(),
+  })
+  .strict();
 const workLink = z
   .object({
     commandId: id,
     fromId: id,
     toId: id,
-    kind: z.enum(["references", "uses", "produces"]),
+    kind: workRelationKindSchema,
+    reason: z.string().max(WORK_RELATION_REASON_MAX).nullable().optional(),
+    expectedProjectId: id.optional(),
+  })
+  .strict();
+const workRelationUpdate = z
+  .object({
+    commandId: id,
+    relationId: id,
+    kind: workRelationKindSchema.optional(),
+    reason: z.string().max(WORK_RELATION_REASON_MAX).nullable().optional(),
+    expectedProjectId: id.optional(),
+  })
+  .strict()
+  .refine(
+    (input) => input.kind !== undefined || input.reason !== undefined,
+    "请提供要修改的关联类型或原因。",
+  );
+const workUnlink = z
+  .object({
+    commandId: id,
+    relationId: id,
     expectedProjectId: id.optional(),
   })
   .strict();
@@ -454,6 +575,16 @@ const workRelationsPage = z
     expectedProjectId: id.optional(),
   })
   .strict();
+const contentGraphQuery = z
+  .object({
+    projectId: id.optional(),
+    kinds: z.array(workRelationKindSchema).max(7).optional(),
+    includeIsolated: z.boolean().optional(),
+    includeArchived: z.boolean().optional(),
+    focusContentId: id.optional(),
+    limit: z.number().int().min(1).max(300).optional(),
+  })
+  .strict();
 
 function projectView(row: ProjectRow) {
   return {
@@ -462,11 +593,32 @@ function projectView(row: ProjectRow) {
     ownerPrincipalId: row.owner_principal_id,
     memberPrincipalIds: row.member_principal_ids,
     title: row.title,
+    description: row.description,
+    instructions: row.instructions,
+    contextMode: row.context_mode,
     revision: row.revision,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     archivedAt: row.archived_at,
     deletedAt: row.deleted_at,
+  };
+}
+
+function projectAppLinkView(row: ProjectAppLinkRow) {
+  return {
+    id: row.link_id,
+    projectId: row.project_id,
+    appId: row.app_id,
+    instanceId: row.instance_id,
+    resourceId: row.resource_id,
+    resourceKind: row.resource_kind,
+    title: row.title,
+    summary: row.summary,
+    revision: row.revision,
+    createdByPrincipalId: row.created_by_principal_id,
+    createdByActantId: row.created_by_actant_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -569,6 +721,14 @@ function contentView(row: ContentRow) {
     observedVersionRef: row.observed_version_ref,
     availability: row.availability,
     revision: row.revision,
+    archivedAt: row.archived_at,
+    pinnedAt: row.pinned_at,
+    starredAt: row.starred_at,
+    authorKind: row.author_kind,
+    sourceTaskId: row.source_task_id,
+    sourceAppId: row.source_app_id,
+    previewExcerpt: row.preview_excerpt,
+    byteLength: row.byte_length,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -585,6 +745,7 @@ function contentDeliveryView(row: ContentDeliveryRow) {
     appObjectId: row.app_object_id,
     kind: row.kind,
     title: row.title,
+    availability: row.availability,
     versionRef: row.version_ref,
     committedAt: row.committed_at,
   };
@@ -622,6 +783,43 @@ export class PlatformWorkService {
     return projectView(await this.platform.getProject(actor, projectId));
   }
 
+  async getProjectOverview(actor: PlatformActor, raw: unknown) {
+    const { projectId } = projectLookup.parse(raw);
+    const snapshot = await this.platform.getProjectOverview(actor, projectId);
+    return {
+      project: projectView(snapshot.project),
+      understanding: snapshot.understanding,
+      taskCounts: snapshot.taskCounts,
+      focusTasks: snapshot.focusTasks.map(taskView),
+      recentConversations: snapshot.recentConversations.map(conversationView),
+      appLinks: snapshot.appLinks.map(projectAppLinkView),
+      recentContent: snapshot.recentContent.map(contentView),
+      contentTotal: snapshot.contentTotal,
+      appLinkTotal: snapshot.appLinkTotal,
+    };
+  }
+
+  async listProjectAppLinks(actor: PlatformActor, raw: unknown) {
+    const parsed = projectAppLinksLookup.parse(raw);
+    return (
+      await this.platform.listProjectAppLinks(actor, parsed)
+    ).map(projectAppLinkView);
+  }
+
+  async upsertProjectAppLink(actor: PlatformActor, raw: unknown) {
+    const parsed = projectAppLinkUpsert.parse(raw);
+    return projectAppLinkView(
+      await this.platform.upsertProjectAppLink(actor, parsed),
+    );
+  }
+
+  async removeProjectAppLink(actor: PlatformActor, raw: unknown) {
+    return this.platform.removeProjectAppLink(
+      actor,
+      projectAppLinkRemove.parse(raw),
+    );
+  }
+
   getProjectUnderstanding(actor: PlatformActor, raw: unknown) {
     const { projectId, revision } = projectUnderstandingLookup.parse(raw);
     return this.platform.getProjectUnderstanding(actor, projectId, revision);
@@ -646,12 +844,21 @@ export class PlatformWorkService {
     });
   }
 
-  async authorizeLocalFileProject(actor: PlatformActor, projectId: string) {
+  async authorizeLocalFileProject(
+    actor: PlatformActor,
+    projectId: string,
+    write = false,
+  ) {
     const project = await this.platform.getProject(actor, projectId);
     if (project.deleted_at)
       throw new PlatformStorageError(
         "forbidden",
         "项目已删除，不能访问本机文件授权。",
+      );
+    if (write && project.archived_at)
+      throw new PlatformStorageError(
+        "forbidden",
+        "项目已归档，不能新增默认目录授权。",
       );
   }
 
@@ -689,6 +896,12 @@ export class PlatformWorkService {
       ?.syncProjectSessionTitles(parsed.projectId)
       .catch(() => {});
     return id;
+  }
+
+  async updateProject(actor: PlatformActor, raw: unknown) {
+    return projectView(
+      await this.platform.updateProject(actor, projectUpdate.parse(raw)),
+    );
   }
 
   async changeProjectState(actor: PlatformActor, raw: unknown) {
@@ -1034,6 +1247,7 @@ export class PlatformWorkService {
             ],
           }),
       availability: "available",
+      ...(request.archived ? { archived: request.archived } : {}),
     });
     const hits: SearchHit[] = (noApps ? [] : result.rows).map((row) => {
       const revision = Number(row.observed_version_ref);
@@ -1054,6 +1268,7 @@ export class PlatformWorkService {
         quote: "",
         createdAt: row.created_at,
         updatedAt: row.updated_at,
+        archivedAt: row.archived_at ?? null,
         source: null,
       };
     });
@@ -1069,8 +1284,14 @@ export class PlatformWorkService {
     return this.platform.contentCounts(actor, contentCountFilter.parse(raw));
   }
 
-  async content(actor: PlatformActor, contentId: string) {
-    return contentView(await this.platform.content(actor, contentId));
+  async content(
+    actor: PlatformActor,
+    contentId: string,
+    options: { includeDeleted?: boolean } = {},
+  ) {
+    return contentView(
+      await this.platform.content(actor, contentId, options),
+    );
   }
 
   async resolveContent(actor: PlatformActor, raw: unknown) {
@@ -1093,12 +1314,58 @@ export class PlatformWorkService {
     );
   }
 
+  archiveContent(actor: PlatformActor, raw: unknown) {
+    return this.platform.archiveContent(actor, contentArchive.parse(raw));
+  }
+
+  unarchiveContent(actor: PlatformActor, raw: unknown) {
+    return this.platform.unarchiveContent(actor, contentArchive.parse(raw));
+  }
+
+  pinContent(actor: PlatformActor, raw: unknown) {
+    return this.platform.pinContent(actor, contentPin.parse(raw));
+  }
+
+  starContent(actor: PlatformActor, raw: unknown) {
+    return this.platform.starContent(actor, contentStar.parse(raw));
+  }
+
+  purgeContent(actor: PlatformActor, raw: unknown) {
+    return this.platform.purgeContent(actor, contentArchive.parse(raw));
+  }
+
+  async listArchivedStorageCandidates(actor: PlatformActor, raw: unknown = {}) {
+    const result = await this.platform.listArchivedStorageCandidates(
+      actor,
+      contentStorageCandidatesPage.parse(raw),
+    );
+    return {
+      items: result.items.map(contentView),
+      totalBytes: result.totalBytes,
+    };
+  }
+
   linkWork(actor: PlatformActor, raw: unknown) {
     return this.platform.linkWork(actor, workLink.parse(raw));
+  }
+
+  updateWorkRelation(actor: PlatformActor, raw: unknown) {
+    return this.platform.updateWorkRelation(
+      actor,
+      workRelationUpdate.parse(raw),
+    );
+  }
+
+  unlinkWork(actor: PlatformActor, raw: unknown) {
+    return this.platform.unlinkWork(actor, workUnlink.parse(raw));
   }
 
   listWorkRelations(actor: PlatformActor, raw: unknown) {
     const { objectId, ...page } = workRelationsPage.parse(raw);
     return this.platform.listWorkRelations(actor, objectId, page);
+  }
+
+  contentGraph(actor: PlatformActor, raw: unknown) {
+    return this.platform.contentGraph(actor, contentGraphQuery.parse(raw ?? {}));
   }
 }

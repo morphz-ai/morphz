@@ -333,7 +333,7 @@ test("＋可以选本地或附件，同一个草稿里的本地文件上传失�
   const plus = page.getByRole("button", { name: "新建或添加", exact: true });
   await plus.click();
   const chooseLocal = page.getByRole("button", {
-    name: "供 AI 读取本地文件",
+    name: "访问本地文件",
     exact: true,
   });
   const directUpload = page.getByRole("button", {
@@ -455,7 +455,7 @@ test("云端会话明确字节上传，浏览器本地读取给出独立说明",
     page.getByRole("button", { name: "上传到云端", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "供 AI 读取本地文件", exact: true }),
+    page.getByRole("button", { name: "访问本地文件", exact: true }),
   ).toBeVisible();
 });
 

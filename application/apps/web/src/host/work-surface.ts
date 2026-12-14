@@ -169,7 +169,12 @@ export function deriveWorkSurface<
             ["dialogue", "inbox"].includes(navigationProject.kind ?? "")
           ? personalSpace("desk")
           : navigationProject));
-  const sharedDefault = !teamAuthentication;
+  const projectIsolated =
+    !teamAuthentication &&
+    !!navigationProject &&
+    spaceKind(navigationProject) === "project" &&
+    navigationProject.contextMode === "isolated";
+  const sharedDefault = !teamAuthentication && !projectIsolated;
   const defaultConversation = sharedDefault
     ? personalSpace("dialogue")?.id
     : navigationProject?.id;

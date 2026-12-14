@@ -25,6 +25,7 @@ export const artifactOutputSchema = z.object({
   artifactId: z.string(),
   revision: z.number().int().positive(),
   createdAt: z.string(),
+  availability: z.enum(["available", "deleted"]).optional(),
 });
 export type ArtifactOutput = z.infer<typeof artifactOutputSchema>;
 /** Read-only Runtime inventory. Source IDs are verified persisted links, not

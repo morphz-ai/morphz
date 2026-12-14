@@ -109,6 +109,29 @@ contextBridge.exposeInMainWorld(
               generation,
               source,
             ),
+          stageDraft: (scope, generation, key, name, content) =>
+            invokeComposerFiles(
+              "composer-files:stage-draft",
+              scope,
+              generation,
+              key,
+              name,
+              content,
+            ),
+          readDraft: (scope, generation, key) =>
+            invokeComposerFiles(
+              "composer-files:read-draft",
+              scope,
+              generation,
+              key,
+            ),
+          clearDraft: (scope, generation, key) =>
+            invokeComposerFiles(
+              "composer-files:clear-draft",
+              scope,
+              generation,
+              key,
+            ),
         })
       : undefined,
     capture: Object.freeze({
@@ -158,7 +181,11 @@ contextBridge.exposeInMainWorld(
     }),
     directories: Object.freeze({
       choose: (projectId, conversationId) =>
-        ipcRenderer.invoke("directories:choose", projectId, conversationId),
+        ipcRenderer.invoke(
+          "directories:choose",
+          projectId,
+          conversationId ?? null,
+        ),
     }),
     files: Object.freeze({
       choose: (projectId, kind) =>

@@ -500,10 +500,23 @@ class ManagedRuntimeManager {
         child.once("exit", (code, signal) => {
           if (this.child === child) {
             this.lastExit = { code: code ?? null, signal: signal ?? null };
+            if (!this._stopping && ((code !== null && code !== 0) || signal)) {
+              const summary = this.lastStderr.trim();
+              console.error(
+                `Managed Runtime exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})${summary ? `: ${summary}` : ""}`,
+              );
+            }
           }
           resolve("exited");
         });
-        child.once("error", () => resolve("error"));
+        child.once("error", (error) => {
+          if (this.child === child && !this._stopping) {
+            console.error(
+              `Managed Runtime failed to spawn: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+          resolve("error");
+        });
       });
 
       this.readyPromise = (async () => {

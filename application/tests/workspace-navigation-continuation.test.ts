@@ -676,7 +676,7 @@ test("script-library, contents and Dock normal paths retain original patches; ea
       if (operation.type !== "launch-application") throw Error("wrong launch");
       assert.equal(
         operation.workspaceId,
-        command === "script" ? "desk-A" : "first-project",
+        command === "contents" ? "first-project" : "desk-A",
       );
       const app =
         command === "script"

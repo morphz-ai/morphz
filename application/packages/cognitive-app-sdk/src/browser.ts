@@ -64,6 +64,9 @@ export type CognitiveBrowserClient = Readonly<{
   saveState(
     request: Omit<BrowserRequestFor<"saveState">, "method">,
   ): Promise<BrowserResultMap["saveState"]>;
+  bindProject(
+    request: Omit<BrowserRequestFor<"bindProject">, "method">,
+  ): Promise<BrowserResultMap["bindProject"]>;
   commandStatus(commandId: string): Promise<BrowserResultMap["commandStatus"]>;
   recoverReceipt(
     commandId: string,
@@ -502,6 +505,7 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
     openObject: (input) => request("openObject", input),
     compose: (input) => request("compose", input),
     saveState: (input) => request("saveState", input),
+    bindProject: (input) => request("bindProject", input),
     commandStatus: (commandId) => request("commandStatus", { commandId }),
     recoverReceipt: (commandId) => request("recoverReceipt", { commandId }),
     onContextChange: (listener) => {

@@ -88,8 +88,9 @@
 
   .app .terminal-tabs button[aria-selected="true"] {
     color: var(--terminal-ink);
-    background: var(--studio-canvas);
-    box-shadow: var(--studio-elevation-small);
+    background: var(--studio-control-glass);
+    box-shadow: var(--studio-elevation-small), var(--studio-glass-specular-edge);
+    font-weight: 550;
   }
 
   .app .terminal-toolbar .icon-button {

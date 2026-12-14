@@ -478,6 +478,11 @@ export class HttpApplicationClient {
         path = `/api/platform/projects/${projectPathId(p.projectId)}`;
         break;
       }
+      case "projects.overview": {
+        const p = fields(params ?? {});
+        path = `/api/platform/projects/${projectPathId(p.projectId)}/overview`;
+        break;
+      }
       case "projects.understanding": {
         const p = fields(params ?? {});
         path =
@@ -493,8 +498,33 @@ export class HttpApplicationClient {
         path = "/api/platform/projects/rename";
         post(params);
         break;
+      case "projects.update":
+        path = "/api/platform/projects/update";
+        post(params);
+        break;
       case "projects.state":
         path = "/api/platform/projects/state";
+        post(params);
+        break;
+      case "projects.app-links.list": {
+        const p = fields(params ?? {});
+        const after = p.after ? fields(p.after) : {};
+        path =
+          `/api/platform/projects/${projectPathId(p.projectId)}/app-links?` +
+          query({
+            appId: p.appId,
+            limit: p.limit,
+            afterUpdatedAt: after.updatedAt,
+            afterLinkId: after.linkId,
+          });
+        break;
+      }
+      case "projects.app-links.upsert":
+        path = "/api/platform/projects/app-links";
+        post(params);
+        break;
+      case "projects.app-links.remove":
+        path = "/api/platform/projects/app-links/remove";
         post(params);
         break;
       case "conversations.list": {
@@ -684,9 +714,14 @@ export class HttpApplicationClient {
             appIds: Array.isArray(p.appIds)
               ? JSON.stringify(p.appIds)
               : p.appIds,
+            sourceAppId: p.sourceAppId,
             kind: p.kind,
             kinds: Array.isArray(p.kinds) ? JSON.stringify(p.kinds) : p.kinds,
             availability: p.availability,
+            archived: p.archived,
+            includeDeleted: p.includeDeleted,
+            pinnedOnly: p.pinnedOnly,
+            starredOnly: p.starredOnly,
             query: p.query,
             sort: p.sort,
             limit: p.limit,
@@ -726,16 +761,38 @@ export class HttpApplicationClient {
             appIds: Array.isArray(p.appIds)
               ? JSON.stringify(p.appIds)
               : p.appIds,
+            sourceAppId: p.sourceAppId,
             kind: p.kind,
             kinds: Array.isArray(p.kinds) ? JSON.stringify(p.kinds) : p.kinds,
             availability: p.availability,
+            archived: p.archived,
+            includeDeleted: p.includeDeleted,
+            pinnedOnly: p.pinnedOnly,
+            starredOnly: p.starredOnly,
             query: p.query,
+          });
+        break;
+      }
+      case "content.storage-candidates": {
+        const p = fields(params ?? {});
+        const before = p.before ? fields(p.before) : {};
+        path =
+          "/api/platform/content/storage-candidates?" +
+          query({
+            projectId: p.projectId,
+            minBytes: p.minBytes,
+            olderThanIso: p.olderThanIso,
+            maxExcerptChars: p.maxExcerptChars,
+            limit: p.limit,
+            beforeKey: before.key,
+            beforeContentId: before.contentId,
           });
         break;
       }
       case "content.get": {
         const p = fields(params ?? {});
-        path = `/api/platform/content/${contentPathId(p.contentId)}`;
+        const qs = query({ includeDeleted: p.includeDeleted });
+        path = `/api/platform/content/${contentPathId(p.contentId)}${qs ? `?${qs}` : ""}`;
         break;
       }
       case "content.resolve": {
@@ -757,8 +814,54 @@ export class HttpApplicationClient {
         path = "/api/platform/content/move-new-project";
         post(params);
         break;
+      case "content.archive":
+        path = "/api/platform/content/archive";
+        post(params);
+        break;
+      case "content.unarchive":
+        path = "/api/platform/content/unarchive";
+        post(params);
+        break;
+      case "content.pin":
+        path = "/api/platform/content/pin";
+        post(params);
+        break;
+      case "content.star":
+        path = "/api/platform/content/star";
+        post(params);
+        break;
+      case "content.purge":
+        path = "/api/platform/content/purge";
+        post(params);
+        break;
+      case "content.import-attachment":
+        path = "/api/platform/content/import-attachment";
+        post(params);
+        break;
+      case "content.graph": {
+        const p = fields(params ?? {});
+        path =
+          "/api/platform/content/graph?" +
+          query({
+            projectId: p.projectId,
+            kinds: Array.isArray(p.kinds) ? JSON.stringify(p.kinds) : p.kinds,
+            includeIsolated: p.includeIsolated,
+            includeArchived: p.includeArchived,
+            focusContentId: p.focusContentId,
+            limit: p.limit,
+          });
+        break;
+      }
       case "work.link":
         path = "/api/platform/work/relations";
+        post(params);
+        break;
+      case "work.update-relation":
+        path = "/api/platform/work/relations/update";
+        post(params);
+        break;
+      case "work.unlink":
+        path = "/api/platform/work/relations/unlink";
         post(params);
         break;
       case "work.relations": {
@@ -944,6 +1047,7 @@ export class HttpApplicationClient {
             appIds: Array.isArray(p.appIds)
               ? JSON.stringify(p.appIds)
               : p.appIds,
+            archived: p.archived,
             sort: p.sort,
           });
         break;

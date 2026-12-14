@@ -81,6 +81,25 @@ export async function positionTextPopover(
     element.style.visibility = "hidden";
     return;
   }
+  const savedScrolls: Array<{ el: HTMLElement; top: number; left: number }> =
+    [];
+  for (const child of element.querySelectorAll<HTMLElement>("*")) {
+    if (child.scrollTop > 0 || child.scrollLeft > 0) {
+      savedScrolls.push({
+        el: child,
+        top: child.scrollTop,
+        left: child.scrollLeft,
+      });
+    }
+  }
+  const restoreScrolls = () => {
+    for (const s of savedScrolls) {
+      if (s.el.isConnected) {
+        s.el.scrollTop = s.top;
+        s.el.scrollLeft = s.left;
+      }
+    }
+  };
   element.style.visibility = "";
   element.style.maxWidth = `${area.width / zoom}px`;
   element.style.maxHeight = `${Math.min(560, (innerHeight / zoom) * 0.75, area.height / zoom)}px`;
@@ -126,6 +145,7 @@ export async function positionTextPopover(
           element.style.maxHeight = `${Math.max(0, Math.min(560 * zoom, innerHeight * 0.75, area.height, availableHeight)) / zoom}px`;
           element.dataset.textCompact =
             Number.parseFloat(element.style.maxHeight) < 300 ? "true" : "false";
+          restoreScrolls();
         },
       }),
     ],
@@ -134,6 +154,7 @@ export async function positionTextPopover(
   element.style.left = `${result.x / zoom}px`;
   element.style.top = `${result.y / zoom}px`;
   element.dataset.textPlacement = result.placement;
+  restoreScrolls();
 }
 
 export function observeTextPopover(element: HTMLElement, position: () => void) {
@@ -144,6 +165,10 @@ export function observeTextPopover(element: HTMLElement, position: () => void) {
         frame = 0;
         position();
       });
+  };
+  const onScroll = (event: Event) => {
+    if (event.target instanceof Node && element.contains(event.target)) return;
+    update();
   };
   const host = element.closest(".app,.page-shell") ?? document.body;
   const resize = new ResizeObserver(update);
@@ -175,7 +200,7 @@ export function observeTextPopover(element: HTMLElement, position: () => void) {
   });
   observe();
   window.addEventListener("resize", update);
-  window.addEventListener("scroll", update, true);
+  window.addEventListener("scroll", onScroll, true);
   window.visualViewport?.addEventListener("resize", update);
   position();
   return () => {
@@ -184,7 +209,7 @@ export function observeTextPopover(element: HTMLElement, position: () => void) {
     resize.disconnect();
     mutation.disconnect();
     window.removeEventListener("resize", update);
-    window.removeEventListener("scroll", update, true);
+    window.removeEventListener("scroll", onScroll, true);
     window.visualViewport?.removeEventListener("resize", update);
   };
 }

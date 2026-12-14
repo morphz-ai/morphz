@@ -12,7 +12,13 @@ import { ObjectIcon } from "./ui/ObjectIcon.js";
 import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { searchPreview } from "./document-presentation.js";
 import { projectDisplayLabel } from "./project-display-label.js";
-import { Button, Dialog, Input, Select } from "./components/ui/index.js";
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  Input,
+  Select,
+} from "./components/ui/index.js";
 
 export function SearchDocuments({
   client,
@@ -62,6 +68,7 @@ export function SearchDocuments({
   const resultsContainer = useRef<HTMLDivElement>(null);
   const [retryAttempt, setRetryAttempt] = useState(0);
   const [offset, setOffset] = useState(0);
+  const [includeArchived, setIncludeArchived] = useState(false);
   const revision = client.boot?.workspace.revision;
   const search = useRef(client.search);
   search.current = client.search;
@@ -128,7 +135,12 @@ export function SearchDocuments({
     setLoading(true);
     const timer = setTimeout(() => {
       const contentSearch = search.current(
-        { query, ...(projectId ? { projectId } : {}), offset },
+        {
+          query,
+          ...(projectId ? { projectId } : {}),
+          archived: includeArchived ? "all" : "exclude",
+          offset,
+        },
         abort.signal,
       );
       const scriptSearch =
@@ -138,6 +150,7 @@ export function SearchDocuments({
                 {
                   appId: "morphz.script-studio",
                   ...(projectId ? { projectId } : {}),
+                  archived: includeArchived ? "all" : "exclude",
                   query: query.trim(),
                   limit: 5,
                 },
@@ -149,6 +162,7 @@ export function SearchDocuments({
                   projectId: item.projectId,
                   title: item.title,
                   updatedAt: item.updatedAt,
+                  archivedAt: item.archivedAt ?? null,
                   kind: "script" as const,
                 })),
               )
@@ -173,7 +187,7 @@ export function SearchDocuments({
       clearTimeout(timer);
       abort.abort();
     };
-  }, [query, projectId, offset, revision, retryAttempt]);
+  }, [query, projectId, includeArchived, offset, revision, retryAttempt]);
   useEffect(() => {
     if (resultsContainer.current) resultsContainer.current.scrollTop = 0;
   }, [offset, query]);
@@ -319,6 +333,16 @@ export function SearchDocuments({
               </option>
             ))}
         </Select>
+        <label className="inline-flex items-center gap-1.5 text-xs text-ink-secondary cursor-pointer select-none shrink-0">
+          <Checkbox
+            checked={includeArchived}
+            onChange={(e) => {
+              setIncludeArchived(e.target.checked);
+              setOffset(0);
+            }}
+          />
+          <span>含已归档</span>
+        </label>
         {(query.trim() ? error : recentError) && !loading ? (
           <div className="flex items-center gap-2 text-xs text-destructive" role="alert">
             <span>{query.trim() ? error : recentError}</span>
@@ -337,7 +361,7 @@ export function SearchDocuments({
               ? "正在搜索…"
               : !query.trim()
                 ? "最近修改"
-                : `找到 ${result?.total ?? 0} 项内容`}
+                : `找到 ${(result?.total ?? 0) + visibleScriptHits.length + taskHits.length} 项内容`}
           </p>
         )}
       </div>
@@ -370,11 +394,12 @@ export function SearchDocuments({
                 <span>
                   <SearchResultHeading
                     title={item.title}
-                    projectTitle={
-                      client.boot?.workspace.projects.find(
+                    projectTitle={(() => {
+                      const proj = client.boot?.workspace.projects.find(
                         (p) => p.id === item.projectId,
-                      )?.title
-                    }
+                      );
+                      return proj ? projectDisplayLabel(proj) : undefined;
+                    })()}
                   />
                 </span>
               </Button>
@@ -414,7 +439,14 @@ export function SearchDocuments({
               <span>
                 <SearchResultHeading
                   title={hit.title}
-                  projectTitle={hit.projectTitle}
+                  projectTitle={(() => {
+                    const proj = client.boot?.workspace.projects.find(
+                      (p) => p.id === hit.projectId,
+                    );
+                    if (proj) return projectDisplayLabel(proj);
+                    return hit.projectTitle === "未归项目" ? "无项目" : hit.projectTitle;
+                  })()}
+                  archived={Boolean(hit.archivedAt)}
                   page={hit.page}
                   sourcePath={hit.source?.relativePath}
                 />
@@ -454,6 +486,9 @@ export function SearchDocuments({
         ))}
         {query.trim() && (visibleScriptHits.length > 0 || taskHits.length > 0) && (
           <div className="workspace-search-extra" aria-label="剧本与事项匹配">
+            {visibleScriptHits.length > 0 && (
+              <div className="workspace-search-group-label">剧本</div>
+            )}
             {visibleScriptHits.map((script, idx) => {
               const searchIdx = (result?.hits.length ?? 0) + idx;
               return (
@@ -476,17 +511,23 @@ export function SearchDocuments({
                     <span>
                       <SearchResultHeading
                         title={script.title}
-                        projectTitle={`剧本 · ${
-                          client.boot?.workspace.projects.find(
+                        archived={Boolean((script as { archivedAt?: string | null }).archivedAt)}
+                        projectTitle={(() => {
+                          const proj = client.boot?.workspace.projects.find(
                             (p) => p.id === script.projectId,
-                          )?.title ?? ""
-                        }`}
+                          );
+                          const label = proj ? projectDisplayLabel(proj) : "";
+                          return label ? `剧本 · ${label}` : "剧本";
+                        })()}
                       />
                     </span>
                   </Button>
                 </article>
               );
             })}
+            {taskHits.length > 0 && (
+              <div className="workspace-search-group-label">事项</div>
+            )}
             {taskHits.map((task, idx) => {
               const searchIdx =
                 (result?.hits.length ?? 0) + visibleScriptHits.length + idx;
@@ -510,11 +551,13 @@ export function SearchDocuments({
                     <span>
                       <SearchResultHeading
                         title={task.title}
-                        projectTitle={`事项 · ${
-                          client.boot?.workspace.projects.find(
+                        projectTitle={(() => {
+                          const proj = client.boot?.workspace.projects.find(
                             (p) => p.id === task.projectId,
-                          )?.title ?? ""
-                        }`}
+                          );
+                          const label = proj ? projectDisplayLabel(proj) : "";
+                          return label ? `事项 · ${label}` : "事项";
+                        })()}
                       />
                     </span>
                   </Button>
@@ -557,15 +600,21 @@ export function SearchDocuments({
 function SearchResultHeading({
   title,
   projectTitle,
+  archived,
   page,
   sourcePath,
 }: {
   title: string;
   projectTitle?: string;
+  archived?: boolean;
   page?: number;
   sourcePath?: string;
 }) {
-  const location = [projectTitle, page ? `第 ${page} 页` : undefined]
+  const location = [
+    projectTitle,
+    archived ? "已归档" : undefined,
+    page ? `第 ${page} 页` : undefined,
+  ]
     .filter(Boolean)
     .join(" · ");
   const source = [location, sourcePath].filter(Boolean).join(" · ");

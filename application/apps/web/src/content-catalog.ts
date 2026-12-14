@@ -18,7 +18,48 @@ export const contentSorts = {
   created: "最近创建",
   title: "名称",
 } as const;
-export type ContentSort = keyof typeof contentSorts;
+export const archivedContentSorts = {
+  archived: "归档时间",
+  size: "占用空间",
+  updated: "最近修改",
+  title: "名称",
+} as const;
+export type ContentSort =
+  | keyof typeof contentSorts
+  | keyof typeof archivedContentSorts;
+
+export function formatContentBytes(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (bytes < 10 * 1024 * 1024)
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.round(bytes / (1024 * 1024))} MB`;
+}
+
+export function formatLibraryTime(iso: string, now = new Date()): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const sameYear = date.getFullYear() === now.getFullYear();
+  const sameDay =
+    sameYear &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) {
+    return date.toLocaleTimeString("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+  }
+  if (sameYear) {
+    return date.toLocaleDateString("zh-CN", {
+      month: "short",
+      day: "numeric",
+    });
+  }
+  return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
+}
 export function compareContent(
   sort: ContentSort,
   a: Pick<Artifact, "id" | "title" | "createdAt" | "updatedAt">,

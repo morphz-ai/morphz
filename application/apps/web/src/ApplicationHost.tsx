@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -13,9 +12,7 @@ import {
   PanelLeftClose,
   Pin,
   PinOff,
-  Plus,
   Upload,
-  X,
 } from "lucide-react";
 import {
   applicationManifestSchema,
@@ -53,8 +50,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  TabsList,
-  TabsTrigger,
 } from "./components/ui/index.js";
 import {
   cognitiveAvailabilityReason,
@@ -72,6 +67,7 @@ import {
   coreSurfaceForKey,
   type CoreSurfaceView,
 } from "./core-surface-applications.js";
+import { isExperimentalPresentationEntry } from "./experimental-applications.js";
 import {
   catalogWithCoreSurfaceEntries,
   isSidebarPinnableEntry,
@@ -94,8 +90,11 @@ export type BuiltinApplicationSurface = Readonly<{
   selected: boolean;
   activeView: boolean;
   onReturn: () => void;
+  onReturnDialogue?: () => void;
+  onClose?: () => void;
   returnLabel: string;
   fallback: ReactNode;
+  toolbarTarget?: HTMLElement | null;
 }>;
 export type BuiltinApplicationRenderer = (
   surface: BuiltinApplicationSurface,
@@ -115,11 +114,13 @@ export function ApplicationHost({
   enabled = true,
   foreground = true,
   toolbarTarget,
+  projectChrome = true,
   projectControls,
   manageTrigger,
   onManageTriggered,
   renderBuiltin,
   onOpenRecent,
+  onReturnDialogue,
   applicationDirectory,
   cognitiveChoiceScopeKey,
   onChooseCognitiveApplication,
@@ -129,6 +130,7 @@ export function ApplicationHost({
   dockPinnedKeys,
   onToggleSidebarPin,
   onToggleDockPin,
+  renderProjectHub,
 }: {
   client: WorkspaceClient;
   workspaceId: string;
@@ -143,11 +145,13 @@ export function ApplicationHost({
   enabled?: boolean;
   foreground?: boolean;
   toolbarTarget: HTMLElement | null;
+  projectChrome?: boolean;
   projectControls?: ReactNode;
   manageTrigger?: number;
   onManageTriggered?: (trigger: number) => void;
   renderBuiltin: BuiltinApplicationRenderer;
   onOpenRecent: (entry: CatalogContentEntry) => void;
+  onReturnDialogue?: () => void;
   applicationDirectory?: ApplicationPresentationDirectory;
   cognitiveChoiceScopeKey?: string;
   onChooseCognitiveApplication?(
@@ -163,11 +167,21 @@ export function ApplicationHost({
   dockPinnedKeys?: readonly string[];
   onToggleSidebarPin?(key: string): void;
   onToggleDockPin?(entry: ApplicationPresentationEntry): void;
+  renderProjectHub?: (context: {
+    recent: ReturnType<typeof recentContent>;
+  }) => ReactNode;
 }) {
   const state = client.boot!.workspace;
   const space = state.projects.find((p) => p.id === workspaceId)!;
   const instances = state.applicationInstances.filter(
     (i) => i.workspaceId === workspaceId && i.status === "open",
+  );
+  const mountedInstances = state.applicationInstances.filter(
+    (i) =>
+      i.status === "open" &&
+      state.projects.some(
+        (p) => p.id === i.workspaceId && !p.deletedAt && !p.archivedAt,
+      ),
   );
   const navigationSnapshot = { workspaceId, navigationId, activeId, instances };
   const onActivate = applicationActions.activate;
@@ -190,11 +204,15 @@ export function ApplicationHost({
     spaceKind(space) === "desk" && onOpenCoreSurface
       ? catalogWithCoreSurfaceEntries(baseApplications)
       : baseApplications;
-  const cognitiveVersions = applications.flatMap((entry) =>
-    entry.kind === "cognitive" ? [entry.metadata] : [],
-  );
+  const cognitiveVersions =
+    client.cognitiveAppCatalog?.versions ??
+    applications.flatMap((entry) =>
+      entry.kind === "cognitive" ? [entry.metadata] : [],
+    );
   const [busy, setBusy] = useState(false),
     [installing, setInstalling] = useState<ApplicationManifest | null>(null);
+  const [appToolbarTarget, setAppToolbarTarget] =
+    useState<HTMLDivElement | null>(null);
   const [managing, setManaging] = useState(false);
   const [appQuery, setAppQuery] = useState("");
   const term = appQuery.trim().toLocaleLowerCase();
@@ -223,42 +241,6 @@ export function ApplicationHost({
   );
   const upload = useRef<HTMLInputElement>(null);
   const strip = useRef<HTMLDivElement>(null);
-  const instanceIds = instances.map((instance) => instance.id).join(":");
-  useLayoutEffect(() => {
-    const element = strip.current;
-    if (!enabled || !element) return;
-    const revealActive = () => {
-      const selected = element.querySelector<HTMLElement>(
-        '[role="tab"][aria-selected="true"]',
-      );
-      if (!selected) return;
-      // Scroll only the tab containers, never the page or the reading canvas.
-      // A resize or another application's close can otherwise leave the active
-      // application outside the visible strip even though it is still selected.
-      for (const container of [
-        selected.closest<HTMLElement>(".application-tabs"),
-        element,
-      ]) {
-        if (!container) continue;
-        const bounds = container.getBoundingClientRect();
-        const wholeTab = selected
-          .closest(".application-tab")!
-          .getBoundingClientRect();
-        const tab =
-          wholeTab.width <= bounds.width
-            ? wholeTab
-            : selected.getBoundingClientRect();
-        if (tab.left < bounds.left)
-          container.scrollLeft -= bounds.left - tab.left;
-        else if (tab.right > bounds.right)
-          container.scrollLeft += tab.right - bounds.right;
-      }
-    };
-    revealActive();
-    const observer = new ResizeObserver(revealActive);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [activeId, instanceIds, enabled, toolbarTarget]);
   async function launch(app: ApplicationCatalogEntry, contents = false) {
     if (launching.current) return;
     launching.current = true;
@@ -296,32 +278,47 @@ export function ApplicationHost({
       setClosingIds(new Set(closing.current));
     }
   }
-  if (!enabled) return <>{children}</>;
+  const isProject = projectChrome && spaceKind(space) === "project";
+  const usesProjectHub = isProject && Boolean(renderProjectHub);
+  const activeApp = active
+    ? applicationFor(state, active.applicationId, active.applicationVersion)
+    : null;
   const toolbar = (
     <div
       ref={strip}
       className="application-strip"
       aria-label={`${space.title}的应用`}
     >
-      {spaceKind(space) === "project" ? (
+      {isProject ? (
         !active ? (
           <h1 className="toolbar-title">{space.title}</h1>
         ) : (
-          <Button
-            unstyled
-            className="toolbar-project-title"
-            title={`返回 ${space.title} 概览`}
-            onClick={() => onActivate(null)}
-          >
-            {space.title}
-          </Button>
+          <>
+            <Button
+              unstyled
+              className="toolbar-project-title"
+              title={`返回 ${space.title} 概览`}
+              onClick={() => onActivate(null)}
+            >
+              {space.title}
+            </Button>
+            {activeApp && (
+              <>
+                <span className="toolbar-title-sep" aria-hidden="true">
+                  /
+                </span>
+                <h1 className="toolbar-title">{activeApp.title}</h1>
+              </>
+            )}
+          </>
         )
       ) : (
-        !active &&
-        instances.length === 0 && <h1 className="toolbar-title">工作台</h1>
+        <h1 className="toolbar-title">
+          {activeApp ? activeApp.title : "工作台"}
+        </h1>
       )}
       {projectControls}
-      {spaceKind(space) === "project" && (
+      {isProject && !usesProjectHub && (
         <Button
           unstyled
           className="workspace-content"
@@ -334,59 +331,7 @@ export function ApplicationHost({
           <span>项目内容</span>
         </Button>
       )}
-      <TabsList
-        unstyled
-        aria-label="已打开的应用"
-        className="application-tabs"
-      >
-        {instances.map((instance, index) => {
-          const app = applicationFor(
-            state,
-            instance.applicationId,
-            instance.applicationVersion,
-          );
-          return (
-            <div
-              className="application-tab"
-              data-active={active?.id === instance.id}
-              data-closing={closingIds.has(instance.id) || undefined}
-              key={instance.id}
-            >
-              <TabsTrigger
-                unstyled
-                active={active?.id === instance.id}
-                tabIndex={
-                  active?.id === instance.id || (!active && index === 0) ? 0 : -1
-                }
-                title={`${app.title} · ${app.version}`}
-                onClick={() => onActivate(instance.id)}
-              >
-                <AppIcon app={app} />
-                <span>{app.title}</span>
-              </TabsTrigger>
-              <Button
-                unstyled
-                aria-label={`关闭应用 ${app.title}`}
-                disabled={closingIds.has(instance.id)}
-                onClick={() => void close(instance)}
-              >
-                <X />
-              </Button>
-            </div>
-          );
-        })}
-      </TabsList>
-      <Button
-        unstyled
-        className="application-home"
-        aria-label="应用启动台"
-        title="新标签页 · 继续内容或打开应用"
-        aria-pressed={!active}
-        onClick={() => onActivate(null)}
-      >
-        <Plus />
-      </Button>
-      {!active && (
+      {!active && !isProject && (
         <Button
           unstyled
           className="toolbar-install"
@@ -398,13 +343,28 @@ export function ApplicationHost({
           <span>安装应用</span>
         </Button>
       )}
+      {active && (
+        <div
+          className="application-app-toolbar-slot"
+          ref={setAppToolbarTarget}
+        />
+      )}
     </div>
   );
   return (
-    <section className="application-host" aria-label="认知应用工作空间">
-      {toolbarTarget && createPortal(toolbar, toolbarTarget)}
-      {!active && (
-        <div className="application-launcher">
+    <>
+      {!enabled && children}
+      <section
+        className="application-host"
+        aria-label="认知应用工作空间"
+        hidden={!enabled}
+      >
+        {enabled && toolbarTarget && createPortal(toolbar, toolbarTarget)}
+        {enabled &&
+          (!active && spaceKind(space) === "project" && renderProjectHub ? (
+            renderProjectHub({ recent })
+          ) : !active ? (
+            <div className="application-launcher">
           <section className="workspace-section" aria-label="继续工作">
             <div className="workspace-section-heading">
               <h2>继续工作</h2>
@@ -469,7 +429,6 @@ export function ApplicationHost({
                 <Button
                   variant="secondary"
                   size="sm"
-                  className="secondary-action"
                   onClick={() => setManaging(true)}
                 >
                   管理应用
@@ -559,6 +518,9 @@ export function ApplicationHost({
                         {app.kind === "cognitive"
                           ? ` ${presentationVersion(app)}`
                           : ""}
+                        {isExperimentalPresentationEntry(app) && (
+                          <span className="app-experimental-badge">实验版</span>
+                        )}
                       </strong>
                       <small>
                         {app.kind === "cognitive"
@@ -618,8 +580,8 @@ export function ApplicationHost({
             )}
           </section>
         </div>
-      )}
-      {instances.map((instance) => {
+          ) : null)}
+      {mountedInstances.map((instance) => {
         const app = applicationFor(
           state,
           instance.applicationId,
@@ -632,12 +594,19 @@ export function ApplicationHost({
           app,
           cognitiveVersions,
         );
+        const isCurrent =
+          enabled &&
+          instance.workspaceId === workspaceId &&
+          active?.id === instance.id;
+        const instanceSpace =
+          state.projects.find((p) => p.id === instance.workspaceId) ?? space;
         return (
           <div
             className="application-pane"
             role="tabpanel"
             aria-label={app.title}
-            hidden={active?.id !== instance.id}
+            hidden={!isCurrent}
+            data-closing={closingIds.has(instance.id) || undefined}
             key={instance.id}
           >
             {cognitive ? (
@@ -652,19 +621,24 @@ export function ApplicationHost({
                   className="text-button"
                   onClick={() => onActivate(null)}
                 >
-                  {spaceKind(space) === "desk" ? "返回工作台" : "返回项目"}
+                  {spaceKind(instanceSpace) === "desk" ? "返回工作台" : "返回项目"}
                 </Button>
               </section>
             ) : app.ui.type === "builtin" ? (
               renderBuiltin({
                 view: app.ui.view,
                 instance,
-                workspaceId,
-                selected: active?.id === instance.id,
-                activeView: foreground && active?.id === instance.id,
+                workspaceId: instance.workspaceId,
+                selected: isCurrent,
+                activeView: foreground && isCurrent,
                 onReturn: () => onActivate(null),
-                returnLabel: spaceKind(space) === "desk" ? "工作台" : "项目",
-                fallback: children,
+                onReturnDialogue,
+                onClose: () => void close(instance),
+                returnLabel:
+                  spaceKind(instanceSpace) === "desk" ? "工作台" : "项目",
+                fallback: isCurrent ? children : null,
+                toolbarTarget:
+                  foreground && isCurrent ? appToolbarTarget : null,
               })
             ) : (
               <>
@@ -684,7 +658,7 @@ export function ApplicationHost({
                   client={client}
                   instance={instance}
                   manifest={app}
-                  active={foreground && active?.id === instance.id}
+                  active={foreground && isCurrent}
                   navigationId={navigationId}
                   onOpen={onOpen}
                   onCompose={onCompose}
@@ -746,6 +720,7 @@ export function ApplicationHost({
           />
         )}
     </section>
+    </>
   );
 }
 

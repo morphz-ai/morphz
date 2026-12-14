@@ -373,6 +373,8 @@ const bridge: Bridge = {
         return ok([originalEntry]);
       case "content.get":
         return ok(originalEntry);
+      case "tasks.list":
+        return ok([]);
       case "tasks.order":
         return ok({ revision: 0 });
       case "composer-preferences.read":

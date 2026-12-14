@@ -135,7 +135,7 @@ test("Platform SQLite 从 v9 增加头像关系，项目原件和空头像跨重
             )
             .get(),
         },
-        { version: 16, schema_sha256: schemaHash(platformSchemaSql) },
+        { version: 22, schema_sha256: schemaHash(platformSchemaSql) },
       );
       assert.deepEqual(
         {
@@ -231,7 +231,7 @@ test(
         )
       ).rows[0];
       assert.deepEqual(version, {
-        version: "16",
+        version: "22",
         schema_sha256: schemaHash(platformSchemaSql),
       });
       const project = (
@@ -334,7 +334,7 @@ test("Platform SQLite 从 v7 增加当前理解视图并保留项目", async () 
             version: number;
           }
         ).version,
-        16,
+        22,
       );
     } finally {
       migrated.close();
@@ -407,7 +407,7 @@ test(
       const result = await admin.query<{ version: string }>(
         `SELECT version FROM "${schema}".platform_schema_version`,
       );
-      assert.equal(Number(result.rows[0]?.version), 16);
+      assert.equal(Number(result.rows[0]?.version), 22);
     } finally {
       await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
       await admin.end();
@@ -467,7 +467,7 @@ test("Platform SQLite 从 v6 增加应用窗口关系并保留项目", async () 
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        16,
+        22,
       );
       assert.equal(
         (
@@ -749,7 +749,7 @@ test("Platform SQLite 从 v5 增加团队会话关系，不改已有项目", asy
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        16,
+        22,
       );
       assert.equal(
         (
@@ -1028,7 +1028,7 @@ test("Platform SQLite 从 v4 原位增加安装包索引，保留既有应用安
             version: number;
           }
         ).version,
-        16,
+        22,
       );
       assert.equal(
         (
@@ -1112,7 +1112,7 @@ test("Platform SQLite 从 v3 增加对象定位索引并保留目录数据", asy
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        16,
+        22,
       );
       assert.equal(
         (
@@ -1189,7 +1189,7 @@ test(
       const version = await admin.query(
         `SELECT version FROM "${schema}".platform_schema_version`,
       );
-      assert.equal(Number(version.rows[0].version), 16);
+      assert.equal(Number(version.rows[0].version), 22);
       const index = await admin.query(
         "SELECT count(*)::integer AS count FROM pg_indexes WHERE schemaname=$1 AND indexname='content_by_app_object'",
         [schema],
@@ -1262,7 +1262,7 @@ test("Platform SQLite 从已存在的 v1 库原位迁移栅栏表且保留项目
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        16,
+        22,
       );
       assert.equal(
         (
@@ -1338,7 +1338,7 @@ test("Platform SQLite 将已有目录迁入事务修订号", async () => {
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        16,
+        22,
       );
     } finally {
       upgraded.close();
@@ -1409,7 +1409,7 @@ async function exerciseNavigationVersion(store: PlatformStore) {
   assert.deepEqual(await version(), {
     projectIds: [],
     catalogVersion: 0,
-    revisions: { projects: 0, conversations: 0, tasks: 0, access: 0, channels: 0 },
+    revisions: { projects: 0, conversations: 0, tasks: 0, access: 0, channels: 0, content: 0 },
   });
   const personal = await store.ensurePersonalSpaces(alice);
   const afterOnboarding = await version();
@@ -1441,7 +1441,7 @@ async function exerciseNavigationVersion(store: PlatformStore) {
     {
       projectIds: [],
       catalogVersion: 0,
-      revisions: { projects: 0, conversations: 0, tasks: 0, access: 0, channels: 0 },
+      revisions: { projects: 0, conversations: 0, tasks: 0, access: 0, channels: 0, content: 0 },
     },
   );
 }
@@ -2719,7 +2719,7 @@ async function exerciseMessageRoute(store: PlatformStore) {
       conversationId: "route-project",
       targetActantId: "agent-one",
     }),
-    { sharedDefault: false },
+    { sharedDefault: false, contextMode: "shared" },
   );
   assert.deepEqual(
     await store.authorizeMessageRoute(alice, {
@@ -2727,7 +2727,7 @@ async function exerciseMessageRoute(store: PlatformStore) {
       conversationId: spaces.dialogueId,
       targetActantId: "agent-one",
     }),
-    { sharedDefault: true },
+    { sharedDefault: true, contextMode: "shared" },
   );
   assert.deepEqual(
     await store.authorizeMessageRoute(alice, {
@@ -2735,7 +2735,42 @@ async function exerciseMessageRoute(store: PlatformStore) {
       conversationId: spaces.dialogueId,
       targetActantId: "agent-one",
     }),
-    { sharedDefault: true },
+    { sharedDefault: true, contextMode: "shared" },
+  );
+  await store.createProject(alice, {
+    commandId: "create-isolated-route-project",
+    projectId: "isolated-route-project",
+    title: "独立上下文路由项目",
+    contextMode: "isolated",
+  });
+  assert.deepEqual(
+    await store.authorizeMessageRoute(alice, {
+      projectId: "isolated-route-project",
+      conversationId: "isolated-route-project",
+      targetActantId: "agent-one",
+    }),
+    { sharedDefault: false, contextMode: "isolated" },
+  );
+  await assert.rejects(
+    store.authorizeMessageRoute(alice, {
+      projectId: "isolated-route-project",
+      conversationId: spaces.dialogueId,
+      targetActantId: "agent-one",
+    }),
+    (error: unknown) =>
+      error instanceof PlatformStorageError &&
+      error.code === "forbidden" &&
+      /独立上下文/.test(error.message),
+  );
+  await assert.rejects(
+    store.authorizeConversationRead(alice, {
+      projectId: "isolated-route-project",
+      conversationId: spaces.dialogueId,
+    }),
+    (error: unknown) =>
+      error instanceof PlatformStorageError &&
+      error.code === "forbidden" &&
+      /独立上下文/.test(error.message),
   );
   await store.authorizeConversationRead(alice, {
     projectId: "route-project",
@@ -6184,15 +6219,85 @@ async function exerciseWorkRelations(store: PlatformStore) {
     ).map((row) => row.id),
     ["relations-link-second"],
   );
+  const crossRelationId = await store.linkWork(alice, {
+    ...first,
+    commandId: "relations-cross-project",
+    toId: "relations-other",
+  });
+  assert.equal(crossRelationId, "relations-cross-project");
+  const aliceCrossView = await store.listWorkRelations(alice, "relations-a");
+  assert.ok(aliceCrossView.some((row) => row.id === crossRelationId));
+  const aliceReverseView = await store.listWorkRelations(
+    alice,
+    "relations-other",
+  );
+  assert.ok(aliceReverseView.some((row) => row.id === crossRelationId));
+
+  // Grant Bob membership to relations-p1 only: Bob sees p1<->p1 edges, NEVER p1<->p2 cross-project edge, and cannot link into p2.
+  await store.reconcileOperatorMembers("tenant-a", [
+    {
+      principalId: "alice",
+      actantId: "alice",
+      projectIds: [],
+      enabled: true,
+    },
+    {
+      principalId: "bob",
+      actantId: "bob",
+      projectIds: ["relations-p1"],
+      enabled: true,
+    },
+  ]);
+  const bobView = await store.listWorkRelations(bob, "relations-a");
+  assert.ok(!bobView.some((row) => row.id === crossRelationId));
+  assert.equal(bobView.length, 2);
   await assert.rejects(
-    store.linkWork(alice, {
+    store.linkWork(bob, {
       ...first,
-      commandId: "relations-cross-project",
+      commandId: "bob-cross-project-forbidden",
       toId: "relations-other",
     }),
     (error: unknown) =>
-      error instanceof PlatformStorageError && error.code === "invalid",
+      error instanceof PlatformStorageError && error.code === "forbidden",
   );
+  await assert.rejects(
+    store.unlinkWork(bob, {
+      commandId: "bob-unlink-cross-forbidden",
+      relationId: crossRelationId,
+    }),
+    (error: unknown) =>
+      error instanceof PlatformStorageError && error.code === "forbidden",
+  );
+
+  // Alice can unlink the cross-project relation and idempotently replay unlinkWork.
+  assert.equal(
+    await store.unlinkWork(alice, {
+      commandId: "alice-unlink-cross",
+      relationId: crossRelationId,
+    }),
+    crossRelationId,
+  );
+  assert.equal(
+    await store.unlinkWork(alice, {
+      commandId: "alice-unlink-cross",
+      relationId: crossRelationId,
+    }),
+    crossRelationId,
+  );
+  assert.ok(
+    !(await store.listWorkRelations(alice, "relations-a")).some(
+      (row) => row.id === crossRelationId,
+    ),
+  );
+  await assert.rejects(
+    store.unlinkWork(alice, {
+      commandId: "unlink-missing",
+      relationId: "missing-relation",
+    }),
+    (error: unknown) =>
+      error instanceof PlatformStorageError && error.code === "not_found",
+  );
+
   await assert.rejects(
     store.listWorkRelations(alice, "relations-other", {
       expectedProjectId: "relations-p1",
@@ -6209,7 +6314,7 @@ async function exerciseWorkRelations(store: PlatformStore) {
     (error: unknown) =>
       error instanceof PlatformStorageError && error.code === "forbidden",
   );
-  await assert.rejects(store.listWorkRelations(bob, "relations-a"));
+  await assert.rejects(store.listWorkRelations(bob, "relations-other"));
 }
 
 test("Platform SQLite 关联对象：授权、幂等、分页和项目边界", async () => {

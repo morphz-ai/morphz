@@ -130,31 +130,43 @@ export function ExecutionDialog({
             >
               <ExecutionStatusIcon kind={status?.kind} size={18} />
             </span>
-            <div>
-              <small>{group.depth > 0 ? "子任务" : "主执行"}</small>
+            <div className="execution-thread-heading-body">
+              <div className="execution-thread-heading-top">
+                <small className="execution-thread-role">
+                  {group.depth > 0 ? "子任务" : "主执行"}
+                </small>
+                <span
+                  className="execution-thread-status"
+                  data-status={status?.kind}
+                  title={status?.label}
+                >
+                  {status?.label}
+                </span>
+              </div>
               <strong title={group.thread.title}>
                 {group.thread.title || (group.depth > 0 ? "子任务" : "本次执行")}
               </strong>
-              <small
-                title={executionModelDescription(group.thread.executionModel)}
-              >
-                {executionModelLabel(group.thread.executionModel)}
-              </small>
-              {group.thread.executionTarget && (
+              <div className="execution-thread-meta">
                 <small
-                  className="execution-thread-target"
-                  title={executionTargetDescription(
-                    group.thread.executionTarget,
-                  )}
+                  title={executionModelDescription(group.thread.executionModel)}
                 >
-                  <ExecutionTargetIcon target={group.thread.executionTarget} />
-                  <span>
-                    {executionTargetLabel(group.thread.executionTarget)}
-                  </span>
+                  {executionModelLabel(group.thread.executionModel)}
                 </small>
-              )}
+                {group.thread.executionTarget && (
+                  <small
+                    className="execution-thread-target"
+                    title={executionTargetDescription(
+                      group.thread.executionTarget,
+                    )}
+                  >
+                    <ExecutionTargetIcon target={group.thread.executionTarget} />
+                    <span>
+                      {executionTargetLabel(group.thread.executionTarget)}
+                    </span>
+                  </small>
+                )}
+              </div>
             </div>
-            <span className="execution-thread-status">{status?.label}</span>
           </header>
         )}
         {grouped && group.thread?.summary && (

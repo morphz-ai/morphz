@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { ApiConnectionEditor } from "./ApiConnectionEditor.js";
+import { CollectionSearch } from "./CollectionSearch.js";
 import { applicationCall } from "./application-transport.js";
 import { copyText } from "./clipboard-text.js";
 import { modelLabel } from "../../../packages/core/src/inference.js";
@@ -64,7 +65,7 @@ function AgentModelAccess({
         </small>
       </summary>
       <small className="muted">
-        Agent 可主动选择勾选的模型。委托子代理时，未指定模型就沿用本次请求的模型。
+        Agent 可主动选择勾选的模型。调用子智能体时，未指定模型就沿用本次请求的模型。
       </small>
       <div className="model-enabled-list" role="group" aria-label="Agent 可用模型">
         {Array.from(choices, ([id, label]) => (
@@ -490,14 +491,15 @@ export function ModelSettings({
               className="model-default-form"
             >
               {snapshot.catalog.options.length > 8 && (
-                <Input
+                <CollectionSearch
                   type="search"
-                  className="col-span-full"
-                  aria-label="筛选默认模型"
+                  className="col-span-full w-full"
+                  label="筛选默认模型"
+                  clearLabel="清除筛选"
                   placeholder="按名称或 ID 筛选模型…"
                   value={defaultFilter}
                   disabled={busy}
-                  onChange={(e) => setDefaultFilter(e.target.value)}
+                  onChange={setDefaultFilter}
                 />
               )}
               <Field>
@@ -962,13 +964,15 @@ export function ModelSettings({
                 {discovered.length > 0 && (
                   <div className="model-discovered-box">
                     {discovered.length > 8 && (
-                      <Input
+                      <CollectionSearch
                         type="search"
-                        aria-label="筛选读取到的模型"
+                        className="w-full"
+                        label="筛选读取到的模型"
+                        clearLabel="清除筛选"
                         placeholder="筛选读取到的模型…"
                         value={discoveredFilter}
                         disabled={busy}
-                        onChange={(e) => setDiscoveredFilter(e.target.value)}
+                        onChange={setDiscoveredFilter}
                       />
                     )}
                     <div
@@ -1270,13 +1274,15 @@ export function ModelSettings({
               <p>尚未读取模型，请点击「读取并测试」。</p>
             )}
             {account.models.length > 8 && (
-              <Input
+              <CollectionSearch
                 type="search"
-                aria-label="筛选账号模型"
+                className="w-full"
+                label="筛选账号模型"
+                clearLabel="清除筛选"
                 placeholder="筛选模型名称或 ID…"
                 value={accountModelFilter}
                 disabled={busy}
-                onChange={(e) => setAccountModelFilter(e.target.value)}
+                onChange={setAccountModelFilter}
               />
             )}
             <div className="model-enabled-list">

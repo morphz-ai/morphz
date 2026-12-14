@@ -37,7 +37,7 @@ test("原内容界面保存批注并在重开后从 Objects 原件恢复", async
   const openCreatedDocument = async () => {
     await page
       .getByRole("navigation", { name: "主导航" })
-      .getByRole("button", { name: "内容库", exact: true })
+      .getByRole("button", { name: "资料", exact: true })
       .click();
     // The catalog is paginated. Locate the newly created object through its
     // title filter rather than assuming it must be in the first 50 entries.
@@ -65,7 +65,7 @@ test("原内容界面保存批注并在重开后从 Objects 原件恢复", async
   await page.getByLabel("AI 输入内容").fill("这句要保留。");
   await page.getByRole("button", { name: "保存批注", exact: true }).click();
   await expect(
-    page.getByRole("complementary", { name: "对象批注" }),
+    page.getByRole("complementary", { name: "Morphz 信息" }),
   ).toContainText("这句要保留。");
   const notes = await page.request.get(
     `/api/platform/objects/${contentId}/annotations`,
@@ -77,9 +77,10 @@ test("原内容界面保存批注并在重开后从 Objects 原件恢复", async
   ).toBe("这句要保留。");
   await page.reload();
   await openCreatedDocument();
-  const reopen = page.getByRole("button", { name: "展开批注栏" });
-  if (await reopen.isVisible()) await reopen.click();
-  await expect(
-    page.getByRole("complementary", { name: "对象批注" }),
-  ).toContainText("这句要保留。");
+  const panel = page.getByRole("complementary", { name: "Morphz 信息" });
+  if (!(await panel.isVisible())) {
+    await page.getByRole("button", { name: "显示右侧栏", exact: true }).click();
+  }
+  await panel.getByRole("tab", { name: "批注", exact: true }).click();
+  await expect(panel).toContainText("这句要保留。");
 });

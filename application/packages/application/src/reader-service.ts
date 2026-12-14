@@ -22,6 +22,7 @@ import type { ReadingOcr } from "../../core/src/reader-ocr.js";
 import { parsePublication, safeReadingSection } from "./reader-import.js";
 import { extractPdf } from "./pdf.js";
 import { contentIdForAppObject } from "./content-id.js";
+import { buildPreviewExcerpt } from "./document-service.js";
 import { readerParserIdentity } from "./reader-parser-identity.js";
 
 /** Reader borrows an exact Objects original; it owns only the derived reading
@@ -342,6 +343,14 @@ export class ReaderService {
         kind: "publication",
         title,
         observedVersionRef: String(stored.revision),
+        authorKind: "imported",
+        previewExcerpt: buildPreviewExcerpt(
+          sections
+            .slice(0, 3)
+            .map((section) => section.text)
+            .join("\n"),
+        ),
+        byteLength: stored.byteLength,
       },
     );
     await this.reader.markDirectoryProjected(identity.tenantId, receiptId);
@@ -353,11 +362,39 @@ export class ReaderService {
     };
   }
 
+  private async trySource(
+    actor: PlatformActor,
+    contentId: string,
+    revision: number,
+    operation: "read" | "write" = "read",
+  ) {
+    return this.resolveSource(actor, contentId, revision, operation, false);
+  }
+
   private async source(
     actor: PlatformActor,
     contentId: string,
     revision: number,
     operation: "read" | "write" = "read",
+  ) {
+    const resolved = await this.resolveSource(
+      actor,
+      contentId,
+      revision,
+      operation,
+      true,
+    );
+    if (!resolved)
+      throw new Error("阅读来源导出后未绑定成功。");
+    return resolved;
+  }
+
+  private async resolveSource(
+    actor: PlatformActor,
+    contentId: string,
+    revision: number,
+    operation: "read" | "write",
+    createIfMissing: boolean,
   ) {
     if (!Number.isSafeInteger(revision) || revision < 1)
       throw new Error("阅读原件版本无效。");
@@ -398,6 +435,7 @@ export class ReaderService {
       if (!binding.present)
         throw new Error("阅读书籍原件缺少派生阅读数据。");
     } else if (!binding.present) {
+      if (!createIfMissing) return null;
       const version = await this.objects.readDocument({
         credential: actor.credential,
         objectId: original.objectId,
@@ -925,7 +963,8 @@ export class ReaderService {
       after?: string;
     } = {},
   ) {
-    const source = await this.source(actor, contentId, revision);
+    const source = await this.trySource(actor, contentId, revision);
+    if (!source) return { marks: [], hasMore: false, nextCursor: null };
     return this.reader.listMarks({
       ...source,
       deleted,
@@ -982,6 +1021,88 @@ export class ReaderService {
       action,
     });
   }
+
+  searchBookChunks(request: {
+    tenantId: string;
+    allowedBookIds: string[];
+    query: string;
+    limit?: number;
+  }) {
+    return this.reader.searchBookChunks(request);
+  }
+
+  setBookArchived(tenantId: string, bookId: string, archivedAt: string | null) {
+    return this.reader.setBookArchived(tenantId, bookId, archivedAt);
+  }
+
+  purgeExternalObject(
+    tenantId: string,
+    sourceInstanceId: string,
+    sourceObjectId: string,
+  ) {
+    return this.reader.purgeExternalObject(
+      tenantId,
+      sourceInstanceId,
+      sourceObjectId,
+    );
+  }
+
+  async purgeBook(
+    _actor: PlatformActor,
+    tenantId: string,
+    bookId: string,
+    commandId: string,
+  ): Promise<{ freedBytes: number }> {
+    const refs = await this.reader.purgeBook(tenantId, bookId);
+    const maxByArtifact = new Map<
+      string,
+      { revision: number; objectRef: string; byteLength: number }
+    >();
+    for (const ref of refs) {
+      if (ref.providerId !== this.originalStoreId) continue;
+      const existing = maxByArtifact.get(ref.objectRef);
+      if (!existing || ref.revision > existing.revision) {
+        maxByArtifact.set(ref.objectRef, {
+          revision: ref.revision,
+          objectRef: ref.objectRef,
+          byteLength: ref.byteLength,
+        });
+      }
+    }
+    if (!maxByArtifact.size) return { freedBytes: 0 };
+    const deletedIds: string[] = [];
+    for (const item of maxByArtifact.values()) {
+      const perCommand = createHash("sha256")
+        .update(`${commandId}\0${item.objectRef}`)
+        .digest("hex")
+        .slice(0, 40);
+      try {
+        await this.originalStore.deleteForTenantPurge({
+          tenantId,
+          commandId: `purge_${perCommand}`,
+          artifactId: item.objectRef,
+          baseRevision: item.revision,
+        });
+        deletedIds.push(item.objectRef);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        if (message.includes("不存在") || message.includes("基准版本冲突")) {
+          deletedIds.push(item.objectRef);
+          continue;
+        }
+        throw error;
+      }
+    }
+    const uniqueDeleted = [...new Set(deletedIds)];
+    if (!uniqueDeleted.length) return { freedBytes: 0 };
+    let freedBytes = 0;
+    for (let i = 0; i < uniqueDeleted.length; i += 50) {
+      const chunk = uniqueDeleted.slice(i, i + 50);
+      const purged = await this.originalStore.purgeDeletedArtifacts(chunk);
+      freedBytes += purged.freedBytes;
+    }
+    return { freedBytes };
+  }
 }
 
 /** Re-project only Reader commits whose Platform directory update was
@@ -1001,8 +1122,23 @@ export async function projectPendingReaderDirectory(request: {
   );
   let projected = 0;
   const unresolved: string[] = [];
+  const bookIds = events.map((e) => e.bookId);
+  const metadataByBook = new Map<
+    string,
+    { previewText: string; byteLength: number }
+  >();
+  for (let i = 0; i < bookIds.length; i += 50) {
+    const chunk = bookIds.slice(i, i + 50);
+    const chunkMap = await request.reader.readBooksMetadataBatch(
+      request.tenantId,
+      chunk,
+    );
+    for (const [id, info] of chunkMap) metadataByBook.set(id, info);
+  }
   for (const event of events) {
     try {
+      const meta = metadataByBook.get(event.bookId);
+      const previewExcerpt = meta ? buildPreviewExcerpt(meta.previewText) : undefined;
       await request.platform.recordCommittedContent(
         {
           tenantId: request.tenantId,
@@ -1019,6 +1155,11 @@ export async function projectPendingReaderDirectory(request: {
           kind: "publication",
           title: event.title,
           observedVersionRef: event.versionRef,
+          authorKind: "imported",
+          ...(previewExcerpt !== undefined ? { previewExcerpt } : {}),
+          ...(meta?.byteLength !== undefined
+            ? { byteLength: meta.byteLength }
+            : {}),
         },
       );
       await request.reader.markDirectoryProjected(

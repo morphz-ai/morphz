@@ -35,6 +35,7 @@ import { WebSearch } from "./web-search.js";
 import { platformObjectsAuthority } from "./document-service.js";
 import { platformScriptStudioAuthority } from "./script-production-service.js";
 import { recoverEmbeddedDirectory } from "./directory-recovery.js";
+import { backfillHistoricalContentMetadata } from "./content-metadata-backfill.js";
 import type { IdentityCenter } from "./identity.js";
 import type { RuntimeBridge } from "./runtime.js";
 import type { LocalFiles } from "./local-files.js";
@@ -146,6 +147,7 @@ export function postgresApplicationInstanceIds(
     reader: identity("reader", "reader"),
     browser: identity("browser", "browser"),
     terminal: identity("terminal", "terminal"),
+    writing: identity("writing", "writing"),
   };
 }
 
@@ -840,6 +842,7 @@ export async function openApplicationDomainsHost(
       : null;
     registeredRoutes = {
       terminal: `runtime:${instanceIds.terminal}`,
+      writing: `objects:${instanceIds.writing}`,
       objects: privateBindings
         ? `postgres:${instanceIds.objects}:${privateBindings.objects}`
         : `embedded:${instanceIds.objects}`,
@@ -894,6 +897,15 @@ export async function openApplicationDomainsHost(
       routeKind: "service",
       routeRef: `runtime:${instanceIds.terminal}`,
     });
+    // Writing originals live in morphz.objects as documents, not another private
+    // database. This stable instance supplies the builtin view and project link route.
+    await platform.registerApplication(tenantId, {
+      appId: "morphz.writing",
+      installationId: "install_morphz_writing",
+      instanceId: instanceIds.writing,
+      routeKind: "service",
+      routeRef: `objects:${instanceIds.writing}`,
+    });
     await recoverEmbeddedDirectory({
       tenantId,
       platform,
@@ -905,6 +917,14 @@ export async function openApplicationDomainsHost(
       readerInstanceId: instanceIds.reader,
     });
     await identity?.reconcileCurrentMemberships();
+    const metadataBackfillAbort = new AbortController();
+    const metadataBackfillTask = backfillHistoricalContentMetadata({
+      tenantId,
+      platform,
+      objects,
+      reader,
+      signal: metadataBackfillAbort.signal,
+    }).catch(() => undefined);
     const contentObjects = objects;
     const contentStudio = studio;
     const contentBrowser = browser;
@@ -1461,6 +1481,15 @@ export async function openApplicationDomainsHost(
       bindRuntime(runtime: RuntimeBridge, localFiles?: LocalFiles) {
         work.bindRetirementRuntime(runtime);
         runtime.bindMessageAttachments(contentMessageAttachments);
+        void platform
+          .listIsolatedProjectIds(tenantId)
+          .then((ids) => {
+            if (ids.length)
+              runtime.syncProjectContextModes(
+                ids.map((id) => [id, "isolated"] as const),
+              );
+          })
+          .catch(() => {});
         runtime.bindSessionTitleResolver((targets) =>
           platform.resolveSessionDisplayTitles(tenantId, targets),
         );
@@ -1690,18 +1719,23 @@ export async function openApplicationDomainsHost(
                 source.author,
               );
           }
+          if (route.contextMode)
+            runtime.setProjectContextMode(source.projectId, route.contextMode);
           return route;
         }, localFiles);
-        runtime.bindPlatformReadAuthority((scope, access) =>
-          human.withSession(
+        runtime.bindPlatformReadAuthority(async (scope, access) => {
+          const grant = await human.withSession(
             access,
             () => {},
             (actor) => platform.authorizeConversationRead(actor, scope),
-          ),
-        );
+          );
+          if (grant.contextMode)
+            runtime.setProjectContextMode(scope.projectId, grant.contextMode);
+          return grant;
+        });
         if (options.recoverHostedRuntimeSessions)
-          runtime.bindPlatformSessionCandidates?.((access, projectIds) =>
-            human.withSession(
+          runtime.bindPlatformSessionCandidates?.(async (access, projectIds) => {
+            const rows = await human.withSession(
               access,
               () => {},
               (actor) =>
@@ -1709,8 +1743,12 @@ export async function openApplicationDomainsHost(
                   projectIds,
                   limit: 40,
                 }),
-            ),
-          );
+            );
+            runtime.syncProjectContextModes(
+              rows.map((row) => [row.projectId, row.contextMode] as const),
+            );
+            return rows;
+          });
         const authority = agentFor(runtime);
         runtime.bindPlatformAgentScope((route, allowDelegatedReader) =>
           authority.withInvocation(
@@ -1749,6 +1787,10 @@ export async function openApplicationDomainsHost(
               access,
               () => {},
               (actor) => platform.getProject(actor, admission.projectId),
+            );
+            runtime.setProjectContextMode(
+              admission.projectId,
+              project.context_mode === "isolated" ? "isolated" : "shared",
             );
             const agent = await remaining.resolveProjectAgent({ tenantId });
             if (
@@ -1868,6 +1910,8 @@ export async function openApplicationDomainsHost(
         }
       },
       async close() {
+        metadataBackfillAbort.abort();
+        await metadataBackfillTask;
         await cognitiveHost?.close();
         await activeAgent?.channels.stop();
         await activeAgent?.dispatcher.stop();

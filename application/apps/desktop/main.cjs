@@ -1387,23 +1387,27 @@ else {
           requireMain(event);
           if (
             !host ||
-            ![projectId, conversationId].every(
-              (value) =>
-                typeof value === "string" &&
-                /^[a-zA-Z0-9_-]{1,100}$/.test(value),
-            )
+            typeof projectId !== "string" ||
+            !/^[a-zA-Z0-9_-]{1,100}$/.test(projectId) ||
+            (conversationId !== null &&
+              conversationId !== undefined &&
+              (typeof conversationId !== "string" ||
+                !/^[a-zA-Z0-9_-]{1,100}$/.test(conversationId)))
           )
             throw new Error("目录授权范围无效。");
+          const scopeParams = conversationId
+            ? { projectId, conversationId }
+            : { projectId };
           const before = await application.call("platform.bootstrap");
-          await application.call(
-            "directories.scope",
-            { projectId, conversationId },
-            { identityGeneration: before.csrfToken },
-          );
+          await application.call("directories.scope", scopeParams, {
+            identityGeneration: before.csrfToken,
+          });
           const result = await dialog.showOpenDialog(window, {
-            title: "授权 Agent 读写目录",
+            title: conversationId ? "授权 Agent 读写目录" : "添加项目默认读写目录",
             buttonLabel: "允许读写",
-            message: "此对话在本机执行时，Agent 可在所选目录读写文件和运行命令。可随时撤销。",
+            message: conversationId
+              ? "此对话在本机执行时，Agent 可在所选目录读写文件和运行命令。可随时撤销。"
+              : "项目内的对话在本机执行时，Agent 可在所选目录读写文件和运行命令。可从项目概览移除。",
             properties: ["openDirectory", "multiSelections"],
           });
           requireMain(event);
@@ -1414,16 +1418,18 @@ else {
             current.principalId !== before.principalId
           )
             throw new Error("身份已切换，请重新授权目录。");
-          await application.call(
-            "directories.scope",
-            { projectId, conversationId },
-            { identityGeneration: current.csrfToken },
-          );
+          await application.call("directories.scope", scopeParams, {
+            identityGeneration: current.csrfToken,
+          });
+          const access = {
+            principalId: current.principalId,
+            actantId: current.actantId,
+          };
           return host.localFiles.selectDirectories(
             result.filePaths,
             projectId,
-            conversationId,
-            { principalId: current.principalId, actantId: current.actantId },
+            conversationId ?? undefined,
+            access,
           );
         },
       );

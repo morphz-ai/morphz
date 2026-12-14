@@ -5,15 +5,35 @@ import {
   type ObjectsByteReference,
   type DocumentCommit,
 } from "../../objects/src/store.js";
-import type { InteractiveContent } from "../../core/src/interactive.js";
+import {
+  interactiveText,
+  type InteractiveContent,
+  type InteractiveRowOperation,
+} from "../../core/src/interactive.js";
 import type { DocumentRevisionBody } from "../../core/src/document-edits.js";
-import type { InteractiveRowOperation } from "../../core/src/interactive.js";
 import {
   PlatformStore,
   type ApplicationProviderRoute,
   type PlatformActor,
 } from "../../platform/src/store.js";
 import { contentIdForAppObject } from "./content-id.js";
+
+export function buildPreviewExcerpt(text: string): string | null {
+  if (!text) return null;
+  const cleaned = text
+    .replace(/```[\s\S]*?```/g, (block) =>
+      block.replace(/^```[^\n]*\n?/, "").replace(/\n?```$/, ""),
+    )
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return null;
+  const chars = [...cleaned];
+  if (chars.length <= 160) return cleaned;
+  return `${chars.slice(0, 159).join("")}…`;
+}
 
 const stableId = (prefix: string, values: string[]) =>
   `${prefix}_${createHash("sha256")
@@ -106,6 +126,10 @@ async function commitCreatedObject(request: {
   instanceId: string;
   kind: "document" | "image" | "interactive";
   original: DocumentCommit;
+  authorKind?: "human" | "agent" | "imported";
+  previewExcerpt?: string | null;
+  byteLength?: number;
+  sourceAppId?: string;
 }) {
   const { actor, instanceId, kind, objects, original, platform } = request;
   const contentId = contentIdForAppObject(
@@ -129,6 +153,18 @@ async function commitCreatedObject(request: {
       kind,
       title: original.title,
       observedVersionRef: original.versionRef,
+      ...(request.authorKind !== undefined
+        ? { authorKind: request.authorKind }
+        : {}),
+      ...(request.previewExcerpt !== undefined
+        ? { previewExcerpt: request.previewExcerpt }
+        : {}),
+      ...(request.byteLength !== undefined
+        ? { byteLength: request.byteLength }
+        : {}),
+      ...(request.sourceAppId !== undefined
+        ? { sourceAppId: request.sourceAppId }
+        : {}),
     },
   );
   await objects.markDirectoryProjected(original.tenantId, original.eventId);
@@ -142,6 +178,9 @@ async function commitRevisedObject(request: {
   instanceId: string;
   kind: "document" | "image" | "interactive";
   original: DocumentCommit;
+  previewExcerpt?: string | null;
+  byteLength?: number;
+  sourceAppId?: string;
 }) {
   const { actor, instanceId, kind, objects, original, platform } = request;
   if (!original.contentId || !original.expectedCatalogRevision)
@@ -171,6 +210,15 @@ async function commitRevisedObject(request: {
       expectedCatalogRevision: original.expectedCatalogRevision,
       title: original.title,
       observedVersionRef: original.versionRef,
+      ...(request.previewExcerpt !== undefined
+        ? { previewExcerpt: request.previewExcerpt }
+        : {}),
+      ...(request.byteLength !== undefined
+        ? { byteLength: request.byteLength }
+        : {}),
+      ...(request.sourceAppId !== undefined
+        ? { sourceAppId: request.sourceAppId }
+        : {}),
     },
   );
   await objects.markDirectoryProjected(original.tenantId, original.eventId);
@@ -192,6 +240,7 @@ export async function createDocument(request: {
   title: string;
   markdown: string;
   relativePath?: string;
+  sourceAppId?: string;
 }) {
   const original = await request.objects.createDocument({
     credential: request.actor.credential,
@@ -201,8 +250,17 @@ export async function createDocument(request: {
     title: request.title,
     markdown: request.markdown,
     ...(request.relativePath ? { relativePath: request.relativePath } : {}),
+    ...(request.sourceAppId ? { sourceAppId: request.sourceAppId } : {}),
   });
-  return commitCreatedObject({ ...request, kind: "document", original });
+  return commitCreatedObject({
+    ...request,
+    kind: "document",
+    original,
+    ...(request.relativePath ? { authorKind: "imported" as const } : {}),
+    previewExcerpt: buildPreviewExcerpt(request.markdown),
+    byteLength: Buffer.byteLength(request.markdown, "utf8"),
+    ...(request.sourceAppId ? { sourceAppId: request.sourceAppId } : {}),
+  });
 }
 
 export async function createImage(request: {
@@ -217,6 +275,7 @@ export async function createImage(request: {
   assetId: string;
   alt: string;
   reference: ObjectsByteReference;
+  authorKind?: "human" | "agent" | "imported";
 }) {
   const original = await request.objects.createImage({
     credential: request.actor.credential,
@@ -228,7 +287,13 @@ export async function createImage(request: {
     alt: request.alt,
     reference: request.reference,
   });
-  return commitCreatedObject({ ...request, kind: "image", original });
+  return commitCreatedObject({
+    ...request,
+    kind: "image",
+    original,
+    previewExcerpt: buildPreviewExcerpt(request.alt),
+    byteLength: request.reference.byteLength,
+  });
 }
 
 export async function createInteractive(request: {
@@ -250,7 +315,13 @@ export async function createInteractive(request: {
     title: request.title,
     content: request.content,
   });
-  return commitCreatedObject({ ...request, kind: "interactive", original });
+  return commitCreatedObject({
+    ...request,
+    kind: "interactive",
+    original,
+    previewExcerpt: buildPreviewExcerpt(interactiveText(request.content)),
+    byteLength: Buffer.byteLength(JSON.stringify(request.content), "utf8"),
+  });
 }
 
 export async function reviseDocument(
@@ -273,7 +344,23 @@ export async function reviseDocument(
     markdown: request.markdown,
     edits: request.edits,
   });
-  return commitRevisedObject({ ...request, kind: "document", original });
+  const previewExcerpt =
+    request.markdown !== undefined
+      ? buildPreviewExcerpt(request.markdown)
+      : original.previewText !== undefined
+        ? buildPreviewExcerpt(original.previewText)
+        : undefined;
+  const byteLength =
+    request.markdown !== undefined
+      ? Buffer.byteLength(request.markdown, "utf8")
+      : original.byteLength;
+  return commitRevisedObject({
+    ...request,
+    kind: "document",
+    original,
+    ...(previewExcerpt !== undefined ? { previewExcerpt } : {}),
+    ...(byteLength !== undefined ? { byteLength } : {}),
+  });
 }
 
 export async function reviseImage(request: {
@@ -299,7 +386,13 @@ export async function reviseImage(request: {
     alt: request.alt,
     reference: request.reference,
   });
-  return commitRevisedObject({ ...request, kind: "image", original });
+  return commitRevisedObject({
+    ...request,
+    kind: "image",
+    original,
+    previewExcerpt: buildPreviewExcerpt(request.alt),
+    byteLength: request.reference.byteLength,
+  });
 }
 
 export async function reviseInteractive(request: {
@@ -321,7 +414,13 @@ export async function reviseInteractive(request: {
     title: request.title,
     content: request.content,
   });
-  return commitRevisedObject({ ...request, kind: "interactive", original });
+  return commitRevisedObject({
+    ...request,
+    kind: "interactive",
+    original,
+    previewExcerpt: buildPreviewExcerpt(interactiveText(request.content)),
+    byteLength: Buffer.byteLength(JSON.stringify(request.content), "utf8"),
+  });
 }
 
 export async function patchInteractiveRows(request: {
@@ -341,7 +440,17 @@ export async function patchInteractiveRows(request: {
     expectedRevision: request.expectedRevision,
     operations: request.operations,
   });
-  return commitRevisedObject({ ...request, kind: "interactive", original });
+  return commitRevisedObject({
+    ...request,
+    kind: "interactive",
+    original,
+    ...(original.previewText !== undefined
+      ? { previewExcerpt: buildPreviewExcerpt(original.previewText) }
+      : {}),
+    ...(original.byteLength !== undefined
+      ? { byteLength: original.byteLength }
+      : {}),
+  });
 }
 
 export async function renameObject(request: {
@@ -393,6 +502,7 @@ export async function renameObject(request: {
       expectedCatalogRevision: original.expectedCatalogRevision,
       title: original.title,
       observedVersionRef: original.versionRef,
+      preserveUpdatedAt: true,
     },
   );
   await request.objects.markDirectoryProjected(
@@ -420,8 +530,24 @@ export async function projectPendingDocumentDirectory(request: {
   );
   let projected = 0;
   const unresolved: string[] = [];
+  const objectIds = events.map((event) => event.objectId);
+  const metadataByObject = new Map<
+    string,
+    { previewText: string; byteLength: number }
+  >();
+  for (let i = 0; i < objectIds.length; i += 50) {
+    const chunk = objectIds.slice(i, i + 50);
+    const chunkMap = await request.objects.readObjectsMetadataBatch(
+      request.tenantId,
+      chunk,
+    );
+    for (const [id, info] of chunkMap) metadataByObject.set(id, info);
+  }
   for (const event of events) {
     try {
+      const meta = metadataByObject.get(event.objectId);
+      const previewExcerpt = meta ? buildPreviewExcerpt(meta.previewText) : undefined;
+      const byteLength = meta?.byteLength;
       const origin = {
         tenantId: request.tenantId,
         principalId: event.principalId,
@@ -445,6 +571,9 @@ export async function projectPendingDocumentDirectory(request: {
           kind: event.eventKind.slice(0, -".created".length),
           title: event.title,
           observedVersionRef: event.versionRef,
+          ...(previewExcerpt !== undefined ? { previewExcerpt } : {}),
+          ...(byteLength !== undefined ? { byteLength } : {}),
+          ...(event.sourceAppId ? { sourceAppId: event.sourceAppId } : {}),
         });
       } else if (
         [
@@ -467,6 +596,9 @@ export async function projectPendingDocumentDirectory(request: {
           previousVersionRef: String(revision - 1),
           title: event.title,
           observedVersionRef: event.versionRef,
+          ...(previewExcerpt !== undefined ? { previewExcerpt } : {}),
+          ...(byteLength !== undefined ? { byteLength } : {}),
+          ...(event.sourceAppId ? { sourceAppId: event.sourceAppId } : {}),
         });
       } else {
         unresolved.push(event.eventId);

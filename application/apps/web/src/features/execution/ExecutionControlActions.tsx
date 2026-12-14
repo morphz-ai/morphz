@@ -211,7 +211,7 @@ function DelegationCancellationConfirmation({
       </DialogHeader>
       <DialogBody>
         <DialogDescription>
-          停止这次委派及其下属子智能体。已完成的操作会保留。
+          停止此子智能体及其下属子智能体。已完成的操作会保留。
         </DialogDescription>
         {error && <FieldError>{error}</FieldError>}
       </DialogBody>

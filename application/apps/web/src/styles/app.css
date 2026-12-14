@@ -34,6 +34,7 @@
 
   --color-ink: var(--studio-ink);
   --color-ink-secondary: var(--studio-ink-secondary);
+  --color-ink-tertiary: var(--studio-muted);
   --color-brand: var(--studio-accent);
   --color-brand-strong: var(--studio-accent-strong);
   --color-brand-soft: var(--studio-accent-soft);
@@ -229,8 +230,8 @@
     outline-offset: 2px;
   }
 
-  .app :is(input, textarea, select):focus,
-  .connection-screen input:focus {
+  .app :is(input, textarea, select):focus-visible,
+  .connection-screen input:focus-visible {
     outline: 2px solid var(--studio-accent);
     outline-offset: 2px;
   }
@@ -257,6 +258,83 @@
   }
 }
 
+@layer components {
+  .ui-checkbox {
+    position: relative;
+    display: inline-grid;
+    place-content: center;
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    min-width: 16px;
+    min-height: 16px;
+    margin: 0;
+    padding: 0;
+    border-radius: 5px;
+    border: 1px solid var(--studio-border-strong);
+    background: color-mix(in oklab, var(--studio-control-fill) 52%, transparent);
+    box-shadow: var(--studio-elevation-small);
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      box-shadow 140ms ease;
+    vertical-align: middle;
+  }
+
+  .ui-checkbox:hover:not(:disabled, :checked, :indeterminate) {
+    border-color: color-mix(in oklab, var(--studio-ink) 32%, transparent);
+    background: color-mix(in oklab, var(--studio-control-fill) 78%, transparent);
+  }
+
+  .ui-checkbox:checked,
+  .ui-checkbox:indeterminate {
+    border-color: var(--studio-accent);
+    background: var(--studio-accent);
+  }
+
+  .ui-checkbox::before {
+    content: "";
+    width: 10px;
+    height: 10px;
+    opacity: 0;
+    transform: scale(0.8);
+    transition:
+      opacity 120ms ease,
+      transform 120ms ease;
+    background-color: var(--studio-on-accent);
+  }
+
+  .ui-checkbox:checked::before {
+    opacity: 1;
+    transform: scale(1);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' d='M2.4 6.3 4.9 8.8 9.6 3.5'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' d='M2.4 6.3 4.9 8.8 9.6 3.5'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+  }
+
+  .ui-checkbox:indeterminate::before {
+    opacity: 1;
+    transform: scale(1);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' d='M2.5 6h7'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' d='M2.5 6h7'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+  }
+
+  @media (forced-colors: active) {
+    .ui-checkbox {
+      -webkit-appearance: auto;
+      appearance: auto;
+    }
+
+    .ui-checkbox::before {
+      display: none;
+    }
+  }
+}
+
 @keyframes ui-spin {
   to {
     transform: rotate(360deg);
@@ -270,9 +348,12 @@
 /* Pointer focus suppression must beat @layer components focus-visible rings */
 :root[data-ui-focus="pointer"]
   :is(.app, .startup, .connection-screen, .selection-actions, .reader-selection)
-  :is(button, a, summary, select, [tabindex]):not(input, textarea):focus,
+  :is(button, a, summary, select, [tabindex], [role="button"], [role="tab"], [role="menuitem"], [role="option"]):not(input, textarea):focus,
 :root[data-ui-focus="pointer"]
   :is(.app, .startup, .connection-screen)
-  input:is([type="checkbox"], [type="radio"], [type="range"]):focus {
+  input:is([type="checkbox"], [type="radio"], [type="range"]):focus,
+:root[data-ui-focus="pointer"]
+  .app
+  :is(.library-select-pill:has(:focus-visible), [data-slot="switch"] > span) {
   outline: none;
 }

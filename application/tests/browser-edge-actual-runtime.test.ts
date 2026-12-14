@@ -520,7 +520,7 @@ test(
       };
       await drop("dragenter");
       await expect(
-        page.getByText("供 AI 读取本地文件或文件夹", { exact: true }),
+        page.getByText("访问本地文件或文件夹", { exact: true }),
       ).toBeVisible();
       await expect(page.getByText("上传到会话", { exact: true })).toBeVisible();
       await expect(
@@ -1965,7 +1965,7 @@ test(
         await plus.click();
         const chosen = page.waitForEvent("filechooser");
         await page
-          .getByRole("button", { name: "供 AI 读取本地文件", exact: true })
+          .getByRole("button", { name: "访问本地文件", exact: true })
           .click();
         await (await chosen).setFiles(path);
       }

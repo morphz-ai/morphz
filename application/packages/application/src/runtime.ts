@@ -796,6 +796,7 @@ function platformSourceFromRuntimeRoot(
 type PlatformReadGrant = {
   personalDefault: boolean;
   projectIds: string[];
+  contextMode?: "shared" | "isolated";
 };
 type PlatformInputTarget = Omit<
   PlatformInputSource,
@@ -4442,14 +4443,31 @@ export class RuntimeBridge {
       lifecycles,
     };
   }
+  private projectContextModes = new Map<string, "shared" | "isolated">();
+  setProjectContextMode(
+    projectId: string,
+    contextMode: "shared" | "isolated",
+  ) {
+    if (contextMode === "isolated")
+      this.projectContextModes.set(projectId, "isolated");
+    else this.projectContextModes.delete(projectId);
+  }
+  syncProjectContextModes(
+    entries: ReadonlyArray<readonly [string, "shared" | "isolated"]>,
+  ) {
+    for (const [projectId, mode] of entries)
+      this.setProjectContextMode(projectId, mode);
+  }
   private contextId(projectId: string) {
-    return (
-      `mw-context-${this.config.namespace}` +
-      (this.teamIdentity
-        ? "-" +
-          createHash("sha256").update(projectId).digest("hex").slice(0, 24)
-        : "")
-    );
+    const hash = createHash("sha256")
+      .update(projectId)
+      .digest("hex")
+      .slice(0, 24);
+    if (this.teamIdentity)
+      return `mw-context-${this.config.namespace}-${hash}`;
+    if (this.projectContextModes.get(projectId) === "isolated")
+      return `morphz-context-${this.config.namespace}-${hash}`;
+    return `mw-context-${this.config.namespace}`;
   }
   readonly modelSettings = new RuntimeModelSettings(
     () => this.config,
@@ -4532,7 +4550,21 @@ export class RuntimeBridge {
   // Keys bind the Runtime, actor, Context and exact registered Session domain.
   private activitySnapshotCache = new Map<
     string,
-    { active?: unknown; history?: unknown }
+    {
+      active?: unknown;
+      history?: unknown;
+      historyExpanded?: boolean;
+      historyLastPageFull?: boolean;
+      historyFrontier?: {
+        has_more_threads: boolean;
+        next_history_cursor: string | null;
+      };
+      historyObjectivesExpanded?: boolean;
+      historyObjectivesFrontier?: {
+        has_more_objectives?: boolean;
+        next_objective_cursor: string | null;
+      };
+    }
   >();
   private activityHistoryDirty = new Map<string, number>();
   private activityHistoryVersion = 0;
@@ -4834,7 +4866,7 @@ export class RuntimeBridge {
   private directorySelections?: LocalFiles;
   private authorizePlatformInput?: (
     source: PlatformInputTarget,
-  ) => Promise<{ sharedDefault: boolean }>;
+  ) => Promise<{ sharedDefault: boolean; contextMode?: "shared" | "isolated" }>;
   private authorizePlatformRead?: (
     scope: { projectId: string; conversationId: string },
     access: AccessContext,
@@ -4847,6 +4879,7 @@ export class RuntimeBridge {
       projectId: string;
       conversationId: string;
       sharedDefault: boolean;
+      contextMode?: "shared" | "isolated";
     }>
   >;
   private needsInitialSessionHydration = false;
@@ -4868,8 +4901,7 @@ export class RuntimeBridge {
       totalActiveFrames: number;
       protectedCount: number;
       retiringCount: number;
-      coolingCount: number;
-      retiredCount: number;
+      retiredFrameCount: number;
       messageObservations: number;
       otherObservations: number;
       totalRelations: number;
@@ -5003,7 +5035,7 @@ export class RuntimeBridge {
   bindPlatformInputAuthority(
     authorize?: (
       source: PlatformInputTarget,
-    ) => Promise<{ sharedDefault: boolean }>,
+    ) => Promise<{ sharedDefault: boolean; contextMode?: "shared" | "isolated" }>,
     directorySelections?: LocalFiles,
   ) {
     this.authorizePlatformInput = authorize;
@@ -5086,6 +5118,7 @@ export class RuntimeBridge {
         projectId: string;
         conversationId: string;
         sharedDefault: boolean;
+        contextMode?: "shared" | "isolated";
       }>
     >,
   ) {
@@ -7432,7 +7465,8 @@ export class RuntimeBridge {
     revision: number,
   ) {
     await this.toolScope(route);
-    const frameId = `mw-public-${scope.projectId}`;
+    const preferredFrameId = `morphz-public-${scope.projectId}`;
+    const legacyFrameId = `mw-public-${scope.projectId}`;
     const view = z
       .object({
         context_id: z.literal(route.context_id),
@@ -7455,7 +7489,10 @@ export class RuntimeBridge {
           `/api/sessions/${route.session_id}/context`,
         ),
       );
-    const frame = view.state.frames.find((f) => f.id === frameId);
+    const frame =
+      view.state.frames.find((f) => f.id === preferredFrameId) ??
+      view.state.frames.find((f) => f.id === legacyFrameId);
+    const frameId = frame?.id ?? preferredFrameId;
     if (
       !frame ||
       frame.revision !== revision ||
@@ -8505,7 +8542,12 @@ export class RuntimeBridge {
     access: AccessContext,
     inputId: string,
     assetId: string,
-  ): Promise<{ mime: string; bytes: Buffer } | null> {
+  ): Promise<{
+    mime: string;
+    bytes: Buffer;
+    name: string;
+    sha256: string;
+  } | null> {
     if (
       !/^[a-zA-Z0-9_-]{1,200}$/.test(inputId) ||
       !/^[a-f0-9]{64}$/.test(assetId)
@@ -8597,7 +8639,11 @@ export class RuntimeBridge {
       !this.platformSourceReadable(source, scope, access, current)
     )
       throw new DomainError("forbidden", "消息附件授权已变化。");
-    return value;
+    return {
+      ...value,
+      name: attachment.name,
+      sha256: attachment.sha256,
+    };
   }
 
   /** Platform checks the current reader. An exact input root attributes each
@@ -10888,7 +10934,7 @@ export class RuntimeBridge {
       }
       this.activityRootRoutes.delete(key);
       this.activityRootRoutes.set(key, { checkedAt: Date.now(), route });
-      while (this.activityRootRoutes.size > 400)
+      while (this.activityRootRoutes.size > 600)
         this.activityRootRoutes.delete(
           this.activityRootRoutes.keys().next().value!,
         );
@@ -11060,6 +11106,89 @@ export class RuntimeBridge {
           }),
         ),
       });
+      const MAX_RETAINED_HISTORY_THREADS = 500;
+      const MAX_RETAINED_HISTORY_OBJECTIVES = 500;
+      const TERMINAL_LIFECYCLES = new Set([
+        "completed",
+        "failed",
+        "cancelled",
+      ]);
+      const parseSnapshotTime = (stamp: string | undefined) => {
+        if (!stamp) return Number.NEGATIVE_INFINITY;
+        const parsed = Date.parse(stamp);
+        return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+      };
+      type SnapshotPayload = z.infer<typeof schema>;
+      type SnapshotThread = SnapshotPayload["threads"][number];
+      type SnapshotObjective = NonNullable<
+        SnapshotPayload["objectives"]
+      >[number];
+      const mergeHistoryThreads = (
+        incomingRows: readonly SnapshotThread[],
+        existingRows: readonly SnapshotThread[],
+      ): SnapshotThread[] => {
+        const byId = new Map<string, SnapshotThread>();
+        for (const entry of existingRows) {
+          if (!TERMINAL_LIFECYCLES.has(entry.thread.lifecycle)) continue;
+          byId.set(entry.thread.id, { ...entry, schedules: [] });
+        }
+        for (const entry of incomingRows) {
+          const prev = byId.get(entry.thread.id);
+          if (
+            !prev ||
+            entry.thread.revision > prev.thread.revision ||
+            (entry.thread.revision === prev.thread.revision &&
+              entry.thread.updated_at >= prev.thread.updated_at)
+          ) {
+            byId.set(entry.thread.id, entry);
+          }
+        }
+        return [...byId.values()]
+          .sort((left, right) => {
+            const leftTime = parseSnapshotTime(
+              left.outcome?.created_at ?? left.thread.updated_at,
+            );
+            const rightTime = parseSnapshotTime(
+              right.outcome?.created_at ?? right.thread.updated_at,
+            );
+            return (
+              rightTime - leftTime ||
+              parseSnapshotTime(right.thread.updated_at) -
+                parseSnapshotTime(left.thread.updated_at) ||
+              left.thread.id.localeCompare(right.thread.id)
+            );
+          })
+          .slice(0, MAX_RETAINED_HISTORY_THREADS);
+      };
+      const mergeHistoryObjectives = (
+        incomingRows: readonly SnapshotObjective[],
+        existingRows: readonly SnapshotObjective[],
+      ): SnapshotObjective[] => {
+        const byId = new Map<string, SnapshotObjective>();
+        for (const entry of existingRows) {
+          if (!TERMINAL_LIFECYCLES.has(entry.objective.status)) continue;
+          byId.set(entry.objective.id, entry);
+        }
+        for (const entry of incomingRows) {
+          const prev = byId.get(entry.objective.id);
+          if (
+            !prev ||
+            entry.objective.revision > prev.objective.revision ||
+            (entry.objective.revision === prev.objective.revision &&
+              entry.objective.updated_at >= prev.objective.updated_at)
+          ) {
+            byId.set(entry.objective.id, entry);
+          }
+        }
+        return [...byId.values()]
+          .sort(
+            (left, right) =>
+              parseSnapshotTime(right.objective.updated_at) -
+                parseSnapshotTime(left.objective.updated_at) ||
+              left.objective.id.localeCompare(right.objective.id),
+          )
+          .slice(0, MAX_RETAINED_HISTORY_OBJECTIVES);
+      };
       const snapshots: {
         contextId: string;
         currentAvailable: boolean;
@@ -11068,6 +11197,7 @@ export class RuntimeBridge {
         historyAvailable: boolean;
         hasCachedHistory: boolean;
         historyRetained?: boolean;
+        historyLastPageFull: boolean;
         active: z.infer<typeof schema>;
         history: z.infer<typeof schema>;
       }[] = [];
@@ -11126,6 +11256,7 @@ export class RuntimeBridge {
             const value = schema.parse(
               await this.request(
                 `/api/admin/contexts/${encodeURIComponent(contextId)}/scheduler?include_terminal=${terminal}&limit=${demand?.limit ?? (terminal ? 50 : 200)}&include_job_details=false` +
+                  (terminal ? "&thread_kind=execution" : "") +
                   (demand
                     ? "&" +
                       new URLSearchParams({
@@ -11222,12 +11353,230 @@ export class RuntimeBridge {
                   )
                 : !!cached?.active)));
         const historyAvailable = !denied && !!historyRead.value;
+        const empty: z.infer<typeof schema> = {
+          threads: [],
+          objectives: [],
+          schedules: [],
+        };
+        const previousActive = schema.safeParse(cached?.active);
+        const previousHistory = schema.safeParse(cached?.history);
+        let mergedHistoryPayload: z.infer<typeof schema> | undefined;
+        let effectiveHistoryBounds = historyRead.value?.detail_bounds;
+        let nextHistoryExpanded = cached?.historyExpanded ?? false;
+        let nextHistoryLastPageFull =
+          cached?.historyLastPageFull ??
+          (previousHistory.success &&
+            previousHistory.data.threads.length >=
+              (previousHistory.data.detail_bounds?.limit ?? 200));
+        let nextHistoryFrontier = cached?.historyFrontier;
+        let nextHistoryObjectivesExpanded =
+          cached?.historyObjectivesExpanded ?? false;
+        let nextHistoryObjectivesFrontier = cached?.historyObjectivesFrontier;
+
+        if (!denied && historyRead.value) {
+          const incoming = historyRead.value;
+          const prev = previousHistory.success ? previousHistory.data : undefined;
+          const incomingBounds = incoming.detail_bounds;
+          const isAppend = demand?.append === true;
+          const isObjectiveContinuation = Boolean(
+            demand?.cursors?.objective_cursor,
+          );
+          let nextThreads: SnapshotThread[];
+          let nextObjectives: SnapshotObjective[] | undefined;
+
+          if (isAppend && prev) {
+            nextThreads = mergeHistoryThreads(incoming.threads, prev.threads);
+            nextObjectives =
+              incoming.objectives !== undefined || prev.objectives !== undefined
+                ? mergeHistoryObjectives(
+                    incoming.objectives ?? [],
+                    prev.objectives ?? [],
+                  )
+                : undefined;
+            if (!isObjectiveContinuation) {
+              nextHistoryExpanded = true;
+              nextHistoryLastPageFull =
+                incoming.threads.length >= (incomingBounds?.limit ?? 200);
+              nextHistoryFrontier = {
+                has_more_threads: Boolean(incomingBounds?.has_more_threads),
+                next_history_cursor:
+                  incomingBounds?.next_history_cursor ?? null,
+              };
+            } else {
+              nextHistoryObjectivesExpanded = true;
+              nextHistoryObjectivesFrontier = {
+                has_more_objectives: incomingBounds?.has_more_objectives,
+                next_objective_cursor:
+                  incomingBounds?.next_objective_cursor ?? null,
+              };
+            }
+            effectiveHistoryBounds = incomingBounds;
+          } else if (isAppend) {
+            nextThreads = incoming.threads;
+            nextObjectives = incoming.objectives;
+            if (!isObjectiveContinuation) {
+              nextHistoryExpanded = true;
+              nextHistoryLastPageFull =
+                incoming.threads.length >= (incomingBounds?.limit ?? 200);
+              nextHistoryFrontier = {
+                has_more_threads: Boolean(incomingBounds?.has_more_threads),
+                next_history_cursor:
+                  incomingBounds?.next_history_cursor ?? null,
+              };
+            } else {
+              nextHistoryObjectivesExpanded = true;
+              nextHistoryObjectivesFrontier = {
+                has_more_objectives: incomingBounds?.has_more_objectives,
+                next_objective_cursor:
+                  incomingBounds?.next_objective_cursor ?? null,
+              };
+            }
+            effectiveHistoryBounds = incomingBounds;
+          } else {
+            // Head refresh: preserve previously expanded pages only when the
+            // refreshed head overlaps (or proves complete coverage) without gap.
+            const headCoversAllThreads =
+              incomingBounds?.has_more_threads === false;
+            const incomingThreadIds = new Set(
+              incoming.threads.map((entry) => entry.thread.id),
+            );
+            const hasThreadOverlap =
+              Boolean(cached?.historyExpanded && prev?.threads.length) &&
+              prev!.threads.some((entry) =>
+                incomingThreadIds.has(entry.thread.id),
+              );
+            const mergedCandidates = hasThreadOverlap
+              ? mergeHistoryThreads(incoming.threads, prev!.threads)
+              : [];
+            const mergedUniqueCount = hasThreadOverlap
+              ? new Set([
+                  ...prev!.threads
+                    .filter((entry) =>
+                      TERMINAL_LIFECYCLES.has(entry.thread.lifecycle),
+                    )
+                    .map((entry) => entry.thread.id),
+                  ...incoming.threads.map((entry) => entry.thread.id),
+                ]).size
+              : 0;
+            if (
+              !headCoversAllThreads &&
+              hasThreadOverlap &&
+              mergedUniqueCount <= MAX_RETAINED_HISTORY_THREADS &&
+              cached?.historyFrontier
+            ) {
+              nextThreads = mergedCandidates;
+              nextHistoryExpanded = true;
+            } else {
+              nextThreads = incoming.threads;
+              nextHistoryExpanded = false;
+              nextHistoryLastPageFull =
+                incoming.threads.length >= (incomingBounds?.limit ?? 200);
+              nextHistoryFrontier = {
+                has_more_threads: Boolean(incomingBounds?.has_more_threads),
+                next_history_cursor:
+                  incomingBounds?.next_history_cursor ?? null,
+              };
+            }
+
+            const headCoversAllObjectives =
+              incomingBounds?.has_more_objectives === false;
+            const incomingObjIds = new Set(
+              (incoming.objectives ?? []).map((entry) => entry.objective.id),
+            );
+            const hasObjOverlap =
+              Boolean(
+                cached?.historyObjectivesExpanded && prev?.objectives?.length,
+              ) &&
+              prev!.objectives!.some((entry) =>
+                incomingObjIds.has(entry.objective.id),
+              );
+            const mergedObjCandidates =
+              hasObjOverlap && incoming.objectives !== undefined
+                ? mergeHistoryObjectives(
+                    incoming.objectives,
+                    prev!.objectives!,
+                  )
+                : [];
+            const mergedObjCount =
+              hasObjOverlap && incoming.objectives !== undefined
+                ? new Set([
+                    ...prev!.objectives!
+                      .filter((entry) =>
+                        TERMINAL_LIFECYCLES.has(entry.objective.status),
+                      )
+                      .map((entry) => entry.objective.id),
+                    ...incoming.objectives.map((entry) => entry.objective.id),
+                  ]).size
+                : 0;
+            if (
+              !headCoversAllObjectives &&
+              hasObjOverlap &&
+              incoming.objectives !== undefined &&
+              mergedObjCount <= MAX_RETAINED_HISTORY_OBJECTIVES &&
+              cached?.historyObjectivesFrontier
+            ) {
+              nextObjectives = mergedObjCandidates;
+              nextHistoryObjectivesExpanded = true;
+            } else {
+              nextObjectives = incoming.objectives;
+              nextHistoryObjectivesExpanded = false;
+              nextHistoryObjectivesFrontier = {
+                has_more_objectives: incomingBounds?.has_more_objectives,
+                next_objective_cursor:
+                  incomingBounds?.next_objective_cursor ?? null,
+              };
+            }
+
+            effectiveHistoryBounds = incomingBounds
+              ? {
+                  ...incomingBounds,
+                  ...(nextHistoryExpanded && nextHistoryFrontier
+                    ? {
+                        has_more_threads: nextHistoryFrontier.has_more_threads,
+                        next_history_cursor:
+                          nextHistoryFrontier.next_history_cursor,
+                      }
+                    : {}),
+                  ...(nextHistoryObjectivesExpanded &&
+                  nextHistoryObjectivesFrontier
+                    ? {
+                        has_more_objectives:
+                          nextHistoryObjectivesFrontier.has_more_objectives,
+                        next_objective_cursor:
+                          nextHistoryObjectivesFrontier.next_objective_cursor,
+                      }
+                    : {}),
+                }
+              : undefined;
+          }
+
+          mergedHistoryPayload = {
+            ...incoming,
+            threads: nextThreads,
+            ...(nextObjectives !== undefined
+              ? { objectives: nextObjectives }
+              : {}),
+            ...(effectiveHistoryBounds
+              ? { detail_bounds: effectiveHistoryBounds }
+              : {}),
+          };
+        }
+
         if (denied) this.activitySnapshotCache.delete(key);
         else {
           const next = {
             ...cached,
             ...(currentRead.value ? { active: currentRead.value } : {}),
-            ...(historyRead.value ? { history: historyRead.value } : {}),
+            ...(mergedHistoryPayload
+              ? {
+                  history: mergedHistoryPayload,
+                  historyExpanded: nextHistoryExpanded,
+                  historyLastPageFull: nextHistoryLastPageFull,
+                  historyFrontier: nextHistoryFrontier,
+                  historyObjectivesExpanded: nextHistoryObjectivesExpanded,
+                  historyObjectivesFrontier: nextHistoryObjectivesFrontier,
+                }
+              : {}),
           };
           if (next.active || next.history) {
             this.activitySnapshotCache.delete(key);
@@ -11238,18 +11587,11 @@ export class RuntimeBridge {
               this.activitySnapshotCache.keys().next().value!,
             );
         }
-        const empty: z.infer<typeof schema> = {
-          threads: [],
-          objectives: [],
-          schedules: [],
-        };
-        const previousActive = schema.safeParse(cached?.active);
-        const previousHistory = schema.safeParse(cached?.history);
         demand?.observed?.({
           currentAvailable,
           historyAvailable,
           current: currentRead.value?.detail_bounds,
-          history: historyRead.value?.detail_bounds,
+          history: effectiveHistoryBounds,
         });
         const active =
           denied || (demand && !readCurrent)
@@ -11260,7 +11602,7 @@ export class RuntimeBridge {
         // previous open Thread/timer/goal that current inventory did not read.
         const history = denied
           ? empty
-          : (historyRead.value ??
+          : (mergedHistoryPayload ??
             (previousHistory.success
               ? {
                   ...previousHistory.data,
@@ -11302,6 +11644,7 @@ export class RuntimeBridge {
           historyAvailable,
           hasCachedHistory: previousHistory.success,
           ...(!readHistory && !denied ? { historyRetained: true } : {}),
+          historyLastPageFull: nextHistoryLastPageFull,
           active,
           history,
         });
@@ -11487,6 +11830,7 @@ export class RuntimeBridge {
         historyAvailable,
         historyRetained,
         hasCachedHistory,
+        historyLastPageFull,
       } of snapshots) {
         if (!historyAvailable && !(historyRetained && hasCachedHistory)) {
           activity.truncated = true;
@@ -11499,8 +11843,7 @@ export class RuntimeBridge {
         // The existing Runtime caps its recent terminal query at limit (not
         // limit + 1). A full history page cannot prove there is no older row,
         // even when its detail_bounds flag is false.
-        activity.truncated ||=
-          history!.threads.length >= (history!.detail_bounds?.limit ?? 200);
+        activity.truncated ||= historyLastPageFull;
         activity.objectivesTruncated ||=
           !history!.objectives ||
           (history!.detail_bounds?.has_more_objectives ??
@@ -12865,6 +13208,7 @@ export class RuntimeBridge {
       projectId: string;
       conversationId: string;
       sharedDefault: boolean;
+      contextMode?: "shared" | "isolated";
     }>;
     try {
       candidates = await loadCandidates(access, projectIds);
@@ -12883,6 +13227,7 @@ export class RuntimeBridge {
     >();
     const projectScope = new Set<string>(projectIds ?? []);
     for (const c of candidates) {
+      if (c.contextMode) this.setProjectContextMode(c.projectId, c.contextMode);
       projectScope.add(c.projectId);
       const id = this.objectSessionId(
         c.projectId,
@@ -13838,6 +14183,27 @@ export class RuntimeBridge {
       delete (value as Record<string, unknown>).channel_origin;
     }
   }
+  private repairLegacyDirectoryDeliveryRequest(delivery: StoredDelivery) {
+    const request = delivery.request as Record<string, unknown>;
+    const message = request.message as Record<string, unknown> | undefined;
+    if (!message || typeof message !== "object") return;
+    const format = message.format as Record<string, unknown> | undefined;
+    const content = message.content as Record<string, unknown> | undefined;
+    const value = content?.value as Record<string, unknown> | undefined;
+    if (
+      !format ||
+      format.id !== "morphz.application.input" ||
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      !Array.isArray(value.directories)
+    )
+      return;
+    for (const entry of value.directories) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      delete (entry as Record<string, unknown>).scope;
+    }
+  }
   /** Retry only an unaccepted Platform input owned by this Human. The saved
    * Runtime request keeps its original input and client-message identities. */
   async retryPlatformInput(inputId: string) {
@@ -13871,6 +14237,9 @@ export class RuntimeBridge {
         )
       )
         throw new DomainError("conflict", "这条消息的送达状态尚未确认。");
+      if (delivery.state === "failed") {
+        this.repairLegacyDirectoryDeliveryRequest(delivery);
+      }
       delivery.state = "queued";
       delivery.error = null;
       delivery.platformHeld = false;
@@ -13889,6 +14258,7 @@ export class RuntimeBridge {
         "这条消息已发送或送达状态尚未确认，不能重复投递。",
       );
     this.repairLegacyChannelDeliveryRequest(delivery);
+    this.repairLegacyDirectoryDeliveryRequest(delivery);
     delivery.state = "queued";
     delivery.error = null;
     this.save(delivery);
@@ -14560,16 +14930,28 @@ export class RuntimeBridge {
       // Rust Activation/Delivery serialize absent Option fields as null and
       // default vectors/booleans explicitly. Normalize copies only: never
       // rewrite the submitted IO bytes or compare a subset of its intent.
-      const activation = (value: Record<string, unknown>) => ({
-        mode: "evaluate",
-        dispatch_mode: null,
-        model_alias: null,
-        reasoning_effort: null,
-        target_id: null,
-        harness: null,
-        input_destination: null,
-        ...value,
-      });
+      const activation = (value: Record<string, unknown>) => {
+        const interrupt =
+          value.interrupt_if_pending &&
+          typeof value.interrupt_if_pending === "object" &&
+          !Array.isArray(value.interrupt_if_pending)
+            ? {
+                visible_reply: null,
+                ...(value.interrupt_if_pending as Record<string, unknown>),
+              }
+            : (value.interrupt_if_pending ?? null);
+        return {
+          mode: "evaluate",
+          dispatch_mode: null,
+          model_alias: null,
+          reasoning_effort: null,
+          target_id: null,
+          harness: null,
+          input_destination: null,
+          ...value,
+          interrupt_if_pending: interrupt,
+        };
+      };
       const outputDelivery = (value: Record<string, unknown>) => ({
         accept_formats: null,
         required_formats: [],
@@ -15354,6 +15736,8 @@ export class RuntimeBridge {
                 "runtime/thread_cancelled",
                 "runtime/thread_completed",
                 "runtime/thread_failed",
+                "runtime/thread_terminal",
+                "chat/thread_terminal",
               ].includes(event.topic)
             ) {
               const contextId = this.contextId(session.projectId);
@@ -15859,11 +16243,15 @@ export class RuntimeBridge {
           str(execModel.requested_alias) ??
           str(t.model_alias) ??
           str(r.model);
+        const monitorIntent = activityIntentTitle(str(r.intent));
         threads.push({
           id,
           sessionId: str(t.session_id) ?? str(r.session_id),
           title:
-            str(ann.title) ?? str(r.title) ?? str(r.intent) ?? str(t.title),
+            str(ann.title) ??
+            str(r.title) ??
+            (monitorIntent || undefined) ??
+            str(t.title),
           status,
           kind: str(t.kind) ?? str(r.kind),
           model: threadModel,
@@ -16672,7 +17060,6 @@ export class RuntimeBridge {
           activeFrames: 0,
           protectedFrames: 0,
           retiringFrames: 0,
-          coolingFrames: 0,
           retiredFrames: 0,
           messageObservations: 0,
           otherObservations: 0,
@@ -16713,7 +17100,9 @@ export class RuntimeBridge {
         const entry = rec(val);
         retiringReasons.set(fid, str(entry.reason));
       }
-      const retiredCount = arr(state.retired).length;
+      const retiredSet = new Set(
+        arr(state.retired).filter((id): id is string => typeof id === "string"),
+      );
 
       const rawFrames = arr(state.frames);
       const activeIds = new Set<string>();
@@ -16735,10 +17124,15 @@ export class RuntimeBridge {
       };
 
       const tempFrames: TempFrame[] = [];
+      let retiredFrameCount = 0;
       for (const item of rawFrames) {
         const f = rec(item);
         const fid = str(f.id);
         if (!fid) continue;
+        if (retiredSet.has(fid)) {
+          retiredFrameCount += 1;
+          continue;
+        }
         activeIds.add(fid);
         const prov = rec(f.provenance);
         const formedSessionId =
@@ -16770,16 +17164,6 @@ export class RuntimeBridge {
           ),
         });
       }
-
-      // 计算非保护活跃帧的沉静(cooling)阈值：较早版本且未近期更新的记为沉静节点
-      const unprotVersions = tempFrames
-        .filter((f) => !f.protected && f.status !== "retiring")
-        .map((f) => f.updatedVersion)
-        .sort((a, b) => a - b);
-      const coolingCutoff =
-        unprotVersions.length >= 4
-          ? unprotVersions[Math.floor(unprotVersions.length * 0.45)]!
-          : -1;
 
       // 抽取并分类 ctxView.observations (Message 对话消息 vs Observation 环境观测)
       const rawObservations = arr(ctxView.observations);
@@ -16890,6 +17274,7 @@ export class RuntimeBridge {
         degreeMap.set(object, (degreeMap.get(object) ?? 0) + 1);
       };
 
+      let activeFrameRelationCount = 0;
       for (const rel of rawRelations) {
         const r = rec(rel);
         const subject = str(r.subject);
@@ -16897,6 +17282,7 @@ export class RuntimeBridge {
         const object = str(r.object);
         if (!subject || !object) continue;
         if (!activeIds.has(subject) || !activeIds.has(object)) continue;
+        activeFrameRelationCount += 1;
         addEdge(subject, relation, object);
       }
 
@@ -16928,15 +17314,8 @@ export class RuntimeBridge {
           if (prev) prev.count += 1;
           else sessionCounts.set(sid, { title: stitle, count: 1 });
         }
-        const activity: "active" | "cooling" | "retiring" =
-          f.status === "retiring"
-            ? "retiring"
-            : !f.protected &&
-                coolingCutoff >= 0 &&
-                mindVersion - f.updatedVersion > 10 &&
-                f.updatedVersion <= coolingCutoff
-              ? "cooling"
-              : "active";
+        const activity: "active" | "retiring" =
+          f.status === "retiring" ? "retiring" : "active";
         return {
           id: f.id,
           nodeKind: "frame",
@@ -16956,20 +17335,12 @@ export class RuntimeBridge {
         };
       });
 
-      const recentObsSeqThreshold =
-        boundedObs.length > 20 ? boundedObs[19]!.sequence : 0;
       const allObservations: CognitionGraphNode[] = boundedObs.map((obs) => {
         const stitle = obs.sessionId
           ? (sessionLabels.get(obs.sessionId) ?? obs.sessionId)
           : null;
         const deg = degreeMap.get(obs.id) ?? 0;
-        const activity: "active" | "cooling" =
-          obs.protected ||
-          obs.referencedCount > 0 ||
-          deg > 0 ||
-          obs.sequence >= recentObsSeqThreshold
-            ? "active"
-            : "cooling";
+        const activity = "active" as const;
         return {
           id: obs.id,
           nodeKind: obs.nodeKind,
@@ -17018,11 +17389,10 @@ export class RuntimeBridge {
         totalActiveFrames: allFrames.length,
         protectedCount: allFrames.filter((n) => n.protected).length,
         retiringCount: allFrames.filter((n) => n.status === "retiring").length,
-        coolingCount: allFrames.filter((n) => n.activity === "cooling").length,
-        retiredCount,
+        retiredFrameCount,
         messageObservations: messageObsTotal,
         otherObservations: otherObsTotal,
-        totalRelations: rawRelations.length,
+        totalRelations: activeFrameRelationCount,
         allFrames,
         allObservations,
         allEdges,
@@ -17058,8 +17428,7 @@ export class RuntimeBridge {
         activeFrames: cached.totalActiveFrames,
         protectedFrames: cached.protectedCount,
         retiringFrames: cached.retiringCount,
-        coolingFrames: cached.coolingCount,
-        retiredFrames: cached.retiredCount,
+        retiredFrames: cached.retiredFrameCount,
         messageObservations: cached.messageObservations,
         otherObservations: cached.otherObservations,
         totalRelations: cached.totalRelations,

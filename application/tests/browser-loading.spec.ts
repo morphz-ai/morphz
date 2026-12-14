@@ -14,6 +14,14 @@ test.afterEach(async ({ page }) => {
     await exit.click();
     await expect(exit).toHaveCount(0);
   }
+  const closeToolbar = page.getByRole("button", {
+    name: "关闭浏览器",
+    exact: true,
+  });
+  if (await closeToolbar.isVisible()) {
+    await closeToolbar.click();
+    await expect(closeToolbar).toHaveCount(0);
+  }
   const close = page.getByRole("button", {
     name: "关闭应用 浏览器",
     exact: true,
@@ -73,7 +81,6 @@ test("慢网页加载有就地反馈，结束或失败后停止，不遮住网�
   });
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
   const address = page.getByRole("textbox", { name: "网站地址" });
   await address.fill("https://loading.invalid/");
@@ -180,7 +187,6 @@ test("地址栏提交时不丢焦点、不覆盖新输入，并响应宿主快�
   });
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
   const address = page.getByRole("textbox", { name: "网站地址" });
   await address.fill("https://first.invalid/");
@@ -307,7 +313,6 @@ test("浏览器支持回到起始页、失焦后跟随真实跳转、localhost �
   });
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
   const address = page.getByRole("textbox", { name: "网站地址" });
   await expect(address).toBeVisible();

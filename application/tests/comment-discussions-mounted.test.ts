@@ -2580,3 +2580,153 @@ test(
     }
   },
 );
+
+test(
+  "DiscussionMarks hides offscreen passage marks and observeTextPopover preserves inner scrollTop",
+  { timeout: 60000 },
+  async (context) => {
+    const esbuild = await import("esbuild");
+    const compiledMarks = esbuild.transformSync(
+      readFileSync(
+        resolve("packages/core/src/discussion-marks-dom.ts"),
+        "utf8",
+      ),
+      { loader: "ts", format: "iife", globalName: "DiscussionBundle" },
+    ).code;
+    const compiledPopover = esbuild.buildSync({
+      entryPoints: [resolve("packages/core/src/text-popover-layout.ts")],
+      bundle: true,
+      format: "iife",
+      globalName: "PopoverLayoutBundle",
+      write: false,
+    }).outputFiles![0]!.text;
+    const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
+    assert(
+      existsSync(executable || chromium.executablePath()),
+      "test entry must prepare a browser",
+    );
+    const browser = await chromium.launch({
+      headless: true,
+      executablePath: executable || undefined,
+    });
+    context.after(() => browser.close());
+    const page = await browser.newPage({
+      viewport: { width: 900, height: 600 },
+    });
+    try {
+      await page.setContent(
+        `<style>
+          body{margin:0;font:15px/1.6 sans-serif}
+          .scroller{position:absolute;left:24px;top:24px;width:540px;height:260px;overflow:auto}
+          .document-body{padding-inline-end:44px;min-height:1400px}
+          .discussion-mark-layer{position:fixed;top:0;left:0;width:0;height:0;overflow:visible;pointer-events:none;z-index:106}
+          .discussion-source-mark{position:absolute;width:24px;height:24px;pointer-events:auto}
+          .comment-discussion{position:fixed;display:flex;flex-direction:column;width:320px;max-height:240px;overflow:hidden;border:1px solid #444}
+          .comment-discussion-header{flex-shrink:0;padding:8px}
+          .discussion-messages{flex:1 1 auto;min-height:0;overflow-y:auto;padding:8px 12px}
+        </style>
+        <div class="app">
+          <div class="primary-panel scroller">
+            <div class="document-body" data-text-source>
+              <p id="target">需要讨论的核心段落内容在这里，向上滚动离开视口后气泡应同步隐藏。</p>
+              <div style="height:1200px">长文档后续正文</div>
+            </div>
+          </div>
+          <div id="marks" class="discussion-mark-layer" data-discussion-ui></div>
+          <section class="comment-discussion" data-quote-ui="true">
+            <header class="comment-discussion-header">讨论</header>
+            <div class="discussion-messages">
+              <div style="height:600px">超长讨论回复内容</div>
+            </div>
+          </section>
+        </div>`,
+      );
+      await page.addScriptTag({ content: compiledMarks });
+      await page.addScriptTag({ content: compiledPopover });
+      const result = (await page.evaluate(`(async () => {
+        const target = document.getElementById("target");
+        const scroller = document.querySelector(".scroller");
+        const owner = new window.DiscussionBundle.DiscussionMarks({
+          selector: "[data-text-source]",
+          describe: () => ({ key: "doc-offscreen", quote: {} }),
+          read: async () => ({
+            items: [{ id: "offscreen-mark-1", preview: "核心段落" }],
+            nextCursor: null,
+          }),
+          range: () => {
+            const r = document.createRange();
+            r.selectNodeContents(target.firstChild);
+            return r;
+          },
+          open: () => {},
+        });
+        owner.subscribe(() => {
+          const container = document.getElementById("marks");
+          container.replaceChildren(
+            ...owner.marks.map((mark) => {
+              const btn = document.createElement("button");
+              btn.className = "discussion-source-mark";
+              btn.style.left = mark.x + "px";
+              btn.style.top = mark.y + "px";
+              btn.textContent = "·";
+              return btn;
+            }),
+          );
+        });
+        owner.start();
+        await new Promise((resolve, reject) => {
+          const deadline = Date.now() + 4000;
+          const id = setInterval(() => {
+            if (owner.marks.length === 1) {
+              clearInterval(id);
+              resolve(undefined);
+            } else if (Date.now() > deadline) {
+              clearInterval(id);
+              reject(new Error("timeout waiting for initial mark"));
+            }
+          }, 16);
+        });
+        const initialCount = document.querySelectorAll(".discussion-source-mark").length;
+
+        scroller.scrollTop = 420;
+        scroller.dispatchEvent(new Event("scroll", { bubbles: false }));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const offscreenCount = document.querySelectorAll(".discussion-source-mark").length;
+
+        scroller.scrollTop = 0;
+        scroller.dispatchEvent(new Event("scroll", { bubbles: false }));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const restoredCount = document.querySelectorAll(".discussion-source-mark").length;
+
+        const panel = document.querySelector(".comment-discussion");
+        const messages = document.querySelector(".discussion-messages");
+        const stop = window.PopoverLayoutBundle.observeTextPopover(panel, () => {
+          void window.PopoverLayoutBundle.positionTextPopover(panel, { x: 40, y: 40 }, "right-start");
+        });
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        messages.scrollTop = 180;
+        messages.dispatchEvent(new Event("scroll", { bubbles: false }));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const preservedScrollTop = messages.scrollTop;
+        stop();
+
+        return { initialCount, offscreenCount, restoredCount, preservedScrollTop };
+      })()`)) as {
+        initialCount: number;
+        offscreenCount: number;
+        restoredCount: number;
+        preservedScrollTop: number;
+      };
+
+      assert.equal(result.initialCount, 1);
+      assert.equal(result.offscreenCount, 0);
+      assert.equal(result.restoredCount, 1);
+      assert.ok(
+        result.preservedScrollTop >= 150,
+        `expected inner scrollTop preserved after scroll, got ${result.preservedScrollTop}`,
+      );
+    } finally {
+      await page.close();
+    }
+  },
+);

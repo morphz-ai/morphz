@@ -109,6 +109,36 @@ test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作�
   delete contents.properties.afterOrdinal;
   delete contents.properties.limit;
   contents.required.pop();
+  // Project Hub also added approved project overview/update parameters and morphz-public frame naming.
+  const management = definitions[0].parameters.properties.management;
+  assert.deepEqual(management.properties.action.enum, [
+    "list",
+    "overview",
+    "create",
+    "rename",
+    "update",
+    "archive",
+    "restore",
+    "delete",
+  ]);
+  management.properties.action.enum = management.properties.action.enum.filter(
+    (action: string) => action !== "overview" && action !== "update",
+  );
+  assert.ok("description" in management.properties);
+  assert.ok("instructions" in management.properties);
+  assert.ok("contextMode" in management.properties);
+  delete management.properties.description;
+  delete management.properties.instructions;
+  delete management.properties.contextMode;
+  const projectDocNew =
+    " Project management: projects(management={action:'list'|'overview'|'create'|'rename'|'update'|'archive'|'restore'|'delete',projectId?,revision?,title?,description?,instructions?,contextMode?:'shared'|'isolated',status:'active'|'archived'|'deleted'|'all',query?,offset?,limit<=50}). Personal dialogue spans active equal-audience projects; project chats and task-runs stay in-project. conversations uses list/rename/archive/restore (needs conversationId for writes; first Human input starts sessions). Only foreground user input may create/rename/update/archive/restore/delete projects (never background task-runs). contextMode defaults to 'shared' (set 'isolated' ONLY if asked). Active work blocks retirement; deletion is recoverable and preserves external files. List/read current revisions first.";
+  const projectDocOld =
+    " Project management: projects(management={action:'list'|'create'|'rename'|'archive'|'restore'|'delete',projectId?,revision?,title?,status:'active'|'archived'|'deleted'|'all',query?,offset?,limit<=50}). From personal dialogue, list can find projects with the same current audience; use the exact returned project ID. Project-scoped conversations and scheduled tasks remain within their own project. conversations uses the same management envelope with action list/rename/archive/restore and conversationId for writes. List first, use current revisions and exact IDs; the host verifies the actual initiating Human and equal membership boundaries. Do not infer permission to organize from ordinary discussion. Archive/delete preserve data; deletion is recoverable, never erases external files. Active executions and scheduled work block retirement: do not automatically stop them. Report blockers. Restore before new work in retired projects. Conversation archive retains running replies and drafts, and never stops execution. Creating a conversation still requires its first Human input; no empty Agent-created sessions.";
+  assert.ok(definitions[0].description.includes(projectDocNew));
+  assert.ok(definitions[0].description.includes("morphz-public-"));
+  definitions[0].description = definitions[0].description
+    .replace(projectDocNew, projectDocOld)
+    .replace("morphz-public-", "mw-public-");
   assert.deepEqual(
     definitions.map((definition: (typeof workToolDefinitions)[number]) => ({
       name: definition.name,
@@ -119,8 +149,10 @@ test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作�
     [
       {
         name: "host_morphz",
+        // Exact HEAD (7ba7363d) baseline after projecting approved reader/reasoningEffort/management additions;
+        // Library M1 uses operations-only registration without changing host_morphz root schema.
         sha256:
-          "dc7f044897f0ce30bbd6c27bd957e773e72f4c55cf83654dbf68f8a27e870211",
+          "42dc2b594dee754b381f2425fb654f7e4c7ca3fe983d72e070a3724a1d87e72e",
       },
     ],
   );

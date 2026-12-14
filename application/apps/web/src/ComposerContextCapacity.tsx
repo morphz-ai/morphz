@@ -22,6 +22,7 @@ import {
 } from "./application-transport.js";
 import { composerPopoverCache } from "./cache/workspace-caches.js";
 import { ComposerOptions } from "./ComposerOptions.js";
+import { cn } from "./lib/utils.js";
 import { Button, Input, Slider } from "./components/ui/index.js";
 
 export function ComposerContextCapacity({
@@ -422,7 +423,11 @@ export function ComposerContextCapacity({
                 <Button
                   variant="ghost"
                   size="xs"
-                  className="composer-capacity-auto"
+                  className={cn(
+                    "composer-capacity-auto",
+                    draft.automatic &&
+                      "bg-brand-soft text-brand-strong font-semibold",
+                  )}
                   aria-pressed={draft.automatic}
                   disabled={!editable}
                   onClick={() =>

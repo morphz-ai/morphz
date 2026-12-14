@@ -8,6 +8,7 @@ import {
 } from "../../core/src/execution.js";
 import type { RuntimeRequest } from "./execution.js";
 import { activityAnnotationFields } from "./response-annotations.js";
+import { activityIntentTitle } from "../../core/src/text-quotes.js";
 import { pendingUserInputRequestSchema } from "../../core/src/user-input.js";
 
 export const runtimeExecutionRecordsSchema = z
@@ -91,7 +92,7 @@ export function executionRecordThread(
     contextId: t.context_id,
     rootId: t.root_turn_id,
     parentThreadId: t.parent_thread_id,
-    title: annotation?.title ?? t.intent?.trim() ?? "",
+    title: annotation?.title ?? (activityIntentTitle(t.intent) || ""),
     ...(t.execution_model ? { executionModel: t.execution_model } : {}),
     ...(t.execution_target ? { executionTarget: t.execution_target } : {}),
     ...(t.wait_head &&

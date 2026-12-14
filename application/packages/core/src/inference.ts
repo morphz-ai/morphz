@@ -28,6 +28,52 @@ export const reasoningLabels: Record<ReasoningEffort, string> = {
   xhigh: "xhigh",
   max: "max",
 };
+export const reasoningDisplayLabels: Record<ReasoningEffort, string> = {
+  none: "关闭",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "极高",
+  max: "最高",
+};
+const defaultEffortPreference: readonly ReasoningEffort[] = [
+  "medium",
+  "low",
+  "high",
+];
+
+/** Resolve a concrete, supported effort without falling back to an implicit default. */
+export function resolveReasoningEffort(
+  levels: readonly ReasoningEffort[],
+  preferred?: ReasoningEffort | null,
+): ReasoningEffort | undefined {
+  const ordered = reasoningEffortSchema.options.filter((level) =>
+    levels.includes(level),
+  );
+  if (ordered.length === 0) return undefined;
+  if (preferred) {
+    if (ordered.includes(preferred)) return preferred;
+    const targetIndex = reasoningEffortSchema.options.indexOf(preferred);
+    let best = ordered[0]!;
+    let bestDistance = Math.abs(
+      reasoningEffortSchema.options.indexOf(best) - targetIndex,
+    );
+    for (const candidate of ordered.slice(1)) {
+      const distance = Math.abs(
+        reasoningEffortSchema.options.indexOf(candidate) - targetIndex,
+      );
+      if (distance < bestDistance) {
+        best = candidate;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+  for (const fallback of defaultEffortPreference) {
+    if (ordered.includes(fallback)) return fallback;
+  }
+  return ordered[0];
+}
 export const modelOptionSchema = z.object({
   id: z.string(),
   label: z.string(),

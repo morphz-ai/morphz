@@ -45,13 +45,33 @@ export function readerRange(root: HTMLElement, start: number, end: number) {
 export function readerSelection(root: HTMLElement, source: string) {
   const selection = window.getSelection();
   if (!selection?.rangeCount) return null;
-  const range = selection.getRangeAt(0);
-  if (
-    range.collapsed ||
-    !root.contains(range.startContainer) ||
-    !root.contains(range.endContainer)
-  )
-    return null;
+  const rawRange = selection.getRangeAt(0);
+  if (rawRange.collapsed) return null;
+  const contents = document.createRange();
+  contents.selectNodeContents(root);
+  const startPoint = contents.comparePoint(
+    rawRange.startContainer,
+    rawRange.startOffset,
+  );
+  const endPoint = contents.comparePoint(
+    rawRange.endContainer,
+    rawRange.endOffset,
+  );
+  if (startPoint === 1 || endPoint === -1) return null;
+  const range = rawRange.cloneRange();
+  if (startPoint === -1) {
+    const outside = rawRange.cloneRange();
+    outside.setEnd(root, 0);
+    if (outside.toString().trim()) return null;
+    range.setStart(root, 0);
+  }
+  if (endPoint === 1) {
+    const outside = rawRange.cloneRange();
+    outside.setStart(root, root.childNodes.length);
+    if (outside.toString().trim()) return null;
+    range.setEnd(root, root.childNodes.length);
+  }
+  if (range.collapsed || !range.toString().trim()) return null;
   const prefix = range.cloneRange();
   prefix.selectNodeContents(root);
   prefix.setEnd(range.startContainer, range.startOffset);

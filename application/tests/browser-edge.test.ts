@@ -176,6 +176,34 @@ test("A Desktop folder is one node reference, with no upload ticket or implicit 
       isMachineDirectory({ ...local, path: "/tmp/ordinary\\" }),
       false,
     );
+
+    const staged = await selections.stageDraft(scope, targetId, {
+      key: "draft:owner:create-document:proj-1",
+      name: "我的方案",
+      content: "<!-- title: 我的方案 -->\n正文内容",
+    });
+    assert.equal(staged.kind, "machine");
+    assert.equal(staged.targetId, targetId);
+    assert.equal(staged.name, "我的方案.md");
+    assert.equal(existsSync(staged.path), true);
+    const readBack = await selections.readDraft(
+      scope,
+      "draft:owner:create-document:proj-1",
+    );
+    assert.equal(readBack?.content, "<!-- title: 我的方案 -->\n正文内容");
+    await selections.clearDraft(scope, "draft:owner:create-document:proj-1");
+    assert.equal(existsSync(staged.path), false);
+    assert.equal(
+      await selections.readDraft(scope, "draft:owner:create-document:proj-1"),
+      null,
+    );
+    await assert.rejects(
+      selections.stageDraft(scope, targetId, {
+        key: "draft:owner:create-document:too-big",
+        name: "过大草稿",
+        content: "x".repeat(2 * 1024 * 1024 + 10),
+      }),
+    );
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -194,6 +222,35 @@ test("Browser workspace guards paths and pages UTF-8 by character", async () => 
     "资料",
     "报告.md",
   ]);
+  assert.deepEqual(
+    executionFilesSchema.parse([
+      {
+        kind: "browser-workspace",
+        targetId:
+          "browser-edge-" + "a".repeat(64),
+        path: "/workspace/drafts/project-1.md",
+        name: "草稿.md",
+      },
+    ]),
+    [
+      {
+        kind: "browser-workspace",
+        targetId: "browser-edge-" + "a".repeat(64),
+        path: "/workspace/drafts/project-1.md",
+        name: "草稿.md",
+      },
+    ],
+  );
+  assert.throws(() =>
+    executionFilesSchema.parse([
+      {
+        kind: "browser-workspace",
+        targetId: "browser-edge-" + "a".repeat(64),
+        path: "/workspace/drafts/../secret.md",
+        name: "secret.md",
+      },
+    ]),
+  );
   const text = new Blob(["早🌤\n春天来了"]);
   assert.deepEqual(await readBrowserText(text, { offset: 1, limit: 2 }), {
     content: "🌤\n",

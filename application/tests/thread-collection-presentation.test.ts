@@ -1116,3 +1116,181 @@ test(
     assert.deepEqual(business, []);
   },
 );
+
+const sidebarDetailSource = `
+import React,{StrictMode,useState} from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
+import {ExecutionSidebar} from '/src/ExecutionSidebar.tsx';
+import {SubjectSidebar} from '/src/SubjectSidebar.tsx';
+const state=${JSON.stringify(initialWorkspace(stamp))};
+const refreshes=[];
+const initialThread=${JSON.stringify(thread({ id: "thread-detail", lifecycle: "open", summary: "正在查看" }))};
+let api;
+function Frame(){
+  const[facts,setFacts]=useState({
+    view:'activity',
+    online:true,
+    connected:true,
+    historyVersion:1,
+    threads:[initialThread],
+    scope:${JSON.stringify({ ...scope, artifactId: "artifact-one", inputId: "input-one", threadId: "thread-detail" })},
+  });
+  api=value=>setFacts(old=>({...old,...value}));
+  const runtime={configured:true,connected:facts.connected,model:'',error:'',deliveries:[],messages:[],activity:{available:true,historyVersion:facts.historyVersion,truncated:false,threads:facts.threads}};
+  const client={
+    online:facts.online,
+    workspaceChangeRevision:0,
+    boot:{centerId:'fixture-center',principalId:'local-owner',csrfToken:'fixture-generation',actantId:'local-human',workspace:state,runtime,outputs:[],scriptOutputs:[],localSavedInputIds:[],localInputSubmissions:{},capabilities:{teamAuthentication:false,localFiles:false}},
+    contentCatalog:[],
+    contentVersionTitle:()=>'原对象',
+    executionSnapshot:async()=>({jobs:[],approvals:[],limit:100}),
+    executionResult:async()=>null,
+    refresh:async(opts)=>{refreshes.push(opts??null);return true;},
+    refreshView:async()=>{},
+    controlExecution:async()=>{},
+    cancelInput:async()=>{},
+    approvalSubmitted:()=>false,
+  };
+  return (
+    <SubjectSidebar
+      client={client}
+      view={facts.view}
+      onView={view=>api({view})}
+      layout={{mode:'docked',width:340,maxWidth:520}}
+      onResize={()=>{}}
+      onClose={()=>{}}
+      detail={Boolean(facts.scope.threadId)}
+      onBack={()=>{}}
+      onInspect={()=>{}}
+      onOpen={()=>{}}
+      onConnection={()=>{}}
+      directories={{scope:'project',ready:true,grants:[]}}
+      directoryScope="project"
+      directoryAvailable={false}
+      onDirectories={()=>{}}
+      activity={(navigation)=>(
+        <ExecutionSidebar
+          embedded
+          headerLeading={navigation}
+          client={client}
+          scope={facts.scope}
+          layout={{mode:'docked',width:340,maxWidth:520}}
+          onResize={()=>{}}
+          onClose={()=>{}}
+          onSelect={()=>{}}
+          onOpen={()=>{}}
+          onRefresh={async()=>{}}
+        />
+      )}
+    />
+  );
+}
+const root=createRoot(document.getElementById('root'));flushSync(()=>root.render(<StrictMode><Frame/></StrictMode>));
+async function settle(){await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));}
+Reflect.set(window,'sidebarDetailFixture',{
+  snapshot(){
+    return {
+      refreshes:[...refreshes],
+      statusText:document.querySelector('.execution-origin-status')?.textContent??null,
+      statusKind:document.querySelector('.execution-origin-status')?.getAttribute('data-status')??null,
+    };
+  },
+  async set(value){flushSync(()=>api(value));await settle();return this.snapshot();},
+  async unmount(){root.unmount();await settle();},
+});
+`;
+
+test(
+  "SubjectSidebar refreshes activity in detail view when historyVersion advances, and ExecutionSidebar retains terminal status instead of reverting to 状态待核对",
+  { timeout: 90_000 },
+  async (context) => {
+    const cache = mkdtempSync(join(tmpdir(), "morphz-sidebar-detail-vite-"));
+    context.after(() => rmSync(cache, { recursive: true, force: true }));
+    const server = await createServer({
+      configFile: false,
+      root: resolve("apps/web"),
+      cacheDir: cache,
+      plugins: [
+        react(),
+        {
+          name: "isolated-sidebar-detail",
+          resolveId(id) {
+            if (id === "/__sidebar_detail.tsx") return "\0" + id;
+          },
+          async load(id) {
+            if (id === "\0/__sidebar_detail.tsx")
+              return transformWithOxc(sidebarDetailSource, "sidebar-detail.tsx");
+          },
+          configureServer(vite) {
+            vite.middlewares.use(async (request, response, next) => {
+              if (request.url?.split("?")[0] !== "/__sidebar_detail") return next();
+              response.setHeader("Content-Type", "text/html");
+              response.end(
+                await vite.transformIndexHtml(
+                  request.url,
+                  '<!doctype html><html><head><link rel="icon" href="data:,"></head><body><div id="root"></div><script type="module" src="/__sidebar_detail.tsx"></script></body></html>',
+                ),
+              );
+            });
+          },
+        },
+      ],
+      server: { host: "127.0.0.1", port: 0, fs: { allow: [resolve(".")] } },
+    });
+    context.after(() => server.close());
+    await server.listen();
+    const address = server.httpServer!.address() as { port: number };
+    const executable =
+      process.env.MORPHZ_TEST_BROWSER_EXECUTABLE || chromium.executablePath();
+    assert.ok(existsSync(executable));
+    const browser = await chromium.launch({
+      executablePath: executable,
+      headless: true,
+    });
+    context.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.route("**/api/**", (route) => route.abort());
+    await page.goto(`http://127.0.0.1:${address.port}/__sidebar_detail`);
+    await page.waitForFunction(() => Reflect.has(window, "sidebarDetailFixture"));
+    const snap = () =>
+      page.evaluate(() => Reflect.get(window, "sidebarDetailFixture").snapshot()) as Promise<{
+        refreshes: Array<{ refreshActivity?: boolean } | null>;
+        statusText: string | null;
+        statusKind: string | null;
+      }>;
+    const set = (value: Record<string, unknown>) =>
+      page.evaluate(
+        (val) => Reflect.get(window, "sidebarDetailFixture").set(val),
+        value,
+      ) as Promise<{
+        refreshes: Array<{ refreshActivity?: boolean } | null>;
+        statusText: string | null;
+        statusKind: string | null;
+      }>;
+
+    // Initial mount on activity detail triggers one history read
+    const initial = await snap();
+    assert.equal(initial.statusText, "执行中");
+    assert.deepEqual(initial.refreshes, [{ refreshActivity: true }]);
+
+    // Unrelated view does not fetch on historyVersion change
+    await set({ view: "permissions", historyVersion: 2 });
+    assert.equal((await snap()).refreshes.length, 1);
+
+    // Returning to activity detail with new historyVersion triggers a fresh read
+    await set({ view: "activity", historyVersion: 3 });
+    assert.equal((await snap()).refreshes.length, 2);
+
+    // Once completed thread is observed, leaving runtime.activity.threads retains "已结束" instead of "状态待核对"
+    const completed = await set({
+      threads: [thread({ id: "thread-detail", lifecycle: "completed", phase: "idle", summary: "已完成" })],
+    });
+    assert.equal(completed.statusKind, "ended");
+    assert.equal(completed.statusText, "已结束");
+
+    const agedOut = await set({ threads: [] });
+    assert.equal(agedOut.statusKind, "ended");
+    assert.equal(agedOut.statusText, "已结束");
+
+    await page.evaluate(() => Reflect.get(window, "sidebarDetailFixture").unmount());
+  },
+);

@@ -257,7 +257,7 @@ test("工作台明暗主题分别保留光影和纯色画布的材质与尺寸",
   );
   await expect(page.locator(".workspace-canvas")).toHaveCSS(
     "margin",
-    "8px 8px 8px 0px",
+    "4px",
   );
   await expect(page.locator(".sidebar")).toHaveCSS("background-image", "none");
   await expect(page.locator(".sidebar")).toHaveCSS("box-shadow", "none");
@@ -283,6 +283,73 @@ test("工作台明暗主题分别保留光影和纯色画布的材质与尺寸",
   );
   await expect(page.locator(".workspace-canvas")).toHaveCSS(
     "margin",
-    "8px 8px 8px 0px",
+    "4px",
   );
+});
+
+test("光影、蝴蝶与纯色背景切换时桌面壳层与内容区零位移", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await expect(page.locator(".workspace-canvas")).toBeVisible();
+
+  const snapshotGeometry = async () =>
+    page.evaluate(() => {
+      const pick = (selector: string) => {
+        const el = document.querySelector<HTMLElement>(selector);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return {
+          x: r.x,
+          y: r.y,
+          width: r.width,
+          height: r.height,
+        };
+      };
+      return {
+        sidebar: pick(".sidebar"),
+        sidebarHeader: pick(".sidebar-header"),
+        sidebarTools: pick(".sidebar-tools"),
+        sidebarToggle: pick(".sidebar-toggle"),
+        workspaceCanvas: pick(".workspace-canvas"),
+        topbar: pick(".workspace-canvas > .topbar"),
+        workspaceBody: pick(".workspace-canvas > .workspace-body"),
+        inspectorControls: pick(".workspace-inspector-controls"),
+      };
+    });
+
+  const selectBackdrop = async (label: "光影" | "蝴蝶" | "纯色") => {
+    await openSettings(page, "外观");
+    await page
+      .getByRole("group", { name: "背景" })
+      .getByRole("button", { name: label, exact: true })
+      .click();
+    await page.keyboard.press("Escape");
+  };
+
+  await selectBackdrop("光影");
+  await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "scenery");
+  const sceneryRects = await snapshotGeometry();
+
+  await selectBackdrop("蝴蝶");
+  await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "butterfly");
+  const butterflyRects = await snapshotGeometry();
+
+  await selectBackdrop("纯色");
+  await expect(page.locator(".app")).not.toHaveAttribute("data-ambient-backdrop", /.+/);
+  const solidRects = await snapshotGeometry();
+
+  for (const key of Object.keys(sceneryRects) as Array<keyof typeof sceneryRects>) {
+    const base = sceneryRects[key]!;
+    expect(base, `${key} should exist`).not.toBeNull();
+    for (const [modeName, target] of [
+      ["蝴蝶", butterflyRects[key]!],
+      ["纯色", solidRects[key]!],
+    ] as const) {
+      expect(Math.abs(target.x - base.x), `${modeName} ${key}.x`).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(target.y - base.y), `${modeName} ${key}.y`).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(target.width - base.width), `${modeName} ${key}.width`).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(target.height - base.height), `${modeName} ${key}.height`).toBeLessThanOrEqual(0.5);
+    }
+  }
 });

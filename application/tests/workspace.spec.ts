@@ -27,8 +27,7 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.locator(".project-link").filter({ hasText: "我的项目" }).click();
   await openLibrary(page);
-  await page.getByLabel("其他内容创作", { exact: true }).click();
-  await page.getByRole("button", { name: "手动写文档", exact: true }).click();
+  await page.getByRole("button", { name: "直接写文档", exact: true }).click();
   await page.getByLabel("新对象标题", { exact: true }).fill("并发工作说明");
   await page
     .getByLabel("新文档正文")
@@ -48,6 +47,7 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
     "保留人和 Agent 的对等关系",
   );
   await page.getByRole("button", { name: "保存输入", exact: true }).click();
+  await openExchangeReading(page);
   await expect(page.getByRole("region", { name: "当前对话" })).toBeVisible();
   await expect(
     page
@@ -94,7 +94,13 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
       has: page.getByRole("heading", { name: "我的项目", exact: true }),
     })
     .click();
-  await page.getByLabel("导入图片文件").setInputFiles({
+  const closeContentTab1 = page.getByRole("button", {
+    name: "关闭应用 内容",
+    exact: true,
+  });
+  if (await closeContentTab1.isVisible()) await closeContentTab1.click();
+  await page.getByRole("tab", { name: /^资料/ }).click();
+  await page.getByLabel("选择要导入的文件", { exact: true }).setInputFiles({
     name: "示例封面.png",
     mimeType: "image/png",
     buffer: Buffer.from(
@@ -105,8 +111,6 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
   await expect(
     page.getByRole("heading", { name: "示例封面", exact: true }),
   ).toBeVisible();
-  // setInputFiles bypasses the physical import-control click. Return to the
-  // object canvas explicitly before using controls behind floating history.
   await page.getByRole("heading", { name: "示例封面", exact: true }).click();
   await expect(page.locator(".conversation")).toHaveCount(0);
   await page.getByRole("button", { name: "关联其他对象" }).click();
@@ -123,6 +127,11 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
       has: page.getByRole("heading", { name: "我的项目", exact: true }),
     })
     .click();
+  const closeContentTab2 = page.getByRole("button", {
+    name: "关闭应用 内容",
+    exact: true,
+  });
+  if (await closeContentTab2.isVisible()) await closeContentTab2.click();
   await openLibrary(page);
   await seedLibraryArtifact(page, "检查文章", humanTask("核对术语与事实"));
   await page.locator("nav").getByRole("button", { name: /^事项/ }).click();
@@ -134,6 +143,9 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
     .filter({
       has: page.getByRole("heading", { name: "检查文章", exact: true }),
     })
+    .click();
+  await page
+    .getByRole("button", { name: "版本与历史：检查文章", exact: true })
     .click();
   await page.getByRole("button", { name: "手动编辑", exact: true }).click();
   await page.getByLabel("事项负责人").selectOption("morphz-agent");
@@ -160,6 +172,10 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
   await expect(page.getByLabel("分派状态")).toHaveValue("declined");
   await page.getByRole("button", { name: "取消编辑", exact: true }).click();
   await page.locator("nav").getByRole("button", { name: /^事项/ }).click();
+  await page
+    .getByRole("group", { name: "事项负责人", exact: true })
+    .getByRole("button", { name: "我的", exact: true })
+    .click();
   await expect(
     page.getByRole("button", { name: /^打开事项：/ }).filter({
       has: page.getByRole("heading", { name: "检查文章", exact: true }),
@@ -189,8 +205,7 @@ test("多端旧版本冲突不会覆盖已保存内容，草稿刷新后恢复",
 }) => {
   await page.goto("/");
   await openLibrary(page);
-  await page.getByLabel("其他内容创作", { exact: true }).click();
-  await page.getByRole("button", { name: "手动写文档", exact: true }).click();
+  await page.getByRole("button", { name: "直接写文档", exact: true }).click();
   await page.getByLabel("新对象标题", { exact: true }).fill("冲突测试文档");
   await page.getByLabel("新文档正文").fill("初始内容");
   await page.getByRole("button", { name: "创建", exact: true }).click();
@@ -217,11 +232,11 @@ test("多端旧版本冲突不会覆盖已保存内容，草稿刷新后恢复",
   await expect(other.locator(".conflict-banner")).not.toContainText("中心");
   await other.getByText("对照最新内容", { exact: true }).click();
   await expect(other.locator(".conflict-banner")).toContainText("第一端保存");
-  await expect(other.getByLabel("文档正文")).toHaveValue("第二端的未保存草稿");
+  await expect(other.getByLabel("文档正文")).toContainText("第二端的未保存草稿");
   await expect(other.getByRole("button", { name: "保存版本" })).toBeDisabled();
   other.on("dialog", (dialog) => void dialog.accept());
   await other.reload();
-  await expect(other.getByLabel("文档正文")).toHaveValue("第二端的未保存草稿");
+  await expect(other.getByLabel("文档正文")).toContainText("第二端的未保存草稿");
   await expect(other.locator(".conflict-banner")).toBeVisible();
 });
 
@@ -230,8 +245,7 @@ test("对话位于输入框上方的主区域，切换不丢编辑，窄屏也�
 }) => {
   await page.goto("/");
   await openLibrary(page);
-  await page.getByLabel("其他内容创作", { exact: true }).click();
-  await page.getByRole("button", { name: "手动写文档", exact: true }).click();
+  await page.getByRole("button", { name: "直接写文档", exact: true }).click();
   await page.getByLabel("新对象标题", { exact: true }).fill("对话布局验证");
   await page.getByLabel("新文档正文").fill("这是对象的原始内容。");
   await page.getByRole("button", { name: "创建", exact: true }).click();
@@ -248,19 +262,22 @@ test("对话位于输入框上方的主区域，切换不丢编辑，窄屏也�
   ).toContainText("请围绕这个对象继续讨论。");
   await expect(page.locator(".model-status")).toContainText("尚未连接智能体");
   await expect(page.locator(".runtime-notice")).toHaveCount(0);
-  await page.getByRole("button", { name: "展开批注栏" }).click();
-  await expect(
-    page.getByRole("complementary", { name: "对象批注" }),
-  ).not.toContainText("请围绕这个对象继续讨论。");
-  const annotationHeader = page.locator(".collaboration > header");
-  await expect(annotationHeader.locator(".inspector-context")).toBeVisible();
+  await page.getByRole("button", { name: "显示右侧栏", exact: true }).click();
+  const inspector = page.getByRole("complementary", {
+    name: "Morphz 信息",
+    exact: true,
+  });
+  await inspector.getByRole("tab", { name: "批注", exact: true }).click();
+  await expect(inspector).not.toContainText("请围绕这个对象继续讨论。");
+  const annotationHeader = page.locator(".unified-annotations-context");
+  await expect(annotationHeader).toBeVisible();
   expect((await annotationHeader.boundingBox())!.height).toBeLessThanOrEqual(
     48,
   );
   await page.getByRole("button", { name: "隐藏右侧栏" }).click();
   await openExchangeReading(page);
   await composerAction(page, "收起交流记录");
-  await expect(page.getByLabel("文档正文", { exact: true })).toHaveValue(
+  await expect(page.getByLabel("文档正文", { exact: true })).toContainText(
     "尚未保存的编辑内容",
   );
   await page.getByRole("button", { name: "保存版本", exact: true }).click();

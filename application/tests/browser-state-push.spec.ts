@@ -115,7 +115,6 @@ test("浏览器状态由push更新，空闲零IPC读取，旧guest/乱序和迟�
   });
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
   const address = page.getByRole("textbox", { name: "网站地址" });
   await address.fill("https://example.test/first");
@@ -187,7 +186,7 @@ test("浏览器状态由push更新，空闲零IPC读取，旧guest/乱序和迟�
   expect(
     await page.evaluate(() => (window as any).__browserEvidence().opens),
   ).toBe(beforeHostClose.opens + 1);
-  await page.getByRole("button", { name: "返回工作空间", exact: true }).click();
+  await page.getByRole("button", { name: "返回对话", exact: true }).click();
   await page
     .getByRole("button", { name: "关闭应用 浏览器", exact: true })
     .click();

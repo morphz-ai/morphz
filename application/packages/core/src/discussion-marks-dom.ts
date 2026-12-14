@@ -1362,8 +1362,14 @@ export class DiscussionMarks<Q> {
       const rangeStart = ranges.length;
       const unreadStart = unreadRanges.length;
       let unread: DiscussionMark | undefined;
-      let unreadRange: Range | undefined;
-      let fallbackRange: Range | undefined;
+      type AnchorCandidate = {
+        item: DiscussionMark;
+        range: Range;
+        anchor: ReturnType<DiscussionMarks<Q>["findVisibleAnchorLine"]>;
+      };
+      let hasAnyRange = false;
+      let unreadInClip: AnchorCandidate | undefined;
+      let anyInClip: AnchorCandidate | undefined;
       for (const item of page.items) {
         let range = cachedRanges.items.get(item.id);
         if (
@@ -1376,25 +1382,37 @@ export class DiscussionMarks<Q> {
           cachedRanges.items.set(item.id, range);
         }
         if (range) {
+          hasAnyRange = true;
           ranges.push(range);
-          fallbackRange ??= range;
+          const isUnread = this.unread.has(item.id);
           const hit = { range, root, source, id: item.id };
-          if (this.unread.has(item.id)) {
+          if (isUnread) {
             unread ??= item;
-            unreadRange ??= range;
             unreadRanges.push(range);
             this.clickRanges.unshift(hit);
           } else this.clickRanges.push(hit);
+
+          if ((isUnread && !unreadInClip) || !anyInClip) {
+            const anchor = this.findVisibleAnchorLine(root, range, clip);
+            if (anchor?.inClip) {
+              if (isUnread && !unreadInClip) {
+                unreadInClip = { item, range, anchor };
+              }
+              if (!anyInClip) {
+                anyInClip = { item, range, anchor };
+              }
+            }
+          }
         }
       }
       signatureParts.push(
         `${this.ids.get(root) ?? 0}:${source.key}:${page.revision}:${cEpoch}:${ranges.length - rangeStart}:${unreadRanges.length - unreadStart}`,
       );
-      const first = unread ?? page.items[0]!;
-      const anchorRange = unreadRange ?? fallbackRange;
-      const anchor = anchorRange
-        ? this.findVisibleAnchorLine(root, anchorRange, clip)
-        : null;
+      if (hasAnyRange && !unreadInClip && !anyInClip) continue;
+      const chosen = unreadInClip ?? anyInClip;
+      const first = chosen ? chosen.item : (unread ?? page.items[0]!);
+      const anchorRange = chosen?.range;
+      const anchor = chosen?.anchor ?? null;
       const zoom = Math.max(
         0.1,
         layerEl?.currentCSSZoom ??

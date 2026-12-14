@@ -1,5 +1,7 @@
 import {
-  reasoningLabels,
+  reasoningDisplayLabels,
+  reasoningLevels,
+  resolveReasoningEffort,
   type ModelCatalog,
   type ReasoningEffort,
 } from "../../../packages/core/src/inference.js";
@@ -36,12 +38,23 @@ export function composerSettingsSummary({
   const modelName = configured
     ? option?.physical_models?.join(" / ") || option?.label || id
     : "未配置模型";
+  const resolvedReasoning = !configured
+    ? undefined
+    : catalog
+      ? catalog.reasoning
+        ? resolveReasoningEffort(
+            reasoningLevels(catalog, explicitModel),
+            reasoning,
+          )
+        : undefined
+      : reasoning;
   return {
     model: modelName,
-    // Inheritance is a choice, not an explicit copy of the Runtime default.
-    // Keep the trigger consistent with the rail even after catalog readback.
-    reasoning: reasoning ? reasoningLabels[reasoning] : "默认",
-    explicit: !!explicitModel || !!reasoning,
+    reasoning: resolvedReasoning
+      ? reasoningDisplayLabels[resolvedReasoning]
+      : "",
+    resolvedReasoning,
+    explicit: !!explicitModel || !!resolvedReasoning,
     configured,
   };
 }

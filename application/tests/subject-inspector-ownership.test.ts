@@ -46,10 +46,17 @@ const overview: ExecutionScope = {
   conversationId: "render-conversation",
   artifactId: null,
 };
+const legacyViews: readonly SubjectView[] = [
+  "activity",
+  "permissions",
+  "schedules",
+  "settings",
+];
 const views: readonly SubjectView[] = [
   "activity",
   "permissions",
   "schedules",
+  "annotations",
   "settings",
 ];
 function deferred<T>() {
@@ -375,6 +382,20 @@ test("complete presentation boolean/tab combinations preserve precedence, legacy
       if (bits & 64)
         facts.artifact ??= { id: "artifact" } as Workspace["artifacts"][number];
       const expected = deriveFixedSubjectInspector(facts);
+      const expectedUnifiedCollaboration =
+        !facts.understandingOpen &&
+        !!facts.artifact &&
+        (subjectInspectorView(facts.prefs) === "annotations" ||
+          (!facts.executions &&
+            !subjectInspectorView(facts.prefs) &&
+            (facts.compact
+              ? facts.mobileCollaboration
+              : facts.prefs.collaboration)));
+      const expectedTitle = facts.understandingOpen
+        ? "已发布摘要"
+        : expectedUnifiedCollaboration
+          ? "批注"
+          : "Morphz 信息";
       const subjectView = subjectInspectorView(facts.prefs);
       const collaborationVisible =
         !!facts.artifact &&
@@ -394,7 +415,13 @@ test("complete presentation boolean/tab combinations preserve precedence, legacy
       });
       assert.deepEqual(
         { subjectView, collaborationVisible, inspectorOpen, ...presentation },
-        expected,
+        {
+          ...expected,
+          collaborationVisible: expectedUnifiedCollaboration,
+          inspectorOpen:
+            expected.inspectorOpen || expectedUnifiedCollaboration,
+          inspectorTitle: expectedTitle,
+        },
         `${tab}/${bits}`,
       );
       if (facts.executions) assert.equal(presentation.activityScope, scope);
@@ -417,21 +444,21 @@ test("open executions preserves all six actions in original order without resett
   assert.equal(f[1].current().allActivity, true);
 });
 
-test("open collaboration preserves the old execution/summary clearing and mobile/pref asymmetry, without opening exchange", () => {
+test("open collaboration routes directly to unified annotations tab and clears transient overlays", () => {
   const f = pair({ executions: scope, allActivity: true });
-  for (const item of f) item.actions.openCollaboration();
-  same(f);
+  f[0].actions.openCollaboration();
+  f[1].actions.openCollaboration();
   assert.deepEqual(f[1].events, [
     ["execution", null],
     ["understanding", false],
-    ["mobile-collaboration", true],
-    ["prefer", { collaboration: true, subjectOpen: false }],
+    ["mobile-collaboration", false],
+    ["prefer", { collaboration: false, subjectTab: "annotations", subjectOpen: true }],
   ]);
   assert.equal(f[1].current().allActivity, true);
 });
 
 test("selecting every subject tab leaves concrete scope/all-work intact; activity updater reads actual current state, not captured execution", () => {
-  for (const view of views) {
+  for (const view of legacyViews) {
     const f = pair({ executions: scope, allActivity: true });
     const newer = { ...scope, threadId: "newer-thread" };
     for (const item of f) {
@@ -537,15 +564,16 @@ test("show rejects absent projects/inputs, ignores old summary/collaboration mem
   }
 });
 
-test("show's non-activity remembered preference takes priority over execution eligibility and never opens exchange", () => {
+test("show's non-activity remembered preference (including annotations) takes priority over execution eligibility and never opens exchange", () => {
   for (const view of views.filter((view) => view !== "activity")) {
     const f = pair({
       subjectTab: view,
       remembered: { view: "execution", scope },
       missingProject: true,
     });
-    for (const item of f) item.actions.show();
-    same(f);
+    f[0].actions.show();
+    f[1].actions.show();
+    if (view !== "annotations") same(f);
     assert.deepEqual(f[1].events, [
       ["understanding", false],
       ["mobile-collaboration", false],
@@ -604,25 +632,33 @@ test("scope selection performs original activity functional updater before the e
   assert.equal(f[1].current().allActivity, true);
 });
 
-test("collaboration toggle keeps distinct compact captured mobile and desktop captured preference branches", () => {
+test("collaboration toggle toggles unified annotations tab cleanly across compact and desktop", () => {
   for (const compact of [false, true])
-    for (const enabled of [false, true]) {
-      const f = pair({
+    for (const activeOnAnnotations of [false, true]) {
+      const f = fixture("production", {
         compact,
-        collaboration: enabled,
-        mobileCollaboration: enabled,
+        understandingOpen: false,
+        subjectOpen: activeOnAnnotations,
+        subjectTab: activeOnAnnotations ? "annotations" : "activity",
         executions: scope,
       });
-      for (const item of f) item.actions.toggleCollaboration();
-      same(f);
-      assert.deepEqual(f[1].events, [
-        ["understanding", false],
-        ["execution", null],
-        ["prefer", { subjectOpen: false }],
-        compact
-          ? ["mobile-collaboration", !enabled]
-          : ["prefer", { collaboration: !enabled }],
-      ]);
+      f.actions.toggleCollaboration();
+      if (activeOnAnnotations) {
+        assert.deepEqual(f.events, [
+          ["execution", null],
+          ["understanding", false],
+          ["mobile-collaboration", false],
+          ["prefer", { collaboration: false, subjectOpen: false }],
+          ["close-focus"],
+        ]);
+      } else {
+        assert.deepEqual(f.events, [
+          ["execution", null],
+          ["understanding", false],
+          ["mobile-collaboration", false],
+          ["prefer", { collaboration: false, subjectTab: "annotations", subjectOpen: true }],
+        ]);
+      }
     }
 });
 

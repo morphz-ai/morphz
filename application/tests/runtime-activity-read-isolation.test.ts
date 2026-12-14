@@ -284,7 +284,10 @@ test("a terminal invalidation arriving during a history read is not lost when th
   }
 });
 
-async function fixture(options?: { recoverHostedRuntimeSessions?: boolean }) {
+async function fixture(options?: {
+  recoverHostedRuntimeSessions?: boolean;
+  paused?: boolean;
+}) {
   const f = await platformRuntimeHostFixture(undefined, options);
   const { dialogueId } = await f.session().ensurePlatformSpaces();
   await f.session().platformMessage({
@@ -1629,6 +1632,375 @@ test("selected conversation historyVersion stays immune to cursor catch-up and u
 
     const after = await x.f.session().platformRuntimeNavigation(scope);
     assert.equal(after.historyVersion, before.historyVersion);
+  } finally {
+    await x.f.close();
+  }
+});
+
+test("runtime/thread_terminal and chat/thread_terminal advance historyVersion, mark Context history dirty, and update threadBindings on explicit refreshActivity", async () => {
+  for (const terminalTopic of [
+    "runtime/thread_terminal",
+    "chat/thread_terminal",
+  ] as const) {
+    const x = await fixture({ paused: false });
+    try {
+      let threadLifecycle = "open";
+      const targetThreadId = `thread-${terminalTopic.replace("/", "-")}`;
+      x.delivery.state = "completed";
+      x.internal.request = async (path: string) => {
+        if (path === "/api/admin/status") return { model: "test" };
+        if (path === "/api/session-io/capabilities")
+          return { enabled: true, client_metadata: true };
+        if (path.startsWith("/api/admin/approvals"))
+          return { approvals: [], has_more: false, next_cursor: null };
+        if (path.startsWith("/api/admin/delegations?"))
+          return { delegations: [], has_more: false };
+        if (path.includes("/events?")) {
+          return {
+            events: [
+              {
+                id: `evt-${terminalTopic}`,
+                sequence: 42,
+                timestamp: at,
+                actor: "Runtime",
+                type: "runtime_control",
+                topic: terminalTopic,
+                payload: {
+                  session_id: x.delivery.sessionId,
+                  context_id: x.contextId,
+                  thread_id: targetThreadId,
+                  terminal_kind: "completed",
+                },
+              },
+            ],
+          };
+        }
+        if (path.includes("/scheduler?")) {
+          if (path.includes("include_terminal=false")) {
+            return x.view(
+              threadLifecycle === "open"
+                ? [x.thread(targetThreadId, "open", 1)]
+                : [],
+            );
+          }
+          return x.view(
+            threadLifecycle === "completed"
+              ? [x.thread(targetThreadId, "completed", 2)]
+              : [],
+          );
+        }
+        return {};
+      };
+
+      await x.internal.refreshActivity();
+      assert.equal(x.internal.state.threadBindings[targetThreadId]?.lifecycle, "open");
+      const historyVersionBefore = x.read().historyVersion ?? 0;
+
+      // Simulate Runtime completing the thread and emitting thread_terminal
+      threadLifecycle = "completed";
+      x.internal.state.sessions[x.delivery.sessionId].hasWork = true;
+      await x.internal.tick();
+
+      assert.ok(
+        (x.internal.activityHistoryVersion as number) > historyVersionBefore,
+        `${terminalTopic} must advance activityHistoryVersion`,
+      );
+      assert.ok(
+        (x.internal.activityHistoryDirty.get(x.contextId) ?? 0) >= 1,
+        `${terminalTopic} must dirty history for its Context`,
+      );
+      // Background refreshActivity(false) fired by tick does not read terminal history
+      assert.equal(
+        x.internal.state.threadBindings[targetThreadId]?.lifecycle,
+        "open",
+      );
+
+      // Visible Activity reader sends explicit refreshActivity(true) after historyVersion changes
+      await x.internal.refreshActivity(true);
+      assert.equal(x.internal.activityHistoryDirty.has(x.contextId), false);
+      const updated = x
+        .read()
+        .threads.find((value) => value.id === targetThreadId);
+      assert.equal(updated?.lifecycle, "completed");
+      assert.equal(
+        x.internal.state.threadBindings[targetThreadId]?.lifecycle,
+        "completed",
+      );
+    } finally {
+      await x.f.close();
+    }
+  }
+});
+
+test("history reads request thread_kind=execution while live current reads stay unfiltered", async () => {
+  const x = await fixture();
+  try {
+    const schedulerCalls: string[] = [];
+    x.internal.request = async (path: string) => {
+      if (path.includes("/scheduler?")) schedulerCalls.push(path);
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [], has_more: false };
+      return path.includes("include_terminal=true")
+        ? x.view([x.thread("exec-history-1", "completed")])
+        : x.view([x.thread("open-current-1")]);
+    };
+
+    const page = await x.f.runtime.refreshPlatformActivity();
+    assert.equal(page.hasMore, false);
+
+    const historyCalls = schedulerCalls.filter((p) =>
+      p.includes("include_terminal=true"),
+    );
+    const currentCalls = schedulerCalls.filter((p) =>
+      p.includes("include_terminal=false"),
+    );
+    assert.equal(historyCalls.length, 1);
+    assert.equal(currentCalls.length, 1);
+    assert.ok(
+      historyCalls[0]!.includes("thread_kind=execution"),
+      historyCalls[0],
+    );
+    assert.ok(
+      !currentCalls[0]!.includes("thread_kind="),
+      currentCalls[0],
+    );
+  } finally {
+    await x.f.close();
+  }
+});
+
+test("background refreshActivity(false) preserves all previously expanded history pages without shrinking", async () => {
+  const x = await fixture();
+  try {
+    const calls: string[] = [];
+    x.internal.request = async (path: string) => {
+      calls.push(path);
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [], has_more: false };
+      if (path.includes("include_terminal=true")) {
+        const url = new URL(path, "http://fixture.invalid");
+        const cursor = url.searchParams.get("history_cursor");
+        if (!cursor) {
+          return {
+            ...x.view([x.thread("exec-page-1", "completed")]),
+            detail_bounds: {
+              ...bounds,
+              limit: 50,
+              has_more_threads: true,
+              next_history_cursor: "CUR-P2",
+            },
+          };
+        }
+        return {
+          ...x.view([x.thread("exec-page-2", "completed")]),
+          detail_bounds: {
+            ...bounds,
+            limit: 50,
+            has_more_threads: false,
+            next_history_cursor: null,
+          },
+        };
+      }
+      return x.view([x.thread("open-work-1")]);
+    };
+
+    const page1 = await x.f.runtime.refreshPlatformActivity();
+    assert.equal(page1.hasMore, true);
+    const page2 = await x.f.runtime.refreshPlatformActivity(
+      undefined,
+      undefined,
+      page1.nextCursor!,
+    );
+    assert.equal(page2.hasMore, false);
+    assert.ok(x.read().threads.some((t) => t.id === "exec-page-1"));
+    assert.ok(x.read().threads.some((t) => t.id === "exec-page-2"));
+
+    calls.length = 0;
+    await x.internal.refreshActivity(false, new Set([x.delivery.sessionId]));
+
+    assert.equal(
+      calls.filter((p) => p.includes("include_terminal=true")).length,
+      0,
+    );
+    assert.ok(x.read().threads.some((t) => t.id === "exec-page-1"));
+    assert.ok(x.read().threads.some((t) => t.id === "exec-page-2"));
+    assert.ok(x.read().threads.some((t) => t.id === "open-work-1"));
+  } finally {
+    await x.f.close();
+  }
+});
+
+test("head refresh after historyVersion++ merges overlapping pages and keeps the deeper continuation frontier", async () => {
+  const x = await fixture();
+  try {
+    let newCompletedArrived = false;
+    const historyCursorsSeen: Array<string | null> = [];
+    x.internal.request = async (path: string) => {
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [], has_more: false };
+      if (!path.includes("include_terminal=true")) {
+        return x.view([]);
+      }
+      const cursor = new URL(path, "http://fixture.invalid").searchParams.get(
+        "history_cursor",
+      );
+      historyCursorsSeen.push(cursor);
+      if (!cursor) {
+        return newCompletedArrived
+          ? {
+              ...x.view([
+                x.thread("exec-0", "completed"),
+                x.thread("exec-1", "completed"),
+              ]),
+              detail_bounds: {
+                ...bounds,
+                limit: 50,
+                has_more_threads: true,
+                next_history_cursor: "CUR-AFTER-HEAD-NEW",
+              },
+            }
+          : {
+              ...x.view([x.thread("exec-1", "completed")]),
+              detail_bounds: {
+                ...bounds,
+                limit: 50,
+                has_more_threads: true,
+                next_history_cursor: "CUR-P2",
+              },
+            };
+      }
+      if (cursor === "CUR-P2") {
+        return {
+          ...x.view([x.thread("exec-2", "completed")]),
+          detail_bounds: {
+            ...bounds,
+            limit: 50,
+            has_more_threads: true,
+            next_history_cursor: "CUR-P3",
+          },
+        };
+      }
+      return {
+        ...x.view([x.thread("exec-3", "completed")]),
+        detail_bounds: {
+          ...bounds,
+          limit: 50,
+          has_more_threads: false,
+          next_history_cursor: null,
+        },
+      };
+    };
+
+    const page1 = await x.f.runtime.refreshPlatformActivity();
+    const page2 = await x.f.runtime.refreshPlatformActivity(
+      undefined,
+      undefined,
+      page1.nextCursor!,
+    );
+    assert.equal(page2.hasMore, true);
+
+    // Simulate a newly completed execution triggering historyVersion++ + head reload
+    newCompletedArrived = true;
+    x.internal.activityHistoryVersion++;
+    const headAfterCompletion = await x.f.runtime.refreshPlatformActivity();
+    assert.ok(x.read().threads.some((t) => t.id === "exec-0"));
+    assert.ok(x.read().threads.some((t) => t.id === "exec-1"));
+    assert.ok(x.read().threads.some((t) => t.id === "exec-2"));
+    assert.equal(headAfterCompletion.hasMore, true);
+
+    // Loading more after head reload must continue from CUR-P3, not regress to CUR-AFTER-HEAD-NEW
+    const page3 = await x.f.runtime.refreshPlatformActivity(
+      undefined,
+      undefined,
+      headAfterCompletion.nextCursor!,
+    );
+    assert.equal(page3.hasMore, false);
+    assert.equal(historyCursorsSeen.at(-1), "CUR-P3");
+    assert.ok(x.read().threads.some((t) => t.id === "exec-3"));
+
+    // Once all pages are exhausted (has_more=false), another head refresh keeps hasMore=false and retains all pages
+    const finalHead = await x.f.runtime.refreshPlatformActivity();
+    assert.equal(finalHead.hasMore, false);
+    assert.equal(finalHead.nextCursor, null);
+    for (const id of ["exec-0", "exec-1", "exec-2", "exec-3"]) {
+      assert.ok(x.read().threads.some((t) => t.id === id), `missing ${id}`);
+    }
+  } finally {
+    await x.f.close();
+  }
+});
+
+test("disjoint burst head refresh falls back without skipping gaps and domain change clears expanded cache", async () => {
+  const x = await fixture();
+  try {
+    let phase: "initial" | "burst" = "initial";
+    x.internal.request = async (path: string) => {
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [], has_more: false };
+      if (!path.includes("include_terminal=true")) return x.view([]);
+      const cursor = new URL(path, "http://fixture.invalid").searchParams.get(
+        "history_cursor",
+      );
+      if (phase === "burst") {
+        return {
+          ...x.view([x.thread("burst-new-1", "completed")]),
+          detail_bounds: {
+            ...bounds,
+            limit: 50,
+            has_more_threads: true,
+            next_history_cursor: "CUR-BURST-2",
+          },
+        };
+      }
+      if (!cursor) {
+        return {
+          ...x.view([x.thread("old-p1", "completed")]),
+          detail_bounds: {
+            ...bounds,
+            limit: 50,
+            has_more_threads: true,
+            next_history_cursor: "CUR-OLD-2",
+          },
+        };
+      }
+      return {
+        ...x.view([x.thread("old-p2", "completed")]),
+        detail_bounds: {
+          ...bounds,
+          limit: 50,
+          has_more_threads: false,
+          next_history_cursor: null,
+        },
+      };
+    };
+
+    const p1 = await x.f.runtime.refreshPlatformActivity();
+    await x.f.runtime.refreshPlatformActivity(
+      undefined,
+      undefined,
+      p1.nextCursor!,
+    );
+    assert.ok(x.read().threads.some((t) => t.id === "old-p2"));
+
+    // Non-overlapping burst head must not silently keep old-p2 across a gap
+    phase = "burst";
+    const burstPage = await x.f.runtime.refreshPlatformActivity();
+    assert.equal(burstPage.hasMore, true);
+    assert.ok(x.read().threads.some((t) => t.id === "burst-new-1"));
+    assert.ok(!x.read().threads.some((t) => t.id === "old-p2"));
+
+    // Changing domain/principal proof clears previous expanded snapshot cache
+    x.internal.state.sessions[x.delivery.sessionId].runtimePrincipalId =
+      "TEST-switched-principal";
+    x.internal.request = async (path: string) => {
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [], has_more: false };
+      if (!path.includes("include_terminal=true")) return x.view([]);
+      return x.view([x.thread("new-domain-1", "completed")]);
+    };
+    await x.f.runtime.refreshPlatformActivity();
+    assert.ok(x.read().threads.some((t) => t.id === "new-domain-1"));
+    assert.ok(!x.read().threads.some((t) => t.id === "burst-new-1"));
   } finally {
     await x.f.close();
   }

@@ -7,7 +7,10 @@ import type {
   ApplicationPresentationEntry,
   CognitiveApplicationEntry,
 } from "./application-presentation.js";
-import { coreSurfaceEntries } from "./core-surface-applications.js";
+import {
+  coreSurfaceEntries,
+  coreSurfaceForKey,
+} from "./core-surface-applications.js";
 
 export type SidebarNavigationAction = Readonly<{
   id: string;
@@ -210,4 +213,56 @@ export function moveSidebarApplication(
   );
   if (nextIndex === index) return effectiveSidebarKeys(saved);
   return placeSidebarApplication(saved, authorizedKeys, key, nextIndex);
+}
+
+export type RunningApplicationRef = Readonly<{
+  applicationId: string;
+  applicationVersion: string;
+}>;
+
+/** Match each open instance (and optional active cognitive view key) to at most one catalog entry. */
+export function runningApplicationEntries(
+  entries: readonly ApplicationPresentationEntry[],
+  instances: readonly RunningApplicationRef[],
+  extraKeys: readonly (string | null | undefined)[] = [],
+): ApplicationPresentationEntry[] {
+  const byKey = new Map(entries.map((entry) => [entry.key, entry]));
+  const result: ApplicationPresentationEntry[] = [];
+  const seen = new Set<string>();
+  const append = (entry: ApplicationPresentationEntry | undefined) => {
+    if (!entry) return;
+    if (coreSurfaceForKey(entry.key)) return;
+    if (seen.has(entry.key)) return;
+    seen.add(entry.key);
+    result.push(entry);
+  };
+  for (const instance of instances) {
+    const exactKey = `${instance.applicationId}@${instance.applicationVersion}`;
+    const direct = byKey.get(exactKey);
+    if (direct) {
+      append(direct);
+      continue;
+    }
+    const cognitiveMatch = entries.find(
+      (entry) =>
+        entry.kind === "cognitive" &&
+        entry.metadata.appId === instance.applicationId &&
+        (entry.metadata.version === instance.applicationVersion ||
+          entry.metadata.ui?.packageVersion === instance.applicationVersion),
+    );
+    append(cognitiveMatch);
+  }
+  for (const extraKey of extraKeys) {
+    if (!extraKey) continue;
+    append(byKey.get(extraKey));
+  }
+  return result;
+}
+
+export function unpinnedRunningApplicationEntries(
+  running: readonly ApplicationPresentationEntry[],
+  pinnedKeys: readonly string[],
+): ApplicationPresentationEntry[] {
+  const pinned = new Set(pinnedKeys);
+  return running.filter((entry) => !pinned.has(entry.key));
 }

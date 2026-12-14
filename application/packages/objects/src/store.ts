@@ -74,11 +74,20 @@ const searchProjectionMarker =
   "\n-- Search is an Objects-owned, disposable projection";
 const interactiveSchemaMarker =
   "\n-- Interactive tables are an Objects-owned relational original.";
+const v7Marker = "\n-- BEGIN library-lifecycle-v7";
+const v7Offset = objectsSchemaSql.indexOf(v7Marker);
+if (v7Offset < 0) throw new Error("Objects 生命周期索引定义缺失。");
+const objectsV7IndexesSql = objectsSchemaSql.slice(v7Offset + 1);
+const objectsSchemaV6Sql = objectsSchemaSql
+  .slice(0, v7Offset)
+  .replace("\n  archived_at TEXT,", "");
+if (objectsSchemaV6Sql === objectsSchemaSql.slice(0, v7Offset))
+  throw new Error("Objects 归档列定义缺失。");
 const perfMarker = "\n-- BEGIN performance-indexes-v6";
-const perfOffset = objectsSchemaSql.indexOf(perfMarker);
+const perfOffset = objectsSchemaV6Sql.indexOf(perfMarker);
 if (perfOffset < 0) throw new Error("Objects 性能索引定义缺失。");
-const objectsSchemaV5Sql = objectsSchemaSql.slice(0, perfOffset);
-const objectsV6IndexesSql = objectsSchemaSql.slice(perfOffset + 1);
+const objectsSchemaV5Sql = objectsSchemaV6Sql.slice(0, perfOffset);
+const objectsV6IndexesSql = objectsSchemaV6Sql.slice(perfOffset + 1);
 const interactiveSchemaOffset = objectsSchemaV5Sql.indexOf(
   interactiveSchemaMarker,
 );
@@ -175,7 +184,9 @@ type DirectoryPayload = {
   actantId: string;
   runtimeInputId: string | null;
   runtimeTaskRunEventId?: string;
+  sourceAppId?: string;
 };
+const sourceAppIdPattern = /^[a-z][a-z0-9.-]{2,80}$/;
 function readDirectoryPayload(body: string): DirectoryPayload {
   const value = JSON.parse(body) as DirectoryPayload;
   requireDomainId(value.projectId, "目录项目 ID");
@@ -186,6 +197,12 @@ function readDirectoryPayload(body: string): DirectoryPayload {
   if (value.runtimeTaskRunEventId !== undefined)
     requireDomainId(value.runtimeTaskRunEventId, "目录事项执行 ID");
   if (value.contentId !== null) requireDomainId(value.contentId, "目录内容 ID");
+  if (
+    value.sourceAppId !== undefined &&
+    (typeof value.sourceAppId !== "string" ||
+      !sourceAppIdPattern.test(value.sourceAppId))
+  )
+    throw new Error("目录来源应用无效。");
   if (
     value.expectedCatalogRevision !== null &&
     (!Number.isSafeInteger(value.expectedCatalogRevision) ||
@@ -204,6 +221,8 @@ export type DocumentCommit = {
   eventId: string;
   contentId: string | null;
   expectedCatalogRevision: number | null;
+  previewText?: string;
+  byteLength?: number;
 };
 export type ObjectsByteReference = {
   storeId: string;
@@ -406,7 +425,7 @@ export class ObjectsStore {
         await q.exec(objectsSchemaSql);
         await this.initializeSearchBackend(q);
         await q.change(
-          "INSERT INTO objects_schema_version(version,schema_sha256) VALUES(6,?)",
+          "INSERT INTO objects_schema_version(version,schema_sha256) VALUES(7,?)",
           [schemaHash(objectsSchemaSql)],
         );
         return;
@@ -418,7 +437,7 @@ export class ObjectsStore {
       if (versions.length !== 1 || tables.length === 1)
         throw new Error("Objects 数据库版本不完整或不受支持。");
       if (
-        Number(versions[0]!.version) === 6 &&
+        Number(versions[0]!.version) === 7 &&
         versions[0]!.schema_sha256 === schemaHash(objectsSchemaSql)
       ) {
         await verifySchemaObjects(
@@ -429,6 +448,13 @@ export class ObjectsStore {
           ["morphz_app_binding"],
         );
         await this.verifySearchBackend(q);
+        return;
+      }
+      if (
+        Number(versions[0]!.version) === 6 &&
+        versions[0]!.schema_sha256 === schemaHash(objectsSchemaV6Sql)
+      ) {
+        await this.upgradeV6ToV7(q);
         return;
       }
       if (
@@ -446,15 +472,9 @@ export class ObjectsStore {
         await q.exec(objectsV6IndexesSql);
         await q.change(
           "UPDATE objects_schema_version SET version=6,schema_sha256=? WHERE version=5 AND schema_sha256=?",
-          [schemaHash(objectsSchemaSql), schemaHash(objectsSchemaV5Sql)],
+          [schemaHash(objectsSchemaV6Sql), schemaHash(objectsSchemaV5Sql)],
         );
-        await verifySchemaObjects(
-          q,
-          this.backend.kind,
-          objectsSchemaSql,
-          this.backend.kind === "sqlite" ? sqliteSearchTables : [],
-          ["morphz_app_binding"],
-        );
+        await this.upgradeV6ToV7(q);
         return;
       }
       if (
@@ -629,7 +649,26 @@ export class ObjectsStore {
     await q.exec(objectsV6IndexesSql);
     await q.change(
       "UPDATE objects_schema_version SET version=6,schema_sha256=? WHERE version=5 AND schema_sha256=?",
-      [schemaHash(objectsSchemaSql), schemaHash(objectsSchemaV5Sql)],
+      [schemaHash(objectsSchemaV6Sql), schemaHash(objectsSchemaV5Sql)],
+    );
+    await this.upgradeV6ToV7(q);
+  }
+
+  private async upgradeV6ToV7(q: SqlQuery) {
+    await verifySchemaObjects(
+      q,
+      this.backend.kind,
+      objectsSchemaV6Sql,
+      this.backend.kind === "sqlite" ? sqliteSearchTables : [],
+      ["morphz_app_binding"],
+    );
+    await this.verifySearchBackend(q);
+    await q.exec("ALTER TABLE objects ADD COLUMN archived_at TEXT;");
+    await q.exec(objectsV7IndexesSql);
+    await this.backfillSearchDocuments(q);
+    await q.change(
+      "UPDATE objects_schema_version SET version=7,schema_sha256=? WHERE version=6 AND schema_sha256=?",
+      [schemaHash(objectsSchemaSql), schemaHash(objectsSchemaV6Sql)],
     );
     await verifySchemaObjects(
       q,
@@ -638,6 +677,59 @@ export class ObjectsStore {
       this.backend.kind === "sqlite" ? sqliteSearchTables : [],
       ["morphz_app_binding"],
     );
+  }
+
+  private async backfillSearchDocuments(q: SqlQuery) {
+    let lastTenantId = "";
+    let lastObjectId = "";
+    while (true) {
+      const batch = await q.all<{
+        tenant_id: string;
+        object_id: string;
+        head_revision: number | string;
+        updated_at: string;
+        title: string;
+        payload_body: string;
+        payload_sha256: string;
+      }>(
+        `SELECT o.tenant_id, o.object_id, o.head_revision, o.updated_at,
+                v.title, v.payload_body, v.payload_sha256
+         FROM objects o
+         JOIN object_versions v
+           ON v.tenant_id=o.tenant_id AND v.object_id=o.object_id AND v.revision=o.head_revision
+         LEFT JOIN object_search_documents d
+           ON d.tenant_id=o.tenant_id AND d.object_id=o.object_id
+         WHERE o.deleted_at IS NULL AND d.object_id IS NULL
+           AND (o.tenant_id > ? OR (o.tenant_id = ? AND o.object_id > ?))
+         ORDER BY o.tenant_id, o.object_id
+         LIMIT 200`,
+        [lastTenantId, lastTenantId, lastObjectId],
+      );
+      if (!batch.length) break;
+      for (const row of batch) {
+        lastTenantId = row.tenant_id;
+        lastObjectId = row.object_id;
+        const headRevision = safeInteger(row.head_revision, "对象版本");
+        const content = await this.versionContent(
+          q,
+          row.tenant_id,
+          row.object_id,
+          row.payload_body,
+          row.payload_sha256,
+          headRevision,
+        );
+        if (isPublicUnderstanding({ content })) continue;
+        await this.updateSearchProjection(q, {
+          tenantId: row.tenant_id,
+          objectId: row.object_id,
+          revision: headRevision,
+          title: row.title,
+          content,
+          updatedAt: row.updated_at,
+          eligibleAtCreation: true,
+        });
+      }
+    }
   }
 
   private async versionContent(
@@ -775,6 +867,138 @@ export class ObjectsStore {
         request.updatedAt,
       ],
     );
+  }
+
+  async setObjectArchived(
+    tenantId: string,
+    objectId: string,
+    archivedAt: string | null,
+  ) {
+    requireDomainId(tenantId, "租户标识");
+    requireDomainId(objectId, "对象标识");
+    await this.transaction(async (q) => {
+      await q.change(
+        "UPDATE objects SET archived_at=? WHERE tenant_id=? AND object_id=? AND deleted_at IS NULL",
+        [archivedAt, tenantId, objectId],
+      );
+    });
+  }
+
+  /** Permanently purge one Objects original, all its immutable revisions and
+   * its search projection, returning exact ManagedArtifactStore byte refs so
+   * the caller can soft-delete & GC unreferenced binary chunks. */
+  async purgeObject(
+    tenantId: string,
+    objectId: string,
+  ): Promise<
+    Array<{
+      storeId: string;
+      artifactId: string;
+      artifactRevision: number;
+      byteLength: number;
+    }>
+  > {
+    requireDomainId(tenantId, "租户标识");
+    requireDomainId(objectId, "对象标识");
+    return this.transaction(async (q) => {
+      const byteRows = await q.all<{
+        store_id: string;
+        artifact_id: string;
+        artifact_revision: number | string;
+        byte_length: number | string;
+      }>(
+        "SELECT store_id,artifact_id,artifact_revision,byte_length FROM object_version_bytes WHERE tenant_id=? AND object_id=?",
+        [tenantId, objectId],
+      );
+      await q.change(
+        "DELETE FROM object_search_documents WHERE tenant_id=? AND object_id=?",
+        [tenantId, objectId],
+      );
+      await q.change(
+        "DELETE FROM object_annotations WHERE tenant_id=? AND object_id=?",
+        [tenantId, objectId],
+      );
+      await q.change(
+        "DELETE FROM object_command_receipts WHERE tenant_id=? AND object_id=?",
+        [tenantId, objectId],
+      );
+      await q.change(
+        "DELETE FROM object_outbox WHERE tenant_id=? AND object_id=?",
+        [tenantId, objectId],
+      );
+      await q.change(
+        "DELETE FROM object_version_bytes WHERE tenant_id=? AND object_id=?",
+        [tenantId, objectId],
+      );
+      await q.change(
+        "DELETE FROM interactive_cells WHERE tenant_id=? AND object_id=?",
+        [tenantId, objectId],
+      );
+      await q.change(
+        "DELETE FROM interactive_version_rows WHERE tenant_id=? AND object_id=?",
+        [tenantId, objectId],
+      );
+      await q.change(
+        "DELETE FROM interactive_row_versions WHERE tenant_id=? AND object_id=?",
+        [tenantId, objectId],
+      );
+      await q.change(
+        "DELETE FROM interactive_columns WHERE tenant_id=? AND object_id=?",
+        [tenantId, objectId],
+      );
+      await q.change(
+        "DELETE FROM interactive_versions WHERE tenant_id=? AND object_id=?",
+        [tenantId, objectId],
+      );
+      await q.change(
+        "DELETE FROM object_versions WHERE tenant_id=? AND object_id=?",
+        [tenantId, objectId],
+      );
+      await q.change(
+        "DELETE FROM objects WHERE tenant_id=? AND object_id=?",
+        [tenantId, objectId],
+      );
+      const deduped = new Map<
+        string,
+        {
+          storeId: string;
+          artifactId: string;
+          artifactRevision: number;
+          byteLength: number;
+        }
+      >();
+      for (const row of byteRows) {
+        const artifactRevision = safeInteger(
+          row.artifact_revision,
+          "文件版本",
+        );
+        const byteLength = safeInteger(row.byte_length, "文件字节大小");
+        const key = `${row.store_id}\0${row.artifact_id}`;
+        const existing = deduped.get(key);
+        if (!existing || artifactRevision > existing.artifactRevision) {
+          deduped.set(key, {
+            storeId: row.store_id,
+            artifactId: row.artifact_id,
+            artifactRevision,
+            byteLength,
+          });
+        }
+      }
+      const orphanRefs: Array<{
+        storeId: string;
+        artifactId: string;
+        artifactRevision: number;
+        byteLength: number;
+      }> = [];
+      for (const item of deduped.values()) {
+        const stillReferenced = await q.all(
+          "SELECT 1 AS present FROM object_version_bytes WHERE tenant_id=? AND store_id=? AND artifact_id=? LIMIT 1",
+          [tenantId, item.storeId, item.artifactId],
+        );
+        if (!stillReferenced.length) orphanRefs.push(item);
+      }
+      return orphanRefs;
+    });
   }
 
   /** Internal app-owned search page. It returns no authorization decision:
@@ -979,10 +1203,12 @@ export class ObjectsStore {
     const row = (
       await q.all<{
         title: string;
+        kind: string;
+        version_body: string;
         event_kind: string;
         payload_body: string;
       }>(
-        "SELECT v.title,o.event_kind,o.payload_body FROM object_versions v JOIN object_outbox o ON o.tenant_id=v.tenant_id AND o.object_id=v.object_id AND o.object_revision=v.revision WHERE v.tenant_id=? AND v.object_id=? AND v.revision=? AND o.event_id=?",
+        "SELECT v.title,v.kind,v.payload_body AS version_body,o.event_kind,o.payload_body FROM object_versions v JOIN object_outbox o ON o.tenant_id=v.tenant_id AND o.object_id=v.object_id AND o.object_revision=v.revision WHERE v.tenant_id=? AND v.object_id=? AND v.revision=? AND o.event_id=?",
         [actor.tenantId, objectId, receipt.revision, commandId],
       )
     )[0];
@@ -1003,6 +1229,28 @@ export class ObjectsStore {
         (actor.runtimeTaskRunEventId ?? null)
     )
       throw new Error("文档回执与当前执行者不一致。");
+    let previewText: string | undefined;
+    let byteLength: number | undefined;
+    try {
+      if (row.kind === "interactive") {
+        const parsed = await readInteractiveContent(
+          q,
+          actor.tenantId,
+          objectId,
+          row.version_body,
+        );
+        previewText = contentText(parsed);
+        byteLength = Buffer.byteLength(JSON.stringify(parsed), "utf8");
+      } else {
+        const parsed = contentSchema.parse(JSON.parse(row.version_body));
+        previewText = contentText(parsed);
+        if (parsed.kind === "document") {
+          byteLength = Buffer.byteLength(parsed.markdown, "utf8");
+        }
+      }
+    } catch {
+      // Replay metadata enrichment is best-effort.
+    }
     return {
       tenantId: actor.tenantId,
       objectId,
@@ -1013,6 +1261,8 @@ export class ObjectsStore {
       eventId: commandId,
       contentId: payload.contentId,
       expectedCatalogRevision: payload.expectedCatalogRevision,
+      ...(previewText !== undefined ? { previewText } : {}),
+      ...(byteLength !== undefined ? { byteLength } : {}),
     };
   }
 
@@ -1027,12 +1277,14 @@ export class ObjectsStore {
     title: string;
     markdown: string;
     relativePath?: string;
+    sourceAppId?: string;
   }): Promise<DocumentCommit> {
     return this.createObjectVersion({
       ...request,
       kind: "document",
       content: { kind: "document", markdown: request.markdown },
       ...(request.relativePath ? { relativePath: request.relativePath } : {}),
+      ...(request.sourceAppId ? { sourceAppId: request.sourceAppId } : {}),
     });
   }
 
@@ -1081,11 +1333,17 @@ export class ObjectsStore {
       | InteractiveContent;
     reference?: ObjectsByteReference;
     relativePath?: string;
+    sourceAppId?: string;
   }): Promise<DocumentCommit> {
     if (!this.authority) throw new Error("Objects 尚未接入受信权限。");
     const commandId = requireDomainId(request.commandId, "命令 ID");
     const objectId = requireDomainId(request.objectId, "内容 ID");
     const projectId = requireDomainId(request.requestedProjectId, "项目 ID");
+    if (
+      request.sourceAppId !== undefined &&
+      !sourceAppIdPattern.test(request.sourceAppId)
+    )
+      throw new Error("来源应用无效。");
     const title = request.title.trim();
     if (!title || title.length > 180) throw new Error("内容标题无效。");
     const content = contentSchema.parse(request.content);
@@ -1135,6 +1393,7 @@ export class ObjectsStore {
         title,
         content,
         ...(request.relativePath ? { relativePath: request.relativePath } : {}),
+        ...(request.sourceAppId ? { sourceAppId: request.sourceAppId } : {}),
         ...(request.reference ? { reference: request.reference } : {}),
       }),
     );
@@ -1218,7 +1477,7 @@ export class ObjectsStore {
         title,
         content,
         updatedAt: now,
-        eligibleAtCreation: actor.kind === "agent" && !source,
+        eligibleAtCreation: !isPublicUnderstanding({ content }),
       });
       await insert(q, "object_command_receipts", {
         tenant_id: actor.tenantId,
@@ -1520,6 +1779,7 @@ export class ObjectsStore {
         title: committedTitle,
         content: committedContent,
         updatedAt: now,
+        eligibleAtCreation: !isPublicUnderstanding({ content: committedContent }),
       });
       await insert(q, "object_command_receipts", {
         tenant_id: actor.tenantId,
@@ -1563,6 +1823,13 @@ export class ObjectsStore {
           byte_length: request.reference.byteLength,
           mime: request.reference.mime,
         });
+      const previewText = contentText(committedContent);
+      const byteLength =
+        committedContent.kind === "document"
+          ? Buffer.byteLength(committedContent.markdown, "utf8")
+          : committedContent.kind === "interactive"
+            ? Buffer.byteLength(JSON.stringify(committedContent), "utf8")
+            : request.reference?.byteLength;
       return {
         tenantId: actor.tenantId,
         objectId,
@@ -1573,6 +1840,8 @@ export class ObjectsStore {
         eventId: commandId,
         contentId: actor.contentId,
         expectedCatalogRevision: actor.catalogRevision,
+        previewText,
+        ...(byteLength !== undefined ? { byteLength } : {}),
       };
     });
   }
@@ -1754,6 +2023,7 @@ export class ObjectsStore {
         title,
         content,
         updatedAt: now,
+        eligibleAtCreation: !isPublicUnderstanding({ content }),
       });
       if (byteRef)
         await insert(q, "object_version_bytes", {
@@ -2486,30 +2756,21 @@ export class ObjectsStore {
         author_actant_id: actor.actantId,
         created_at: now,
       });
-      if (
-        (
-          await q.all(
-            "SELECT 1 AS indexed FROM object_search_documents WHERE tenant_id=? AND object_id=?",
-            [actor.tenantId, objectId],
-          )
-        ).length
-      ) {
-        // Existing Agent deliverable search requires a current exact text
-        // projection. Its <=1MB rebuild remains bounded O(N), not a new store.
-        await this.updateSearchProjection(q, {
-          tenantId: actor.tenantId,
-          objectId,
-          revision,
-          title: previous.title,
-          content: await readInteractiveContent(
-            q,
-            actor.tenantId,
-            objectId,
-            body,
-          ),
-          updatedAt: now,
-        });
-      }
+      const patchedContent = await readInteractiveContent(
+        q,
+        actor.tenantId,
+        objectId,
+        body,
+      );
+      await this.updateSearchProjection(q, {
+        tenantId: actor.tenantId,
+        objectId,
+        revision,
+        title: previous.title,
+        content: patchedContent,
+        updatedAt: now,
+        eligibleAtCreation: true,
+      });
       await insert(q, "object_command_receipts", {
         tenant_id: actor.tenantId,
         command_id: commandId,
@@ -2550,6 +2811,8 @@ export class ObjectsStore {
         eventId: commandId,
         contentId: actor.contentId,
         expectedCatalogRevision: actor.catalogRevision,
+        previewText: contentText(patchedContent),
+        byteLength: Buffer.byteLength(JSON.stringify(patchedContent), "utf8"),
       };
     });
   }
@@ -3227,5 +3490,108 @@ export class ObjectsStore {
       );
       if (!rows.length) throw new Error("文档目录投影事件不存在。");
     });
+  }
+
+  /** Host-internal bounded point read for historical content_entries metadata backfill. */
+  async readObjectsMetadataBatch(
+    tenantId: string,
+    objectIds: readonly string[],
+  ): Promise<
+    Map<
+      string,
+      {
+        objectId: string;
+        kind: string;
+        createdByActantId: string;
+        hasSource: boolean;
+        previewText: string;
+        byteLength: number;
+      }
+    >
+  > {
+    requireDomainId(tenantId, "租户 ID");
+    const unique = [...new Set(objectIds.filter(Boolean))].slice(0, 50);
+    const out = new Map<
+      string,
+      {
+        objectId: string;
+        kind: string;
+        createdByActantId: string;
+        hasSource: boolean;
+        previewText: string;
+        byteLength: number;
+      }
+    >();
+    if (!unique.length) return out;
+    const ph = unique.map(() => "?").join(",");
+    return this.transaction(async (q) => {
+      const rows = await q.all<{
+        object_id: string;
+        kind: string;
+        head_revision: number | string;
+        created_by_actant_id: string;
+        source_body: string | null;
+        payload_body: string;
+      }>(
+        `SELECT o.object_id,o.kind,o.head_revision,o.created_by_actant_id,o.source_body,v.payload_body
+         FROM objects o
+         JOIN object_versions v ON v.tenant_id=o.tenant_id AND v.object_id=o.object_id AND v.revision=o.head_revision
+         WHERE o.tenant_id=? AND o.object_id IN (${ph}) AND o.deleted_at IS NULL`,
+        [tenantId, ...unique],
+      );
+      const byteRows = await q.all<{
+        object_id: string;
+        byte_length: number | string;
+      }>(
+        `SELECT o.object_id,b.byte_length
+         FROM objects o
+         JOIN object_version_bytes b ON b.tenant_id=o.tenant_id AND b.object_id=o.object_id AND b.object_revision=o.head_revision
+         WHERE o.tenant_id=? AND o.object_id IN (${ph}) AND o.deleted_at IS NULL`,
+        [tenantId, ...unique],
+      );
+      const bytesByObject = new Map(
+        byteRows.map((b) => [
+          b.object_id,
+          safeInteger(b.byte_length ?? 0, "对象字节大小"),
+        ]),
+      );
+      for (const row of rows) {
+        let previewText = "";
+        let byteLength = bytesByObject.get(row.object_id) ?? 0;
+        try {
+          if (row.kind === "interactive") {
+            const parsed = await readInteractiveContent(
+              q,
+              tenantId,
+              row.object_id,
+              row.payload_body,
+            );
+            previewText = contentText(parsed);
+            if (!byteLength) {
+              byteLength = Buffer.byteLength(JSON.stringify(parsed), "utf8");
+            }
+          } else {
+            const parsed = contentSchema.parse(JSON.parse(row.payload_body));
+            previewText = contentText(parsed);
+            if (parsed.kind === "document") {
+              byteLength = Buffer.byteLength(parsed.markdown, "utf8");
+            } else if (!byteLength) {
+              byteLength = Buffer.byteLength(row.payload_body, "utf8");
+            }
+          }
+        } catch {
+          previewText = "";
+        }
+        out.set(row.object_id, {
+          objectId: row.object_id,
+          kind: row.kind,
+          createdByActantId: row.created_by_actant_id,
+          hasSource: row.source_body !== null,
+          previewText,
+          byteLength: Math.max(0, Math.trunc(byteLength)),
+        });
+      }
+      return out;
+    }, true);
   }
 }

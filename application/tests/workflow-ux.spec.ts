@@ -181,7 +181,6 @@ test("browser has an address field before creating an object; attachment draft p
 }) => {
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   // A restored out-of-process application frame has just been hidden. Wait for
   // the launcher to be painted before one real mouse click (no event injection).
   await page.locator(".application-launcher").screenshot();
@@ -204,14 +203,20 @@ test("browser has an address field before creating an object; attachment draft p
     page.getByRole("button", { name: "打开网址", exact: true }),
   ).toBeDisabled();
   await expect(
-    page.getByRole("button", { name: "返回工作空间", exact: true }),
-  ).toContainText("工作台");
+    page.getByRole("button", { name: "返回对话", exact: true }),
+  ).toContainText("对话");
+  await expect(
+    page.getByRole("button", { name: "关闭浏览器", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /恢复 Agent/ }),
+  ).toHaveCount(0);
   await page.getByRole("button", { name: "隐藏侧边栏", exact: true }).click();
   const restoreBounds = (await page
     .getByRole("button", { name: "显示侧边栏", exact: true })
     .boundingBox())!;
   const returnBounds = (await page
-    .getByRole("button", { name: "返回工作空间", exact: true })
+    .getByRole("button", { name: "返回对话", exact: true })
     .boundingBox())!;
   expect(restoreBounds.x + restoreBounds.width).toBeLessThanOrEqual(
     returnBounds.x,
@@ -224,7 +229,7 @@ test("browser has an address field before creating an object; attachment draft p
     page.getByRole("complementary", { name: "工作空间导航" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "返回工作空间", exact: true }),
+    page.getByRole("button", { name: "返回对话", exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("textbox", { name: "网站地址" })).toBeVisible();
   await expect(
@@ -291,11 +296,8 @@ test("browser has an address field before creating an object; attachment draft p
       (delivery) => delivery.inputId,
     ),
   ).toEqual(beforeInputs);
-  await page.getByRole("button", { name: "返回工作空间", exact: true }).click();
+  await page.getByRole("button", { name: "关闭浏览器", exact: true }).click();
   await expect(page.locator(".topbar")).toBeVisible();
-  await page
-    .getByRole("button", { name: "关闭应用 浏览器", exact: true })
-    .click();
 });
 
 test("浏览器仍能导航和恢复地址，不再把收藏写进内容", async ({ page }) => {
@@ -337,7 +339,6 @@ test("浏览器仍能导航和恢复地址，不再把收藏写进内容", async
   });
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.locator(".application-launcher").screenshot();
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
   const address = page.getByRole("textbox", { name: "网站地址" });
@@ -364,6 +365,11 @@ test("notification settings are not list filters and dialog centers in content",
   page,
 }) => {
   await page.goto("/");
+  const closeBrowser = page.getByRole("button", {
+    name: "关闭浏览器",
+    exact: true,
+  });
+  if (await closeBrowser.isVisible()) await closeBrowser.click();
   const back = page.getByRole("button", { name: "返回工作空间", exact: true });
   if (await back.isVisible()) await back.click();
   await page.getByRole("button", { name: /^通知/ }).click();

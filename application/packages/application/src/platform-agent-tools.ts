@@ -4,9 +4,12 @@ import {
   inputAttachmentSchema,
 } from "../../core/src/model.js";
 import { documentRevisionBodySchema } from "../../core/src/document-edits.js";
-import type {
-  ApplicationProviderRoute,
-  PlatformActor,
+import type { WorkRelationKind } from "../../core/src/work-relations.js";
+import {
+  PlatformStorageError,
+  type ApplicationProviderRoute,
+  type PlatformActor,
+  type PlatformStore,
 } from "../../platform/src/store.js";
 import type { HostInvocation, ToolScope } from "./agent-tools.js";
 import type { AgentToolArguments } from "./agent-tools.js";
@@ -28,7 +31,6 @@ import type { RuntimePlatformAuthority } from "./runtime-platform-authority.js";
 import type { RuntimePlatformIdentity } from "./runtime-platform-authority.js";
 import type { RuntimeTaskRunStatusReader } from "./runtime-task-run-status.js";
 import type { PlatformWorkService } from "./platform-work-service.js";
-import type { PlatformStore } from "../../platform/src/store.js";
 import type { ObjectsStore } from "../../objects/src/store.js";
 import type { ScriptStudioStore } from "../../script-studio/src/store.js";
 import {
@@ -92,6 +94,13 @@ import {
   type ConversationSearchRequest,
   type ConversationSearchPage,
 } from "../../core/src/conversation-search.js";
+
+function isNotFoundError(error: unknown): boolean {
+  return (
+    (error instanceof PlatformStorageError || error instanceof DomainError) &&
+    error.code === "not_found"
+  );
+}
 
 function generationReferences(generations: ScriptGeneration[]) {
   return [
@@ -176,7 +185,7 @@ export type PlatformAgentDomain = {
     objects: ObjectsStore;
     provider: () => ApplicationProviderRoute;
     studio?: ScriptStudioStore;
-    instanceIds: { objects: string; scriptStudio?: string };
+    instanceIds: { objects: string; scriptStudio?: string; reader?: string };
   };
   reader?: ReaderService;
   readerOcr?: ReaderOcr;
@@ -231,6 +240,16 @@ export class PlatformAgentTools {
           id: project.id,
           title: project.title,
           revision: project.revision,
+          ...(project.description !== undefined && project.description !== null
+            ? { description: project.description }
+            : {}),
+          ...(project.instructions !== undefined &&
+          project.instructions !== null
+            ? { instructions: project.instructions }
+            : {}),
+          ...(project.contextMode !== undefined
+            ? { contextMode: project.contextMode }
+            : {}),
         };
       },
     );
@@ -260,6 +279,16 @@ export class PlatformAgentTools {
     return readResource(this.domain, route, scope, read);
   }
 
+  private assertForegroundInput(
+    platformSource: ToolScope["platformSource"],
+    inputId: string | null,
+    message: string,
+  ) {
+    if (platformSource !== "input" || !inputId) {
+      throw new DomainError("forbidden", message);
+    }
+  }
+
   call(
     route: HostInvocation,
     scope: ToolScope,
@@ -268,6 +297,56 @@ export class PlatformAgentTools {
       | {
           action: "reader-import";
           readerImport: ReaderImport;
+        }
+      | {
+          action: "content-archive";
+          contentId: string;
+          expectedRevision: number;
+        }
+      | {
+          action: "content-unarchive";
+          contentId: string;
+          expectedRevision: number;
+        }
+      | {
+          action: "content-pin";
+          contentId: string;
+          expectedRevision: number;
+          pinned: boolean;
+        }
+      | {
+          action: "content-star";
+          contentId: string;
+          expectedRevision: number;
+          starred: boolean;
+        }
+      | {
+          action: "content-storage-candidates";
+          projectId?: string;
+          minBytes?: number;
+          olderThanIso?: string;
+          maxExcerptChars?: number;
+          limit?: number;
+          before?: { key: string; contentId: string };
+        }
+      | {
+          action: "content-update-relation";
+          relationId: string;
+          relation?: WorkRelationKind;
+          reason?: string | null;
+        }
+      | {
+          action: "content-graph";
+          projectId?: string;
+          kinds?: WorkRelationKind[];
+          includeIsolated?: boolean;
+          includeArchived?: boolean;
+          focusContentId?: string;
+          limit?: number;
+        }
+      | {
+          action: "content-unlink";
+          relationId: string;
         },
   ) {
     const delegatedReader = scope.delegatedReaderContextId !== undefined;
@@ -324,7 +403,57 @@ export class PlatformAgentTools {
     identity: RuntimePlatformIdentity,
     args:
       | AgentToolArguments
-      | { action: "reader-import"; readerImport: ReaderImport },
+      | { action: "reader-import"; readerImport: ReaderImport }
+      | {
+          action: "content-archive";
+          contentId: string;
+          expectedRevision: number;
+        }
+      | {
+          action: "content-unarchive";
+          contentId: string;
+          expectedRevision: number;
+        }
+      | {
+          action: "content-pin";
+          contentId: string;
+          expectedRevision: number;
+          pinned: boolean;
+        }
+      | {
+          action: "content-star";
+          contentId: string;
+          expectedRevision: number;
+          starred: boolean;
+        }
+      | {
+          action: "content-storage-candidates";
+          projectId?: string;
+          minBytes?: number;
+          olderThanIso?: string;
+          maxExcerptChars?: number;
+          limit?: number;
+          before?: { key: string; contentId: string };
+        }
+      | {
+          action: "content-update-relation";
+          relationId: string;
+          relation?: WorkRelationKind;
+          reason?: string | null;
+        }
+      | {
+          action: "content-graph";
+          projectId?: string;
+          kinds?: WorkRelationKind[];
+          includeIsolated?: boolean;
+          includeArchived?: boolean;
+          focusContentId?: string;
+          limit?: number;
+        }
+      | {
+          action: "content-unlink";
+          relationId: string;
+        },
   ): Promise<unknown> {
     const { work, content } = this.domain;
     if (args.action === "conversation-search") {
@@ -505,7 +634,122 @@ export class PlatformAgentTools {
           receiptId: imported.receiptId,
         },
         source: { kind: source.kind, name: file.name, sha256: file.sha256 },
-        note: "已导入阅读书库；可使用 applications.launch 打开精确版本与章节位置。",
+        note: "已导入资料；可使用 applications.launch 打开精确版本与章节位置。",
+      };
+    }
+    if (args.action === "content-archive") {
+      this.assertForegroundInput(
+        platformSource,
+        inputId,
+        "后台自主任务不能归档用户资料。",
+      );
+      const commandId = this.commandId(route);
+      const result = await work.archiveContent(actor, {
+        commandId,
+        contentId: args.contentId,
+        expectedRevision: args.expectedRevision,
+      });
+      const entry = await content.platform.content(actor, result.contentId);
+      if (entry.app_id === "morphz.objects") {
+        await content.objects.setObjectArchived(
+          identity.tenantId,
+          entry.app_object_id,
+          result.archivedAt,
+        );
+      } else if (entry.app_id === "morphz.reader" && this.domain.reader) {
+        await this.domain.reader.setBookArchived(
+          identity.tenantId,
+          entry.app_object_id,
+          result.archivedAt,
+        );
+      }
+      return {
+        ok: true,
+        ...result,
+        receipt: { commandId, entityId: result.contentId },
+      };
+    }
+    if (args.action === "content-unarchive") {
+      this.assertForegroundInput(
+        platformSource,
+        inputId,
+        "后台自主任务不能恢复已归档的用户资料。",
+      );
+      const commandId = this.commandId(route);
+      const result = await work.unarchiveContent(actor, {
+        commandId,
+        contentId: args.contentId,
+        expectedRevision: args.expectedRevision,
+      });
+      const entry = await content.platform.content(actor, result.contentId);
+      if (entry.app_id === "morphz.objects") {
+        await content.objects.setObjectArchived(
+          identity.tenantId,
+          entry.app_object_id,
+          null,
+        );
+      } else if (entry.app_id === "morphz.reader" && this.domain.reader) {
+        await this.domain.reader.setBookArchived(
+          identity.tenantId,
+          entry.app_object_id,
+          null,
+        );
+      }
+      return {
+        ok: true,
+        ...result,
+        receipt: { commandId, entityId: result.contentId },
+      };
+    }
+    if (args.action === "content-pin") {
+      this.assertForegroundInput(
+        platformSource,
+        inputId,
+        "后台自主任务不能修改用户资料置顶状态。",
+      );
+      const commandId = this.commandId(route);
+      const result = await work.pinContent(actor, {
+        commandId,
+        contentId: args.contentId,
+        expectedRevision: args.expectedRevision,
+        pinned: args.pinned,
+      });
+      return {
+        ok: true,
+        ...result,
+        receipt: { commandId, entityId: result.contentId },
+      };
+    }
+    if (args.action === "content-star") {
+      this.assertForegroundInput(
+        platformSource,
+        inputId,
+        "后台自主任务不能修改用户资料收藏状态。",
+      );
+      const commandId = this.commandId(route);
+      const result = await work.starContent(actor, {
+        commandId,
+        contentId: args.contentId,
+        expectedRevision: args.expectedRevision,
+        starred: args.starred,
+      });
+      return {
+        ok: true,
+        ...result,
+        receipt: { commandId, entityId: result.contentId },
+      };
+    }
+    if (args.action === "content-storage-candidates") {
+      this.assertForegroundInput(
+        platformSource,
+        inputId,
+        "后台自主任务不能盘点待清理用户资料。",
+      );
+      const { action: _action, ...params } = args;
+      const result = await work.listArchivedStorageCandidates(actor, params);
+      return {
+        ok: true,
+        ...result,
       };
     }
     if (args.action === "cognitive") {
@@ -2045,6 +2289,22 @@ export class PlatformAgentTools {
           items: page,
         };
       }
+      if (request.action === "overview") {
+        if (!request.projectId)
+          throw new DomainError("invalid", "需要项目标识。");
+        const overview = await work.getProjectOverview(actor, {
+          projectId: request.projectId,
+        });
+        return {
+          ok: true,
+          overview,
+        };
+      }
+      if (platformSource === "task-run" || !inputId)
+        throw new DomainError(
+          "forbidden",
+          "只有前台对话中的用户明确要求才能创建或调整项目，后台自主执行不能修改项目。",
+        );
       if (request.action === "create") {
         if (!request.title) throw new DomainError("invalid", "需要项目名称。");
         const createdId = stableId(
@@ -2055,11 +2315,61 @@ export class PlatformAgentTools {
           commandId: this.commandId(route),
           projectId: createdId,
           title: request.title,
+          ...(request.description !== undefined
+            ? { description: request.description }
+            : {}),
+          ...(request.instructions !== undefined
+            ? { instructions: request.instructions }
+            : {}),
+          ...(request.contextMode !== undefined
+            ? { contextMode: request.contextMode }
+            : {}),
         });
         return {
           ok: true,
-          project: { id: createdId, title: request.title, revision: 1 },
+          project: {
+            id: createdId,
+            title: request.title,
+            revision: 1,
+            ...(request.description !== undefined
+              ? { description: request.description }
+              : {}),
+            ...(request.instructions !== undefined
+              ? { instructions: request.instructions }
+              : {}),
+            ...(request.contextMode !== undefined
+              ? { contextMode: request.contextMode }
+              : {}),
+          },
           receipt: { commandId: this.commandId(route), entityId: createdId },
+        };
+      }
+      if (request.action === "update") {
+        if (!request.projectId || !request.revision)
+          throw new DomainError("invalid", "需要项目 ID 和当前修订。");
+        if (
+          request.description === undefined &&
+          request.instructions === undefined
+        )
+          throw new DomainError("invalid", "请提供项目简介或约定。");
+        const updated = await work.updateProject(actor, {
+          commandId: this.commandId(route),
+          projectId: request.projectId,
+          expectedRevision: request.revision,
+          ...(request.description !== undefined
+            ? { description: request.description }
+            : {}),
+          ...(request.instructions !== undefined
+            ? { instructions: request.instructions }
+            : {}),
+        });
+        return {
+          ok: true,
+          project: updated,
+          receipt: {
+            commandId: this.commandId(route),
+            entityId: request.projectId,
+          },
         };
       }
       if (request.action === "rename") {
@@ -2796,6 +3106,10 @@ export class PlatformAgentTools {
     }
     if (args.action === "search") {
       if (!args.query) throw new DomainError("invalid", "需要搜索关键词。");
+      const archived =
+        platformSource === "task-run"
+          ? "exclude"
+          : (args.archived ?? "exclude");
       return {
         ok: true,
         ...(await searchContent(
@@ -2805,6 +3119,14 @@ export class PlatformAgentTools {
             work,
             objectsInstanceId: content.instanceIds.objects,
             provider: content.provider,
+            ...(this.domain.reader
+              ? {
+                  reader: this.domain.reader,
+                  ...(content.instanceIds.reader
+                    ? { readerInstanceId: content.instanceIds.reader }
+                    : {}),
+                }
+              : {}),
           },
           actor,
           {
@@ -2816,6 +3138,7 @@ export class PlatformAgentTools {
             kind: args.kind,
             kinds: args.kinds,
             appIds: args.appIds,
+            archived,
             sort: args.sort,
           },
         )),
@@ -2828,9 +3151,14 @@ export class PlatformAgentTools {
           "invalid",
           "内容目录按更新时间分页；后续页面请使用返回的游标。",
         );
+      const archived =
+        platformSource === "task-run"
+          ? "exclude"
+          : (args.archived ?? "exclude");
       const limit = Math.min(args.limit ?? 20, 99);
       const rows = await work.listContent(actor, {
         projectId,
+        archived,
         limit: limit + 1,
         ...(args.cursor
           ? {
@@ -2876,9 +3204,60 @@ export class PlatformAgentTools {
         fromId: args.artifactId,
         toId: args.toId,
         kind: args.relation,
+        ...(args.reason !== undefined ? { reason: args.reason } : {}),
         expectedProjectId: projectId,
       });
-      return { ok: true, relationId, fromId: args.artifactId, toId: args.toId };
+      return {
+        ok: true,
+        relationId,
+        fromId: args.artifactId,
+        toId: args.toId,
+        relation: args.relation,
+        ...(args.reason ? { reason: args.reason } : {}),
+      };
+    }
+    if (args.action === "content-update-relation") {
+      this.assertForegroundInput(
+        platformSource,
+        inputId,
+        "后台自主任务不能修改已有关联。",
+      );
+      const updated = await work.updateWorkRelation(actor, {
+        commandId: this.commandId(route),
+        relationId: args.relationId,
+        ...(args.relation !== undefined ? { kind: args.relation } : {}),
+        ...(args.reason !== undefined ? { reason: args.reason } : {}),
+        expectedProjectId: projectId,
+      });
+      return { ok: true, relation: updated };
+    }
+    if (args.action === "content-graph") {
+      const graph = await work.contentGraph(actor, {
+        ...(args.projectId ? { projectId: args.projectId } : {}),
+        ...(args.kinds ? { kinds: args.kinds } : {}),
+        ...(args.includeIsolated !== undefined
+          ? { includeIsolated: args.includeIsolated }
+          : {}),
+        ...(args.includeArchived !== undefined
+          ? { includeArchived: args.includeArchived }
+          : {}),
+        ...(args.focusContentId ? { focusContentId: args.focusContentId } : {}),
+        ...(args.limit !== undefined ? { limit: args.limit } : {}),
+      });
+      return { ok: true, ...graph };
+    }
+    if (args.action === "content-unlink") {
+      this.assertForegroundInput(
+        platformSource,
+        inputId,
+        "后台自主任务不能解除用户对象关联。",
+      );
+      const relationId = await work.unlinkWork(actor, {
+        commandId: this.commandId(route),
+        relationId: args.relationId,
+        expectedProjectId: projectId,
+      });
+      return { ok: true, relationId };
     }
     if (args.action === "create-document") {
       if (!args.title || args.markdown === undefined)
@@ -3045,6 +3424,11 @@ export class PlatformAgentTools {
       return { ok: true, contentId: args.artifactId, annotation };
     }
     if (args.action === "organize-content") {
+      this.assertForegroundInput(
+        platformSource,
+        inputId,
+        "后台自主任务不能整理、重命名或移动用户资料。",
+      );
       if (!args.content || !args.revision || !args.metadata)
         throw new DomainError("invalid", "需要内容标识、目录修订和修改内容。");
       const changes = contentOrganizationChangesSchema.safeParse(args.metadata);
@@ -3053,48 +3437,97 @@ export class PlatformAgentTools {
           "invalid",
           changes.error.issues[0]?.message ?? "内容整理参数无效。",
         );
-      if (args.metadata.title !== undefined) {
-        const script = args.content.kind === "script";
-        const scriptInstanceId = content.instanceIds.scriptStudio;
-        if (script && (!content.studio || !scriptInstanceId))
-          throw new DomainError("invalid", "剧本工作室尚未接入当前 Agent。");
-        const contentId = script
-          ? contentIdForAppObject(
-              identity.tenantId,
-              scriptInstanceId!,
-              args.content.id,
-            )
-          : args.content.id;
-        const entry = await content.platform.content(actor, contentId);
-        if (
-          entry.project_id !== projectId ||
-          entry.instance_id !==
-            (script ? scriptInstanceId : content.instanceIds.objects)
-        )
+      const isRenaming = args.metadata.title !== undefined;
+      const scriptInstanceId = content.instanceIds.scriptStudio;
+      const resolveScriptTarget = async () => {
+        if (!scriptInstanceId || (isRenaming && !content.studio))
+          throw new DomainError(
+            "invalid",
+            isRenaming
+              ? "剧本工作室尚未接入当前 Agent。"
+              : "剧本工作室未接入内容目录。",
+          );
+        if (typeof content.platform?.content === "function") {
+          try {
+            const directEntry = await content.platform.content(
+              actor,
+              args.content!.id,
+            );
+            if (directEntry.content_id === args.content!.id) {
+              if (
+                directEntry.instance_id !== scriptInstanceId ||
+                directEntry.kind !== "script"
+              )
+                throw new DomainError(
+                  "forbidden",
+                  "内容不属于本次输入的应用范围。",
+                );
+              return { contentId: directEntry.content_id, entry: directEntry };
+            }
+          } catch (error) {
+            if (!isNotFoundError(error)) throw error;
+          }
+        }
+        return {
+          contentId: contentIdForAppObject(
+            identity.tenantId,
+            scriptInstanceId,
+            args.content!.id,
+          ),
+          entry: null,
+        };
+      };
+      if (isRenaming) {
+        const resolved =
+          args.content.kind === "script"
+            ? await resolveScriptTarget()
+            : { contentId: args.content.id, entry: null };
+        const entry =
+          resolved.entry ??
+          (await content.platform.content(actor, resolved.contentId));
+        const isScriptEntry =
+          Boolean(scriptInstanceId) &&
+          entry.instance_id === scriptInstanceId &&
+          entry.kind === "script";
+        if (args.content.kind === "script" && !isScriptEntry)
           throw new DomainError("forbidden", "内容不属于本次输入的应用范围。");
-        const result = script
-          ? await renameScriptProduction({
-              platform: content.platform,
-              studio: content.studio!,
-              actor,
-              instanceId: scriptInstanceId!,
-              commandId: this.commandId(route),
-              productionId: entry.app_object_id,
-              expectedCatalogRevision: args.revision,
-              currentCatalogRevision: entry.revision,
-              expectedActivityRevision: Number(entry.observed_version_ref),
-              title: args.metadata.title,
-            })
-          : await renameObject({
-              platform: content.platform,
-              objects: content.objects,
-              actor,
-              instanceId: content.instanceIds.objects,
-              commandId: this.commandId(route),
-              objectId: entry.app_object_id,
-              expectedCatalogRevision: args.revision,
-              title: args.metadata.title,
-            });
+        if (isScriptEntry) {
+          if (!content.studio || !scriptInstanceId)
+            throw new DomainError("invalid", "剧本工作室尚未接入当前 Agent。");
+          const result = await renameScriptProduction({
+            platform: content.platform,
+            studio: content.studio,
+            actor,
+            instanceId: scriptInstanceId,
+            commandId: this.commandId(route),
+            productionId: entry.app_object_id,
+            expectedCatalogRevision: args.revision,
+            currentCatalogRevision: entry.revision,
+            expectedActivityRevision: Number(entry.observed_version_ref),
+            title: args.metadata.title!,
+          });
+          return {
+            ok: true,
+            contentId: result.contentId,
+            catalogRevision: args.revision + 1,
+            receipt: {
+              commandId: result.original.receiptId,
+              entityId: result.contentId,
+            },
+          };
+        }
+        if (entry.instance_id !== content.instanceIds.objects)
+          throw new DomainError("forbidden", "内容不属于本次输入的应用范围。");
+        const result = await renameObject({
+          platform: content.platform,
+          objects: content.objects,
+          actor,
+          instanceId: content.instanceIds.objects,
+          commandId: this.commandId(route),
+          objectId: entry.app_object_id,
+          expectedCatalogRevision: args.revision,
+          title: args.metadata.title!,
+        });
         return {
           ok: true,
           contentId: result.contentId,
@@ -3109,16 +3542,8 @@ export class PlatformAgentTools {
         throw new DomainError("invalid", "请选择一个已有项目或新建项目。");
       const contentId =
         args.content.kind === "script"
-          ? content.instanceIds.scriptStudio
-            ? contentIdForAppObject(
-                identity.tenantId,
-                content.instanceIds.scriptStudio,
-                args.content.id,
-              )
-            : null
+          ? (await resolveScriptTarget()).contentId
           : args.content.id;
-      if (!contentId)
-        throw new DomainError("invalid", "剧本工作室未接入内容目录。");
       const commandId = this.commandId(route);
       const destinationId =
         args.metadata.projectId ??

@@ -5,7 +5,7 @@ import type {
 } from "../../../../writing/public/app.mjs";
 import { applicationCall, RequestError } from "../../application-transport.js";
 import { scopedStorage } from "../../local-preferences.js";
-import { platformContentSchema } from "../../platform-client.js";
+import { contentCursorFor, platformContentSchema } from "../../platform-client.js";
 
 const original = z.object({
   contentId: z.string(),
@@ -14,6 +14,7 @@ const original = z.object({
   title: z.string(),
   markdown: z.string(),
   createdAt: z.string(),
+  sourceAppId: z.string().nullable().optional(),
 });
 const receipt = z.object({
   contentId: z.string(),
@@ -21,10 +22,18 @@ const receipt = z.object({
   receiptId: z.string(),
 });
 
+export type PlatformWritingStoreOptions = {
+  globalLibrary?: () => boolean;
+  projectTitles?: () => ReadonlyMap<string, string>;
+  allowedDocumentIds?: () => ReadonlySet<string>;
+  onSaved?: () => void;
+};
+
 export function platformWritingStore(
   projectId: string,
   scope: string,
   viewId: string,
+  options: PlatformWritingStoreOptions = {},
 ): WritingStore {
   const preferences = scopedStorage(scope + ":writing:" + projectId);
   const draftKey = "unconfirmed:" + viewId;
@@ -63,6 +72,7 @@ export function platformWritingStore(
             ...parameters,
             projectId,
             objectId: draft.id,
+            sourceAppId: "morphz.writing",
           })
         : await applicationCall("documents.revise", {
             ...parameters,
@@ -70,7 +80,12 @@ export function platformWritingStore(
             expectedRevision: draft.revision,
           }),
     );
-    return { id: result.contentId, revision: Number(result.versionRef), title };
+    return {
+      id: result.contentId,
+      revision: Number(result.versionRef),
+      title,
+      ...(draft.revision === 0 ? { projectId } : {}),
+    };
   }
   return {
     close() {},
@@ -82,13 +97,17 @@ export function platformWritingStore(
     },
     titleSearch: true,
     async list(after, count = 20, query = "") {
+      const isGlobal = options.globalLibrary?.() ?? false;
+      const titles = options.projectTitles?.();
       const page = z.array(platformContentSchema).parse(
         await applicationCall("content.list", {
-          projectId,
+          ...(!isGlobal ? { projectId } : {}),
           kind: "document",
           appId: "morphz.objects",
+          sourceAppId: "morphz.writing",
           availability: "available",
-          sort: "created",
+          archived: "exclude",
+          sort: "updated",
           ...(query ? { query } : {}),
           limit: count + 1,
           ...(after ? { before: after } : {}),
@@ -97,16 +116,23 @@ export function platformWritingStore(
       const rows = page.slice(0, count);
       const edge = rows.at(-1);
       return {
-        entries: rows.map((row) => ({
-          id: row.id,
-          revision: row.revision,
-          title: row.title,
-          updatedAt: Date.parse(row.createdAt),
-          modifiedAt: Date.parse(row.updatedAt),
-        })),
+        entries: rows.map((row) => {
+          const projectTitle = titles?.get(row.projectId);
+          return {
+            id: row.id,
+            revision: row.revision,
+            title: row.title,
+            updatedAt: Date.parse(row.createdAt),
+            modifiedAt: Date.parse(row.updatedAt),
+            projectId: row.projectId,
+            ...(projectTitle ? { projectTitle } : {}),
+            ...(row.pinnedAt ? { pinnedAt: row.pinnedAt } : {}),
+            ...(row.previewExcerpt ? { previewExcerpt: row.previewExcerpt } : {}),
+          };
+        }),
         next:
           edge && page.length > count
-            ? { key: edge.createdAt, contentId: edge.id }
+            ? contentCursorFor(edge, { sort: "updated", archived: "exclude" })
             : null,
       };
     },
@@ -115,13 +141,22 @@ export function platformWritingStore(
         const version = original.parse(
           await applicationCall("documents.read", { contentId: id }),
         );
-        if (version.projectId !== projectId || version.contentId !== id)
+        const isGlobal = options.globalLibrary?.() ?? false;
+        const allowed = options.allowedDocumentIds?.().has(id) ?? false;
+        if (
+          version.contentId !== id ||
+          (!allowed && version.sourceAppId !== "morphz.writing") ||
+          (!isGlobal && !allowed && version.projectId !== projectId)
+        )
           return null;
+        const projectTitle = options.projectTitles?.().get(version.projectId);
         return {
           id,
           revision: version.revision,
           title: version.title,
           text: version.markdown,
+          projectId: version.projectId,
+          ...(projectTitle ? { projectTitle } : {}),
         };
       } catch (error) {
         if (error instanceof RequestError && error.status === 404) return null;
@@ -141,6 +176,7 @@ export function platformWritingStore(
         ) {
           clear(prior.draft);
           clearStaged(draft);
+          options.onSaved?.();
           return { status: "saved", record: published };
         }
         draft = { ...draft, id: published.id, revision: published.revision };
@@ -150,6 +186,7 @@ export function platformWritingStore(
         const record = await write(draft);
         clear(draft);
         clearStaged(draft, originalId);
+        options.onSaved?.();
         return { status: "saved", record };
       } catch (error) {
         if (error instanceof RequestError && error.status === 409) {

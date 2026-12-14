@@ -56,11 +56,12 @@ export function subjectCollaborationVisible({
   preferences: SubjectPreferences;
 }) {
   return (
-    !executions &&
-    !subjectView &&
     !understandingOpen &&
     !!artifact &&
-    (compact ? mobileCollaboration : preferences.collaboration)
+    (subjectView === "annotations" ||
+      (!executions &&
+        !subjectView &&
+        (compact ? mobileCollaboration : preferences.collaboration)))
   );
 }
 
@@ -96,7 +97,7 @@ export function subjectInspectorPresentation({
   const inspectorTitle = understandingOpen
     ? "已发布摘要"
     : collaborationVisible
-      ? "对象批注"
+      ? "批注"
       : "Morphz 信息";
   const activityScope = executions ?? {
     projectId: conversationProjectId,
@@ -165,15 +166,23 @@ export function createSubjectInspectorCloseCommand({
  * Construction performs no reads/writes. No latest-state/epoch policy is added
  * to the original history lookup or its late completion behavior. */
 export function createSubjectInspectorCommands({
-  inspection: { executions, setExecutions, setUnderstandingOpen },
-  collaboration: { mobileCollaboration, setMobileCollaboration },
+  inspection: {
+    executions,
+    setExecutions,
+    understandingOpen,
+    setUnderstandingOpen,
+  },
+  collaboration: {
+    mobileCollaboration: _mobileCollaboration,
+    setMobileCollaboration,
+  },
   rememberedInspector,
   workspace: state,
   historyClient: client,
   preferences: prefs,
   conversationProjectId,
   conversationId,
-  compact,
+  compact: _compact,
   prefer,
   keepExchangeOpen,
   onNotice: setNotice,
@@ -208,8 +217,8 @@ export function createSubjectInspectorCommands({
   const openCollaboration = () => {
     setExecutions(null);
     setUnderstandingOpen(false);
-    setMobileCollaboration(true);
-    prefer({ collaboration: true, subjectOpen: false });
+    setMobileCollaboration(false);
+    prefer({ collaboration: false, subjectTab: "annotations", subjectOpen: true });
   };
   const show = () => {
     if (prefs.subjectTab && prefs.subjectTab !== "activity") {
@@ -305,12 +314,15 @@ export function createSubjectInspectorCommands({
     setExecutions(scope);
   };
   const toggleCollaboration = () => {
-    setUnderstandingOpen(false);
-    setExecutions(null);
-    prefer({ subjectOpen: false });
-    compact
-      ? setMobileCollaboration(!mobileCollaboration)
-      : prefer({ collaboration: !prefs.collaboration });
+    if (
+      prefs.subjectOpen &&
+      prefs.subjectTab === "annotations" &&
+      !understandingOpen
+    ) {
+      close();
+    } else {
+      openCollaboration();
+    }
   };
   return {
     close,

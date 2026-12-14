@@ -210,16 +210,37 @@ const { ${privateProjectScopeActions.join(", ")} } = createPrivateProjectConvers
 });
 `;
 
-// Only the current projection recognizes the new persisted draft families.
-// The archived owner and its whole-App inverse keep the original witness.
-const expectedCurrentOwner = expectedOwner.replace(
-  "          value.attachments?.length ||\n          value.textQuotes?.length ||",
-  "          value.attachments?.length ||\n" +
-    "          value.executionFiles?.length ||\n" +
-    "          value.browserFiles?.length ||\n" +
-    "          value.browserWorkspace ||\n" +
-    "          value.textQuotes?.length ||",
-);
+// Only the current projection recognizes the new persisted draft families and
+// default collapsed project-hub entry. The archived owner and whole-App inverse keep the original witness.
+const expectedCurrentOwner = expectedOwner
+  .replace(
+    "          value.attachments?.length ||\n          value.textQuotes?.length ||",
+    "          value.attachments?.length ||\n" +
+      "          value.executionFiles?.length ||\n" +
+      "          value.browserFiles?.length ||\n" +
+      "          value.browserWorkspace ||\n" +
+      "          value.textQuotes?.length ||",
+  )
+  .replace(
+    "function selectConversation(workspaceId: string, id: string, focus = false) {",
+    'function selectConversation(workspaceId: string, id: string, focus = false, defaultInteraction: "recent" | "hidden" = "recent") {',
+  )
+  .replace(
+    '        [selectedExchange]:\n          prefs.interactions?.[selectedExchange] === "history"\n            ? "history"\n            : "recent",',
+    '        [selectedExchange]:\n          defaultInteraction === "hidden"\n            ? "hidden"\n            : prefs.interactions?.[selectedExchange] === "history"\n              ? "history"\n              : "recent",',
+  )
+  .replace(
+    '    selectConversation(\n      id,\n      sharedDefault ? (personalSpace("dialogue")?.id ?? id) : id,\n    );',
+    '    selectConversation(\n      id,\n      sharedDefault ? (personalSpace("dialogue")?.id ?? id) : id,\n      false,\n      "hidden",\n    );',
+  )
+  .replace(
+    '      const conversation = current.capabilities.teamAuthentication\n        ? id\n        : (current.workspace.projects.find(\n            (value) =>\n              value.kind === "dialogue" &&\n              value.ownerPrincipalId === current.principalId,\n          )?.id ?? id);',
+    '      const createdProject = current.workspace.projects.find((value) => value.id === id);\n      const conversation =\n        current.capabilities.teamAuthentication || createdProject?.contextMode === "isolated"\n          ? id\n          : (current.workspace.projects.find(\n              (value) =>\n                value.kind === "dialogue" &&\n                value.ownerPrincipalId === current.principalId,\n            )?.id ?? id);',
+  )
+  .replace(
+    '            [id]: prefs.interactions?.[id] === "history" ? "history" : "recent",',
+    '            [id]: "hidden",',
+  );
 
 function walk(node: Node, visit: (node: Node) => void) {
   visit(node);

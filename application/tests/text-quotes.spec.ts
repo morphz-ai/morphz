@@ -328,7 +328,7 @@ async function collapsedDocument(page: Page, failure?: "reject-once") {
   );
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   await page
     .getByRole("button", { name: new RegExp(title) })
@@ -980,7 +980,7 @@ test("消息、文档、阅读选文跨页面汇总，翻章不改引用，刷�
   );
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   await page
     .getByRole("button", { name: new RegExp(title) })
@@ -995,12 +995,6 @@ test("消息、文档、阅读选文跨页面汇总，翻章不改引用，刷�
   const drafts = page.getByRole("group", { name: "选文与评论" });
   await expect(drafts.locator(".text-quote-chip")).toHaveCount(2);
   await openWorkspaceDesk(page);
-  const workspaceReturn = page.getByRole("button", {
-    name: "返回工作空间",
-    exact: true,
-  });
-  if (await workspaceReturn.isVisible()) await workspaceReturn.click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.getByRole("button", { name: "阅读 1.0.0", exact: true }).click();
   const back = page.getByRole("button", { name: "全部读物", exact: true });
   await expect(
@@ -1024,7 +1018,7 @@ test("消息、文档、阅读选文跨页面汇总，翻章不改引用，刷�
   await reader.dispatchEvent("mouseup");
   await page
     .getByRole("toolbar", { name: "阅读选文操作" })
-    .getByRole("button", { name: "评论", exact: true })
+    .getByRole("button", { name: "讨论", exact: true })
     .click();
   await expect(page.getByLabel("引用 3 的评论（可选）")).toBeFocused();
   await page.getByLabel("引用 3 的评论（可选）").fill("第三处：阅读第一章");
@@ -1083,7 +1077,7 @@ test("编辑中正文选文可评论、回跳，发送不保存或覆盖原文",
   const doc = await createDocument(client, projectId, title, "已保存的原文。");
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   await page
     .getByRole("button", { name: new RegExp(title) })

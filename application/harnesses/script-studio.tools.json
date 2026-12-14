@@ -1075,7 +1075,16 @@
         "properties": {
           "action": {
             "type": "string",
-            "enum": ["list", "create", "rename", "archive", "restore", "delete"]
+            "enum": [
+              "list",
+              "overview",
+              "create",
+              "rename",
+              "update",
+              "archive",
+              "restore",
+              "delete"
+            ]
           },
           "projectId": {
             "type": "string",
@@ -1095,6 +1104,19 @@
             "maximum": 9007199254740991
           },
           "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+          "description": {
+            "anyOf": [
+              { "type": "string", "maxLength": 500 },
+              { "type": "null" }
+            ]
+          },
+          "instructions": {
+            "anyOf": [
+              { "type": "string", "maxLength": 12000 },
+              { "type": "null" }
+            ]
+          },
+          "contextMode": { "type": "string", "enum": ["shared", "isolated"] },
           "status": {
             "default": "active",
             "type": "string",

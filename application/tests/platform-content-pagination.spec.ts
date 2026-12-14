@@ -78,7 +78,7 @@ test("原内容界面按授权范围分页，搜索和切换范围不混入旧�
   expect(
     coldDirectoryRequests.map((url) => url.searchParams.get("limit")),
   ).toEqual(["50"]);
-  await expect(list).toContainText("55 项内容");
+  await expect(list).toContainText("55 项资料");
   await expect(list).not.toContainText(`TEST 其他文档 ${suffix}`);
   await list
     .getByRole("region", { name: "内容列表" })
@@ -91,18 +91,18 @@ test("原内容界面按授权范围分页，搜索和切换范围不混入旧�
     .getByRole("textbox", { name: "搜索内容" })
     .fill(`分页文档 第54项 ${suffix}`);
   await expect(cards).toHaveCount(1);
-  await expect(list).toContainText("1 项内容");
+  await expect(list).toContainText("1 项资料");
   await list
     .getByRole("combobox", { name: "内容范围" })
     .selectOption(otherProjectId);
   await expect(cards).toHaveCount(0);
-  await expect(list).toContainText("0 项内容");
+  await expect(list).toContainText("0 项资料");
   await list.getByRole("button", { name: "清除搜索" }).click();
   await expect(
     list.getByRole("button", { name: `打开内容：TEST 其他文档 ${suffix}` }),
   ).toBeVisible();
   await expect(cards).toHaveCount(0);
-  await expect(list).toContainText("50 项内容");
+  await expect(list).toContainText("50 项资料");
   await expect(list.getByRole("button", { name: "继续加载" })).toHaveCount(0);
 });
 
@@ -143,7 +143,6 @@ test("冷启动最近打开可恢复首屏之外的原件", async ({ page }) => 
   );
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const recent = page.getByRole("region", { name: "继续工作" });
   await expect(
     recent.getByRole("button", { name: `继续打开：${title}` }),
@@ -337,7 +336,6 @@ test("剧本工作室从应用目录逐页列出剧本", async ({ page }) => {
 
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("button", { name: "剧本工作室 1.0.0", exact: true })
     .click();
@@ -372,18 +370,27 @@ test("阅读书库逐页列出可读内容并按书名查找", async ({ page }) 
   );
   const projectId = `books_${randomUUID().replaceAll("-", "")}`;
   await source.createProject("TEST 阅读分页", randomUUID(), projectId);
-  for (let index = 0; index < 51; index++)
-    await source.createDocument({
-      commandId: randomUUID(),
-      objectId: randomUUID(),
-      projectId,
-      title: `TEST 阅读分页 ${projectId} ${index}`,
-      markdown: `正文 ${index}`,
+  const bootResponse = await page.request.get("/api/platform/bootstrap");
+  expect(bootResponse.ok()).toBe(true);
+  const { csrfToken } = (await bootResponse.json()) as { csrfToken: string };
+  for (let index = 0; index < 51; index++) {
+    const imported = await page.request.post("/api/import/reading", {
+      headers: {
+        origin: "http://127.0.0.1:65421",
+        "x-morphz-token": csrfToken,
+        "x-command-id": randomUUID(),
+        "x-project-id": projectId,
+        "x-source-path": encodeURIComponent(
+          `TEST 阅读分页 ${projectId} ${index}.md`,
+        ),
+      },
+      data: Buffer.from(`# 章节\n\n正文 ${index}`, "utf8"),
     });
+    expect(imported.status()).toBe(201);
+  }
 
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.getByRole("button", { name: "阅读 1.0.0", exact: true }).click();
   const returnToLibrary = page.getByRole("button", {
     name: "全部读物",
@@ -392,10 +399,10 @@ test("阅读书库逐页列出可读内容并按书名查找", async ({ page }) 
   const library = page.getByRole("region", { name: "阅读书库" });
   await expect(returnToLibrary.or(library)).toBeVisible();
   if (await returnToLibrary.isVisible()) await returnToLibrary.click();
-  await library.getByRole("searchbox", { name: "查找读物" }).fill(projectId);
+  await page.getByRole("searchbox", { name: "查找读物" }).fill(projectId);
   const cards = library.getByRole("button", { name: /^阅读：TEST 阅读分页/ });
   await expect(cards).toHaveCount(50);
-  await expect(library).toContainText("51 份读物");
+  await expect(page.locator(".topbar")).toContainText("51 份读物");
   await library.evaluate(
     (element) => (element.scrollTop = element.scrollHeight),
   );
@@ -428,7 +435,6 @@ test("剧本引用项目原文从授权目录查找超过首屏的对象", async
 
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("button", { name: "剧本工作室 1.0.0", exact: true })
     .click();

@@ -296,7 +296,7 @@ test("输入按钮悬停不移动命中区域；键盘、减少动态和弹窗�
   await page.keyboard.press("ArrowDown");
   await expect(capture).toBeFocused();
   const local = media.getByRole("button", {
-    name: "供 AI 读取本地文件",
+    name: "访问本地文件",
     exact: true,
   });
   await capture.press("ArrowDown");

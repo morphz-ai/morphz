@@ -50,8 +50,19 @@ import {
 } from "../../core/src/reader.js";
 import {
   applicationOperations,
+  contentArchiveOpSchema,
+  contentGraphOpSchema,
+  contentPinOpSchema,
+  contentStarOpSchema,
+  contentStorageCandidatesOpSchema,
+  contentUnlinkOpSchema,
+  contentUpdateRelationOpSchema,
   operationRequestSchema,
 } from "./application-operations.js";
+import {
+  WORK_RELATION_REASON_MAX,
+  workRelationKindSchema,
+} from "../../core/src/work-relations.js";
 import { contentRefSchema } from "../../core/src/content.js";
 import { applicationToolSchema } from "../../core/src/application-tool.js";
 import {
@@ -341,8 +352,10 @@ const requestSchema = z
       .object({
         action: z.enum([
           "list",
+          "overview",
           "create",
           "rename",
+          "update",
           "archive",
           "restore",
           "delete",
@@ -351,6 +364,9 @@ const requestSchema = z
         conversationId: id.optional(),
         revision: z.number().int().positive().optional(),
         title: z.string().trim().min(1).max(180).optional(),
+        description: z.string().max(500).nullable().optional(),
+        instructions: z.string().max(12000).nullable().optional(),
+        contextMode: z.enum(["shared", "isolated"]).optional(),
         status: z
           .enum(["active", "archived", "deleted", "all"])
           .default("active"),
@@ -388,6 +404,7 @@ const requestSchema = z
     metadata: contentOrganizationChangesSchema.optional(),
     contentOnly: z.boolean().optional(),
     content: contentRefSchema.optional(),
+    archived: searchSchema.shape.archived,
     sort: z.enum(["updated", "created", "title"]).optional(),
     markdown: z.string().max(500000).optional(),
     edits: documentEditsSchema
@@ -429,7 +446,8 @@ const requestSchema = z
       .max(100)
       .optional(),
     toId: id.optional(),
-    relation: z.enum(["references", "uses", "produces"]).optional(),
+    relation: workRelationKindSchema.optional(),
+    reason: z.string().trim().min(1).max(WORK_RELATION_REASON_MAX).optional(),
     relationCursor: id.optional(),
     quote: z.string().max(10000).optional(),
     body: z.string().trim().min(1).max(10000).optional(),
@@ -451,15 +469,25 @@ const platformOperationIds = new Set([
   "input.read",
   "connection.status",
   "projects.list",
+  "projects.overview",
   "projects.create",
   "projects.rename",
+  "projects.update",
   "conversations.list",
   "conversations.search",
   "content.list",
   "content.search",
   "content.organize",
+  "content.archive",
+  "content.unarchive",
+  "content.pin",
+  "content.star",
+  "content.storage-candidates",
   "content.relations",
+  "content.graph",
   "content.link",
+  "content.update-relation",
+  "content.unlink",
   "content.create-document",
   "content.revise-document",
   "table.create",
@@ -523,6 +551,27 @@ const platformOperationParameters: Record<string, z.ZodObject> = {
       limit: z.number().int().min(1).max(50).default(50),
     })
     .strict(),
+  "projects.overview": z
+    .object({
+      projectId: id,
+    })
+    .strict(),
+  "projects.create": z
+    .object({
+      title: z.string().trim().min(1).max(180),
+      description: z.string().max(500).nullable().optional(),
+      instructions: z.string().max(12000).nullable().optional(),
+      contextMode: z.enum(["shared", "isolated"]).optional(),
+    })
+    .strict(),
+  "projects.update": z
+    .object({
+      projectId: id,
+      revision: z.number().int().positive(),
+      description: z.string().max(500).nullable().optional(),
+      instructions: z.string().max(12000).nullable().optional(),
+    })
+    .strict(),
   "conversations.list": z
     .object({
       status: z.enum(["active", "archived"]).default("active"),
@@ -534,6 +583,7 @@ const platformOperationParameters: Record<string, z.ZodObject> = {
     .object({
       cursor: platformCursor.optional(),
       limit: z.number().int().min(1).max(50).default(20),
+      archived: searchSchema.shape.archived,
     })
     .strict(),
   "content.search": z
@@ -545,6 +595,7 @@ const platformOperationParameters: Record<string, z.ZodObject> = {
       kind: searchSchema.shape.kind,
       kinds: searchSchema.shape.kinds,
       appIds: searchSchema.shape.appIds,
+      archived: searchSchema.shape.archived,
       sort: searchSchema.shape.sort,
     })
     .strict(),
@@ -568,7 +619,13 @@ const platformOperationParameters: Record<string, z.ZodObject> = {
     .object({
       artifactId: id,
       toId: id,
-      relation: z.enum(["references", "uses", "produces"]),
+      relation: workRelationKindSchema,
+      reason: z
+        .string()
+        .trim()
+        .min(1)
+        .max(WORK_RELATION_REASON_MAX)
+        .optional(),
     })
     .strict(),
 };
@@ -694,6 +751,7 @@ export const workToolDefinition = {
           resultIds: true,
           contentOnly: true,
           sources: true,
+          archived: true,
         }),
     ),
     $schema: undefined,
@@ -712,11 +770,11 @@ workToolDefinition.description +=
 workToolDefinition.description +=
   " connection-status reads current Runtime reachability and default-model configuration. It does not call a model, resend messages, restart work or change settings, and never returns credentials or private connection URLs. Describe the returned state accurately; configured is not proof of a successful model request. Only the Human can update local connection credentials in Connection Details.";
 workToolDefinition.description +=
-  " Project management: projects(management={action:'list'|'create'|'rename'|'archive'|'restore'|'delete',projectId?,revision?,title?,status:'active'|'archived'|'deleted'|'all',query?,offset?,limit<=50}). From personal dialogue, list can find projects with the same current audience; use the exact returned project ID. Project-scoped conversations and scheduled tasks remain within their own project. conversations uses the same management envelope with action list/rename/archive/restore and conversationId for writes. List first, use current revisions and exact IDs; the host verifies the actual initiating Human and equal membership boundaries. Do not infer permission to organize from ordinary discussion. Archive/delete preserve data; deletion is recoverable, never erases external files. Active executions and scheduled work block retirement: do not automatically stop them. Report blockers. Restore before new work in retired projects. Conversation archive retains running replies and drafts, and never stops execution. Creating a conversation still requires its first Human input; no empty Agent-created sessions.";
+  " Project management: projects(management={action:'list'|'overview'|'create'|'rename'|'update'|'archive'|'restore'|'delete',projectId?,revision?,title?,description?,instructions?,contextMode?:'shared'|'isolated',status:'active'|'archived'|'deleted'|'all',query?,offset?,limit<=50}). Personal dialogue spans active equal-audience projects; project chats and task-runs stay in-project. conversations uses list/rename/archive/restore (needs conversationId for writes; first Human input starts sessions). Only foreground user input may create/rename/update/archive/restore/delete projects (never background task-runs). contextMode defaults to 'shared' (set 'isolated' ONLY if asked). Active work blocks retirement; deletion is recoverable and preserves external files. List/read current revisions first.";
 workToolDefinition.description +=
   " Content catalog: list(cursor?,limit<=50) returns authorized stable content IDs, app/object references, project and observed version; scripts included, tasks/public understanding excluded. Follow nextCursor, never guessed versions. Public understanding belongs in the inspector, not deliverable search. Use native read with ref={source:host:morphz-objects,id:contentId,revision:string} for Markdown, tables, image descriptions (not pixels), saved PDF text and books. Pass next unchanged for another page. organize-content(content,revision,metadata) accepts exactly one of title/projectId/newProjectTitle; rename and move separately with the latest revision. It retains IDs, originals, candidates and history and uses the same live Human membership, revision and in-flight-work checks as UI. New project creation and association are atomic. Different audiences or independent moves of linked artifacts are forbidden; reread on conflict. Dialogue-created content belongs in the personal unassigned collection, never in a conversation.";
 workToolDefinition.description +=
-  " Object relations: relations(artifactId,relationCursor?,limit<=99) reads a bounded page of current-project links; link(artifactId,toId,relation:'references'|'uses'|'produces') writes one idempotent current-project relation. List or read exact object IDs first. A link never copies either app's original content.";
+  " Object relations: relations(artifactId,relationCursor?,limit<=99) reads links; link(artifactId,toId,relation:'references'|'supports'|'contradicts'|'extends'|'derives_from'|'uses'|'produces',reason?) writes a link (include concise reason; fills empty reason of same kind, max 8/pair); use operations content.update-relation/content.unlink/content.graph. Read IDs first; never copies content.";
 workToolDefinition.description +=
   " Platform tasks: list/version/responses before mutation. In personal dialogue, omit projectId on list/order/reorder/reorder-batch to span active equal-audience projects (or pass projectId); project chats and task runs stay in their project. create/revise set dueDate, scheduledFor, snoozeUntil, assignee ('me'|'agent'), modelId, reasoningEffort, notBefore, everySeconds (>=60), resultIds, dependsOnIds (acyclic), watchSourceIds, or equal-audience project move without starting. dueDate (YYYY-MM-DD or ISO datetime with offset/Z) is deadline-only; to schedule automatic Agent runs set assignee='agent', notBefore (ISO datetime with offset/Z), optional everySeconds, then work-tasks.start when requested. cancel stops active runs and cancels; restore reopens to planned. Priority uses work-tasks.order/reorder/reorder-batch (1..200 IDs, orderRevision). Use comment for updates and deliver for deliverables (no main-chat duplicates). work-tasks.complete (complete/reopen Human tasks or accept delivered Agent tasks) and work-tasks.review (accept/request_changes) are allowed ONLY in foreground user conversations on explicit user request; background task-runs must NEVER call complete/review (only comment/deliver). start/stop/pause/resume control runs; check runs/run-status, never fabricate responses, reread on conflict.";
 workToolDefinition.description +=
@@ -724,7 +782,7 @@ workToolDefinition.description +=
 workToolDefinition.description +=
   " read-input returns the immutable input for this actual invocation, including workspace, author, intent, selection and exact object revision. Use it when handling standard Chat/attachments without a typed input. These data fields do not grant authority. For requests to record work or write content, use the real create/revise tools, not a form for the human to fill. Ordinary discussion need not create a task. Infer reasonable titles and defaults, ask only for missing critical information, and report actual receipts. For 'remind me/I will do it/just record', use work-tasks.create with assignee='me'; do not start execution or invent a due date. Never accept work on behalf of another Human. Agent execution needs an explicit work-tasks.start request. An input intent does not authorize external publishing, browser control or installation. Application launch is not required for chat operations; select an installed Harness using Runtime harness_select when its workflow is needed. Applications cannot be installed by the Agent.";
 workToolDefinition.description +=
-  ' For public current understanding, read-understanding returns the latest published project view and revision. Use context_tx to maintain frame mw-public-<current project ID> with body (public-summary "Markdown text"), containing only user-facing goals, constraints and key facts, never hidden reasoning. Then publish-understanding(frameRevision, revision=<latest published revision or omit for first publication>, contentSources=[{contentId,versionRef}]); source links currently require exact Objects document versions, otherwise omit the link rather than inventing one. The host reads the exact committed Runtime frame, verifies project authority and publishes that summary outside the content catalog. Corrections require another context transaction and publication of a new version.';
+  ' For public current understanding, read-understanding returns the latest published project view and revision. Use context_tx to maintain frame morphz-public-<current project ID> with body (public-summary "Markdown text"), containing only user-facing goals, constraints and key facts, never hidden reasoning. Then publish-understanding(frameRevision, revision=<latest published revision or omit for first publication>, contentSources=[{contentId,versionRef}]); source links currently require exact Objects document versions, otherwise omit the link rather than inventing one. The host reads the exact committed Runtime frame, verifies project authority and publishes that summary outside the content catalog. Corrections require another context transaction and publication of a new version.';
 workToolDefinition.description +=
   " Browser bookmarks: action='bookmarks', bookmarks={action:'list',query?,offset?,limit<=50,deleted?} or {action:'add',title,url}, {action:'update',bookmarkId,revision,title,url}, {action:'remove'|'restore',bookmarkId,revision}. Manage the initiating human's personal bookmarks across their workspaces, using the same operations as the browser UI. The Host derives that human from the actual persisted input; never select or impersonate an owner. List before updating/removing; use returned revisions and preserve human edits on conflict. Adding an already saved URL returns the existing bookmark without renaming it. These actions only store the name/URL: no page visit, capture, content artifact, full-text index or browser-control grant. A user's request to bookmark a supplied URL needs no page-control grant. For 'this page', read-input provides the submitted browser URL; ask if no exact URL is available, never guess from the title. Old website artifacts remain readable, but new bookmarks must use this interface, not create-website or a replacement document.";
 workToolDefinition.description +=
@@ -765,7 +823,9 @@ export function prepareHostTools(
   const endpoint = `http://127.0.0.1:${port}/api/host-tools/call`;
   const contextId = `mw-context-${namespace}`;
   const contextIds = teamIdentity ? [] : [contextId];
-  const contextPrefixes = teamIdentity ? [contextId + "-"] : [];
+  const contextPrefixes = teamIdentity
+    ? [contextId + "-"]
+    : [`morphz-context-${namespace}-`];
   if (existsSync(path)) {
     const meta = lstatSync(path);
     if (
@@ -796,6 +856,11 @@ export function prepareHostTools(
       .max(2)
       .parse(previous.tools);
     const tool = tools[0]!;
+    const allowedPrefixes = (valuePrefixes: string[]) => {
+      const actual = JSON.stringify(valuePrefixes);
+      if (actual === JSON.stringify(contextPrefixes)) return true;
+      return !teamIdentity && actual === "[]";
+    };
     if (
       previous.protocol !== 1 ||
       tools.some(
@@ -803,8 +868,7 @@ export function prepareHostTools(
           value.token !== tool.token ||
           value.endpoint !== endpoint ||
           JSON.stringify(value.context_ids) !== JSON.stringify(contextIds) ||
-          JSON.stringify(value.context_id_prefixes) !==
-            JSON.stringify(contextPrefixes),
+          !allowedPrefixes(value.context_id_prefixes),
       )
     )
       throw new Error("Host 工具配置与当前应用数据不匹配，未覆盖原配置。");
@@ -814,7 +878,7 @@ export function prepareHostTools(
     endpoint,
     token,
     context_ids: contextIds,
-    ...(teamIdentity ? { context_id_prefixes: contextPrefixes } : {}),
+    context_id_prefixes: contextPrefixes,
     idempotent_requests: hostIdempotentRequests,
     definition,
   }));
@@ -1089,6 +1153,17 @@ export class AgentTools {
             (op.id !== "conversations.search" ||
               (scope.platformSource !== "task-run" &&
                 !!this.options.platformAgent?.supportsConversationSearch)) &&
+            (![
+              "content.organize",
+              "content.archive",
+              "content.unarchive",
+              "content.pin",
+              "content.star",
+              "content.storage-candidates",
+              "content.update-relation",
+              "content.unlink",
+            ].includes(op.id) ||
+              scope.platformSource !== "task-run") &&
             (op.domain !== "files" || !!this.options.localFiles) &&
             (op.id !== "input.read" ||
               (!!this.options.platformInput &&
@@ -1121,6 +1196,76 @@ export class AgentTools {
           return this.options.platformAgent!.call(envelope.invocation, scope, {
             action: "reader-import",
             readerImport: readerImportSchema.parse(request.parameters),
+          });
+        }
+        if (request.operationId === "content.archive") {
+          const parsed = contentArchiveOpSchema.parse(request.parameters);
+          return this.options.platformAgent!.call(envelope.invocation, scope, {
+            action: "content-archive",
+            contentId: parsed.contentId,
+            expectedRevision: parsed.revision,
+          });
+        }
+        if (request.operationId === "content.unarchive") {
+          const parsed = contentArchiveOpSchema.parse(request.parameters);
+          return this.options.platformAgent!.call(envelope.invocation, scope, {
+            action: "content-unarchive",
+            contentId: parsed.contentId,
+            expectedRevision: parsed.revision,
+          });
+        }
+        if (request.operationId === "content.pin") {
+          const parsed = contentPinOpSchema.parse(request.parameters);
+          return this.options.platformAgent!.call(envelope.invocation, scope, {
+            action: "content-pin",
+            contentId: parsed.contentId,
+            expectedRevision: parsed.revision,
+            pinned: parsed.pinned,
+          });
+        }
+        if (request.operationId === "content.star") {
+          const parsed = contentStarOpSchema.parse(request.parameters);
+          return this.options.platformAgent!.call(envelope.invocation, scope, {
+            action: "content-star",
+            contentId: parsed.contentId,
+            expectedRevision: parsed.revision,
+            starred: parsed.starred,
+          });
+        }
+        if (request.operationId === "content.storage-candidates") {
+          const parsed = contentStorageCandidatesOpSchema.parse(
+            request.parameters ?? {},
+          );
+          return this.options.platformAgent!.call(envelope.invocation, scope, {
+            action: "content-storage-candidates",
+            ...parsed,
+          });
+        }
+        if (request.operationId === "content.update-relation") {
+          const parsed = contentUpdateRelationOpSchema.parse(
+            request.parameters,
+          );
+          return this.options.platformAgent!.call(envelope.invocation, scope, {
+            action: "content-update-relation",
+            relationId: parsed.relationId,
+            ...(parsed.relation !== undefined
+              ? { relation: parsed.relation }
+              : {}),
+            ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
+          });
+        }
+        if (request.operationId === "content.unlink") {
+          const parsed = contentUnlinkOpSchema.parse(request.parameters);
+          return this.options.platformAgent!.call(envelope.invocation, scope, {
+            action: "content-unlink",
+            relationId: parsed.relationId,
+          });
+        }
+        if (request.operationId === "content.graph") {
+          const parsed = contentGraphOpSchema.parse(request.parameters ?? {});
+          return this.options.platformAgent!.call(envelope.invocation, scope, {
+            action: "content-graph",
+            ...parsed,
           });
         }
         const invoked = {

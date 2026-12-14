@@ -12,13 +12,14 @@ import {
   seedAgentOriginal,
 } from "./platform-agent-original-fixture.js";
 import { openInput } from "./interaction-helpers.js";
+import { openApplicationLauncher } from "./application-helpers.js";
 import { seedProjectUnderstanding } from "./platform-understanding-fixture.js";
 const platform = () =>
   PlatformClient.connect(new HttpApplicationClient("http://127.0.0.1:65421"));
 const catalog = async (p: Page) =>
   p
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
 async function doc(
   source: PlatformClient,
@@ -85,7 +86,7 @@ test("公开状态不混入内容；未知筛选恢复全部，原件和草稿�
   ]);
   await expect(page.locator(".artifact-card")).toHaveCount(2);
   await page.getByLabel("内容范围", { exact: true }).selectOption(projectId);
-  await expect(page.locator(".library-caption")).toContainText("2 项内容");
+  await expect(page.locator(".library-caption")).toContainText("2 项资料");
   await page.getByLabel("列表视图", { exact: true }).click();
   await expect(page.locator(".artifact-card")).toHaveCount(2);
   await page.evaluate(() => {
@@ -113,13 +114,6 @@ test("公开状态不混入内容；未知筛选恢复全部，原件和草稿�
   await page.getByLabel("内容范围", { exact: true }).selectOption("all");
   await expect(await openInput(page)).toHaveValue("内容边界未发送草稿");
   await page.getByRole("button", { name: prefix, exact: true }).click();
-  const launcher = page.getByRole("button", {
-    name: "应用启动台",
-    exact: true,
-  });
-  await launcher.click();
-  await expect(page.getByLabel("继续工作")).not.toContainText(prefix + "状态");
-  // acf76a53 / current UI standard withdraw this entry, not its persisted data.
   await expect(
     page.getByRole("button", {
       name: "工作空间选项",
@@ -141,6 +135,8 @@ test("公开状态不混入内容；未知筛选恢复全部，原件和草稿�
       includeHidden: true,
     }),
   ).toHaveCount(0);
+  await openApplicationLauncher(page);
+  await expect(page.getByLabel("继续工作")).not.toContainText(prefix + "状态");
   expect(await records()).toEqual(before);
   expect(
     (await source.navigationRuntime()).runtime.deliveries.map(
@@ -149,7 +145,7 @@ test("公开状态不混入内容；未知筛选恢复全部，原件和草稿�
   ).toEqual(beforeDeliveries);
 });
 
-test("内容专用入口与起草位置；正文查找只索引 Agent 原创，不索引手写和导入副本", async ({
+test("内容专用入口与起草位置；正文查找同步索引 Agent 原创、手写与导入副本", async ({
   page,
 }) => {
   const prefix = randomUUID(),
@@ -180,19 +176,20 @@ test("内容专用入口与起草位置；正文查找只索引 Agent 原创，�
   await catalog(page);
   await expect(page.getByLabel("工作空间选项", { exact: true })).toHaveCount(0);
   const create = page.getByRole("group", { name: "创建内容" });
-  await expect(create).toContainText("起草文档");
+  await expect(
+    create.getByRole("button", { name: "让 Morphz 起草", exact: true }),
+  ).toBeVisible();
   await expect(create).not.toContainText("工作台");
   await page.getByLabel("内容范围", { exact: true }).selectOption(projectId);
-  await expect(create).toContainText("起草文档");
+  await expect(
+    create.getByRole("button", { name: "让 Morphz 起草", exact: true }),
+  ).toBeVisible();
   await page.getByLabel("让 Morphz 起草", { exact: true }).click();
   await expect(page.locator(".composer-meta .context-chip")).toHaveText(
     projectTitle,
   );
-  await page.getByLabel("其他内容创作").click();
-  const menu = page.getByRole("group", { name: "内容创作", exact: true });
-  await expect(menu.getByRole("button")).toHaveCount(1);
-  await expect(menu).toContainText("手动写文档");
-  await expect(menu).not.toContainText("工作台");
+  await expect(create.getByRole("button", { name: "直接写文档", exact: true })).toBeVisible();
+  await expect(create.getByRole("button", { name: "导入文件", exact: true })).toBeVisible();
   await expect(
     page.getByRole("button", { name: "制作表格或报告", exact: true }),
   ).toHaveCount(0);
@@ -205,14 +202,13 @@ test("内容专用入口与起草位置；正文查找只索引 Agent 原创，�
       exact: true,
     }),
   ).toBeVisible();
-  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "搜索资料", exact: true }).click();
   const search = page.getByRole("dialog", { name: "搜索资料", exact: true });
   await search.getByLabel("全文搜索", { exact: true }).fill(body);
   await search.getByLabel("搜索项目范围").selectOption(projectId);
-  await expect(search.getByRole("status")).toHaveText("找到 1 项内容");
-  await expect(search.locator("article")).toContainText(title);
-  await expect(search.locator(".search-excerpt")).toContainText(body);
+  await expect(search.getByRole("status")).toHaveText("找到 3 项内容");
+  await expect(search.locator("article").first()).toContainText(body);
+  await expect(search.locator(".search-excerpt").first()).toContainText(body);
   await page.keyboard.press("Escape");
   await page.getByLabel("搜索内容", { exact: true }).fill(title);
   await expect(page.locator(".artifact-card")).toHaveCount(1);
@@ -357,7 +353,7 @@ test("从内容继续交流准确引用版本、不自动发送、不覆盖其�
   await input.fill("此产物的未发草稿");
   await page
     .locator(".breadcrumb")
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   await expect(page.getByLabel("搜索内容", { exact: true })).toHaveValue(title);
   await expect(page.getByLabel("列表视图", { exact: true })).toHaveAttribute(
@@ -449,7 +445,10 @@ test("搜索翻页、切换查询与失败重试；卡片/列表窄窗可见且�
             .boundingBox(),
           actions = await card.locator(".content-item-actions").boundingBox();
         const heading = await card.locator("h2").boundingBox();
-        expect(heading!.x + heading!.width).toBeLessThanOrEqual(actions!.x + 1);
+        expect(
+          actions!.y >= heading!.y + heading!.height - 1 ||
+            heading!.x + heading!.width <= actions!.x + 1,
+        ).toBe(true);
         expect(title!.height).toBeGreaterThan(0);
       }
       await page.screenshot({

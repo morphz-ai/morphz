@@ -8,7 +8,12 @@ import { isExecutionActivityThread } from "./execution-activity.js";
 
 export { objectiveIsTerminal };
 
-export type SubjectView = "activity" | "permissions" | "schedules" | "settings";
+export type SubjectView =
+  | "activity"
+  | "permissions"
+  | "schedules"
+  | "annotations"
+  | "settings";
 
 export type SubjectLogoState = {
   state:

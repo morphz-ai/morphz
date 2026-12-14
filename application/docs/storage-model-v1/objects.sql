@@ -19,6 +19,7 @@ CREATE TABLE objects (
   origin_conversation_id TEXT,
   origin_project_id TEXT,
   source_body TEXT,
+  archived_at TEXT,
   deleted_at TEXT,
   PRIMARY KEY (tenant_id, object_id)
 );
@@ -220,3 +221,7 @@ CREATE INDEX object_outbox_pending_tenant ON object_outbox(tenant_id, created_at
 CREATE INDEX object_versions_images ON object_versions(tenant_id) WHERE kind = 'image';
 CREATE INDEX object_receipts_by_obj_rev ON object_command_receipts(tenant_id, object_id, revision);
 -- END performance-indexes-v6
+
+-- BEGIN library-lifecycle-v7
+CREATE INDEX objects_active_by_updated ON objects(tenant_id, updated_at DESC, object_id) WHERE archived_at IS NULL AND deleted_at IS NULL;
+-- END library-lifecycle-v7

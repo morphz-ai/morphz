@@ -345,7 +345,7 @@ test("右上角查找无关闭叉号：外部单击关闭但不穿透，内部�
   await expect(dialog).toBeVisible();
   await expect(search).toHaveValue("TEST 拖选不关闭");
   const nav = page.getByRole("navigation", { name: "主导航" });
-  const libraryBtn = nav.getByRole("button", { name: "内容库", exact: true });
+  const libraryBtn = nav.getByRole("button", { name: "资料", exact: true });
   const backgroundButton = (await libraryBtn.boundingBox())!;
   // The native dialog consumes this press. Closing must not activate the
   // otherwise clickable navigation button underneath the backdrop.
@@ -356,7 +356,6 @@ test("右上角查找无关闭叉号：外部单击关闭但不穿透，内部�
   ).toBeVisible();
   await expect(trigger).toBeFocused();
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "应用", exact: true }),
   ).toBeVisible();

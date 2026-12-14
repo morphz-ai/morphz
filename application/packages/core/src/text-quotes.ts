@@ -245,6 +245,35 @@ function extractQuotedPromptUserText(trimmed: string): string {
   return quotedLines.join(" ").replace(/\s+/g, " ").trim();
 }
 
+function delegationStatusLabel(status: unknown): string {
+  if (status === "completed") return "子智能体结果回传";
+  if (status === "failed") return "子智能体执行失败";
+  if (status === "cancelled") return "子智能体任务已取消";
+  return "子智能体任务回传";
+}
+
+function delegationEnvelopeTitle(trimmed: string): string | null {
+  if (!trimmed.startsWith("{") || !/"delegation_id"\s*:/.test(trimmed)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || !("delegation_id" in parsed)) {
+      return null;
+    }
+    for (const key of ["task", "intent", "title"] as const) {
+      const value = parsed[key];
+      if (typeof value === "string" && value.trim()) {
+        return value.trim();
+      }
+    }
+    return delegationStatusLabel(parsed.status);
+  } catch {
+    const statusMatch = trimmed.match(/"status"\s*:\s*"([a-z_]+)"/);
+    return delegationStatusLabel(statusMatch?.[1]);
+  }
+}
+
 /** Derive human-readable activity titles from thread intent and original
  * human input fields without exposing the quotedInputText system framing. */
 export function activityIntentTitle(
@@ -252,6 +281,8 @@ export function activityIntentTitle(
   source?: ActivityIntentSource | null,
 ): string {
   const trimmed = intent?.trim() ?? "";
+  const delegationTitle = delegationEnvelopeTitle(trimmed);
+  if (delegationTitle) return delegationTitle;
   if (trimmed && !quotedPromptPrefixPattern.test(trimmed)) return trimmed;
   const fromSource =
     source?.body?.trim() ||

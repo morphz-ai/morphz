@@ -47,6 +47,7 @@ export type InterfacePreferences = {
   sendShortcut: "enter" | "mod-enter";
   sendBindings?: SendBindings;
   developerMode: boolean;
+  experimentalApps: boolean;
   activityListCompact?: boolean;
   sidebarApplications?: string[];
   sidebarExpandedApps?: Record<string, boolean>;
@@ -131,6 +132,7 @@ export function interfacePreferences(value: unknown): InterfacePreferences {
       ? {}
       : { sendBindings: readSendBindings(p.sendBindings) }),
     developerMode: p.developerMode === true,
+    experimentalApps: p.experimentalApps === true,
     ...(typeof p.activityListCompact === "boolean"
       ? { activityListCompact: p.activityListCompact }
       : {}),

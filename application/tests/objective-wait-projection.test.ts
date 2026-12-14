@@ -93,6 +93,7 @@ test("Human input, approval, tasks, timer and unknown are distinct; terminal/run
     ["permission", "等待授权"],
     ["timer", "等待定时触发"],
     ["thread_group", "等待子任务结果"],
+    ["delegation", "等待子智能体结果"],
     ["tool_task", "等待工具结果"],
     ["external_event", "等待外部事件"],
   ]) {

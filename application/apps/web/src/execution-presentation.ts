@@ -71,7 +71,16 @@ function operationRequest(id: string, parameters: Record<string, unknown>) {
     projects: [
       "projects",
       "management",
-      ["list", "create", "rename", "archive", "restore", "delete"],
+      [
+        "list",
+        "overview",
+        "create",
+        "rename",
+        "update",
+        "archive",
+        "restore",
+        "delete",
+      ],
     ],
     conversations: [
       "conversations",
@@ -573,6 +582,7 @@ export function executionPresentation(
   };
   const verbs: Record<string, string> = {
     list: "查看",
+    overview: "查看概览 · ",
     read: "读取",
     create: "新建",
     rename: "重命名",

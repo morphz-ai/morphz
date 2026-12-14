@@ -40,9 +40,6 @@ test("浏览器拖动矩形避开左右独立开关，停靠与覆盖模式均�
 }) => {
   await page.goto("/");
   await openWorkspaceDesk(page);
-  const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
-  if (await exit.isVisible()) await exit.click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
   // Launch is asynchronous. Measure the active toolbar, not the still-visible
   // launcher during its persisted launch request.
@@ -82,9 +79,8 @@ test("浏览器拖动矩形避开左右独立开关，停靠与覆盖模式均�
       await restore.click();
     }
   } finally {
-    if (await exit.isVisible()) await exit.click();
     const close = page.getByRole("button", {
-      name: "关闭应用 浏览器",
+      name: "关闭浏览器",
       exact: true,
     });
     if (await close.isVisible()) await close.click();
@@ -106,19 +102,7 @@ test("全视口透明层和未占满的应用标签不吞掉顶部标题栏拖�
 
   const assertNoFixedNoDragOverHeader = async () => {
     const topbar = (await page.locator(".topbar").boundingBox())!;
-    const tabs = page.locator(".topbar .application-tabs");
-    const tabsBox =
-      (await tabs.count()) > 0 && (await tabs.isVisible())
-        ? await tabs.boundingBox()
-        : null;
-    const probeX = Math.round(
-      tabsBox
-        ? Math.min(
-            topbar.x + topbar.width - 24,
-            Math.max(topbar.x + topbar.width * 0.6, tabsBox.x + tabsBox.width + 24),
-          )
-        : topbar.x + topbar.width * 0.6,
-    );
+    const probeX = Math.round(topbar.x + topbar.width * 0.6);
     const probeY = Math.round(topbar.y + topbar.height * 0.5);
     const audit = await page.evaluate(
       ({ px, py }) => {
@@ -177,32 +161,19 @@ test("全视口透明层和未占满的应用标签不吞掉顶部标题栏拖�
   await assertNoFixedNoDragOverHeader();
 
   await openWorkspaceDesk(page);
-  const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
-  if (await exit.isVisible()) await exit.click();
-  const staleTabClosers = page.locator(
-    '.topbar .application-tabs button[aria-label^="关闭应用 "]',
+  const staleClosers = page.locator(
+    '.sidebar-running-list button[aria-label^="关闭应用 "]',
   );
   for (let i = 0; i < 20; i++) {
-    const beforeCount = await staleTabClosers.count();
+    const beforeCount = await staleClosers.count();
     if (beforeCount === 0) break;
-    await staleTabClosers.first().click();
-    await expect(staleTabClosers).toHaveCount(beforeCount - 1);
+    await staleClosers.first().click();
+    await expect(staleClosers).toHaveCount(beforeCount - 1);
   }
-  const launcher = page.getByRole("button", {
-    name: "应用启动台",
-    exact: true,
-  });
-  if (await launcher.isVisible()) await launcher.click();
   await page.getByRole("button", { name: /^写作/ }).click();
   try {
-    await expect(page.locator(".topbar .application-tabs")).toBeVisible();
-    const topbarBox = (await page.locator(".topbar").boundingBox())!;
-    const tabsBox = (await page
-      .locator(".topbar .application-tabs")
-      .boundingBox())!;
-    expect(tabsBox.x + tabsBox.width).toBeLessThan(
-      topbarBox.x + topbarBox.width - 200,
-    );
+    await expect(page.locator(".topbar .application-tabs")).toHaveCount(0);
+    await expect(page.locator(".topbar .toolbar-title")).toHaveText("写作");
     await assertNoFixedNoDragOverHeader();
   } finally {
     const closeWriting = page.getByRole("button", {

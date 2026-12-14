@@ -137,11 +137,11 @@ export function ContentMetadata({
         </DialogHeader>
         {mode === "rename" ? (
           <label className="field">
-            内容名称
+            资料名称
             <Input
               ref={renameInputRef}
               aria-label="内容名称"
-              placeholder="输入内容名称"
+              placeholder="输入资料名称"
               value={title}
               maxLength={180}
               disabled={busy}

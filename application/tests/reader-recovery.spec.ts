@@ -8,9 +8,6 @@ import {settleTransitions, openWorkspaceDesk } from "./interaction-helpers.js";
 async function openTestBook(page: Page, paragraphs = 80) {
   await page.goto("/");
   await openWorkspaceDesk(page);
-  const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
-  if (await exit.isVisible()) await exit.click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "阅读 1.0.0" })
@@ -81,7 +78,7 @@ test("阅读导入的读物在内容库中显示格式和章节，避免被误�
   const { title } = await openTestBook(page, 6);
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   await page.getByRole("button", { name: "卡片视图", exact: true }).click();
   const card = page.getByRole("button", {
@@ -108,7 +105,7 @@ test("本机偏好保存失败提示不遮挡阅读工具，也不挤动原文�
 }, info) => {
   const { view } = await openTestBook(page, 8);
   const reader = page.locator(".reading-app:visible");
-  const settings = reader.getByRole("button", {
+  const settings = page.getByRole("button", {
     name: "阅读设置",
     exact: true,
   });
@@ -190,8 +187,14 @@ test("阅读中切到启动台再回来，保留原文位置而不是回到章�
   });
   await expect.poll(position).toBeGreaterThan(500);
   const before = await view.evaluate((el) => el.scrollTop);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
-  await page.getByRole("tab", { name: "阅读", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "对话", exact: true })
+    .click();
+  await page
+    .getByRole("region", { name: "运行中的应用", exact: true })
+    .getByRole("button", { name: "阅读", exact: true })
+    .click();
   await expect(view).toBeVisible();
   await expect(page.locator(".reading-app:visible .reader-text")).toContainText(
     "第 80 段",
@@ -376,7 +379,8 @@ test("书库标题、搜索和导入共用紧凑操作行，说明按需展开�
   await page.getByRole("button", { name: "全部读物", exact: true }).click();
   const search = page.getByRole("searchbox", { name: "查找读物", exact: true });
   const header = page.locator(".reader-library-header");
-  const titleBox = (await header
+  const titleBox = (await page
+    .locator(".topbar")
     .getByRole("heading", { name: "阅读", exact: true })
     .boundingBox())!;
   const searchBox = (await search.boundingBox())!;

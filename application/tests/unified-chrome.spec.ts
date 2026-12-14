@@ -85,7 +85,6 @@ test("页面标题与操作共用顶栏，内容无第二层标题区；窄窗�
     });
 
     await openWorkspaceDesk(page);
-    await bar.getByRole("button", { name: "应用启动台", exact: true }).click();
     await expect(
       bar.getByRole("heading", { name: "工作台", exact: true }),
     ).toBeVisible();
@@ -102,11 +101,8 @@ test("页面标题与操作共用顶栏，内容无第二层标题区；窄窗�
     });
   }
   await openLibrary(page);
-  await page.getByLabel("其他内容创作", { exact: true }).click();
-  await page.getByRole("button", { name: "手动写文档", exact: true }).click();
-  await expect(
-    bar.getByRole("heading", { name: "新建文档", exact: true }),
-  ).toBeVisible();
+  await page.getByRole("button", { name: "直接写文档", exact: true }).click();
+  await expect(bar.locator("#create-title")).toHaveText("新建文档");
   await expect(page.locator("main .document-draft header")).toHaveCount(0);
   await page.getByLabel("新对象标题", { exact: true }).fill("标题栏整合验证");
   await page

@@ -856,10 +856,9 @@ for (const backend of ["sqlite", "postgres"] as const) {
 }
 
 const sha = (body: string) => createHash("sha256").update(body).digest("hex");
-const v4Sql = objectsSchemaSql.slice(
-  0,
-  objectsSchemaSql.indexOf("\n-- Interactive tables are"),
-);
+const v4Sql = objectsSchemaSql
+  .slice(0, objectsSchemaSql.indexOf("\n-- Interactive tables are"))
+  .replace("\n  archived_at TEXT,", "");
 const upgradeReadAuthority: ObjectsAuthority = {
   async authorizeCreate() {
     throw new Error("Upgrade verification is read-only");
@@ -940,7 +939,7 @@ test("Objects v4 单次原子转化每个表格历史版，坏摘要回滚结构
               .prepare("SELECT version FROM objects_schema_version")
               .get() as { version: number }
           ).version,
-          bad ? 4 : 6,
+          bad ? 4 : 7,
         );
         assert.equal(
           (
@@ -1056,7 +1055,7 @@ test(
                 )
               ).rows[0].version,
             ),
-            bad ? 4 : 6,
+            bad ? 4 : 7,
           );
           assert.equal(
             (

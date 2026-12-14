@@ -211,8 +211,15 @@ for (const backend of ["sqlite", "postgres"] as const) {
             "needle 标题与正文都命中",
           );
         const mixed = await f.createAgent("needle 前缀", "extra 原创正文");
-        await f.createHuman("人工原件", "needle 不进入全文索引");
-        await f.import("needle 外部原件", "外部.md");
+        const human = await f.createHuman(
+          "人工原件",
+          "needle 人工正文进入全文索引",
+        );
+        const imported = await f.import("needle 外部原件", "外部.md");
+        originals.push(
+          { ...human, title: "人工原件" },
+          { ...imported, title: "外部" },
+        );
         const time = await f.tieCatalogTimes(
           originals.map((row) => row.contentId),
         );
@@ -222,6 +229,8 @@ for (const backend of ["sqlite", "postgres"] as const) {
           "zebra",
           "é",
           "中",
+          "人工原件",
+          "外部",
           "\uE000",
           "\uFFFD",
           "🙂",
@@ -233,9 +242,9 @@ for (const backend of ["sqlite", "postgres"] as const) {
             .sort(),
         );
         const defaults = await f.search({ query: "needle", limit: 50 });
-        assert.equal(defaults.total, 61, "原有快速搜索仍同时包含标题和正文");
+        assert.equal(defaults.total, 63, "原有快速搜索仍同时包含标题、人工与导入正文");
         const all = [];
-        for (const offset of [0, 3, 6]) {
+        for (const offset of [0, 3, 6, 9]) {
           const page = await f.search({
             query: "needle",
             includeTitles: false,
@@ -245,8 +254,8 @@ for (const backend of ["sqlite", "postgres"] as const) {
             limit: 3,
             offset,
           });
-          assert.equal(page.total, 9);
-          assert.equal(page.hasMore, offset < 6);
+          assert.equal(page.total, 11);
+          assert.equal(page.hasMore, offset < 9);
           assert.ok(
             page.hits.every(
               (hit) =>
@@ -278,7 +287,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         assert.equal(partial.hits[0]?.artifactId, mixed.contentId);
         assert.match(partial.hits[0]!.quote, /extra/);
         assert.equal(
-          (await f.search({ query: "needle", includeTitles: false, offset: 9 }))
+          (await f.search({ query: "needle", includeTitles: false, offset: 11 }))
             .hasMore,
           false,
         );
@@ -301,7 +310,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             },
           },
         });
-        assert.equal(agent.total, 9);
+        assert.equal(agent.total, 11);
         assert.deepEqual(
           agent.hits.map((hit) => hit.artifactId),
           expected.slice(0, 3),
@@ -317,7 +326,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             limit: 3,
             offset: 3,
           })) as typeof agent;
-          assert.equal(value.total, 9);
+          assert.equal(value.total, 11);
           assert.deepEqual(
             value.hits.map((hit) => hit.artifactId),
             expected.slice(3, 6),
@@ -352,9 +361,9 @@ for (const backend of ["sqlite", "postgres"] as const) {
       const f = await fixture(backend);
       try {
         const doc = await f.createAgent("文档原件", "needle 第一版");
-        await f.createHuman("人工原件", "needle 人工正文");
-        await f.import("needle 导入正文", "外部.md");
-        await f.session().importReading({
+        const human = await f.createHuman("人工原件", "needle 人工正文");
+        const imported = await f.import("needle 导入正文", "外部.md");
+        const reading = await f.session().importReading({
           commandId: randomUUID(),
           projectId: f.projectId,
           relativePath: "阅读.md",
@@ -390,19 +399,20 @@ for (const backend of ["sqlite", "postgres"] as const) {
         );
         assert.equal(
           (await f.search({ query: "needle", includeTitles: false })).total,
-          2,
+          5,
         );
+        const documentPage = await f.search({
+          query: "needle",
+          includeTitles: false,
+          kind: "document",
+          sort: "title",
+          offset: 0,
+          limit: 3,
+        });
+        assert.equal(documentPage.total, 3);
         assert.deepEqual(
-          (
-            await f.search({
-              query: "needle",
-              includeTitles: false,
-              kind: "document",
-              offset: 0,
-              limit: 1,
-            })
-          ).hits.map((hit) => hit.artifactId),
-          [doc.contentId],
+          new Set(documentPage.hits.map((hit) => hit.artifactId)),
+          new Set([doc.contentId, human.contentId, imported.contentId]),
         );
         assert.deepEqual(
           (
@@ -420,10 +430,10 @@ for (const backend of ["sqlite", "postgres"] as const) {
               query: "needle",
               includeTitles: false,
               kind: "document",
-              offset: 1,
+              offset: 3,
             })
           ).total,
-          1,
+          3,
         );
         assert.equal(
           (
@@ -431,15 +441,22 @@ for (const backend of ["sqlite", "postgres"] as const) {
               query: "needle",
               includeTitles: false,
               kind: "document",
-              offset: 1,
+              offset: 3,
             })
           ).hits.length,
           0,
         );
+        const readerPage = await f.search({
+          query: "needle",
+          includeTitles: false,
+          appIds: ["morphz.reader"],
+        });
+        assert.equal(readerPage.total, 1);
+        assert.equal(readerPage.hits[0]?.artifactId, reading.entityId);
+        assert.match(readerPage.hits[0]!.quote, /读物正文/);
         for (const request of [
           { kind: "script" },
           { kinds: ["script"] },
-          { appIds: ["morphz.reader"] },
           { appIds: ["morphz.script-studio"] },
           { appIds: ["third.party"] },
         ]) {
@@ -485,15 +502,14 @@ for (const backend of ["sqlite", "postgres"] as const) {
             markdown: "needle 第二版",
           }),
         );
-        assert.equal(
-          (
-            await f.search({
-              query: "needle",
-              includeTitles: false,
-              kind: "document",
-            })
-          ).total,
-          0,
+        const unprojected = await f.search({
+          query: "needle",
+          includeTitles: false,
+          kind: "document",
+        });
+        assert.equal(unprojected.total, 2);
+        assert.ok(
+          !unprojected.hits.some((hit) => hit.artifactId === doc.contentId),
         );
         await f.reopen();
         const current = await f.search({
@@ -501,8 +517,11 @@ for (const backend of ["sqlite", "postgres"] as const) {
           includeTitles: false,
           kind: "document",
         });
-        assert.equal(current.hits[0]?.revision, 2);
-        assert.match(current.hits[0]!.quote, /第二版/);
+        const currentDoc = current.hits.find(
+          (hit) => hit.artifactId === doc.contentId,
+        );
+        assert.equal(currentDoc?.revision, 2);
+        assert.match(currentDoc!.quote, /第二版/);
 
         const configuration = {
           version: 1,
@@ -521,7 +540,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         assert.equal(
           (await f.search({ query: "needle", includeTitles: false }, other))
             .total,
-          2,
+          5,
         );
         await f.host.identity!.replaceConfiguration(configuration, [
           { ...localAccess, enabled: true, projectIds: [f.projectId] },

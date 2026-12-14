@@ -24,7 +24,6 @@ function buildGraphSnapshot(protectedThird = false): CognitionGraphSnapshot {
       activeFrames: 520,
       protectedFrames: protectedThird ? 23 : 22,
       retiringFrames: 3,
-      coolingFrames: 1,
       retiredFrames: 21678,
       messageObservations: 1,
       otherObservations: 1,
@@ -67,8 +66,8 @@ function buildGraphSnapshot(protectedThird = false): CognitionGraphSnapshot {
         nodeKind: "frame",
         title: "准备合作演示方案",
         preview: "与产品团队核对演示提纲",
-        status: "active",
-        activity: "cooling",
+        status: "retiring",
+        activity: "retiring",
         protected: false,
         retiringReason: null,
         revision: 2,
@@ -249,7 +248,7 @@ function buildFrameDetail(
   };
 }
 
-test("认知内置应用严格按需读取、星图渲染、沉淀搜索、单节点解剖与 CAS 生命周期操作", async ({
+test("认知内置应用严格按需读取、星图渲染、退役搜索、单节点解剖与 CAS 生命周期操作", async ({
   page,
 }) => {
   const readCalls: Array<{ limit?: number }> = [];
@@ -375,7 +374,7 @@ test("认知内置应用严格按需读取、星图渲染、沉淀搜索、单�
         {
           frameId: "frame_retired_88",
           title: "去年极客部落初版备忘",
-          snippet: "沉淀于早期版本的技术议程",
+          snippet: "退役于早期版本的技术议程",
           retired: !restoredRetired,
           score: 9.4,
           updatedVersion: 48,
@@ -449,25 +448,59 @@ test("认知内置应用严格按需读取、星图渲染、沉淀搜索、单�
 
   const view = page.getByTestId("cognition-view");
   await expect(view).toBeVisible();
-  await expect(
-    page.getByRole("tablist", { name: "已打开的应用" }).getByRole("tab"),
-  ).toHaveCount(1);
+  await expect(page.locator(".topbar .toolbar-title")).toHaveText("认知");
   await expect(view.locator(".cognition-stage canvas")).toBeVisible();
-  await expect(view.getByText("v104", { exact: true })).toBeVisible();
-  await expect(view.getByText("520", { exact: true })).toBeVisible();
-  await expect(view.getByText("21.7K", { exact: true })).toBeVisible();
-  await expect(view.locator(".cognition-legend").getByText("核心保护")).toBeVisible();
-  await expect(view.locator(".cognition-legend").getByText("活跃认知")).toBeVisible();
-  await expect(view.locator(".cognition-legend").getByText("沉静")).toBeVisible();
-  await expect(view.locator(".cognition-legend").getByText("消息")).toBeVisible();
-  await expect(view.locator(".cognition-legend").getByText("观测")).toBeVisible();
-  const hudBox = await view.locator(".cognition-hud-top").boundingBox();
+  await expect(page.locator(".topbar .cognition-stats-inline")).toHaveCount(0);
+  await expect(page.locator(".topbar .cognition-version-tag")).toHaveCount(0);
+  await expect(page.locator(".topbar .cognition-metrics")).toHaveCount(0);
+  await expect(view.locator(".cognition-info-popover")).toHaveCount(0);
+
+  const metaRow = view.locator(".cognition-hud-meta-row");
+  await expect(metaRow).toBeVisible();
+  const statsInline = metaRow.locator(".cognition-stats-inline");
+  await expect(statsInline.getByText("v104", { exact: true })).toBeVisible();
+  await expect(statsInline.getByText("520", { exact: true })).toBeVisible();
+  await expect(statsInline.getByText("21,678", { exact: true })).toBeVisible();
+  const legend = metaRow.locator(".cognition-legend");
+  await expect(legend.getByText("核心保护")).toBeVisible();
+  await expect(legend.getByText("活跃认知")).toBeVisible();
+  await expect(legend.getByText("待退役")).toBeVisible();
+  await expect(legend.getByText("待沉淀")).toHaveCount(0);
+  await expect(statsInline.getByText(/已退役/)).toBeVisible();
+  await expect(legend.getByText("沉静")).toHaveCount(0);
+  await expect(legend.getByText("消息")).toBeVisible();
+  await expect(legend.getByText("观测")).toBeVisible();
+  const metaGeometry = await metaRow.evaluate((row) => {
+    const leg = row.querySelector(".cognition-legend")!.getBoundingClientRect();
+    const st = row.querySelector(".cognition-stats-inline")!.getBoundingClientRect();
+    const s = getComputedStyle(row);
+    return {
+      legendTop: leg.top,
+      legendRight: leg.right,
+      statsTop: st.top,
+      statsLeft: st.left,
+      borderTop: s.borderTopWidth,
+      bg: s.backgroundColor,
+    };
+  });
+  expect(metaGeometry.borderTop).toBe("0px");
+  expect(metaGeometry.bg).toBe("rgba(0, 0, 0, 0)");
+  expect(Math.abs(metaGeometry.legendTop - metaGeometry.statsTop)).toBeLessThan(6);
+  expect(metaGeometry.legendRight).toBeLessThanOrEqual(metaGeometry.statsLeft);
+
+  const hudBox = await page.locator(".cognition-hud-top").boundingBox();
   expect(hudBox).toBeTruthy();
   expect(hudBox!.height).toBeLessThanOrEqual(48);
-  const selectBox = await view.locator(".cognition-session-select").boundingBox();
+  const filterCapsuleBox = await view.locator(".cognition-hud-filter").boundingBox();
+  const viewCapsuleBox = await view.locator(".cognition-hud-view").boundingBox();
+  expect(filterCapsuleBox).toBeTruthy();
+  expect(viewCapsuleBox).toBeTruthy();
+  expect(filterCapsuleBox!.height).toBeLessThanOrEqual(30);
+  expect(viewCapsuleBox!.height).toBeLessThanOrEqual(30);
+  const selectBox = await page.locator(".cognition-session-select").boundingBox();
   expect(selectBox).toBeTruthy();
-  expect(selectBox!.height).toBeGreaterThanOrEqual(26);
-  expect(selectBox!.height).toBeLessThanOrEqual(32);
+  expect(selectBox!.height).toBeGreaterThanOrEqual(20);
+  expect(selectBox!.height).toBeLessThanOrEqual(26);
   expect(readCalls.length).toBe(1);
 
   await expect
@@ -480,10 +513,10 @@ test("认知内置应用严格按需读取、星图渲染、沉淀搜索、单�
     )
     .toBe(1);
 
-  // 3. 检索已沉淀历史并点击打开解剖抽屉
-  const searchInput = view.getByLabel("搜索认知");
+  // 3. 检索已退役历史并点击打开解剖抽屉
+  const searchInput = page.getByLabel("搜索认知");
   await searchInput.fill("极客部落");
-  await view.getByRole("button", { name: "召回检索" }).click();
+  await page.getByRole("button", { name: "召回检索" }).click();
 
   expect(searchCalls.length).toBe(1);
   const hitButton = view.locator(".cognition-search-hit", {
@@ -502,10 +535,10 @@ test("认知内置应用严格按需读取、星图渲染、沉淀搜索、单�
 
   const inspector = view.locator(".cognition-inspector");
   await expect(inspector).toBeVisible();
-  await expect(inspector.getByText("已沉淀")).toBeVisible();
+  await expect(inspector.getByText("已退役")).toBeVisible();
   expect(frameCalls).toEqual(["frame_retired_88"]);
 
-  // 4. 对已沉淀认知执行「重新激活」(restore)
+  // 4. 对已退役认知执行「重新激活」(restore)
   await inspector.getByRole("button", { name: "重新激活" }).click();
   expect(mutateCalls[0]).toEqual({
     frameId: "frame_retired_88",
@@ -529,7 +562,7 @@ test("认知内置应用严格按需读取、星图渲染、沉淀搜索、单�
     frameId: "frame_wx_3",
     action: "protect",
   });
-  await expect(view.getByText("v105")).toBeVisible();
+  await expect(statsInline.getByText("v105", { exact: true })).toBeVisible();
 
   // 6. 收到 chat/context_tx_committed 后防抖刷新
   const beforeEventReads = readCalls.length;

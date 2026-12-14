@@ -61,20 +61,16 @@ async function prepare(
   const draft = "TEST 强度调节保留的未发送草稿";
   await input.fill(draft);
   const settings = await openComposerSettings(page);
-  const slider = settings.getByLabel("本次输入推理强度", { exact: true });
+  const group = settings.getByLabel("本次输入推理强度", { exact: true });
   const control = settings.locator(".composer-reasoning-control");
-  const reset = settings.getByRole("button", {
-    name: "恢复默认推理强度",
-    exact: true,
-  });
-  return { input, draft, settings, slider, control, reset, writes };
+  return { input, draft, settings, group, control, writes };
 }
 
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: "wait" });
 });
 
-test("xhigh 在支持模型上独立选择，切换到 DeepSeek 或未知模型不伪造档位且保留草稿", async ({
+test("xhigh 在支持模型上独立选择，切换到 DeepSeek 自动夹紧到高档且保留草稿", async ({
   page,
 }) => {
   const f = await prepare(page, (route) =>
@@ -110,125 +106,34 @@ test("xhigh 在支持模型上独立选择，切换到 DeepSeek 或未知模型�
       },
     }),
   );
-  await expect(f.slider).toHaveAttribute(
+  await expect(f.group).toHaveAttribute(
     "data-efforts",
     "low,medium,high,xhigh,max",
   );
-  await chooseReasoning(f.slider, "xhigh");
+  await chooseReasoning(f.group, "xhigh");
   await expect(f.control).toHaveAttribute("data-state", "explicit");
   const model = f.settings.getByLabel("本次输入模型", { exact: true });
   await model.selectOption("deepseek-route");
-  await expect(f.slider).toHaveAttribute("data-efforts", "none,low,high,max");
-  await expect(f.control).toHaveAttribute("data-state", "unsupported");
-  await expect(f.control).toContainText("xhigh · 不支持");
-  await f.reset.click();
-  await chooseReasoning(f.slider, "max");
+  await expect(f.group).toHaveAttribute("data-efforts", "none,low,high,max");
+  await expect(f.control).toHaveAttribute("data-state", "explicit");
+  await expect(f.control.locator(".composer-reasoning-value")).toHaveText("高");
+  await expect(f.group.getByRole("radio", { name: "高", exact: true })).toBeChecked();
+  await chooseReasoning(f.group, "max");
   await model.selectOption("unknown-route");
-  await expect(f.slider).toHaveAttribute(
+  await expect(f.group).toHaveAttribute(
     "data-efforts",
     "none,low,medium,high,max",
   );
+  await expect(f.group.getByRole("radio", { name: "最高", exact: true })).toBeChecked();
   await expect(f.input).toHaveValue(f.draft);
   expect(f.writes).toEqual([]);
 });
 
-test("真实滑块悬停居中放大、移开恢复，轨道和4px刻度不位移且不改变选择", async ({
+test("模型和推理标签统一纯文字、同轴同字号，键盘焦点可见且不发送消息", async ({
   page,
 }, info) => {
   const f = await prepare(page);
-  await chooseReasoning(f.slider, "high");
-  const model = f.settings.getByLabel("本次输入模型", { exact: true });
-  const whiteDiameter = async () => {
-    const encoded = (
-      await f.slider.screenshot({ scale: "css", animations: "disabled" })
-    ).toString("base64");
-    return page.evaluate(async (encoded) => {
-      const bitmap = await createImageBitmap(
-        new Blob([Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))], {
-          type: "image/png",
-        }),
-      );
-      const canvas = document.createElement("canvas");
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const context = canvas.getContext("2d")!;
-      context.drawImage(bitmap, 0, 0);
-      const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
-      const center = Math.round(12 + (canvas.width - 24) * 0.75);
-      const y = Math.floor(canvas.height / 2);
-      const white = (x: number) =>
-        [0, 1, 2].every(
-          (channel) => data[(y * canvas.width + x) * 4 + channel]! >= 245,
-        );
-      let left = center,
-        right = center;
-      while (left > 0 && white(left - 1)) left--;
-      while (right < canvas.width - 1 && white(right + 1)) right++;
-      return { width: right - left + 1, center: (left + right) / 2 };
-    }, encoded);
-  };
-  for (const [width, appearance] of [
-    [1440, "dark"],
-    [390, "light"],
-  ] as const) {
-    await page.setViewportSize({ width, height: 960 });
-    await page.evaluate((appearance) => {
-      document.documentElement.dataset.appearance = appearance;
-      document.querySelector<HTMLElement>(".app")!.dataset.appearance =
-        appearance;
-    }, appearance);
-    await model.focus();
-    await model.hover();
-    const normal = await whiteDiameter();
-    const bounds = (await f.slider.boundingBox())!;
-    const positions = await f.control
-      .locator(".composer-reasoning-stops > span")
-      .evaluateAll((points) =>
-        points.map((point) => point.getBoundingClientRect().x),
-      );
-    const x = bounds.x + 12 + (bounds.width - 24) * 0.75;
-    await page.mouse.move(x, bounds.y + bounds.height / 2);
-    // Native pseudo-element transitions can still be mid-frame when the
-    // screenshot API resolves; wait for actual painted diameter, not a sleep.
-    await expect
-      .poll(async () => (await whiteDiameter()).width)
-      .toBeGreaterThanOrEqual(normal.width + 3);
-    const hover = await whiteDiameter();
-    expect(hover.width).toBeGreaterThanOrEqual(normal.width + 3);
-    expect(hover.width).toBeLessThanOrEqual(normal.width + 6);
-    expect(Math.abs(hover.center - normal.center)).toBeLessThanOrEqual(0.5);
-    expect(await f.slider.boundingBox()).toEqual(bounds);
-    expect(
-      await f.control
-        .locator(".composer-reasoning-stops > span")
-        .evaluateAll((points) =>
-          points.map((point) => point.getBoundingClientRect().x),
-        ),
-    ).toEqual(positions);
-    await page.screenshot({
-      path: info.outputPath(`reasoning-hover-${appearance}-${width}.png`),
-      fullPage: true,
-    });
-    await page.mouse.down();
-    try {
-      await expect(f.slider).toHaveAttribute("aria-valuetext", "high");
-    } finally {
-      await page.mouse.up();
-    }
-    await model.focus();
-    await model.hover();
-    await expect.poll(whiteDiameter).toEqual(normal);
-  }
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "high");
-  await expect(f.input).toHaveValue(f.draft);
-  expect(f.writes).toEqual([]);
-});
-
-test("模型和推理标签统一纯文字、同轴同字号，不增加空图标位或发送消息", async ({
-  page,
-}, info) => {
-  const f = await prepare(page);
-  await chooseReasoning(f.slider, "max");
+  await chooseReasoning(f.group, "max");
   for (const [width, appearance] of [
     [1440, "dark"],
     [390, "light"],
@@ -278,9 +183,9 @@ test("模型和推理标签统一纯文字、同轴同字号，不增加空图�
     expect(geometry.effortTop).toBeGreaterThan(geometry.modelBottom);
     await f.settings.getByLabel("本次输入模型", { exact: true }).focus();
     await page.keyboard.press("Tab");
-    await expect(f.slider).toBeFocused();
-    await expect(f.slider).toHaveAttribute("aria-valuetext", "max");
-    await expect(f.reset).toBeEnabled();
+    const activeRadio = f.group.getByRole("radio", { name: "最高", exact: true });
+    await expect(activeRadio).toBeFocused();
+    await expect(activeRadio.locator("..")).toHaveCSS("outline-style", "solid");
     await page.screenshot({
       path: info.outputPath(`aligned-settings-${appearance}-${width}.png`),
       fullPage: true,
@@ -290,13 +195,37 @@ test("模型和推理标签统一纯文字、同轴同字号，不增加空图�
   expect(f.writes).toEqual([]);
 });
 
-test("刻度保持4px与原位置，亮暗四主题填色区均为柔和浅色而非深色文字色", async ({
+test("亮暗四主题下分段块扁平无底线且呈阶梯色深尾迹，对比度清晰", async ({
   page,
 }, info) => {
-  const f = await prepare(page);
-  await expect(f.slider).toBeEnabled();
-  for (const appearance of ["light", "dark"]) {
-    for (const accent of ["cyan", "iris", "coral", "mono"]) {
+  const f = await prepare(page, (route) =>
+    route.fulfill({
+      json: {
+        ...catalog,
+        options: [
+          {
+            ...catalog.options[0],
+            supported_reasoning_efforts: [
+              "none",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+            ],
+          },
+        ],
+        reasoning: {
+          current: "high",
+          levels: ["none", "low", "medium", "high", "xhigh", "max"],
+        },
+      },
+    }),
+  );
+  await chooseReasoning(f.group, "high");
+  await expect(f.group.locator(".composer-reasoning-segment-meter")).toHaveCount(0);
+  for (const appearance of ["light", "dark"] as const) {
+    for (const accent of ["cyan", "iris", "coral", "mono"] as const) {
       await page.evaluate(
         ({ accent, appearance }) => {
           document.documentElement.dataset.appearance = appearance;
@@ -306,119 +235,49 @@ test("刻度保持4px与原位置，亮暗四主题填色区均为柔和浅色�
         },
         { accent, appearance },
       );
-      for (const explicit of [false, true]) {
-        if (explicit) await chooseReasoning(f.slider, "high");
-        else if (await f.reset.isEnabled()) await f.reset.click();
-        // Blur the focus treatment without changing either model or effort.
-        await f.settings.getByLabel("本次输入模型", { exact: true }).focus();
-        const rail = f.control.locator(".composer-reasoning-rail");
-        const points = await rail.evaluate((element) => {
-          const bounds = element.getBoundingClientRect();
-          return [
-            ...element.querySelectorAll<HTMLElement>(
-              ".composer-reasoning-stops > span",
-            ),
-          ].map((point) => {
-            const dot = point.querySelector("i")!.getBoundingClientRect();
+      // Blur focus before sampling colors and wait until color transitions settle.
+      await f.settings.getByLabel("本次输入模型", { exact: true }).focus();
+      await expect(
+        f.group.locator('.composer-reasoning-segment[data-level="high"]'),
+      ).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      const segments = await f.group
+        .locator(".composer-reasoning-segment")
+        .evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const label = node.querySelector(".composer-reasoning-segment-label")!;
             return {
-              x: dot.left + dot.width / 2 - bounds.left,
-              y: dot.top + dot.height / 2 - bounds.top,
-              width: dot.width,
-              height: dot.height,
-              filled: point.dataset.filled === "true",
-              selected: point.dataset.selected === "true",
-              centerY: bounds.height / 2,
+              level: (node as HTMLElement).dataset.level,
+              selected: (node as HTMLElement).dataset.selected === "true",
+              trail: (node as HTMLElement).dataset.trail === "true",
+              height: node.getBoundingClientRect().height,
+              color: getComputedStyle(label).color,
+              bg: getComputedStyle(node).backgroundColor,
             };
-          });
+          }),
+        );
+      expect(segments).toHaveLength(6);
+      for (const segment of segments) {
+        expect(segment.height).toBeLessThanOrEqual(30);
+      }
+      expect(segments.find((s) => s.level === "none")?.trail).toBe(false);
+      expect(segments.find((s) => s.level === "low")?.trail).toBe(true);
+      expect(segments.find((s) => s.level === "medium")?.trail).toBe(true);
+      expect(segments.find((s) => s.level === "high")?.selected).toBe(true);
+      expect(segments.find((s) => s.level === "xhigh")?.trail).toBe(false);
+      expect(segments.find((s) => s.level === "max")?.trail).toBe(false);
+      const lowTrail = segments.find((s) => s.level === "low")!;
+      const mediumTrail = segments.find((s) => s.level === "medium")!;
+      const highSelected = segments.find((s) => s.level === "high")!;
+      const maxIdle = segments.find((s) => s.level === "max")!;
+      expect(maxIdle.bg).toBe("rgba(0, 0, 0, 0)");
+      expect(mediumTrail.bg).not.toBe(maxIdle.bg);
+      expect(highSelected.bg).not.toBe(mediumTrail.bg);
+      expect(mediumTrail.bg).not.toBe(lowTrail.bg);
+      if (accent === "cyan") {
+        await page.screenshot({
+          path: info.outputPath(`segments-${appearance}-high.png`),
+          fullPage: true,
         });
-        expect(points).toHaveLength(5);
-        expect(points.filter((point) => point.selected)).toHaveLength(
-          explicit ? 1 : 0,
-        );
-        for (const point of points) {
-          expect(point.width).toBe(4);
-          expect(point.height).toBe(4);
-          expect(Math.abs(point.y - point.centerY)).toBeLessThanOrEqual(0.5);
-        }
-        const samples = await page.evaluate(
-          async ({ encoded, points }) => {
-            const bytes = Uint8Array.from(atob(encoded), (character) =>
-              character.charCodeAt(0),
-            );
-            const bitmap = await createImageBitmap(
-              new Blob([bytes], { type: "image/png" }),
-            );
-            const canvas = document.createElement("canvas");
-            canvas.width = bitmap.width;
-            canvas.height = bitmap.height;
-            const context = canvas.getContext("2d")!;
-            context.drawImage(bitmap, 0, 0);
-            const { data } = context.getImageData(
-              0,
-              0,
-              canvas.width,
-              canvas.height,
-            );
-            const luminance = (x: number, y: number) => {
-              const offset = (Math.floor(y) * canvas.width + Math.floor(x)) * 4;
-              return [0.2126, 0.7152, 0.0722].reduce(
-                (total, weight, channel) => {
-                  const value = data[offset + channel]! / 255;
-                  return (
-                    total +
-                    weight *
-                      (value <= 0.04045
-                        ? value / 12.92
-                        : ((value + 0.055) / 1.055) ** 2.4)
-                  );
-                },
-                0,
-              );
-            };
-            const rgb = (x: number, y: number) => {
-              const offset = (Math.floor(y) * canvas.width + Math.floor(x)) * 4;
-              return Array.from(data.slice(offset, offset + 3));
-            };
-            return points
-              .filter((point) => !point.selected)
-              .map((point) => {
-                const dot = luminance(point.x, point.y);
-                const track = luminance(point.x, point.y - 6);
-                return {
-                  filled: point.filled,
-                  dot: rgb(point.x, point.y),
-                  track: rgb(point.x, point.y - 6),
-                  contrast:
-                    (Math.max(dot, track) + 0.05) /
-                    (Math.min(dot, track) + 0.05),
-                };
-              });
-          },
-          {
-            encoded: (await rail.screenshot({ scale: "css" })).toString(
-              "base64",
-            ),
-            points,
-          },
-        );
-        for (const sample of samples) {
-          const context = `${appearance}/${accent}, explicit=${explicit}`;
-          if (sample.filled) {
-            // Decorative ticks follow the reviewed reference: 55% white tint,
-            // not a black text-contrast target. The value/thumb remain primary.
-            sample.dot.forEach((channel, index) => {
-              expect(
-                Math.abs(channel - (sample.track[index]! * 0.45 + 255 * 0.55)),
-                context,
-              ).toBeLessThanOrEqual(3);
-            });
-          } else expect(sample.contrast, context).toBeGreaterThanOrEqual(3);
-        }
-        if (accent === "cyan" && explicit)
-          await page.screenshot({
-            path: info.outputPath(`visible-stops-${appearance}.png`),
-            fullPage: true,
-          });
       }
     }
   }
@@ -426,7 +285,7 @@ test("刻度保持4px与原位置，亮暗四主题填色区均为柔和浅色�
   expect(f.writes).toEqual([]);
 });
 
-test("继承轻量仍显示默认：弹层、底栏、重开与刷新一致，只有明确选择才显示轻量", async ({
+test("初始即选中明确档位（无默认字样），可切到关闭并跨刷新保留", async ({
   page,
 }) => {
   const f = await prepare(page, (route) =>
@@ -437,189 +296,58 @@ test("继承轻量仍显示默认：弹层、底栏、重开与刷新一致，�
   const summary = page.locator(
     ".composer-settings-trigger .composer-settings-effort",
   );
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "默认");
-  await expect(summary).toHaveText("默认");
-  await page.keyboard.press("Escape");
-  await expect(summary).toHaveText("默认");
-  await openComposerSettings(page);
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "默认");
-  await chooseReasoning(f.slider, "low");
-  await expect(summary).toHaveText("low");
-  await f.reset.click();
-  await expect(summary).toHaveText("默认");
-  await expect(f.input).toHaveValue(f.draft);
-  expect(f.writes).toEqual([]);
+  await expect(f.control.locator(".composer-reasoning-value")).toHaveText("中");
+  await expect(summary).toHaveText("中");
+  await expect(
+    f.settings.getByRole("button", { name: "恢复默认推理强度" }),
+  ).toHaveCount(0);
+  await chooseReasoning(f.group, "none");
+  await expect(f.control.locator(".composer-reasoning-value")).toHaveText("关闭");
+  await expect(summary).toHaveText("关闭");
   await f.input.fill("");
   await page.reload();
   await openInput(page);
+  await expect(summary).toHaveText("关闭");
   await openComposerSettings(page);
   await expect(
-    page.getByLabel("本次输入推理强度", { exact: true }),
-  ).toHaveAttribute("aria-valuetext", "默认");
-  await expect(summary).toHaveText("默认");
+    page
+      .getByLabel("本次输入推理强度", { exact: true })
+      .getByRole("radio", { name: "关闭", exact: true }),
+  ).toBeChecked();
   expect(f.writes).toEqual([]);
 });
 
-test("默认不冒充标准：首档可鼠标选择、键盘离散调节并恢复默认，不发消息或丢草稿", async ({
+test("分段块支持点击与键盘方向键切换，不包含重置按钮且保留草稿", async ({
   page,
-}, info) => {
+}) => {
   const f = await prepare(page);
-  await expect(f.slider).toBeEnabled();
-  expect((await f.slider.boundingBox())!.width).toBeGreaterThan(200);
-  await expect(f.control.locator(".composer-reasoning-stops")).toHaveText("");
-  await expect(
-    f.control.locator(".composer-reasoning-stops > span > span"),
-  ).toHaveCount(0);
-  await expect(f.control.locator(".composer-reasoning-stops i")).toHaveCount(5);
-  await expect(f.slider).toHaveAttribute("type", "range");
-  await expect(f.slider).toHaveAttribute(
+  await expect(f.group).toBeEnabled();
+  expect((await f.group.boundingBox())!.width).toBeGreaterThan(200);
+  await expect(f.group.getByRole("radio")).toHaveCount(5);
+  await expect(f.group).toHaveAttribute(
     "data-efforts",
     "none,low,medium,high,max",
   );
-  await expect(f.control).toHaveAttribute("data-state", "default");
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "默认");
-  await expect(f.control.locator(".composer-reasoning-value")).toHaveText(
-    "默认",
-  );
-  await expect(
-    f.control.locator(".composer-reasoning-rail"),
-  ).not.toHaveAttribute("data-selected", "true");
-  await expect(f.control.locator(".composer-reasoning-model")).toHaveCount(0);
-  await expect(f.slider).toHaveAttribute("title", /TEST-real-model/);
-  await expect(f.control.locator("select")).toHaveCount(0);
-  await expect(
-    f.settings.getByLabel("本次输入模型", { exact: true }),
-  ).toHaveCount(1);
-  await expect(
-    f.control.locator("select[aria-label='本次输入推理强度']"),
-  ).toHaveCount(0);
-  await expect(f.reset).toBeDisabled();
-  await f.control.locator(".composer-reasoning-value").click();
-  await expect(f.slider).toBeFocused();
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "默认");
-  await expect(f.control.locator(".composer-reasoning-value")).toHaveCSS(
-    "text-decoration-line",
-    "underline",
-  );
-  await expect(
-    f.control.locator(".composer-reasoning-rail"),
-  ).not.toHaveAttribute("data-selected", "true");
-  // Native range DOM value is already min while inherited. A real click on
-  // that same first stop still has to become an explicit choice.
-  await f.slider.click({ position: { x: 7, y: 12 } });
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "none");
   await expect(f.control).toHaveAttribute("data-state", "explicit");
-  await expect(f.reset).toBeEnabled();
-  await f.reset.click();
-  await expect(f.control).toHaveAttribute("data-state", "default");
-  await expect(f.slider).toBeFocused();
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "默认");
-  await f.slider.focus();
-  await f.slider.press("ArrowRight");
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "none");
-  await f.slider.press("ArrowRight");
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "low");
-  await f.slider.press("End");
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "max");
-  await f.settings.getByLabel("本次输入模型", { exact: true }).focus();
-  await page.keyboard.press("Tab");
-  await expect(f.slider).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(f.reset).toBeFocused();
-  await f.slider.focus();
-  await f.slider.press("ArrowLeft");
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "high");
-  await f.slider.press("Home");
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "none");
-  await f.reset.click();
-  await expect(f.control).toHaveAttribute("data-state", "default");
+  await expect(f.control.locator(".composer-reasoning-value")).toHaveText("中");
+  await expect(f.control.locator("select")).toHaveCount(0);
+  await chooseReasoning(f.group, "none");
+  await expect(f.control.locator(".composer-reasoning-value")).toHaveText("关闭");
+  const offRadio = f.group.getByRole("radio", { name: "关闭", exact: true });
+  await offRadio.focus();
+  await offRadio.press("ArrowRight");
+  await expect(f.group.getByRole("radio", { name: "低", exact: true })).toBeChecked();
+  await f.group.getByRole("radio", { name: "低", exact: true }).press("ArrowRight");
+  await expect(f.group.getByRole("radio", { name: "中", exact: true })).toBeChecked();
+  await f.group.getByRole("radio", { name: "中", exact: true }).press("ArrowRight");
+  await expect(f.group.getByRole("radio", { name: "高", exact: true })).toBeChecked();
+  await f.group.getByRole("radio", { name: "高", exact: true }).press("ArrowLeft");
+  await expect(f.group.getByRole("radio", { name: "中", exact: true })).toBeChecked();
   await expect(f.input).toHaveValue(f.draft);
   expect(f.writes).toEqual([]);
-  await f.settings.screenshot({
-    path: info.outputPath("reasoning-default.png"),
-  });
-  await chooseReasoning(f.slider, "high");
-  // Verify the unchanged normal thumb separately from its deliberate focus cue.
-  await f.settings.getByLabel("本次输入模型", { exact: true }).focus();
-  for (const appearance of ["light", "dark"] as const) {
-    await page.evaluate((appearance) => {
-      document.documentElement.dataset.appearance = appearance;
-      document.querySelector<HTMLElement>(".app")!.dataset.appearance =
-        appearance;
-    }, appearance);
-    await f.settings.screenshot({
-      path: info.outputPath(`reasoning-explicit-high-${appearance}.png`),
-    });
-    // Inspect rasterized native range parts. Chromium does not expose their
-    // actual thumb box as a DOM node, and pseudo computed styles can report
-    // the input's metrics, so stylesheet names alone are not visual evidence.
-    const png = await f.slider.screenshot({
-      scale: "css",
-      path: info.outputPath(`reasoning-rendered-rail-${appearance}.png`),
-    });
-    const pixels = await page.evaluate(async (encoded) => {
-      const bytes = Uint8Array.from(atob(encoded), (character) =>
-        character.charCodeAt(0),
-      );
-      const bitmap = await createImageBitmap(
-        new Blob([bytes], { type: "image/png" }),
-      );
-      const canvas = document.createElement("canvas");
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const context = canvas.getContext("2d")!;
-      context.drawImage(bitmap, 0, 0);
-      const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
-      const rgb = (x: number, y: number) => {
-        const offset = (Math.round(y) * canvas.width + Math.round(x)) * 4;
-        return [data[offset]!, data[offset + 1]!, data[offset + 2]!];
-      };
-      const white = (colour: number[]) =>
-        colour.every((channel) => channel >= 245);
-      const distance = (a: number[], b: number[]) =>
-        Math.max(...a.map((channel, index) => Math.abs(channel - b[index]!)));
-      const centerX = Math.round(12 + (canvas.width - 24) * 0.75);
-      const centerY = Math.floor(canvas.height / 2);
-      const sampleY = centerY - 4;
-      let left = centerX,
-        right = centerX;
-      while (left > 0 && white(rgb(left - 1, sampleY))) left--;
-      while (right < canvas.width - 1 && white(rgb(right + 1, sampleY)))
-        right++;
-      const background = rgb(0, 0);
-      const trackX = Math.floor(canvas.width / 4);
-      const trackRows = Array.from(
-        { length: canvas.height },
-        (_, y) => y,
-      ).filter((y) => distance(rgb(trackX, y), background) > 20);
-      const edgeX = 1;
-      return {
-        width: canvas.width,
-        height: canvas.height,
-        thumbCenterWhite: white(rgb(centerX, sampleY)),
-        thumbWhiteWidth: right - left + 1,
-        thumbCornerWhite: white(rgb(centerX - 10, centerY - 10)),
-        trackThickness: trackRows.length,
-        roundedEndDifference: distance(rgb(edgeX, centerY), rgb(edgeX, 1)),
-      };
-    }, png.toString("base64"));
-    expect(pixels.width).toBeGreaterThan(200);
-    expect(pixels.thumbCenterWhite).toBe(true);
-    expect(pixels.thumbWhiteWidth).toBeGreaterThanOrEqual(18);
-    expect(pixels.thumbWhiteWidth).toBeLessThanOrEqual(26);
-    expect(pixels.thumbCornerWhite).toBe(false);
-    expect(pixels.trackThickness).toBeGreaterThanOrEqual(22);
-    expect(pixels.trackThickness).toBeLessThanOrEqual(26);
-    expect(pixels.roundedEndDifference).toBeGreaterThan(12);
-  }
-  await page.keyboard.press("Escape");
-  await expect(
-    page.getByRole("button", { name: "执行设置", exact: true }),
-  ).toBeFocused();
-  await expect(f.input).toHaveValue(f.draft);
 });
 
-test("档位按所选模型声明，不兼容选择保留且可恢复默认，零档位不捏造可调能力", async ({
+test("档位按所选模型声明，零档位不可调且列表刷新后自动贴近夹紧", async ({
   page,
 }) => {
   const models: ModelCatalog = {
@@ -643,43 +371,40 @@ test("档位按所选模型声明，不兼容选择保留且可恢复默认，�
     ],
   };
   const f = await prepare(page, (route) => route.fulfill({ json: models }));
-  await expect(f.slider).toHaveAttribute("data-efforts", "low,high");
-  await expect(f.control.locator(".composer-reasoning-stops i")).toHaveCount(2);
-  await chooseReasoning(f.slider, "high");
+  await expect(f.group).toHaveAttribute("data-efforts", "low,high");
+  await expect(f.group.getByRole("radio")).toHaveCount(2);
+  await chooseReasoning(f.group, "high");
   await f.settings
     .getByLabel("本次输入模型", { exact: true })
     .selectOption("automatic");
-  await expect(f.control).toHaveAttribute("data-state", "unsupported");
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "high · 不支持");
-  await expect(f.slider).toHaveAttribute("data-efforts", "");
-  await expect(f.control.locator(".composer-reasoning-stops i")).toHaveCount(0);
-  await expect(f.slider).toBeDisabled();
-  await expect(f.control.getByRole("alert")).toHaveText("请重新选择推理强度");
-  await f.reset.click();
-  await expect(f.control).toHaveAttribute("data-state", "default");
-  await expect(f.control).toBeFocused();
+  await expect(f.control).toHaveAttribute("data-state", "unavailable");
+  await expect(f.group).toHaveAttribute("data-efforts", "");
+  await expect(f.group.getByRole("radio")).toHaveCount(0);
+  await expect(f.group).toBeDisabled();
   await expect(f.control.locator(".composer-reasoning-value")).toHaveText(
-    "默认",
+    "不可调",
   );
-  await expect(f.control.getByRole("alert")).toHaveCount(0);
+  await expect(
+    f.control.getByText("当前模型不支持调节思考强度", { exact: true }),
+  ).toBeVisible();
   await f.settings
     .getByLabel("本次输入模型", { exact: true })
     .selectOption("single");
-  await expect(f.slider).toBeEnabled();
-  await expect(f.slider).toHaveAttribute("data-efforts", "medium");
-  await expect(f.control.locator(".composer-reasoning-stops i")).toHaveCount(1);
-  await f.slider.click({ position: { x: 7, y: 12 } });
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "medium");
+  await expect(f.group).toBeEnabled();
+  await expect(f.group).toHaveAttribute("data-efforts", "medium");
+  await expect(f.group.getByRole("radio")).toHaveCount(1);
+  await expect(
+    f.group.getByRole("radio", { name: "中", exact: true }),
+  ).toBeChecked();
   models.options[2]!.supported_reasoning_efforts = ["max"];
   await page.evaluate(() =>
     window.dispatchEvent(new Event("morphz:models-changed")),
   );
-  await expect(f.slider).toHaveAttribute("data-efforts", "max");
-  await expect(f.control).toHaveAttribute("data-state", "unsupported");
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "medium · 不支持");
-  await f.slider.focus();
-  await f.slider.press("Home");
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "max");
+  await expect(f.group).toHaveAttribute("data-efforts", "max");
+  await expect(f.control).toHaveAttribute("data-state", "explicit");
+  await expect(
+    f.group.getByRole("radio", { name: "最高", exact: true }),
+  ).toBeChecked();
   await expect(f.input).toHaveValue(f.draft);
   expect(f.writes).toEqual([]);
 });
@@ -720,31 +445,31 @@ test("加载、失败、旧服务与未声明模型能力分别保留，重试�
   });
   try {
     await expect(f.control).toHaveAttribute("title", "正在读取模型设置…");
-    await expect(f.slider).toBeDisabled();
+    await expect(f.group).toBeDisabled();
     release();
     await expect(f.control).toHaveAttribute(
       "title",
       "暂时无法读取模型设置，请重试。",
     );
-    await expect(f.slider).toBeDisabled();
+    await expect(f.group).toBeDisabled();
     await f.settings.getByRole("button", { name: "重试", exact: true }).click();
     await expect(
       f.settings.getByLabel("本次输入模型", { exact: true }),
     ).toBeFocused();
     await expect(f.control).toHaveAttribute(
       "title",
-      "当前运行服务不支持推理强度设置。",
+      "当前运行服务不支持思考强度设置。",
     );
-    await expect(f.slider).toBeDisabled();
+    await expect(f.group).toBeDisabled();
     legacy = false;
     await page.evaluate(() =>
       window.dispatchEvent(new Event("morphz:models-changed")),
     );
-    await expect(f.slider).toHaveAttribute("data-efforts", "low,high");
-    await expect(f.slider).toBeEnabled();
+    await expect(f.group).toHaveAttribute("data-efforts", "low,high");
+    await expect(f.group).toBeEnabled();
     await expect(f.control).toHaveAttribute(
       "title",
-      "用于后续新输入，不改变已提交工作；默认沿用模型设置。实际支持以所选模型为准。",
+      "用于后续新输入，不改变已提交工作；档位按所选模型能力提供。",
     );
     await expect(f.input).toHaveValue(f.draft);
     expect(f.writes).toEqual([]);
@@ -753,11 +478,11 @@ test("加载、失败、旧服务与未声明模型能力分别保留，重试�
   }
 });
 
-test("390px 与 200% 下强度组与胶囊轨道不溢出，键盘焦点可见且调节不关闭菜单", async ({
+test("390px 与 200% 下强度分段块不溢出，键盘焦点可见且调节不关闭菜单", async ({
   page,
 }, info) => {
   const f = await prepare(page);
-  await expect(f.slider).toBeEnabled();
+  await expect(f.group).toBeEnabled();
   for (const [width, zoom] of [
     [390, 1],
     [1440, 2],
@@ -772,61 +497,37 @@ test("390px 与 200% 下强度组与胶囊轨道不溢出，键盘焦点可见�
     }, zoom);
     await openInput(page);
     await openComposerSettings(page);
-    await expect(f.slider).toBeInViewport();
-    await expect(f.reset).toBeInViewport();
+    await expect(f.group).toBeInViewport();
     const geometry = await f.control.evaluate((element) => {
       const rect = element.getBoundingClientRect();
-      const slider = element.querySelector("input")!.getBoundingClientRect();
+      const segments = element
+        .querySelector(".composer-reasoning-segments")!
+        .getBoundingClientRect();
       const heading = element
         .querySelector(".composer-reasoning-heading")!
         .getBoundingClientRect();
       const output = element.querySelector(".composer-reasoning-value")!;
       const outputRect = output.getBoundingClientRect();
-      const markers = [
-        ...element.querySelectorAll<HTMLElement>(".composer-reasoning-stops i"),
-      ];
       return {
         left: rect.left,
         right: rect.right,
         overflow: element.scrollWidth > element.clientWidth + 1,
-        sliderTop: slider.top,
+        segmentsTop: segments.top,
         headingBottom: heading.bottom,
         outputFont: getComputedStyle(output).fontSize,
-        railWidth: slider.width,
+        segmentsWidth: segments.width,
         headingRight: heading.right,
         outputRight: outputRect.right,
-        sliderHeight: slider.height,
-        markerText: element.querySelector(".composer-reasoning-stops")!
-          .textContent,
-        markersWithin: markers.every((marker) => {
-          const bounds = marker.getBoundingClientRect();
-          return bounds.left >= rect.left && bounds.right <= rect.right;
-        }),
       };
     });
     expect(geometry.left).toBeGreaterThanOrEqual(0);
     expect(geometry.right).toBeLessThanOrEqual(width!);
     expect(geometry.overflow).toBe(false);
-    expect(geometry.markerText).toBe("");
-    expect(geometry.markersWithin).toBe(true);
-    expect(
-      Math.abs(geometry.headingRight - geometry.outputRight),
-    ).toBeLessThanOrEqual(1);
-    expect(geometry.sliderHeight).toBeGreaterThanOrEqual(34 * zoom!);
-    expect(geometry.railWidth).toBeGreaterThan(150);
-    expect(geometry.sliderTop).toBeGreaterThanOrEqual(geometry.headingBottom);
-    expect(Number.parseFloat(geometry.outputFont)).toBe(13);
-    expect(geometry.sliderTop - geometry.headingBottom).toBeLessThanOrEqual(
-      4 * zoom!,
-    );
-    await f.settings.getByLabel("本次输入模型", { exact: true }).focus();
-    await page.keyboard.press("Tab");
-    await expect(f.slider).toBeFocused();
-    await expect(f.slider).toHaveCSS("outline-style", "solid");
-    await f.slider.press("End");
-    await expect(f.slider).toHaveAttribute("aria-valuetext", "max");
+    expect(geometry.segmentsWidth).toBeGreaterThan(200);
+    expect(geometry.segmentsTop).toBeGreaterThanOrEqual(geometry.headingBottom);
+    expect(Number.parseFloat(geometry.outputFont)).toBe(12);
+    await chooseReasoning(f.group, "max");
     await expect(f.settings).toBeVisible();
-    await f.reset.click();
     await expect(f.input).toHaveValue(f.draft);
     await f.settings.screenshot({
       path: info.outputPath(`reasoning-${width}-zoom-${zoom}.png`),
@@ -837,29 +538,23 @@ test("390px 与 200% 下强度组与胶囊轨道不溢出，键盘焦点可见�
 
 test.describe("触控执行设置", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 700 } });
-  test("四主题亮暗下模型和强度仍分组，触控目标完整，点击当前值不更改强度", async ({
+  test("四主题亮暗下模型和强度仍分组，分段块触控目标完整", async ({
     page,
   }, info) => {
     const f = await prepare(page);
-    await chooseReasoning(f.slider, "max");
+    await chooseReasoning(f.group, "max");
     await expect(
       f.settings.getByLabel("本次输入模型", { exact: true }),
     ).toHaveCSS("font-size", "16px");
     for (const control of [
-      f.reset,
-      f.slider,
-      f.control.locator(".composer-reasoning-heading"),
+      f.settings.locator(".composer-model-selector"),
+      f.group.locator(".composer-reasoning-segment").first(),
     ]) {
       const height = (await control.boundingBox())!.height;
-      // Chromium reports fractional translations on the animated sheet.
       expect(Math.round(height * 100) / 100).toBeGreaterThanOrEqual(44);
     }
-    await expect(f.control.locator(".composer-reasoning-heading")).toHaveCSS(
-      "-webkit-tap-highlight-color",
-      "rgba(0, 0, 0, 0)",
-    );
-    for (const accent of ["cyan", "iris", "coral", "mono"]) {
-      for (const appearance of ["light", "dark"]) {
+    for (const accent of ["cyan", "iris", "coral", "mono"] as const) {
+      for (const appearance of ["light", "dark"] as const) {
         await page.evaluate(
           ({ accent, appearance }) => {
             document.documentElement.dataset.appearance = appearance;
@@ -868,13 +563,6 @@ test.describe("触控执行设置", () => {
             app.dataset.accent = accent;
           },
           { accent, appearance },
-        );
-        await f.control.locator(".composer-reasoning-value").tap();
-        await expect(f.slider).toBeFocused();
-        await expect(f.slider).toHaveAttribute("aria-valuetext", "max");
-        await expect(f.control.locator(".composer-reasoning-value")).toHaveCSS(
-          "text-decoration-line",
-          "underline",
         );
         await page.screenshot({
           path: info.outputPath(

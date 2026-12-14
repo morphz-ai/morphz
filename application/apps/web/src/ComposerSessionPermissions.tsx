@@ -612,7 +612,7 @@ export function ComposerSessionPermissions({
   const directoryLabel = !directoryReady
     ? "待核对"
     : directoryCount
-      ? `额外 ${directoryCount} 个`
+      ? `授权目录 (${directoryCount})`
       : workspace?.ready && workspace.workspaceRoot
         ? "默认目录"
         : "待核对";

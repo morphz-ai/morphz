@@ -8,7 +8,10 @@ import type { WorkspaceClient } from "../client.js";
 import type { BuiltinApplicationSurface } from "../ApplicationHost.js";
 import { ScriptStudio, type ScriptComposeResult } from "../ScriptStudio.js";
 import { BrowserHost } from "../BrowserHost.js";
-import { WritingWorkspace } from "../features/writing/WritingWorkspace.js";
+import {
+  WritingWorkspace,
+  type WritingTarget,
+} from "../features/writing/WritingWorkspace.js";
 import { Terminal } from "../features/terminal/Terminal.js";
 import { ActivityMonitor } from "../features/monitor/ActivityMonitor.js";
 import { CognitionView } from "../features/cognition/CognitionView.js";
@@ -56,6 +59,12 @@ export type BuiltinApplicationOptions = {
   onComposeIntent: (intent: InputIntent) => void;
   onOpen: (id: string) => void;
   onNotice: (message: string) => void;
+  onAssociateProject?: Parameters<typeof WritingWorkspace>[0]["onAssociateProject"];
+  writingTarget?: WritingTarget | null;
+  onWritingTargetConsumed?: (requestId: string) => void;
+  onWritingOpenInLibrary?: (id: string) => void;
+  onWritingOpenReader?: (id: string) => void;
+  projectTitles?: ReadonlyMap<string, string>;
 };
 
 /** Trusted, render-captured builtin UI integration; not a sandbox capability.
@@ -84,6 +93,12 @@ export function createBuiltinApplicationAdapters({
   onComposeIntent,
   onOpen,
   onNotice,
+  onAssociateProject,
+  writingTarget,
+  onWritingTargetConsumed,
+  onWritingOpenInLibrary,
+  onWritingOpenReader,
+  projectTitles,
 }: BuiltinApplicationOptions) {
   function renderBuiltin({
     view,
@@ -92,8 +107,11 @@ export function createBuiltinApplicationAdapters({
     selected,
     activeView,
     onReturn,
+    onReturnDialogue,
+    onClose,
     returnLabel,
     fallback,
+    toolbarTarget,
   }: BuiltinApplicationSurface): ReactNode {
     const readingState =
       view === "reader"
@@ -135,14 +153,32 @@ export function createBuiltinApplicationAdapters({
         projectId={workspaceId}
         active={activeView}
         onNotice={onNotice}
+        toolbarTarget={toolbarTarget}
       />
     ) : view === "writing" ? (
-      <WritingWorkspace client={client} projectId={workspaceId} viewId={instance.id} active={activeView} />
+      <WritingWorkspace
+        client={client}
+        projectId={workspaceId}
+        viewId={instance.id}
+        active={activeView}
+        instance={instance}
+        target={writingTarget}
+        globalLibrary={globalLibrary}
+        projectTitles={projectTitles}
+        onOpenInLibrary={onWritingOpenInLibrary}
+        onOpenReader={onWritingOpenReader}
+        onAssociateProject={onAssociateProject}
+        onTargetConsumed={onWritingTargetConsumed}
+        onNotice={onNotice}
+        toolbarTarget={toolbarTarget}
+      />
     ) : view === "browser" ? (
       <BrowserHost
         client={client}
         activeView={activeView}
         onReturn={onReturn}
+        onReturnDialogue={onReturnDialogue}
+        onClose={onClose}
         returnLabel={returnLabel}
         onInput={onInput}
         projectId={workspaceId}
@@ -215,6 +251,7 @@ export function createBuiltinApplicationAdapters({
         onContext={selected ? onReadingContext : undefined}
         onNotice={onNotice}
         onNativeDialog={onNativeDialog}
+        toolbarTarget={toolbarTarget}
       />
     ) : view === "script-studio" ? (
       <ScriptStudio
@@ -230,6 +267,7 @@ export function createBuiltinApplicationAdapters({
         onOpenScript={onOpenScript}
         onLibrary={onScriptLibrary}
         onNotice={onNotice}
+        onAssociateProject={onAssociateProject}
       />
     ) : (
       fallback

@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import type ForceGraph from "force-graph";
 import {
   Anchor,
@@ -35,6 +36,7 @@ import {
   subscribeMonitorEvents,
 } from "../../application-transport.js";
 import { Button, Input, Select, TabsList, TabsTrigger } from "../../components/ui/index.js";
+import { cn } from "../../lib/utils.js";
 import {
   buildForceGraphData,
   computeNeighborhood,
@@ -47,10 +49,8 @@ type FilterMode = "all" | "protected" | "frames" | "connected";
 type SearchStatusScope = "all" | "active" | "retired";
 type LimitPreset = 120 | 240 | 480;
 
-function formatCompactCount(value: number | null | undefined): string {
+function formatCount(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 10_000) return `${(value / 1_000).toFixed(1)}K`;
   return value.toLocaleString("en-US");
 }
 
@@ -61,12 +61,11 @@ function nodeCategoryLabel(node: {
   protected?: boolean;
   recalled?: boolean;
 }): string {
-  if (node.recalled) return "沉淀召回";
+  if (node.recalled) return "退役召回";
   if (node.nodeKind === "message") return "对话消息";
   if (node.nodeKind === "observation") return "环境观测";
   if (node.protected) return "核心保护";
-  if (node.status === "retiring" || node.activity === "retiring") return "待沉淀";
-  if (node.activity === "cooling") return "沉静认知";
+  if (node.status === "retiring" || node.activity === "retiring") return "待退役";
   return "活跃认知";
 }
 
@@ -76,7 +75,7 @@ type ThemeGraphPalette = {
   dark: boolean;
   accent: RgbColor;
   core: RgbColor;
-  cooling: RgbColor;
+  retiring: RgbColor;
   message: RgbColor;
   observation: RgbColor;
   glint: RgbColor;
@@ -165,7 +164,7 @@ function resolveThemeGraphPalette(el: HTMLElement | null): ThemeGraphPalette {
     "--studio-success-ink",
     dark ? { r: 112, g: 212, b: 140 } : { r: 24, g: 125, b: 61 },
   );
-  const cooling = dark
+  const retiring = dark
     ? { r: 157, g: 141, b: 240 }
     : { r: 108, g: 86, b: 194 };
   const observation = dark
@@ -196,7 +195,7 @@ function resolveThemeGraphPalette(el: HTMLElement | null): ThemeGraphPalette {
     dark,
     accent,
     core,
-    cooling,
+    retiring,
     message,
     observation,
     glint,
@@ -209,7 +208,7 @@ function resolveThemeGraphPalette(el: HTMLElement | null): ThemeGraphPalette {
 function linkThemeColor(category: string, palette: ThemeGraphPalette): RgbColor {
   if (category === "evolution") return palette.core;
   if (category === "support") return palette.accent;
-  if (category === "qualify") return palette.cooling;
+  if (category === "qualify") return palette.retiring;
   if (category === "observation") return palette.observation;
   if (category === "message") return palette.message;
   return palette.muted;
@@ -220,8 +219,8 @@ function nodeThemeColor(node: CogForceNode, palette: ThemeGraphPalette): RgbColo
   if (node.nodeKind === "message") return palette.message;
   if (node.nodeKind === "observation") return palette.observation;
   if (node.protected) return palette.core;
-  if (node.status === "retiring" || node.activity === "cooling") {
-    return palette.cooling;
+  if (node.status === "retiring" || node.activity === "retiring") {
+    return palette.retiring;
   }
   return palette.accent;
 }
@@ -263,11 +262,13 @@ export function CognitionView({
   projectId,
   active,
   onNotice,
+  toolbarTarget = null,
 }: {
   client: WorkspaceClient;
   projectId: string;
   active: boolean;
   onNotice: (message: string) => void;
+  toolbarTarget?: HTMLElement | null;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -289,7 +290,7 @@ export function CognitionView({
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
   const [sessionFilter, setSessionFilter] = useState<string>("all");
 
-  // 搜索与沉淀召回状态
+  // 搜索与退役召回状态
   const [searchText, setSearchText] = useState("");
   const [searchScope, setSearchScope] = useState<SearchStatusScope>("all");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -537,7 +538,7 @@ export function CognitionView({
     return { nodes, edges };
   }, [filterMode, sessionFilter, snapshot]);
 
-  // 选中已沉淀节点时在星图挂接虚星
+  // 选中已退役节点时在星图挂接虚星
   const recalledGhost = useMemo(() => {
     if (!frameDetail || frameDetail.frame.status !== "retired") return null;
     if (filteredGraph.nodes.some((n) => n.id === frameDetail.frame.id)) return null;
@@ -747,8 +748,8 @@ export function CognitionView({
           vs.localMatchIds.size > 0 && vs.localMatchIds.has(node.id);
 
         let alpha =
-          node.activity === "cooling" && !node.protected && !node.recalled
-            ? 0.68
+          node.status === "retiring" && !node.protected && !node.recalled
+            ? 0.72
             : 0.95;
         if (hasFocus && !isSelected && !isHovered && !isNeighbor) alpha = 0.14;
         else if (vs.localMatchIds.size > 0 && !isLocalMatch && !isSelected) alpha = 0.18;
@@ -787,7 +788,7 @@ export function CognitionView({
           ctx.fill();
         }
 
-        // 外环指示（保护锚定 / 待沉淀虚环 / 选中高光细环）
+        // 外环指示（保护锚定 / 待退役虚环 / 选中高光细环）
         if (node.protected) {
           ctx.strokeStyle = rgbStr(p.core, 0.78);
           ctx.lineWidth = 1.05 / Math.max(0.7, Math.sqrt(globalScale));
@@ -1141,11 +1142,87 @@ export function CognitionView({
     return items;
   }, [selectedObsNode, snapshot]);
 
+  const hudTop = (
+    <header className={cn("cognition-hud-top", toolbarTarget && "is-merged")}>
+      {!toolbarTarget ? (
+        <div className="cognition-hud-brand">
+          <div className="cognition-title-group">
+            <h1 className="cognition-title">认知</h1>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="cognition-hud-controls">
+        <div className="cognition-search-wrap">
+          <Search size={13} className="cognition-search-icon" aria-hidden="true" />
+          <Input unstyled
+            ref={searchInput}
+            maxLength={200}
+            type="search"
+            className="cognition-search-input"
+            placeholder="搜索认知或退役…"
+            aria-label="搜索认知"
+            value={searchText}
+            onChange={(e) => {
+              dismissSearch();
+              setSearchText(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (!e.nativeEvent.isComposing && e.key === "Enter" && searchText.trim()) {
+                e.preventDefault();
+                void runRecallSearch();
+              } else if (!e.nativeEvent.isComposing && e.key === "Escape") {
+                if (searchOpen) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  dismissSearch();
+                } else if (searchText) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearchText("");
+                }
+              }
+            }}
+          />
+          {searchText.trim() ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="cognition-recall-trigger"
+              disabled={searching}
+              onClick={() => void runRecallSearch()}
+            >
+              {searching ? "检索中…" : "召回检索"}
+            </Button>
+          ) : null}
+        </div>
+
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          className="cognition-refresh-btn"
+          aria-label="刷新认知图谱"
+          title="刷新认知图谱"
+          disabled={loading || refreshing}
+          onClick={() => void loadGraph({ silent: true })}
+        >
+          <RefreshCw
+            size={14}
+            className={loading || refreshing ? "is-spinning" : undefined}
+          />
+        </Button>
+      </div>
+    </header>
+  );
+
   return (
     <div
       className="cognition-app"
       ref={containerRef}
       data-testid="cognition-view"
+      data-merged={toolbarTarget ? "true" : undefined}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.nativeEvent.isComposing || event.defaultPrevented) return;
         if (searchOpen) {
@@ -1168,148 +1245,9 @@ export function CognitionView({
         aria-label="认知图谱画布"
       />
 
-      {/* 顶部单行轻盈悬浮控制栏 */}
-      <header className="cognition-hud-top">
-        <div className="cognition-hud-brand">
-          <div className="cognition-title-group">
-            <span className="cognition-live-dot" aria-hidden="true" />
-            <h1 className="cognition-title">认知</h1>
-            {snapshot ? (
-              <span className="cognition-version-tag">
-                v{snapshot.mindVersion}
-              </span>
-            ) : null}
-          </div>
-          {snapshot ? (
-            <div className="cognition-metrics" aria-label="认知概览指标">
-              <div className="cognition-metric-item">
-                <span>活跃</span>
-                <strong>{formatCompactCount(snapshot.stats.activeFrames)}</strong>
-              </div>
-              <div className="cognition-metric-item is-gold">
-                <span>核心</span>
-                <strong>{formatCompactCount(snapshot.stats.protectedFrames)}</strong>
-              </div>
-              {snapshot.stats.messageObservations + snapshot.stats.otherObservations > 0 ? (
-                <div className="cognition-metric-item is-wide-only">
-                  <span>消息/观测</span>
-                  <strong>
-                    {formatCompactCount(
-                      snapshot.stats.messageObservations + snapshot.stats.otherObservations,
-                    )}
-                  </strong>
-                </div>
-              ) : (
-                <div className="cognition-metric-item is-wide-only">
-                  <span>脉络</span>
-                  <strong>{formatCompactCount(snapshot.stats.totalRelations)}</strong>
-                </div>
-              )}
-              <div className="cognition-metric-item">
-                <span>已沉淀</span>
-                <strong>{formatCompactCount(snapshot.stats.retiredFrames)}</strong>
-              </div>
-            </div>
-          ) : null}
-        </div>
+      {toolbarTarget ? createPortal(hudTop, toolbarTarget) : hudTop}
 
-        <div className="cognition-hud-controls">
-          <TabsList unstyled className="cognition-segmented" aria-label="图谱视角筛选">
-            {([
-              { id: "all", label: "全部" },
-              { id: "protected", label: "核心" },
-              { id: "frames", label: "认知" },
-              { id: "connected", label: "脉络" },
-            ] as const).map((item) => (
-              <TabsTrigger
-                key={item.id}
-                unstyled
-                active={filterMode === item.id}
-                tabIndex={filterMode === item.id ? 0 : -1}
-                className={filterMode === item.id ? "is-active" : undefined}
-                onClick={() => setFilterMode(item.id)}
-              >
-                {item.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-
-          {snapshot && snapshot.sessions.length > 1 ? (
-            <div className="cognition-select-wrap">
-              <Select unstyled
-                className="cognition-session-select"
-                aria-label="按来源会话筛选"
-                value={sessionFilter}
-                onChange={(e) => setSessionFilter(e.target.value)}
-              >
-                <option value="all">全部来源</option>
-                {snapshot.sessions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.title} ({s.nodeCount})
-                  </option>
-                ))}
-              </Select>
-              <ChevronDown
-                size={13}
-                className="cognition-select-caret"
-                aria-hidden="true"
-              />
-            </div>
-          ) : null}
-
-          <div className="cognition-search-wrap">
-            <Search size={13} className="cognition-search-icon" aria-hidden="true" />
-            <Input unstyled
-              ref={searchInput}
-              maxLength={200}
-              type="search"
-              className="cognition-search-input"
-              placeholder="搜索认知或沉淀历史…"
-              aria-label="搜索认知"
-              value={searchText}
-              onChange={(e) => {
-                dismissSearch();
-                setSearchText(e.target.value);
-              }}
-              onKeyDown={(e) => {
-                if (!e.nativeEvent.isComposing && e.key === "Enter" && searchText.trim()) {
-                  e.preventDefault();
-                  void runRecallSearch();
-                }
-              }}
-            />
-            {searchText.trim() ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="cognition-recall-trigger"
-                disabled={searching}
-                onClick={() => void runRecallSearch()}
-              >
-                {searching ? "检索中…" : "召回检索"}
-              </Button>
-            ) : null}
-          </div>
-
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="cognition-refresh-btn"
-            aria-label="刷新认知图谱"
-            disabled={loading || refreshing}
-            onClick={() => void loadGraph({ silent: true })}
-          >
-            <RefreshCw
-              size={14}
-              className={loading || refreshing ? "is-spinning" : undefined}
-            />
-          </Button>
-        </div>
-      </header>
-
-      {/* 沉淀召回检索浮层 */}
+      {/* 退役召回检索浮层 */}
       {searchOpen ? (
         <section className="cognition-search-popover" aria-label="认知召回检索结果">
           <div className="cognition-search-popover-head">
@@ -1318,14 +1256,18 @@ export function CognitionView({
                 [
                   { id: "all", label: "全部" },
                   { id: "active", label: "活跃" },
-                  { id: "retired", label: "已沉淀" },
+                  { id: "retired", label: "已退役" },
                 ] as const
               ).map((scopeItem) => (
                 <Button size="xs"
+                  variant="ghost"
                   key={scopeItem.id}
                   type="button"
                   aria-pressed={searchScope === scopeItem.id}
-                  className={searchScope === scopeItem.id ? "is-active" : undefined}
+                  className={cn(
+                    searchScope === scopeItem.id &&
+                      "is-active bg-brand-soft text-brand-strong font-semibold hover:bg-brand-soft",
+                  )}
                   onClick={() => {
                     setSearchScope(scopeItem.id);
                     void runRecallSearch({ scope: scopeItem.id });
@@ -1367,7 +1309,7 @@ export function CognitionView({
                       <span
                         className={`cognition-state-badge ${hit.retired ? "is-retired" : "is-active"}`}
                       >
-                        {hit.retired ? "已沉淀" : "活跃"}
+                        {hit.retired ? "已退役" : "活跃"}
                       </span>
                     </div>
                     {hit.snippet ? (
@@ -1470,72 +1412,171 @@ export function CognitionView({
         </div>
       ) : null}
 
-      {/* 左下角：缩放控制 + 有界上限档位 + 极简图例 */}
-      <div className="cognition-hud-bottom">
-        <div className="cognition-zoom-controls" role="group" aria-label="画布缩放控制">
-          <Button size="xs"
-            type="button"
-            aria-label="缩小"
-            onClick={() => zoomAt(0.78)}
-          >
-            <Minus size={14} />
-          </Button>
-          <Button size="xs"
-            type="button"
-            aria-label="适应画面"
-            onClick={handleFitView}
-          >
-            <Maximize2 size={13} />
-            <span>适应</span>
-          </Button>
-          <Button size="xs"
-            type="button"
-            aria-label="放大"
-            onClick={() => zoomAt(1.28)}
-          >
-            <Plus size={14} />
-          </Button>
-        </div>
+      {/* 画布顶部毛玻璃 HUD（左上筛选 + 右上视图/缩放；画布底部留给全局悬浮输入框） */}
+      <div className="cognition-hud-canvas-top">
+        <div className="cognition-hud-bar">
+          <div className="cognition-hud-filter" role="region" aria-label="图谱筛选控制">
+            <TabsList unstyled className="cognition-segmented" aria-label="图谱视角筛选">
+              {([
+                { id: "all", label: "全部" },
+                { id: "protected", label: "核心" },
+                { id: "frames", label: "认知" },
+                { id: "connected", label: "脉络" },
+              ] as const).map((item) => (
+                <TabsTrigger
+                  key={item.id}
+                  unstyled
+                  active={filterMode === item.id}
+                  tabIndex={filterMode === item.id ? 0 : -1}
+                  className={filterMode === item.id ? "is-active" : undefined}
+                  onClick={() => setFilterMode(item.id)}
+                >
+                  {item.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
 
-        {snapshot?.stats.truncated ? (
-          <div className="cognition-limit-switcher" role="group" aria-label="视图节点上限">
-            <span className="cognition-truncated-note">
-              视图 {snapshot.stats.displayedNodes}/{snapshot.stats.activeFrames}
-            </span>
-            {([120, 240, 480] as const).map((preset) => (
-              <Button size="xs"
-                key={preset}
-                type="button"
-                aria-pressed={limit === preset}
-                className={limit === preset ? "is-active" : undefined}
-                onClick={() => {
-                  setLimit(preset);
-                  didInitialFitRef.current = false;
-                  void loadGraph({ silent: true, nextLimit: preset });
-                }}
-              >
-                {preset}
-              </Button>
-            ))}
+            {snapshot && snapshot.sessions.length > 1 ? (
+              <>
+                <span className="cognition-hud-divider" aria-hidden="true" />
+                <div className="cognition-select-wrap">
+                  <Select
+                    unstyled
+                    className="cognition-session-select"
+                    aria-label="按来源会话筛选"
+                    value={sessionFilter}
+                    onChange={(e) => setSessionFilter(e.target.value)}
+                  >
+                    <option value="all">全部来源</option>
+                    {snapshot.sessions.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.title} ({s.nodeCount})
+                      </option>
+                    ))}
+                  </Select>
+                  <ChevronDown
+                    size={12}
+                    className="cognition-select-caret"
+                    aria-hidden="true"
+                  />
+                </div>
+              </>
+            ) : null}
           </div>
-        ) : null}
 
-        <div className="cognition-legend" aria-label="图例说明">
-          <span className="cognition-legend-item">
-            <i className="is-protected" /> 核心保护
-          </span>
-          <span className="cognition-legend-item">
-            <i className="is-active" /> 活跃认知
-          </span>
-          <span className="cognition-legend-item">
-            <i className="is-cooling" /> 沉静
-          </span>
-          <span className="cognition-legend-item">
-            <i className="is-message" /> 消息
-          </span>
-          <span className="cognition-legend-item">
-            <i className="is-observation" /> 观测
-          </span>
+          <div className="cognition-hud-view">
+            {snapshot?.stats.truncated ? (
+              <>
+                <div className="cognition-limit-switcher" role="group" aria-label="视图节点上限">
+                  <span className="cognition-truncated-note" title="当前显示节点 / 活跃总数">
+                    {snapshot.stats.displayedNodes}/{snapshot.stats.activeFrames}
+                  </span>
+                  {([120, 240, 480] as const).map((preset) => (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      key={preset}
+                      type="button"
+                      aria-pressed={limit === preset}
+                      className={cn(
+                        "cognition-limit-btn",
+                        limit === preset &&
+                          "is-active bg-brand-soft text-brand-strong font-semibold hover:bg-brand-soft",
+                      )}
+                      onClick={() => {
+                        setLimit(preset);
+                        didInitialFitRef.current = false;
+                        void loadGraph({ silent: true, nextLimit: preset });
+                      }}
+                    >
+                      {preset}
+                    </Button>
+                  ))}
+                </div>
+                <span className="cognition-hud-divider" aria-hidden="true" />
+              </>
+            ) : null}
+
+            <div className="cognition-zoom-controls" role="group" aria-label="画布缩放控制">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                type="button"
+                aria-label="缩小"
+                title="缩小"
+                onClick={() => zoomAt(0.78)}
+              >
+                <Minus size={12} />
+              </Button>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                type="button"
+                aria-label="适应画面"
+                title="适应画面"
+                onClick={handleFitView}
+              >
+                <Maximize2 size={11} />
+              </Button>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                type="button"
+                aria-label="放大"
+                title="放大"
+                onClick={() => zoomAt(1.28)}
+              >
+                <Plus size={12} />
+              </Button>
+            </div>
+          </div>
+        </div>
+        <div className="cognition-hud-meta-row">
+          <div className="cognition-legend" aria-label="图例说明">
+            <span className="cognition-legend-item">
+              <i className="is-protected" /> 核心保护
+            </span>
+            <span className="cognition-legend-item">
+              <i className="is-active" /> 活跃认知
+            </span>
+            <span className="cognition-legend-item">
+              <i className="is-retiring" /> 待退役
+            </span>
+            <span className="cognition-legend-item">
+              <i className="is-message" /> 消息
+            </span>
+            <span className="cognition-legend-item">
+              <i className="is-observation" /> 观测
+            </span>
+          </div>
+          {snapshot ? (
+            <div className="cognition-stats-inline" aria-label="认知概览指标">
+              <span className="cognition-version-tag">v{snapshot.mindVersion}</span>
+              <span className="cognition-stat-item">
+                活跃 <strong>{formatCount(snapshot.stats.activeFrames)}</strong>
+              </span>
+              <span className="cognition-stat-item is-gold">
+                核心 <strong>{formatCount(snapshot.stats.protectedFrames)}</strong>
+              </span>
+              {snapshot.stats.messageObservations + snapshot.stats.otherObservations > 0 ? (
+                <span className="cognition-stat-item is-wide-only">
+                  消息/观测{" "}
+                  <strong>
+                    {formatCount(
+                      snapshot.stats.messageObservations + snapshot.stats.otherObservations,
+                    )}
+                  </strong>
+                </span>
+              ) : (
+                <span className="cognition-stat-item is-wide-only">
+                  脉络 <strong>{formatCount(snapshot.stats.totalRelations)}</strong>
+                </span>
+              )}
+              <span className="cognition-stat-item">
+                已退役 <strong>{formatCount(snapshot.stats.retiredFrames)}</strong>
+              </span>
+            </div>
+          ) : null}
         </div>
       </div>
 
@@ -1577,9 +1618,9 @@ export function CognitionView({
                     {frameDetail.frame.protected
                       ? "核心锚定"
                       : frameDetail.frame.status === "retired"
-                        ? "已沉淀"
+                        ? "已退役"
                         : frameDetail.frame.status === "retiring"
-                          ? "将沉淀"
+                          ? "待退役"
                           : "活跃"}
                   </span>
                   <span className="cognition-rev-meta">
@@ -1684,7 +1725,9 @@ export function CognitionView({
                                   ? "is-observation"
                                   : item.node.protected
                                     ? "is-protected"
-                                    : "is-active"
+                                    : item.node.status === "retiring"
+                                      ? "is-retiring"
+                                      : "is-active"
                             }`}
                           >
                             {nodeCategoryLabel(item.node)}
@@ -1706,7 +1749,7 @@ export function CognitionView({
 
               {frameDetail.frame.retiringReason ? (
                 <p className="cognition-retiring-note">
-                  沉淀原因：{frameDetail.frame.retiringReason}
+                  退役原因：{frameDetail.frame.retiringReason}
                 </p>
               ) : null}
 
@@ -1836,7 +1879,7 @@ export function CognitionView({
                               </span>
                               {nb.status === "retired" ? (
                                 <span className="cognition-state-badge is-retired">
-                                  已沉淀
+                                  已退役
                                 </span>
                               ) : nb.protected ? (
                                 <span className="cognition-state-badge is-protected">
@@ -1872,7 +1915,7 @@ export function CognitionView({
                               </span>
                               {nb.status === "retired" ? (
                                 <span className="cognition-state-badge is-retired">
-                                  已沉淀
+                                  已退役
                                 </span>
                               ) : nb.protected ? (
                                 <span className="cognition-state-badge is-protected">

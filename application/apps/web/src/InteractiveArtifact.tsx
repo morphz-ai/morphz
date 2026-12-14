@@ -5,9 +5,8 @@ import {
   Table2,
   ListTodo,
   ChartNoAxesColumn,
-  Search,
-  X,
 } from "lucide-react";
+import { CollectionSearch } from "./CollectionSearch.js";
 import {
   interactiveSummary,
   type InteractiveContent,
@@ -204,21 +203,14 @@ export function InteractiveArtifact({
           ))}
         </div>
         {layout === "table" && (
-          <label className="interactive-search-field">
-            <Search size={14} />
-            <Input
-              unstyled
-              aria-label="筛选记录"
-              placeholder="筛选记录"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            {query && (
-              <Button unstyled aria-label="清除记录筛选" onClick={() => setQuery("")}>
-                <X size={14} />
-              </Button>
-            )}
-          </label>
+          <CollectionSearch
+            className="interactive-search-field"
+            label="筛选记录"
+            clearLabel="清除记录筛选"
+            placeholder="筛选记录"
+            value={query}
+            onChange={setQuery}
+          />
         )}
         <span className="muted">
           {layout === "table" && query.trim()

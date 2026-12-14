@@ -481,6 +481,10 @@ test("default and named conversations retain their different interaction keys an
         .selectedConversations,
       { "first-project": "personal-default" },
     );
+    assert.deepEqual(
+      (last(f, "prefer")![1] as { interactions: unknown }).interactions,
+      { "first-project": mode === "fixed" ? "history" : "hidden" },
+    );
     assert.equal(
       f.events.some((e) => e[0] === "focus"),
       false,
@@ -872,7 +876,37 @@ test("created-project completion captures preparation activity but uses latest a
     assert.deepEqual(change.selectedConversations, {
       "created-project": "latest-personal-default",
     });
-    assert.deepEqual(change.interactions, { "created-project": "history" });
+    assert.deepEqual(change.interactions, {
+      "created-project": mode === "fixed" ? "history" : "hidden",
+    });
+    if (mode === "production") {
+      const iso = fixture(mode);
+      const isoComplete = iso.commands.prepareCreatedProject();
+      const isoProjection = projection();
+      isoProjection.workspace.projects.find(
+        (p) => p.id === "created-project",
+      )!.contextMode = "isolated";
+      iso.setCurrent(isoProjection);
+      isoComplete("created-project", "project");
+      assert.deepEqual(
+        (
+          last(iso, "continue")![1] as {
+            selectedConversations: unknown;
+            interactions: unknown;
+          }
+        ).selectedConversations,
+        { "created-project": "created-project" },
+      );
+      assert.deepEqual(
+        (
+          last(iso, "continue")![1] as {
+            selectedConversations: unknown;
+            interactions: unknown;
+          }
+        ).interactions,
+        { "created-project": "hidden" },
+      );
+    }
     assert.equal(
       f.events.some((e) =>
         [

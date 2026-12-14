@@ -2,6 +2,18 @@ import { platformSchemaSql } from "../../packages/platform/src/schema.js";
 
 // Historical catalog identities on main. Keep these fixed, so reconstructing
 // a fixture with any future change to historical DDL fails the hash checks.
+export const platformV21Hash =
+  "5c5aa4f852e4940c2e641d24c4f351d1dbd0ef4f5dcd035a255a257119ce2efb";
+export const platformV20Hash =
+  "d9f8e72d1e8361c0f321d62809a336f46fd02119de085a7b6b62103136479bee";
+export const platformV19Hash =
+  "add995a87ce34d1e0b25861d6c7950f2c3c5524816ae8a93b6da5a2c61aa3bda";
+export const platformV18Hash =
+  "6291620342bd9f843ea75abbc3ac325d6f2337cb4f918075c479f490368b42a2";
+export const platformV17Hash =
+  "704904bf2c4861c6a32f4799dd5998f16fd13e64e0e8dc86524ec4f751131782";
+export const platformV16Hash =
+  "15599c5182701ae89ba9983f56892d74be453816148c3c7db3f4c39d3d356c91";
 export const platformV15Hash =
   "f5f66d000d44b700ec504d13421928d487d783170a0852e52224fae7f9aebba7";
 export const platformV14Hash =
@@ -9,7 +21,60 @@ export const platformV14Hash =
 export const platformV13Hash =
   "56d23dce974a4ed831b424985a87014ad98113d4cc42262b808f4d9061ab269a";
 
-export const platformV15Sql = platformSchemaSql
+export const platformV21Sql = platformSchemaSql
+  .replace(
+    /\n\n-- BEGIN work-relations-graph-v22\n[\s\S]*?-- END work-relations-graph-v22\n?$/,
+    "",
+  )
+  .replace(
+    "kind TEXT NOT NULL CHECK (kind IN ('references','supports','contradicts','extends','derives_from','uses','produces')),\n  reason TEXT CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 500),\n  created_by_principal_id TEXT NOT NULL,\n  created_by_actant_id TEXT NOT NULL,\n  created_at TEXT NOT NULL,\n  updated_at TEXT NOT NULL,",
+    "kind TEXT NOT NULL CHECK (kind IN ('references','uses','produces')),\n  created_by_principal_id TEXT NOT NULL,\n  created_by_actant_id TEXT NOT NULL,\n  created_at TEXT NOT NULL,",
+  );
+
+export const platformV20Sql = platformV21Sql
+  .replace(
+    /\n\n-- BEGIN writing-source-app-v21\n[\s\S]*?-- END writing-source-app-v21\n?$/,
+    "",
+  )
+  .replace(/,\n  source_app_id TEXT/, "");
+
+export const platformV19Sql = platformV20Sql.replace(
+  /\n\n-- BEGIN library-hardening-v20\n[\s\S]*?-- END library-hardening-v20\n?$/,
+  "",
+);
+
+export const platformV18Sql = platformV19Sql
+  .replace(
+    /\n\n-- BEGIN library-star-v19\n[\s\S]*?-- END library-star-v19\n?$/,
+    "",
+  )
+  .replace(/,\n  starred_at TEXT/, "");
+
+export const platformV17Sql = platformV18Sql
+  .replace(
+    /\n-- BEGIN library-lifecycle-v18\n[\s\S]*?-- END library-lifecycle-v18\n?$/,
+    "",
+  )
+  .replace(
+    /,\n  content_revision BIGINT NOT NULL DEFAULT 0 CHECK \(content_revision >= 0\)/,
+    "",
+  )
+  .replace(
+    /,\n  archived_at TEXT,\n  deleted_at TEXT,\n  pinned_at TEXT,\n  author_kind TEXT NOT NULL DEFAULT 'human' CHECK \(author_kind IN \('human','agent','imported'\)\),\n  source_task_id TEXT,\n  preview_excerpt TEXT CHECK \(preview_excerpt IS NULL OR length\(preview_excerpt\) <= 240\),\n  byte_length BIGINT NOT NULL DEFAULT 0 CHECK \(byte_length >= 0\)/,
+    ",\n  deleted_at TEXT",
+  );
+
+export const platformV16Sql = platformV17Sql
+  .replace(
+    /\n-- BEGIN projects-hub-v17\n[\s\S]*?-- END projects-hub-v17\n?$/,
+    "",
+  )
+  .replace(
+    /,\n  description TEXT CHECK \(description IS NULL OR length\(description\) BETWEEN 1 AND 500\),\n  instructions TEXT CHECK \(instructions IS NULL OR length\(instructions\) BETWEEN 1 AND 12000\),\n  context_mode TEXT NOT NULL DEFAULT 'shared' CHECK \(context_mode IN \('shared', 'isolated'\)\)/,
+    "",
+  );
+
+export const platformV15Sql = platformV16Sql
   .replace(
     /\n-- BEGIN tasks-collaboration-v16\n[\s\S]*?-- END tasks-collaboration-v16\n?$/,
     "",

@@ -760,11 +760,9 @@ export function createWorkspaceNavigationCommands<
     app: Pick<ApplicationCatalogEntry, "id" | "version">,
   ) {
     if (!canStart()) return;
-    // This handler is only exposed by App when a real project is present.
-    const workspaceProject =
-      spaceKind(project!) === "project"
-        ? project!
-        : (application.personalDesk() ?? project!);
+    // Always open Dock/sidebar apps in personal desk when available so global
+    // apps stay independent of whichever project was visited earlier.
+    const workspaceProject = application.personalDesk() ?? project!;
     const generation = owner.beginIntent();
     const intent = capture(generation);
     if (
@@ -786,7 +784,7 @@ export function createWorkspaceNavigationCommands<
       {
         view: spaceKind(workspaceProject) === "project" ? "projects" : "desk",
         projectId: workspaceProject.id,
-        projectOpen: true,
+        projectOpen: spaceKind(workspaceProject) === "project",
         artifactId: null,
         artifactRevision: null,
         scriptLocation: null,

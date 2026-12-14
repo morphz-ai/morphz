@@ -20,7 +20,6 @@ test("认知应用的交流面板悬浮，不改变画布尺寸；固定和收�
 }) => {
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("button", { name: "剧本工作室 1.0.0", exact: true })
     .click();
@@ -184,7 +183,6 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
         });
     }, partition);
     await openWorkspaceDesk(page);
-    await page.getByRole("button", { name: "应用启动台", exact: true }).click();
     await page
       .getByRole("button", { name: "浏览器 1.0.0", exact: true })
       .click();
@@ -1137,9 +1135,11 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
     expect(before.node).toBe("undefined");
     expect(before.bridge).toBe("undefined");
     await page
-      .getByRole("button", { name: "返回工作空间", exact: true })
+      .getByRole("button", { name: "返回对话", exact: true })
       .click();
-    await page.getByRole("tab", { name: /浏览器/ }).click();
+    await page
+      .locator('.sidebar-running-list [data-sidebar-running-key="morphz.browser@1.0.0"] button.sidebar-running-trigger')
+      .click();
     await expect
       .poll(async () => (await siteState())?.instance)
       .toBe(before.instance);

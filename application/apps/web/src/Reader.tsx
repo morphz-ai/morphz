@@ -15,7 +15,6 @@ import {
 import { copyText } from "./clipboard-text.js";
 import { createPortal } from "react-dom";
 import {
-  ArrowLeft,
   ArrowUpRight,
   BookOpen,
   Bookmark,
@@ -25,13 +24,14 @@ import {
   Highlighter,
   List,
   MessageCircle,
+  MessageSquarePlus,
   Pencil,
-  Plus,
   Search,
   Settings2,
   Sparkles,
   StickyNote,
   Trash2,
+  Upload,
   X,
   ZoomIn,
   ZoomOut,
@@ -49,7 +49,7 @@ import {
   type ReaderTarget,
   type ReadingMark,
 } from "../../../packages/core/src/reader.js";
-import type { Artifact } from "../../../packages/core/src/model.js";
+import { spaceKind, type Artifact } from "../../../packages/core/src/model.js";
 import { scopedStorage, type WorkspaceClient } from "./client.js";
 import { RequestError } from "./application-transport.js";
 import { projectDisplayLabel } from "./project-display-label.js";
@@ -65,17 +65,15 @@ import {
 import type { ReadingContextChange, ReadingFocus } from "./ReadingContext.js";
 import {
   Button,
-  Dialog,
-  DialogClose,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   Input,
   PopoverSurface,
   Select,
   Slider,
-  Textarea,
 } from "./components/ui/index.js";
+import {
+  observeTextPopover,
+  positionTextPopover,
+} from "../../../packages/core/src/text-popover-layout.js";
 import {
   readingBaseSection,
   readingPage,
@@ -119,6 +117,8 @@ type ReaderProps = {
   onContext?: ReadingContextChange;
   onNotice: (message: string) => void;
   onNativeDialog?: (open: boolean) => void;
+  toolbarTarget?: HTMLElement | null;
+  hideTitleInToolbar?: boolean;
 };
 
 export function Reader(props: ReaderProps) {
@@ -132,10 +132,23 @@ export function Reader(props: ReaderProps) {
     onNotice,
   } = props;
   const [query, setQuery] = useState(""),
+    [projectFilter, setProjectFilter] = useState("all"),
     [importing, setImporting] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const state = client.boot!.workspace,
     artifact = state.artifacts.find((a) => a.id === artifactId);
+  const filterProjects = state.projects.filter(
+    (p) => spaceKind(p) === "project" && !p.deletedAt && !p.archivedAt,
+  );
+  const activeProjectFilter =
+    projectFilter !== "all" && filterProjects.some((p) => p.id === projectFilter)
+      ? projectFilter
+      : "all";
+  const directoryProjectId = !globalLibrary
+    ? projectId
+    : activeProjectFilter !== "all"
+      ? activeProjectFilter
+      : undefined;
   const versionAvailable = artifact?.versions.some(
     (version) => version.revision === (props.revision ?? artifact.revision),
   );
@@ -167,9 +180,9 @@ export function Reader(props: ReaderProps) {
   const directory = useContentDirectory(
     client,
     {
-      ...(!globalLibrary ? { projectId } : {}),
-      appIds: ["morphz.objects", "morphz.reader"],
-      kinds: ["document", "pdf", "publication"],
+      ...(directoryProjectId ? { projectId: directoryProjectId } : {}),
+      appIds: ["morphz.reader"],
+      kinds: ["publication"],
       ...(query.trim() ? { query: query.trim() } : {}),
       sort: "updated",
     },
@@ -203,7 +216,7 @@ export function Reader(props: ReaderProps) {
           </Button>
           {props.onLibrary && (
             <Button variant="ghost" size="sm" onClick={props.onLibrary}>
-              返回书库
+              返回资料
             </Button>
           )}
         </div>
@@ -221,41 +234,69 @@ export function Reader(props: ReaderProps) {
         artifact={artifact}
       />
     );
-  return (
-    <section className="reader-library" aria-label="阅读书库">
-      <header className="reader-library-header">
+  const mergedTarget = props.active ? (props.toolbarTarget ?? null) : null;
+  const libraryHeader = (
+    <header
+      className={
+        mergedTarget
+          ? "reader-library-header reader-library-header-merged"
+          : "reader-library-header"
+      }
+    >
+      {!mergedTarget && (
         <h2>
           <BookOpen />
           阅读
         </h2>
-        <CollectionSearch
-          type="search"
-          className="reader-library-search"
-          label="查找读物"
-          placeholder="按书名查找"
-          value={query}
-          clearLabel="清除书库搜索"
-          onChange={setQuery}
-          maxLength={200}
-        />
-        <span className="reader-library-count" role="status">
-          {directory.busy && !books.length ? "正在读取…" : `${directory.count ?? books.length} 份读物`}
-        </span>
-        <Button
-          variant="primary"
-          size="sm"
-          className="primary"
-          aria-label={importing ? "正在导入读物" : "导入读物"}
-          disabled={importing}
-          onClick={() => {
-            onNativeDialog?.(true);
-            file.current?.click();
-          }}
+      )}
+      <CollectionSearch
+        type="search"
+        size="compact"
+        className="reader-library-search"
+        label="查找读物"
+        placeholder="按书名查找"
+        value={query}
+        clearLabel="清除搜索"
+        onChange={setQuery}
+        maxLength={200}
+      />
+      {globalLibrary && filterProjects.length > 0 && (
+        <Select
+          className="reader-project-select"
+          aria-label="按项目筛选读物"
+          value={activeProjectFilter}
+          onChange={(event) => setProjectFilter(event.target.value)}
         >
-          <Plus />
-          {importing ? "正在导入…" : "导入"}
-        </Button>
-      </header>
+          <option value="all">全部项目</option>
+          {filterProjects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {projectDisplayLabel(p) ?? p.title}
+            </option>
+          ))}
+        </Select>
+      )}
+      <span className="reader-library-count" role="status">
+        {directory.busy && !books.length ? "正在读取…" : `${directory.count ?? books.length} 份读物`}
+      </span>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="library-header-icon-btn reader-import-btn hover:bg-hover hover:text-ink"
+        aria-label={importing ? "正在导入读物" : "导入读物"}
+        title={importing ? "正在导入读物…" : "导入读物"}
+        disabled={importing}
+        onClick={() => {
+          onNativeDialog?.(true);
+          file.current?.click();
+        }}
+      >
+        <Upload className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+      </Button>
+    </header>
+  );
+  return (
+    <section className="reader-library" aria-label="阅读书库">
+      {mergedTarget ? createPortal(libraryHeader, mergedTarget) : libraryHeader}
       {directory.error && (
         <p className="reader-empty" role="alert">
           {directory.error}{" "}
@@ -267,7 +308,8 @@ export function Reader(props: ReaderProps) {
       {!books.length &&
         !directory.busy &&
         !directory.error &&
-        !query.trim() && (
+        !query.trim() &&
+        activeProjectFilter === "all" && (
           <div className="reader-empty">
             <BookOpen />
             <h3>暂无读物</h3>
@@ -281,7 +323,7 @@ export function Reader(props: ReaderProps) {
                 file.current?.click();
               }}
             >
-              <Plus />
+              <Upload size={14} aria-hidden="true" />
               {importing ? "正在导入…" : "导入第一份读物"}
             </Button>
           </div>
@@ -289,11 +331,18 @@ export function Reader(props: ReaderProps) {
       {!books.length &&
         !directory.busy &&
         !directory.error &&
-        !!query.trim() && (
+        (Boolean(query.trim()) || activeProjectFilter !== "all") && (
           <div className="reader-empty">
-            <p>没有找到相关读物。</p>
-            <Button variant="outline" size="sm" onClick={() => setQuery("")}>
-              清空搜索
+            <p>{activeProjectFilter !== "all" && !query.trim() ? "该项目下暂无读物。" : "没有找到相关读物。"}</p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setQuery("");
+                setProjectFilter("all");
+              }}
+            >
+              {activeProjectFilter !== "all" && !query.trim() ? "显示全部项目" : "清空搜索"}
             </Button>
           </div>
         )}
@@ -373,7 +422,7 @@ export function Reader(props: ReaderProps) {
           if (!chosen) return;
           setImporting(true);
           void client
-            .importReading(chosen, projectId)
+            .importReading(chosen, directoryProjectId ?? projectId)
             .then((r) => onOpen(r.entityId))
             .catch((e) => onNotice(e.message))
             .finally(() => setImporting(false));
@@ -412,6 +461,8 @@ function ReadingBook({
   onTargetConsumed,
   onContext,
   onNotice,
+  toolbarTarget = null,
+  hideTitleInToolbar = false,
 }: ReaderProps & { artifact: Artifact }) {
   const textQuotes = useTextQuotes();
   const version = artifact.versions.find(
@@ -519,15 +570,26 @@ function ReadingBook({
       | (ReadingLocation & {
           x: number;
           y: number;
+          rect?: DOMRect;
           markIds?: string[];
           hitLocation?: ReadingLocation;
         })
       | null
     >(null),
-    [note, setNote] = useState<ReadingLocation | null>(null);
+    [note, setNote] = useState<
+      | (ReadingLocation & {
+          anchor?: { x: number; y: number; rect?: DOMRect };
+        })
+      | null
+    >(null);
   const busy = false;
   const [selectionMenuOpen, setSelectionMenuOpen] = useState(false);
-  const [editing, setEditing] = useState<ReadingMark | null>(null),
+  const [editing, setEditing] = useState<
+      | (ReadingMark & {
+          anchor?: { x: number; y: number; rect?: DOMRect };
+        })
+      | null
+    >(null),
     [removed, setRemoved] = useState<ReadingMark | null>(null);
   const currentSelection = useRef(selected);
   currentSelection.current = selected;
@@ -1418,11 +1480,69 @@ function ReadingBook({
         end: selection.end,
         x: selection.rect.left,
         y: selection.rect.bottom + 8,
+        rect: selection.rect,
       });
     } catch (e) {
       onNotice((e as Error).message);
     }
   }
+  const latestCapture = useRef(capture);
+  latestCapture.current = capture;
+  useEffect(() => {
+    if (!active || !section) return;
+    let dragging = false;
+    let frame = 0;
+    const scheduleCapture = (clearWhenEmpty: boolean) => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (dragging) return;
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+          if (
+            clearWhenEmpty &&
+            !currentSelection.current?.markIds &&
+            article.current?.contains(sel?.anchorNode ?? null)
+          ) {
+            setSelected(null);
+          }
+          return;
+        }
+        if (
+          sel.rangeCount > 0 &&
+          article.current &&
+          sel.getRangeAt(0).intersectsNode(article.current)
+        ) {
+          latestCapture.current();
+        }
+      });
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      const targetEl = event.target as HTMLElement | null;
+      if (targetEl?.closest(".reader-selection, .doc-mark-popover")) return;
+      dragging = true;
+    };
+    const onPointerUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      scheduleCapture(false);
+    };
+    const onSelectionChange = () => {
+      if (dragging) return;
+      scheduleCapture(true);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("pointerup", onPointerUp, true);
+    document.addEventListener("pointercancel", onPointerUp, true);
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("pointerup", onPointerUp, true);
+      document.removeEventListener("pointercancel", onPointerUp, true);
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  }, [active, section]);
   function openMarks(x: number, y: number, location?: ReadingLocation) {
     if (!section || !article.current) return false;
     const span =
@@ -1458,7 +1578,20 @@ function ReadingBook({
     setSelected({
       ...hits[0]!.location,
       x,
-      y: y + 16,
+      y,
+      rect: {
+        x,
+        y: y - 10,
+        left: x,
+        top: y - 10,
+        right: x + 1,
+        bottom: y + 10,
+        width: 1,
+        height: 20,
+        toJSON() {
+          return this;
+        },
+      },
       markIds: hits.map((m) => m.id),
       hitLocation,
     });
@@ -1753,30 +1886,75 @@ function ReadingBook({
         }
       });
   }
-  function ask(question: string) {
-    if (!selected || !section) return;
-    const { sourceId, sectionId, start, end } = selected;
+  function buildSelectionQuote(loc: {
+    sourceId: string;
+    sectionId: string;
+    start: number;
+    end: number;
+    x: number;
+    y: number;
+    rect?: DOMRect;
+  }) {
+    if (!section) return null;
     const captured = captureTextQuote();
-    textQuotes?.comment({
-      point: { x: selected.x + 300, y: selected.y },
+    const fallbackRect = loc.rect;
+    return {
+      point: {
+        x: loc.x,
+        y: loc.y,
+        ...(fallbackRect ? { rect: fallbackRect } : {}),
+      },
       quote: {
         id: crypto.randomUUID(),
-        text: section.text.slice(start, end),
-        comment: question,
+        text: section.text.slice(loc.start, loc.end),
+        comment: "",
         ...(captured?.quote.anchor ? { anchor: captured.quote.anchor } : {}),
         source: {
-          kind: "reading",
+          kind: "reading" as const,
           artifactId: artifact.id,
           revision: version.revision,
           projectId: artifact.projectId,
           title: version.title,
           chapter: section.title,
-          location: { sourceId, sectionId, start, end },
+          location: {
+            sourceId: loc.sourceId,
+            sectionId: loc.sectionId,
+            start: loc.start,
+            end: loc.end,
+          },
         },
+      },
+    };
+  }
+  function ask(question: string) {
+    if (!selected || !section) return;
+    const built = buildSelectionQuote(selected);
+    if (!built) return;
+    textQuotes?.comment({
+      point: {
+        x: selected.x + 300,
+        y: selected.y,
+        ...(selected.rect ? { rect: selected.rect } : {}),
+      },
+      quote: {
+        ...built.quote,
+        comment: question,
       },
     });
     setSelected(null);
     setSelectionMenuOpen(false);
+  }
+  function discussSelection() {
+    if (!selected || !section) return;
+    const built = buildSelectionQuote(selected);
+    if (!built) return;
+    if (textQuotes?.discuss) {
+      textQuotes.discuss(built);
+      setSelected(null);
+      setSelectionMenuOpen(false);
+    } else {
+      ask("");
+    }
   }
   function changeMark(
     mark: ReadingMark,
@@ -1945,6 +2123,127 @@ function ReadingBook({
       if (pending) savePosition(pending.location, pending.preferences);
     }, 400);
   }
+  const mergedBookTarget = active ? toolbarTarget : null;
+  const bookToolbar = (
+    <header
+      className={
+        mergedBookTarget
+          ? "reader-toolbar reader-toolbar-merged"
+          : "reader-toolbar"
+      }
+    >
+      {!mergedBookTarget && onLibrary && (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="icon-button"
+          title="全部读物"
+          aria-label="全部读物"
+          onClick={onLibrary}
+        >
+          <BookOpen size={15} />
+        </Button>
+      )}
+      {!mergedBookTarget && (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="icon-button"
+          title="目录"
+          aria-label="目录"
+          aria-expanded={panel === "contents"}
+          onClick={() => setPanel(panel === "contents" ? null : "contents")}
+        >
+          <List size={15} />
+        </Button>
+      )}
+      {(!mergedBookTarget || !hideTitleInToolbar) && (
+        <>
+          {mergedBookTarget && (
+            <span className="toolbar-title-sep reader-toolbar-sep" aria-hidden="true">
+              /
+            </span>
+          )}
+          <h2 className="reader-toolbar-title" title={version.title}>
+            {version.title}
+          </h2>
+        </>
+      )}
+      <div className="reader-toolbar-actions">
+        <span className="reader-page-count">
+          {index >= 0
+            ? `${paginated ? "章节 " : ""}${index + 1} / ${sections.length}`
+            : ""}
+        </span>
+        {mergedBookTarget && (
+          <span className="reader-toolbar-divider" aria-hidden="true" />
+        )}
+        {mergedBookTarget && onLibrary && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="icon-button"
+            title="全部读物"
+            aria-label="全部读物"
+            onClick={onLibrary}
+          >
+            <BookOpen size={15} />
+          </Button>
+        )}
+        {mergedBookTarget && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="icon-button"
+            title="目录"
+            aria-label="目录"
+            aria-expanded={panel === "contents"}
+            onClick={() => setPanel(panel === "contents" ? null : "contents")}
+          >
+            <List size={15} />
+          </Button>
+        )}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="icon-button"
+          title="章内查找 · ⌘F / Ctrl+F"
+          aria-label="章内查找"
+          aria-pressed={findOpen}
+          onClick={() => {
+            const next = !findOpen;
+            setFindOpen(next);
+            if (next)
+              requestAnimationFrame(() => findInputRef.current?.focus());
+          }}
+        >
+          <Search size={15} />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="icon-button"
+          title="书签与批注"
+          aria-label="书签与批注"
+          aria-expanded={panel === "marks"}
+          onClick={() => setPanel(panel === "marks" ? null : "marks")}
+        >
+          <StickyNote size={15} />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="icon-button"
+          title="阅读设置"
+          aria-label="阅读设置"
+          aria-expanded={panel === "settings"}
+          onClick={() => setPanel(panel === "settings" ? null : "settings")}
+        >
+          <Settings2 size={15} />
+        </Button>
+      </div>
+    </header>
+  );
   return (
     <section
       className="reading-app"
@@ -1994,70 +2293,7 @@ function ReadingBook({
           .join("")}
         {`::highlight(${markClass}-search){background:#e3b72c44;color:inherit;}::highlight(${markClass}-search-current){background:#56d0de88;color:inherit;}`}
       </style>
-      <header className="reader-toolbar">
-        {onLibrary && (
-          <Button
-            unstyled
-            className="icon-button"
-            title="全部读物"
-            aria-label="全部读物"
-            onClick={onLibrary}
-          >
-            <ArrowLeft />
-          </Button>
-        )}
-        <Button
-          unstyled
-          className="icon-button"
-          title="目录"
-          aria-label="目录"
-          aria-expanded={panel === "contents"}
-          onClick={() => setPanel(panel === "contents" ? null : "contents")}
-        >
-          <List />
-        </Button>
-        <h2 title={version.title}>{version.title}</h2>
-        <span className="reader-page-count">
-          {index >= 0
-            ? `${paginated ? "章节 " : ""}${index + 1} / ${sections.length}`
-            : ""}
-        </span>
-        <Button
-          unstyled
-          className="icon-button"
-          title="章内查找 · ⌘F / Ctrl+F"
-          aria-label="章内查找"
-          aria-pressed={findOpen}
-          onClick={() => {
-            const next = !findOpen;
-            setFindOpen(next);
-            if (next)
-              requestAnimationFrame(() => findInputRef.current?.focus());
-          }}
-        >
-          <Search />
-        </Button>
-        <Button
-          unstyled
-          className="icon-button"
-          title="书签与批注"
-          aria-label="书签与批注"
-          aria-expanded={panel === "marks"}
-          onClick={() => setPanel(panel === "marks" ? null : "marks")}
-        >
-          <StickyNote />
-        </Button>
-        <Button
-          unstyled
-          className="icon-button"
-          title="阅读设置"
-          aria-label="阅读设置"
-          aria-expanded={panel === "settings"}
-          onClick={() => setPanel(panel === "settings" ? null : "settings")}
-        >
-          <Settings2 />
-        </Button>
-      </header>
+      {mergedBookTarget ? createPortal(bookToolbar, mergedBookTarget) : bookToolbar}
       {findOpen && (
         <div
           className="reader-find-bar"
@@ -2622,7 +2858,9 @@ function ReadingBook({
                             : "system-ui, sans-serif",
                       } as CSSProperties
                     }
-                    onMouseUp={capture}
+                    onMouseUp={(e) => {
+                      if (e.button === 0) capture();
+                    }}
                     onKeyUp={(e) => {
                       if (e.key === "Shift") capture();
                     }}
@@ -2757,6 +2995,7 @@ function ReadingBook({
           <ReadingSelection
             x={selected.x}
             y={selected.y}
+            rect={selected.rect}
             onClose={() => setSelectionMenuOpen(false)}
           >
             {selectedMarks.map((mark) => (
@@ -2800,7 +3039,16 @@ function ReadingBook({
                     <Button
                       unstyled
                       disabled={busy}
-                      onClick={() => setEditing(mark)}
+                      onClick={() =>
+                        setEditing({
+                          ...mark,
+                          anchor: {
+                            x: selected.x,
+                            y: selected.y,
+                            ...(selected.rect ? { rect: selected.rect } : {}),
+                          },
+                        })
+                      }
                     >
                       <Pencil />
                       编辑批注
@@ -2835,7 +3083,11 @@ function ReadingBook({
             ))}
             <div className="reader-selection-row">
               {!selectedMarks.some((m) => m.kind === "highlight") && (
-                <>
+                <div
+                  className="selection-highlight-group"
+                  role="group"
+                  aria-label="快捷高亮"
+                >
                   <Button
                     unstyled
                     disabled={busy}
@@ -2893,11 +3145,7 @@ function ReadingBook({
                       ))}
                     </span>
                   )}
-                  <span
-                    className="reader-selection-divider"
-                    aria-hidden="true"
-                  />
-                </>
+                </div>
               )}
               {!selectedMarks.some((m) => m.kind === "note" || m.note) && (
                 <Button
@@ -2907,16 +3155,39 @@ function ReadingBook({
                   aria-label="批注选文"
                   onClick={() => {
                     const { sourceId, sectionId, start, end } = selected;
-                    setNote({ sourceId, sectionId, start, end });
+                    setNote({
+                      sourceId,
+                      sectionId,
+                      start,
+                      end,
+                      anchor: {
+                        x: selected.x,
+                        y: selected.y,
+                        ...(selected.rect ? { rect: selected.rect } : {}),
+                      },
+                    });
                   }}
                 >
                   <StickyNote />
                   批注
                 </Button>
               )}
-              <Button unstyled onClick={() => ask("")}>
+              <Button
+                unstyled
+                aria-label="讨论选中文字"
+                onClick={discussSelection}
+              >
                 <MessageCircle />
-                评论
+                讨论
+              </Button>
+              <Button
+                unstyled
+                aria-label="将选文加入对话"
+                title="将选文加入对话"
+                onClick={() => ask("")}
+              >
+                <MessageSquarePlus />
+                加入对话
               </Button>
               {section && (
                 <Button
@@ -2971,12 +3242,23 @@ function ReadingBook({
       {note && section && (
         <NoteDialog
           quote={section.text.slice(note.start, note.end)}
+          anchor={note.anchor}
           initialColor={defaultColor}
           busy={busy}
           onClose={() => setNote(null)}
           onSave={(body, color) => {
             if (color) setHighlightColor(color);
-            void addMark(note, "note", body, color ?? defaultColor);
+            void addMark(
+              {
+                sourceId: note.sourceId,
+                sectionId: note.sectionId,
+                start: note.start,
+                end: note.end,
+              },
+              "note",
+              body,
+              color ?? defaultColor,
+            );
           }}
         />
       )}
@@ -2984,7 +3266,9 @@ function ReadingBook({
         <NoteDialog
           key={editing.id}
           quote={editing.quote}
+          anchor={editing.anchor}
           initial={editing.note}
+          initialColor={editing.color}
           busy={busy}
           onClose={() => setEditing(null)}
           onSave={(body) => void changeMark(editing, "mark-update", body)}
@@ -2997,11 +3281,13 @@ function ReadingBook({
 function ReadingSelection({
   x,
   y,
+  rect,
   children,
   onClose,
 }: {
   x: number;
   y: number;
+  rect?: DOMRect;
   children: ReactNode;
   onClose: () => void;
 }) {
@@ -3009,21 +3295,22 @@ function ReadingSelection({
   const close = useRef(onClose);
   close.current = onClose;
   useLayoutEffect(() => {
-    const element = ref.current!;
-    const position = () => {
-      const bounds = element.getBoundingClientRect();
-      element.style.left = `${Math.max(12, Math.min(x, innerWidth - bounds.width - 12))}px`;
-      element.style.top = `${Math.max(12, Math.min(y, innerHeight - bounds.height - 12))}px`;
-    };
-    position();
-    const observer = new ResizeObserver(position);
-    observer.observe(element);
-    window.addEventListener("resize", position);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", position);
-    };
-  }, [x, y]);
+    const element = ref.current;
+    if (!element) return;
+    const bounds = element.getBoundingClientRect();
+    const initialTop = rect ? rect.top - bounds.height - 8 : y - bounds.height - 8;
+    const clampedTop =
+      initialTop >= 12 ? initialTop : rect ? rect.bottom + 8 : y;
+    element.style.left = `${Math.max(12, Math.min(x, innerWidth - bounds.width - 12))}px`;
+    element.style.top = `${Math.max(12, Math.min(clampedTop, innerHeight - bounds.height - 12))}px`;
+    return observeTextPopover(element, () => {
+      void positionTextPopover(
+        element,
+        { x, y, ...(rect ? { rect } : {}) },
+        "top-start",
+      );
+    });
+  }, [x, y, rect]);
   useEffect(() => {
     const outside = (event: PointerEvent) => {
       if (!ref.current?.contains(event.target as Node)) close.current();
@@ -3057,6 +3344,7 @@ function ReadingSelection({
 
 function NoteDialog({
   quote,
+  anchor,
   initial = "",
   initialColor = "yellow",
   busy,
@@ -3064,85 +3352,182 @@ function NoteDialog({
   onSave,
 }: {
   quote: string;
+  anchor?: { x: number; y: number; rect?: DOMRect };
   initial?: string;
   initialColor?: ReadingMark["color"];
   busy: boolean;
   onClose: () => void;
   onSave: (body: string, color?: ReadingMark["color"]) => void;
 }) {
-  const input = useRef<HTMLTextAreaElement>(null),
-    [body, setBody] = useState(initial),
-    [color, setColor] = useState<ReadingMark["color"]>(initialColor);
-  return (
-    <Dialog
-      className="reader-note-dialog"
+  const panelRef = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const [body, setBody] = useState(initial);
+  const [color, setColor] = useState<ReadingMark["color"]>(initialColor);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => input.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (!panelRef.current?.contains(event.target as Node)) {
+        closeRef.current();
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRef.current();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    const fallbackAnchor = anchor ?? {
+      x: Math.max(16, Math.round(innerWidth / 2 - 160)),
+      y: Math.max(16, Math.round(innerHeight / 2 - 90)),
+    };
+    return observeTextPopover(el, () => {
+      void positionTextPopover(el, fallbackAnchor, "bottom-start");
+    });
+  }, [anchor]);
+
+  return createPortal(
+    <PopoverSurface
+      ref={panelRef}
+      className="doc-mark-popover reader-note-popover"
+      role="dialog"
       aria-labelledby="reader-note-title"
-      initialFocus={input}
-      busy={busy}
-      onClose={onClose}
-      size="md"
+      onPointerDown={(e) => e.stopPropagation()}
     >
       <form
-        className="flex flex-col gap-3"
+        className="flex flex-col gap-2.5"
         onSubmit={(e) => {
           e.preventDefault();
           if (body.trim()) onSave(body, initial ? undefined : color);
         }}
       >
-        <DialogHeader className="items-center">
-          <DialogTitle id="reader-note-title">{initial ? "编辑批注" : "添加批注"}</DialogTitle>
-          <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
-        </DialogHeader>
-        <blockquote className="rounded-control border border-border bg-surface-subtle px-3 py-2 text-[12px] leading-relaxed text-ink-secondary">{quote}</blockquote>
-        {!initial && (
-          <div className="reader-note-color-row">
-            <span className="reader-note-color-label">高亮颜色</span>
-            <div className="reader-mark-colors" role="group" aria-label="批注颜色">
-              {(
-                [
-                  ["yellow", "黄色"],
-                  ["green", "绿色"],
-                  ["blue", "蓝色"],
-                  ["pink", "粉色"],
-                ] as const
-              ).map(([c, label]) => (
-                <Button
-                  unstyled
-                  key={c}
-                  type="button"
-                  aria-label={`批注颜色：${label}`}
-                  aria-pressed={color === c}
-                  data-color={c}
-                  disabled={busy}
-                  onClick={() => setColor(c)}
+        <div className="doc-mark-popover-header">
+          <span id="reader-note-title" className="doc-mark-popover-title">
+            {initial ? "编辑批注" : "添加批注"}
+          </span>
+          <div className="doc-mark-popover-header-tools">
+            {!initial && (
+              <>
+                <div
+                  className="doc-mark-color-row"
+                  role="group"
+                  aria-label="批注颜色"
                 >
-                  <span />
-                </Button>
-              ))}
-            </div>
+                  {(
+                    [
+                      ["yellow", "黄色"],
+                      ["green", "绿色"],
+                      ["blue", "蓝色"],
+                      ["pink", "粉色"],
+                    ] as const
+                  ).map(([c, label]) => (
+                    <Button
+                      key={c}
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      className="doc-mark-color-dot-btn rounded-full p-0"
+                      aria-label={`批注颜色：${label}`}
+                      title={label}
+                      aria-pressed={color === c}
+                      data-color={c}
+                      disabled={busy}
+                      onClick={() => setColor(c)}
+                    >
+                      <span
+                        className="selection-color-dot"
+                        data-color={c}
+                        aria-hidden="true"
+                      />
+                    </Button>
+                  ))}
+                </div>
+                <span className="doc-mark-header-divider" aria-hidden="true" />
+              </>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              className="doc-mark-close-btn"
+              aria-label="关闭"
+              disabled={busy}
+              onClick={onClose}
+            >
+              <X size={13} aria-hidden="true" />
+            </Button>
           </div>
-        )}
-        <label className="field">
-          批注内容
-          <Textarea
+        </div>
+        <div className="doc-mark-popover-quote" data-color={color} title={quote}>
+          <span className="doc-mark-popover-quote-text">{quote}</span>
+        </div>
+        <div className="doc-mark-note-input-row">
+          <Input
             ref={input}
+            unstyled
+            className="doc-mark-note-input"
             aria-label="批注内容"
-            placeholder="记下你的理解或疑问…"
-            rows={4}
+            placeholder="记下你的理解或疑问（回车保存）…"
             maxLength={8000}
             value={body}
+            disabled={busy}
             onChange={(e) => setBody(e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                !e.nativeEvent.isComposing &&
+                e.keyCode !== 229
+              ) {
+                e.preventDefault();
+                if (body.trim()) onSave(body, initial ? undefined : color);
+              }
+            }}
           />
-        </label>
-        <DialogFooter>
-          <Button variant="secondary" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
-          <Button type="submit" variant="primary" className="primary" disabled={busy || !body.trim()}>
-            {busy ? "保存中…" : "保存批注"}
-          </Button>
-        </DialogFooter>
+        </div>
+        <div className="doc-mark-popover-footer">
+          <span />
+          <div className="doc-mark-popover-actions">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="doc-mark-cancel-btn"
+              disabled={busy}
+              onClick={onClose}
+            >
+              取消
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="xs"
+              className="doc-mark-save-btn"
+              disabled={busy || !body.trim()}
+            >
+              {busy ? "保存中…" : "保存批注"}
+            </Button>
+          </div>
+        </div>
       </form>
-    </Dialog>
+    </PopoverSurface>,
+    document.body,
   );
 }

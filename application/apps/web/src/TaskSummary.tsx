@@ -91,7 +91,11 @@ export function TaskSummary({
           const batch = await Promise.all(
             missingResultIds
               .slice(i, i + 8)
-              .map((id) => client.resolveCatalogContent(id).catch(() => null)),
+              .map((id) =>
+                client
+                  .resolveCatalogContent(id, { includeDeleted: true })
+                  .catch(() => null),
+              ),
           );
           if (!active) return;
           for (const entry of batch) if (entry) entries.set(entry.id, entry);
@@ -211,17 +215,31 @@ export function TaskSummary({
       {results.length > 0 && (
         <section className="task-results" aria-label="事项成果">
           <h2>成果</h2>
-          {results.map(({ id, entry }) =>
-            entry ? (
+          {results.map(({ id, entry }) => {
+            const isDeleted =
+              !!entry &&
+              "availability" in entry &&
+              entry.availability === "deleted";
+            if (!entry) {
+              return (
+                <Button unstyled key={id} disabled>
+                  {resolvingResults ? "成果加载中…" : "成果暂不可用"}
+                </Button>
+              );
+            }
+            if (isDeleted) {
+              return (
+                <Button unstyled key={id} disabled title={`${entry.title}（该资料已被彻底清理）`}>
+                  {entry.title}（该资料已被彻底清理）
+                </Button>
+              );
+            }
+            return (
               <Button unstyled key={id} onClick={() => onOpen(id)}>
                 {entry.title}
               </Button>
-            ) : (
-              <Button unstyled key={id} disabled>
-                {resolvingResults ? "成果加载中…" : "成果暂不可用"}
-              </Button>
-            ),
-          )}
+            );
+          })}
         </section>
       )}
       <details className="task-metadata">

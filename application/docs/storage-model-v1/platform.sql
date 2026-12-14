@@ -21,6 +21,7 @@ CREATE TABLE navigation_heads (
   tasks_revision BIGINT NOT NULL DEFAULT 0 CHECK (tasks_revision >= 0),
   access_revision BIGINT NOT NULL DEFAULT 0 CHECK (access_revision >= 0),
   channels_revision BIGINT NOT NULL DEFAULT 0 CHECK (channels_revision >= 0),
+  content_revision BIGINT NOT NULL DEFAULT 0 CHECK (content_revision >= 0),
   FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id)
 );
 
@@ -30,6 +31,9 @@ CREATE TABLE projects (
   kind TEXT NOT NULL CHECK (kind IN ('project','desk','inbox','dialogue')),
   owner_principal_id TEXT,
   title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 180),
+  description TEXT CHECK (description IS NULL OR length(description) BETWEEN 1 AND 500),
+  instructions TEXT CHECK (instructions IS NULL OR length(instructions) BETWEEN 1 AND 12000),
+  context_mode TEXT NOT NULL DEFAULT 'shared' CHECK (context_mode IN ('shared', 'isolated')),
   revision BIGINT NOT NULL CHECK (revision > 0),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -482,7 +486,15 @@ CREATE TABLE content_entries (
   revision BIGINT NOT NULL CHECK (revision > 0),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  archived_at TEXT,
   deleted_at TEXT,
+  pinned_at TEXT,
+  starred_at TEXT,
+  author_kind TEXT NOT NULL DEFAULT 'human' CHECK (author_kind IN ('human','agent','imported')),
+  source_task_id TEXT,
+  preview_excerpt TEXT CHECK (preview_excerpt IS NULL OR length(preview_excerpt) <= 240),
+  byte_length BIGINT NOT NULL DEFAULT 0 CHECK (byte_length >= 0),
+  source_app_id TEXT,
   PRIMARY KEY (tenant_id, content_id),
   UNIQUE (tenant_id, instance_id, app_object_id),
   FOREIGN KEY (tenant_id, app_id, instance_id) REFERENCES app_instances(tenant_id, app_id, instance_id),
@@ -504,10 +516,12 @@ CREATE TABLE work_relations (
   target_task_id TEXT,
   target_content_id TEXT,
   target_version_ref TEXT,
-  kind TEXT NOT NULL CHECK (kind IN ('references','uses','produces')),
+  kind TEXT NOT NULL CHECK (kind IN ('references','supports','contradicts','extends','derives_from','uses','produces')),
+  reason TEXT CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 500),
   created_by_principal_id TEXT NOT NULL,
   created_by_actant_id TEXT NOT NULL,
   created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
   PRIMARY KEY (tenant_id, relation_id),
   FOREIGN KEY (tenant_id, source_task_id) REFERENCES tasks(tenant_id, task_id),
   FOREIGN KEY (tenant_id, source_content_id) REFERENCES content_entries(tenant_id, content_id),
@@ -906,3 +920,58 @@ CREATE INDEX tasks_active_by_assignee_state ON tasks(tenant_id, assignee_id, exe
 CREATE INDEX task_responses_by_kind ON task_responses(tenant_id, task_id, kind, created_at DESC, response_id DESC);
 CREATE INDEX task_version_refs_by_target ON task_version_refs(tenant_id, ref_kind, ref_id, task_id, revision);
 -- END tasks-collaboration-v16
+
+-- BEGIN projects-hub-v17
+CREATE TABLE project_app_links (
+  tenant_id TEXT NOT NULL,
+  link_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  app_id TEXT NOT NULL,
+  instance_id TEXT NOT NULL,
+  resource_id TEXT NOT NULL CHECK (length(resource_id) BETWEEN 1 AND 200),
+  resource_kind TEXT NOT NULL CHECK (length(resource_kind) BETWEEN 1 AND 80),
+  title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 180),
+  summary TEXT CHECK (summary IS NULL OR length(summary) BETWEEN 1 AND 500),
+  revision BIGINT NOT NULL CHECK (revision > 0),
+  created_by_principal_id TEXT NOT NULL,
+  created_by_actant_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT,
+  PRIMARY KEY (tenant_id, link_id),
+  UNIQUE (tenant_id, app_id, instance_id, resource_id),
+  FOREIGN KEY (tenant_id, project_id) REFERENCES projects(tenant_id, project_id),
+  FOREIGN KEY (tenant_id, app_id, instance_id) REFERENCES app_instances(tenant_id, app_id, instance_id)
+);
+CREATE INDEX project_app_links_by_project ON project_app_links(tenant_id, project_id, deleted_at, updated_at DESC, link_id);
+CREATE INDEX project_app_links_by_app ON project_app_links(tenant_id, app_id, instance_id, deleted_at, updated_at DESC, link_id);
+-- END projects-hub-v17
+
+-- BEGIN library-lifecycle-v18
+CREATE INDEX content_live_by_updated ON content_entries(tenant_id, updated_at DESC, content_id DESC) WHERE archived_at IS NULL AND deleted_at IS NULL;
+CREATE INDEX content_project_live_by_updated ON content_entries(tenant_id, project_id, updated_at DESC, content_id DESC) WHERE archived_at IS NULL AND deleted_at IS NULL;
+CREATE INDEX content_pinned_live ON content_entries(tenant_id, pinned_at DESC, updated_at DESC, content_id DESC) WHERE pinned_at IS NOT NULL AND archived_at IS NULL AND deleted_at IS NULL;
+CREATE INDEX content_archived_by_time ON content_entries(tenant_id, archived_at DESC, content_id DESC) WHERE archived_at IS NOT NULL AND deleted_at IS NULL;
+CREATE INDEX content_archived_by_size ON content_entries(tenant_id, byte_length DESC, archived_at DESC, content_id DESC) WHERE archived_at IS NOT NULL AND deleted_at IS NULL;
+-- END library-lifecycle-v18
+
+-- BEGIN library-star-v19
+CREATE INDEX content_starred_live ON content_entries(tenant_id, starred_at DESC, updated_at DESC, content_id DESC) WHERE starred_at IS NOT NULL AND archived_at IS NULL AND deleted_at IS NULL;
+-- END library-star-v19
+
+-- BEGIN library-hardening-v20
+CREATE INDEX project_app_links_active_by_resource ON project_app_links(tenant_id, resource_id) WHERE deleted_at IS NULL;
+CREATE INDEX task_run_watch_sources_by_object ON task_run_watch_sources(tenant_id, source_object_id, task_id, run_number);
+CREATE INDEX content_metadata_backfill ON content_entries(tenant_id, content_id) WHERE deleted_at IS NULL AND (preview_excerpt IS NULL OR byte_length = 0);
+-- END library-hardening-v20
+
+-- BEGIN writing-source-app-v21
+CREATE INDEX content_source_app_live_by_updated ON content_entries(tenant_id, source_app_id, updated_at DESC, content_id DESC) WHERE source_app_id IS NOT NULL AND archived_at IS NULL AND deleted_at IS NULL;
+CREATE INDEX content_project_source_app_live_by_updated ON content_entries(tenant_id, project_id, source_app_id, updated_at DESC, content_id DESC) WHERE source_app_id IS NOT NULL AND archived_at IS NULL AND deleted_at IS NULL;
+CREATE INDEX content_source_app_pinned_live ON content_entries(tenant_id, source_app_id, pinned_at DESC, updated_at DESC, content_id DESC) WHERE source_app_id IS NOT NULL AND pinned_at IS NOT NULL AND archived_at IS NULL AND deleted_at IS NULL;
+-- END writing-source-app-v21
+
+-- BEGIN work-relations-graph-v22
+CREATE INDEX relations_content_edges_by_updated ON work_relations(tenant_id, updated_at DESC, relation_id DESC) WHERE source_content_id IS NOT NULL AND target_content_id IS NOT NULL;
+CREATE INDEX relations_content_pair ON work_relations(tenant_id, source_content_id, target_content_id, kind, relation_id) WHERE source_content_id IS NOT NULL AND target_content_id IS NOT NULL;
+-- END work-relations-graph-v22

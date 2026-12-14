@@ -82,6 +82,7 @@ type Parsed = {
   symbols: Map<Node, number | undefined>;
 };
 const glyphs = [
+  "Ban",
   "CircleCheck",
   "CircleHelp",
   "CircleSlash",
@@ -93,7 +94,7 @@ const glyphs = [
   "ShieldAlert",
 ];
 const expectedIcon = `
-import { CircleCheck, CircleHelp, CircleSlash, CircleX, Clock3, MessageCircle, Pause, ShieldAlert } from "lucide-react";
+import { Ban, CircleCheck, CircleHelp, CircleX, Clock3, MessageCircle, Pause, ShieldAlert } from "lucide-react";
 import type { ActivityStatus } from "./execution-activity.js";
 import { RunningActivityIcon } from "./RunningActivityIcon.js";
 export function ExecutionStatusIcon({kind, size}: Readonly<{
@@ -101,7 +102,7 @@ export function ExecutionStatusIcon({kind, size}: Readonly<{
 }>) {
   if (kind === "running") return <RunningActivityIcon />;
   const Icon = { waiting: Clock3, input: MessageCircle, approval: ShieldAlert, paused: Pause, ended: CircleCheck,
-    failed: CircleX, cancelled: CircleSlash, unknown: CircleHelp }[kind ?? "unknown"];
+    failed: CircleX, cancelled: Ban, unknown: CircleHelp }[kind ?? "unknown"];
   return <Icon size={size} aria-hidden="true" />;
 }`;
 const originalFragments = `function original() {
@@ -1593,7 +1594,7 @@ test("bounded counterfactuals fail their named contract without claiming arbitra
       'return <span><Icon size={size} aria-hidden="true" /></span>',
     ],
     ["waiting: Clock3", "waiting: Pause"],
-    ["cancelled: CircleSlash", "cancelled: CircleStop"],
+    ["cancelled: Ban", "cancelled: CircleStop"],
     ["size: 18 | 19", "size?: number"],
     ["const Icon = {", 'fetch("/state"); const Icon = {'],
   );

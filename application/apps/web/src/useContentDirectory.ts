@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import type {
-  ContentCursor,
-  ContentSort,
-  PlatformContent,
+import {
+  contentCursorFor,
+  type ContentCursor,
+  type ContentSort,
+  type PlatformContent,
 } from "./platform-client.js";
 import type { WorkspaceClient } from "./client.js";
 import {
@@ -18,18 +19,6 @@ import {
 
 const PAGE_SIZE = 50;
 
-function cursorFor(entry: PlatformContent, sort: ContentSort): ContentCursor {
-  return {
-    key:
-      sort === "title"
-        ? entry.title
-        : sort === "created"
-          ? entry.createdAt
-          : entry.updatedAt,
-    contentId: entry.id,
-  };
-}
-
 async function readPage(
   client: WorkspaceClient,
   options: {
@@ -38,6 +27,9 @@ async function readPage(
     kind?: string;
     kinds?: string[];
     availability?: string;
+    archived?: "exclude" | "only" | "all";
+    pinnedOnly?: boolean;
+    starredOnly?: boolean;
     query?: string;
     sort: ContentSort;
   },
@@ -55,7 +47,7 @@ async function readPage(
     items,
     nextCursor:
       page.items.length > PAGE_SIZE
-        ? cursorFor(items[items.length - 1]!, options.sort)
+        ? contentCursorFor(items[items.length - 1]!, options)
         : null,
   };
 }
@@ -70,6 +62,9 @@ export function useContentDirectory(
     kind?: string;
     kinds?: string[];
     availability?: string;
+    archived?: "exclude" | "only" | "all";
+    pinnedOnly?: boolean;
+    starredOnly?: boolean;
     query?: string;
     sort: ContentSort;
   },
@@ -211,7 +206,7 @@ export function useContentDirectory(
                 return;
               const nextCursor =
                 page.hasMore && page.items.length
-                  ? cursorFor(page.items.at(-1)!, options.sort)
+                  ? contentCursorFor(page.items.at(-1)!, options)
                   : null;
               if (scopeIdentity) {
                 contentDirectoryCache.set(key, {
@@ -334,7 +329,7 @@ export function useContentDirectory(
           searchError: page.state.searchError,
           nextCursor:
             page.hasMore && page.items.length
-              ? cursorFor(page.items.at(-1)!, options.sort)
+              ? contentCursorFor(page.items.at(-1)!, options)
               : null,
           busy: false,
         });

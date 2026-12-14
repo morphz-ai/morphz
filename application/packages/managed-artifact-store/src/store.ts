@@ -1770,6 +1770,202 @@ export class ManagedArtifactStore {
     });
   }
 
+  /** Host-internal tombstone delete for shared-project Platform purges where
+   * PlatformStore already verified project membership and committed content purge.
+   * Only verifies tenant boundary; never exposes cross-tenant access. */
+  async deleteForTenantPurge(request: {
+    tenantId: string;
+    commandId: string;
+    artifactId: string;
+    baseRevision: number;
+  }): Promise<{ artifactId: string; deletedAt: string }> {
+    const tenantId = validId(request.tenantId, "租户 ID");
+    const artifactId = validId(request.artifactId, "Artifact ID");
+    const commandId = validId(request.commandId, "命令 ID");
+    if (!Number.isSafeInteger(request.baseRevision) || request.baseRevision < 1)
+      throw new Error("基准版本无效。");
+    const requestHash = deleteRequestHash(
+      { tenantId, principalId: "host-tenant-purge" },
+      { artifactId, baseRevision: request.baseRevision },
+    );
+    return this.transaction(async (q) => {
+      if (this.backend.kind === "postgres")
+        await q.all(
+          "SELECT pg_advisory_xact_lock(hashtextextended(?::text, 0)) AS locked",
+          [`${this.storeId}:${commandId}`],
+        );
+      const receipts = await q.all<{
+        request_hash: string;
+        operation: string;
+        committed_at: string;
+      }>(
+        "SELECT request_hash,operation,committed_at FROM store_command_receipts WHERE command_id=?",
+        [commandId],
+      );
+      if (receipts.length) {
+        if (
+          receipts[0]!.operation !== "delete" ||
+          receipts[0]!.request_hash !== requestHash
+        )
+          throw new Error("相同命令 ID 对应不同删除请求。");
+        return { artifactId, deletedAt: receipts[0]!.committed_at };
+      }
+      const artifacts = await q.all<{
+        owner_tenant_id: string;
+        head_revision: number | string;
+        deleted_at: string | null;
+      }>(
+        `SELECT owner_tenant_id,head_revision,deleted_at FROM artifacts WHERE artifact_id=?${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
+        [artifactId],
+      );
+      if (artifacts.length !== 1) throw new Error("Artifact 不存在。");
+      const artifact = artifacts[0]!;
+      if (artifact.owner_tenant_id !== tenantId)
+        throw new Error("没有此 Artifact 的删除权限。");
+      if (
+        artifact.deleted_at ||
+        safeInteger(artifact.head_revision, "Artifact 版本") !==
+          request.baseRevision
+      )
+        throw new Error("Artifact 基准版本冲突。");
+      const versions = await q.all<{ sha256: string }>(
+        "SELECT sha256 FROM artifact_versions WHERE artifact_id=? AND revision=?",
+        [artifactId, request.baseRevision],
+      );
+      if (versions.length !== 1) throw new Error("Artifact 当前版本缺失。");
+      const deletedAt = new Date().toISOString();
+      await q.change(
+        "UPDATE artifacts SET deleted_at=? WHERE artifact_id=? AND head_revision=? AND deleted_at IS NULL",
+        [deletedAt, artifactId, request.baseRevision],
+      );
+      await q.change(
+        "INSERT INTO store_command_receipts(command_id,request_hash,operation,artifact_id,revision,sha256,committed_at) VALUES(?,?,'delete',?,?,?,?)",
+        [
+          commandId,
+          requestHash,
+          artifactId,
+          request.baseRevision,
+          versions[0]!.sha256,
+          deletedAt,
+        ],
+      );
+      return { artifactId, deletedAt };
+    });
+  }
+
+  /** Permanently remove tombstoned Artifacts (deleted_at IS NOT NULL) and GC
+   * unreferenced content-addressed blobs & chunks after commit. Active
+   * Artifacts are never modified or removed by this operation.
+   */
+  async purgeDeletedArtifacts(artifactIds: string[]): Promise<{
+    purgedArtifacts: string[];
+    skippedArtifacts: string[];
+    removedBlobs: string[];
+    freedBytes: number;
+  }> {
+    if (
+      !Array.isArray(artifactIds) ||
+      artifactIds.length < 1 ||
+      artifactIds.length > 50
+    )
+      throw new Error("待彻底清理的 Artifact 数量无效。");
+    const uniqueIds = [
+      ...new Set(artifactIds.map((item) => validId(item, "Artifact ID"))),
+    ];
+    const txResult = await this.transaction(async (q) => {
+      await this.lockBlobMutation(q);
+      const usageRows = await q.all<{ committed_bytes: number | string }>(
+        `SELECT committed_bytes FROM store_usage WHERE id=1${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
+      );
+      if (usageRows.length !== 1)
+        throw new Error("Store 已提交字节计数缺失。");
+      const committedBytes = safeInteger(
+        usageRows[0]!.committed_bytes,
+        "Store 已提交字节数",
+      );
+      const purgedArtifacts: string[] = [];
+      const skippedArtifacts: string[] = [];
+      const candidateShas = new Set<string>();
+      for (const artifactId of uniqueIds) {
+        const artifactRows = await q.all<{ deleted_at: string | null }>(
+          `SELECT deleted_at FROM artifacts WHERE artifact_id=?${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
+          [artifactId],
+        );
+        if (
+          artifactRows.length !== 1 ||
+          artifactRows[0]!.deleted_at === null
+        ) {
+          skippedArtifacts.push(artifactId);
+          continue;
+        }
+        const shaRows = await q.all<{ sha256: string }>(
+          "SELECT DISTINCT sha256 FROM artifact_versions WHERE artifact_id=?",
+          [artifactId],
+        );
+        for (const row of shaRows) candidateShas.add(row.sha256);
+        await q.change(
+          "DELETE FROM store_command_receipts WHERE artifact_id=?",
+          [artifactId],
+        );
+        await q.change(
+          "DELETE FROM artifact_versions WHERE artifact_id=?",
+          [artifactId],
+        );
+        const deleted = await q.change(
+          "DELETE FROM artifacts WHERE artifact_id=? AND deleted_at IS NOT NULL",
+          [artifactId],
+        );
+        if (deleted === 1) purgedArtifacts.push(artifactId);
+        else skippedArtifacts.push(artifactId);
+      }
+      const removedBlobs: string[] = [];
+      let freedBytes = 0;
+      for (const sha256 of candidateShas) {
+        const stillReferenced = await q.all(
+          "SELECT 1 AS present FROM artifact_versions WHERE sha256=? LIMIT 1",
+          [sha256],
+        );
+        if (stillReferenced.length) continue;
+        const blobRows = await q.all<{ byte_length: number | string }>(
+          "SELECT byte_length FROM blobs WHERE sha256=?",
+          [sha256],
+        );
+        const blobBytes = blobRows[0]
+          ? safeInteger(blobRows[0].byte_length, "Blob 长度")
+          : 0;
+        await q.change("DELETE FROM blob_chunks WHERE sha256=?", [sha256]);
+        const removed = await q.change("DELETE FROM blobs WHERE sha256=?", [
+          sha256,
+        ]);
+        if (removed === 1) {
+          freedBytes += blobBytes;
+          removedBlobs.push(sha256);
+        }
+      }
+      if (freedBytes > 0) {
+        const nextCommittedBytes = Math.max(0, committedBytes - freedBytes);
+        const updated = await q.change(
+          "UPDATE store_usage SET committed_bytes=? WHERE id=1 AND committed_bytes=?",
+          [nextCommittedBytes, committedBytes],
+        );
+        if (updated !== 1) throw new Error("Store 已提交字节计数并发冲突。");
+      }
+      return { purgedArtifacts, skippedArtifacts, removedBlobs, freedBytes };
+    });
+    for (const sha256 of txResult.removedBlobs) {
+      if (this.cloudBytes) {
+        await this.cloudBytes.deleteBlob(sha256);
+      } else {
+        const path = this.blobPath(sha256);
+        await unlink(path).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+        });
+        syncDirectory(dirname(path));
+      }
+    }
+    return txResult;
+  }
+
   /** Resolve an ambiguous write after a lost response. A receipt is only
    * returned for the exact authorized request; a committed put also has to
    * pass the Store's full byte integrity check. This is not an application

@@ -6,8 +6,8 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  color: var(--ink);
-  background: var(--paper);
+  color: var(--studio-ink);
+  background: var(--studio-canvas);
   container-type: inline-size;
 }
 .script-studio :is(button, input, select, textarea),
@@ -36,7 +36,7 @@
   gap: 4px;
   min-height: 44px;
   padding: 6px 12px;
-  border-bottom: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--studio-hairline);
 }
 .script-toolbar[data-library="true"] {
   flex-wrap: wrap;
@@ -60,9 +60,9 @@
   flex: 0 0 auto;
   min-width: 0;
   padding: 4px 10px;
-  border-bottom: 1px solid var(--hairline);
-  background: var(--soft);
-  color: var(--muted);
+  border-bottom: 1px solid var(--studio-hairline);
+  background: var(--studio-surface-subtle);
+  color: var(--studio-muted);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -97,7 +97,7 @@
   min-width: 0;
   gap: 6px;
   font-size: 13px;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
 }
 .script-item-location > span {
   overflow: hidden;
@@ -108,14 +108,14 @@
   width: 12px;
   height: 12px;
   flex: 0 0 auto;
-  color: var(--muted);
+  color: var(--studio-muted);
 }
 .script-project {
   display: flex;
   align-items: center;
   gap: 4px;
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -151,18 +151,18 @@
   align-items: center;
   gap: 12px;
   margin-bottom: 16px;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
   font-size: 12px;
 }
 .script-studio .script-library-search {
   width: min(100%, 280px);
   min-width: 0;
-  min-height: 36px;
   padding-block: 0;
 }
-.script-library-search > input {
+.app .script-studio .script-library-search > input {
   /* Keep the full field clickable, including the shared search frame's 1px border. */
   align-self: stretch;
+  height: auto;
   margin-block: -1px;
 }
 .script-studio .collection-search input[type] {
@@ -211,7 +211,7 @@
   border: 1px solid var(--studio-border);
   border-radius: var(--radius-card);
   background: var(--studio-card-glass);
-  color: var(--ink);
+  color: var(--studio-ink);
   text-align: left;
   white-space: normal;
   box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
@@ -260,7 +260,7 @@
   border-color: color-mix(in oklab, var(--studio-accent) 40%, var(--studio-border));
 }
 .script-card-meta {
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -271,7 +271,7 @@
   flex-wrap: wrap;
   gap: 4px 8px;
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
 }
 .script-card-footer {
   margin-top: auto;
@@ -298,7 +298,7 @@
   inset: 0 auto 0 0;
   width: min(280px, 85%);
   z-index: 5;
-  background: var(--paper);
+  background: var(--studio-canvas);
   box-shadow: var(--studio-elevation-card-hover);
 }
 .script-directory {
@@ -313,11 +313,11 @@
   border: 1px solid var(--control-border);
   border-radius: 6px;
   background: var(--control-fill);
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
   font-size: 12px;
 }
 .script-studio .script-directory-toggle[aria-expanded="true"] {
-  color: var(--ink);
+  color: var(--studio-ink);
   background: var(--selection);
 }
 .script-outline {
@@ -325,14 +325,14 @@
   padding: 12px 10px;
   overflow: auto;
   min-height: 0;
-  border-right: 1px solid var(--hairline);
+  border-right: 1px solid var(--studio-hairline);
   background: var(--studio-surface);
 }
 .script-outline-actions {
   justify-content: space-between;
   margin-bottom: 10px;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--studio-muted);
 }
 .script-outline :is(.script-tree-row, .script-nav-disclosure) {
   display: flex;
@@ -345,7 +345,7 @@
   gap: 8px;
   padding: 7px 8px;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
   font-size: 13px;
   min-height: 36px;
 }
@@ -358,7 +358,7 @@
 .script-outline :is(.script-tree-row, .script-nav-disclosure):hover,
 .script-nav-heading:hover,
 .script-nav-entry:hover {
-  background: var(--hover);
+  background: var(--studio-hover);
 }
 .script-outline .script-tree-row[aria-current="true"],
 .script-nav-entry:has(> .script-tree-row[aria-current="true"]) {
@@ -375,7 +375,7 @@
   white-space: nowrap;
 }
 .script-outline :is(.script-tree-row, .script-nav-disclosure) > small {
-  color: var(--muted);
+  color: var(--studio-muted);
   font-size: 11px;
   white-space: nowrap;
   flex-shrink: 0;
@@ -403,10 +403,10 @@
 }
 .script-nav-heading[data-contains-current] > .script-nav-disclosure,
 .script-nav-entry[data-contains-current] > .script-episode-toggle {
-  color: var(--ink);
+  color: var(--studio-ink);
 }
 .script-outline .script-overview-link {
-  color: var(--ink);
+  color: var(--studio-ink);
   padding-left: 9px;
 }
 .script-outline .script-nav-disclosure {
@@ -458,18 +458,18 @@
 .script-scene-list {
   margin-left: 14px;
   padding-left: 8px;
-  border-left: 1px solid var(--hairline);
+  border-left: 1px solid var(--studio-hairline);
 }
 .script-outline .script-nav-empty {
   margin: 3px 6px 6px;
   font-size: 11px;
   line-height: 1.6;
-  color: var(--muted);
+  color: var(--studio-muted);
 }
 .script-unassigned > span {
   display: block;
   font-size: 11px;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
   padding: 6px;
 }
 .script-main {
@@ -539,7 +539,7 @@
   background: transparent;
 }
 .script-writing-list > button:hover {
-  background: var(--hover);
+  background: var(--studio-hover);
 }
 .script-writing-list > button > span {
   flex: 1;
@@ -561,7 +561,7 @@
   box-shadow: var(--studio-elevation-card);
 }
 .script-brief-format {
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
 }
 .script-brief dl {
   margin: 6px 0;
@@ -575,7 +575,7 @@
   line-height: 1.65;
 }
 .script-brief dt {
-  color: var(--muted);
+  color: var(--studio-muted);
 }
 .script-brief dd {
   margin: 0;
@@ -584,14 +584,14 @@
 }
 .script-overview .script-permission {
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
   text-align: left;
   white-space: normal;
   padding-left: 0;
   height: auto;
 }
 .script-overview-details {
-  border-top: 1px solid var(--hairline);
+  border-top: 1px solid var(--studio-hairline);
 }
 .script-overview-details > summary {
   padding: 8px 0;
@@ -635,7 +635,7 @@
   gap: 5px;
   font-size: 12px;
   background: transparent;
-  color: var(--muted);
+  color: var(--studio-muted);
   transition:
     background var(--motion-feedback) var(--motion-ease),
     color var(--motion-feedback) var(--motion-ease);
@@ -649,12 +649,12 @@
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
   font-size: 12px;
 }
 .script-guide:hover:not(:disabled),
 .script-tabs button:hover:not([aria-selected="true"]) {
-  background: var(--hover);
+  background: var(--studio-hover);
 }
 .script-studio .script-save {
   width: 30px;
@@ -669,7 +669,7 @@
   font-size: 12px;
 }
 .script-review-context p {
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
   margin: 4px 0;
 }
 .script-tabs button[aria-selected="true"] {
@@ -697,7 +697,7 @@
   display: grid;
   gap: 5px;
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
   min-width: 0;
 }
 /* Canvas fields are denser; dialogs inherit the host's shared controls. */
@@ -708,8 +708,8 @@
   padding: 6px 8px;
   border: 1px solid var(--control-border);
   border-radius: var(--radius-control);
-  color: var(--ink);
-  background: var(--surface-control);
+  color: var(--studio-ink);
+  background: var(--studio-control-fill);
 }
 .script-studio textarea,
 .script-dialog textarea {
@@ -761,7 +761,7 @@
   cursor: pointer;
   font-size: 12px;
   padding: 5px 0;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
 }
 .script-studio fieldset,
 .script-dialog fieldset {
@@ -775,7 +775,7 @@
 .script-dialog legend {
   font-size: 12px;
   padding: 0 4px;
-  color: var(--muted);
+  color: var(--studio-muted);
 }
 .script-form-grid {
   display: grid;
@@ -820,7 +820,7 @@
 .script-hint,
 .script-studio small,
 .script-dialog small {
-  color: var(--muted);
+  color: var(--studio-muted);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -844,7 +844,7 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  background: var(--surface-raised);
+  background: var(--studio-surface-raised);
 }
 .script-editor-error > span {
   flex: 1;
@@ -867,7 +867,7 @@
 .script-workflow {
   margin-top: 14px;
   padding-top: 10px;
-  border-top: 1px solid var(--hairline);
+  border-top: 1px solid var(--studio-hairline);
 }
 .script-empty {
   display: flex;
@@ -883,7 +883,7 @@
 }
 .script-review {
   padding: 12px 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--studio-border);
 }
 .script-candidate-heading {
   display: flex;
@@ -911,28 +911,28 @@
   gap: 6px;
   min-width: 0;
   padding: 5px 8px;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--studio-hairline);
   border-radius: 6px;
   background: transparent;
-  color: var(--ink);
+  color: var(--studio-ink);
   text-align: left;
   font-size: 12px;
 }
 .script-studio .script-candidate-list button:hover {
-  background: var(--hover);
+  background: var(--studio-hover);
 }
 .script-studio .script-candidate-list button[aria-current="true"] {
   background: var(--selection);
-  border-color: var(--line-strong);
+  border-color: var(--studio-border-strong);
 }
 .script-candidate-list small,
 .script-candidate-state {
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
   font-size: 11px;
   font-weight: 400;
 }
 .script-candidate-latest {
-  border-left: 1px solid var(--line-strong);
+  border-left: 1px solid var(--studio-border-strong);
   padding-left: 6px;
 }
 .script-candidate-detail {
@@ -957,8 +957,8 @@
 .script-candidate-body {
   margin: 16px 0 0;
   padding: 24px 0;
-  border-top: 1px solid var(--hairline);
-  background: var(--paper);
+  border-top: 1px solid var(--studio-hairline);
+  background: var(--studio-canvas);
 }
 .script-candidate-body h4 {
   margin: 0 0 16px;
@@ -971,29 +971,29 @@
   line-height: 1.9;
 }
 .script-candidate-inspection > details {
-  border-top: 1px solid var(--hairline);
+  border-top: 1px solid var(--studio-hairline);
   padding: 10px 0;
 }
 .script-candidate-inspection summary {
   cursor: pointer;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
   font-size: 12px;
 }
 .script-candidate-explanation {
   white-space: pre-wrap;
   font-size: 12px;
   line-height: 1.7;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
 }
 .script-candidate-warning {
   padding: 8px 10px;
-  border-left: 2px solid var(--line-strong);
-  background: var(--soft);
+  border-left: 2px solid var(--studio-border-strong);
+  background: var(--studio-surface-subtle);
   font-size: 12px;
 }
 .script-candidate-notice {
   margin: 8px 0;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
   font-size: 12px;
 }
 /* Domain actions are controls, not prose. Navigation keeps its own styling. */
@@ -1006,23 +1006,23 @@
   border: 1px solid var(--control-border);
   border-radius: 7px;
   background: var(--control-fill);
-  color: var(--ink);
+  color: var(--studio-ink);
   font-size: 12px;
 }
 .script-studio :is(.script-edit-actions, .script-workflow) > button.primary {
-  background: var(--accent);
+  background: var(--studio-accent);
   border-color: transparent;
-  color: var(--on-accent);
+  color: var(--studio-on-accent);
 }
 .script-studio
   :is(.script-edit-actions, .script-workflow)
   > button:hover:not(:disabled) {
-  background: var(--hover);
+  background: var(--studio-hover);
 }
 .script-studio
   :is(.script-edit-actions, .script-workflow)
   > button.primary:hover:not(:disabled) {
-  background: var(--accent-strong);
+  background: var(--studio-accent-strong);
 }
 .script-studio :is(pre, blockquote, p),
 .script-dialog :is(pre, blockquote, p) {
@@ -1039,8 +1039,8 @@
 .script-dialog blockquote {
   margin: 8px 0;
   padding: 5px 10px;
-  border-left: 2px solid var(--line-strong);
-  color: var(--text-secondary);
+  border-left: 2px solid var(--studio-border-strong);
+  color: var(--studio-ink-secondary);
   white-space: pre-wrap;
 }
 .script-source {
@@ -1054,12 +1054,12 @@
 .script-diff > section {
   min-width: 0;
   padding: 8px;
-  background: var(--soft);
+  background: var(--studio-surface-subtle);
   border-radius: 5px;
 }
 .script-diff strong {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--studio-muted);
 }
 .script-diff-before {
   text-decoration: line-through;
@@ -1135,7 +1135,7 @@
 .script-source-preview {
   max-height: 200px;
   overflow: auto;
-  background: var(--soft);
+  background: var(--studio-surface-subtle);
   border: 1px solid var(--studio-border);
   border-radius: var(--radius-control);
   padding: 10px;
@@ -1208,7 +1208,7 @@
 }
 .script-export-record {
   padding: 10px 0;
-  border-bottom: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--studio-hairline);
 }
 .script-issue {
   margin-block: 10px;
@@ -1232,11 +1232,11 @@
   margin-left: -5px;
 }
 .script-title-link:hover {
-  background: var(--soft);
+  background: var(--studio-surface-subtle);
 }
 .script-edit-status.is-visible {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--studio-muted);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -1259,9 +1259,9 @@
   justify-content: space-between;
   gap: 8px;
   padding-bottom: 6px;
-  border-bottom: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--studio-hairline);
   font-size: 12px;
-  color: var(--muted);
+  color: var(--studio-muted);
 }
 .script-export-toolbar-actions {
   display: flex;

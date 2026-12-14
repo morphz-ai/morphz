@@ -14,11 +14,13 @@ import {
   ArrowDown,
   ArrowUp,
   ChevronRight,
+  PanelLeft,
   PanelLeftClose,
   Pin,
   PinOff,
   Plus,
   ScrollText,
+  X,
 } from "lucide-react";
 import { ApplicationImage } from "./ApplicationIcon.js";
 import { NavigationIcon } from "./NavigationIcon.js";
@@ -28,6 +30,7 @@ import {
   type ApplicationPresentationEntry,
 } from "./application-presentation.js";
 import { coreSurfaceForKey } from "./core-surface-applications.js";
+import { isExperimentalPresentationEntry } from "./experimental-applications.js";
 import {
   AppDragGhost,
   elementCssZoom,
@@ -73,6 +76,29 @@ type DragPreview = {
   stride: number;
 };
 
+type RunningGesture = {
+  pointerId: number;
+  key: string;
+  element: HTMLElement;
+  x: number;
+  y: number;
+  offsetX: number;
+  offsetY: number;
+  width: number;
+  moved: boolean;
+};
+
+type RunningDragPreview = {
+  key: string;
+  index: number | null;
+  overPinned: boolean;
+  x: number;
+  y: number;
+  offsetX: number;
+  offsetY: number;
+  width: number;
+};
+
 function renderSidebarTemplateIcon(entry: ApplicationPresentationEntry) {
   const coreView = coreSurfaceForKey(entry.key);
   if (coreView) {
@@ -114,6 +140,13 @@ export function PinnedSidebarNav({
   onMove,
   onRemove,
   onToggleDock,
+  runningEntries,
+  runningKeys,
+  closingKeys,
+  activeRunningKey,
+  onOpenRunning,
+  onCloseRunning,
+  onPinRunning,
   renderChildren,
 }: {
   entries: readonly ApplicationPresentationEntry[];
@@ -132,22 +165,34 @@ export function PinnedSidebarNav({
   onMove: (key: string, delta: -1 | 1) => void;
   onRemove: (key: string) => void;
   onToggleDock: (entry: ApplicationPresentationEntry) => void;
+  runningEntries?: readonly ApplicationPresentationEntry[];
+  runningKeys?: readonly string[];
+  closingKeys?: ReadonlySet<string>;
+  activeRunningKey?: string | null;
+  onOpenRunning?: (entry: ApplicationPresentationEntry) => void;
+  onCloseRunning?: (key: string) => void;
+  onPinRunning?: (key: string, targetIndex: number | null) => void;
   renderChildren?: (key: string) => ReactNode;
 }) {
   const gesture = useRef<InternalGesture | null>(null);
+  const runningGesture = useRef<RunningGesture | null>(null);
   const suppressClick = useRef(false);
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
+  const [runningDragPreview, setRunningDragPreview] =
+    useState<RunningDragPreview | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const [shortcutMenu, setShortcutMenu] =
     useState<AppShortcutMenuAnchor | null>(null);
 
   const visibleKeys = entries.map((entry) => entry.key);
+  const runningSet = new Set(runningKeys ?? []);
   const latest = useRef({
     entries,
     visibleKeys,
     mobile,
     onReorder,
     onRemove,
+    onPinRunning,
   });
   latest.current = {
     entries,
@@ -155,6 +200,7 @@ export function PinnedSidebarNav({
     mobile,
     onReorder,
     onRemove,
+    onPinRunning,
   };
 
   function cancelDrag(update = true) {
@@ -163,13 +209,23 @@ export function PinnedSidebarNav({
     if (previous?.element.hasPointerCapture(previous.pointerId)) {
       previous.element.releasePointerCapture(previous.pointerId);
     }
-    if (previous?.moved) suppressClick.current = true;
-    if (update) setDragPreview(null);
+    const previousRunning = runningGesture.current;
+    runningGesture.current = null;
+    if (
+      previousRunning?.element.hasPointerCapture(previousRunning.pointerId)
+    ) {
+      previousRunning.element.releasePointerCapture(previousRunning.pointerId);
+    }
+    if (previous?.moved || previousRunning?.moved) suppressClick.current = true;
+    if (update) {
+      setDragPreview(null);
+      setRunningDragPreview(null);
+    }
   }
 
   useLayoutEffect(() => {
     const onEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape" && gesture.current) {
+      if (event.key === "Escape" && (gesture.current || runningGesture.current)) {
         event.preventDefault();
         event.stopPropagation();
         cancelDrag();
@@ -289,6 +345,16 @@ export function PinnedSidebarNav({
           setAnnouncement("已更新左侧栏顺序");
         },
       },
+      ...(runningSet.has(entry.key) && onCloseRunning
+        ? [
+            {
+              id: "close-running",
+              label: "关闭应用",
+              icon: <X />,
+              onSelect: () => onCloseRunning(entry.key),
+            },
+          ]
+        : []),
     ];
     setShortcutMenu({
       x,
@@ -311,6 +377,197 @@ export function PinnedSidebarNav({
       point.target,
     );
   });
+
+  function openMenuForRunningEntry(
+    entry: ApplicationPresentationEntry,
+    x: number,
+    y: number,
+    returnFocusTo: HTMLElement | null,
+  ) {
+    const title = presentationTitle(entry);
+    const inDock = dockPinnedKeys.includes(entry.key);
+    const dockEligible =
+      entry.kind !== "cognitive" || entry.inputAvailability === "selectable";
+    const items: AppShortcutMenuItem[] = [
+      ...(onPinRunning
+        ? [
+            {
+              id: "pin-sidebar",
+              label: "固定到左侧栏",
+              icon: <PanelLeft />,
+              onSelect: () => {
+                onPinRunning(entry.key, null);
+                setAnnouncement(`已将${title}固定到左侧栏`);
+              },
+            },
+          ]
+        : []),
+      ...(dockEligible
+        ? [
+            {
+              id: "toggle-dock",
+              label: inDock ? "从 Dock 移除" : "固定到 Dock",
+              icon: inDock ? <PinOff /> : <Pin />,
+              onSelect: () => onToggleDock(entry),
+            },
+          ]
+        : []),
+      ...(onCloseRunning
+        ? [
+            {
+              id: "close-running",
+              label: "关闭应用",
+              icon: <X />,
+              onSelect: () => onCloseRunning(entry.key),
+            },
+          ]
+        : []),
+    ];
+    if (!items.length) return;
+    setShortcutMenu({
+      x,
+      y,
+      returnFocusTo,
+      label: `${title}运行中菜单`,
+      items,
+    });
+  }
+
+  const runningLongPress = useLongPressMenu<{
+    entry: ApplicationPresentationEntry;
+  }>((payload, point) => {
+    openMenuForRunningEntry(
+      payload.entry,
+      point.x,
+      point.y,
+      point.target,
+    );
+  });
+
+  function resolveRunningDragTarget(
+    x: number,
+    y: number,
+    current: RunningGesture,
+  ): RunningDragPreview {
+    const container = navRef.current;
+    if (!container) {
+      return {
+        key: current.key,
+        index: null,
+        overPinned: false,
+        x,
+        y,
+        offsetX: current.offsetX,
+        offsetY: current.offsetY,
+        width: current.width,
+      };
+    }
+    const box = container.getBoundingClientRect();
+    const sidebarBox =
+      container.closest(".sidebar")?.getBoundingClientRect() ?? box;
+    const within =
+      x >= sidebarBox.left - 12 &&
+      x <= sidebarBox.right + 28 &&
+      y >= box.top - 24 &&
+      y <= box.bottom + 8;
+    let index: number | null = null;
+    if (within) {
+      const buttons = [
+        ...container.querySelectorAll<HTMLElement>("[data-sidebar-key]"),
+      ];
+      index = buttons.findIndex((button) => {
+        const rect = button.getBoundingClientRect();
+        return y < (rect.top + rect.bottom) / 2;
+      });
+      if (index < 0) index = buttons.length;
+    }
+    return {
+      key: current.key,
+      index,
+      overPinned: within,
+      x,
+      y,
+      offsetX: current.offsetX,
+      offsetY: current.offsetY,
+      width: current.width,
+    };
+  }
+
+  function handleRunningPointerDown(
+    event: PointerEvent<HTMLButtonElement>,
+    entry: ApplicationPresentationEntry,
+  ) {
+    suppressClick.current = false;
+    if (
+      !latest.current.onPinRunning ||
+      latest.current.mobile ||
+      event.button !== 0 ||
+      event.ctrlKey ||
+      event.pointerType !== "mouse" ||
+      !matchMedia("(hover: hover) and (pointer: fine)").matches
+    ) {
+      return;
+    }
+    const element = event.currentTarget;
+    const zoom = elementCssZoom(element);
+    const rect = element.getBoundingClientRect();
+    const width = compact ? 46 : rect.width / zoom;
+    const offsetX = compact
+      ? 23
+      : Math.max(12, Math.min(width - 12, (event.clientX - rect.left) / zoom));
+    const offsetY = compact
+      ? 23
+      : Math.max(8, Math.min(32, (event.clientY - rect.top) / zoom));
+    runningGesture.current = {
+      pointerId: event.pointerId,
+      key: entry.key,
+      element,
+      x: event.clientX,
+      y: event.clientY,
+      offsetX,
+      offsetY,
+      width,
+      moved: false,
+    };
+    element.setPointerCapture(event.pointerId);
+  }
+
+  function handleRunningPointerMove(event: PointerEvent<HTMLButtonElement>) {
+    const current = runningGesture.current;
+    if (!current || current.pointerId !== event.pointerId) return;
+    if (
+      !current.moved &&
+      Math.hypot(event.clientX - current.x, event.clientY - current.y) < 6
+    ) {
+      return;
+    }
+    current.moved = true;
+    event.preventDefault();
+    setRunningDragPreview(
+      resolveRunningDragTarget(event.clientX, event.clientY, current),
+    );
+  }
+
+  function handleRunningPointerUp(event: PointerEvent<HTMLButtonElement>) {
+    const current = runningGesture.current;
+    if (!current || current.pointerId !== event.pointerId) return;
+    if (!current.moved) {
+      cancelDrag();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const target = resolveRunningDragTarget(
+      event.clientX,
+      event.clientY,
+      current,
+    );
+    cancelDrag();
+    if (target.overPinned && target.index !== null) {
+      latest.current.onPinRunning?.(current.key, target.index);
+      setAnnouncement("已固定到左侧栏");
+    }
+  }
 
   function handlePointerDown(
     event: PointerEvent<HTMLButtonElement>,
@@ -427,17 +684,23 @@ export function PinnedSidebarNav({
   const insertionKeys = visibleKeys.filter((key) => key !== activeDropKey);
   const dropIndex = externalDrop?.over
     ? externalDrop.index
-    : dragPreview?.removing
-      ? null
-      : (dragPreview?.index ?? null);
+    : runningDragPreview?.overPinned
+      ? runningDragPreview.index
+      : dragPreview?.removing
+        ? null
+        : (dragPreview?.index ?? null);
   const internalReordering =
     !externalDrop?.over &&
+    !runningDragPreview?.overPinned &&
     dragPreview !== null &&
     !dragPreview.removing &&
     dropIndex !== null;
   const srcIdx = internalReordering ? visibleKeys.indexOf(dragPreview.key) : -1;
   const draggedEntry = dragPreview
     ? entries.find((entry) => entry.key === dragPreview.key)
+    : undefined;
+  const draggedRunningEntry = runningDragPreview
+    ? runningEntries?.find((entry) => entry.key === runningDragPreview.key)
     : undefined;
   const sidebarDragGhost: AppDragGhostState | null =
     dragPreview && draggedEntry
@@ -458,7 +721,27 @@ export function PinnedSidebarNav({
             : undefined,
           hintPlacement: compact && dragPreview.removing ? "above" : "below",
         }
-      : null;
+      : runningDragPreview && draggedRunningEntry
+        ? {
+            x: runningDragPreview.x,
+            y: runningDragPreview.y,
+            offsetX: runningDragPreview.offsetX,
+            offsetY: runningDragPreview.offsetY,
+            variant: compact ? "sidebar-compact" : "sidebar-row",
+            width: compact ? undefined : runningDragPreview.width,
+            icon: renderSidebarTemplateIcon(draggedRunningEntry),
+            label: presentationTitle(draggedRunningEntry),
+            intent: "pin-sidebar",
+            hint: runningDragPreview.overPinned
+              ? compact
+                ? "松开固定"
+                : "松开固定到左侧栏"
+              : compact
+                ? "上拖固定"
+                : "拖到上方即可固定",
+            hintPlacement: compact ? "above" : "below",
+          }
+        : null;
 
   return (
     <>
@@ -467,10 +750,16 @@ export function PinnedSidebarNav({
         aria-label="主导航"
         className="sidebar-pinned-nav"
         data-drag-active={
-          externalDrop?.active ? "external" : dragPreview ? "internal" : undefined
+          externalDrop?.active || runningDragPreview?.overPinned
+            ? "external"
+            : dragPreview
+              ? "internal"
+              : undefined
         }
         data-drag-over={
-          externalDrop?.over || (dragPreview !== null && !dragPreview.removing)
+          externalDrop?.over ||
+          runningDragPreview?.overPinned ||
+          (dragPreview !== null && !dragPreview.removing)
             ? "true"
             : undefined
         }
@@ -533,6 +822,7 @@ export function PinnedSidebarNav({
                   className="sidebar-app-trigger"
                   data-sidebar-key={entry.key}
                   data-app-kind={entry.kind}
+                  data-running={runningSet.has(entry.key) || undefined}
                   data-unavailable={unavailable ? "true" : undefined}
                   aria-current={isCurrent ? "page" : undefined}
                   aria-label={
@@ -601,7 +891,14 @@ export function PinnedSidebarNav({
                       <span className="sidebar-app-compact-dot" />
                     )}
                   </span>
-                  {!compact && <span className="sidebar-nav-label">{title}</span>}
+                  {!compact && (
+                    <span className="sidebar-nav-label">
+                      {title}
+                      {isExperimentalPresentationEntry(entry) && (
+                        <span className="app-experimental-badge">实验版</span>
+                      )}
+                    </span>
+                  )}
                   {!compact && badgeCount !== undefined && (
                     <small className="sidebar-app-count">{badgeCount}</small>
                   )}
@@ -643,6 +940,119 @@ export function PinnedSidebarNav({
           );
         })}
       </nav>
+      {runningEntries && runningEntries.length > 0 && (
+        <>
+          <div
+            className="sidebar-running-divider"
+            role="separator"
+            aria-hidden="true"
+          />
+          <div
+            className="sidebar-running-list"
+            role="region"
+            aria-label="运行中的应用"
+            onDragStart={(event: DragEvent<HTMLElement>) =>
+              event.preventDefault()
+            }
+          >
+            {runningEntries.map((entry) => {
+              const title = presentationTitle(entry);
+              const isCurrent = activeRunningKey === entry.key;
+              const touchHandlers = runningLongPress({ entry });
+              return (
+                <div
+                  key={entry.key}
+                  className="sidebar-running-item"
+                  data-sidebar-running-key={entry.key}
+                  data-drag-source={
+                    runningDragPreview?.key === entry.key ? "true" : undefined
+                  }
+                >
+                  <Button
+                    unstyled
+                    className="sidebar-running-trigger"
+                    data-running="true"
+                    data-app-kind={entry.kind}
+                    aria-current={isCurrent ? "page" : undefined}
+                    aria-pressed={isCurrent || undefined}
+                    aria-label={title}
+                    title={`${title} · 运行中（可拖拽固定到上方）`}
+                    onPointerDown={(event) => {
+                      touchHandlers.onPointerDown(event);
+                      handleRunningPointerDown(event, entry);
+                    }}
+                    onPointerMove={(event) => {
+                      touchHandlers.onPointerMove(event);
+                      handleRunningPointerMove(event);
+                    }}
+                    onPointerUp={(event) => {
+                      touchHandlers.onPointerUp();
+                      handleRunningPointerUp(event);
+                    }}
+                    onPointerCancel={() => {
+                      touchHandlers.onPointerCancel();
+                      cancelDrag();
+                    }}
+                    onLostPointerCapture={() => cancelDrag()}
+                    onClickCapture={(event: MouseEvent<HTMLButtonElement>) => {
+                      touchHandlers.onClickCapture(event);
+                      if (event.defaultPrevented) return;
+                      if (suppressClick.current && event.detail !== 0) {
+                        suppressClick.current = false;
+                        event.preventDefault();
+                        event.stopPropagation();
+                      }
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      openMenuForRunningEntry(
+                        entry,
+                        event.clientX,
+                        event.clientY,
+                        event.currentTarget,
+                      );
+                    }}
+                    onClick={() => onOpenRunning?.(entry)}
+                  >
+                    <span
+                      className="sidebar-app-icon-wrap"
+                      data-icon-tone="template"
+                      aria-hidden="true"
+                    >
+                      {renderSidebarTemplateIcon(entry)}
+                    </span>
+                    {!compact && (
+                      <span className="sidebar-nav-label">
+                        {title}
+                        {isExperimentalPresentationEntry(entry) && (
+                          <span className="app-experimental-badge">实验版</span>
+                        )}
+                      </span>
+                    )}
+                  </Button>
+                  {onCloseRunning && (
+                    <Button
+                      unstyled
+                      className="sidebar-running-close"
+                      aria-label={`关闭应用 ${title}`}
+                      title={`关闭 ${title}`}
+                      disabled={closingKeys?.has(entry.key)}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onCloseRunning(entry.key);
+                      }}
+                    >
+                      <X aria-hidden="true" />
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
       <AppDragGhost ghost={sidebarDragGhost} />
       <span className="sr-only" role="status">
         {announcement}

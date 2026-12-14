@@ -6,6 +6,7 @@ export const directoryGrantSchema = z
     name: z.string().min(1).max(255),
     path: z.string().min(1).max(4096),
     access: z.literal("read-write"),
+    scope: z.enum(["project", "conversation"]).optional(),
   })
   .strict();
 export type DirectoryGrant = z.infer<typeof directoryGrantSchema>;

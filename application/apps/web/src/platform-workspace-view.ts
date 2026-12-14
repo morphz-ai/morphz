@@ -473,7 +473,10 @@ export async function readPlatformWorkspace(
   contentDeliveries: PlatformContentDelivery[];
   scriptOutputs: PlatformHistory["scriptOutputs"];
 }> {
-  const wantsTaskList = selection.preferences?.view === "inbox";
+  const wantsTaskList =
+    selection.preferences?.view === "inbox" ||
+    (selection.preferences?.view === "projects" &&
+      selection.preferences?.projectOpen === true);
   const prefilledTasks =
     !cachedCatalog?.tasksLoaded && !cachedCatalog?.tasks?.length
       ? client.consumePrefilledTasks()
@@ -782,7 +785,10 @@ export async function readPlatformWorkspace(
   );
   const referenceIds = wantedIds.filter((id) => !cachedById.has(id));
   const referencedContents = referenceIds.length
-    ? await client.contentByIds(referenceIds, signal)
+    ? await client.contentByIds(referenceIds, signal, {
+        archived: "all",
+        includeDeleted: true,
+      })
     : [];
   const knownScriptObjects = new Set(
     [
@@ -1096,6 +1102,15 @@ function buildWorkspaceSnapshot(options: {
     projects: projects.map((project) => ({
       id: project.id,
       title: project.title,
+      ...(project.description !== undefined
+        ? { description: project.description }
+        : {}),
+      ...(project.instructions !== undefined
+        ? { instructions: project.instructions }
+        : {}),
+      ...(project.contextMode !== undefined
+        ? { contextMode: project.contextMode }
+        : {}),
       members: project.memberPrincipalIds,
       createdAt: project.createdAt,
       kind: project.kind,

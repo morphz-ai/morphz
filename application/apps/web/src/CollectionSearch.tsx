@@ -1,4 +1,4 @@
-import { useRef, type RefObject } from "react";
+import { useRef, type KeyboardEventHandler, type ReactNode, type RefObject } from "react";
 import { Search, X } from "lucide-react";
 import { Button, Input } from "./components/ui/index.js";
 
@@ -11,9 +11,14 @@ export function CollectionSearch({
   className = "",
   clearLabel = "清除搜索",
   type = "text",
+  size = "default",
   placeholder = label,
   title,
   maxLength,
+  disabled,
+  autoFocus,
+  onKeyDown,
+  trailing,
 }: {
   label: string;
   value: string;
@@ -22,9 +27,14 @@ export function CollectionSearch({
   className?: string;
   clearLabel?: string;
   type?: "text" | "search";
+  size?: "default" | "compact";
   placeholder?: string;
   title?: string;
   maxLength?: number;
+  disabled?: boolean;
+  autoFocus?: boolean;
+  onKeyDown?: KeyboardEventHandler<HTMLInputElement>;
+  trailing?: ReactNode;
 }) {
   const local = useRef<HTMLInputElement>(null);
   const ref = inputRef ?? local;
@@ -34,7 +44,8 @@ export function CollectionSearch({
   };
   return (
     <div
-      className={`search-field collection-search ${className}`}
+      className={`search-field collection-search ${className}`.trim()}
+      data-size={size === "compact" ? "compact" : undefined}
       title={title}
     >
       <Search aria-hidden="true" />
@@ -46,16 +57,24 @@ export function CollectionSearch({
         placeholder={placeholder}
         value={value}
         maxLength={maxLength}
+        disabled={disabled}
+        autoFocus={autoFocus}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key !== "Escape" || event.nativeEvent.isComposing || !value)
+          onKeyDown?.(event);
+          if (
+            event.defaultPrevented ||
+            event.key !== "Escape" ||
+            event.nativeEvent.isComposing ||
+            !value
+          )
             return;
           event.preventDefault();
           event.stopPropagation();
           clear();
         }}
       />
-      {value && (
+      {value && !disabled && (
         <Button
           size="icon-xs"
           aria-label={clearLabel}
@@ -65,6 +84,7 @@ export function CollectionSearch({
           <X aria-hidden="true" />
         </Button>
       )}
+      {trailing}
     </div>
   );
 }

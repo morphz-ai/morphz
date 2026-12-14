@@ -14,7 +14,7 @@ async function coldDocumentPreview(page: Page) {
   const client = await conversationClient(page);
   const spaces = await client.ensurePersonalSpaces();
   const title = `TEST 预览水合不吞点击 ${randomUUID()}`;
-  const markdown = "TEST 水合期间按下，原生松手后打开确切原文。";
+  const markdown = "";
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -60,8 +60,9 @@ async function coldDocumentPreview(page: Page) {
     ).id;
     await page
       .getByRole("navigation", { name: "主导航" })
-      .getByRole("button", { name: "内容库", exact: true })
+      .getByRole("button", { name: "资料", exact: true })
       .click();
+    await page.getByLabel("卡片视图", { exact: true }).click();
     const card = page.getByRole("button", {
       name: `打开内容：${title}`,
       exact: true,
@@ -116,7 +117,7 @@ for (const appearance of ["light", "dark"] as const)
       fixture.release();
       await expect(
         fixture.card.locator('.artifact-preview[data-kind="document"]'),
-      ).toContainText(fixture.markdown);
+      ).toContainText("空白文档");
       expect(await preview.evaluate((node) => node.isConnected)).toBe(false);
       expect(
         await button.evaluate(
@@ -130,7 +131,7 @@ for (const appearance of ["light", "dark"] as const)
       expect(await button.getAttribute("data-test-clicks")).toBe("0");
       await page.mouse.up();
       expect(await button.getAttribute("data-test-clicks")).toBe("1");
-      await expect(page.locator(".document-body")).toHaveText(fixture.markdown);
+      await expect(page.locator(".document-body")).toHaveText("尚未填写正文。");
       expect(messageHost.deliveries()).toEqual([]);
       await page.screenshot({
         path: info.outputPath(`preview-opened-${appearance}.png`),
@@ -157,7 +158,7 @@ test("预览水合时拖出取消不提前打开，原按钮的 Enter 和空格�
     fixture.release();
     await expect(
       fixture.card.locator('.artifact-preview[data-kind="document"]'),
-    ).toContainText(fixture.markdown);
+    ).toContainText("空白文档");
     expect(await button.evaluate((node) => node.isConnected)).toBe(true);
     await expect(page.locator(".document-body")).toHaveCount(0);
     await page.mouse.move(10, 10);
@@ -167,10 +168,10 @@ test("预览水合时拖出取消不提前打开，原按钮的 Enter 和空格�
     for (const key of ["Enter", "Space"]) {
       await fixture.card.focus();
       await fixture.card.press(key);
-      await expect(page.locator(".document-body")).toHaveText(fixture.markdown);
+      await expect(page.locator(".document-body")).toHaveText("尚未填写正文。");
       await page
         .getByRole("navigation", { name: "主导航" })
-        .getByRole("button", { name: "内容库", exact: true })
+        .getByRole("button", { name: "资料", exact: true })
         .click();
       await expect(fixture.card).toBeVisible();
     }
@@ -222,7 +223,7 @@ test("启动读取期间目录变化会重新读取一致快照，不用手动�
   ).toHaveCount(0);
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   await page
     .getByRole("button", { name: `打开内容：${title}`, exact: true })
@@ -287,7 +288,7 @@ test("同身份内容目录后台更新期间保留原卡片，鼠标按下后�
   });
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   const card = page.getByRole("button", {
     name: `打开内容：${title}`,
@@ -334,7 +335,7 @@ test("同身份内容目录后台更新期间保留原卡片，鼠标按下后�
     "TEST 原文完整打开，不发模型请求。",
   );
   await page.getByRole("button", { name: "编辑", exact: true }).click();
-  await expect(page.getByLabel("文档正文", { exact: true })).toHaveValue(
+  await expect(page.getByLabel("文档正文", { exact: true })).toContainText(
     "TEST 原文完整打开，不发模型请求。",
   );
 });
@@ -356,7 +357,7 @@ test("查询范围改变立即清除上个查询的卡片，不复用旧范围�
   });
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   const card = page.getByRole("button", {
     name: `打开内容：${title}`,

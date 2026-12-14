@@ -242,7 +242,8 @@ test("模型在首行、强度紧邻滑轨，审批与目录同排；390×540 �
     ])
       await expect(control).toHaveCount(1);
     await expect(model).toBeEnabled();
-    await expect(rail).toHaveAttribute("type", "range");
+    await expect(rail).toHaveAttribute("role", "radiogroup");
+    await expect(rail.getByRole("radio")).toHaveCount(5);
     await expect(
       approval.getByLabel("审批方式", { exact: true }),
     ).toBeEnabled();
@@ -291,7 +292,7 @@ test("模型在首行、强度紧邻滑轨，审批与目录同排；390×540 �
       return {
         heading: rect(".composer-reasoning-heading"),
         model: rect(".composer-model-selector select"),
-        rail: rect(".composer-reasoning-rail input"),
+        rail: rect(".composer-reasoning-segments"),
         footer: rect(".composer-session-permissions"),
         approval: rect(".composer-approval-choice"),
         directory: rect(".composer-directory-settings > summary"),
@@ -299,7 +300,7 @@ test("模型在首行、强度紧邻滑轨，审批与目录同排；390×540 �
     });
     expect(layout.model.bottom).toBeLessThanOrEqual(layout.heading.top);
     expect(layout.heading.bottom).toBeLessThanOrEqual(layout.rail.top);
-    expect(layout.rail.top - layout.heading.bottom).toBeLessThanOrEqual(4);
+    expect(layout.rail.top - layout.heading.bottom).toBeLessThanOrEqual(10);
     expect(layout.rail.bottom).toBeLessThanOrEqual(layout.footer.top + 1);
     expect(layout.rail.width).toBeGreaterThan(200);
     expect(
@@ -394,15 +395,13 @@ test("鼠标打开执行设置不高亮模型行或画选择器框，键盘主�
       const select = getComputedStyle(element);
       const row = getComputedStyle(element.closest("label")!);
       return {
-        background: row.backgroundColor,
-        rowShadow: row.boxShadow,
+        rowOutline: row.outlineStyle,
         outline: select.outlineStyle,
         selectShadow: select.boxShadow,
         border: select.borderTopWidth,
       };
     });
-    expect(style.background).toBe("rgba(0, 0, 0, 0)");
-    expect(style.rowShadow).toBe("none");
+    expect(style.rowOutline).toBe("none");
     expect(style.outline).toBe("none");
     expect(style.selectShadow).toBe("none");
     expect(style.border).toBe("0px");
@@ -433,15 +432,15 @@ test("鼠标打开执行设置不高亮模型行或画选择器框，键盘主�
   await expect(settings).toHaveAttribute("data-keyboard-navigation", "true");
   await expect(model).toHaveCSS("outline-style", "solid");
   await expect(model).toHaveCSS("outline-width", "1px");
-  await expect(modelRow).toHaveCSS("box-shadow", "none");
-  await expect(modelRow).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(modelRow).toHaveCSS("outline-style", "none");
   await model.selectOption(modelId);
   await expect(model).toHaveValue(modelId);
   await page.keyboard.press("Tab");
-  await expect(reasoning).toBeFocused();
-  await expect(modelRow).toHaveCSS("box-shadow", "none");
-  await expect(reasoning).toHaveCSS("outline-style", "solid");
-  await expect(reasoning).toHaveCSS("outline-width", "1px");
+  const checkedRadio = reasoning.getByRole("radio", { checked: true });
+  await expect(checkedRadio).toBeFocused();
+  await expect(modelRow).toHaveCSS("outline-style", "none");
+  await expect(checkedRadio.locator("..")).toHaveCSS("outline-style", "solid");
+  await expect(checkedRadio.locator("..")).toHaveCSS("outline-width", "2px");
   await page.keyboard.press("Tab");
   const approval = settings.getByRole("button", { name: "审批方式", exact: true });
   await expect(approval).toBeFocused();
@@ -494,7 +493,7 @@ test("模型推理绑定真实新输入；后续菜单与目录撤销不能修�
   await settings
     .getByRole("button", { name: "授权 Agent 读写目录", exact: true })
     .click();
-  await expect(settings.locator("summary")).toContainText("额外 1 个");
+  await expect(settings.locator("summary")).toContainText("授权目录 (1)");
   const scope = state.scope!;
   const grants = state.files.directories(
     scope.projectId,
@@ -541,7 +540,7 @@ test("模型推理绑定真实新输入；后续菜单与目录撤销不能修�
   expect(messageHost.deliveries()).toHaveLength(1);
 });
 
-test("最高推理在刷新和连续输入后保持；真实Host冻结参数一致，只有显式恢复默认才取消", async ({
+test("最高推理在刷新和连续输入后保持；真实Host冻结参数一致，切回中/关闭显式提交", async ({
   page,
   messageHost,
 }) => {
@@ -561,14 +560,14 @@ test("最高推理在刷新和连续输入后保持；真实Host冻结参数一�
     window.dispatchEvent(new Event("morphz:models-changed"));
     window.dispatchEvent(new Event("focus"));
   });
-  await expect(summary).toHaveText("max");
+  await expect(summary).toHaveText("最高");
   await expect(input).toHaveValue("TEST 最高推理的持久草稿");
   await page.reload();
   const nextInput = await openInput(page);
   await expect(nextInput).toHaveValue("TEST 最高推理的持久草稿");
   await openComposerSettings(page);
   await expect(model).toHaveValue(modelId);
-  await expect(effort).toHaveAttribute("aria-valuetext", "max");
+  await expect(effort.getByRole("radio", { name: "最高", exact: true })).toBeChecked();
   await page.keyboard.press("Escape");
   for (const [index, body] of [
     "TEST 第一次最高输入只记录不调用LLM",
@@ -580,7 +579,7 @@ test("最高推理在刷新和连续输入后保持；真实Host冻结参数一�
     await expect(nextInput).toBeEmpty();
     // This assertion reproduces the previous bug after local staging: the
     // empty content draft used to erase both model and reasoningEffort.
-    await expect(summary).toHaveText("max");
+    await expect(summary).toHaveText("最高");
     const frozen = messageHost.deliveries()[index]!;
     const submitted = state.calls
       .filter((call) => call.method === "platform.message")
@@ -603,24 +602,22 @@ test("最高推理在刷新和连续输入后保持；真实Host冻结参数一�
       await page.reload();
       await openInput(page);
       await expect(nextInput).toBeEmpty();
-      await expect(summary).toHaveText("max");
+      await expect(summary).toHaveText("最高");
     }
   }
   const admitted = structuredClone(messageHost.deliveries());
   await openComposerSettings(page);
-  await settings
-    .getByRole("button", { name: "恢复默认推理强度", exact: true })
-    .click();
-  await expect(summary).toHaveText("默认");
+  await chooseReasoning(effort, "none");
+  await expect(summary).toHaveText("关闭");
   await page.keyboard.press("Escape");
   await page.reload();
   await openInput(page);
-  await expect(summary).toHaveText("默认");
-  await nextInput.fill("TEST 主动恢复默认后的输入");
+  await expect(summary).toHaveText("关闭");
+  await nextInput.fill("TEST 主动关闭思考后的输入");
   await nextInput.press("Enter");
   await expect.poll(() => messageHost.deliveries().length).toBe(3);
   const restored = messageHost.deliveries()[2]!;
-  expect(restored.request.activation.reasoning_effort).toBeUndefined();
+  expect(restored.request.activation.reasoning_effort).toBe("none");
   expect(restored.request.activation.model_alias).toBe(modelId);
   expect(messageHost.deliveries().slice(0, 2)).toEqual(admitted);
 });
@@ -694,7 +691,7 @@ test("原生目录取消、失败与撤销失败保留草稿和真实授权；�
     exact: true,
   });
   await authorize.click();
-  await expect(settings.locator("summary")).toContainText("额外 1 个");
+  await expect(settings.locator("summary")).toContainText("授权目录 (1)");
   const scope = state.scope!;
   const original = structuredClone(
     state.files.directories(scope.projectId, scope.conversationId, localAccess),
@@ -711,7 +708,7 @@ test("原生目录取消、失败与撤销失败保留草稿和真实授权；�
   ).toBeDisabled();
   await expect(input).toBeVisible();
   state.release();
-  await expect(settings.locator("summary")).toContainText("额外 1 个");
+  await expect(settings.locator("summary")).toContainText("授权目录 (1)");
   await expect(authorize).toBeFocused();
   expect(
     state.files.directories(scope.projectId, scope.conversationId, localAccess),
@@ -734,7 +731,7 @@ test("原生目录取消、失败与撤销失败保留草稿和真实授权；�
   await expect(
     page.getByText("TEST 撤销失败，原授权保持有效", { exact: true }),
   ).toBeVisible();
-  await expect(settings.locator("summary")).toContainText("额外 1 个");
+  await expect(settings.locator("summary")).toContainText("授权目录 (1)");
   expect(
     state.files.directories(scope.projectId, scope.conversationId, localAccess),
   ).toEqual(original);

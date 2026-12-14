@@ -238,10 +238,13 @@ export function ExecutionSidebar({
     (() => setFallbackCompactRecent((prev) => !prev));
   const threads = runtime.activity?.threads ?? [];
   const currentThread = threads.find((t) => t.id === scope.threadId);
-  const [initialThread] = useState(currentThread);
+  const [retainedThread, setRetainedThread] = useState(currentThread);
+  useEffect(() => {
+    if (currentThread) setRetainedThread(currentThread);
+  }, [currentThread]);
   const thread =
     currentThread ??
-    (initialThread?.id === scope.threadId ? initialThread : undefined);
+    (retainedThread?.id === scope.threadId ? retainedThread : undefined);
   const detail = !!(scope.inputId || scope.threadId);
   const branches = executionActivityRoots(
     threads.filter((t) => t.inputId === scope.inputId),
@@ -480,11 +483,19 @@ export function ExecutionSidebar({
     const target = t.executionTarget
       ? executionTargetLabel(t.executionTarget)
       : "";
+    const subagentCount = children.filter((child) => !!child.delegation).length;
+    const subtaskCount = children.length - subagentCount;
+    const childCountLabel = [
+      subtaskCount > 0 ? `${subtaskCount} 个子任务` : "",
+      subagentCount > 0 ? `${subagentCount} 个子智能体` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
     const metadata = [
       executionActivityClock(t),
       model,
       origin,
-      children.length > 0 ? `${children.length} 个子任务` : "",
+      childCountLabel,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -564,10 +575,10 @@ export function ExecutionSidebar({
                     </span>
                   </>
                 )}
-                {children.length > 0 && (
+                {childCountLabel && (
                   <>
                     {" · "}
-                    {children.length} 个子任务
+                    {childCountLabel}
                   </>
                 )}
               </span>
@@ -695,7 +706,7 @@ export function ExecutionSidebar({
       )}
       {!detail && runtime.activity?.delegationsAvailable === false && (
         <p className="muted" role="status">
-          子任务状态暂不可用，请刷新后核对。
+          子智能体状态暂不可用，请刷新后核对。
         </p>
       )}
       {detail ? (
@@ -817,7 +828,7 @@ export function ExecutionSidebar({
             <section
               aria-label={
                 childrenInDetail.every((t) => t.delegation)
-                  ? "委派子任务"
+                  ? "子智能体"
                   : "子任务"
               }
             >
@@ -857,30 +868,48 @@ export function ExecutionSidebar({
               ))}
             </section>
           )}
-          {livePhaseLabel && (
-            <section
-              className="execution-live-phase"
-              role="status"
-              aria-label="当前执行状态"
-            >
-              <RunningActivityIcon />
-              <span className="execution-live-phase-label">
-                {livePhaseLabel}
-              </span>
-              {latestModelActivity?.createdAt && (
-                <time dateTime={latestModelActivity.createdAt}>
-                  {new Date(latestModelActivity.createdAt).toLocaleTimeString(
-                    "zh-CN",
-                    {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                      second: "2-digit",
-                    },
-                  )}
-                </time>
-              )}
-            </section>
-          )}
+          {livePhaseLabel && (() => {
+            const isWaitingNext = livePhaseLabel === "等待下一步响应…";
+            return (
+              <section
+                className="execution-live-phase"
+                data-phase={isWaitingNext ? "waiting" : "active"}
+                role="status"
+                aria-label={livePhaseLabel}
+                title={livePhaseLabel}
+              >
+                {isWaitingNext ? (
+                  <>
+                    <span className="execution-waiting-dots" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    <span className="visually-hidden">{livePhaseLabel}</span>
+                  </>
+                ) : (
+                  <>
+                    <RunningActivityIcon />
+                    <span className="execution-live-phase-label">
+                      {livePhaseLabel}
+                    </span>
+                    {latestModelActivity?.createdAt && (
+                      <time dateTime={latestModelActivity.createdAt}>
+                        {new Date(latestModelActivity.createdAt).toLocaleTimeString(
+                          "zh-CN",
+                          {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                            second: "2-digit",
+                          },
+                        )}
+                      </time>
+                    )}
+                  </>
+                )}
+              </section>
+            );
+          })()}
           <ExecutionDialog
             key={scope.threadId ?? scope.inputId}
             embedded

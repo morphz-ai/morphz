@@ -141,6 +141,7 @@
   --studio-picture-glass: rgb(16 18 22 / 76%);
   --studio-shell: light-dark(#ececef, #121214);
   --studio-canvas: light-dark(#ffffff, #1b1b1f);
+  --studio-canvas-solid: light-dark(#ffffff, #1b1b1f);
   --studio-mask-solid: #000000;
   --studio-surface: light-dark(#f8f8fa, #222227);
   --studio-surface-subtle: light-dark(#f0f0f5, #2a2a31);
@@ -374,7 +375,7 @@
   --monitor-emerald: #10b981;
   --monitor-sky: #38bdf8;
   --monitor-rose: #f43f5e;
-  --cog-cooling: light-dark(#6c56c2, #9d8df0);
+  --cog-retiring: light-dark(#6c56c2, #9d8df0);
   --cog-observation: light-dark(#bc5246, #f08a7e);
 
   /* =====================================================================
@@ -916,9 +917,11 @@
 }
 
 .app.application-browser-workspace,
+.app.application-browser-workspace[data-ambient-backdrop],
+.app.application-browser-workspace[data-ambient-backdrop][data-ambient-theme],
 :root:has(.application-browser-workspace)
   :is(.selection-actions, .reader-selection, .ui-tooltip) {
-  --studio-glass-composer: var(--studio-surface-raised);
+  --studio-glass-composer: var(--studio-popup-solid);
   --studio-exchange-overlay: var(--studio-popup-solid);
   --studio-surface-dialog: var(--studio-popup-solid);
   --studio-surface-popover: var(--studio-popup-solid);

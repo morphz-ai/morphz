@@ -66,7 +66,7 @@ const domains = [
 export type EmbeddedApplicationInstanceIds = Record<
   (typeof domains)[number]["kind"],
   string
-> & { terminal: string };
+> & { terminal: string; writing: string };
 
 function ids(binding: Binding): EmbeddedApplicationInstanceIds {
   const pair = [binding.objects, binding.scriptStudio];
@@ -82,6 +82,10 @@ function ids(binding: Binding): EmbeddedApplicationInstanceIds {
     browser: derived("browser"),
     terminal: `terminal_${createHash("sha256")
       .update(JSON.stringify([...pair, "terminal"]))
+      .digest("hex")
+      .slice(0, 32)}`,
+    writing: `writing_${createHash("sha256")
+      .update(JSON.stringify([...pair, "writing"]))
       .digest("hex")
       .slice(0, 32)}`,
   };

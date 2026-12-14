@@ -13,7 +13,6 @@ import { ThinkingButterfly } from "../../ThinkingButterfly.js";
 export function CollapsedComposerEntry({
   buttonRef,
   agentName,
-  shortcut,
   state,
   onOpen,
   allowMotion,
@@ -21,7 +20,7 @@ export function CollapsedComposerEntry({
 }: {
   buttonRef?: Ref<HTMLButtonElement>;
   agentName: string;
-  shortcut: string;
+  shortcut?: string;
   state: CollapsedComposerState;
   onOpen: () => void;
   allowMotion: boolean;
@@ -94,7 +93,6 @@ export function CollapsedComposerEntry({
           <span>向 {agentName} 输入</span>
         )}
       </span>
-      <kbd>{shortcut}</kbd>
     </Button>
   );
 }

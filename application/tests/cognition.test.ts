@@ -54,12 +54,32 @@ async function startCognitionMockRuntime(namespace: string) {
     updated_version: 1000 + idx * 3,
   }));
 
+  const retiredFrames = Array.from({ length: 12 }, (_, idx) => ({
+    id: `frame_retired_${idx + 1}`,
+    body: `(context-body (project morphz) (title "已退役的历史协议 ${idx + 1}") (summary "历史草案 ${idx + 1}"))`,
+    sources: ["msg_0"],
+    provenance: {
+      formed_principal_id: "principal-1",
+      formed_session_id: "sess_main",
+      source_principal_ids: ["principal-1"],
+      source_session_ids: ["sess_main"],
+      state: "active",
+    },
+    revision: 1,
+    created_version: 500 + idx,
+    updated_version: 600 + idx,
+  }));
+
   const protectedIds = new Set<string>(["frame_active_1", "frame_active_2"]);
-  const retiredIds = Array.from({ length: 3200 }, (_, i) => `frame_retired_${i + 1}`);
+  const retiredIds = [
+    ...retiredFrames.map((f) => f.id),
+    ...Array.from({ length: 3200 }, (_, i) => `obs_retired_${i + 1}`),
+  ];
   const relations = [
     { subject: "frame_active_1", relation: "informs", object: "frame_active_2" },
     { subject: "frame_active_3", relation: "supersedes", object: "frame_active_1" },
     { subject: "frame_active_2", relation: "qualifies", object: "frame_active_4" },
+    { subject: "frame_retired_1", relation: "supersedes", object: "frame_active_1" },
   ];
 
   // 故意构造大体积 checkpoints 以验证 Host 侧剥离过滤
@@ -164,7 +184,7 @@ async function startCognitionMockRuntime(namespace: string) {
         cognitive_clock: { tick: 77 },
         state: {
           version: currentVersion,
-          frames: activeFrames,
+          frames: [...activeFrames, ...retiredFrames],
           relations,
           retired: retiredIds,
           retiring: {
@@ -244,7 +264,7 @@ async function startCognitionMockRuntime(namespace: string) {
               source_session_ids: ["sess_main"],
             },
             body: isRetired
-              ? `(context-body (project morphz) (title "已沉淀的历史协议") (summary "早先协商的历史草案"))`
+              ? `(context-body (project morphz) (title "已退役的历史协议") (summary "早先协商的历史草案"))`
               : activeFrames[0]!.body,
           },
           {
@@ -271,7 +291,7 @@ async function startCognitionMockRuntime(namespace: string) {
               formed_session_id: "sess_main",
               source_session_ids: ["sess_main"],
             },
-            body: `(context-body (title "前期备忘录") (summary "沉淀的前序讨论"))`,
+            body: `(context-body (title "前期备忘录") (summary "退役的前序讨论"))`,
           },
         ],
         edges: [
@@ -294,7 +314,7 @@ async function startCognitionMockRuntime(namespace: string) {
               revision: 1,
               retired: true,
               score: 6.2,
-              preview: `(context-body (title "第二页沉淀条目") (detail "历史归档记录"))`,
+              preview: `(context-body (title "第二页退役条目") (detail "历史归档记录"))`,
               updated_sequence: 810,
             },
           ],
@@ -329,7 +349,7 @@ async function startCognitionMockRuntime(namespace: string) {
             revision: 1,
             retired: true,
             score: 8.5,
-            preview: `(context-body (title "前期备忘录") (summary "已沉淀历史讨论"))`,
+            preview: `(context-body (title "前期备忘录") (summary "已退役历史讨论"))`,
             updated_sequence: 720,
           },
         ],
@@ -448,7 +468,7 @@ test("cognition-graph-engine 构建 force-graph 数据、虚星召回与邻域�
       title: "演化节点",
       preview: "演化预览",
       status: "active" as const,
-      activity: "cooling" as const,
+      activity: "active" as const,
       protected: false,
       retiringReason: null,
       revision: 1,
@@ -486,7 +506,7 @@ test("cognition-graph-engine 构建 force-graph 数据、虚星召回与邻域�
     previousPositions: prev,
     recalledGhost: {
       id: "ghost_1",
-      title: "已沉淀历史节点",
+      title: "已退役历史节点",
       preview: "历史",
       neighborIds: ["n1"],
     },
@@ -570,11 +590,16 @@ test("RuntimeBridge 认知图谱有界投影、版本缓存、按需召回搜索
     assert.equal(graph1.stats.activeFrames, 30);
     assert.equal(graph1.stats.protectedFrames, 2);
     assert.equal(graph1.stats.retiringFrames, 1);
-    assert.ok(graph1.stats.coolingFrames > 0);
-    assert.equal(graph1.stats.retiredFrames, 3200);
+    assert.equal("coolingFrames" in graph1.stats, false);
+    assert.equal(graph1.stats.retiredFrames, 12);
     assert.equal(graph1.stats.messageObservations, 1);
     assert.equal(graph1.stats.otherObservations, 1);
     assert.equal(graph1.stats.totalRelations, 3);
+    assert.equal(graph1.nodes.some((n) => n.id.startsWith("frame_retired_")), false);
+    assert.equal(
+      graph1.nodes.every((n) => n.activity === "active" || n.activity === "retiring"),
+      true,
+    );
     assert.equal(graph1.stats.displayedNodes, 20);
     assert.equal(graph1.stats.truncated, true);
     assert.equal("checkpoints" in graph1, false);
@@ -631,7 +656,7 @@ test("RuntimeBridge 认知图谱有界投影、版本缓存、按需召回搜索
       1,
     );
 
-    // 4. 按需单节点 2-hop 认知解剖（含已沉淀前序来源 + 活跃后续演化）
+    // 4. 按需单节点 2-hop 认知解剖（含已退役前序来源 + 活跃后续演化）
     const detail = (await f.session().cognitionFrame({
       frameId: "frame_active_1",
       depth: 2,
@@ -647,7 +672,7 @@ test("RuntimeBridge 认知图谱有界投影、版本缓存、按需召回搜索
     assert.equal(incoming.status, "retired");
     assert.equal(incoming.relation, "supersedes");
 
-    // 5. 沉淀检索分页与 document_kind=event 过滤
+    // 5. 退役检索分页与 document_kind=event 过滤
     const page1 = (await f.session().cognitionSearch({
       query: "备忘录",
       status: "retired",

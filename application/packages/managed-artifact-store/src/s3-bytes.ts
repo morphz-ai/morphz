@@ -336,6 +336,24 @@ export class S3BlobBytes {
     );
   }
 
+  async deleteBlob(sha256: string) {
+    try {
+      await this.client.send(
+        new DeleteObjectCommand({
+          Bucket: this.location.bucket,
+          Key: this.blobKey(sha256),
+        }),
+      );
+    } catch (error) {
+      const name =
+        typeof error === "object" && error && "name" in error
+          ? String((error as { name: unknown }).name)
+          : "";
+      if (name === "NoSuchKey" || name === "NotFound") return;
+      throw error;
+    }
+  }
+
   async assertLength(sha256: string, byteLength: number) {
     const response = await this.client.send(
       new HeadObjectCommand({

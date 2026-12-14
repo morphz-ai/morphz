@@ -45,6 +45,7 @@ async function cancelledRootFixture() {
   let repeatPage = false;
   let mutation:
     "body" | "metadata" | "activation" | "command" | "delivery" | undefined;
+  let acceptedInterrupt: Record<string, unknown> | undefined;
   let upgrades = 0;
   const socketErrors: string[] = [];
   let upgradeObserver: (() => void) | undefined;
@@ -171,10 +172,20 @@ async function cancelledRootFixture() {
       if (mutation === "delivery") io.delivery.require_schema = true;
       return send(200, { event: wrong });
     }
-    if (url.pathname.includes("/messages/by-client-id/"))
-      return send(200, {
-        event: mutateRoot ? { ...accepted, topic: "chat/steering" } : accepted,
-      });
+    if (url.pathname.includes("/messages/by-client-id/")) {
+      const event = mutateRoot
+        ? { ...accepted!, topic: "chat/steering" }
+        : structuredClone(accepted!);
+      if (acceptedInterrupt) {
+        const io = (
+          event.payload.session_io as {
+            request: { activation: Record<string, unknown> };
+          }
+        ).request;
+        io.activation.interrupt_if_pending = acceptedInterrupt;
+      }
+      return send(200, { event });
+    }
     if (url.pathname.endsWith("/turns/accepted-root/thread")) {
       turnReads++;
       return send(200, {
@@ -362,6 +373,7 @@ async function cancelledRootFixture() {
         pageUntil?: number;
         repeatPage?: boolean;
         mutation?: typeof mutation;
+        acceptedInterrupt?: Record<string, unknown>;
       }) {
         cancellationThread = value.thread ?? cancellationThread;
         cancelGeneration = value.generation ?? cancelGeneration;
@@ -386,6 +398,7 @@ async function cancelledRootFixture() {
         pageUntil = value.pageUntil ?? pageUntil;
         repeatPage = value.repeatPage ?? repeatPage;
         mutation = value.mutation ?? mutation;
+        acceptedInterrupt = value.acceptedInterrupt ?? acceptedInterrupt;
       },
       hold(path: string) {
         holdPath = path;
@@ -1165,5 +1178,40 @@ test("real observer denied WebSocket retries are not new cancellation evidence o
   } finally {
     unsubscribe?.();
     await f.close();
+  }
+});
+
+test("reconcileRootCancellation normalizes omitted ConditionalInterrupt visible_reply: null while rejecting non-null mismatches", async () => {
+  for (const visibleReply of [null, { text: "mismatch" }] as const) {
+    const f = await cancelledRootFixture();
+    try {
+      const stored = f.host.store.runtimeState() as {
+        deliveries: Array<{ request: { activation: Record<string, unknown> } }>;
+      };
+      stored.deliveries[0]!.request.activation.interrupt_if_pending = {
+        client_message_id: "pending-msg",
+      };
+      f.host.store.saveRuntimeState(stored);
+      f.alter({
+        kind: "dialogue_turn",
+        acceptedInterrupt: {
+          client_message_id: "pending-msg",
+          visible_reply: visibleReply,
+        },
+      });
+      await f.run();
+      const delivery = (
+        f.host.store.runtimeState() as typeof f.baseline
+      ).deliveries[0]!;
+      assert.equal(
+        delivery.state,
+        visibleReply === null ? "merged" : "running",
+        visibleReply === null
+          ? "absent visible_reply vs Rust Option::None null must reconcile cancelled handoff to merged"
+          : "non-null visible_reply mismatch must keep running",
+      );
+    } finally {
+      await f.close();
+    }
   }
 });

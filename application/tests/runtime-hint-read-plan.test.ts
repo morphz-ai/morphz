@@ -33,5 +33,12 @@ test("usage and model reasoning do not invalidate unrelated work or authorizatio
     activity: true,
     attention: false,
   });
+  for (const terminalTopic of ["runtime/thread_terminal", "chat/thread_terminal"]) {
+    assert.deepEqual(plan(terminalTopic), {
+      history: true,
+      activity: true,
+      attention: false,
+    });
+  }
   assert.deepEqual(plan(), { history: true, activity: true, attention: true });
 });

@@ -391,7 +391,7 @@ test("剧本归属：只整理选中内容，多部剧本可加入一个项目�
   await dialog.getByLabel("新项目名称").fill(projectTitle);
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByLabel("当前剧本", { exact: true })).toHaveAttribute(
+  await expect(studio(page).getByLabel("当前剧本", { exact: true })).toHaveAttribute(
     "title",
     new RegExp(projectTitle),
   );
@@ -413,7 +413,7 @@ test("剧本归属：只整理选中内容，多部剧本可加入一个项目�
     "desk",
   );
   await page.reload();
-  await expect(page.getByLabel("当前剧本", { exact: true })).toHaveAttribute(
+  await expect(studio(page).getByLabel("当前剧本", { exact: true })).toHaveAttribute(
     "title",
     new RegExp(projectTitle),
   );
@@ -430,12 +430,12 @@ test("剧本归属：只整理选中内容，多部剧本可加入一个项目�
   await dialog.getByLabel("目标项目").selectOption(projectId);
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByLabel("当前剧本", { exact: true })).toHaveAttribute(
+  await expect(studio(page).getByLabel("当前剧本", { exact: true })).toHaveAttribute(
     "title",
     new RegExp(projectTitle),
   );
   const nav = page.getByRole("navigation", { name: "主导航" });
-  await nav.getByRole("button", { name: "内容库", exact: true }).click();
+  await nav.getByRole("button", { name: "资料", exact: true }).click();
   await page.getByLabel("内容范围", { exact: true }).selectOption("all");
   await page
     .getByRole("group", { name: "内容类型" })
@@ -446,7 +446,7 @@ test("剧本归属：只整理选中内容，多部剧本可加入一个项目�
   await page.getByLabel("内容范围", { exact: true }).selectOption(projectId);
   await expect(page.locator(".artifact-card")).toHaveCount(2);
   await button(page, "打开内容：" + p.title).click();
-  await expect(page.getByLabel("当前剧本", { exact: true })).toContainText(
+  await expect(studio(page).getByLabel("当前剧本", { exact: true })).toContainText(
     p.title,
   );
   const final = await state(page);
@@ -475,7 +475,6 @@ async function setup(page: Page) {
   await openWorkspaceDesk(page);
   const exit = button(page, "返回工作空间");
   if (await exit.isVisible()) await exit.click();
-  await button(page, "应用启动台").click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "剧本工作室 1.0.0" })
@@ -490,7 +489,7 @@ async function setup(page: Page) {
   await dialog.getByLabel("剧本名称", { exact: true }).fill(title);
   await dialog.getByRole("button", { name: "创建", exact: true }).click();
   await expect(dialog).not.toBeVisible();
-  await expect(page.getByLabel("当前剧本", { exact: true })).toContainText(
+  await expect(studio(page).getByLabel("当前剧本", { exact: true })).toContainText(
     title,
   );
   const p = (await state(page)).scriptProductions.find(
@@ -1394,7 +1393,7 @@ test("后台剧本不读取文稿；重新显示才刷新并保留草稿", async
   const original = (await production(page, script.id)).items[0]!;
   await editor(page).fill("保留这个未提交草稿");
   await expect(button(page, "保存文稿")).toBeEnabled();
-  await button(page, "应用启动台").click();
+  await openWorkspaceDesk(page);
   await expect(studio(page)).toHaveCount(0);
 
   const reads: string[] = [];
@@ -1419,7 +1418,10 @@ test("后台剧本不读取文稿；重新显示才刷新并保留草稿", async
   ).toBeVisible();
   expect(reads).toEqual([]);
 
-  await page.getByRole("tab", { name: "剧本工作室", exact: true }).click();
+  await page
+    .getByRole("region", { name: "运行中的应用", exact: true })
+    .getByRole("button", { name: "剧本工作室", exact: true })
+    .click();
   await expect(editor(page)).toHaveValue("保留这个未提交草稿");
   await expect(studio(page).locator(".script-warning")).toContainText(
     "中心已有",
@@ -2030,7 +2032,7 @@ test("剧本共用弹窗：紧凑几何、长错误保留、窄窗与键盘操�
   await name.fill(title);
   await name.press("Enter");
   await expect(dialog).toBeHidden();
-  await expect(page.getByLabel("当前剧本", { exact: true })).toContainText(
+  await expect(studio(page).getByLabel("当前剧本", { exact: true })).toContainText(
     title,
   );
   expect((await state(page)).scriptProductions.length).toBe(before + 1);
@@ -2076,7 +2078,6 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
       window.webContents.setZoomFactor(1);
     });
     await openWorkspaceDesk(page);
-    await button(page, "应用启动台").click();
     await page
       .getByRole("region", { name: "应用", exact: true })
       .getByRole("button", { name: "剧本工作室 1.0.0" })

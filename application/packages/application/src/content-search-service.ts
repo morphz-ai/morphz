@@ -10,10 +10,29 @@ import {
 import type { ObjectsStore } from "../../objects/src/store.js";
 import type {
   ApplicationProviderRoute,
+  ContentRow,
   PlatformActor,
   PlatformStore,
 } from "../../platform/src/store.js";
 import type { PlatformWorkService } from "./platform-work-service.js";
+
+export type ReaderSearchProvider = {
+  searchBookChunks(request: {
+    tenantId: string;
+    allowedBookIds: string[];
+    query: string;
+    limit?: number;
+  }): Promise<
+    Array<{
+      bookId: string;
+      bookRevision: number;
+      readingSourceId: string;
+      sectionId: string;
+      chunkIndex: number;
+      snippet: string;
+    }>
+  >;
+};
 
 type SearchDomain = {
   platform: PlatformStore;
@@ -21,6 +40,8 @@ type SearchDomain = {
   work: PlatformWorkService;
   objectsInstanceId: string;
   provider: () => ApplicationProviderRoute;
+  reader?: ReaderSearchProvider;
+  readerInstanceId?: string;
 };
 
 // PostgreSQL COLLATE C and SQLite BINARY order valid text by Unicode scalar
@@ -48,6 +69,8 @@ type BodyMatch = {
   kind: SearchHit["kind"];
   createdAt: string;
   updatedAt: string;
+  isReader?: boolean;
+  snippet?: string;
 };
 
 /** Federate two owners without putting app body text in Platform. Objects
@@ -115,6 +138,7 @@ export async function searchContent(
       appId: "morphz.objects",
       appObjectIds: candidates.map((candidate) => candidate.objectId),
       availability: "available",
+      ...(request.archived ? { archived: request.archived } : {}),
       ...(request.projectId ? { projectId: request.projectId } : {}),
       ...(request.kind ? { kind: request.kind } : {}),
       ...(request.kinds ? { kinds: request.kinds } : {}),
@@ -176,6 +200,87 @@ export async function searchContent(
     };
     if (candidates.length < 50) break;
   }
+  const searchReader = Boolean(
+    domain.reader &&
+      (!request.appIds || request.appIds.includes("morphz.reader")) &&
+      (!request.kind || request.kind === "publication") &&
+      (!request.kinds || request.kinds.includes("publication")),
+  );
+  if (searchReader && domain.reader) {
+    let readerBefore: { key: string; contentId: string } | undefined;
+    for (let pageIndex = 0; pageIndex < 10; pageIndex++) {
+      const authorizedBooks = await domain.platform.listContent(actor, {
+        appId: "morphz.reader",
+        availability: "available",
+        ...(request.archived ? { archived: request.archived } : {}),
+        ...(request.projectId ? { projectId: request.projectId } : {}),
+        sort: "created",
+        limit: 50,
+        ...(readerBefore ? { before: readerBefore } : {}),
+      });
+      if (!authorizedBooks.length) break;
+      const byBookId = new Map<string, ContentRow>();
+      for (const entry of authorizedBooks) {
+        if (
+          domain.readerInstanceId &&
+          entry.instance_id !== domain.readerInstanceId
+        )
+          continue;
+        byBookId.set(entry.app_object_id, entry);
+      }
+      if (byBookId.size) {
+        const readerHits = await domain.reader.searchBookChunks({
+          tenantId: owner.tenantId,
+          allowedBookIds: [...byBookId.keys()],
+          query: request.query,
+          limit: 50,
+        });
+        for (const hit of readerHits) {
+          const entry = byBookId.get(hit.bookId);
+          if (
+            !entry ||
+            entry.observed_version_ref !== String(hit.bookRevision) ||
+            entry.availability !== "available"
+          )
+            continue;
+          const titleMatch = terms.every((term) =>
+            entry.title.toLocaleLowerCase().includes(term),
+          );
+          if (titleMatch) {
+            if (
+              wantedTitleIds.has(entry.content_id) &&
+              !titleQuotes.has(entry.content_id)
+            )
+              titleQuotes.set(entry.content_id, hit.snippet);
+            continue;
+          }
+          if (
+            request.sort ||
+            (bodyTotal >= bodyOffset && selectedBodies.length < bodyLimit)
+          ) {
+            selectedBodies.push({
+              objectId: hit.bookId,
+              revision: hit.bookRevision,
+              titleMatch: 0,
+              catalogRevision: entry.revision,
+              contentId: entry.content_id,
+              projectId: entry.project_id,
+              title: entry.title,
+              kind: entry.kind as SearchHit["kind"],
+              createdAt: entry.created_at,
+              updatedAt: entry.updated_at,
+              isReader: true,
+              snippet: hit.snippet,
+            });
+          }
+          bodyTotal++;
+        }
+      }
+      if (authorizedBooks.length < 50) break;
+      const last = authorizedBooks.at(-1)!;
+      readerBefore = { key: last.created_at, contentId: last.content_id };
+    }
+  }
   // The route may have moved while the two independent stores were queried.
   // An exact open rechecks the app version again before attaching a quote.
   await domain.platform.authorizePersonalApplicationAtRoute(
@@ -218,26 +323,64 @@ export async function searchContent(
         // Candidates are an app-owned disposable index, never an access grant.
         // Hydrate only this page from the exact immutable original and recheck the
         // live catalog after reading it; a changed page must be searched again.
+        if (row.isReader) {
+          const current = await domain.platform.content(actor, row.contentId);
+          if (
+            current.revision !== row.catalogRevision ||
+            current.app_object_id !== row.objectId ||
+            (domain.readerInstanceId &&
+              current.instance_id !== domain.readerInstanceId) ||
+            current.observed_version_ref !== String(row.revision) ||
+            current.title !== row.title ||
+            current.project_id !== row.projectId ||
+            current.kind !== row.kind ||
+            current.availability !== "available"
+          )
+            throw new DomainError("conflict", "内容已变化，请重新搜索。");
+          const projectTitle = projectTitles.get(row.projectId)!;
+          const bodyTerms = terms.filter(
+            (term) => !row.title.toLocaleLowerCase().includes(term),
+          );
+          bodyHits[index] = {
+            artifactId: row.contentId,
+            projectId: row.projectId,
+            projectTitle,
+            title: row.title,
+            kind: row.kind,
+            revision: row.revision,
+            ...searchExcerpt(
+              row.snippet ?? "",
+              bodyTerms.length ? bodyTerms : terms,
+            ),
+            matchedIn:
+              request.includeTitles && row.titleMatch ? "title" : "content",
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+            archivedAt: current.archived_at ?? null,
+            source: null,
+          };
+          continue;
+        }
         const original = await domain.objects.readObject({
           credential: actor.credential,
           objectId: row.objectId,
           revision: row.revision,
         });
-        const current = await domain.platform.content(actor, row.contentId);
+        const rechecked = await domain.platform.content(actor, row.contentId);
         if (
           original.headRevision !== row.revision ||
           original.revision !== row.revision ||
           original.title !== row.title ||
           original.projectId !== row.projectId ||
           original.observedVersionRef !== String(row.revision) ||
-          current.revision !== row.catalogRevision ||
-          current.app_object_id !== row.objectId ||
-          current.instance_id !== domain.objectsInstanceId ||
-          current.observed_version_ref !== String(row.revision) ||
-          current.title !== row.title ||
-          current.project_id !== row.projectId ||
-          current.kind !== row.kind ||
-          current.availability !== "available"
+          rechecked.revision !== row.catalogRevision ||
+          rechecked.app_object_id !== row.objectId ||
+          rechecked.instance_id !== domain.objectsInstanceId ||
+          rechecked.observed_version_ref !== String(row.revision) ||
+          rechecked.title !== row.title ||
+          rechecked.project_id !== row.projectId ||
+          rechecked.kind !== row.kind ||
+          rechecked.availability !== "available"
         )
           throw new DomainError("conflict", "内容已变化，请重新搜索。");
         const projectTitle = projectTitles.get(row.projectId)!;
@@ -259,6 +402,7 @@ export async function searchContent(
             request.includeTitles && row.titleMatch ? "title" : "content",
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
+          archivedAt: rechecked.archived_at ?? null,
           source: null,
         };
       }

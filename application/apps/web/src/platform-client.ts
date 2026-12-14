@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  WORK_RELATION_REASON_MAX,
+  workRelationKindSchema,
+  type WorkRelationKind,
+} from "../../../packages/core/src/work-relations.js";
 import { executionFilesSchema } from "../../../packages/core/src/execution-files.js";
 import type { DocumentRevisionBody } from "../../../packages/core/src/document-edits.js";
 import {
@@ -119,6 +124,9 @@ export const platformProjectSchema = z.object({
   ownerPrincipalId: id.nullable(),
   memberPrincipalIds: z.array(id),
   title: z.string(),
+  description: z.string().nullable().optional(),
+  instructions: z.string().nullable().optional(),
+  contextMode: z.enum(["shared", "isolated"]).optional(),
   revision: z.number().int().positive(),
   createdAt: isoTime,
   updatedAt: isoTime,
@@ -126,6 +134,24 @@ export const platformProjectSchema = z.object({
   deletedAt: isoTime.nullable(),
 });
 export type PlatformProject = z.infer<typeof platformProjectSchema>;
+export const platformProjectAppLinkSchema = z.object({
+  id,
+  projectId: id,
+  appId: z.string().min(1).max(100),
+  instanceId: id,
+  resourceId: z.string().min(1).max(200),
+  resourceKind: z.string().min(1).max(80),
+  title: z.string(),
+  summary: z.string().nullable(),
+  revision: z.number().int().positive(),
+  createdByPrincipalId: id,
+  createdByActantId: id,
+  createdAt: isoTime,
+  updatedAt: isoTime,
+});
+export type PlatformProjectAppLink = z.infer<
+  typeof platformProjectAppLinkSchema
+>;
 export const platformProjectUnderstandingSchema = z.object({
   projectId: id,
   revision: z.number().int().positive(),
@@ -267,6 +293,18 @@ export const platformContentSchema = z.object({
   observedVersionRef: z.string().nullable(),
   availability: z.string(),
   revision: z.number().int().positive(),
+  archivedAt: isoTime.nullable().optional(),
+  pinnedAt: isoTime.nullable().optional(),
+  starredAt: isoTime.nullable().optional(),
+  authorKind: z.enum(["human", "agent", "imported"]).optional(),
+  sourceTaskId: id.nullable().optional(),
+  sourceAppId: z
+    .string()
+    .regex(/^[a-z][a-z0-9.-]{2,80}$/)
+    .nullable()
+    .optional(),
+  previewExcerpt: z.string().nullable().optional(),
+  byteLength: z.number().int().nonnegative().optional(),
   createdAt: isoTime,
   updatedAt: isoTime,
 });
@@ -282,6 +320,7 @@ export const platformContentDeliverySchema = z.object({
   appObjectId: id,
   kind: z.string(),
   title: z.string(),
+  availability: z.string().optional(),
   versionRef: z.string().min(1),
   committedAt: isoTime,
 });
@@ -328,6 +367,28 @@ export const platformConversationSchema = z.object({
 });
 export type PlatformConversation = z.infer<typeof platformConversationSchema>;
 
+export const platformProjectOverviewSchema = z.object({
+  project: platformProjectSchema,
+  understanding: platformProjectUnderstandingSchema.nullable(),
+  taskCounts: z.object({
+    total: z.number().int().nonnegative(),
+    open: z.number().int().nonnegative(),
+    active: z.number().int().nonnegative(),
+    waiting: z.number().int().nonnegative(),
+    reviewReady: z.number().int().nonnegative(),
+    completed: z.number().int().nonnegative(),
+  }),
+  focusTasks: z.array(platformTaskSchema),
+  recentConversations: z.array(platformConversationSchema),
+  appLinks: z.array(platformProjectAppLinkSchema),
+  recentContent: z.array(platformContentSchema),
+  contentTotal: z.number().int().nonnegative(),
+  appLinkTotal: z.number().int().nonnegative(),
+});
+export type PlatformProjectOverview = z.infer<
+  typeof platformProjectOverviewSchema
+>;
+
 export const platformHistorySchema = z.object({
   inputs: z.array(
     z.object({
@@ -371,7 +432,55 @@ export type TaskCursor = { orderRank: number; taskId: string };
 type TaskResponseCursor = { createdAt: string; responseId: string };
 export type ContentCursor = { key: string; contentId: string };
 type ContentDeliveryCursor = { committedAt: string; commandId: string };
-export type ContentSort = "updated" | "created" | "title";
+export type ContentSort =
+  | "updated"
+  | "created"
+  | "title"
+  | "archived"
+  | "size";
+
+/** Matches PlatformStore.listContent v18 keyset seek cursors exactly. */
+export function contentCursorFor(
+  entry: PlatformContent,
+  options: {
+    sort?: ContentSort;
+    archived?: "exclude" | "only" | "all";
+    pinnedOnly?: boolean;
+    starredOnly?: boolean;
+  } = {},
+): ContentCursor {
+  const sort = options.sort ?? "updated";
+  const archived = options.archived ?? "exclude";
+  const pinnedOnly = !!options.pinnedOnly;
+  const starredOnly = !!options.starredOnly;
+  let key: string;
+  if (sort === "updated" && archived === "exclude" && !pinnedOnly && !starredOnly) {
+    key = entry.pinnedAt
+      ? `pinned:${entry.pinnedAt}|${entry.updatedAt}`
+      : entry.updatedAt;
+  } else if (sort === "size") {
+    const timeKey =
+      archived === "only"
+        ? (entry.archivedAt ?? entry.updatedAt)
+        : entry.updatedAt;
+    key = `${entry.byteLength ?? 0}|${timeKey}`;
+  } else if (sort === "archived") {
+    key = entry.archivedAt ?? entry.updatedAt;
+  } else if (sort === "updated" && starredOnly) {
+    key = entry.starredAt
+      ? `starred:${entry.starredAt}|${entry.updatedAt}`
+      : `starred:${entry.updatedAt}|${entry.updatedAt}`;
+  } else if (sort === "updated" && pinnedOnly) {
+    key = entry.pinnedAt ?? entry.updatedAt;
+  } else if (sort === "title") {
+    key = entry.title;
+  } else if (sort === "created") {
+    key = entry.createdAt;
+  } else {
+    key = entry.updatedAt;
+  }
+  return { key, contentId: entry.id };
+}
 export const platformContentCountSchema = z.object({
   projectId: id,
   count: z.number().int().nonnegative(),
@@ -382,9 +491,54 @@ export const platformWorkRelationSchema = z.object({
   id,
   fromId: id,
   toId: id,
-  type: z.enum(["references", "uses", "produces"]),
+  type: workRelationKindSchema,
+  reason: z.string().nullable().optional(),
 });
 export type PlatformWorkRelation = z.infer<typeof platformWorkRelationSchema>;
+export const platformContentGraphNodeSchema = z.object({
+  id,
+  projectId: id,
+  kind: z.string().min(1).max(80),
+  appId: z.string().min(1).max(200),
+  sourceAppId: z.string().min(1).max(200).optional(),
+  title: z.string(),
+  previewExcerpt: z.string().optional(),
+  revision: z.number().int().positive(),
+  updatedAt: z.string(),
+  archived: z.boolean(),
+  starred: z.boolean(),
+  pinned: z.boolean(),
+  inScope: z.boolean(),
+  degree: z.number().int().nonnegative(),
+});
+export type PlatformContentGraphNode = z.infer<
+  typeof platformContentGraphNodeSchema
+>;
+export const platformContentGraphEdgeSchema = z.object({
+  id,
+  fromId: id,
+  toId: id,
+  type: workRelationKindSchema,
+  reason: z.string().nullable().optional(),
+  createdByActantId: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type PlatformContentGraphEdge = z.infer<
+  typeof platformContentGraphEdgeSchema
+>;
+export const platformContentGraphSchema = z.object({
+  nodes: z.array(platformContentGraphNodeSchema),
+  edges: z.array(platformContentGraphEdgeSchema),
+  stats: z.object({
+    displayedNodes: z.number().int().nonnegative(),
+    displayedEdges: z.number().int().nonnegative(),
+    displayedPairs: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+    scopeProjectId: id.nullable(),
+  }),
+});
+export type PlatformContentGraph = z.infer<typeof platformContentGraphSchema>;
 export type ConversationCursor = { updatedAt: string; conversationId: string };
 
 /** Drain a bounded directory query without silently hiding a later page.
@@ -895,6 +1049,68 @@ export class PlatformClient {
     );
   }
 
+  async projectOverview(
+    projectId: string,
+    signal?: AbortSignal,
+  ): Promise<PlatformProjectOverview> {
+    return platformProjectOverviewSchema.parse(
+      await this.call("projects.overview", { projectId }, signal),
+    );
+  }
+
+  async projectAppLinks(
+    projectId: string,
+    options: {
+      appId?: string;
+      limit?: number;
+      after?: { updatedAt: string; linkId: string };
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<PlatformProjectAppLink[]> {
+    return z
+      .array(platformProjectAppLinkSchema)
+      .parse(
+        await this.call(
+          "projects.app-links.list",
+          { projectId, ...options },
+          signal,
+        ),
+      );
+  }
+
+  async upsertProjectAppLink(request: {
+    commandId: string;
+    linkId: string;
+    projectId: string;
+    appId: string;
+    instanceId?: string;
+    resourceId: string;
+    resourceKind: string;
+    title: string;
+    summary?: string | null;
+  }): Promise<PlatformProjectAppLink> {
+    return platformProjectAppLinkSchema.parse(
+      await this.call("projects.app-links.upsert", request),
+    );
+  }
+
+  async removeProjectAppLink(request: {
+    commandId: string;
+    linkId?: string;
+    projectId?: string;
+    appId?: string;
+    instanceId?: string;
+    resourceId?: string;
+  }): Promise<{ linkId: string; projectId: string; deletedAt: string }> {
+    return z
+      .object({
+        linkId: id,
+        projectId: id,
+        deletedAt: isoTime,
+      })
+      .parse(await this.call("projects.app-links.remove", request));
+  }
+
   async projectUnderstanding(
     projectId: string,
     revision?: number,
@@ -911,9 +1127,43 @@ export class PlatformClient {
       );
   }
 
-  async createProject(title: string, commandId: string, projectId: string) {
+  async createProject(
+    title: string,
+    commandId: string,
+    projectId: string,
+    options: {
+      description?: string | null;
+      instructions?: string | null;
+      contextMode?: "shared" | "isolated";
+    } = {},
+  ) {
     return id.parse(
-      await this.call("projects.create", { title, commandId, projectId }),
+      await this.call("projects.create", {
+        title,
+        commandId,
+        projectId,
+        ...(options.description !== undefined
+          ? { description: options.description }
+          : {}),
+        ...(options.instructions !== undefined
+          ? { instructions: options.instructions }
+          : {}),
+        ...(options.contextMode !== undefined
+          ? { contextMode: options.contextMode }
+          : {}),
+      }),
+    );
+  }
+
+  async updateProject(request: {
+    projectId: string;
+    expectedRevision: number;
+    description?: string | null;
+    instructions?: string | null;
+    commandId: string;
+  }) {
+    return platformProjectSchema.parse(
+      await this.call("projects.update", request),
     );
   }
 
@@ -1355,9 +1605,14 @@ export class PlatformClient {
       appObjectIds?: string[];
       appId?: string;
       appIds?: string[];
+      sourceAppId?: string;
       kind?: string;
       kinds?: string[];
       availability?: string;
+      archived?: "exclude" | "only" | "all";
+      includeDeleted?: boolean;
+      pinnedOnly?: boolean;
+      starredOnly?: boolean;
       query?: string;
       sort?: ContentSort;
       limit?: number;
@@ -1373,9 +1628,13 @@ export class PlatformClient {
       options.appObjectIds === undefined &&
       options.appId === undefined &&
       options.appIds === undefined &&
+      options.sourceAppId === undefined &&
       options.kind === undefined &&
       options.kinds === undefined &&
       options.availability === undefined &&
+      options.archived === undefined &&
+      options.pinnedOnly === undefined &&
+      options.starredOnly === undefined &&
       options.query === undefined &&
       options.sort === undefined &&
       options.before === undefined &&
@@ -1383,10 +1642,9 @@ export class PlatformClient {
     ) {
       const prefilled = this.startupPrefill.headContents;
       this.startupPrefill.headContents = undefined;
-      return page(prefilled, limit, (entry) => ({
-        key: entry.updatedAt,
-        contentId: entry.id,
-      }));
+      return page(prefilled, limit, (entry) =>
+        contentCursorFor(entry, options),
+      );
     }
     // Coalesce invalidations at the owning view, not independently authorized
     // reads here: a later request may follow a commit or access change.
@@ -1394,21 +1652,17 @@ export class PlatformClient {
       .array(platformContentSchema)
       .max(limit)
       .parse(await this.call("content.list", { ...options, limit }, signal));
-    return page(items, limit, (entry) => ({
-      key:
-        options.sort === "title"
-          ? entry.title
-          : options.sort === "created"
-            ? entry.createdAt
-            : entry.updatedAt,
-      contentId: entry.id,
-    }));
+    return page(items, limit, (entry) => contentCursorFor(entry, options));
   }
 
   /** Hydrate explicit references without scanning an unrelated directory.
    * The SQL filter retains the same live membership and tenant checks as
    * content.list. Unknown or revoked IDs are simply absent. */
-  async contentByIds(contentIds: readonly string[], signal?: AbortSignal) {
+  async contentByIds(
+    contentIds: readonly string[],
+    signal?: AbortSignal,
+    options: { includeDeleted?: boolean; archived?: "exclude" | "only" | "all" } = {},
+  ) {
     const unique = [...new Set(contentIds)];
     if (unique.length > 200)
       throw new Error("单次读取的内容引用过多，请缩小范围。");
@@ -1416,7 +1670,12 @@ export class PlatformClient {
     for (let offset = 0; offset < unique.length; offset += 50) {
       const ids = unique.slice(offset, offset + 50);
       const page = await this.content(
-        { contentIds: ids, limit: ids.length },
+        {
+          contentIds: ids,
+          limit: ids.length,
+          ...(options.archived ? { archived: options.archived } : {}),
+          ...(options.includeDeleted ? { includeDeleted: true } : {}),
+        },
         signal,
       );
       for (const entry of page.items) found.set(entry.id, entry);
@@ -1498,9 +1757,20 @@ export class PlatformClient {
     return found;
   }
 
-  async getContent(contentId: string, signal?: AbortSignal) {
+  async getContent(
+    contentId: string,
+    signal?: AbortSignal,
+    options: { includeDeleted?: boolean } = {},
+  ) {
     return platformContentSchema.parse(
-      await this.call("content.get", { contentId }, signal),
+      await this.call(
+        "content.get",
+        {
+          contentId,
+          ...(options.includeDeleted ? { includeDeleted: true } : {}),
+        },
+        signal,
+      ),
     );
   }
 
@@ -1511,9 +1781,14 @@ export class PlatformClient {
       appObjectIds?: string[];
       appId?: string;
       appIds?: string[];
+      sourceAppId?: string;
       kind?: string;
       kinds?: string[];
       availability?: string;
+      archived?: "exclude" | "only" | "all";
+      includeDeleted?: boolean;
+      pinnedOnly?: boolean;
+      starredOnly?: boolean;
       query?: string;
     } = {},
     signal?: AbortSignal,
@@ -1524,9 +1799,13 @@ export class PlatformClient {
       options.appObjectIds === undefined &&
       options.appId === undefined &&
       options.appIds === undefined &&
+      options.sourceAppId === undefined &&
       options.kind === undefined &&
       options.kinds === undefined &&
       options.availability === undefined &&
+      options.archived === undefined &&
+      options.pinnedOnly === undefined &&
+      options.starredOnly === undefined &&
       options.query === undefined &&
       this.startupPrefill?.contentCounts
     ) {
@@ -1567,13 +1846,180 @@ export class PlatformClient {
     return this.call("content.move-new-project", input);
   }
 
+  async archiveContent(input: {
+    commandId: string;
+    contentId: string;
+    expectedRevision: number;
+    confirmProtected?: boolean;
+  }) {
+    return z
+      .object({
+        contentId: id,
+        revision: z.number().int().positive(),
+        archivedAt: isoTime,
+      })
+      .parse(await this.call("content.archive", input));
+  }
+
+  async unarchiveContent(input: {
+    commandId: string;
+    contentId: string;
+    expectedRevision: number;
+  }) {
+    return z
+      .object({
+        contentId: id,
+        revision: z.number().int().positive(),
+      })
+      .parse(await this.call("content.unarchive", input));
+  }
+
+  async pinContent(input: {
+    commandId: string;
+    contentId: string;
+    expectedRevision: number;
+    pinned: boolean;
+  }) {
+    return z
+      .object({
+        contentId: id,
+        revision: z.number().int().positive(),
+        pinnedAt: isoTime.nullable(),
+      })
+      .parse(await this.call("content.pin", input));
+  }
+
+  async starContent(input: {
+    commandId: string;
+    contentId: string;
+    expectedRevision: number;
+    starred: boolean;
+  }) {
+    return z
+      .object({
+        contentId: id,
+        revision: z.number().int().positive(),
+        starredAt: isoTime.nullable(),
+      })
+      .parse(await this.call("content.star", input));
+  }
+
+  async purgeContent(input: {
+    commandId: string;
+    contentId: string;
+    expectedRevision: number;
+  }) {
+    return z
+      .object({
+        contentId: id,
+        revision: z.number().int().positive(),
+        freedBytes: z.number().int().nonnegative(),
+        tombstoneRetained: z.boolean(),
+      })
+      .parse(await this.call("content.purge", input));
+  }
+
+  async storageCandidates(
+    options: {
+      projectId?: string;
+      minBytes?: number;
+      olderThanIso?: string;
+      maxExcerptChars?: number;
+      limit?: number;
+      before?: ContentCursor;
+    } = {},
+    signal?: AbortSignal,
+  ) {
+    return z
+      .object({
+        items: z.array(platformContentSchema),
+        totalBytes: z.number().int().nonnegative(),
+      })
+      .parse(await this.call("content.storage-candidates", options, signal));
+  }
+
+  async importAttachment(input: {
+    commandId: string;
+    projectId: string;
+    conversationId: string;
+    inputId: string;
+    assetId: string;
+    title?: string;
+  }) {
+    return z
+      .object({
+        contentId: id,
+        appId: id,
+        kind: z.string(),
+        projectId: id,
+        versionRef: z.string(),
+        title: z.string(),
+      })
+      .parse(await this.call("content.import-attachment", input));
+  }
+
   async linkWork(input: {
     commandId: string;
     fromId: string;
     toId: string;
-    kind: "references" | "uses" | "produces";
+    kind: WorkRelationKind;
+    reason?: string | null;
   }) {
     return id.parse(await this.call("work.link", input));
+  }
+
+  async updateWorkRelation(input: {
+    commandId: string;
+    relationId: string;
+    kind?: WorkRelationKind;
+    reason?: string | null;
+  }) {
+    return platformWorkRelationSchema
+      .extend({ updatedAt: z.string() })
+      .parse(await this.call("work.update-relation", input));
+  }
+
+  async unlinkWork(input: { commandId: string; relationId: string }) {
+    return id.parse(await this.call("work.unlink", input));
+  }
+
+  async contentGraph(
+    options: {
+      projectId?: string;
+      kinds?: WorkRelationKind[];
+      includeIsolated?: boolean;
+      includeArchived?: boolean;
+      focusContentId?: string;
+      limit?: number;
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<PlatformContentGraph> {
+    const parsed = platformContentGraphSchema.parse(
+      await this.call(
+        "content.graph",
+        {
+          ...(options.projectId ? { projectId: options.projectId } : {}),
+          ...(options.kinds?.length ? { kinds: options.kinds } : {}),
+          ...(options.includeIsolated !== undefined
+            ? { includeIsolated: options.includeIsolated }
+            : {}),
+          ...(options.includeArchived !== undefined
+            ? { includeArchived: options.includeArchived }
+            : {}),
+          ...(options.focusContentId
+            ? { focusContentId: options.focusContentId }
+            : {}),
+          ...(options.limit !== undefined ? { limit: options.limit } : {}),
+        },
+        signal,
+      ),
+    );
+    for (const e of parsed.edges) {
+      if (e.reason && e.reason.length > WORK_RELATION_REASON_MAX) {
+        e.reason = e.reason.slice(0, WORK_RELATION_REASON_MAX);
+      }
+    }
+    return parsed;
   }
 
   async workRelations(
@@ -1672,6 +2118,7 @@ export class PlatformClient {
     projectId: string;
     title: string;
     markdown: string;
+    sourceAppId?: string;
   }) {
     return this.call("documents.create", input);
   }
@@ -1682,6 +2129,7 @@ export class PlatformClient {
     projectId: string;
     relativePath: string;
     text: string;
+    sourceAppId?: string;
   }) {
     return this.call("documents.import", input);
   }

@@ -86,21 +86,21 @@ test("内容目录正文搜索恢复：首屏外产物、原文摘要、类型/�
   await expect(result).toHaveCount(0);
   await list.getByRole("textbox", { name: "搜索内容" }).fill(query);
   await expect(result).toBeVisible();
-  await expect(list).toContainText("1 项内容");
+  await expect(list).toContainText("2 项资料");
   await expect(result.locator(".content-match")).toContainText(query);
-  await expect(list).not.toContainText(`TEST 人工正文 ${suffix}`);
+  await expect(list).toContainText(`TEST 人工正文 ${suffix}`);
   await list.getByRole("button", { name: "卡片视图" }).click();
   await expect(result.locator(".content-match")).toContainText(query);
   await list.getByRole("button", { name: "剧本", exact: true }).click();
   await expect(result).toHaveCount(0);
-  await expect(list).toContainText("0 项内容");
+  await expect(list).toContainText("0 项资料");
   await list.getByRole("button", { name: "全部", exact: true }).click();
   await expect(result).toBeVisible();
   await list
     .getByRole("combobox", { name: "内容范围" })
     .selectOption(otherProjectId);
   await expect(result).toHaveCount(0);
-  await expect(list).toContainText("0 项内容");
+  await expect(list).toContainText("0 项资料");
   await list
     .getByRole("combobox", { name: "内容范围" })
     .selectOption(projectId);

@@ -271,8 +271,8 @@ class DesktopBrowser {
       c.state.granted = true;
   }
   stopAction(c) {
-    c.paused = true;
-    this.invalidate(c);
+    c.paused = false;
+    this.invalidate(c, true);
   }
   async open(target) {
     const artifactId = typeof target === "string" ? target : null;

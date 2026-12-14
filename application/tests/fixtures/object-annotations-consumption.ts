@@ -26,9 +26,11 @@ import {
   isJsxSelfClosingElement,
   isNamedImports,
   isObjectBindingPattern,
+  isObjectLiteralExpression,
   isParenthesizedExpression,
   isPostfixUnaryExpression,
   isPrefixUnaryExpression,
+  isPropertyAssignment,
   isShorthandPropertyAssignment,
   isStringLiteral,
   isVariableDeclaration,
@@ -1203,20 +1205,20 @@ export function verifyCurrentObjectAnnotationsConsumption(
       1,
       "real imported annotation symbol, not local shadow",
     );
-  const panelImport = annotationImported(
+  const sidebarImport = annotationImported(
     app,
-    featureModule,
-    "ObjectAnnotationsPanel",
+    "./SubjectSidebar.js",
+    "SubjectSidebar",
   );
-  const panels = app.nodes
+  const sidebars = app.nodes
     .filter(isJsxSelfClosingElement)
     .filter(
       (node) =>
         app.symbols.get(annotationLocal(app, node.tagName)) ===
-        app.symbols.get(panelImport),
+        app.symbols.get(sidebarImport),
     );
   assert.equal(
-    panels.length,
+    sidebars.length,
     1,
     "real imported annotation symbol, not local shadow",
   );
@@ -1304,41 +1306,62 @@ export function verifyCurrentObjectAnnotationsConsumption(
       projection.end < context.pos,
     "original annotation projection after startup and before context",
   );
-  const panel = panels[0]!;
-  const oldPanel = caller.nodes.filter(isJsxSelfClosingElement)[0]!;
-  annotationSame(
-    app,
-    panel,
-    caller,
-    oldPanel,
+  const sidebar = sidebars[0]!;
+  const annotationsProp = sidebar.attributes.properties.find(
+    (node) =>
+      isJsxAttribute(node) &&
+      (node.name.getText() === "annotations" ||
+        node.name.getText() === "contributions" ||
+        node.name.getText() === "contribution"),
+  );
+  assert.ok(
+    annotationsProp &&
+      isJsxAttribute(annotationsProp) &&
+      annotationsProp.initializer &&
+      isJsxExpression(annotationsProp.initializer) &&
+      annotationsProp.initializer.expression,
     "complete original annotation props and captured render authorName",
   );
-  const paren = panel.parent;
+  const objectAnnotationsProp = app.nodes
+    .filter(
+      (node) =>
+        node.pos >= annotationsProp.initializer!.pos &&
+        node.end <= annotationsProp.initializer!.end,
+    )
+    .find(
+      (node): node is import("typescript/unstable/ast").PropertyAssignment =>
+        isPropertyAssignment(node) && node.name.getText() === "objectAnnotations",
+    );
   assert.ok(
-    isParenthesizedExpression(paren) &&
-      isBinaryExpression(paren.parent) &&
-      paren.parent.operatorToken.kind === SyntaxKind.AmpersandAmpersandToken &&
-      paren.parent.left.getText() === "collaborationVisible",
-    "original annotation visibility guard",
+    objectAnnotationsProp &&
+      isObjectLiteralExpression(objectAnnotationsProp.initializer),
+    "complete original annotation props and captured render authorName",
+  );
+  const propMap = new Map(
+    objectAnnotationsProp.initializer.properties
+      .filter(isPropertyAssignment)
+      .map((p) => [p.name.getText(), p.initializer] as const),
+  );
+  assert.equal(
+    propMap.get("result")?.getText(),
+    "annotationResult",
+    "complete original annotation props and captured render authorName",
+  );
+  assert.equal(
+    propMap.get("items")?.getText(),
+    "annotations",
+    "complete original annotation props and captured render authorName",
   );
   const actor = annotationImported(app, "./client.js", "actorName");
-  const author = panel.attributes.properties.find(
-    (node) => isJsxAttribute(node) && node.name.getText() === "authorName",
-  );
+  const authorInit = propMap.get("authorName");
   assert.ok(
-    author &&
-      isJsxAttribute(author) &&
-      author.initializer &&
-      isJsxExpression(author.initializer) &&
-      author.initializer.expression &&
-      isArrowFunction(author.initializer.expression) &&
-      isCallExpression(author.initializer.expression.body),
+    authorInit &&
+      isArrowFunction(authorInit) &&
+      isCallExpression(authorInit.body),
     "original render annotation author closure",
   );
   assert.equal(
-    app.symbols.get(
-      annotationLocal(app, author.initializer.expression.body.expression),
-    ),
+    app.symbols.get(annotationLocal(app, authorInit.body.expression)),
     app.symbols.get(actor),
     "real captured render actorName binding",
   );
@@ -1353,7 +1376,7 @@ export function verifyCurrentObjectAnnotationsConsumption(
     "original render annotation author workspace capture",
   );
   assert.equal(
-    app.symbols.get(author.initializer.expression.body.arguments[0]!),
+    app.symbols.get(authorInit.body.arguments[0]!),
     app.symbols.get(state[0]!.name),
     "author reads original render workspace, not latest projection",
   );

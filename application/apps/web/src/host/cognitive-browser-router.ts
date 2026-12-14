@@ -5,6 +5,7 @@ import {
   type BrowserContext,
   type BrowserRequest,
   type BrowserHostErrorCode,
+  type BrowserResultMap,
 } from "../../../../packages/cognitive-app-sdk/src/browser-wire.js";
 import { canonicalJsonBytes } from "../../../../packages/cognitive-app-sdk/src/domain-wire.js";
 import type { OperationResourceReference } from "../../../../packages/cognitive-app-sdk/src/protocol.js";
@@ -40,6 +41,17 @@ export interface CognitiveBrowserRouterPorts {
     },
     signal: AbortSignal,
   ): Promise<{ prepared: true }>;
+  bindProject?(
+    request: {
+      source: CognitiveAppViewUi;
+      appObjectId: string;
+      title: string;
+      kind?: string;
+      summary?: string;
+      currentProjectId?: string | null;
+    },
+    signal: AbortSignal,
+  ): Promise<BrowserResultMap["bindProject"]>;
 }
 class RouterError extends Error {
   constructor(readonly code: BrowserHostErrorCode) {
@@ -267,6 +279,25 @@ export function createCognitiveBrowserRouter(
               state: request.state,
             },
           });
+          break;
+        }
+        case "bindProject": {
+          if (!ports.bindProject) throw new RouterError("unavailable");
+          result = await ports.bindProject(
+            structuredClone({
+              source,
+              appObjectId: request.appObjectId,
+              title: request.title,
+              ...(request.kind ? { kind: request.kind } : {}),
+              ...(request.summary !== undefined
+                ? { summary: request.summary }
+                : {}),
+              ...(request.currentProjectId !== undefined
+                ? { currentProjectId: request.currentProjectId }
+                : {}),
+            }),
+            signal,
+          );
           break;
         }
       }

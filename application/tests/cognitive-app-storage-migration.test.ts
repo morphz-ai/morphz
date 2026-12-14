@@ -204,7 +204,7 @@ async function seedLegacy(q: TestQuery) {
     [now, now],
   );
   await q.all(
-    "INSERT INTO content_entries VALUES('tenant-a','content-original','example.notes','instance-original','原件 opaque / id','project-a','note','原目录','版本 opaque / 7',?,'available',9,?,?,NULL)",
+    "INSERT INTO content_entries(tenant_id,content_id,app_id,instance_id,app_object_id,project_id,kind,title,observed_version_ref,observed_at,availability,revision,created_at,updated_at,deleted_at) VALUES('tenant-a','content-original','example.notes','instance-original','原件 opaque / id','project-a','note','原目录','版本 opaque / 7',?,'available',9,?,?,NULL)",
     [now, now, now],
   );
 }
@@ -297,6 +297,38 @@ async function snapshot(q: TestQuery) {
     result.push([table, await q.all(`SELECT * FROM ${table} ORDER BY 1,2`)]);
   return result;
 }
+function upgradedSnapshot(before: Array<[string, Row[]]>) {
+  return before.map(([table, rows]) =>
+    table === "projects"
+      ? [
+          table,
+          rows.map((row) =>
+            Object.assign(Object.create(Object.getPrototypeOf(row)), row, {
+              description: null,
+              instructions: null,
+              context_mode: "shared",
+            }),
+          ),
+        ]
+      : table === "content_entries"
+        ? [
+            table,
+            rows.map((row) =>
+              Object.assign(Object.create(Object.getPrototypeOf(row)), row, {
+                archived_at: null,
+                pinned_at: null,
+                starred_at: null,
+                author_kind: "human",
+                source_task_id: null,
+                preview_excerpt: null,
+                byte_length: 0,
+                source_app_id: null,
+              }),
+            ),
+          ]
+        : [table, rows],
+  );
+}
 async function current(h: Harness) {
   const store = await h.open();
   await store.close();
@@ -317,7 +349,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
     skip: backend === "postgres" && !process.env.MORPHZ_TEST_POSTGRES_URL,
   };
   test(
-    `cognitive ${backend} fresh initialization is v16 and concurrent-safe`,
+    `cognitive ${backend} fresh initialization is v18 and concurrent-safe`,
     options,
     async () => {
       await isolated(backend, async (h) => {
@@ -327,7 +359,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           "SELECT version,schema_sha256 FROM platform_schema_version",
         );
         assert.equal(rows.length, 1);
-        assert.equal(Number(rows[0]!.version), 16);
+        assert.equal(Number(rows[0]!.version), 22);
         assert.equal(rows[0]!.schema_sha256, schemaHash(platformSchemaSql));
         for (const table of cognitiveTables)
           assert.equal((await h.q.all(`SELECT * FROM ${table}`)).length, 0);
@@ -336,7 +368,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
   );
   for (const version of [9, 10] as const)
     test(
-      `cognitive ${backend} v${version} upgrades to v16 preserving exact originals and reopens`,
+      `cognitive ${backend} v${version} upgrades to v18 preserving exact originals and reopens`,
       options,
       async () => {
         await isolated(backend, async (h) => {
@@ -356,14 +388,15 @@ for (const backend of ["sqlite", "postgres"] as const) {
               ? await h.q.all("SELECT * FROM profile_avatar_versions")
               : [];
           const before = await snapshot(h.q);
+          const expectedAfterUpgrade = upgradedSnapshot(before);
           for (let attempt = 0; attempt < 2; attempt++) {
             const stores = await Promise.all([h.open(), h.open()]);
             for (const store of stores) await store.close();
-            assert.deepEqual(await snapshot(h.q), before);
+            assert.deepEqual(await snapshot(h.q), expectedAfterUpgrade);
             const rows = await h.q.all(
               "SELECT version,schema_sha256 FROM platform_schema_version",
             );
-            assert.equal(Number(rows[0]!.version), 16);
+            assert.equal(Number(rows[0]!.version), 22);
             assert.equal(rows[0]!.schema_sha256, schemaHash(platformSchemaSql));
             assert.deepEqual(
               await h.q.all("SELECT * FROM profile_avatar_versions"),
@@ -386,7 +419,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         await h.q.all(
           "UPDATE cognitive_app_grants SET state='disabled' WHERE principal_id='bob'",
         );
-        const before = await snapshot(h.q);
+        const before = upgradedSnapshot(await snapshot(h.q));
         const grants = await h.q.all(
           "SELECT * FROM cognitive_app_grants ORDER BY principal_id",
         );
@@ -423,7 +456,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
               (await h.q.all("SELECT version FROM platform_schema_version"))[0]!
                 .version,
             ),
-            16,
+            22,
           );
         }
       }),
@@ -565,14 +598,14 @@ for (const backend of ["sqlite", "postgres"] as const) {
         await store.close();
         const conflict = (error: unknown) =>
           error instanceof PlatformStorageError && error.code === "conflict";
-        await h.q.all("UPDATE platform_schema_version SET version=17");
+        await h.q.all("UPDATE platform_schema_version SET version=23");
         await assert.rejects(h.open(), conflict);
         assert.equal(
           Number(
             (await h.q.all("SELECT version FROM platform_schema_version"))[0]!
               .version,
           ),
-          17,
+          23,
         );
         await h.q.all(
           "UPDATE platform_schema_version SET version=14,schema_sha256=?",
@@ -585,7 +618,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           )[0]!.schema_sha256,
           hash,
         );
-        await h.q.all("UPDATE platform_schema_version SET version=16,schema_sha256=?", [
+        await h.q.all("UPDATE platform_schema_version SET version=22,schema_sha256=?", [
           schemaHash(platformSchemaSql),
         ]);
         await h.q.exec("DROP TABLE cognitive_app_view_bindings");
@@ -598,7 +631,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             (await h.q.all("SELECT version FROM platform_schema_version"))[0]!
               .version,
           ),
-          16,
+          22,
         );
       });
     },

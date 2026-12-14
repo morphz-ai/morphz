@@ -45,7 +45,7 @@ export const DEFAULT_BUTTERFLY_TOUR_STEPS: readonly GuidedTourStepSpec[] = [
     selector: ".sidebar-navigation nav",
     title: "对话、事项与项目",
     description:
-      "在对话、事项、内容库、工作台和项目之间一键切换，聊天、文档和待办都集中在这里。",
+      "在对话、事项、资料、工作台和项目之间一键切换，聊天、文档和待办都集中在这里。",
     preferSide: "right",
   },
   {

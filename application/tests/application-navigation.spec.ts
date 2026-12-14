@@ -22,9 +22,42 @@ async function openProjectDocument(page: Page) {
     .getByRole("button", { name: "项目", exact: true })
     .click();
   await page.getByRole("button", { name: title, exact: true }).click();
-  await page.getByRole("button", { name: "查看项目内容", exact: true }).click();
+  await page.getByRole("tab", { name: /资料/ }).click();
   await page.getByLabel("打开内容：" + title + "文档", { exact: true }).click();
   const document = page.locator(".object-paper > h1");
+  await expect(document).toHaveText(title + "文档");
+  await (await openInput(page)).fill("TEST 导航期间保留的草稿");
+  await page
+    .getByRole("button", { name: "收起 AI 输入框", exact: true })
+    .click();
+  return { title, document };
+}
+
+async function openDeskDocument(page: Page) {
+  const source = await PlatformClient.connect(httpFixtureClient());
+  const { deskId } = await source.ensurePersonalSpaces();
+  const title = `TEST 工作台导航 ${randomUUID().slice(0, 8)}`;
+  await source.createDocument({
+    commandId: randomUUID(),
+    objectId: `deskdoc_${randomUUID().replaceAll("-", "")}`,
+    projectId: deskId,
+    title: title + "文档",
+    markdown: "保留工作台原文与草稿。",
+  });
+  await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "资料", exact: true })
+    .click();
+  await page.getByLabel("内容范围", { exact: true }).selectOption("all");
+  await page.getByLabel("搜索内容", { exact: true }).fill(title + "文档");
+  await page.getByLabel("打开内容：" + title + "文档", { exact: true }).click();
+  const document = page.locator(".object-paper > h1");
+  await expect(document).toHaveText(title + "文档");
+  await openWorkspaceDesk(page);
+  await page
+    .getByRole("button", { name: "继续打开：" + title + "文档", exact: true })
+    .click();
   await expect(document).toHaveText(title + "文档");
   await (await openInput(page)).fill("TEST 导航期间保留的草稿");
   await page
@@ -37,7 +70,10 @@ for (const operation of ["close", "launch"] as const) {
   test(`${operation === "close" ? "关闭" : "启动"}应用的迟到回执不覆盖后来打开的文档`, async ({
     page,
   }) => {
-    const { title, document } = await openProjectDocument(page);
+    const { title, document } =
+      operation === "close"
+        ? await openProjectDocument(page)
+        : await openDeskDocument(page);
     let release!: () => void, committed!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -57,13 +93,13 @@ for (const operation of ["close", "launch"] as const) {
     });
     try {
       if (operation === "close") {
+        await openWorkspaceDesk(page);
+        await page.getByRole("button", { name: "写作 1.0.0", exact: true }).click();
         await page
-          .getByRole("button", { name: "关闭应用 内容", exact: true })
+          .getByRole("button", { name: "关闭应用 写作", exact: true })
           .click();
         await ready;
-        await page
-          .getByRole("button", { name: "应用启动台", exact: true })
-          .click();
+        await openWorkspaceDesk(page);
         await page
           .getByRole("button", {
             name: "继续打开：" + title + "文档",
@@ -71,14 +107,18 @@ for (const operation of ["close", "launch"] as const) {
           })
           .click();
       } else {
-        await page
-          .getByRole("button", { name: "应用启动台", exact: true })
-          .click();
+        await openWorkspaceDesk(page);
         await page
           .getByRole("button", { name: "阅读 1.0.0", exact: true })
           .click();
         await ready;
-        await page.getByRole("tab", { name: "内容", exact: true }).click();
+        await openWorkspaceDesk(page);
+        await page
+          .getByRole("button", {
+            name: "继续打开：" + title + "文档",
+            exact: true,
+          })
+          .click();
       }
       const response = page.waitForResponse((r) =>
         r.url().endsWith(responsePath),
@@ -88,9 +128,6 @@ for (const operation of ["close", "launch"] as const) {
       await expect(document).toHaveText(title + "文档");
       // Let the post-mutation read settle; a later callback must still leave
       // the explicitly opened document selected.
-      await expect(
-        page.getByRole("button", { name: "应用启动台" }),
-      ).not.toHaveAttribute("aria-pressed", "true");
       await expect(await openInput(page)).toHaveValue(
         "TEST 导航期间保留的草稿",
       );
@@ -118,30 +155,37 @@ test("工作台不显示冗余内容库入口，再次点击工作台回到首�
 
   // Launch Writing in Desk, then return via openWorkspaceDesk -> returns to Desk home.
   await page.getByRole("button", { name: "写作 1.0.0", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "应用启动台", exact: true }),
-  ).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(".topbar .toolbar-title")).toHaveText("写作");
   await openWorkspaceDesk(page);
-  await expect(
-    page.getByRole("button", { name: "应用启动台", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".application-launcher")).toBeVisible();
   await page
     .getByRole("button", { name: "关闭应用 写作", exact: true })
     .click();
-  await expect(page.getByRole("tab", { name: "写作", exact: true })).toHaveCount(
-    0,
-  );
+  await expect(
+    page.locator('[data-sidebar-running-key="morphz.writing@1.0.0"]'),
+  ).toHaveCount(0);
 
-  // Open project -> launch a tab -> project title button stays visible in topbar and navigates back to project overview.
+  // Open project -> open doc tab -> project title button stays visible in topbar and navigates back to ProjectHub overview.
+  await source.createDocument({
+    commandId: randomUUID(),
+    objectId: `nav_doc_${randomUUID().replaceAll("-", "")}`,
+    projectId,
+    title: projectTitle + "文档",
+    markdown: "用于验证项目内文档标签与项目标题返回。",
+  });
+  await page.reload();
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "项目", exact: true })
     .click();
   await page.getByRole("button", { name: projectTitle, exact: true }).click();
-  await page.getByRole("button", { name: "写作 1.0.0", exact: true }).click();
-  await expect(
-    page.getByRole("tab", { name: "写作", exact: true }),
-  ).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: /资料/ }).click();
+  await page
+    .getByLabel("打开内容：" + projectTitle + "文档", { exact: true })
+    .click();
+  await expect(page.locator(".object-paper > h1")).toHaveText(
+    projectTitle + "文档",
+  );
   const projectBtn = page
     .getByRole("banner")
     .getByRole("button", { name: projectTitle, exact: true });
@@ -153,6 +197,12 @@ test("工作台不显示冗余内容库入口，再次点击工作台回到首�
       .getByRole("heading", { name: projectTitle, exact: true }),
   ).toBeVisible();
   await expect(
+    page.getByLabel(`${projectTitle}项目主页`, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "安装应用", exact: true }),
+  ).toHaveCount(0);
+  await expect(
     page.getByRole("button", { name: "应用启动台", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+  ).toHaveCount(0);
 });

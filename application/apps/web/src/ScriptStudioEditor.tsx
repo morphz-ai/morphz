@@ -42,6 +42,7 @@ import { draftKey, scopedStorage, type WorkspaceClient } from "./client.js";
 import { useContentDirectory } from "./useContentDirectory.js";
 import { scriptFocusReturn } from "./script-studio-focus.js";
 import { ScriptCandidates } from "./ScriptCandidates.js";
+import { CollectionSearch } from "./CollectionSearch.js";
 import { StudioDialog } from "./features/script/StudioDialog.js";
 import type { ScriptRun, ScriptComposeResult } from "./ScriptStudio.js";
 import {
@@ -1198,7 +1199,6 @@ function ScriptItemEditorView({
             variant="secondary"
             size="sm"
             type="button"
-            className="secondary-action"
             disabled={
               !editable ||
               dirty ||
@@ -1225,7 +1225,6 @@ function ScriptItemEditorView({
                     variant="secondary"
                     size="sm"
                     type="button"
-                    className="secondary-action"
                     disabled={dirty || restoring}
                     onClick={() => {
                       const result = scriptDraftSchema.safeParse(
@@ -1293,7 +1292,6 @@ function ScriptItemEditorView({
                   variant="secondary"
                   size="sm"
                   type="button"
-                  className="secondary-action"
                   onClick={() => {
                     if (issue.code === "unresolved-review") {
                       flushSync(() => setPane("reviews"));
@@ -1547,7 +1545,6 @@ function NoteDialog({
         <DialogFooter>
           <Button
             variant="secondary"
-            className="secondary-action"
             disabled={busy}
             onClick={onClose}
           >
@@ -1700,7 +1697,6 @@ function ReviewRow({
           variant="secondary"
           size="sm"
           type="button"
-          className="secondary-action"
           disabled={disabled}
           onClick={() => setResolving(true)}
         >
@@ -1879,7 +1875,6 @@ function GenerationDialog({
         <DialogFooter>
           <Button
             variant="secondary"
-            className="secondary-action"
             disabled={busy}
             onClick={onClose}
           >
@@ -1979,12 +1974,14 @@ function SourceDialog({
           onSubmit({ artifactId, revision, quote });
         }}
       >
-        <Input
+        <CollectionSearch
           type="search"
-          aria-label="查找项目原文"
+          className="w-full"
+          label="查找项目原文"
+          clearLabel="清除搜索"
           placeholder="按标题查找项目原文"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={setQuery}
         />
         <Field>
           原作对象
@@ -2093,7 +2090,6 @@ function SourceDialog({
         <DialogFooter>
           <Button
             variant="secondary"
-            className="secondary-action"
             onClick={onClose}
           >
             取消

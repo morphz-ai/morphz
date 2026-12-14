@@ -705,7 +705,7 @@ test("scoped approval requires explicit scope review; delegated Agent stop uses 
   // the existing source link rather than pretending that stale snapshot settled.
   await card.getByRole("button", { name: "查看执行", exact: true }).click();
   await page
-    .getByRole("region", { name: "委派子任务", exact: true })
+    .getByRole("region", { name: "子智能体", exact: true })
     .locator(`[data-thread-id="${child.id}"]`)
     .click();
   const actions = page.locator(

@@ -12,6 +12,74 @@ import { readerToolSchema, readerImportSchema } from "../../core/src/reader.js";
 import { applicationToolSchema } from "../../core/src/application-tool.js";
 import { profileToolSchema } from "../../core/src/profile.js";
 import { cognitiveAppToolSchema } from "../../core/src/cognitive-app-tool.js";
+import {
+  WORK_RELATION_REASON_MAX,
+  workRelationKindSchema,
+} from "../../core/src/work-relations.js";
+
+const contentIdField = z.string().min(1).max(200);
+export const contentArchiveOpSchema = z
+  .object({
+    contentId: contentIdField,
+    revision: z.number().int().positive(),
+  })
+  .strict();
+export const contentPinOpSchema = z
+  .object({
+    contentId: contentIdField,
+    revision: z.number().int().positive(),
+    pinned: z.boolean(),
+  })
+  .strict();
+export const contentStarOpSchema = z
+  .object({
+    contentId: contentIdField,
+    revision: z.number().int().positive(),
+    starred: z.boolean(),
+  })
+  .strict();
+export const contentStorageCandidatesOpSchema = z
+  .object({
+    projectId: contentIdField.optional(),
+    minBytes: z.number().int().min(0).optional(),
+    olderThanIso: z.iso.datetime().optional(),
+    maxExcerptChars: z.number().int().min(0).max(240).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+    before: z
+      .object({
+        key: z.string().min(1).max(180),
+        contentId: contentIdField,
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export const contentUnlinkOpSchema = z
+  .object({
+    relationId: contentIdField,
+  })
+  .strict();
+export const contentUpdateRelationOpSchema = z
+  .object({
+    relationId: contentIdField,
+    relation: workRelationKindSchema.optional(),
+    reason: z.string().max(WORK_RELATION_REASON_MAX).nullable().optional(),
+  })
+  .strict()
+  .refine(
+    (input) => input.relation !== undefined || input.reason !== undefined,
+    "请提供要修改的关联类型或原因。",
+  );
+export const contentGraphOpSchema = z
+  .object({
+    projectId: contentIdField.optional(),
+    kinds: z.array(workRelationKindSchema).max(7).optional(),
+    includeIsolated: z.boolean().optional(),
+    includeArchived: z.boolean().optional(),
+    focusContentId: contentIdField.optional(),
+    limit: z.number().int().min(1).max(300).optional(),
+  })
+  .strict();
 
 export const operationRequestSchema = z.discriminatedUnion("action", [
   z
@@ -191,19 +259,19 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
   );
   simple(
     "content.list",
-    "列出内容与确切版本",
+    "列出内容与确切版本（前台可按 archived 筛选已归档资料）",
     "read",
     "list",
     "",
-    "contentOnly sort offset cursor limit",
+    "archived contentOnly sort offset cursor limit",
   );
   simple(
     "content.search",
-    "查找内容标题与获准的原创正文",
+    "查找内容标题与获准的正文及读物（前台可按 archived 筛选已归档资料）",
     "read",
     "search",
     "query",
-    "offset limit includeTitles kind kinds appIds sort",
+    "offset limit includeTitles kind kinds appIds archived sort",
   );
   simple(
     "content.create-document",
@@ -223,25 +291,82 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
   );
   simple(
     "content.organize",
-    "归入已有项目或新建项目并归入",
+    "重命名资料、归入已有项目或新建项目并归入（content.id 统一支持目录返回的 contentId；剧本亦兼容传 appObjectId）",
     "write",
     "organize-content",
     "content revision metadata",
   );
+  add(
+    "content.archive",
+    "将一条资料归档（可从已归档恢复，前台对话可用）",
+    "write",
+    contentArchiveOpSchema,
+    (params) => ({ action: "content-archive", ...params }),
+  );
+  add(
+    "content.unarchive",
+    "将已归档资料恢复为活跃资料（前台对话可用）",
+    "write",
+    contentArchiveOpSchema,
+    (params) => ({ action: "content-unarchive", ...params }),
+  );
+  add(
+    "content.pin",
+    "置顶或取消置顶资料（前台对话可用）",
+    "write",
+    contentPinOpSchema,
+    (params) => ({ action: "content-pin", ...params }),
+  );
+  add(
+    "content.star",
+    "收藏或取消收藏资料（前台对话可用）",
+    "write",
+    contentStarOpSchema,
+    (params) => ({ action: "content-star", ...params }),
+  );
+  add(
+    "content.storage-candidates",
+    "盘点已归档的大体积/长期未用可清理资料清单（仅只读盘点，不可直接删除）",
+    "read",
+    contentStorageCandidatesOpSchema,
+    (params) => ({ action: "content-storage-candidates", ...params }),
+  );
   simple(
     "content.link",
-    "关联两个对象",
+    "关联两个对象（支持跨项目；建议附带 reason 说明原因，同类型无原因旧边会自动补全，同对最多 8 条）",
     "write",
     "link",
     "artifactId toId relation",
+    "reason",
+  );
+  add(
+    "content.update-relation",
+    "补充或修改已有关联的类型与原因（仅前台对话可用）",
+    "write",
+    contentUpdateRelationOpSchema,
+    (params) => ({ action: "content-update-relation", ...params }),
+  );
+  add(
+    "content.unlink",
+    "移除一条对象关联（仅前台对话可用）",
+    "write",
+    contentUnlinkOpSchema,
+    (params) => ({ action: "content-unlink", ...params }),
   );
   simple(
     "content.relations",
-    "读取对象的关联",
+    "读取对象的关联与原因说明",
     "read",
     "relations",
     "artifactId",
     "relationCursor limit",
+  );
+  add(
+    "content.graph",
+    "读取授权资料的关联图谱节点、连线与原因（有界索引投影，不含正文）",
+    "read",
+    contentGraphOpSchema,
+    (params) => ({ action: "content-graph", ...params }),
   );
   simple(
     "content.annotate",
@@ -399,27 +524,36 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     const target = domain === "projects" ? "projectId" : "conversationId";
     for (const [action, label] of Object.entries({
       list: "查找",
+      overview: "查看概览",
       create: "创建",
       rename: "重命名",
+      update: "更新设定",
       archive: "归档",
       restore: "恢复",
       delete: "移入回收站",
     })) {
-      if (domain === "conversations" && ["create", "delete"].includes(action))
+      if (
+        domain === "conversations" &&
+        ["create", "update", "overview", "delete"].includes(action)
+      )
         continue;
       add(
         `${domain}.${action}`,
         `${label}${domain === "projects" ? "项目" : "会话"}`,
-        action === "list" ? "read" : "write",
+        action === "list" || action === "overview" ? "read" : "write",
         action === "list"
           ? fields("", "status query offset cursor limit projectId", management)
-          : action === "create"
-            ? fields("title", "", management)
-            : fields(
-                `${target} revision${action === "rename" ? " title" : ""}`,
-                "",
-                management,
-              ),
+          : action === "overview"
+            ? fields("projectId", "", management)
+            : action === "create"
+              ? fields("title", "description instructions contextMode", management)
+              : action === "update"
+                ? fields(`${target} revision`, "description instructions", management)
+                : fields(
+                    `${target} revision${action === "rename" ? " title" : ""}`,
+                    "",
+                    management,
+                  ),
         (params) => ({ action: domain, management: { action, ...params } }),
       );
     }

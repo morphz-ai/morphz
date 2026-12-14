@@ -102,6 +102,7 @@ export function TaskList({
   onCreate: _onCreate,
   toolbarTarget,
   selectedTaskRequest = null,
+  lockedProjectId,
 }: {
   state: Workspace;
   client: WorkspaceClient;
@@ -113,6 +114,7 @@ export function TaskList({
   onCreate(): void;
   toolbarTarget: HTMLElement | null;
   selectedTaskRequest?: { id: string; seq: number } | null;
+  lockedProjectId?: string;
 }) {
   const [today, setToday] = useState(localDay);
   const [nowIso, setNowIso] = useState(() => new Date().toISOString());
@@ -235,6 +237,10 @@ export function TaskList({
     state.projects.map((p) => [p.id, taskProjectLabel(p)]),
   );
 
+  const effectiveOptions: TaskListOptions = lockedProjectId
+    ? { ...options, projectId: lockedProjectId, quickProjectId: lockedProjectId }
+    : options;
+
   // Only watch unresolved/open Agent tasks that already requested a run, never when focus === "mine"
   const runtimeTasks =
     focus === "mine"
@@ -242,7 +248,7 @@ export function TaskList({
       : taskGroups(
           state,
           client.boot!.principalId,
-          { ...options, owner: mappedOwner, status: "all" },
+          { ...effectiveOptions, owner: mappedOwner, status: "all" },
           today,
         )
           .flatMap((group) => group.tasks)
@@ -337,7 +343,7 @@ export function TaskList({
   const overview = taskOverviewModel(
     state,
     client.boot!.principalId,
-    options,
+    effectiveOptions,
     today,
     nowIso,
     client.boot!.taskRuns,
@@ -395,15 +401,18 @@ export function TaskList({
     ...(defaultQuickProject ? [defaultQuickProject] : []),
     ...realQuickProjects,
   ];
-  const rememberedQuickProjectId = options.quickProjectId ?? "";
+  const rememberedQuickProjectId = effectiveOptions.quickProjectId ?? "";
   const resolvedQuickProjectId =
-    (options.projectId &&
-    quickProjects.some((p) => p.id === options.projectId)
-      ? options.projectId
-      : rememberedQuickProjectId &&
-          quickProjects.some((p) => p.id === rememberedQuickProjectId)
-        ? rememberedQuickProjectId
-        : (defaultQuickProject?.id ?? quickProjects[0]?.id)) ?? "";
+    (lockedProjectId &&
+    quickProjects.some((p) => p.id === lockedProjectId)
+      ? lockedProjectId
+      : effectiveOptions.projectId &&
+          quickProjects.some((p) => p.id === effectiveOptions.projectId)
+        ? effectiveOptions.projectId
+        : rememberedQuickProjectId &&
+            quickProjects.some((p) => p.id === rememberedQuickProjectId)
+          ? rememberedQuickProjectId
+          : (defaultQuickProject?.id ?? quickProjects[0]?.id)) ?? "";
   const quickProject = quickProjects.find(
     (p) => p.id === resolvedQuickProjectId,
   );
@@ -550,13 +559,13 @@ export function TaskList({
     ...(defaultQuickProject ? [defaultQuickProject] : []),
     ...memberProjects.filter((p) => !p.kind || p.kind === "project"),
   ];
-  const currentProjectId = filterProjects.some(
-    (p) => p.id === options.projectId,
-  )
-    ? options.projectId!
-    : "";
+  const currentProjectId = lockedProjectId
+    ? lockedProjectId
+    : filterProjects.some((p) => p.id === options.projectId)
+      ? options.projectId!
+      : "";
   const hasSecondaryFilters =
-    options.status !== "open" || Boolean(currentProjectId);
+    options.status !== "open" || (!lockedProjectId && Boolean(currentProjectId));
 
   const focusSelect = (
     <Select
@@ -622,6 +631,7 @@ export function TaskList({
 
   const search = (
     <CollectionSearch
+      size="compact"
       className="task-search"
       label="搜索事项"
       clearLabel="清除事项搜索"
@@ -855,6 +865,105 @@ export function TaskList({
     );
   }
 
+  const topbar = (
+    <div
+      className={
+        toolbarTarget
+          ? "task-workbench-topbar"
+          : "task-workbench-topbar task-workbench-topbar--inline"
+      }
+    >
+      <div
+        className="task-owner-tabs"
+        role="group"
+        aria-label="事项负责人"
+      >
+        {(Object.entries(taskFocusLabels) as Array<[TaskFocus, string]>).map(
+          ([key, label]) => (
+            <Button
+              variant="ghost"
+              size="xs"
+              key={key}
+              className={focus === key ? activeSegmentClass : undefined}
+              aria-pressed={focus === key}
+              onClick={() =>
+                onOptions({
+                  ...options,
+                  focus: key,
+                  owner:
+                    key === "mine"
+                      ? "mine"
+                      : key === "agent"
+                        ? "agent"
+                        : "all",
+                })
+              }
+            >
+              {label}
+            </Button>
+          ),
+        )}
+      </div>
+
+      <div className="task-topbar-right">
+        <div className="task-topbar-search-desktop">{search}</div>
+        <ComposerOptions
+          below
+          label={`筛选事项：${taskFocusLabels[focus]} · ${taskStates[options.status]}`}
+          menuLabel="筛选事项"
+          triggerIcon={
+            <span
+              className="task-filter-trigger-inner"
+              data-active={hasSecondaryFilters}
+            >
+              <SlidersHorizontal aria-hidden="true" />
+              <span className="task-filter-trigger-label">
+                {hasSecondaryFilters ? taskStates[options.status] : "筛选"}
+              </span>
+            </span>
+          }
+          options={[]}
+          content={() => (
+            <div className="task-filter-panel">
+              <label className="task-filter-owner-row">
+                <span>负责人</span>
+                {focusSelect}
+              </label>
+              <label>
+                <span>状态</span>
+                {statusSelect}
+              </label>
+              {!lockedProjectId && (
+                <label>
+                  <span>项目</span>
+                  {projectSelect}
+                </label>
+              )}
+              <div className="task-filter-search-narrow">{search}</div>
+              {(hasSecondaryFilters || focus !== "overview") && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() =>
+                    onOptions({
+                      ...options,
+                      focus: "overview",
+                      owner: "all",
+                      status: "open",
+                      projectId: lockedProjectId ?? "",
+                    })
+                  }
+                >
+                  恢复默认视图
+                </Button>
+              )}
+            </div>
+          )}
+        />
+      </div>
+    </div>
+  );
+
   return (
     <section
       ref={listRoot}
@@ -863,98 +972,7 @@ export function TaskList({
       tabIndex={-1}
       onKeyDown={handleContainerKeyDown}
     >
-      {toolbarTarget &&
-        createPortal(
-          <div className="task-workbench-topbar">
-            <div
-              className="task-owner-tabs"
-              role="group"
-              aria-label="事项负责人"
-            >
-              {(
-                Object.entries(taskFocusLabels) as Array<[TaskFocus, string]>
-              ).map(([key, label]) => (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  key={key}
-                  className={focus === key ? activeSegmentClass : undefined}
-                  aria-pressed={focus === key}
-                  onClick={() =>
-                    onOptions({
-                      ...options,
-                      focus: key,
-                      owner:
-                        key === "mine"
-                          ? "mine"
-                          : key === "agent"
-                            ? "agent"
-                            : "all",
-                    })
-                  }
-                >
-                  {label}
-                </Button>
-              ))}
-            </div>
-
-            <div className="task-topbar-right">
-              <div className="task-topbar-search-desktop">{search}</div>
-              <ComposerOptions
-                below
-                label={`筛选事项：${taskFocusLabels[focus]} · ${taskStates[options.status]}`}
-                menuLabel="筛选事项"
-                triggerIcon={
-                  <span
-                    className="task-filter-trigger-inner"
-                    data-active={hasSecondaryFilters}
-                  >
-                    <SlidersHorizontal aria-hidden="true" />
-                    <span className="task-filter-trigger-label">
-                      {hasSecondaryFilters ? taskStates[options.status] : "筛选"}
-                    </span>
-                  </span>
-                }
-                options={[]}
-                content={() => (
-                  <div className="task-filter-panel">
-                    <label className="task-filter-owner-row">
-                      <span>负责人</span>
-                      {focusSelect}
-                    </label>
-                    <label>
-                      <span>状态</span>
-                      {statusSelect}
-                    </label>
-                    <label>
-                      <span>项目</span>
-                      {projectSelect}
-                    </label>
-                    <div className="task-filter-search-narrow">{search}</div>
-                    {(hasSecondaryFilters || focus !== "overview") && (
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={() =>
-                          onOptions({
-                            ...options,
-                            focus: "overview",
-                            owner: "all",
-                            status: "open",
-                            projectId: "",
-                          })
-                        }
-                      >
-                        恢复默认视图
-                      </Button>
-                    )}
-                  </div>
-                )}
-              />
-            </div>
-          </div>,
-          toolbarTarget,
-        )}
+      {toolbarTarget ? createPortal(topbar, toolbarTarget) : topbar}
 
       <div
         className="task-workbench-grid"
@@ -1136,7 +1154,7 @@ export function TaskList({
                     </Button>
                   </div>
 
-                  {!options.projectId && quickProjects.length > 1 && (
+                  {!lockedProjectId && !options.projectId && quickProjects.length > 1 && (
                     <span className="task-compose-project-wrap">
                       <Select
                         unstyled

@@ -922,6 +922,51 @@ export function createAppServer(
           );
           return;
         }
+        const projectOverview =
+          /^\/api\/platform\/projects\/([a-zA-Z0-9_-]+)\/overview$/.exec(
+            url.pathname,
+          );
+        if (projectOverview) {
+          platformQuery(url, []);
+          json(
+            res,
+            200,
+            await business.getPlatformProjectOverview({
+              projectId: projectOverview[1],
+            }),
+          );
+          return;
+        }
+        const projectAppLinks =
+          /^\/api\/platform\/projects\/([a-zA-Z0-9_-]+)\/app-links$/.exec(
+            url.pathname,
+          );
+        if (projectAppLinks) {
+          const query = platformQuery(url, [
+            "appId",
+            "limit",
+            "afterUpdatedAt",
+            "afterLinkId",
+          ]);
+          json(
+            res,
+            200,
+            await business.listPlatformProjectAppLinks({
+              projectId: projectAppLinks[1],
+              appId: query.value("appId"),
+              limit: query.number("limit"),
+              ...(query.value("afterUpdatedAt") || query.value("afterLinkId")
+                ? {
+                    after: {
+                      updatedAt: query.value("afterUpdatedAt"),
+                      linkId: query.value("afterLinkId"),
+                    },
+                  }
+                : {}),
+            }),
+          );
+          return;
+        }
         const projectUnderstanding =
           /^\/api\/platform\/projects\/([a-zA-Z0-9_-]+)\/understanding$/.exec(
             url.pathname,
@@ -1250,9 +1295,13 @@ export function createAppServer(
             "appObjectIds",
             "appId",
             "appIds",
+            "sourceAppId",
             "kind",
             "kinds",
             "availability",
+            "archived",
+            "pinnedOnly",
+            "starredOnly",
             "query",
           ]);
           json(
@@ -1264,10 +1313,45 @@ export function createAppServer(
               appObjectIds: platformArrayQuery(query.value("appObjectIds")),
               appId: query.value("appId"),
               appIds: platformArrayQuery(query.value("appIds")),
+              sourceAppId: query.value("sourceAppId"),
               kind: query.value("kind"),
               kinds: platformArrayQuery(query.value("kinds")),
               availability: query.value("availability"),
+              archived: query.value("archived"),
+              pinnedOnly: query.boolean("pinnedOnly"),
+              starredOnly: query.boolean("starredOnly"),
               query: query.value("query"),
+            }),
+          );
+          return;
+        }
+        if (url.pathname === "/api/platform/content/storage-candidates") {
+          const query = platformQuery(url, [
+            "projectId",
+            "minBytes",
+            "olderThanIso",
+            "maxExcerptChars",
+            "limit",
+            "beforeKey",
+            "beforeContentId",
+          ]);
+          json(
+            res,
+            200,
+            await business.listPlatformContentStorageCandidates({
+              projectId: query.value("projectId"),
+              minBytes: query.number("minBytes"),
+              olderThanIso: query.value("olderThanIso"),
+              maxExcerptChars: query.number("maxExcerptChars"),
+              limit: query.number("limit"),
+              ...(query.value("beforeKey") || query.value("beforeContentId")
+                ? {
+                    before: {
+                      key: query.value("beforeKey"),
+                      contentId: query.value("beforeContentId"),
+                    },
+                  }
+                : {}),
             }),
           );
           return;
@@ -1298,15 +1382,53 @@ export function createAppServer(
           );
           return;
         }
+        if (url.pathname === "/api/platform/content/graph") {
+          const query = platformQuery(url, [
+            "projectId",
+            "kinds",
+            "includeIsolated",
+            "includeArchived",
+            "focusContentId",
+            "limit",
+          ]);
+          json(
+            res,
+            200,
+            await business.readPlatformContentGraph({
+              ...(query.value("projectId")
+                ? { projectId: query.value("projectId") }
+                : {}),
+              ...(platformArrayQuery(query.value("kinds"))
+                ? { kinds: platformArrayQuery(query.value("kinds")) }
+                : {}),
+              ...(query.boolean("includeIsolated") !== undefined
+                ? { includeIsolated: query.boolean("includeIsolated") }
+                : {}),
+              ...(query.boolean("includeArchived") !== undefined
+                ? { includeArchived: query.boolean("includeArchived") }
+                : {}),
+              ...(query.value("focusContentId")
+                ? { focusContentId: query.value("focusContentId") }
+                : {}),
+              ...(query.number("limit") !== undefined
+                ? { limit: query.number("limit") }
+                : {}),
+            }),
+          );
+          return;
+        }
         const platformContent =
           /^\/api\/platform\/content\/([a-zA-Z0-9_-]+)$/.exec(url.pathname);
         if (platformContent) {
-          platformQuery(url, []);
+          const query = platformQuery(url, ["includeDeleted"]);
           json(
             res,
             200,
             await business.getPlatformContent({
               contentId: platformContent[1],
+              ...(query.boolean("includeDeleted") !== undefined
+                ? { includeDeleted: query.boolean("includeDeleted") }
+                : {}),
             }),
           );
           return;
@@ -1318,9 +1440,14 @@ export function createAppServer(
             "appObjectIds",
             "appId",
             "appIds",
+            "sourceAppId",
             "kind",
             "kinds",
             "availability",
+            "archived",
+            "includeDeleted",
+            "pinnedOnly",
+            "starredOnly",
             "query",
             "sort",
             "limit",
@@ -1336,9 +1463,14 @@ export function createAppServer(
               appObjectIds: platformArrayQuery(query.value("appObjectIds")),
               appId: query.value("appId"),
               appIds: platformArrayQuery(query.value("appIds")),
+              sourceAppId: query.value("sourceAppId"),
               kind: query.value("kind"),
               kinds: platformArrayQuery(query.value("kinds")),
               availability: query.value("availability"),
+              archived: query.value("archived"),
+              includeDeleted: query.boolean("includeDeleted"),
+              pinnedOnly: query.boolean("pinnedOnly"),
+              starredOnly: query.boolean("starredOnly"),
               query: query.value("query"),
               sort: query.value("sort"),
               limit: query.number("limit"),
@@ -1690,6 +1822,7 @@ export function createAppServer(
             "kind",
             "kinds",
             "appIds",
+            "archived",
             "sort",
           ]);
           json(
@@ -1704,6 +1837,7 @@ export function createAppServer(
               kind: query.value("kind"),
               kinds: platformArrayQuery(query.value("kinds")),
               appIds: platformArrayQuery(query.value("appIds")),
+              archived: query.value("archived"),
               sort: query.value("sort"),
             }),
           );
@@ -2982,7 +3116,10 @@ export function createAppServer(
         if (
           url.pathname === "/api/platform/projects" ||
           url.pathname === "/api/platform/projects/rename" ||
+          url.pathname === "/api/platform/projects/update" ||
           url.pathname === "/api/platform/projects/state" ||
+          url.pathname === "/api/platform/projects/app-links" ||
+          url.pathname === "/api/platform/projects/app-links/remove" ||
           url.pathname === "/api/platform/tasks" ||
           url.pathname === "/api/platform/tasks/revise" ||
           url.pathname === "/api/platform/tasks/respond" ||
@@ -2994,7 +3131,15 @@ export function createAppServer(
           url.pathname === "/api/platform/tasks/reorder-selection" ||
           url.pathname === "/api/platform/content/move" ||
           url.pathname === "/api/platform/content/move-new-project" ||
-          url.pathname === "/api/platform/work/relations"
+          url.pathname === "/api/platform/content/archive" ||
+          url.pathname === "/api/platform/content/unarchive" ||
+          url.pathname === "/api/platform/content/pin" ||
+          url.pathname === "/api/platform/content/star" ||
+          url.pathname === "/api/platform/content/purge" ||
+          url.pathname === "/api/platform/content/import-attachment" ||
+          url.pathname === "/api/platform/work/relations" ||
+          url.pathname === "/api/platform/work/relations/update" ||
+          url.pathname === "/api/platform/work/relations/unlink"
         ) {
           if (req.headers["content-type"] !== "application/json") {
             json(res, 415, { message: "需要 JSON 请求。" });
@@ -3035,20 +3180,70 @@ export function createAppServer(
                               ? await business.createPlatformProjectForContent(
                                   payload,
                                 )
-                              : url.pathname === "/api/platform/work/relations"
+                              : url.pathname === "/api/platform/content/archive"
+                                ? await business.archivePlatformContent(payload)
+                                : url.pathname ===
+                                    "/api/platform/content/unarchive"
+                                  ? await business.unarchivePlatformContent(
+                                      payload,
+                                    )
+                                  : url.pathname ===
+                                      "/api/platform/content/pin"
+                                    ? await business.pinPlatformContent(payload)
+                                    : url.pathname ===
+                                        "/api/platform/content/star"
+                                      ? await business.starPlatformContent(
+                                          payload,
+                                        )
+                                      : url.pathname ===
+                                        "/api/platform/content/purge"
+                                      ? await business.purgePlatformContent(
+                                          payload,
+                                        )
+                                      : url.pathname ===
+                                          "/api/platform/content/import-attachment"
+                                        ? await business.importPlatformContentAttachment(
+                                            payload,
+                                          )
+                                        : url.pathname ===
+                                            "/api/platform/work/relations"
                                 ? await business.linkPlatformWork(payload)
+                                : url.pathname ===
+                                    "/api/platform/work/relations/update"
+                                  ? await business.updatePlatformWorkRelation(
+                                      payload,
+                                    )
+                                : url.pathname ===
+                                    "/api/platform/work/relations/unlink"
+                                  ? await business.unlinkPlatformWork(payload)
                                 : url.pathname ===
                                     "/api/platform/projects/state"
                                   ? await business.changePlatformProjectState(
                                       payload,
                                     )
-                                  : url.pathname.endsWith("/rename")
-                                    ? await business.renamePlatformProject(
+                                  : url.pathname ===
+                                      "/api/platform/projects/update"
+                                    ? await business.updatePlatformProject(
                                         payload,
                                       )
-                                    : await business.createPlatformProject(
-                                        payload,
-                                      ),
+                                    : url.pathname ===
+                                        "/api/platform/projects/app-links"
+                                      ? await business.upsertPlatformProjectAppLink(
+                                          payload,
+                                        )
+                                      : url.pathname ===
+                                          "/api/platform/projects/app-links/remove"
+                                        ? await business.removePlatformProjectAppLink(
+                                            payload,
+                                          )
+                                        : url.pathname ===
+                                            "/api/platform/projects/rename"
+                                          ? await business.renamePlatformProject(
+                                              payload,
+                                            )
+                                          : await business.createPlatformProject(
+                                              payload,
+                                            ),
           );
           return;
         }

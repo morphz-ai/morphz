@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronRight, Search } from "lucide-react";
-import { Button, Input } from "./components/ui/index.js";
+import { ArrowLeft, ChevronRight } from "lucide-react";
+import { Button } from "./components/ui/index.js";
+import { CollectionSearch } from "./CollectionSearch.js";
 
 /** A presented creation intent, never a domain invocation or a grant. The
  * owning Host rechecks its original scope when onSelect is called. */
@@ -76,32 +77,30 @@ export function ComposerCreationMenu({
             </Button>
             <strong>更多应用</strong>
           </div>
-          <label className="composer-creation-search">
-            <Search aria-hidden="true" />
-            <Input
-              unstyled
-              ref={search}
-              aria-label="搜索应用的新建能力"
-              placeholder="搜索应用或新建能力"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (
-                  event.key !== "ArrowDown" ||
-                  event.nativeEvent.isComposing ||
-                  event.keyCode === 229
-                )
-                  return;
-                const first = results.current?.querySelector<HTMLButtonElement>(
-                  "button:not(:disabled)",
-                );
-                if (first) {
-                  event.preventDefault();
-                  first.focus({ preventScroll: true });
-                }
-              }}
-            />
-          </label>
+          <CollectionSearch
+            className="composer-creation-search"
+            inputRef={search}
+            label="搜索应用的新建能力"
+            clearLabel="清除搜索"
+            placeholder="搜索应用或新建能力"
+            value={query}
+            onChange={setQuery}
+            onKeyDown={(event) => {
+              if (
+                event.key !== "ArrowDown" ||
+                event.nativeEvent.isComposing ||
+                event.keyCode === 229
+              )
+                return;
+              const first = results.current?.querySelector<HTMLButtonElement>(
+                "button:not(:disabled)",
+              );
+              if (first) {
+                event.preventDefault();
+                first.focus({ preventScroll: true });
+              }
+            }}
+          />
           <div ref={results} className="composer-creation-results">
             {matches.map(row)}
             {matches.length === 0 && (

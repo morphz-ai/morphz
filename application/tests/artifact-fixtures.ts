@@ -54,7 +54,7 @@ export async function libraryDestination(page: Page) {
     .getAttribute("aria-label");
   const project = projects.find((p) =>
     destination === null
-      ? label === `${p.title}的内容`
+      ? label === `${p.title}的资料` || label === `${p.title}的内容`
       : destination === "all"
         ? p.kind === "desk" && p.ownerPrincipalId === bootstrap.principalId
         : p.id === destination,

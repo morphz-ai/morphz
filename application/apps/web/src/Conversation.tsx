@@ -70,6 +70,8 @@ import {
   Copy,
   Check,
   Square,
+  FilePlus2,
+  BookOpen,
   Film,
   RotateCcw,
   LoaderCircle,
@@ -79,6 +81,7 @@ import {
   Pause,
   Link2,
   Search,
+  SquarePen,
   Image as ImageIcon,
 } from "lucide-react";
 import {
@@ -90,6 +93,13 @@ import type { WorkspaceClient } from "./client.js";
 import { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
 import { BrandMark } from "./BrandMark.js";
 import { Button } from "./components/ui/index.js";
+import {
+  extractLeadingLibraryRefs,
+} from "./features/content/library-reference-format.js";
+import {
+  isStagedDraftExecutionFile,
+  stagedDraftDisplayTitle,
+} from "./features/content/staged-drafts.js";
 import { AttachmentPreview } from "./AttachmentPreview.js";
 import {
   conversationDate,
@@ -159,7 +169,9 @@ export function Conversation({
   onResend,
   client,
   onOpen,
+  onOpenStagedDraft,
   onOpenScript,
+  onNotice,
   positions,
   revealInputId,
   onInspect,
@@ -224,7 +236,9 @@ export function Conversation({
     page?: number,
     reading?: import("../../../packages/core/src/reader.js").ReadingLocation,
   ) => void;
+  onOpenStagedDraft?: (projectId: string) => void;
   onOpenScript?: (output: ScriptOutput) => void;
+  onNotice?: (text: string) => void;
   positions: Map<string, ExchangePosition>;
   revealInputId: string | null;
   onInspect?: (inputId: string) => void;
@@ -232,6 +246,21 @@ export function Conversation({
   onReply?: (thread: ActivityThread) => void;
 }) {
   const [allHistory, setAllHistory] = useState(true);
+  const personalDeskId = useMemo(
+    () =>
+      state.projects.find(
+        (p) =>
+          p.kind === "desk" &&
+          p.ownerPrincipalId === client.boot?.principalId &&
+          !p.deletedAt,
+      )?.id,
+    [state.projects, client.boot?.principalId],
+  );
+  const projectKindById = useMemo(() => {
+    const map = new Map<string, string | undefined>();
+    for (const p of state.projects) map.set(p.id, p.kind);
+    return map;
+  }, [state.projects]);
   const resending = useRef(new Set<string>());
   const [resendStates, setResendStates] = useState<
     Record<string, { pending: boolean; error?: string }>
@@ -891,6 +920,12 @@ export function Conversation({
                   output.artifactId,
                   output.revision,
                 );
+                const isDeleted =
+                  output.availability === "deleted" ||
+                  catalogEntry?.availability === "deleted";
+                const displayTitle = isDeleted
+                  ? `${title ?? catalogEntry?.title ?? "该资料"}（该资料已被彻底清理）`
+                  : (title ?? "交付内容");
                 return (
                   <Fragment key={id}>
                     {dateDivider}
@@ -902,8 +937,9 @@ export function Conversation({
                       <Button
                         unstyled
                         className="delivery-object"
-                        disabled={!version && !catalogEntry}
-                        aria-label={"打开交付：" + (title ?? "交付内容")}
+                        disabled={isDeleted || (!version && !catalogEntry)}
+                        title={isDeleted ? displayTitle : undefined}
+                        aria-label={"打开交付：" + displayTitle}
                         onClick={() =>
                           onOpen(output.artifactId, output.revision)
                         }
@@ -920,7 +956,7 @@ export function Conversation({
                         )}
                         <span className="delivery-object-info">
                           <small>交付内容</small>
-                          <span>{title ?? "交付内容"}</span>
+                          <span>{displayTitle}</span>
                         </span>
                         <small>v{output.revision}</small>
                         <ChevronRight size={14} />
@@ -1263,12 +1299,28 @@ export function Conversation({
                         message={{ source: messageSource, body: item.body }}
                       />
                     )}
-                    {item ? (
+                    {item ? (() => {
+                      const regularExecutionFiles = (
+                        item.executionFiles ?? []
+                      ).filter((f) => !isStagedDraftExecutionFile(f));
+                      const hiddenStagedDraftFiles = (
+                        item.executionFiles ?? []
+                      ).filter((f) => isStagedDraftExecutionFile(f));
+                      const { refs: leadingRefs, displayBody } = item.body
+                        ? extractLeadingLibraryRefs(item.body)
+                        : { refs: [], displayBody: "" };
+                      const hasDraftInLeadingRefs = leadingRefs.some(
+                        (r) => r.isDraft,
+                      );
+                      const legacyStagedDraftFiles = hasDraftInLeadingRefs
+                        ? []
+                        : hiddenStagedDraftFiles;
+                      return (
                       <>
-                        {(!!item.executionFiles?.length ||
+                        {(!!regularExecutionFiles.length ||
                           !!item.attachments?.length) && (
                           <div className="message-attachments">
-                            {item.executionFiles?.map((file, fileIndex) =>
+                            {regularExecutionFiles.map((file, fileIndex) =>
                               file.kind === "browser" && client.boot ? (
                                 <BrowserInputFile
                                   key={file.id}
@@ -1301,6 +1353,9 @@ export function Conversation({
                               <AttachmentPreview
                                 key={a.assetId + index}
                                 attachment={a}
+                                client={client}
+                                onOpen={onOpen}
+                                onNotice={onNotice}
                                 source={
                                   localInput
                                     ? undefined
@@ -1314,13 +1369,103 @@ export function Conversation({
                             ))}
                           </div>
                         )}
-                        {item.body && (
+                        {displayBody && (
                           <p
                             data-quotable={!localInput || undefined}
                             {...textSource}
                           >
-                            {item.body}
+                            {displayBody}
                           </p>
+                        )}
+                        {(leadingRefs.length > 0 ||
+                          legacyStagedDraftFiles.length > 0) && (
+                          <div
+                            className="message-library-refs"
+                            role="group"
+                            aria-label="引用的资料"
+                            data-quote-ignore="true"
+                          >
+                            {leadingRefs.map((ref) => {
+                              if (ref.isDraft && ref.draftProjectId) {
+                                return (
+                                  <Button
+                                    key={ref.id}
+                                    unstyled
+                                    className="message-object-link message-library-ref-chip is-draft"
+                                    aria-label={`打开暂存草稿：${ref.title}`}
+                                    onClick={() =>
+                                      onOpenStagedDraft?.(ref.draftProjectId!)
+                                    }
+                                  >
+                                    <span
+                                      className="message-resource-icon is-draft"
+                                      aria-hidden="true"
+                                    >
+                                      <SquarePen />
+                                    </span>
+                                    <span className="message-resource-title">
+                                      {ref.title}
+                                    </span>
+                                    <small className="message-resource-badge is-draft">
+                                      草稿
+                                    </small>
+                                  </Button>
+                                );
+                              }
+                              const matchedKind =
+                                client.contentCatalog.find(
+                                  (entry) => entry.id === ref.id,
+                                )?.kind ??
+                                state.artifacts.find(
+                                  (entry) => entry.id === ref.id,
+                                )?.content.kind;
+                              const validKind =
+                                matchedKind && matchedKind in kindLabel
+                                  ? (matchedKind as keyof typeof kindLabel)
+                                  : null;
+                              return (
+                                <Button
+                                  key={ref.id}
+                                  unstyled
+                                  className="message-object-link message-library-ref-chip"
+                                  onClick={() => onOpen(ref.id)}
+                                >
+                                  <span
+                                    className="message-resource-icon"
+                                    aria-hidden="true"
+                                  >
+                                    {validKind ? (
+                                      <ObjectIcon kind={validKind} />
+                                    ) : (
+                                      <BookOpen />
+                                    )}
+                                  </span>
+                                  <span className="message-resource-title">
+                                    {ref.title}
+                                  </span>
+                                </Button>
+                              );
+                            })}
+                            {legacyStagedDraftFiles.map((file, idx) => (
+                              <span
+                                key={file.targetId + "-draft-" + idx}
+                                className="message-object-link message-library-ref-chip is-draft is-static"
+                              >
+                                <span
+                                  className="message-resource-icon is-draft"
+                                  aria-hidden="true"
+                                >
+                                  <SquarePen />
+                                </span>
+                                <span className="message-resource-title">
+                                  {stagedDraftDisplayTitle(file.name)}
+                                </span>
+                                <small className="message-resource-badge is-draft">
+                                  草稿
+                                </small>
+                              </span>
+                            ))}
+                          </div>
                         )}
                         {(item.artifactId ||
                           (item.cognitiveObject && onOpenCognitiveObject) ||
@@ -1412,7 +1557,8 @@ export function Conversation({
                           </div>
                         )}
                       </>
-                    ) : (
+                      );
+                    })() : (
                       <div
                         className="reply-content"
                         {...textSource}
@@ -1505,6 +1651,23 @@ export function Conversation({
                         <MessageActions
                           createdAt={createdAt}
                           client={client}
+                          saveProjectId={
+                            reply &&
+                            reply.kind === "reply" &&
+                            !reply.streaming &&
+                            reply.text.trim()
+                              ? (() => {
+                                  const kind = projectKindById.get(
+                                    reply.projectId,
+                                  );
+                                  if (kind === "project" || kind === "desk")
+                                    return reply.projectId;
+                                  return personalDeskId;
+                                })()
+                              : undefined
+                          }
+                          onOpen={onOpen}
+                          onNotice={onNotice}
                           share={{
                             text: item
                               ? item.body
@@ -1942,12 +2105,26 @@ export function StopResponse({
   );
 }
 
+function deriveDocumentTitleFromReply(text: string): string {
+  for (const raw of text.split(/\r?\n/)) {
+    const clean = raw
+      .replace(/^#+\s*/, "")
+      .replace(/[*_`>#~]+/g, "")
+      .trim();
+    if (clean) return clean.slice(0, 60);
+  }
+  return "智能体回复";
+}
+
 export const MessageActions = memo(function MessageActions({
   createdAt,
   text,
   control,
   share,
   client,
+  saveProjectId,
+  onOpen,
+  onNotice,
 }: MessageActionProps) {
   // Locale formatting is relatively expensive across a long history. The
   // timestamp is immutable while typing or streaming, unlike the message body.
@@ -1964,11 +2141,38 @@ export const MessageActions = memo(function MessageActions({
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState(false);
   const [sharing, setSharing] = useState<MessageShareContent | null>(null);
+  const [savingDoc, setSavingDoc] = useState(false);
+  const [savedDocId, setSavedDocId] = useState<string | null>(null);
   useEffect(() => {
     if (!copied) return;
     const timer = window.setTimeout(() => setCopied(false), 1600);
     return () => window.clearTimeout(timer);
   }, [copied]);
+  async function handleSaveAsDocument() {
+    if (!saveProjectId || savingDoc) return;
+    if (savedDocId) {
+      onOpen?.(savedDocId);
+      return;
+    }
+    const trimmed = text.trim();
+    if (!trimmed || !client.online) return;
+    setSavingDoc(true);
+    try {
+      const title = deriveDocumentTitleFromReply(trimmed);
+      const receipt = await client.execute({
+        type: "create-artifact",
+        projectId: saveProjectId,
+        title,
+        content: { kind: "document", markdown: trimmed },
+      });
+      setSavedDocId(receipt.entityId);
+      onNotice?.(`已保存为文档：${title}`);
+    } catch (cause) {
+      onNotice?.(cause instanceof Error ? cause.message : "保存为文档失败。");
+    } finally {
+      setSavingDoc(false);
+    }
+  }
   return (
     <>
       <span className="message-peek">
@@ -2011,6 +2215,25 @@ export const MessageActions = memo(function MessageActions({
             <ImageIcon size={13} aria-hidden="true" />
           </Button>
         </Tooltip>
+        {saveProjectId && (
+          <Tooltip label={savedDocId ? "打开已保存文档" : "保存为文档"}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="message-save-doc"
+              aria-label={savedDocId ? "打开已保存文档" : "保存为文档"}
+              disabled={savingDoc || !client.online}
+              onClick={() => void handleSaveAsDocument()}
+            >
+              {savedDocId ? (
+                <Check size={13} aria-hidden="true" />
+              ) : (
+                <FilePlus2 size={13} aria-hidden="true" />
+              )}
+            </Button>
+          </Tooltip>
+        )}
         {control}
       </span>
       {error && (
