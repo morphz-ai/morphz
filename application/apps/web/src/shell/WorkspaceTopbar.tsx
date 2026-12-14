@@ -34,6 +34,7 @@ export type WorkspaceToolbarSlots = Readonly<{
  * The Host retains the original ref registrations and command implementations. */
 export function WorkspaceTopbar({
   view,
+  loading = false,
   history,
   sidebarExpanded,
   showSidebarToggle = true,
@@ -54,6 +55,7 @@ export function WorkspaceTopbar({
   onToggleCollaboration: _onToggleCollaboration,
 }: {
   view: WorkspaceTopbarView;
+  loading?: boolean;
   history: Readonly<{ index: number; length: number }>;
   sidebarExpanded: boolean;
   showSidebarToggle?: boolean;
@@ -257,6 +259,14 @@ export function WorkspaceTopbar({
           <div className="topbar-empty-trailing">{trailingChrome}</div>
         )}
       </div>
+      {loading && (
+        <div
+          className="topbar-progress"
+          role="progressbar"
+          aria-label="正在加载内容"
+          aria-busy="true"
+        />
+      )}
     </header>
   );
 }

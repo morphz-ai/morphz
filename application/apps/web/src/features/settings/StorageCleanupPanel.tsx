@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Clapperboard, FilePlus2, HardDrive, Trash2 } from "lucide-react";
 import type { Artifact } from "../../../../../packages/core/src/model.js";
 import type { WorkspaceClient } from "../../client.js";
@@ -48,17 +48,21 @@ export function StorageCleanupPanel({
   );
   const [feedback, setFeedback] = useState("");
   const [reloadNonce, setReloadNonce] = useState(0);
+  const clientRef = useRef(client);
+  clientRef.current = client;
+  const identityKey = `${client.boot?.centerId ?? ""}:${client.boot?.principalId ?? ""}:${client.boot?.csrfToken ?? ""}`;
 
   useEffect(() => {
     onBusy?.(loadingMore || Boolean(purgeTargets));
   }, [loadingMore, purgeTargets, onBusy]);
 
   useEffect(() => {
+    const currentClient = clientRef.current;
     const abort = new AbortController();
     setLoading(true);
     setError("");
     setSelectedIds(new Set());
-    void client
+    void currentClient
       .storageCandidates(
         {
           ...(filter === "large"
@@ -95,7 +99,7 @@ export function StorageCleanupPanel({
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [client, filter, reloadNonce, client.contentCatalogVersion]);
+  }, [filter, reloadNonce, identityKey, client.contentCatalogVersion]);
 
   const loadMore = useCallback(async () => {
     if (!nextCursor || loadingMore || loading) return;

@@ -195,7 +195,12 @@ export const LibraryReferencePicker = forwardRef<
     };
   }, [open, anchorRef]);
 
+  const clientRef = useRef(client);
+  clientRef.current = client;
+  const identityKey = `${client.boot?.centerId ?? ""}:${client.boot?.principalId ?? ""}:${client.boot?.csrfToken ?? ""}`;
+
   useEffect(() => {
+    const currentClient = clientRef.current;
     if (!open) {
       setItems([]);
       setError("");
@@ -211,7 +216,7 @@ export const LibraryReferencePicker = forwardRef<
         const load = async () => {
           try {
             if (!clean) {
-              const page = await client.listContentPage(
+              const page = await currentClient.listContentPage(
                 {
                   availability: "available",
                   archived: "exclude",
@@ -226,7 +231,7 @@ export const LibraryReferencePicker = forwardRef<
               return;
             }
             const [catalogPage, searchPage] = await Promise.all([
-              client.listContentPage(
+              currentClient.listContentPage(
                 {
                   query: clean,
                   availability: "available",
@@ -236,7 +241,7 @@ export const LibraryReferencePicker = forwardRef<
                 },
                 abort.signal,
               ),
-              client
+              currentClient
                 .search(
                   {
                     query: clean,
@@ -283,7 +288,7 @@ export const LibraryReferencePicker = forwardRef<
       window.clearTimeout(timer);
       abort.abort();
     };
-  }, [open, query, client]);
+  }, [open, query, identityKey, client.contentCatalogVersion]);
 
   useEffect(() => {
     if (!open) return;

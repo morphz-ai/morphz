@@ -821,6 +821,28 @@ function ReadingBook({
   );
   useEffect(() => {
     if (!active) return;
+    if (retry === 0 && readerScope && !hydrated.current) {
+      const cachedState = readerBookCache.state.get(bookCacheKey);
+      if (cachedState) {
+        positionRevision.current = cachedState.position?.revision ?? 0;
+        savedPosition.current = cachedState.position
+          ? {
+              location: cachedState.position.location,
+              preferences: cachedState.position.preferences,
+            }
+          : null;
+        if (cachedState.position) {
+          setPreferences(cachedState.position.preferences);
+          progress.current = cachedState.position.location;
+          if (!target || target.artifactId !== artifact.id) {
+            jump.current = cachedState.position.location;
+            setSectionId(cachedState.position.location.sectionId);
+          }
+        }
+        hydrated.current = true;
+        setReaderReady(true);
+      }
+    }
     const abort = new AbortController();
     // Reconciliation and saves share one order. A late foreground/state read
     // must not replace a newer receipt or let the next save use an old revision.
@@ -830,6 +852,9 @@ function ReadingBook({
       )
       .then((state) => {
         if (abort.signal.aborted) return;
+        if (readerScope) {
+          readerBookCache.state.set(bookCacheKey, { position: state.position });
+        }
         positionRevision.current = state.position?.revision ?? 0;
         savedPosition.current = state.position
           ? {
@@ -860,7 +885,7 @@ function ReadingBook({
     client.domainChangeRevisions?.reader ?? client.workspaceChangeRevision,
   ]);
   useEffect(() => {
-    if (!active || !readerReady) return;
+    if (!active) return;
     if (retry === 0 && readerScope) {
       const cached = readerBookCache.contents.get(bookCacheKey);
       if (cached) {
@@ -889,7 +914,7 @@ function ReadingBook({
         if (!abort.signal.aborted) setError(e.message);
       });
     return () => abort.abort();
-  }, [artifact.id, version.revision, active, retry, readerReady]);
+  }, [artifact.id, version.revision, active, retry]);
   useEffect(() => {
     if (!active || !readerReady || !sectionId) return;
     // Switching applications only hides this reader. Reuse the loaded page so
@@ -2787,9 +2812,16 @@ function ReadingBook({
                 </Button>
               </div>
             ) : !section ? (
-              <p className="reader-loading" role="status">
-                正在读取原文…
-              </p>
+              <div className="reader-loading reader-skeleton" role="status" aria-live="polite">
+                <span className="sr-only">正在读取原文…</span>
+                <div className="skeleton-line reader-skeleton-heading" />
+                <div className="skeleton-line skeleton-line-long" />
+                <div className="skeleton-line skeleton-line-long" />
+                <div className="skeleton-line skeleton-line-mid" />
+                <div className="skeleton-line skeleton-line-long" />
+                <div className="skeleton-line skeleton-line-mid" />
+                <div className="skeleton-line skeleton-line-short" />
+              </div>
             ) : (
               <>
                 {isPdf && (

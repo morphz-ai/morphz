@@ -13,6 +13,7 @@ import { readFile, stat } from "node:fs/promises";
 import { resolve, relative, isAbsolute, extname } from "node:path";
 import { z, ZodError } from "zod";
 import { DomainError, localAccess } from "../../../packages/core/src/model.js";
+import { etagMatches } from "../../../packages/core/src/etag.js";
 import type { ConversationStream } from "../../../packages/core/src/live-conversation.js";
 import type { WorkspaceChange } from "../../../packages/core/src/workspace-changes.js";
 import type { ChannelLiveEvent } from "../../../packages/core/src/channels.js";
@@ -82,25 +83,6 @@ async function cognitiveJsonBody(req: IncomingMessage, limit: number) {
   return JSON.parse(text) as unknown;
 }
 const requestByResponse = new WeakMap<ServerResponse, IncomingMessage>();
-
-function etagMatches(
-  header: string | string[] | undefined,
-  etag: string,
-): boolean {
-  if (!header) return false;
-  const raw = Array.isArray(header) ? header.join(",") : header;
-  const normalizedTarget = etag.startsWith("W/") ? etag.slice(2) : etag;
-  for (const part of raw.split(",")) {
-    const candidate = part.trim();
-    if (!candidate) continue;
-    if (candidate === "*") return true;
-    const normalizedCandidate = candidate.startsWith("W/")
-      ? candidate.slice(2)
-      : candidate;
-    if (normalizedCandidate === normalizedTarget) return true;
-  }
-  return false;
-}
 
 function isCompressibleMime(mime: string | undefined): boolean {
   if (!mime) return false;
@@ -803,14 +785,17 @@ export function createAppServer(
         }
         if (url.pathname === "/api/profile/avatar") {
           const query = platformQuery(url, ["subject", "revision", "variant"]);
-          const file = await business.readProfileAvatar({
-            subject: query.value("subject"),
-            revision: query.number("revision"),
-            variant: query.value("variant"),
-          });
+          const file = await business.readProfileAvatarConditional(
+            {
+              subject: query.value("subject"),
+              revision: query.number("revision"),
+              variant: query.value("variant"),
+            },
+            req.headers["if-none-match"],
+          );
           assertIdentity();
-          const etag = `"${createHash("sha256").update(file.bytes).digest("hex")}"`;
-          if (etagMatches(req.headers["if-none-match"], etag)) {
+          const etag = `"${file.sha256}"`;
+          if (file.notModified || etagMatches(req.headers["if-none-match"], etag)) {
             res.writeHead(304, {
               ETag: etag,
               "Cache-Control": "private, no-cache",
@@ -1876,7 +1861,12 @@ export function createAppServer(
                 inputId: query.value("inputId"),
               }
             : undefined;
-          const file = await business.asset(asset[2], attachment, source);
+          const file = await business.assetConditional(
+            asset[2],
+            attachment,
+            source,
+            req.headers["if-none-match"],
+          );
           const etag = `"${asset[2]}"`;
           const resourceHeaders = {
             ETag: etag,
@@ -1884,7 +1874,7 @@ export function createAppServer(
             "X-Content-Type-Options": "nosniff",
             ...(attachment ? messageAttachmentHeaders(file.mime) : {}),
           };
-          if (etagMatches(req.headers["if-none-match"], etag)) {
+          if (file.notModified || etagMatches(req.headers["if-none-match"], etag)) {
             res.writeHead(304, resourceHeaders);
             res.end();
             return;

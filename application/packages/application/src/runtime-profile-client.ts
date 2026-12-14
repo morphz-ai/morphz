@@ -45,9 +45,27 @@ const receiptSchema = z.object({
   committed_at: z.string(),
 });
 
+type ResolvedRuntimeIdentity = {
+  agentId: string;
+  principalId: string;
+  agentEditable: boolean;
+  legacyPrincipalId?: string;
+};
+
+const IDENTITY_CACHE_TTL_MS = 30_000;
+const IDENTITY_CACHE_MAX = 256;
+
 /** The configured operator/trusted Host boundary is not an Agent tool. No
  * browser can supply Runtime URLs, tokens, Agent IDs or Principal scopes. */
 export class RuntimeProfileClient {
+  private readonly identityCache = new Map<
+    string,
+    { value: ResolvedRuntimeIdentity; expiresAt: number }
+  >();
+  private readonly identityInFlight = new Map<
+    string,
+    Promise<ResolvedRuntimeIdentity>
+  >();
   constructor(
     private readonly configuration: () => RuntimeConfig,
     private readonly request: typeof fetch = (...args) =>
@@ -157,46 +175,78 @@ export class RuntimeProfileClient {
     access: Pick<AccessContext, "principalId">,
     active: () => void = () => {},
     expectedAgentId?: string,
-  ) {
-    const status = z
-      .object({
-        agent_id: z.string().min(1).max(512),
-        principal_id: z.string().min(1).max(512),
-      })
-      .parse(await this.call("/api/admin/status", active));
-    if (expectedAgentId !== undefined && status.agent_id !== expectedAgentId)
-      throw new DomainError("forbidden", "工具调用者不是当前个人智能体。");
+  ): Promise<ResolvedRuntimeIdentity> {
+    active();
     const config = this.configuration();
     const usesGateway = config.identityMode === "trusted_gateway";
     const team = this.isTeamWorkspace();
-    const principalId = usesGateway
-      ? deriveRuntimePrincipalId(config.namespace, access.principalId)
-      : status.principal_id;
-    if (usesGateway) {
-      const registered = z
-        .object({ principal_id: z.literal(principalId) })
-        .parse(
-          await this.call(
-            "/api/principal/self",
-            active,
-            "POST",
-            undefined,
-            principalId,
-            "gateway",
-          ),
-        );
-      if (registered.principal_id !== principalId)
-        throw new DomainError("forbidden", "用户 Runtime 身份未可靠登记。");
+    const cacheKey = `${config.url}\0${config.identityMode}\0${config.namespace}\0${team ? "1" : "0"}\0${access.principalId}`;
+    const now = Date.now();
+    const cached = this.identityCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      if (expectedAgentId !== undefined && cached.value.agentId !== expectedAgentId)
+        throw new DomainError("forbidden", "工具调用者不是当前个人智能体。");
+      return cached.value;
     }
-    return {
-      agentId: status.agent_id,
-      principalId,
-      agentEditable: !team,
-      legacyPrincipalId:
-        usesGateway && !team && status.principal_id !== principalId
-          ? status.principal_id
-          : undefined,
-    };
+    let pending = this.identityInFlight.get(cacheKey);
+    if (!pending) {
+      pending = (async (): Promise<ResolvedRuntimeIdentity> => {
+        const status = z
+          .object({
+            agent_id: z.string().min(1).max(512),
+            principal_id: z.string().min(1).max(512),
+          })
+          .parse(await this.call("/api/admin/status", active));
+        const principalId = usesGateway
+          ? deriveRuntimePrincipalId(config.namespace, access.principalId)
+          : status.principal_id;
+        if (usesGateway) {
+          const registered = z
+            .object({ principal_id: z.literal(principalId) })
+            .parse(
+              await this.call(
+                "/api/principal/self",
+                active,
+                "POST",
+                undefined,
+                principalId,
+                "gateway",
+              ),
+            );
+          if (registered.principal_id !== principalId)
+            throw new DomainError("forbidden", "用户 Runtime 身份未可靠登记。");
+        }
+        const resolved: ResolvedRuntimeIdentity = {
+          agentId: status.agent_id,
+          principalId,
+          agentEditable: !team,
+          legacyPrincipalId:
+            usesGateway && !team && status.principal_id !== principalId
+              ? status.principal_id
+              : undefined,
+        };
+        this.identityCache.set(cacheKey, {
+          value: resolved,
+          expiresAt: Date.now() + IDENTITY_CACHE_TTL_MS,
+        });
+        while (this.identityCache.size > IDENTITY_CACHE_MAX) {
+          const oldest = this.identityCache.keys().next().value;
+          if (oldest === undefined) break;
+          this.identityCache.delete(oldest);
+        }
+        return resolved;
+      })().finally(() => {
+        if (this.identityInFlight.get(cacheKey) === pending) {
+          this.identityInFlight.delete(cacheKey);
+        }
+      });
+      this.identityInFlight.set(cacheKey, pending);
+    }
+    const resolved = await pending;
+    active();
+    if (expectedAgentId !== undefined && resolved.agentId !== expectedAgentId)
+      throw new DomainError("forbidden", "工具调用者不是当前个人智能体。");
+    return resolved;
   }
   async identity(
     access: Pick<AccessContext, "principalId">,

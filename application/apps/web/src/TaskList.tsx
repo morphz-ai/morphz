@@ -1202,8 +1202,17 @@ export function TaskList({
           )}
 
           {loading ? (
-            <div className="empty-state" role="status">
-              <p>正在读取事项…</p>
+            <div className="task-skeleton-list" role="status" aria-live="polite">
+              <span className="sr-only">正在读取事项…</span>
+              {Array.from({ length: 5 }, (_, idx) => (
+                <div className="task-skeleton-row" key={idx}>
+                  <div className="skeleton-block task-skeleton-dot" />
+                  <div className="task-skeleton-lines">
+                    <div className="skeleton-line skeleton-line-long" />
+                    <div className="skeleton-line skeleton-line-short" />
+                  </div>
+                </div>
+              ))}
             </div>
           ) : sections.length === 0 &&
             overview.snoozedTasks.length === 0 &&

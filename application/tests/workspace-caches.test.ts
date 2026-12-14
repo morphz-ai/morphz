@@ -7,13 +7,18 @@ import {
   bookmarksCache,
   composerPopoverCache,
   contentDirectoryCache,
+  contentGraphCache,
   directoriesListCache,
+  documentMarksCache,
   modelCatalogCache,
   notificationsCacheState,
+  projectOverviewCache,
+  projectUnderstandingCache,
   readerBookCache,
   retainReaderPdfDocument,
   scriptEditorCache,
   syncWorkspaceCacheScope,
+  workRelationsCache,
   workspaceCacheScope,
 } from "../apps/web/src/cache/workspace-caches.js";
 
@@ -112,6 +117,11 @@ test("PDF leases cancel unresolved loading tasks on eviction and workspace ident
   directoriesListCache.lists.set("dl-1", []);
   composerPopoverCache.set("cp-1", {});
   scriptEditorCache.set("se-1", {} as never);
+  projectOverviewCache.set("scope-a:proj-1", { revision: 1, platformRevision: 1, snapshot: {} as never });
+  projectUnderstandingCache.set("scope-a:proj-1", { platformRevision: 1, value: null });
+  contentGraphCache.set("scope-a:graph", { catalogVersion: 1, snapshot: {} as never });
+  workRelationsCache.set("scope-a:obj-1", { platformRevision: 1, items: [] });
+  documentMarksCache.set("scope-a:obj-1:1", { readerRevision: 1, marks: [], nextCursor: null, hasMore: false });
 
   const issued = Array.from({ length: 5 }, (_, index) => {
     const id = `doc-${index + 1}`;
@@ -142,6 +152,11 @@ test("PDF leases cancel unresolved loading tasks on eviction and workspace ident
   assert.equal(directoriesListCache.lists.size, 0);
   assert.equal(composerPopoverCache.size, 0);
   assert.equal(scriptEditorCache.size, 0);
+  assert.equal(projectOverviewCache.size, 0);
+  assert.equal(projectUnderstandingCache.size, 0);
+  assert.equal(contentGraphCache.size, 0);
+  assert.equal(workRelationsCache.size, 0);
+  assert.equal(documentMarksCache.size, 0);
 
   const current = retainReaderPdfDocument("doc-5", () => fakeDoc("new doc-5"));
   for (const old of issued) old.release();

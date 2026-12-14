@@ -142,6 +142,7 @@ import { taskSourceEventSchema, taskSourceReceiptSchema, taskSourceRequest, type
 import {
   acquireSharedPostgresPool,
   postgresQuery,
+  postgresSql,
   safeInteger,
   schemaHash,
   verifySchemaObjects,
@@ -3300,6 +3301,25 @@ export class PlatformStore {
     }
   }
 
+  private async directRead<T extends Row>(
+    buildSql: (tbl: (name: string) => string) => string,
+    values: Scalar[] = [],
+  ): Promise<T[]> {
+    if (this.backend.kind === "sqlite") {
+      return this.transaction(
+        (q) => q.all<T>(buildSql((name) => name), values),
+        "read",
+      );
+    }
+    const schema = this.backend.schema;
+    const sql = buildSql((name) => `"${schema}"."${name}"`);
+    const result = await this.backend.pool.query<T>(
+      postgresSql(sql, values.length),
+      values,
+    );
+    return result.rows;
+  }
+
   private async initialize() {
     await this.transaction(async (q) => {
       if (this.backend.kind === "postgres")
@@ -4503,6 +4523,84 @@ export class PlatformStore {
       { kind: "inbox", title: "事项", key: "inboxId" },
       { kind: "dialogue", title: "对话", key: "dialogueId" },
     ] as const;
+    const validateExistingSpaces = async (
+      q: Query,
+      existing: Array<{
+        project_id: string;
+        kind: "desk" | "inbox" | "dialogue";
+        archived_at: string | null;
+        deleted_at: string | null;
+      }>,
+    ): Promise<PersonalSpaces> => {
+      if (existing.length !== specs.length)
+        throw new PlatformStorageError(
+          "conflict",
+          "个人空间不完整，须先核验原数据，不能自动补建。",
+        );
+      const ids = existing.map((row) => row.project_id);
+      const members = await q.all<{ project_id: string; principal_id: string }>(
+        "SELECT project_id,principal_id FROM project_members WHERE tenant_id=? AND project_id IN (?,?,?)",
+        [actor.tenantId, ...ids],
+      );
+      const conversations = await q.all<{
+        conversation_id: string;
+        project_id: string;
+        kind: string;
+        archived_at: string | null;
+      }>(
+        "SELECT conversation_id,project_id,kind,archived_at FROM conversations WHERE tenant_id=? AND conversation_id IN (?,?,?)",
+        [actor.tenantId, ...ids],
+      );
+      const expectedPrincipals = JSON.stringify(
+        [actor.principalId, agent.principalId].sort(),
+      );
+      const result = {} as PersonalSpaces;
+      for (const spec of specs) {
+        const row = existing.find((value) => value.kind === spec.kind);
+        const principals = members
+          .filter((member) => member.project_id === row?.project_id)
+          .map((member) => member.principal_id)
+          .sort();
+        const conversation = conversations.find(
+          (value) => value.conversation_id === row?.project_id,
+        );
+        if (
+          !row ||
+          row.archived_at !== null ||
+          row.deleted_at !== null ||
+          JSON.stringify(principals) !== expectedPrincipals ||
+          conversation?.project_id !== row.project_id ||
+          conversation.kind !== "default" ||
+          conversation.archived_at !== null
+        )
+          throw new PlatformStorageError(
+            "conflict",
+            "个人空间的成员或默认对话不完整，须先核验原数据。",
+          );
+        result[spec.key] = row.project_id;
+      }
+      return result;
+    };
+    const fastExisting = await this.transaction(async (q) => {
+      const tenant = await q.all(
+        "SELECT 1 AS present FROM tenants WHERE tenant_id=?",
+        [actor.tenantId],
+      );
+      if (!tenant.length)
+        throw new PlatformStorageError("not_found", "租户尚未建立。");
+      const existing = await q.all<{
+        project_id: string;
+        kind: "desk" | "inbox" | "dialogue";
+        archived_at: string | null;
+        deleted_at: string | null;
+      }>(
+        "SELECT project_id,kind,archived_at,deleted_at FROM projects WHERE tenant_id=? AND owner_principal_id=? AND kind IN ('desk','inbox','dialogue')",
+        [actor.tenantId, actor.principalId],
+      );
+      if (!existing.length) return null;
+      return validateExistingSpaces(q, existing);
+    }, "read");
+    if (fastExisting) return fastExisting;
     return this.transaction(async (q) => {
       if (this.backend.kind === "postgres")
         await q.all(
@@ -4524,56 +4622,8 @@ export class PlatformStore {
         "SELECT project_id,kind,archived_at,deleted_at FROM projects WHERE tenant_id=? AND owner_principal_id=? AND kind IN ('desk','inbox','dialogue')",
         [actor.tenantId, actor.principalId],
       );
-      if (existing.length && existing.length !== specs.length)
-        throw new PlatformStorageError(
-          "conflict",
-          "个人空间不完整，须先核验原数据，不能自动补建。",
-        );
       if (existing.length) {
-        const ids = existing.map((row) => row.project_id);
-        const members = await q.all<{
-          project_id: string;
-          principal_id: string;
-        }>(
-          "SELECT project_id,principal_id FROM project_members WHERE tenant_id=? AND project_id IN (?,?,?)",
-          [actor.tenantId, ...ids],
-        );
-        const conversations = await q.all<{
-          conversation_id: string;
-          project_id: string;
-          kind: string;
-          archived_at: string | null;
-        }>(
-          "SELECT conversation_id,project_id,kind,archived_at FROM conversations WHERE tenant_id=? AND conversation_id IN (?,?,?)",
-          [actor.tenantId, ...ids],
-        );
-        const result = {} as PersonalSpaces;
-        for (const spec of specs) {
-          const row = existing.find((value) => value.kind === spec.kind);
-          const principals = members
-            .filter((member) => member.project_id === row?.project_id)
-            .map((member) => member.principal_id)
-            .sort();
-          const conversation = conversations.find(
-            (value) => value.conversation_id === row?.project_id,
-          );
-          if (
-            !row ||
-            row.archived_at !== null ||
-            row.deleted_at !== null ||
-            JSON.stringify(principals) !==
-              JSON.stringify([actor.principalId, agent.principalId].sort()) ||
-            conversation?.project_id !== row.project_id ||
-            conversation.kind !== "default" ||
-            conversation.archived_at !== null
-          )
-            throw new PlatformStorageError(
-              "conflict",
-              "个人空间的成员或默认对话不完整，须先核验原数据。",
-            );
-          result[spec.key] = row.project_id;
-        }
-        return result;
+        return validateExistingSpaces(q, existing);
       }
       const now = new Date().toISOString();
       const result = {} as PersonalSpaces;
@@ -4718,7 +4768,11 @@ export class PlatformStore {
         "只有当前用户可以读取自己的通知。",
       );
     return this.transaction(async (q) => {
-      const saved = await this.notificationState(q, actor.tenantId, actor.principalId);
+      const saved = await this.notificationState(
+        q,
+        actor.tenantId,
+        actor.principalId,
+      );
       const candidates = await this.notificationCandidatesQuery(q, actor);
       return { saved, candidates };
     }, "read");
@@ -4738,6 +4792,10 @@ export class PlatformStore {
       WHEN ${version}.delivery='ready' AND ${task}.created_by_principal_id=s.principal_id
         THEN 'delivery|' || CAST(${version}.run_requested AS TEXT) || '|' || COALESCE(${refs(version)}, '')
       ELSE NULL END`;
+    const scopeExpr =
+      this.backend.kind === "postgres"
+        ? "SELECT CAST(? AS TEXT) AS tenant_id, CAST(? AS TEXT) AS principal_id, CAST(? AS TEXT) AS actant_id"
+        : "SELECT ? AS tenant_id, ? AS principal_id, ? AS actant_id";
     const rows = await q.all<{
       task_id: string;
       title: string;
@@ -4752,13 +4810,25 @@ export class PlatformStore {
       result_ids: string | null;
       phase_kind: "human" | "delivery";
     }>(
-      `WITH scope AS (SELECT ? AS tenant_id, ? AS principal_id, ? AS actant_id),
+      `WITH scope AS (${scopeExpr}),
+      matched_tasks AS (
+        SELECT t.tenant_id, t.task_id
+        FROM tasks t
+        JOIN scope s ON s.tenant_id=t.tenant_id
+        WHERE t.deleted_at IS NULL AND t.assignee_id=s.actant_id AND t.execution NOT IN ('completed','cancelled')
+        UNION
+        SELECT t.tenant_id, t.task_id
+        FROM tasks t
+        JOIN scope s ON s.tenant_id=t.tenant_id
+        WHERE t.deleted_at IS NULL AND t.delivery='ready' AND t.created_by_principal_id=s.principal_id
+      ),
       candidates AS (
         SELECT t.tenant_id,t.task_id,t.title,t.created_by_principal_id,
                v.revision,v.assignment,v.execution,v.assignee_id,v.delivery,v.run_requested,
                ${phase("v", "t")} AS phase,
                CASE WHEN v.assignee_id=s.actant_id AND v.execution NOT IN ('completed','cancelled') AND v.assignment<>'declined' THEN 'human' ELSE 'delivery' END AS phase_kind
-        FROM tasks t
+        FROM matched_tasks mt
+        JOIN tasks t ON t.tenant_id=mt.tenant_id AND t.task_id=mt.task_id
         JOIN task_versions v ON v.tenant_id=t.tenant_id AND v.task_id=t.task_id AND v.revision=t.revision
         JOIN project_members m ON m.tenant_id=t.tenant_id AND m.project_id=t.project_id
         JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id
@@ -4769,10 +4839,12 @@ export class PlatformStore {
       ),
       entered AS (
         SELECT c.*,
-               COALESCE((SELECT MAX(old.revision) FROM task_versions old
+               CASE WHEN c.revision <= 1 THEN 1
+               ELSE COALESCE((SELECT MAX(old.revision) FROM task_versions old
                          WHERE old.tenant_id=c.tenant_id AND old.task_id=c.task_id
                            AND old.revision<c.revision
-                           AND COALESCE(${phase("old", "c")}, '')<>c.phase),0)+1 AS entered_revision
+                           AND COALESCE(${phase("old", "c")}, '')<>c.phase),0)+1
+               END AS entered_revision
         FROM candidates c CROSS JOIN scope s
       )
       SELECT e.task_id,e.title,e.revision,e.entered_revision,first.created_at AS entered_at,
@@ -4806,13 +4878,10 @@ export class PlatformStore {
     return { actor, subjectId: agent.agentId, editable: agent.editable };
   }
 
-  private async profileAvatarState(q: Query, tenantId: string, subject: ProfileSubject, subjectId: string): Promise<ProfileAvatarSnapshot> {
-    const row = (await q.all<Record<string, unknown>>(
-      "SELECT v.*,h.revision AS head_revision FROM profile_avatar_heads h LEFT JOIN profile_avatar_versions v ON v.tenant_id=h.tenant_id AND v.subject_kind=h.subject_kind AND v.subject_id=h.subject_id AND v.revision=h.revision WHERE h.tenant_id=? AND h.subject_kind=? AND h.subject_id=?",
-      [tenantId, subject, subjectId],
-    ))[0];
+  private parseProfileAvatarRow(row: Record<string, unknown> | undefined): ProfileAvatarSnapshot {
     if (!row) return { revision: 0, media: null };
-    if (row.revision === null || row.revision === undefined) throw new PlatformStorageError("conflict", "头像版本关系不完整，请先恢复存储。");
+    if (row.revision === null || row.revision === undefined)
+      throw new PlatformStorageError("conflict", "头像版本关系不完整，请先恢复存储。");
     const ref = (prefix: string) => ({
       storeId: row[prefix + "_store_id"], artifactId: row[prefix + "_artifact_id"],
       revision: safeInteger(row[prefix + "_revision"] as number | string, "头像字节修订"),
@@ -4824,9 +4893,22 @@ export class PlatformStore {
     } });
   }
 
+  private async profileAvatarState(q: Query, tenantId: string, subject: ProfileSubject, subjectId: string): Promise<ProfileAvatarSnapshot> {
+    const row = (await q.all<Record<string, unknown>>(
+      "SELECT v.*,h.revision AS head_revision FROM profile_avatar_heads h LEFT JOIN profile_avatar_versions v ON v.tenant_id=h.tenant_id AND v.subject_kind=h.subject_kind AND v.subject_id=h.subject_id AND v.revision=h.revision WHERE h.tenant_id=? AND h.subject_kind=? AND h.subject_id=?",
+      [tenantId, subject, subjectId],
+    ))[0];
+    return this.parseProfileAvatarRow(row);
+  }
+
   async readProfileAvatar(access: PlatformActor, subject: ProfileSubject) {
     const { actor, subjectId } = await this.profileAvatarSubject(access, subject);
-    return this.transaction(q => this.profileAvatarState(q, actor.tenantId, subject, subjectId), "read");
+    const rows = await this.directRead<Record<string, unknown>>(
+      (tbl) =>
+        `SELECT v.*,h.revision AS head_revision FROM ${tbl("profile_avatar_heads")} h LEFT JOIN ${tbl("profile_avatar_versions")} v ON v.tenant_id=h.tenant_id AND v.subject_kind=h.subject_kind AND v.subject_id=h.subject_id AND v.revision=h.revision WHERE h.tenant_id=? AND h.subject_kind=? AND h.subject_id=?`,
+      [actor.tenantId, subject, subjectId],
+    );
+    return this.parseProfileAvatarRow(rows[0]);
   }
 
   /** Read human and optional agent avatars in one transaction without re-calling Runtime when agentId is known. */
@@ -4840,20 +4922,31 @@ export class PlatformStore {
       (!agentId || agentId.length > 512 || /[\x00-\x1f\x7f]/.test(agentId))
     )
       throw new PlatformStorageError("forbidden", "智能体身份尚未可靠连接。");
-    return this.transaction(async (q) => {
-      if (actor.kind === "agent")
-        await this.assertMember(q, actor, actor.scopeProjectId!, false);
-      const human = await this.profileAvatarState(
-        q,
-        actor.tenantId,
-        "human",
-        actor.principalId,
-      );
-      const agent = agentId
-        ? await this.profileAvatarState(q, actor.tenantId, "agent", agentId)
-        : { revision: 0, media: null };
-      return { human, agent };
-    }, "read");
+    const buildSql = (tbl: (name: string) => string) =>
+      `SELECT v.*,h.revision AS head_revision,h.subject_kind AS head_subject_kind,h.subject_id AS head_subject_id FROM ${tbl("profile_avatar_heads")} h LEFT JOIN ${tbl("profile_avatar_versions")} v ON v.tenant_id=h.tenant_id AND v.subject_kind=h.subject_kind AND v.subject_id=h.subject_id AND v.revision=h.revision WHERE h.tenant_id=? AND ((h.subject_kind='human' AND h.subject_id=?)${
+        agentId ? " OR (h.subject_kind='agent' AND h.subject_id=?)" : ""
+      })`;
+    const values: Scalar[] = agentId
+      ? [actor.tenantId, actor.principalId, agentId]
+      : [actor.tenantId, actor.principalId];
+    const rows =
+      actor.kind === "human"
+        ? await this.directRead<Record<string, unknown>>(buildSql, values)
+        : await this.transaction(async (q) => {
+            await this.assertMember(q, actor, actor.scopeProjectId!, false);
+            return q.all<Record<string, unknown>>(
+              buildSql((name) => name),
+              values,
+            );
+          }, "read");
+    const humanRow = rows.find((row) => row.head_subject_kind === "human");
+    const agentRow = agentId
+      ? rows.find((row) => row.head_subject_kind === "agent")
+      : undefined;
+    return {
+      human: this.parseProfileAvatarRow(humanRow),
+      agent: this.parseProfileAvatarRow(agentRow),
+    };
   }
 
   /** Host startup recovery guard; never creates an empty Store for live refs. */
@@ -8972,82 +9065,25 @@ export class PlatformStore {
         agentId = null;
       }
     }
-    return this.transaction(async (q) => {
-      const args = [actor.tenantId, actor.principalId];
-      const scope =
-        " JOIN project_members m ON m.tenant_id=x.tenant_id AND m.project_id=x.project_id WHERE x.tenant_id=? AND m.principal_id=?";
-      const avatarAgentId = agentId ?? "";
-      const projects = await q.all<{
+    const args = [actor.tenantId, actor.principalId];
+    const avatarAgentId = agentId ?? "";
+    const digest = (value: unknown) =>
+      createHash("sha256").update(JSON.stringify(value)).digest("hex");
+    const buildVersionResult = (
+      projects: Array<{
         project_id: string;
         revision: number | string;
         archived_at: string | null;
         deleted_at: string | null;
         joined_at: string | null;
-      }>(
-        "SELECT p.project_id,p.revision,p.archived_at,p.deleted_at,m.joined_at FROM projects p JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id WHERE p.tenant_id=? AND m.principal_id=? ORDER BY p.project_id",
-        args,
-      );
-      const contentRefs = await q.all<{
+      }>,
+      contentRefs: Array<{
         app_id: string;
         instance_id: string;
         app_object_id: string;
-      }>(
-        "SELECT x.app_id,x.instance_id,x.app_object_id FROM content_entries x" +
-          scope +
-          " AND x.deleted_at IS NULL AND x.availability='available' ORDER BY x.content_id",
-        args,
-      );
-      const membersAggSql =
-        this.backend.kind === "postgres"
-          ? "COALESCE((SELECT string_agg(x.project_id || ':' || x.principal_id, ',' ORDER BY x.project_id, x.principal_id) FROM project_members x JOIN project_members mine ON mine.tenant_id=x.tenant_id AND mine.project_id=x.project_id WHERE x.tenant_id=? AND mine.principal_id=?), '')"
-          : "(SELECT COALESCE(group_concat(k, ','), '') FROM (SELECT x.project_id || ':' || x.principal_id AS k FROM project_members x JOIN project_members mine ON mine.tenant_id=x.tenant_id AND mine.project_id=x.project_id WHERE x.tenant_id=? AND mine.principal_id=? ORDER BY x.project_id, x.principal_id))";
-      const tasksAggSql =
-        this.backend.kind === "postgres"
-          ? `COALESCE((SELECT md5(string_agg(x.task_id || ':' || x.revision || ':' || x.order_rank || ':' || COALESCE(x.deleted_at,''), ',' ORDER BY x.task_id)) FROM tasks x${scope}), '')`
-          : `(SELECT COALESCE(group_concat(k, ','), '') FROM (SELECT x.task_id || ':' || x.revision || ':' || x.order_rank || ':' || COALESCE(x.deleted_at,'') AS k FROM tasks x${scope} ORDER BY x.task_id))`;
-      const [agg] = await q.all<Record<string, unknown>>(
-        `SELECT
-          ${membersAggSql} AS members_sig,
-          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COUNT(x.archived_at) || ':' || COALESCE(MAX(x.archived_at),'') || ':' || COALESCE(MAX(x.updated_at),'') FROM conversations x${scope}) AS conversations_agg,
-          ${tasksAggSql} AS tasks_agg,
-          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COUNT(x.deleted_at) || ':' || COALESCE(MAX(x.updated_at),'') || ':' || COALESCE(MAX(x.observed_at),'') || ':' || COALESCE(MAX(x.observed_version_ref),'') || ':' || COALESCE(SUM(CASE x.availability WHEN 'available' THEN 1 WHEN 'deleted' THEN 2 WHEN 'unavailable' THEN 4 ELSE 8 END),0) FROM content_entries x${scope}) AS content_agg,
-          (SELECT COUNT(*) || ':' || COALESCE(SUM(r.observed_schedule_revision),0) || ':' || COALESCE(SUM(r.bridge_control_revision),0) || ':' || COALESCE(SUM(CASE r.observed_schedule_status WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 WHEN 'dispatched' THEN 4 WHEN 'completed' THEN 8 ELSE 16 END),0) || ':' || COALESCE(SUM(CASE WHEN r.observed_thread_status IS NULL THEN 0 WHEN r.observed_thread_status='open' THEN 1 WHEN r.observed_thread_status='completed' THEN 2 WHEN r.observed_thread_status='failed' THEN 4 ELSE 8 END),0) || ':' || COALESCE(MAX(r.bridge_error),'') FROM task_run_links r JOIN tasks x ON x.tenant_id=r.tenant_id AND x.task_id=r.task_id${scope}) AS runs_agg,
-          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(SUM(CASE WHEN x.status='open' THEN 1 ELSE 0 END),0) || ':' || COALESCE(MAX(x.updated_at),'') FROM app_view_instances x${scope} AND x.owner_principal_id=?) AS views_agg,
-          (SELECT COUNT(*) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(MAX(installed_at),'') FROM app_installations WHERE tenant_id=?) AS installations_agg,
-          (SELECT COUNT(*) || ':' || COALESCE(SUM(revision),0) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) FROM app_instances WHERE tenant_id=?) AS routes_agg,
-          (SELECT COUNT(*) || ':' || COALESCE(MAX(installed_at),'') || ':' || COALESCE(MAX(sha256),'') FROM app_ui_packages WHERE tenant_id=? AND installed_by_principal_id=?) AS packages_agg,
-          (SELECT COUNT(*) || ':' || COALESCE(SUM(COALESCE(g.revision,0)),0) || ':' || COALESCE(SUM(CASE i.state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(SUM(CASE WHEN g.state='active' THEN 1 WHEN g.state='disabled' THEN 2 ELSE 0 END),0) FROM cognitive_app_registrations r JOIN cognitive_app_versions v ON v.tenant_id=r.tenant_id AND v.app_id=r.app_id AND v.version=r.version AND v.definition_hash=r.definition_hash JOIN app_installations i ON i.tenant_id=v.tenant_id AND i.app_id=v.app_id AND i.installation_id=v.installation_id LEFT JOIN cognitive_app_grants g ON g.tenant_id=r.tenant_id AND g.principal_id=r.principal_id AND g.app_id=r.app_id AND g.version=r.version WHERE r.tenant_id=? AND r.principal_id=?) AS cognitive_versions_agg,
-          (SELECT COUNT(*) || ':' || COALESCE(SUM(revision),0) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(MAX(updated_at),'') FROM cognitive_app_connections WHERE tenant_id=? AND owner_principal_id=?) AS cognitive_connections_agg,
-          (SELECT COALESCE((SELECT mode || ':' || revision FROM notification_preferences WHERE tenant_id=? AND principal_id=?),'none:0') || '|' || COALESCE((SELECT COUNT(*) || ':' || COALESCE(MAX(read_order),0) FROM notification_reads WHERE tenant_id=? AND principal_id=?),'0:0')) AS notifications_agg,
-          (SELECT COALESCE((SELECT revision FROM profile_avatar_heads WHERE tenant_id=? AND subject_kind='human' AND subject_id=?),0) || ':' || COALESCE((SELECT revision FROM profile_avatar_heads WHERE tenant_id=? AND subject_kind='agent' AND subject_id=?),0)) AS avatars_agg,
-          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.updated_at),'') || ':' || COALESCE(SUM(CASE x.status WHEN 'online' THEN 1 WHEN 'connecting' THEN 2 WHEN 'reconnecting' THEN 4 WHEN 'paused' THEN 8 WHEN 'auth_expired' THEN 16 WHEN 'error' THEN 32 ELSE 64 END),0) || ':' || COUNT(x.owner_peer_id) FROM channel_accounts x WHERE x.tenant_id=? AND x.owner_principal_id=? AND x.deleted_at IS NULL) AS channels_agg,
-          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.published_at),'') FROM project_understanding_versions x${scope}) AS understanding_agg`,
-        [
-          ...args,
-          ...args,
-          ...args,
-          ...args,
-          ...args,
-          ...args,
-          actor.principalId,
-          actor.tenantId,
-          actor.tenantId,
-          ...args,
-          ...args,
-          ...args,
-          ...args,
-          ...args,
-          actor.tenantId,
-          actor.principalId,
-          actor.tenantId,
-          avatarAgentId,
-          actor.tenantId,
-          actor.principalId,
-          ...args,
-        ],
-      );
-      const digest = (value: unknown) =>
-        createHash("sha256").update(JSON.stringify(value)).digest("hex");
+      }>,
+      agg: Record<string, unknown> | undefined,
+    ) => {
       const platformCoreVersion = digest({
         projects,
         conversations: agg?.conversations_agg ?? "",
@@ -9103,6 +9139,136 @@ export class PlatformStore {
           objectId: c.app_object_id,
         })),
       };
+    };
+    const memberJoin =
+      " JOIN my_projects mp ON mp.project_id=x.project_id WHERE x.tenant_id=?";
+    if (this.backend.kind === "postgres") {
+      const parseJsonArray = <T>(raw: unknown): T[] =>
+        typeof raw === "string"
+          ? (JSON.parse(raw) as T[])
+          : Array.isArray(raw)
+            ? (raw as T[])
+            : [];
+      const rows = await this.directRead<Record<string, unknown>>(
+        (tbl) => `WITH my_projects AS (
+          SELECT project_id FROM ${tbl("project_members")} WHERE tenant_id=? AND principal_id=?
+        )
+        SELECT
+          COALESCE((SELECT json_agg(json_build_object('project_id', p.project_id, 'revision', p.revision, 'archived_at', p.archived_at, 'deleted_at', p.deleted_at, 'joined_at', m.joined_at) ORDER BY p.project_id) FROM ${tbl("projects")} p JOIN ${tbl("project_members")} m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id WHERE p.tenant_id=? AND m.principal_id=?), '[]'::json) AS projects_json,
+          COALESCE((SELECT json_agg(json_build_object('app_id', x.app_id, 'instance_id', x.instance_id, 'app_object_id', x.app_object_id) ORDER BY x.content_id) FROM ${tbl("content_entries")} x JOIN my_projects mp ON mp.project_id=x.project_id WHERE x.tenant_id=? AND x.deleted_at IS NULL AND x.availability='available'), '[]'::json) AS content_refs_json,
+          COALESCE((SELECT string_agg(x.project_id || ':' || x.principal_id, ',' ORDER BY x.project_id, x.principal_id) FROM ${tbl("project_members")} x JOIN my_projects mine ON mine.project_id=x.project_id WHERE x.tenant_id=?), '') AS members_sig,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COUNT(x.archived_at) || ':' || COALESCE(MAX(x.archived_at),'') || ':' || COALESCE(MAX(x.updated_at),'') FROM ${tbl("conversations")} x${memberJoin}) AS conversations_agg,
+          COALESCE((SELECT md5(string_agg(x.task_id || ':' || x.revision || ':' || x.order_rank || ':' || COALESCE(x.deleted_at,''), ',' ORDER BY x.task_id)) FROM ${tbl("tasks")} x${memberJoin}), '') AS tasks_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COUNT(x.deleted_at) || ':' || COALESCE(MAX(x.updated_at),'') || ':' || COALESCE(MAX(x.observed_at),'') || ':' || COALESCE(MAX(x.observed_version_ref),'') || ':' || COALESCE(SUM(CASE x.availability WHEN 'available' THEN 1 WHEN 'deleted' THEN 2 WHEN 'unavailable' THEN 4 ELSE 8 END),0) FROM ${tbl("content_entries")} x${memberJoin}) AS content_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(r.observed_schedule_revision),0) || ':' || COALESCE(SUM(r.bridge_control_revision),0) || ':' || COALESCE(SUM(CASE r.observed_schedule_status WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 WHEN 'dispatched' THEN 4 WHEN 'completed' THEN 8 ELSE 16 END),0) || ':' || COALESCE(SUM(CASE WHEN r.observed_thread_status IS NULL THEN 0 WHEN r.observed_thread_status='open' THEN 1 WHEN r.observed_thread_status='completed' THEN 2 WHEN r.observed_thread_status='failed' THEN 4 ELSE 8 END),0) || ':' || COALESCE(MAX(r.bridge_error),'') FROM ${tbl("task_run_links")} r JOIN ${tbl("tasks")} x ON x.tenant_id=r.tenant_id AND x.task_id=r.task_id${memberJoin}) AS runs_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(SUM(CASE WHEN x.status='open' THEN 1 ELSE 0 END),0) || ':' || COALESCE(MAX(x.updated_at),'') FROM ${tbl("app_view_instances")} x${memberJoin} AND x.owner_principal_id=?) AS views_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(MAX(installed_at),'') FROM ${tbl("app_installations")} WHERE tenant_id=?) AS installations_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(revision),0) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) FROM ${tbl("app_instances")} WHERE tenant_id=?) AS routes_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(MAX(installed_at),'') || ':' || COALESCE(MAX(sha256),'') FROM ${tbl("app_ui_packages")} WHERE tenant_id=? AND installed_by_principal_id=?) AS packages_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(COALESCE(g.revision,0)),0) || ':' || COALESCE(SUM(CASE i.state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(SUM(CASE WHEN g.state='active' THEN 1 WHEN g.state='disabled' THEN 2 ELSE 0 END),0) FROM ${tbl("cognitive_app_registrations")} r JOIN ${tbl("cognitive_app_versions")} v ON v.tenant_id=r.tenant_id AND v.app_id=r.app_id AND v.version=r.version AND v.definition_hash=r.definition_hash JOIN ${tbl("app_installations")} i ON i.tenant_id=v.tenant_id AND i.app_id=v.app_id AND i.installation_id=v.installation_id LEFT JOIN ${tbl("cognitive_app_grants")} g ON g.tenant_id=r.tenant_id AND g.principal_id=r.principal_id AND g.app_id=r.app_id AND g.version=r.version WHERE r.tenant_id=? AND r.principal_id=?) AS cognitive_versions_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(revision),0) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(MAX(updated_at),'') FROM ${tbl("cognitive_app_connections")} WHERE tenant_id=? AND owner_principal_id=?) AS cognitive_connections_agg,
+          (SELECT COALESCE((SELECT mode || ':' || revision FROM ${tbl("notification_preferences")} WHERE tenant_id=? AND principal_id=?),'none:0') || '|' || COALESCE((SELECT COUNT(*) || ':' || COALESCE(MAX(read_order),0) FROM ${tbl("notification_reads")} WHERE tenant_id=? AND principal_id=?),'0:0')) AS notifications_agg,
+          (SELECT COALESCE((SELECT revision FROM ${tbl("profile_avatar_heads")} WHERE tenant_id=? AND subject_kind='human' AND subject_id=?),0) || ':' || COALESCE((SELECT revision FROM ${tbl("profile_avatar_heads")} WHERE tenant_id=? AND subject_kind='agent' AND subject_id=?),0)) AS avatars_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.updated_at),'') || ':' || COALESCE(SUM(CASE x.status WHEN 'online' THEN 1 WHEN 'connecting' THEN 2 WHEN 'reconnecting' THEN 4 WHEN 'paused' THEN 8 WHEN 'auth_expired' THEN 16 WHEN 'error' THEN 32 ELSE 64 END),0) || ':' || COUNT(x.owner_peer_id) FROM ${tbl("channel_accounts")} x WHERE x.tenant_id=? AND x.owner_principal_id=? AND x.deleted_at IS NULL) AS channels_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.published_at),'') FROM ${tbl("project_understanding_versions")} x${memberJoin}) AS understanding_agg`,
+        [
+          ...args,
+          ...args,
+          actor.tenantId,
+          actor.tenantId,
+          actor.tenantId,
+          actor.tenantId,
+          actor.tenantId,
+          actor.tenantId,
+          ...args,
+          actor.tenantId,
+          actor.tenantId,
+          ...args,
+          ...args,
+          ...args,
+          ...args,
+          ...args,
+          actor.tenantId,
+          actor.principalId,
+          actor.tenantId,
+          avatarAgentId,
+          ...args,
+          actor.tenantId,
+        ],
+      );
+      const agg = rows[0];
+      return buildVersionResult(
+        parseJsonArray(agg?.projects_json),
+        parseJsonArray(agg?.content_refs_json),
+        agg,
+      );
+    }
+    return this.transaction(async (q) => {
+      const membersAggSql =
+        "(SELECT COALESCE(group_concat(k, ','), '') FROM (SELECT x.project_id || ':' || x.principal_id AS k FROM project_members x JOIN my_projects mine ON mine.project_id=x.project_id WHERE x.tenant_id=? ORDER BY x.project_id, x.principal_id))";
+      const tasksAggSql = `(SELECT COALESCE(group_concat(k, ','), '') FROM (SELECT x.task_id || ':' || x.revision || ':' || x.order_rank || ':' || COALESCE(x.deleted_at,'') AS k FROM tasks x${memberJoin} ORDER BY x.task_id))`;
+      const projects = await q.all<{
+        project_id: string;
+        revision: number | string;
+        archived_at: string | null;
+        deleted_at: string | null;
+        joined_at: string | null;
+      }>(
+        "SELECT p.project_id,p.revision,p.archived_at,p.deleted_at,m.joined_at FROM projects p JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id WHERE p.tenant_id=? AND m.principal_id=? ORDER BY p.project_id",
+        args,
+      );
+      const contentRefs = await q.all<{
+        app_id: string;
+        instance_id: string;
+        app_object_id: string;
+      }>(
+        "SELECT x.app_id,x.instance_id,x.app_object_id FROM content_entries x JOIN project_members m ON m.tenant_id=x.tenant_id AND m.project_id=x.project_id WHERE x.tenant_id=? AND m.principal_id=? AND x.deleted_at IS NULL AND x.availability='available' ORDER BY x.content_id",
+        args,
+      );
+      const aggRows = await q.all<Record<string, unknown>>(
+        `WITH my_projects AS (
+          SELECT project_id FROM project_members WHERE tenant_id=? AND principal_id=?
+        )
+        SELECT
+          ${membersAggSql} AS members_sig,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COUNT(x.archived_at) || ':' || COALESCE(MAX(x.archived_at),'') || ':' || COALESCE(MAX(x.updated_at),'') FROM conversations x${memberJoin}) AS conversations_agg,
+          ${tasksAggSql} AS tasks_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COUNT(x.deleted_at) || ':' || COALESCE(MAX(x.updated_at),'') || ':' || COALESCE(MAX(x.observed_at),'') || ':' || COALESCE(MAX(x.observed_version_ref),'') || ':' || COALESCE(SUM(CASE x.availability WHEN 'available' THEN 1 WHEN 'deleted' THEN 2 WHEN 'unavailable' THEN 4 ELSE 8 END),0) FROM content_entries x${memberJoin}) AS content_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(r.observed_schedule_revision),0) || ':' || COALESCE(SUM(r.bridge_control_revision),0) || ':' || COALESCE(SUM(CASE r.observed_schedule_status WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 WHEN 'dispatched' THEN 4 WHEN 'completed' THEN 8 ELSE 16 END),0) || ':' || COALESCE(SUM(CASE WHEN r.observed_thread_status IS NULL THEN 0 WHEN r.observed_thread_status='open' THEN 1 WHEN r.observed_thread_status='completed' THEN 2 WHEN r.observed_thread_status='failed' THEN 4 ELSE 8 END),0) || ':' || COALESCE(MAX(r.bridge_error),'') FROM task_run_links r JOIN tasks x ON x.tenant_id=r.tenant_id AND x.task_id=r.task_id${memberJoin}) AS runs_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(SUM(CASE WHEN x.status='open' THEN 1 ELSE 0 END),0) || ':' || COALESCE(MAX(x.updated_at),'') FROM app_view_instances x${memberJoin} AND x.owner_principal_id=?) AS views_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(MAX(installed_at),'') FROM app_installations WHERE tenant_id=?) AS installations_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(revision),0) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) FROM app_instances WHERE tenant_id=?) AS routes_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(MAX(installed_at),'') || ':' || COALESCE(MAX(sha256),'') FROM app_ui_packages WHERE tenant_id=? AND installed_by_principal_id=?) AS packages_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(COALESCE(g.revision,0)),0) || ':' || COALESCE(SUM(CASE i.state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(SUM(CASE WHEN g.state='active' THEN 1 WHEN g.state='disabled' THEN 2 ELSE 0 END),0) FROM cognitive_app_registrations r JOIN cognitive_app_versions v ON v.tenant_id=r.tenant_id AND v.app_id=r.app_id AND v.version=r.version AND v.definition_hash=r.definition_hash JOIN app_installations i ON i.tenant_id=v.tenant_id AND i.app_id=v.app_id AND i.installation_id=v.installation_id LEFT JOIN cognitive_app_grants g ON g.tenant_id=r.tenant_id AND g.principal_id=r.principal_id AND g.app_id=r.app_id AND g.version=r.version WHERE r.tenant_id=? AND r.principal_id=?) AS cognitive_versions_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(revision),0) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(MAX(updated_at),'') FROM cognitive_app_connections WHERE tenant_id=? AND owner_principal_id=?) AS cognitive_connections_agg,
+          (SELECT COALESCE((SELECT mode || ':' || revision FROM notification_preferences WHERE tenant_id=? AND principal_id=?),'none:0') || '|' || COALESCE((SELECT COUNT(*) || ':' || COALESCE(MAX(read_order),0) FROM notification_reads WHERE tenant_id=? AND principal_id=?),'0:0')) AS notifications_agg,
+          (SELECT COALESCE((SELECT revision FROM profile_avatar_heads WHERE tenant_id=? AND subject_kind='human' AND subject_id=?),0) || ':' || COALESCE((SELECT revision FROM profile_avatar_heads WHERE tenant_id=? AND subject_kind='agent' AND subject_id=?),0)) AS avatars_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.updated_at),'') || ':' || COALESCE(SUM(CASE x.status WHEN 'online' THEN 1 WHEN 'connecting' THEN 2 WHEN 'reconnecting' THEN 4 WHEN 'paused' THEN 8 WHEN 'auth_expired' THEN 16 WHEN 'error' THEN 32 ELSE 64 END),0) || ':' || COUNT(x.owner_peer_id) FROM channel_accounts x WHERE x.tenant_id=? AND x.owner_principal_id=? AND x.deleted_at IS NULL) AS channels_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.published_at),'') FROM project_understanding_versions x${memberJoin}) AS understanding_agg`,
+        [
+          ...args,
+          actor.tenantId,
+          actor.tenantId,
+          actor.tenantId,
+          actor.tenantId,
+          actor.tenantId,
+          ...args,
+          actor.tenantId,
+          actor.tenantId,
+          ...args,
+          ...args,
+          ...args,
+          ...args,
+          ...args,
+          actor.tenantId,
+          actor.principalId,
+          actor.tenantId,
+          avatarAgentId,
+          ...args,
+          actor.tenantId,
+        ],
+      );
+      return buildVersionResult(projects, contentRefs, aggRows[0]);
     }, "read");
   }
 
@@ -10222,27 +10388,43 @@ export class PlatformStore {
   ): Promise<ProjectOverviewSnapshot> {
     const actor = await this.authorize(access);
     requireId(projectId, "项目标识");
-    return this.transaction(async (q) => {
-      const projectRaw = (
-        await q.all<
-          Omit<ProjectRow, "member_principal_ids" | "description" | "instructions" | "context_mode"> & {
-            description: string | null;
-            instructions: string | null;
-            context_mode: string | null;
-          } & Row
-        >(
-          "SELECT project_id,kind,owner_principal_id,title,description,instructions,context_mode,revision,created_at,updated_at,archived_at,deleted_at FROM projects WHERE tenant_id=? AND project_id=?",
-          [actor.tenantId, projectId],
-        )
-      )[0];
-      if (!projectRaw)
-        throw new PlatformStorageError("not_found", "项目不存在。");
-      await this.assertProjectReader(q, actor, projectId);
-      const memberships = await q.all<{ principal_id: string }>(
-        "SELECT principal_id FROM project_members WHERE tenant_id=? AND project_id=? ORDER BY principal_id",
-        [actor.tenantId, projectId],
-      );
-      const project: ProjectRow = {
+    type OverviewProjectRaw = Omit<
+      ProjectRow,
+      "member_principal_ids" | "description" | "instructions" | "context_mode"
+    > & {
+      description: string | null;
+      instructions: string | null;
+      context_mode: string | null;
+    } & Row;
+    type OverviewTaskRaw = Omit<
+      TaskListRow,
+      | "head_version"
+      | "latest_run"
+      | "downstream_blocking_count"
+      | "response_count"
+    > &
+      Row;
+    type OverviewCountsRaw = {
+      total: number | string;
+      open: number | string | null;
+      active: number | string | null;
+      waiting: number | string | null;
+      review_ready: number | string | null;
+      completed: number | string | null;
+    };
+    const buildOverviewResult = (
+      projectRaw: OverviewProjectRaw,
+      memberships: Array<{ principal_id: string }>,
+      understanding: ProjectUnderstandingVersion | null,
+      countsRow: OverviewCountsRaw,
+      focusTasks: TaskListRow[],
+      conversationRows: Array<ConversationRow & Row>,
+      appLinkTotal: number | string,
+      appLinkRows: Array<ProjectAppLinkRow & Row>,
+      contentTotal: number | string,
+      contentRows: Array<ContentRow & Row>,
+    ): ProjectOverviewSnapshot => ({
+      project: {
         ...projectRaw,
         description: projectRaw.description ?? null,
         instructions: projectRaw.instructions ?? null,
@@ -10250,35 +10432,219 @@ export class PlatformStore {
           projectRaw.context_mode === "isolated" ? "isolated" : "shared",
         member_principal_ids: memberships.map((member) => member.principal_id),
         revision: safeInteger(projectRaw.revision, "项目修订"),
-      };
+      },
+      understanding,
+      taskCounts: {
+        total: safeInteger(countsRow.total, "事项总数"),
+        open: safeInteger(countsRow.open ?? 0, "待推进数"),
+        active: safeInteger(countsRow.active ?? 0, "执行中数"),
+        waiting: safeInteger(countsRow.waiting ?? 0, "等待中数"),
+        reviewReady: safeInteger(countsRow.review_ready ?? 0, "待验收数"),
+        completed: safeInteger(countsRow.completed ?? 0, "已完成数"),
+      },
+      focusTasks,
+      recentConversations: conversationRows.map((row) => ({
+        ...row,
+        revision: safeInteger(row.revision, "对话修订"),
+      })),
+      appLinks: appLinkRows.map((row) => ({
+        ...row,
+        summary: row.summary ?? null,
+        revision: safeInteger(row.revision, "关联修订"),
+      })),
+      recentContent: contentRows.map(normalizeContentRow),
+      contentTotal: safeInteger(contentTotal, "资料总数"),
+      appLinkTotal: safeInteger(appLinkTotal, "关联工程总数"),
+    });
+    if (this.backend.kind === "postgres" && actor.kind === "human") {
+      const [projectRows, memberships] = await Promise.all([
+        this.directRead<OverviewProjectRaw>(
+          (tbl) =>
+            `SELECT project_id,kind,owner_principal_id,title,description,instructions,context_mode,revision,created_at,updated_at,archived_at,deleted_at FROM ${tbl("projects")} WHERE tenant_id=? AND project_id=?`,
+          [actor.tenantId, projectId],
+        ),
+        this.directRead<{ principal_id: string }>(
+          (tbl) =>
+            `SELECT principal_id FROM ${tbl("project_members")} WHERE tenant_id=? AND project_id=? ORDER BY principal_id`,
+          [actor.tenantId, projectId],
+        ),
+      ]);
+      const projectRaw = projectRows[0];
+      if (!projectRaw)
+        throw new PlatformStorageError("not_found", "项目不存在。");
+      if (!memberships.some((member) => member.principal_id === actor.principalId))
+        throw new PlatformStorageError("forbidden", "无权访问这个项目。");
+      const contentFromWhere = (tbl: (name: string) => string) =>
+        `FROM ${tbl("content_entries")} c JOIN ${tbl("app_instances")} i ON i.tenant_id=c.tenant_id AND i.instance_id=c.instance_id AND i.app_id=c.app_id JOIN ${tbl("project_members")} m ON m.tenant_id=c.tenant_id AND m.project_id=c.project_id JOIN ${tbl("projects")} p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE c.tenant_id=? AND m.principal_id=? AND c.deleted_at IS NULL AND p.deleted_at IS NULL AND c.project_id=? AND c.archived_at IS NULL`;
+      const [
+        understandingRows,
+        combinedCountsRows,
+        focusTaskRows,
+        conversationRows,
+        appLinkRows,
+        contentRows,
+      ] = await Promise.all([
+        this.directRead<ProjectUnderstandingRow & Row>(
+          (tbl) =>
+            `SELECT project_id,revision,frame_id,frame_revision,mind_version,body,sources_json,published_by_principal_id,published_by_actant_id,published_at FROM ${tbl("project_understanding_versions")} WHERE tenant_id=? AND project_id=? ORDER BY revision DESC LIMIT 1`,
+          [actor.tenantId, projectId],
+        ),
+        this.directRead<
+          OverviewCountsRaw & {
+            app_link_total: number | string;
+            content_total: number | string;
+          }
+        >(
+          (tbl) =>
+            `SELECT t.total, t.open, t.active, t.waiting, t.review_ready, t.completed,
+                    (SELECT COUNT(*) FROM ${tbl("project_app_links")} WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL) AS app_link_total,
+                    (SELECT COUNT(*) ${contentFromWhere(tbl)}) AS content_total
+             FROM (
+               SELECT COUNT(*) AS total,
+                      COALESCE(SUM(CASE WHEN execution NOT IN ('completed','cancelled') THEN 1 ELSE 0 END),0) AS open,
+                      COALESCE(SUM(CASE WHEN execution='active' THEN 1 ELSE 0 END),0) AS active,
+                      COALESCE(SUM(CASE WHEN execution='waiting' THEN 1 ELSE 0 END),0) AS waiting,
+                      COALESCE(SUM(CASE WHEN execution NOT IN ('completed','cancelled') AND delivery='ready' THEN 1 ELSE 0 END),0) AS review_ready,
+                      COALESCE(SUM(CASE WHEN execution='completed' THEN 1 ELSE 0 END),0) AS completed
+               FROM ${tbl("tasks")} WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL
+             ) t`,
+          [
+            actor.tenantId,
+            projectId,
+            actor.tenantId,
+            actor.principalId,
+            projectId,
+            actor.tenantId,
+            projectId,
+          ],
+        ),
+        this.directRead<OverviewTaskRaw>(
+          (tbl) =>
+            `SELECT ${taskSelectColumns("t")} FROM ${tbl("tasks")} t WHERE t.tenant_id=? AND t.project_id=? AND t.deleted_at IS NULL AND t.execution NOT IN ('completed','cancelled') ORDER BY CASE WHEN t.delivery='ready' THEN 0 WHEN t.execution='active' THEN 1 WHEN t.execution='waiting' THEN 2 ELSE 3 END ASC, t.order_rank ASC, t.task_id ASC LIMIT 5`,
+          [actor.tenantId, projectId],
+        ),
+        this.directRead<ConversationRow & Row>(
+          (tbl) =>
+            `SELECT conversation_id,project_id,kind,title,revision,created_at,updated_at,archived_at FROM ${tbl("conversations")} WHERE tenant_id=? AND project_id=? AND kind='named' ORDER BY CASE WHEN archived_at IS NULL THEN 0 ELSE 1 END ASC, updated_at DESC, conversation_id ASC LIMIT 5`,
+          [actor.tenantId, projectId],
+        ),
+        this.directRead<ProjectAppLinkRow & Row>(
+          (tbl) =>
+            `SELECT link_id,project_id,app_id,instance_id,resource_id,resource_kind,title,summary,revision,created_by_principal_id,created_by_actant_id,created_at,updated_at,deleted_at FROM ${tbl("project_app_links")} WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL ORDER BY updated_at DESC, link_id ASC LIMIT 6`,
+          [actor.tenantId, projectId],
+        ),
+        this.directRead<ContentRow & Row>(
+          (tbl) =>
+            `SELECT ${CONTENT_ROW_COLUMNS} ${contentFromWhere(tbl)} ORDER BY c.updated_at DESC,c.content_id DESC LIMIT 6`,
+          [actor.tenantId, actor.principalId, projectId],
+        ),
+      ]);
+      const understandingRow = understandingRows[0];
+      let understandingSourcesParsed: UnderstandingSource[] = [];
+      if (understandingRow) {
+        try {
+          understandingSourcesParsed = understandingSourcesSchema.parse(
+            JSON.parse(understandingRow.sources_json),
+          );
+        } catch {
+          throw new PlatformStorageError(
+            "conflict",
+            "项目公开理解的来源记录已损坏，拒绝展示。",
+          );
+        }
+      }
+      const normalizedTaskHeads = focusTaskRows.map((row) => ({
+        ...row,
+        order_rank: safeInteger(row.order_rank, "事项顺序"),
+        revision: safeInteger(row.revision, "事项修订"),
+      }));
+      const [currentSources, focusTasks] = await Promise.all([
+        understandingRow && understandingSourcesParsed.length
+          ? this.directRead<{
+              content_id: string;
+              title: string;
+              app_id: string;
+            }>(
+              (tbl) =>
+                `SELECT content_id,title,app_id FROM ${tbl("content_entries")} WHERE tenant_id=? AND project_id=? AND availability='available' AND deleted_at IS NULL AND content_id IN (${understandingSourcesParsed.map(() => "?").join(",")})`,
+              [
+                actor.tenantId,
+                projectId,
+                ...understandingSourcesParsed.map((source) => source.contentId),
+              ],
+            )
+          : Promise.resolve([]),
+        normalizedTaskHeads.length
+          ? this.transaction(
+              (q) => this.attachTaskHeads(q, actor.tenantId, normalizedTaskHeads),
+              "read",
+            )
+          : Promise.resolve([] as TaskListRow[]),
+      ]);
+      const sourceById = new Map(
+        currentSources.map((source) => [source.content_id, source]),
+      );
+      const understanding: ProjectUnderstandingVersion | null = understandingRow
+        ? {
+            projectId: understandingRow.project_id,
+            revision: safeInteger(understandingRow.revision, "公开理解修订"),
+            frameId: understandingRow.frame_id,
+            frameRevision: safeInteger(
+              understandingRow.frame_revision,
+              "公开认知帧修订",
+            ),
+            mindVersion: safeInteger(understandingRow.mind_version, "认知版本"),
+            body: understandingRow.body,
+            sources: understandingSourcesParsed.map((source) => ({
+              ...source,
+              title: sourceById.get(source.contentId)?.title ?? null,
+              appId: sourceById.get(source.contentId)?.app_id ?? null,
+            })),
+            publishedByPrincipalId: understandingRow.published_by_principal_id,
+            publishedByActantId: understandingRow.published_by_actant_id,
+            publishedAt: understandingRow.published_at,
+          }
+        : null;
+      const countsRow = combinedCountsRows[0]!;
+      return buildOverviewResult(
+        projectRaw,
+        memberships,
+        understanding,
+        countsRow,
+        focusTasks,
+        conversationRows,
+        countsRow.app_link_total,
+        appLinkRows,
+        countsRow.content_total,
+        contentRows,
+      );
+    }
+    return this.transaction(async (q) => {
+      const projectRows = await q.all<OverviewProjectRaw>(
+        "SELECT project_id,kind,owner_principal_id,title,description,instructions,context_mode,revision,created_at,updated_at,archived_at,deleted_at FROM projects WHERE tenant_id=? AND project_id=?",
+        [actor.tenantId, projectId],
+      );
+      const projectRaw = projectRows[0];
+      if (!projectRaw)
+        throw new PlatformStorageError("not_found", "项目不存在。");
+      await this.assertProjectReader(q, actor, projectId);
+      const memberships = await q.all<{ principal_id: string }>(
+        "SELECT principal_id FROM project_members WHERE tenant_id=? AND project_id=? ORDER BY principal_id",
+        [actor.tenantId, projectId],
+      );
+      const contentFilterResult = await this.contentFilter(q, actor, {
+        projectId,
+      });
       const understanding = await this.understandingVersion(
         q,
         actor.tenantId,
         projectId,
       );
-      const countsRow = (
-        await q.all<{
-          total: number | string;
-          open: number | string | null;
-          active: number | string | null;
-          waiting: number | string | null;
-          review_ready: number | string | null;
-          completed: number | string | null;
-        }>(
-          "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN execution NOT IN ('completed','cancelled') THEN 1 ELSE 0 END),0) AS open, COALESCE(SUM(CASE WHEN execution='active' THEN 1 ELSE 0 END),0) AS active, COALESCE(SUM(CASE WHEN execution='waiting' THEN 1 ELSE 0 END),0) AS waiting, COALESCE(SUM(CASE WHEN execution NOT IN ('completed','cancelled') AND delivery='ready' THEN 1 ELSE 0 END),0) AS review_ready, COALESCE(SUM(CASE WHEN execution='completed' THEN 1 ELSE 0 END),0) AS completed FROM tasks WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL",
-          [actor.tenantId, projectId],
-        )
-      )[0]!;
-      const taskRows = await q.all<
-        Omit<
-          TaskListRow,
-          | "head_version"
-          | "latest_run"
-          | "downstream_blocking_count"
-          | "response_count"
-        > &
-          Row
-      >(
+      const countsRows = await q.all<OverviewCountsRaw>(
+        "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN execution NOT IN ('completed','cancelled') THEN 1 ELSE 0 END),0) AS open, COALESCE(SUM(CASE WHEN execution='active' THEN 1 ELSE 0 END),0) AS active, COALESCE(SUM(CASE WHEN execution='waiting' THEN 1 ELSE 0 END),0) AS waiting, COALESCE(SUM(CASE WHEN execution NOT IN ('completed','cancelled') AND delivery='ready' THEN 1 ELSE 0 END),0) AS review_ready, COALESCE(SUM(CASE WHEN execution='completed' THEN 1 ELSE 0 END),0) AS completed FROM tasks WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL",
+        [actor.tenantId, projectId],
+      );
+      const taskRows = await q.all<OverviewTaskRaw>(
         `SELECT ${taskSelectColumns("t")} FROM tasks t WHERE t.tenant_id=? AND t.project_id=? AND t.deleted_at IS NULL AND t.execution NOT IN ('completed','cancelled') ORDER BY CASE WHEN t.delivery='ready' THEN 0 WHEN t.execution='active' THEN 1 WHEN t.execution='waiting' THEN 2 ELSE 3 END ASC, t.order_rank ASC, t.task_id ASC LIMIT 5`,
         [actor.tenantId, projectId],
       );
@@ -10295,55 +10661,34 @@ export class PlatformStore {
         "SELECT conversation_id,project_id,kind,title,revision,created_at,updated_at,archived_at FROM conversations WHERE tenant_id=? AND project_id=? AND kind='named' ORDER BY CASE WHEN archived_at IS NULL THEN 0 ELSE 1 END ASC, updated_at DESC, conversation_id ASC LIMIT 5",
         [actor.tenantId, projectId],
       );
-      const recentConversations = conversationRows.map((row) => ({
-        ...row,
-        revision: safeInteger(row.revision, "对话修订"),
-      }));
-      const appLinkTotalRow = (
-        await q.all<{ total: number | string }>(
-          "SELECT COUNT(*) AS total FROM project_app_links WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL",
-          [actor.tenantId, projectId],
-        )
-      )[0]!;
+      const appLinkTotalRows = await q.all<{ total: number | string }>(
+        "SELECT COUNT(*) AS total FROM project_app_links WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL",
+        [actor.tenantId, projectId],
+      );
       const appLinkRows = await q.all<ProjectAppLinkRow & Row>(
         "SELECT link_id,project_id,app_id,instance_id,resource_id,resource_kind,title,summary,revision,created_by_principal_id,created_by_actant_id,created_at,updated_at,deleted_at FROM project_app_links WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL ORDER BY updated_at DESC, link_id ASC LIMIT 6",
         [actor.tenantId, projectId],
       );
-      const contentFilterResult = await this.contentFilter(q, actor, {
-        projectId,
-      });
-      const contentTotalRow = (
-        await q.all<{ total: number | string }>(
-          `SELECT COUNT(*) AS total ${contentFilterResult.fromWhere}`,
-          contentFilterResult.values,
-        )
-      )[0]!;
+      const contentTotalRows = await q.all<{ total: number | string }>(
+        `SELECT COUNT(*) AS total ${contentFilterResult.fromWhere}`,
+        contentFilterResult.values,
+      );
       const contentRows = await q.all<ContentRow & Row>(
         `SELECT ${CONTENT_ROW_COLUMNS} ${contentFilterResult.fromWhere} ORDER BY c.updated_at DESC,c.content_id DESC LIMIT 6`,
         contentFilterResult.values,
       );
-      return {
-        project,
+      return buildOverviewResult(
+        projectRaw,
+        memberships,
         understanding,
-        taskCounts: {
-          total: safeInteger(countsRow.total, "事项总数"),
-          open: safeInteger(countsRow.open ?? 0, "待推进数"),
-          active: safeInteger(countsRow.active ?? 0, "执行中数"),
-          waiting: safeInteger(countsRow.waiting ?? 0, "等待中数"),
-          reviewReady: safeInteger(countsRow.review_ready ?? 0, "待验收数"),
-          completed: safeInteger(countsRow.completed ?? 0, "已完成数"),
-        },
+        countsRows[0]!,
         focusTasks,
-        recentConversations,
-        appLinks: appLinkRows.map((row) => ({
-          ...row,
-          summary: row.summary ?? null,
-          revision: safeInteger(row.revision, "关联修订"),
-        })),
-        recentContent: contentRows.map(normalizeContentRow),
-        contentTotal: safeInteger(contentTotalRow.total, "资料总数"),
-        appLinkTotal: safeInteger(appLinkTotalRow.total, "关联工程总数"),
-      };
+        conversationRows,
+        appLinkTotalRows[0]!.total,
+        appLinkRows,
+        contentTotalRows[0]!.total,
+        contentRows,
+      );
     }, "read");
   }
 
@@ -15387,72 +15732,93 @@ export class PlatformStore {
       now?: string;
     },
   ) {
-    requireAppId(request.appId);
-    for (const [label, value] of [
-      ["租户标识", tenantId],
-      ["安装标识", request.installationId],
-      ["实例标识", request.instanceId],
-    ])
-      requireId(value!, label!);
-    if (!request.routeRef || request.routeRef.length > 1024)
-      throw new PlatformStorageError("invalid", "应用路由无效。");
-    if ((request.routeKind === "node") !== !!request.nodeId)
-      throw new PlatformStorageError("invalid", "节点应用实例缺少节点标识。");
-    if (request.nodeId) requireId(request.nodeId, "节点标识");
-    const now = request.now ?? new Date().toISOString();
+    await this.registerApplications(tenantId, [request]);
+  }
+
+  /** Batched single-transaction provisioning of authenticated application services. */
+  async registerApplications(
+    tenantId: string,
+    requests: ReadonlyArray<{
+      appId: string;
+      installationId: string;
+      instanceId: string;
+      routeRef: string;
+      routeKind: "service" | "node";
+      nodeId?: string;
+      now?: string;
+    }>,
+  ) {
+    requireId(tenantId, "租户标识");
+    if (!requests.length) return;
+    for (const request of requests) {
+      requireAppId(request.appId);
+      for (const [label, value] of [
+        ["安装标识", request.installationId],
+        ["实例标识", request.instanceId],
+      ])
+        requireId(value!, label!);
+      if (!request.routeRef || request.routeRef.length > 1024)
+        throw new PlatformStorageError("invalid", "应用路由无效。");
+      if ((request.routeKind === "node") !== !!request.nodeId)
+        throw new PlatformStorageError("invalid", "节点应用实例缺少节点标识。");
+      if (request.nodeId) requireId(request.nodeId, "节点标识");
+    }
     await this.transaction(async (q) => {
-      const installation = await ensureApplicationInstallation(q, {
-        tenantId,
-        appId: request.appId,
-        proposedInstallationId: request.installationId,
-        installedAt: now,
-      });
-      // Reserved builtins retain their exact Host provisioning identity. An
-      // external application's UI and service reuse its first installation.
-      if (
-        installation.state !== "active" ||
-        (request.appId.startsWith("morphz.") &&
-          installation.installationId !== request.installationId)
-      )
-        throw new PlatformStorageError(
-          "conflict",
-          "应用安装记录与当前实例不一致。",
-        );
-      await q.change(
-        "INSERT INTO app_instances(tenant_id,app_id,instance_id,route_kind,node_id,route_ref,revision,state,created_at) VALUES(?,?,?,?,?,?,1,'active',?) ON CONFLICT(tenant_id,instance_id) DO NOTHING",
-        [
+      for (const request of requests) {
+        const now = request.now ?? new Date().toISOString();
+        const installation = await ensureApplicationInstallation(q, {
           tenantId,
-          request.appId,
-          request.instanceId,
-          request.routeKind,
-          request.nodeId ?? null,
-          request.routeRef,
-          now,
-        ],
-      );
-      const instance = (
-        await q.all<{
-          app_id: string;
-          route_kind: string;
-          node_id: string | null;
-          route_ref: string;
-          state: string;
-        }>(
-          "SELECT app_id,route_kind,node_id,route_ref,state FROM app_instances WHERE tenant_id=? AND instance_id=?",
-          [tenantId, request.instanceId],
+          appId: request.appId,
+          proposedInstallationId: request.installationId,
+          installedAt: now,
+        });
+        // Reserved builtins retain their exact Host provisioning identity. An
+        // external application's UI and service reuse its first installation.
+        if (
+          installation.state !== "active" ||
+          (request.appId.startsWith("morphz.") &&
+            installation.installationId !== request.installationId)
         )
-      )[0];
-      if (
-        instance?.app_id !== request.appId ||
-        instance.route_kind !== request.routeKind ||
-        instance.node_id !== (request.nodeId ?? null) ||
-        instance.route_ref !== request.routeRef ||
-        instance.state !== "active"
-      )
-        throw new PlatformStorageError(
-          "conflict",
-          "应用实例身份或路由与既有记录冲突。",
+          throw new PlatformStorageError(
+            "conflict",
+            "应用安装记录与当前实例不一致。",
+          );
+        await q.change(
+          "INSERT INTO app_instances(tenant_id,app_id,instance_id,route_kind,node_id,route_ref,revision,state,created_at) VALUES(?,?,?,?,?,?,1,'active',?) ON CONFLICT(tenant_id,instance_id) DO NOTHING",
+          [
+            tenantId,
+            request.appId,
+            request.instanceId,
+            request.routeKind,
+            request.nodeId ?? null,
+            request.routeRef,
+            now,
+          ],
         );
+        const instance = (
+          await q.all<{
+            app_id: string;
+            route_kind: string;
+            node_id: string | null;
+            route_ref: string;
+            state: string;
+          }>(
+            "SELECT app_id,route_kind,node_id,route_ref,state FROM app_instances WHERE tenant_id=? AND instance_id=?",
+            [tenantId, request.instanceId],
+          )
+        )[0];
+        if (
+          instance?.app_id !== request.appId ||
+          instance.route_kind !== request.routeKind ||
+          instance.node_id !== (request.nodeId ?? null) ||
+          instance.route_ref !== request.routeRef ||
+          instance.state !== "active"
+        )
+          throw new PlatformStorageError(
+            "conflict",
+            "应用实例身份或路由与既有记录冲突。",
+          );
+      }
     });
   }
 
@@ -16400,10 +16766,20 @@ export class PlatformStore {
   ): Promise<ContentRow> {
     const actor = await this.authorize(access);
     requireId(contentId, "内容标识");
+    const deletedClause = options.includeDeleted
+      ? "(c.deleted_at IS NULL OR c.availability='deleted')"
+      : "c.deleted_at IS NULL";
+    if (actor.kind === "human") {
+      const rows = await this.directRead<ContentRow & Row>(
+        (tbl) =>
+          `SELECT ${CONTENT_ROW_COLUMNS} FROM ${tbl("content_entries")} c JOIN ${tbl("app_instances")} i ON i.tenant_id=c.tenant_id AND i.instance_id=c.instance_id AND i.app_id=c.app_id JOIN ${tbl("project_members")} m ON m.tenant_id=c.tenant_id AND m.project_id=c.project_id JOIN ${tbl("projects")} p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE c.tenant_id=? AND c.content_id=? AND m.principal_id=? AND ${deletedClause} AND p.deleted_at IS NULL`,
+        [actor.tenantId, contentId, actor.principalId],
+      );
+      if (!rows[0])
+        throw new PlatformStorageError("not_found", "内容不存在或无权访问。");
+      return normalizeContentRow(rows[0]);
+    }
     return this.transaction(async (q) => {
-      const deletedClause = options.includeDeleted
-        ? "(c.deleted_at IS NULL OR c.availability='deleted')"
-        : "c.deleted_at IS NULL";
       const row = (
         await q.all<ContentRow & Row>(
           `SELECT ${CONTENT_ROW_COLUMNS} FROM content_entries c JOIN app_instances i ON i.tenant_id=c.tenant_id AND i.instance_id=c.instance_id AND i.app_id=c.app_id JOIN project_members m ON m.tenant_id=c.tenant_id AND m.project_id=c.project_id JOIN projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE c.tenant_id=? AND c.content_id=? AND m.principal_id=? AND ${deletedClause} AND p.deleted_at IS NULL`,
@@ -16429,6 +16805,34 @@ export class PlatformStore {
     requireId(request.appObjectId, "应用对象标识");
     if (request.instanceId !== undefined)
       requireId(request.instanceId, "应用实例标识");
+    if (actor.kind === "human") {
+      const values: Scalar[] = [
+        actor.tenantId,
+        request.appId,
+        request.appObjectId,
+        actor.principalId,
+      ];
+      let conditions = "";
+      if (request.instanceId !== undefined) {
+        conditions += " AND c.instance_id=?";
+        values.push(request.instanceId);
+      }
+      const rows = await this.directRead<ContentRow & Row>(
+        (tbl) =>
+          `SELECT ${CONTENT_ROW_COLUMNS} FROM ${tbl("content_entries")} c JOIN ${tbl("app_instances")} i ON i.tenant_id=c.tenant_id AND i.instance_id=c.instance_id AND i.app_id=c.app_id JOIN ${tbl("project_members")} m ON m.tenant_id=c.tenant_id AND m.project_id=c.project_id JOIN ${tbl("projects")} p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE c.tenant_id=? AND c.app_id=? AND c.app_object_id=? AND m.principal_id=? AND c.deleted_at IS NULL AND p.deleted_at IS NULL` +
+          conditions +
+          " ORDER BY c.content_id LIMIT 2",
+        values,
+      );
+      if (!rows.length)
+        throw new PlatformStorageError("not_found", "内容不存在或无权访问。");
+      if (rows.length > 1)
+        throw new PlatformStorageError(
+          "conflict",
+          "多个应用实例有同名对象，请指定应用实例。",
+        );
+      return normalizeContentRow(rows[0]!);
+    }
     return this.transaction(async (q) => {
       const values: Scalar[] = [
         actor.tenantId,
@@ -17263,7 +17667,9 @@ export class PlatformStore {
     return result;
   }
 
-  /** Host-internal metadata backfill write; preserves revision and updated_at. */
+  /** Host-internal metadata backfill write; preserves revision, updated_at,
+   * and navigation_heads so background metadata hydration never invalidates
+   * live startup snapshots or triggers whole-workspace resyncs. */
   async patchContentMetadataBatch(
     tenantId: string,
     patches: ReadonlyArray<{
@@ -17275,37 +17681,44 @@ export class PlatformStore {
   ): Promise<number> {
     requireId(tenantId, "租户标识");
     if (!patches.length) return 0;
-    const bounded = patches.slice(0, 50);
+    const bounded = patches.slice(0, 50).filter(
+      (p) =>
+        p.authorKind !== undefined ||
+        p.previewExcerpt !== undefined ||
+        p.byteLength !== undefined,
+    );
+    if (!bounded.length) return 0;
     return this.transaction(async (q) => {
-      let updated = 0;
+      const tuples: string[] = [];
+      const values: Scalar[] = [];
       for (const patch of bounded) {
         requireId(patch.contentId, "内容标识");
-        const setClauses: string[] = [];
-        const values: Scalar[] = [];
-        if (patch.authorKind !== undefined) {
-          setClauses.push("author_kind=?");
-          values.push(patch.authorKind);
-        }
-        if (patch.previewExcerpt !== undefined) {
-          setClauses.push("preview_excerpt=?");
-          values.push(patch.previewExcerpt);
-        }
-        if (patch.byteLength !== undefined) {
-          const byteLength = Math.max(0, Math.trunc(patch.byteLength));
-          setClauses.push("byte_length=?");
-          values.push(byteLength);
-        }
-        if (!setClauses.length) continue;
-        values.push(tenantId, patch.contentId);
-        updated += await q.change(
-          `UPDATE content_entries SET ${setClauses.join(",")} WHERE tenant_id=? AND content_id=? AND deleted_at IS NULL`,
-          values,
+        tuples.push(
+          "(CAST(? AS TEXT),CAST(? AS INTEGER),CAST(? AS TEXT),CAST(? AS INTEGER),CAST(? AS TEXT),CAST(? AS INTEGER),CAST(? AS BIGINT))",
+        );
+        values.push(
+          patch.contentId,
+          patch.authorKind !== undefined ? 1 : 0,
+          patch.authorKind ?? "human",
+          patch.previewExcerpt !== undefined ? 1 : 0,
+          patch.previewExcerpt ?? "",
+          patch.byteLength !== undefined ? 1 : 0,
+          patch.byteLength !== undefined
+            ? Math.max(0, Math.trunc(patch.byteLength))
+            : 0,
         );
       }
-      if (updated > 0) {
-        await this.advanceNavigation(q, tenantId, ["content"]);
-      }
-      return updated;
+      values.push(tenantId);
+      return q.change(
+        `WITH batch(content_id,has_author,author_kind,has_excerpt,preview_excerpt,has_bytes,byte_length) AS (VALUES ${tuples.join(",")})
+         UPDATE content_entries
+         SET author_kind=CASE WHEN batch.has_author=1 THEN batch.author_kind ELSE content_entries.author_kind END,
+             preview_excerpt=CASE WHEN batch.has_excerpt=1 THEN batch.preview_excerpt ELSE content_entries.preview_excerpt END,
+             byte_length=CASE WHEN batch.has_bytes=1 THEN batch.byte_length ELSE content_entries.byte_length END
+         FROM batch
+         WHERE content_entries.tenant_id=? AND content_entries.content_id=batch.content_id AND content_entries.deleted_at IS NULL`,
+        values,
+      );
     });
   }
 
@@ -18121,8 +18534,8 @@ export class PlatformStore {
       }
 
       const fetchedNodes = new Map<string, ContentRow>();
-      for (let i = 0; i < selectedIds.length; i += 50) {
-        const chunk = selectedIds.slice(i, i + 50);
+      for (let i = 0; i < selectedIds.length; i += 200) {
+        const chunk = selectedIds.slice(i, i + 200);
         const rows = await q.all<ContentRow & Row>(
           `SELECT ${CONTENT_ROW_COLUMNS}
            FROM content_entries c

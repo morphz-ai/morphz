@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { etagMatches } from "../../core/src/etag.js";
 import { DomainError } from "../../core/src/model.js";
 import {
   avatarMaximumBytes,
@@ -197,7 +198,6 @@ export class ProfileAvatarService {
         subjectId,
         artifactId,
         operation: "read",
-        assertAccess,
       },
       (credential) =>
         this.store.readRange({
@@ -276,6 +276,20 @@ export class ProfileAvatarService {
     return this.store.hasCommittedVersions();
   }
   async read(actor: PlatformActor, raw: unknown) {
+    const result = await this.readConditional(actor, raw);
+    if (result.notModified) {
+      throw new Error("非条件读取不应返回 304 状态。");
+    }
+    return { bytes: result.bytes, mime: result.mime };
+  }
+  async readConditional(
+    actor: PlatformActor,
+    raw: unknown,
+    ifNoneMatch?: string | string[],
+  ): Promise<
+    | { notModified: true; mime: string; sha256: string }
+    | { notModified: false; mime: string; bytes: Uint8Array; sha256: string }
+  > {
     const request = profileAvatarReadSchema.parse(raw),
       { subjectId } = await this.platform.profileAvatarSubject(
         actor,
@@ -289,6 +303,13 @@ export class ProfileAvatarService {
       throw new DomainError("conflict", "头像已更新，请重新读取。");
     if (!current.media) throw new DomainError("not_found", "尚未设置头像。");
     const reference = current.media[request.variant];
+    if (ifNoneMatch && etagMatches(ifNoneMatch, `"${reference.sha256}"`)) {
+      return {
+        notModified: true,
+        mime: reference.mime,
+        sha256: reference.sha256,
+      };
+    }
     const assertAccess = async () => {
       const latest = await this.platform.readProfileAvatar(
         actor,
@@ -300,7 +321,7 @@ export class ProfileAvatarService {
       )
         throw new DomainError("forbidden", "头像读取权限或版本已变化。");
     };
-    return this.exact(
+    const file = await this.exact(
       actor,
       request.subject,
       subjectId,
@@ -308,6 +329,12 @@ export class ProfileAvatarService {
       reference,
       assertAccess,
     );
+    return {
+      notModified: false,
+      mime: file.mime,
+      bytes: file.bytes,
+      sha256: reference.sha256,
+    };
   }
   async close() {
     await this.store.close();

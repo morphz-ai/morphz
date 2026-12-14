@@ -357,11 +357,16 @@ export function observeSqlChanges(
   };
 
   let readyResolved = false;
+  let readyFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let readyResolve!: () => void;
   const ready = new Promise<void>((resolve) => {
     readyResolve = () => {
       if (readyResolved) return;
       readyResolved = true;
+      if (readyFallbackTimer) {
+        clearTimeout(readyFallbackTimer);
+        readyFallbackTimer = null;
+      }
       resolve();
     };
   });
@@ -376,6 +381,12 @@ export function observeSqlChanges(
     readyResolve();
     enqueue("resync");
   } else {
+    readyFallbackTimer = setTimeout(() => {
+      if (readyResolved || closed) return;
+      readyResolve();
+      enqueue("resync");
+    }, 4_000);
+    readyFallbackTimer.unref?.();
     let waiters = activeHub.waiters.get(channel);
     if (!waiters) {
       waiters = new Set();

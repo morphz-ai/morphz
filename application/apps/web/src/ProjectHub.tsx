@@ -3,6 +3,7 @@ import {
   Check,
   ExternalLink,
   Film,
+  Loader2,
   MessageSquare,
   Pencil,
   Plus,
@@ -28,6 +29,12 @@ import {
 import { contentVisitTime } from "./recent-content.js";
 import { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
 import { UnderstandingBody } from "./UnderstandingPanel.js";
+import {
+  projectOverviewCache,
+  projectUnderstandingCache,
+  syncWorkspaceCacheScope,
+  workspaceCacheScope,
+} from "./cache/workspace-caches.js";
 import { TaskList } from "./TaskList.js";
 import {
   isTaskNeedsDecision,
@@ -78,6 +85,8 @@ export function ProjectHub({
   onOpenWriting,
   onNotice,
   metrics,
+  openingItemId,
+  onOpeningHint,
 }: {
   client: WorkspaceClient;
   project: Project;
@@ -99,6 +108,8 @@ export function ProjectHub({
   onOpenWriting?: (id: string) => void;
   onNotice: (message: string) => void;
   metrics?: { activityAt: string; pendingTasks: number };
+  openingItemId?: string | null;
+  onOpeningHint?: (hint: { id: string; title: string; kind?: string }) => void;
 }) {
   const [tab, setTab] = useState<ProjectHubTab>("overview");
   const [overview, setOverview] = useState<PlatformProjectOverview | null>(null);
@@ -151,11 +162,45 @@ export function ProjectHub({
 
   useEffect(() => {
     const controller = new AbortController();
+    const cacheScope = workspaceCacheScope(clientRef.current);
+    const cacheKey = cacheScope ? `${cacheScope}:${project.id}` : "";
+    if (cacheScope) syncWorkspaceCacheScope(cacheScope);
+    const cachedOverview = cacheKey
+      ? projectOverviewCache.get(cacheKey)
+      : undefined;
+    if (cachedOverview) {
+      setOverview(cachedOverview.snapshot);
+      if (cacheKey) {
+        projectUnderstandingCache.set(cacheKey, {
+          platformRevision: cachedOverview.platformRevision,
+          value: cachedOverview.snapshot.understanding,
+        });
+      }
+      if (
+        cachedOverview.revision === (project.revision ?? 1) &&
+        cachedOverview.platformRevision === platformRevision &&
+        overviewRetry === 0
+      ) {
+        setOverviewError("");
+        return;
+      }
+    }
     setOverviewError("");
     void clientRef.current
       .readProjectOverview(project.id, controller.signal)
       .then((snapshot) => {
         if (controller.signal.aborted) return;
+        if (cacheKey) {
+          projectOverviewCache.set(cacheKey, {
+            revision: project.revision ?? 1,
+            platformRevision,
+            snapshot,
+          });
+          projectUnderstandingCache.set(cacheKey, {
+            platformRevision,
+            value: snapshot.understanding,
+          });
+        }
         setOverview(snapshot);
         setOverviewError("");
       })
@@ -440,11 +485,13 @@ export function ProjectHub({
                         actors,
                       );
                       const presentation = taskPresentation(t, own, undefined);
+                      const isOpening = openingItemId === taskArtifact.id;
                       return (
                         <li key={taskArtifact.id}>
                           <Button
                             variant="ghost"
                             className="project-hub-row project-hub-focus-row"
+                            data-opening={isOpening ? "true" : undefined}
                             onClick={() => openFocusTask(taskArtifact.id)}
                           >
                             <span
@@ -461,6 +508,12 @@ export function ProjectHub({
                             <span className="project-hub-row-title">
                               {taskArtifact.title}
                             </span>
+                            {isOpening && (
+                              <Loader2
+                                className="w-3.5 h-3.5 animate-spin shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
                             <span
                               className="project-hub-row-meta"
                               data-tone={needsDecision ? "decision" : undefined}
@@ -476,6 +529,12 @@ export function ProjectHub({
                       );
                     })}
                   </ul>
+                ) : !client.tasksLoaded ? (
+                  <div className="project-hub-skeleton-list" role="status">
+                    <span className="sr-only">正在读取焦点事项…</span>
+                    <div className="skeleton-line skeleton-line-long" />
+                    <div className="skeleton-line skeleton-line-mid" />
+                  </div>
                 ) : (
                   <div className="project-hub-empty-inline">
                     <span>暂无待办事项</span>
@@ -500,9 +559,23 @@ export function ProjectHub({
                 <UnderstandingBody
                   client={client}
                   projectId={project.id}
-                  onOpen={(id, revision) =>
-                    onOpenObject(project.id, id, revision)
-                  }
+                  stateOverride={{
+                    understanding:
+                      overview?.project.id === project.id
+                        ? overview.understanding
+                        : null,
+                    status:
+                      overview?.project.id === project.id
+                        ? "ready"
+                        : overviewError
+                          ? "error"
+                          : "loading",
+                    retry: () => setOverviewRetry((v) => v + 1),
+                  }}
+                  onOpen={(id, revision) => {
+                    onOpeningHint?.({ id, title: "参考内容" });
+                    onOpenObject(project.id, id, revision);
+                  }}
                   onCompose={(text) => onCompose(text)}
                 />
               </section>
@@ -528,7 +601,19 @@ export function ProjectHub({
                         <Button
                           variant="ghost"
                           className="project-hub-row"
-                          onClick={() => onOpenRecent(entry)}
+                          data-opening={
+                            openingItemId === entry.value.id
+                              ? "true"
+                              : undefined
+                          }
+                          onClick={() => {
+                            onOpeningHint?.({
+                              id: entry.value.id,
+                              title: entry.value.title,
+                              kind: listingKind(entry),
+                            });
+                            onOpenRecent(entry);
+                          }}
                           aria-label={`继续打开：${entry.value.title}`}
                           title={`${entry.value.title} · ${listingKind(entry) === "script" ? "剧本" : (kindLabel[listingKind(entry) as keyof typeof kindLabel] ?? "内容")} · ${contentVisitTime(openedAt)} 打开`}
                         >
@@ -551,6 +636,12 @@ export function ProjectHub({
                           <span className="project-hub-row-title">
                             {entry.value.title}
                           </span>
+                          {openingItemId === entry.value.id && (
+                            <Loader2
+                              className="w-3.5 h-3.5 animate-spin shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
                           <span className="project-hub-row-meta">
                             <span>
                               {listingKind(entry) === "script"
@@ -752,6 +843,12 @@ export function ProjectHub({
                       </Button>
                     )}
                   </>
+                ) : !overview && !overviewError ? (
+                  <div className="project-hub-skeleton-list" role="status">
+                    <span className="sr-only">正在读取项目对话…</span>
+                    <div className="skeleton-line skeleton-line-mid" />
+                    <div className="skeleton-line skeleton-line-short" />
+                  </div>
                 ) : (
                   !creatingConvOpen && (
                     <p className="project-hub-quiet-copy">
@@ -874,6 +971,8 @@ export function ProjectHub({
               objects={state.artifacts}
               state={state}
               client={client}
+              openingItemId={openingItemId}
+              onOpeningHint={onOpeningHint}
               onOpen={(id) => onOpenObject(project.id, id)}
               onCompose={(id) => onCompose("", id)}
               onCreate={() =>

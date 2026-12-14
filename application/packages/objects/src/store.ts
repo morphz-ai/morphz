@@ -49,6 +49,7 @@ import {
 import {
   acquireSharedPostgresPool,
   postgresQuery,
+  postgresSql,
   safeInteger,
   schemaHash,
   verifySchemaObjects,
@@ -56,6 +57,7 @@ import {
   prepareSqlCommit,
   publishSqlCommit,
   type SqlQuery,
+  type SqlRow,
   type SqlScalar,
 } from "../../storage/src/sql.js";
 import {
@@ -400,6 +402,25 @@ export class ObjectsStore {
     } finally {
       client.release(rollbackFailed);
     }
+  }
+
+  private async directRead<T extends SqlRow>(
+    buildSql: (tbl: (name: string) => string) => string,
+    values: SqlScalar[] = [],
+  ): Promise<T[]> {
+    if (this.backend.kind === "sqlite") {
+      return this.transaction(
+        (q) => q.all<T>(buildSql((name) => name), values),
+        true,
+      );
+    }
+    const schema = this.backend.schema;
+    const sql = buildSql((name) => `"${schema}"."${name}"`);
+    const result = await this.backend.pool.query<T>(
+      postgresSql(sql, values.length),
+      values,
+    );
+    return result.rows;
   }
 
   private async initialize() {
@@ -2385,49 +2406,68 @@ export class ObjectsStore {
       objectId,
     });
     this.requireActor(authorized);
-    const version = await this.transaction(async (q) => {
-      const object = (
-        await q.all<{
-          kind: string;
-          head_revision: number | string;
-          source_body: string | null;
-          deleted_at: string | null;
-        }>(
-          "SELECT kind,head_revision,source_body,deleted_at FROM objects WHERE tenant_id=? AND object_id=?",
-          [authorized.tenantId, objectId],
-        )
-      )[0];
-      if (!object || object.deleted_at || object.kind !== authorized.objectKind)
+    const buildReadObjectSql = (tbl: (name: string) => string) =>
+      `SELECT o.kind AS object_kind, o.head_revision, o.source_body, o.deleted_at,
+              v.revision AS version_revision, v.title, v.kind AS version_kind,
+              v.payload_body, v.payload_sha256,
+              v.author_principal_id, v.author_actant_id, v.created_at,
+              v1.author_principal_id AS initial_author_principal_id,
+              v1.author_actant_id AS initial_author_actant_id,
+              v1.created_at AS initial_created_at
+       FROM ${tbl("objects")} o
+       LEFT JOIN ${tbl("object_versions")} v
+         ON v.tenant_id=o.tenant_id AND v.object_id=o.object_id
+        AND v.revision=COALESCE(CAST(? AS BIGINT), o.head_revision)
+       LEFT JOIN ${tbl("object_versions")} v1
+         ON v1.tenant_id=o.tenant_id AND v1.object_id=o.object_id AND v1.revision=1
+       WHERE o.tenant_id=? AND o.object_id=?`;
+    type JoinedObjectRow = {
+      object_kind: string;
+      head_revision: number | string;
+      source_body: string | null;
+      deleted_at: string | null;
+      version_revision: number | string | null;
+      title: string | null;
+      version_kind: string | null;
+      payload_body: string | null;
+      payload_sha256: string | null;
+      author_principal_id: string | null;
+      author_actant_id: string | null;
+      created_at: string | null;
+      initial_author_principal_id: string | null;
+      initial_author_actant_id: string | null;
+      initial_created_at: string | null;
+    };
+    const buildVersion = async (
+      row: JoinedObjectRow | undefined,
+      interactiveResolver?: (
+        payloadBody: string,
+        payloadSha256: string,
+        revision: number,
+      ) => Promise<ReturnType<typeof contentSchema.parse>>,
+    ) => {
+      if (!row || row.deleted_at || row.object_kind !== authorized.objectKind)
         throw new Error("对象原件不存在或不可用。");
-      const headRevision = safeInteger(object.head_revision, "对象当前版本");
+      const headRevision = safeInteger(row.head_revision, "对象当前版本");
       const revision = request.revision ?? headRevision;
-      const row = (
-        await q.all<{
-          title: string;
-          kind: string;
-          payload_body: string;
-          payload_sha256: string;
-          author_principal_id: string;
-          author_actant_id: string;
-          created_at: string;
-        }>(
-          "SELECT title,kind,payload_body,payload_sha256,author_principal_id,author_actant_id,created_at FROM object_versions WHERE tenant_id=? AND object_id=? AND revision=?",
-          [authorized.tenantId, objectId, revision],
-        )
-      )[0];
-      if (!row || row.kind !== object.kind)
+      if (
+        row.version_revision === null ||
+        row.version_revision === undefined ||
+        row.version_kind !== row.object_kind ||
+        row.payload_body === null ||
+        row.payload_sha256 === null ||
+        row.title === null ||
+        row.author_principal_id === null ||
+        row.author_actant_id === null ||
+        row.created_at === null
+      )
         throw new Error("对象精确版本不存在。");
       if (digest(row.payload_body) !== row.payload_sha256)
         throw new Error("对象正文版本摘要不匹配。");
-      const content = await this.versionContent(
-        q,
-        authorized.tenantId,
-        objectId,
-        row.payload_body,
-        row.payload_sha256,
-        revision,
-      );
-      if (content.kind !== object.kind)
+      const content = interactiveResolver
+        ? await interactiveResolver(row.payload_body, row.payload_sha256, revision)
+        : contentSchema.parse(JSON.parse(row.payload_body));
+      if (content.kind !== row.object_kind)
         throw new Error("对象正文版本类型不匹配。");
       return {
         objectId,
@@ -2436,15 +2476,46 @@ export class ObjectsStore {
         title: row.title,
         content,
         source: artifactSchema.shape.source.parse(
-          object.source_body === null ? null : JSON.parse(object.source_body),
+          row.source_body === null ? null : JSON.parse(row.source_body),
         ),
         author: {
           principalId: row.author_principal_id,
           actantId: row.author_actant_id,
         },
         createdAt: row.created_at,
+        ...(revision > 1 &&
+        row.initial_author_principal_id &&
+        row.initial_author_actant_id &&
+        row.initial_created_at
+          ? {
+              initialAuthor: {
+                principalId: row.initial_author_principal_id,
+                actantId: row.initial_author_actant_id,
+              },
+              initialCreatedAt: row.initial_created_at,
+            }
+          : {}),
       };
-    }, true);
+    };
+    const queryValues: SqlScalar[] = [
+      request.revision ?? null,
+      authorized.tenantId,
+      objectId,
+    ];
+    const version =
+      authorized.objectKind === "interactive"
+        ? await this.transaction(async (q) => {
+            const rows = await q.all<JoinedObjectRow>(
+              buildReadObjectSql((name) => name),
+              queryValues,
+            );
+            return buildVersion(rows[0], (body, sha, rev) =>
+              this.versionContent(q, authorized.tenantId, objectId, body, sha, rev),
+            );
+          }, true)
+        : await buildVersion(
+            (await this.directRead<JoinedObjectRow>(buildReadObjectSql, queryValues))[0],
+          );
     const current = await this.confirmObjectRead(
       request.credential,
       objectId,

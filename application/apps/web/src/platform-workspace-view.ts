@@ -64,6 +64,10 @@ const objectVersionSchema = z.object({
   source: artifactSchema.shape.source,
   author: z.object({ principalId: z.string(), actantId: z.string() }),
   createdAt: z.string().datetime(),
+  initialAuthor: z
+    .object({ principalId: z.string(), actantId: z.string() })
+    .optional(),
+  initialCreatedAt: z.string().datetime().optional(),
 });
 
 export type HistorySelection = {
@@ -1471,8 +1475,14 @@ export async function readContentArtifact(
   // Version author/time describe a revision, not creation of the original.
   // The existing metadata cursor selects only v1, without fetching its body
   // or walking history. Both calls recheck the current directory authorization.
-  let creation = { author: version.author, createdAt: version.createdAt };
-  if (version.revision > 1) {
+  let creation = {
+    author: version.initialAuthor ?? version.author,
+    createdAt: version.initialCreatedAt ?? version.createdAt,
+  };
+  if (
+    version.revision > 1 &&
+    (!version.initialAuthor || !version.initialCreatedAt)
+  ) {
     const firstPage = z
       .object({
         objectId: z.string(),

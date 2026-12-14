@@ -19,6 +19,7 @@ import { searchTerms } from "../../core/src/retrieval.js";
 import {
   acquireSharedPostgresPool,
   postgresQuery,
+  postgresSql,
   safeInteger,
   schemaHash,
   verifySchemaObjects,
@@ -493,6 +494,25 @@ export class ReaderStore {
     } finally {
       client.release(rollbackFailed);
     }
+  }
+
+  private async directRead<T extends Row>(
+    buildSql: (tbl: (name: string) => string) => string,
+    values: SqlScalar[] = [],
+  ): Promise<T[]> {
+    if (this.backend.kind === "sqlite") {
+      return this.transaction(
+        (q) => q.all<T>(buildSql((name) => name), values),
+        true,
+      );
+    }
+    const schema = this.backend.schema;
+    const sql = buildSql((name) => `"${schema}"."${name}"`);
+    const result = await this.backend.pool.query<T>(
+      postgresSql(sql, values.length),
+      values,
+    );
+    return result.rows;
   }
 
   private async initialize() {
@@ -1684,15 +1704,50 @@ export class ReaderStore {
   async workspaceChangeVersion(request: { credential: string; appId: string; instanceId: string; objectId: string }) {
     const actor = await this.authority.resolveActor({ credential: request.credential });
     if (!actor || actor.kind !== "human") throw new ReaderStorageError("forbidden", "阅读通知需要用户身份。");
-    const sources = await this.transaction(q => q.all<Row>("SELECT tenant_id,reading_source_id,source_app_id,source_instance_id,source_object_id,source_version_ref FROM reading_sources WHERE tenant_id=? AND source_app_id=? AND source_instance_id=? AND source_object_id=? ORDER BY reading_source_id", [actor.tenantId, request.appId, request.instanceId, request.objectId]), true);
+    const sources = await this.directRead<Row>(
+      (tbl) =>
+        `SELECT tenant_id,reading_source_id,source_app_id,source_instance_id,source_object_id,source_version_ref FROM ${tbl("reading_sources")} WHERE tenant_id=? AND source_app_id=? AND source_instance_id=? AND source_object_id=? ORDER BY reading_source_id`,
+      [actor.tenantId, request.appId, request.instanceId, request.objectId],
+    );
     const authorize = async () => {
       for (const source of sources) await this.authority.verifyAccess({ credential: request.credential, original: originalFromRow(source), principalId: actor.principalId, action: "read" });
     };
     await authorize();
-    const metadata = await this.transaction(async q => ({
-      positions: await q.all("SELECT p.reading_source_id,p.revision FROM reading_positions p JOIN reading_sources s ON s.tenant_id=p.tenant_id AND s.reading_source_id=p.reading_source_id WHERE p.tenant_id=? AND p.principal_id=? AND s.source_app_id=? AND s.source_instance_id=? AND s.source_object_id=? ORDER BY p.reading_source_id", [actor.tenantId, actor.principalId, request.appId, request.instanceId, request.objectId]),
-      marks: await q.all("SELECT m.mark_id,m.revision,m.deleted_at FROM reading_marks m JOIN reading_sources s ON s.tenant_id=m.tenant_id AND s.reading_source_id=m.reading_source_id WHERE m.tenant_id=? AND m.principal_id=? AND s.source_app_id=? AND s.source_instance_id=? AND s.source_object_id=? ORDER BY m.mark_id", [actor.tenantId, actor.principalId, request.appId, request.instanceId, request.objectId]),
-    }), true);
+    const metaArgs = [
+      actor.tenantId,
+      actor.principalId,
+      request.appId,
+      request.instanceId,
+      request.objectId,
+    ];
+    const metadata =
+      this.backend.kind === "postgres"
+        ? await (async () => {
+            const [positions, marks] = await Promise.all([
+              this.directRead<Row>(
+                (tbl) =>
+                  `SELECT p.reading_source_id,p.revision FROM ${tbl("reading_positions")} p JOIN ${tbl("reading_sources")} s ON s.tenant_id=p.tenant_id AND s.reading_source_id=p.reading_source_id WHERE p.tenant_id=? AND p.principal_id=? AND s.source_app_id=? AND s.source_instance_id=? AND s.source_object_id=? ORDER BY p.reading_source_id`,
+                metaArgs,
+              ),
+              this.directRead<Row>(
+                (tbl) =>
+                  `SELECT m.mark_id,m.revision,m.deleted_at FROM ${tbl("reading_marks")} m JOIN ${tbl("reading_sources")} s ON s.tenant_id=m.tenant_id AND s.reading_source_id=m.reading_source_id WHERE m.tenant_id=? AND m.principal_id=? AND s.source_app_id=? AND s.source_instance_id=? AND s.source_object_id=? ORDER BY m.mark_id`,
+                metaArgs,
+              ),
+            ]);
+            return { positions, marks };
+          })()
+        : await this.transaction(async (q) => {
+            const positions = await q.all(
+              "SELECT p.reading_source_id,p.revision FROM reading_positions p JOIN reading_sources s ON s.tenant_id=p.tenant_id AND s.reading_source_id=p.reading_source_id WHERE p.tenant_id=? AND p.principal_id=? AND s.source_app_id=? AND s.source_instance_id=? AND s.source_object_id=? ORDER BY p.reading_source_id",
+              metaArgs,
+            );
+            const marks = await q.all(
+              "SELECT m.mark_id,m.revision,m.deleted_at FROM reading_marks m JOIN reading_sources s ON s.tenant_id=m.tenant_id AND s.reading_source_id=m.reading_source_id WHERE m.tenant_id=? AND m.principal_id=? AND s.source_app_id=? AND s.source_instance_id=? AND s.source_object_id=? ORDER BY m.mark_id",
+              metaArgs,
+            );
+            return { positions, marks };
+          }, true);
     await authorize();
     return createHash("sha256").update(JSON.stringify({ sources, metadata })).digest("hex");
   }
@@ -3346,27 +3401,76 @@ export class ReaderStore {
       for (const s of sourceRows) {
         sourceByBook.set(`${s.book_id}:${s.book_revision}`, s.reading_source_id);
       }
-      for (const row of rows) {
-        const sourceId = sourceByBook.get(`${row.book_id}:${row.head_revision}`);
-        let previewText = "";
-        if (sourceId) {
-          const chunks = await q.all<{ snippet_text: string }>(
-            "SELECT snippet_text FROM reader_search_chunks WHERE tenant_id=? AND book_id=? AND book_revision=? AND reading_source_id=? ORDER BY section_id,chunk_index LIMIT 3",
-            [tenantId, row.book_id, row.head_revision, sourceId],
+      const sourceIds = [
+        ...new Set(
+          rows
+            .map((row) =>
+              sourceByBook.get(`${row.book_id}:${row.head_revision}`),
+            )
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ];
+      const previewBySource = new Map<string, string>();
+      if (sourceIds.length) {
+        const srcPh = sourceIds.map(() => "?").join(",");
+        const searchChunks = await q.all<{
+          reading_source_id: string;
+          snippet_text: string;
+        }>(
+          `SELECT reading_source_id,snippet_text FROM (
+             SELECT reading_source_id,snippet_text,
+                    ROW_NUMBER() OVER (PARTITION BY reading_source_id ORDER BY section_id,chunk_index) AS rn
+             FROM reader_search_chunks
+             WHERE tenant_id=? AND reading_source_id IN (${srcPh})
+           ) ranked
+           WHERE rn<=3
+           ORDER BY reading_source_id,rn`,
+          [tenantId, ...sourceIds],
+        );
+        const searchBySource = new Map<string, string[]>();
+        for (const chunk of searchChunks) {
+          const list = searchBySource.get(chunk.reading_source_id);
+          if (list) list.push(chunk.snippet_text);
+          else searchBySource.set(chunk.reading_source_id, [chunk.snippet_text]);
+        }
+        const missingSourceIds: string[] = [];
+        for (const sourceId of sourceIds) {
+          const list = searchBySource.get(sourceId);
+          if (list?.length) previewBySource.set(sourceId, list.join(" "));
+          else missingSourceIds.push(sourceId);
+        }
+        if (missingSourceIds.length) {
+          const missPh = missingSourceIds.map(() => "?").join(",");
+          const textChunks = await q.all<{
+            reading_source_id: string;
+            body_text: string;
+          }>(
+            `SELECT reading_source_id,body_text FROM (
+               SELECT reading_source_id,body_text,
+                      ROW_NUMBER() OVER (PARTITION BY reading_source_id ORDER BY section_id,chunk_index) AS rn
+               FROM book_text_chunks
+               WHERE tenant_id=? AND reading_source_id IN (${missPh})
+             ) ranked
+             WHERE rn<=3
+             ORDER BY reading_source_id,rn`,
+            [tenantId, ...missingSourceIds],
           );
-          if (chunks.length) {
-            previewText = chunks.map((c) => c.snippet_text).join(" ");
-          } else {
-            const textChunks = await q.all<{ body_text: string }>(
-              "SELECT body_text FROM book_text_chunks WHERE tenant_id=? AND reading_source_id=? ORDER BY section_id,chunk_index LIMIT 3",
-              [tenantId, sourceId],
-            );
-            previewText = textChunks.map((c) => c.body_text).join(" ");
+          const textBySource = new Map<string, string[]>();
+          for (const chunk of textChunks) {
+            const list = textBySource.get(chunk.reading_source_id);
+            if (list) list.push(chunk.body_text);
+            else textBySource.set(chunk.reading_source_id, [chunk.body_text]);
+          }
+          for (const [sourceId, list] of textBySource) {
+            previewBySource.set(sourceId, list.join(" "));
           }
         }
+      }
+      for (const row of rows) {
+        const sourceId = sourceByBook.get(`${row.book_id}:${row.head_revision}`);
         out.set(row.book_id, {
           bookId: row.book_id,
-          previewText,
+          previewText: sourceId ? (previewBySource.get(sourceId) ?? "") : "",
           byteLength: safeInteger(row.byte_length ?? 0, "书籍字节大小"),
         });
       }

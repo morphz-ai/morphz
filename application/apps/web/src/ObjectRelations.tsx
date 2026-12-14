@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link2, Pencil, Plus, X } from "lucide-react";
 import type { Artifact, Workspace } from "../../../packages/core/src/model.js";
 import type { WorkRelationKind } from "../../../packages/core/src/work-relations.js";
@@ -16,6 +16,12 @@ import {
   relationDirectionLabel,
   relationMeta,
 } from "./features/content/relation-meta.js";
+import {
+  contentGraphCache,
+  syncWorkspaceCacheScope,
+  workRelationsCache,
+  workspaceCacheScope,
+} from "./cache/workspace-caches.js";
 
 /** Existing relationships stay visible; editing one is an explicit secondary action. */
 export function ObjectRelations({
@@ -50,6 +56,12 @@ export function ObjectRelations({
   const [relationRetry, setRelationRetry] = useState(0);
   const [lookupRetry, setLookupRetry] = useState(0);
   const scope = `${client.boot?.csrfToken ?? ""}:${artifact.id}`;
+  const clientRef = useRef(client);
+  clientRef.current = client;
+  const cacheScope = workspaceCacheScope(client);
+  const cacheKey = cacheScope ? `${cacheScope}:${artifact.id}` : "";
+  const platformRevision =
+    client.domainChangeRevisions?.platform ?? client.workspaceChangeRevision;
   const [query, setQuery] = useState("");
   const directory = useContentDirectory(
     client,
@@ -61,11 +73,36 @@ export function ObjectRelations({
     editing,
   );
   useEffect(() => {
+    const currentClient = clientRef.current;
+    if (cacheScope) syncWorkspaceCacheScope(cacheScope);
+    const cached =
+      relationRetry === 0 && cacheKey
+        ? workRelationsCache.get(cacheKey)
+        : undefined;
+    if (cached) {
+      setRelations(cached.items);
+      setLoadError("");
+      setLoadedScope(scope);
+      if (cached.platformRevision === platformRevision) {
+        setLoading(false);
+        return;
+      }
+    }
     const abort = new AbortController();
-    setLoading(true);
-    void client.workRelationsFor(artifact.id, abort.signal).then(
+    setLoading(!cached);
+    void currentClient.workRelationsFor(artifact.id, abort.signal).then(
       (value) => {
         if (!abort.signal.aborted) {
+          if (cacheKey) {
+            const existing = workRelationsCache.get(cacheKey);
+            workRelationsCache.set(cacheKey, {
+              platformRevision:
+                currentClient.domainChangeRevisions?.platform ??
+                currentClient.workspaceChangeRevision,
+              items: value,
+              lookupEntries: existing?.lookupEntries,
+            });
+          }
           setRelations(value);
           setLoadError("");
           setLoadedScope(scope);
@@ -83,7 +120,7 @@ export function ObjectRelations({
       },
     );
     return () => abort.abort();
-  }, [scope, relationRetry]);
+  }, [scope, cacheScope, cacheKey, platformRevision, relationRetry, artifact.id]);
   const visibleRelations = loadedScope === scope ? relations : [];
   const visibleError = loadedScope === scope ? loadError : "";
   const visibleLoading = loadedScope !== scope || loading;
@@ -110,27 +147,58 @@ export function ObjectRelations({
     error: string;
   }>({ scope: "", entries: new Map(), error: "" });
   useEffect(() => {
+    const currentClient = clientRef.current;
     if (!lookupIds.length) {
       setResolved({ scope: lookupScope, entries: new Map(), error: "" });
       return;
+    }
+    if (lookupRetry === 0 && cacheKey) {
+      const cached = workRelationsCache.get(cacheKey);
+      if (cached?.lookupEntries && cached.lookupEntries.length > 0) {
+        const cachedMap = new Map(
+          cached.lookupEntries.map((entry) => [entry.id, entry] as const),
+        );
+        if (lookupIds.every((id) => cachedMap.has(id))) {
+          setResolved({ scope: lookupScope, entries: cachedMap, error: "" });
+          return;
+        }
+      }
     }
     const abort = new AbortController();
     void (async () => {
       const entries = new Map<string, PlatformContent>();
       try {
+        const chunks: string[][] = [];
         for (let index = 0; index < lookupIds.length; index += 50) {
-          const chunk = lookupIds.slice(index, index + 50);
-          const page = await client.listContentPage(
-            {
-              contentIds: chunk,
-              archived: "all",
-              includeDeleted: true,
-              limit: chunk.length,
-            },
-            abort.signal,
-          );
-          if (abort.signal.aborted) return;
+          chunks.push(lookupIds.slice(index, index + 50));
+        }
+        const pages = await Promise.all(
+          chunks.map((chunk) =>
+            currentClient.listContentPage(
+              {
+                contentIds: chunk,
+                archived: "all",
+                includeDeleted: true,
+                limit: chunk.length,
+              },
+              abort.signal,
+            ),
+          ),
+        );
+        if (abort.signal.aborted) return;
+        for (const page of pages) {
           for (const entry of page.items) entries.set(entry.id, entry);
+        }
+        if (cacheKey) {
+          const existing = workRelationsCache.get(cacheKey);
+          workRelationsCache.set(cacheKey, {
+            platformRevision:
+              existing?.platformRevision ??
+              currentClient.domainChangeRevisions?.platform ??
+              currentClient.workspaceChangeRevision,
+            items: existing?.items ?? relations,
+            lookupEntries: [...entries.values()],
+          });
         }
         if (!abort.signal.aborted)
           setResolved({ scope: lookupScope, entries, error: "" });
@@ -252,7 +320,10 @@ export function ObjectRelations({
           ...(cleanReason ? { reason: cleanReason } : {}),
         });
       }
-      setRelations(await client.workRelationsFor(artifact.id));
+      const refreshed = await client.workRelationsFor(artifact.id);
+      setRelations(refreshed);
+      if (cacheKey) workRelationsCache.delete(cacheKey);
+      contentGraphCache.clear();
       setTarget("");
       setQuery("");
       setRelationReason("");
@@ -278,7 +349,10 @@ export function ObjectRelations({
         kind: editKind,
         reason: editReason.trim() || null,
       });
-      setRelations(await client.workRelationsFor(artifact.id));
+      const refreshed = await client.workRelationsFor(artifact.id);
+      setRelations(refreshed);
+      if (cacheKey) workRelationsCache.delete(cacheKey);
+      contentGraphCache.clear();
       setEditingRelationId(null);
     } catch (cause) {
       setSubmitError(
@@ -303,7 +377,10 @@ export function ObjectRelations({
     setRelations(previousRelations.filter((item) => item.id !== relation.id));
     try {
       await client.unlinkWorkRelation(relation.id);
-      setRelations(await client.workRelationsFor(artifact.id));
+      const refreshed = await client.workRelationsFor(artifact.id);
+      setRelations(refreshed);
+      if (cacheKey) workRelationsCache.delete(cacheKey);
+      contentGraphCache.clear();
     } catch (cause) {
       setRelations(previousRelations);
       setSubmitError(
@@ -507,7 +584,7 @@ export function ObjectRelations({
                     onClick={() => onOpen(peerId)}
                   >
                     <span>{label}</span>
-                    <span className="relation-group-count">×{items.length}</span>
+                    <span className="relation-group-count">{items.length}</span>
                     {otherProject && (
                       <span className="relation-chip-project">
                         {otherProject}
@@ -535,7 +612,7 @@ export function ObjectRelations({
                           <span
                             className={`relation-reason-text${relation.reason ? "" : " is-empty"}`}
                           >
-                            {relation.reason ?? "未填写具体原因"}
+                            {relation.reason ?? ""}
                           </span>
                           <div className="relation-reason-actions">
                             {canUpdate &&
@@ -678,7 +755,7 @@ export function ObjectRelations({
             </Select>
             <Input
               aria-label="关联原因"
-              placeholder="可选：说明关联原因…"
+              placeholder="说明（可选）…"
               maxLength={500}
               value={relationReason}
               disabled={saving}

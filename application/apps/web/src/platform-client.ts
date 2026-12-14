@@ -671,10 +671,113 @@ type PlatformStartupPrefill = {
   sessionEvaluation?: SessionEvaluationSnapshot;
 };
 
+const READ_ONLY_PLATFORM_METHODS = new Set<string>([
+  "platform.bootstrap",
+  "profile.read",
+  "web-search-settings.read",
+  "profile.avatar.read",
+  "session-files.read",
+  "runtime.snapshot",
+  "runtime.navigation",
+  "bookmarks.list",
+  "apps.list",
+  "app-views.list",
+  "projects.list",
+  "projects.get",
+  "projects.overview",
+  "projects.understanding",
+  "projects.app-links.list",
+  "conversations.list",
+  "conversations.navigation",
+  "conversations.history",
+  "conversations.search",
+  "discussions.list",
+  "discussions.read",
+  "discussions.history",
+  "tasks.list",
+  "tasks.counts",
+  "tasks.get",
+  "tasks.version",
+  "tasks.versions",
+  "tasks.responses",
+  "tasks.run-trace",
+  "tasks.order",
+  "content.list",
+  "content.deliveries",
+  "content.counts",
+  "content.storage-candidates",
+  "content.get",
+  "content.graph",
+  "work.relations",
+  "objects.read",
+  "objects.annotations",
+  "documents.read",
+  "objects.versions",
+  "scripts.read",
+  "scripts.editor.head",
+  "scripts.editor.page",
+  "scripts.editor.detail",
+  "scripts.snapshot",
+  "scripts.items",
+  "scripts.item",
+  "search",
+  "models",
+  "composer-preferences.read",
+  "session-permissions.read",
+  "session-evaluation.read",
+  "session-context-budget.read",
+  "connection.check",
+  "model-settings.read",
+  "reader.read",
+  "reader.book",
+  "reader.contents",
+  "reader.state",
+  "reader.marks",
+  "execution.snapshot",
+  "user-input.read",
+  "terminal.catalog",
+  "terminal.read",
+  "objective.read",
+  "task.snapshot",
+  "task.run-history",
+  "task.run-status",
+  "speech.status",
+  "notifications.read",
+  "channels.catalog",
+  "channels.list",
+  "channels.get",
+  "channels.login.get",
+  "channels.deliveries.list",
+  "monitor.read",
+  "cognition.read",
+  "cognition.frame",
+  "cognition.search",
+  "cognitive-apps.list",
+  "cognitive-apps.describe",
+  "cognitive-apps.connection-state",
+  "cognitive-apps.read-object",
+  "cognitive-apps.command-status",
+  "cognitive-app-views.locate",
+  "cognitive-app-views.read",
+  "cognitive-app-views.read-ui",
+]);
+
+const CONTENT_POINT_CACHE_TTL_MS = 2_000;
+const CONTENT_POINT_CACHE_MAX = 64;
+
 /** A Client reads each owner through a bounded domain request. No central
  * Workspace JSON or renderer-owned database credential is involved.
  */
 export class PlatformClient {
+  private readonly contentPointCache = new Map<
+    string,
+    { value: PlatformContent; at: number }
+  >();
+  private verifiedStartupNavigation: {
+    navigation: z.infer<typeof navigationRuntimeSchema>;
+    scope?: { projectId: string; conversationId: string };
+    at: number;
+  } | null = null;
   readonly cognitiveApps = createCognitiveAppClient((method, params, signal) => {
     if (
       method === "cognitive-apps.list" &&
@@ -697,7 +800,17 @@ export class PlatformClient {
     private readonly caller: ApplicationCaller,
     readonly boot: PlatformBoot,
     private startupPrefill?: PlatformStartupPrefill,
-  ) {}
+  ) {
+    if (startupPrefill?.headContents?.length) {
+      const now = Date.now();
+      for (const entry of startupPrefill.headContents.slice(
+        0,
+        CONTENT_POINT_CACHE_MAX,
+      )) {
+        this.contentPointCache.set(`${entry.id}:0`, { value: entry, at: now });
+      }
+    }
+  }
 
   static async connect(
     caller: ApplicationCaller,
@@ -878,6 +991,10 @@ export class PlatformClient {
     params?: unknown,
     signal?: AbortSignal,
   ) {
+    if (!READ_ONLY_PLATFORM_METHODS.has(method)) {
+      this.verifiedStartupNavigation = null;
+      this.contentPointCache.clear();
+    }
     return this.caller
       .call(method, params, {
         identityGeneration: this.boot.csrfToken,
@@ -979,15 +1096,43 @@ export class PlatformClient {
       loadMoreApprovals?: boolean;
     },
   ) {
+    const scopeMatchesStartup =
+      !scope ||
+      (this.startupPrefill?.historyScope &&
+        this.startupPrefill.historyScope.projectId === scope.projectId &&
+        this.startupPrefill.historyScope.conversationId ===
+          scope.conversationId);
     if (
-      !scope &&
+      scopeMatchesStartup &&
       !options?.refreshActivity &&
       !options?.loadMoreApprovals &&
       this.startupPrefill?.navigation
     ) {
       const prefilled = this.startupPrefill.navigation;
       this.startupPrefill.navigation = undefined;
+      if (this.startupPrefill.verified === true) {
+        this.verifiedStartupNavigation = {
+          navigation: prefilled,
+          ...(scope ? { scope } : {}),
+          at: Date.now(),
+        };
+      }
       return prefilled;
+    }
+    const verified = this.verifiedStartupNavigation;
+    if (
+      verified &&
+      !options?.refreshActivity &&
+      !options?.loadMoreApprovals &&
+      Date.now() - verified.at < 10_000 &&
+      ((!scope && !verified.scope) ||
+        (scope &&
+          verified.scope &&
+          verified.scope.projectId === scope.projectId &&
+          verified.scope.conversationId === scope.conversationId))
+    ) {
+      this.verifiedStartupNavigation = null;
+      return verified.navigation;
     }
     return navigationRuntimeSchema.parse(
       await this.call(
@@ -1666,19 +1811,26 @@ export class PlatformClient {
     const unique = [...new Set(contentIds)];
     if (unique.length > 200)
       throw new Error("单次读取的内容引用过多，请缩小范围。");
-    const found = new Map<string, PlatformContent>();
+    const chunks: string[][] = [];
     for (let offset = 0; offset < unique.length; offset += 50) {
-      const ids = unique.slice(offset, offset + 50);
-      const page = await this.content(
-        {
-          contentIds: ids,
-          limit: ids.length,
-          ...(options.archived ? { archived: options.archived } : {}),
-          ...(options.includeDeleted ? { includeDeleted: true } : {}),
-        },
-        signal,
-      );
-      for (const entry of page.items) found.set(entry.id, entry);
+      chunks.push(unique.slice(offset, offset + 50));
+    }
+    const pages = await Promise.all(
+      chunks.map((ids) =>
+        this.content(
+          {
+            contentIds: ids,
+            limit: ids.length,
+            ...(options.archived ? { archived: options.archived } : {}),
+            ...(options.includeDeleted ? { includeDeleted: true } : {}),
+          },
+          signal,
+        ),
+      ),
+    );
+    const found = new Map<string, PlatformContent>();
+    for (const chunkPage of pages) {
+      for (const entry of chunkPage.items) found.set(entry.id, entry);
     }
     return unique.flatMap((id) => {
       const entry = found.get(id);
@@ -1762,7 +1914,14 @@ export class PlatformClient {
     signal?: AbortSignal,
     options: { includeDeleted?: boolean } = {},
   ) {
-    return platformContentSchema.parse(
+    const cacheKey = `${contentId}:${options.includeDeleted ? "1" : "0"}`;
+    const cached = this.contentPointCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < CONTENT_POINT_CACHE_TTL_MS) {
+      this.contentPointCache.delete(cacheKey);
+      this.contentPointCache.set(cacheKey, cached);
+      return cached.value;
+    }
+    const parsed = platformContentSchema.parse(
       await this.call(
         "content.get",
         {
@@ -1772,6 +1931,13 @@ export class PlatformClient {
         signal,
       ),
     );
+    this.contentPointCache.set(cacheKey, { value: parsed, at: Date.now() });
+    while (this.contentPointCache.size > CONTENT_POINT_CACHE_MAX) {
+      const oldest = this.contentPointCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.contentPointCache.delete(oldest);
+    }
+    return parsed;
   }
 
   async contentCounts(

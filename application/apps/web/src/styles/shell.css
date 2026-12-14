@@ -1395,6 +1395,46 @@
     z-index: 2;
   }
 
+  .topbar-progress {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 4;
+    background: color-mix(in oklab, var(--studio-accent) 18%, transparent);
+  }
+
+  .topbar-progress::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    width: 36%;
+    border-radius: var(--radius-pill);
+    background: var(--studio-accent);
+    animation: topbar-progress-slide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+
+  @keyframes topbar-progress-slide {
+    0% {
+      transform: translateX(-110%);
+    }
+    100% {
+      transform: translateX(320%);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .topbar-progress::after {
+      width: 100%;
+      opacity: 0.72;
+      animation: none;
+    }
+  }
+
   .app .workspace:not([data-inspector-mode="docked"]) .workspace-canvas > .topbar,
   .app .workspace:not([data-inspector-mode="docked"]) > .topbar,
   .app .workspace:not([data-inspector-mode="docked"]) .browser-toolbar {

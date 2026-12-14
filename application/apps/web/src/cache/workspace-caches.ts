@@ -18,6 +18,10 @@ import type { SessionEvaluationSnapshot } from "../../../../packages/core/src/se
 import type {
   ContentCursor,
   PlatformContent,
+  PlatformContentGraph,
+  PlatformProjectOverview,
+  PlatformProjectUnderstanding,
+  PlatformWorkRelation,
 } from "../platform-client.js";
 
 /**
@@ -238,6 +242,35 @@ export const profileStartupCache = new LruCache<ProfileSnapshot>(4);
 
 export const sessionEvaluationStartupCache = new LruCache<SessionEvaluationSnapshot>(8);
 
+export const projectOverviewCache = new LruCache<{
+  revision: number;
+  platformRevision: number;
+  snapshot: PlatformProjectOverview;
+}>(16);
+
+export const projectUnderstandingCache = new LruCache<{
+  platformRevision: number;
+  value: PlatformProjectUnderstanding | null;
+}>(16);
+
+export const contentGraphCache = new LruCache<{
+  catalogVersion: number;
+  snapshot: PlatformContentGraph;
+}>(8);
+
+export const workRelationsCache = new LruCache<{
+  platformRevision: number;
+  items: PlatformWorkRelation[];
+  lookupEntries?: PlatformContent[];
+}>(32);
+
+export const documentMarksCache = new LruCache<{
+  readerRevision: number;
+  marks: ReadingMark[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}>(32);
+
 export function clearAllWorkspaceCaches(): void {
   notificationsCacheState.snapshot = null;
   notificationsCacheState.inFlight = null;
@@ -260,6 +293,11 @@ export function clearAllWorkspaceCaches(): void {
   scriptEditorCache.clear();
   profileStartupCache.clear();
   sessionEvaluationStartupCache.clear();
+  projectOverviewCache.clear();
+  projectUnderstandingCache.clear();
+  contentGraphCache.clear();
+  workRelationsCache.clear();
+  documentMarksCache.clear();
 }
 
 /**

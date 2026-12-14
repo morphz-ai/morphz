@@ -26,6 +26,7 @@ import {
   Square,
   SlidersHorizontal,
   ListChecks,
+  Loader2,
   LoaderCircle,
   PanelLeft,
   PanelLeftClose,
@@ -1778,6 +1779,72 @@ function WorkspaceApp({
     contextKey,
     dialogueCanvas,
   } = workSurface;
+  const [openingHint, setOpeningHint] = useState<{
+    id?: string;
+    title: string;
+    kind?: string;
+  } | null>(null);
+  const [showOpeningSheet, setShowOpeningSheet] = useState(false);
+  const openingBaselineRef = useRef<{
+    artifactId: string | null;
+    notice: string;
+    activeAppId: string | null;
+    hadOpeningObject: boolean;
+  } | null>(null);
+  const beginOpeningHint = useCallback(
+    (hint: { id?: string; title: string; kind?: string }) => {
+      openingBaselineRef.current = {
+        artifactId: artifact?.id ?? null,
+        notice,
+        activeAppId: activeInstance?.applicationId ?? null,
+        hadOpeningObject: openingObject,
+      };
+      setOpeningHint(hint);
+    },
+    [artifact?.id, notice, activeInstance?.applicationId, openingObject],
+  );
+  const isOpening = openingObject || openingHint !== null;
+  useEffect(() => {
+    if (!openingHint) {
+      openingBaselineRef.current = null;
+      return;
+    }
+    const baseline = openingBaselineRef.current;
+    if (baseline && openingObject && !baseline.hadOpeningObject) {
+      baseline.hadOpeningObject = true;
+    }
+    const arrivedTarget =
+      Boolean(openingHint.id && artifact?.id === openingHint.id) ||
+      Boolean(baseline && baseline.hadOpeningObject && !openingObject) ||
+      Boolean(baseline && notice !== baseline.notice) ||
+      Boolean(
+        baseline &&
+          activeInstance?.applicationId === "morphz.script-studio" &&
+          baseline.activeAppId !== "morphz.script-studio",
+      ) ||
+      cognitiveRequested;
+    if (arrivedTarget) {
+      setOpeningHint(null);
+      return;
+    }
+    const failsafe = window.setTimeout(() => setOpeningHint(null), 15_000);
+    return () => window.clearTimeout(failsafe);
+  }, [
+    openingHint,
+    openingObject,
+    artifact?.id,
+    notice,
+    activeInstance?.applicationId,
+    cognitiveRequested,
+  ]);
+  useEffect(() => {
+    if (!isOpening) {
+      setShowOpeningSheet(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowOpeningSheet(true), 140);
+    return () => window.clearTimeout(timer);
+  }, [isOpening]);
   const applicationDirectory =
     state && project
       ? projectApplicationPresentation({
@@ -5848,6 +5915,7 @@ function WorkspaceApp({
             openingObject,
             creating,
           }}
+          loading={isOpening || cognitive.blocked || cognitiveView.blocked}
           history={{
             index: trail.current.index,
             length: trail.current.places.length,
@@ -6011,6 +6079,28 @@ function WorkspaceApp({
                 />
               )}
               <div className="object-surface" hidden={creating === "document"}>
+                {isOpening && showOpeningSheet && (
+                  <div
+                    className="workspace-opening-sheet"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <Loader2
+                      className="w-4 h-4 animate-spin shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="workspace-opening-sheet-label">
+                      正在打开「{openingHint?.title ?? "内容"}」…
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setShowOpeningSheet(false)}
+                    >
+                      收起提示
+                    </Button>
+                  </div>
+                )}
                 <ApplicationHost
                   toolbarTarget={toolbarTarget}
                   manageTrigger={manageApplicationsTrigger}
@@ -6058,6 +6148,8 @@ function WorkspaceApp({
                       project={project}
                       state={state}
                       recent={recent}
+                      openingItemId={isOpening ? (openingHint?.id ?? null) : null}
+                      onOpeningHint={beginOpeningHint}
                       taskOptions={taskListOptions(prefs.taskList)}
                       onTaskOptions={(taskList) => prefer({ taskList })}
                       onOpenRecent={builtinApplications.openRecentContent}
@@ -6354,6 +6446,8 @@ function WorkspaceApp({
                       toolbarTarget={
                         prefs.view === "content" ? pageToolbarTarget : null
                       }
+                      openingItemId={isOpening ? (openingHint?.id ?? null) : null}
+                      onOpeningHint={beginOpeningHint}
                       onOpen={openUser}
                       onCompose={composeContent}
                       onCreate={composeIntent}

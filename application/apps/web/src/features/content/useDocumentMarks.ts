@@ -2,6 +2,11 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import type { ReadingMark } from "../../../../../packages/core/src/reader.js";
 import type { WorkspaceClient } from "../../client.js";
 import type { QuoteSelection } from "../../text-quote-dom.js";
+import {
+  documentMarksCache,
+  syncWorkspaceCacheScope,
+  workspaceCacheScope,
+} from "../../cache/workspace-caches.js";
 
 export type MarkColor = ReadingMark["color"];
 
@@ -342,18 +347,41 @@ export function useDocumentMarks({
     quote: string;
   } | null>(null);
   const renderedRef = useRef<Array<{ mark: ReadingMark; range: Range }>>([]);
+  const clientRef = useRef(client);
+  clientRef.current = client;
+  const marksScope = workspaceCacheScope(client);
+  const readerRevision =
+    client.domainChangeRevisions?.reader ?? client.workspaceChangeRevision;
+  const marksCacheKey = marksScope
+    ? `${marksScope}:${artifactId}:${revision}`
+    : "";
 
   useEffect(() => {
-    if (!enabled || typeof client.readingMarks !== "function") {
+    const currentClient = clientRef.current;
+    if (!enabled || typeof currentClient.readingMarks !== "function") {
       setMarks([]);
       setError("");
       setLoading(false);
       return;
     }
+    if (marksScope) {
+      syncWorkspaceCacheScope(marksScope);
+    }
+    const cached = marksCacheKey
+      ? documentMarksCache.get(marksCacheKey)
+      : undefined;
+    if (cached) {
+      setMarks(cached.marks);
+      if (cached.readerRevision === readerRevision) {
+        setError("");
+        setLoading(false);
+        return;
+      }
+    }
     const abort = new AbortController();
-    setLoading(true);
+    setLoading(!cached);
     setError("");
-    void client
+    void currentClient
       .readingMarks(
         { artifactId, revision, deleted: false, limit: 50 },
         abort.signal,
@@ -361,11 +389,21 @@ export function useDocumentMarks({
       .then((page) => {
         if (!abort.signal.aborted) {
           setMarks(page.marks);
+          if (marksCacheKey) {
+            documentMarksCache.set(marksCacheKey, {
+              readerRevision:
+                currentClient.domainChangeRevisions?.reader ??
+                currentClient.workspaceChangeRevision,
+              marks: page.marks,
+              nextCursor: page.nextCursor,
+              hasMore: page.hasMore,
+            });
+          }
         }
       })
       .catch((e) => {
         if (!abort.signal.aborted) {
-          setMarks([]);
+          if (!cached) setMarks([]);
           setError(e instanceof Error ? e.message : "读取高亮笔记失败。");
         }
       })
@@ -373,7 +411,7 @@ export function useDocumentMarks({
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [artifactId, revision, enabled, client]);
+  }, [artifactId, revision, enabled, marksScope, marksCacheKey, readerRevision]);
 
   // Synchronize CSS Custom Highlight API ranges without mutating React DOM.
   useEffect(() => {
@@ -507,13 +545,26 @@ export function useDocumentMarks({
   }, []);
 
   async function refreshMarks() {
-    const page = await client.readingMarks({
+    const currentClient = clientRef.current;
+    const page = await currentClient.readingMarks({
       artifactId,
       revision,
       deleted: false,
       limit: 50,
     });
     setMarks(page.marks);
+    const scope = workspaceCacheScope(currentClient);
+    if (scope) {
+      syncWorkspaceCacheScope(scope);
+      documentMarksCache.set(`${scope}:${artifactId}:${revision}`, {
+        readerRevision:
+          currentClient.domainChangeRevisions?.reader ??
+          currentClient.workspaceChangeRevision,
+        marks: page.marks,
+        nextCursor: page.nextCursor,
+        hasMore: page.hasMore,
+      });
+    }
     return page;
   }
 

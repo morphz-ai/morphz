@@ -2544,39 +2544,57 @@ export class RuntimeBridge {
     }
     // A live subscription starts with a real latest page. An unavailable
     // Runtime must not turn the Host's old local queue into a fresh head.
-    const baseline: ConversationRuntime["messages"] = scope.discussionId
-      ? (
-          await this.platformCommentDiscussionHistory(
+    let baseline: ConversationRuntime["messages"];
+    if (scope.discussionId) {
+      baseline = (
+        await this.platformCommentDiscussionHistory(
+          baseScope,
+          access,
+          scope.discussionId,
+        )
+      ).messages
+        .filter((message) => message.kind !== "input")
+        .map((message) => ({
+          id: message.id,
+          rootId: message.rootId,
+          text: message.text,
+          createdAt: message.createdAt,
+          kind: message.kind as "reply" | "progress" | "error",
+          projectId: scope.projectId,
+          conversationId: scope.conversationId,
+          artifactId: null,
+          commentDiscussion: { id: scope.discussionId! },
+          ...(message.entryId && !message.contentOmitted
+            ? {
+                discussionEntry: {
+                  entryId: message.entryId,
+                  eventId: message.eventId,
+                },
+              }
+            : {}),
+        }));
+    } else {
+      const headCacheKey = `${access.principalId}\0${access.actantId}\0${scope.projectId}\0${scope.conversationId}`;
+      const cached = this.recentHeadHistory.get(headCacheKey);
+      this.recentHeadHistory.delete(headCacheKey);
+      if (
+        cached &&
+        Date.now() - cached.at < 4_000 &&
+        cached.sessionId === sessionId &&
+        cached.headCursor === initialCursor
+      ) {
+        baseline = cached.messages;
+      } else {
+        baseline = (
+          await this.authorizedConversationHistory(
             baseScope,
             access,
-            scope.discussionId,
+            { requireAvailable: true },
+            () => Promise.resolve(grant),
           )
-        ).messages
-          .filter((message) => message.kind !== "input")
-          .map((message) => ({
-            id: message.id,
-            rootId: message.rootId,
-            text: message.text,
-            createdAt: message.createdAt,
-            kind: message.kind as "reply" | "progress" | "error",
-            projectId: scope.projectId,
-            conversationId: scope.conversationId,
-            artifactId: null,
-            commentDiscussion: { id: scope.discussionId! },
-            ...(message.entryId && !message.contentOmitted
-              ? {
-                  discussionEntry: {
-                    entryId: message.entryId,
-                    eventId: message.eventId,
-                  },
-                }
-              : {}),
-          }))
-      : (
-          await this.platformConversationHistory(baseScope, access, {
-            requireAvailable: true,
-          })
         ).runtime.messages;
+      }
+    }
     type RootRoute = {
       inputId: string;
       source?: PlatformInputSource;
@@ -4854,6 +4872,7 @@ export class RuntimeBridge {
       });
   }
   private publishWorkspaceChange(runtimeStatus = true) {
+    this.recentHeadHistory.clear();
     if (runtimeStatus) this.publishRuntimeStatusChange();
     for (const listener of this.workspaceChangeListeners)
       queueMicrotask(() => {
@@ -4892,6 +4911,36 @@ export class RuntimeBridge {
     targets: ReadonlyArray<{ projectId: string; conversationId?: string }>,
   ) => Promise<Map<string, string>>;
   private readonly syncedSessionTitles = new Map<string, string>();
+  private readonly recentHeadHistory = new Map<
+    string,
+    {
+      at: number;
+      sessionId: string;
+      headCursor: number;
+      messages: ConversationRuntime["messages"];
+    }
+  >();
+  rememberHeadHistory(
+    scope: { projectId: string; conversationId: string },
+    access: AccessContext,
+    sessionId: string,
+    headCursor: number,
+    messages: ConversationRuntime["messages"],
+  ) {
+    const key = `${access.principalId}\0${access.actantId}\0${scope.projectId}\0${scope.conversationId}`;
+    this.recentHeadHistory.delete(key);
+    this.recentHeadHistory.set(key, {
+      at: Date.now(),
+      sessionId,
+      headCursor,
+      messages,
+    });
+    while (this.recentHeadHistory.size > 32) {
+      const oldest = this.recentHeadHistory.keys().next().value;
+      if (oldest === undefined) break;
+      this.recentHeadHistory.delete(oldest);
+    }
+  }
   private readonly cognitionGraphCache = new Map<
     string,
     {
@@ -14130,6 +14179,7 @@ export class RuntimeBridge {
     if (this.deliveriesIndexedLength === deliveryIndex) {
       this.deliveriesIndexedLength = deliveryIndex + 1;
     }
+    this.recentHeadHistory.clear();
     this.save(created);
     void this.notifyChannelSessionWatchers(sessionId);
     if (!newConversation) void this.reconcile();
@@ -14683,6 +14733,7 @@ export class RuntimeBridge {
     const grant = await authorize(scope, access);
     if (!this.platformReadDeliveries(scope, access, grant).includes(delivery))
       throw new DomainError("forbidden", "这条消息已不可访问。");
+    this.recentHeadHistory.clear();
     this.requestInputCancellation(delivery);
   }
   private requestInputCancellation(delivery: StoredDelivery | undefined) {
@@ -15136,6 +15187,7 @@ export class RuntimeBridge {
     }
     this.executionObserver?.close();
     this.executionObserver = undefined;
+    this.recentHeadHistory.clear();
     for (const feed of this.feeds) feed.close();
     this.feeds.clear();
     this.channelSessionWatchers.clear();

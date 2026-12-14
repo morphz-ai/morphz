@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import {
   Highlighter,
   MessageCircle,
@@ -19,6 +19,11 @@ import type { TextQuote } from "../../../../../packages/core/src/text-quotes.js"
 import type { QuotePoint } from "../../text-quote-dom.js";
 import type { WorkspaceClient } from "../../client.js";
 import { Badge, Button } from "../../components/ui/index.js";
+import {
+  documentMarksCache,
+  syncWorkspaceCacheScope,
+  workspaceCacheScope,
+} from "../../cache/workspace-caches.js";
 import type { ObjectAnnotationResult } from "./ObjectAnnotations.js";
 
 const MARK_COLORS = new Set(["yellow", "green", "blue", "pink"]);
@@ -128,8 +133,17 @@ export function UnifiedAnnotationsView({
     error: "",
   });
 
-  const marksKey = `${client.boot?.csrfToken ?? ""}:${artifact.id}:${revision}:${marksRefreshKey}:${client.workspaceChangeRevision}`;
+  const clientRef = useRef(client);
+  clientRef.current = client;
+  const marksScope = workspaceCacheScope(client);
+  const readerRevision =
+    client.domainChangeRevisions?.reader ?? client.workspaceChangeRevision;
+  const marksCacheKey = marksScope
+    ? `${marksScope}:${artifact.id}:${revision}`
+    : "";
+  const marksKey = `${marksScope ?? ""}:${client.boot?.csrfToken ?? ""}:${artifact.id}:${revision}:${marksRefreshKey}:${readerRevision}`;
   useEffect(() => {
+    const currentClient = clientRef.current;
     if (!supportsMarks) {
       setMarksState({
         key: marksKey,
@@ -142,23 +156,59 @@ export function UnifiedAnnotationsView({
       });
       return;
     }
+    if (marksScope) {
+      syncWorkspaceCacheScope(marksScope);
+    }
+    const cached = marksCacheKey
+      ? documentMarksCache.get(marksCacheKey)
+      : undefined;
+    if (
+      cached &&
+      cached.readerRevision === readerRevision &&
+      marksRefreshKey === 0
+    ) {
+      setMarksState({
+        key: marksKey,
+        items: cached.marks,
+        nextCursor: cached.nextCursor,
+        hasMore: cached.hasMore,
+        loading: false,
+        loadingMore: false,
+        error: "",
+      });
+      return;
+    }
     const controller = new AbortController();
     setMarksState((prev) => ({
       key: marksKey,
-      items: prev.key === marksKey ? prev.items : [],
-      nextCursor: prev.key === marksKey ? prev.nextCursor : null,
-      hasMore: prev.key === marksKey ? prev.hasMore : false,
-      loading: true,
+      items: prev.key === marksKey ? prev.items : cached?.marks ?? [],
+      nextCursor:
+        prev.key === marksKey
+          ? prev.nextCursor
+          : cached?.nextCursor ?? null,
+      hasMore:
+        prev.key === marksKey ? prev.hasMore : cached?.hasMore ?? false,
+      loading: !cached,
       loadingMore: false,
       error: "",
     }));
-    void client
+    void currentClient
       .readingMarks(
         { artifactId: artifact.id, revision, deleted: false, limit: 50 },
         controller.signal,
       )
       .then((page) => {
         if (controller.signal.aborted) return;
+        if (marksCacheKey) {
+          documentMarksCache.set(marksCacheKey, {
+            readerRevision:
+              currentClient.domainChangeRevisions?.reader ??
+              currentClient.workspaceChangeRevision,
+            marks: page.marks,
+            nextCursor: page.nextCursor,
+            hasMore: page.hasMore,
+          });
+        }
         setMarksState({
           key: marksKey,
           items: page.marks,
@@ -171,18 +221,18 @@ export function UnifiedAnnotationsView({
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        setMarksState({
+        setMarksState((prev) => ({
           key: marksKey,
-          items: [],
-          nextCursor: null,
-          hasMore: false,
+          items: cached ? prev.items : [],
+          nextCursor: cached ? prev.nextCursor : null,
+          hasMore: cached ? prev.hasMore : false,
           loading: false,
           loadingMore: false,
           error: error instanceof Error ? error.message : "高亮与笔记暂时无法读取。",
-        });
+        }));
       });
     return () => controller.abort();
-  }, [supportsMarks, artifact.id, revision, marksKey, client]);
+  }, [supportsMarks, artifact.id, revision, marksScope, marksCacheKey, marksRefreshKey, readerRevision, marksKey]);
 
   const discussionController = commentDiscussions?.controller;
   const discussionsEnabled = commentDiscussions?.enabled ?? false;

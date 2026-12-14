@@ -14,6 +14,7 @@ import {
   FolderOpen,
   LayoutGrid,
   List,
+  Loader2,
   MessageSquareText,
   Network,
   PenLine,
@@ -163,6 +164,8 @@ export function ObjectCollection({
   onArchiveUndo,
   onPurgedIds,
   toolbarTarget,
+  openingItemId,
+  onOpeningHint,
 }: {
   project: { id: string; title: string };
   projects: Workspace["projects"];
@@ -186,6 +189,8 @@ export function ObjectCollection({
   }) => void;
   onPurgedIds?: (purgedIds: string[]) => void;
   toolbarTarget?: HTMLElement | null;
+  openingItemId?: string | null;
+  onOpeningHint?: (hint: { id: string; title: string; kind?: string }) => void;
 }) {
   const storage = useState(() => scopedStorage())[0];
   const key = "library-view:" + (catalog ? "all-content" : project.id);
@@ -1682,6 +1687,7 @@ export function ObjectCollection({
               return (
                 <article
                   className={`artifact-card${selectedIds.has(a.id) ? " is-selected" : ""}`}
+                  data-opening={openingItemId === a.id ? "true" : undefined}
                   key={a.id}
                   onContextMenu={(event) =>
                     openRowContextMenu(event, {
@@ -1706,7 +1712,10 @@ export function ObjectCollection({
                   <Button
                     unstyled
                     className="artifact-card-open"
-                    onClick={() => onOpen(a.id)}
+                    onClick={() => {
+                      onOpeningHint?.({ id: a.id, title: a.title, kind });
+                      onOpen(a.id);
+                    }}
                     aria-label={`打开内容：${a.title}`}
                     title={`${a.title} · v${listingRevision(entry)}`}
                   >
@@ -1721,6 +1730,12 @@ export function ObjectCollection({
                         <FilePlus2 />
                       )}
                       <h2>{a.title}</h2>
+                      {openingItemId === a.id && (
+                        <Loader2
+                          className="w-3.5 h-3.5 animate-spin shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
                       {renderHeadingStatusMarks(row)}
                     </div>
                     {snippet ? (
@@ -2300,11 +2315,22 @@ export function ObjectCollection({
           !directory.error &&
           !directory.searchError && (
             <div
-              className="empty-state mt-4 flex items-center justify-center gap-2 py-8 text-sm opacity-75"
+              className={
+                layout === "grid"
+                  ? "library-skeleton-grid"
+                  : "library-skeleton-list"
+              }
               role="status"
               aria-live="polite"
             >
-              <span>正在加载资料…</span>
+              <span className="sr-only">正在加载资料…</span>
+              {Array.from({ length: 6 }, (_, idx) => (
+                <div className="library-skeleton-card" key={idx}>
+                  <div className="skeleton-line skeleton-line-mid" />
+                  <div className="skeleton-line skeleton-line-long" />
+                  <div className="skeleton-line skeleton-line-short" />
+                </div>
+              ))}
             </div>
           )}
 

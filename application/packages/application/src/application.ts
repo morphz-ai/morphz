@@ -1144,6 +1144,15 @@ export class ApplicationSession {
             ? this.readSessionEvaluation(scope).catch(() => undefined)
             : Promise.resolve(undefined),
         ]);
+      if (headBefore && history?.runtime?.messages) {
+        runtime.rememberHeadHistory(
+          scope,
+          this.access,
+          headBefore.sessionId,
+          headBefore.latestSequence ?? 0,
+          history.runtime.messages,
+        );
+      }
       return {
         scope,
         headBefore,
@@ -1458,6 +1467,19 @@ export class ApplicationSession {
       this.access,
       () => this.active(),
       (actor) => domain.service.avatars!.read(actor, raw),
+    );
+  }
+  readProfileAvatarConditional(
+    raw: unknown,
+    ifNoneMatch?: string | string[],
+  ) {
+    const domain = this.profileDomain();
+    if (!domain.service.avatars)
+      throw new ApplicationUnavailable("当前部署尚未配置头像存储。");
+    return domain.authority.withSession(
+      this.access,
+      () => this.active(),
+      (actor) => domain.service.avatars!.readConditional(actor, raw, ifNoneMatch),
     );
   }
   /** Runtime-owned conversation status for the unchanged exchange chrome.
@@ -4049,14 +4071,21 @@ export class ApplicationSession {
       if (!this.options.platformWork) return undefined;
       if (!history.inputs.length) return [];
       const uniqueInputIds = [...new Set(history.inputs.map((input) => input.id))];
+      const chunks: string[][] = [];
+      for (let offset = 0; offset < uniqueInputIds.length; offset += 50) {
+        chunks.push(uniqueInputIds.slice(offset, offset + 50));
+      }
+      const pages = await Promise.all(
+        chunks.map((batch) =>
+          this.work((service, actor) =>
+            service.contentDeliveries(actor, { inputIds: batch, limit: 100 }),
+          ),
+        ),
+      );
       const deliveries: Awaited<
         ReturnType<PlatformWorkService["contentDeliveries"]>
       > = [];
-      for (let offset = 0; offset < uniqueInputIds.length; offset += 50) {
-        const batch = uniqueInputIds.slice(offset, offset + 50);
-        const page = await this.work((service, actor) =>
-          service.contentDeliveries(actor, { inputIds: batch, limit: 100 }),
-        );
+      for (const page of pages) {
         if (page.length >= 100) return undefined;
         deliveries.push(...page);
       }
@@ -4616,6 +4645,31 @@ export class ApplicationSession {
       );
     }
     throw new ApplicationUnavailable("当前图片或附件存储不可用。");
+  }
+  async assetConditional(
+    raw: unknown,
+    attachment = false,
+    rawSource?: unknown,
+    ifNoneMatch?: string | string[],
+  ): Promise<
+    | { notModified: true; mime: string; sha256: string }
+    | { notModified: false; mime: string; bytes: Uint8Array; sha256: string }
+  > {
+    this.active();
+    const id = z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .parse(raw);
+    if (!attachment && rawSource === undefined && this.options.images) {
+      const domain = this.options.images;
+      return domain.authority.withSession(
+        this.access,
+        () => this.active(),
+        (actor) => domain.service.readConditional(actor, id, ifNoneMatch),
+      );
+    }
+    const file = await this.asset(raw, attachment, rawSource);
+    return { notModified: false, mime: file.mime, bytes: file.bytes, sha256: id };
   }
   async addAsset(raw: unknown) {
     this.active();

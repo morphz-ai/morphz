@@ -71,11 +71,11 @@ export async function backfillHistoricalContentMetadata(request: {
           : actantKinds.get(meta.createdByActantId) === "agent"
             ? "agent"
             : "human";
-        const nextExcerpt = buildPreviewExcerpt(meta.previewText);
+        const nextExcerpt = buildPreviewExcerpt(meta.previewText) ?? "";
         const nextBytes = meta.byteLength;
         if (
           nextAuthorKind !== row.authorKind ||
-          nextExcerpt !== row.previewExcerpt ||
+          nextExcerpt !== (row.previewExcerpt ?? null) ||
           nextBytes !== row.byteLength
         ) {
           patches.push({
@@ -83,7 +83,7 @@ export async function backfillHistoricalContentMetadata(request: {
             ...(nextAuthorKind !== row.authorKind
               ? { authorKind: nextAuthorKind }
               : {}),
-            ...(nextExcerpt !== row.previewExcerpt
+            ...(nextExcerpt !== (row.previewExcerpt ?? null)
               ? { previewExcerpt: nextExcerpt }
               : {}),
             ...(nextBytes !== row.byteLength
@@ -95,11 +95,11 @@ export async function backfillHistoricalContentMetadata(request: {
         const meta = booksMeta.get(row.appObjectId);
         if (!meta) continue;
         const nextAuthorKind = "imported" as const;
-        const nextExcerpt = buildPreviewExcerpt(meta.previewText);
+        const nextExcerpt = buildPreviewExcerpt(meta.previewText) ?? "";
         const nextBytes = meta.byteLength;
         if (
           nextAuthorKind !== row.authorKind ||
-          nextExcerpt !== row.previewExcerpt ||
+          nextExcerpt !== (row.previewExcerpt ?? null) ||
           nextBytes !== row.byteLength
         ) {
           patches.push({
@@ -107,7 +107,7 @@ export async function backfillHistoricalContentMetadata(request: {
             ...(nextAuthorKind !== row.authorKind
               ? { authorKind: nextAuthorKind }
               : {}),
-            ...(nextExcerpt !== row.previewExcerpt
+            ...(nextExcerpt !== (row.previewExcerpt ?? null)
               ? { previewExcerpt: nextExcerpt }
               : {}),
             ...(nextBytes !== row.byteLength

@@ -245,10 +245,119 @@ async function viewResponse(
 /** HTTP is one adapter for logical application calls, used by Web and remote Desktop. */
 export class HttpApplicationClient {
   private epoch = 0;
+  private readonly inflightGets = new Map<
+    string,
+    {
+      promise: Promise<Response>;
+      waiters: number;
+      controller: AbortController;
+    }
+  >();
   constructor(
     private origin = "",
     private request: typeof fetch = (...args) => globalThis.fetch(...args),
   ) {}
+
+  private requestGetShared(
+    dedupKey: string,
+    url: string,
+    headers: Record<string, string>,
+    signal: AbortSignal | undefined,
+    epoch: number,
+  ): Promise<Response> {
+    if (signal?.aborted) {
+      return Promise.reject(
+        signal.reason ?? new DOMException("Aborted", "AbortError"),
+      );
+    }
+    let entry = this.inflightGets.get(dedupKey);
+    if (!entry) {
+      const controller = new AbortController();
+      const created = {
+        promise: undefined as unknown as Promise<Response>,
+        waiters: 0,
+        controller,
+      };
+      created.promise = (async () => {
+        try {
+          let response = await this.request(url, {
+            method: "GET",
+            headers,
+            signal: controller.signal,
+            credentials: "include",
+            redirect: "error",
+            cache: "no-store",
+          });
+          if (
+            !response.ok &&
+            (response.status === 502 || response.status === 503) &&
+            !controller.signal.aborted &&
+            epoch === this.epoch
+          ) {
+            const probe = await parseApplicationFailure(response.clone());
+            if (probe.code && transientCloudErrorCodes.has(probe.code)) {
+              await waitAbortable(1200, controller.signal);
+              if (epoch === this.epoch && !controller.signal.aborted) {
+                response = await this.request(url, {
+                  method: "GET",
+                  headers,
+                  signal: controller.signal,
+                  credentials: "include",
+                  redirect: "error",
+                  cache: "no-store",
+                });
+              }
+            }
+          }
+          return response;
+        } finally {
+          if (this.inflightGets.get(dedupKey) === created) {
+            this.inflightGets.delete(dedupKey);
+          }
+        }
+      })();
+      entry = created;
+      this.inflightGets.set(dedupKey, entry);
+    }
+    const current = entry;
+    current.waiters += 1;
+    return new Promise<Response>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        current.waiters -= 1;
+        if (current.waiters <= 0) {
+          if (this.inflightGets.get(dedupKey) === current) {
+            this.inflightGets.delete(dedupKey);
+          }
+          current.controller.abort(signal?.reason);
+        }
+        reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      current.promise.then(
+        (res) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          current.waiters -= 1;
+          resolve(current.waiters > 0 ? res.clone() : res);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          current.waiters -= 1;
+          reject(err);
+        },
+      );
+    });
+  }
   call<M extends CognitiveAppViewApplicationMethod>(
     method: M,
     params: CognitiveAppViewApplicationRequest<M>,
@@ -298,6 +407,7 @@ export class HttpApplicationClient {
     }
     if (method === "login" || method === "logout") {
       this.epoch++;
+      this.inflightGets.clear();
     }
     const epoch = this.epoch;
     let path: string,
@@ -1417,36 +1527,59 @@ export class HttpApplicationClient {
           "cancelled",
           originalCommandId,
         );
-      let response = await this.request(this.origin + path, {
-        method: verb,
-        headers,
-        body: data,
-        signal: options.signal,
-        credentials: "include",
-        redirect: "error",
-        cache: "no-store",
-      });
-      if (
-        !response.ok &&
-        (response.status === 502 || response.status === 503) &&
+      if (verb !== "GET") {
+        this.inflightGets.clear();
+      }
+      const canDeduplicateGet =
         verb === "GET" &&
+        !data &&
         !guarded &&
-        !options.signal?.aborted &&
-        epoch === this.epoch
-      ) {
-        const probe = await parseApplicationFailure(response.clone());
-        if (probe.code && transientCloudErrorCodes.has(probe.code)) {
-          await waitAbortable(1200, options.signal);
-          if (epoch === this.epoch && !options.signal?.aborted) {
-            response = await this.request(this.origin + path, {
-              method: verb,
-              headers,
-              body: data,
-              signal: options.signal,
-              credentials: "include",
-              redirect: "error",
-              cache: "no-store",
-            });
+        !wav &&
+        !avatarBytes &&
+        !sessionFileRequest &&
+        !path.includes("/stream");
+      let response: Response;
+      if (canDeduplicateGet) {
+        const dedupKey = `${epoch}\0${options.identityGeneration ?? ""}\0${path}`;
+        response = await this.requestGetShared(
+          dedupKey,
+          this.origin + path,
+          headers,
+          options.signal,
+          epoch,
+        );
+      } else {
+        response = await this.request(this.origin + path, {
+          method: verb,
+          headers,
+          body: data,
+          signal: options.signal,
+          credentials: "include",
+          redirect: "error",
+          cache: "no-store",
+        });
+        if (
+          !response.ok &&
+          (response.status === 502 || response.status === 503) &&
+          verb === "GET" &&
+          !guarded &&
+          !options.signal?.aborted &&
+          epoch === this.epoch
+        ) {
+          const probe = await parseApplicationFailure(response.clone());
+          if (probe.code && transientCloudErrorCodes.has(probe.code)) {
+            await waitAbortable(1200, options.signal);
+            if (epoch === this.epoch && !options.signal?.aborted) {
+              response = await this.request(this.origin + path, {
+                method: verb,
+                headers,
+                body: data,
+                signal: options.signal,
+                credentials: "include",
+                redirect: "error",
+                cache: "no-store",
+              });
+            }
           }
         }
       }

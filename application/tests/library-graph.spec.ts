@@ -91,7 +91,7 @@ test("资料多原因关联、图谱单边聚合、抽屉增删改、筛选、�
     .getByRole("button", { name: "资料", exact: true })
     .click();
 
-  // 1. 验证文档详情 ObjectRelations 分组显示 ×2 及内联编辑原因持久化
+  // 1. 验证文档详情 ObjectRelations 分组显示数量徽标 2 及内联编辑持久化
   await page.getByRole("button", { name: "打开内容：实验设计核心方案" }).click();
   const relationsRegion = page.getByRole("region", { name: "关联对象" });
   await expect(relationsRegion).toBeVisible();
@@ -99,7 +99,7 @@ test("资料多原因关联、图谱单边聚合、抽屉增删改、筛选、�
     hasText: "性能基线测评报告",
   });
   await expect(groupCard).toBeVisible();
-  await expect(groupCard).toContainText("×2");
+  await expect(groupCard.locator(".relation-group-count")).toHaveText("2");
   await expect(groupCard).toContainText("实测延迟指标支撑了方案设计");
   await expect(groupCard).toContainText("边界条件下存在内存冲突问题");
 
@@ -119,17 +119,6 @@ test("资料多原因关联、图谱单边聚合、抽屉增删改、筛选、�
     .click();
 
   // 1b. 验证顶栏不出现冗余「列表/图谱」胶囊，统一使用筛选栏右侧 .layout-switch 切换列表/卡片/图谱
-  await expect(page.getByRole("tablist", { name: "资料视图" })).toHaveCount(0);
-  await page.getByRole("button", { name: "图谱视图", exact: true }).click();
-  await expect(page.getByTestId("library-graph-view")).toBeVisible();
-  await page
-    .getByTestId("library-graph-view")
-    .getByRole("button", { name: "卡片视图", exact: true })
-    .click();
-  await expect(page.getByTestId("library-graph-view")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "图谱视图", exact: true })).toBeVisible();
-
-  // 2. 从筛选栏 .layout-switch 切回「图谱视图」并验证按需加载与健康空闲静默（无多余列表分页请求）
   const graphRequests: string[] = [];
   const directoryRequests: string[] = [];
   page.on("request", (req) => {
@@ -142,22 +131,36 @@ test("资料多原因关联、图谱单边聚合、抽屉增删改、筛选、�
     }
   });
 
+  await expect(page.getByRole("tablist", { name: "资料视图" })).toHaveCount(0);
+  await page.getByRole("button", { name: "图谱视图", exact: true }).click();
+  await expect(page.getByTestId("library-graph-view")).toBeVisible();
+  await expect.poll(() => graphRequests.length).toBeGreaterThanOrEqual(1);
+  const firstGraphCount = graphRequests.length;
+  await page
+    .getByTestId("library-graph-view")
+    .getByRole("button", { name: "卡片视图", exact: true })
+    .click();
+  await expect(page.getByTestId("library-graph-view")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "图谱视图", exact: true })).toBeVisible();
+
+  // 2. 从筛选栏 .layout-switch 切回「图谱视图」并验证缓存命中（零重复请求）与健康空闲静默
   await page.getByRole("button", { name: "图谱视图", exact: true }).click();
 
   const graphView = page.getByTestId("library-graph-view");
   await expect(graphView).toBeVisible();
-  await expect.poll(() => graphRequests.length).toBeGreaterThanOrEqual(1);
+  expect(graphRequests.length).toBe(firstGraphCount);
 
   const canvasBox = await graphView.locator("canvas").boundingBox();
   expect(canvasBox).not.toBeNull();
   expect(canvasBox!.width).toBeGreaterThan(200);
   expect(canvasBox!.height).toBeGreaterThan(200);
 
-  // 验证透明元信息行统计（4 份资料 · 1 组连线 · 2 条原因）
+  // 验证透明元信息行统计（4 资料 · 2 关联）
   const stats = graphView.getByLabel("图谱统计指标");
-  await expect(stats).toContainText("4 份资料");
-  await expect(stats).toContainText("1 组连线");
-  await expect(stats).toContainText("2 条原因");
+  await expect(stats).toContainText("4 资料");
+  await expect(stats).toContainText("2 关联");
+  await expect(stats).not.toContainText("条原因");
+  await expect(stats).not.toContainText("组连线");
 
   // 等待健康空闲 800ms：图谱模式下目录请求为 0，图谱请求也不重复增长
   const settledGraphCount = graphRequests.length;
@@ -184,24 +187,31 @@ test("资料多原因关联、图谱单边聚合、抽屉增删改、筛选、�
     name: "关联图谱详情",
   });
   await expect(inspector).toBeVisible();
-  await expect(inspector).toContainText("×2 条原因");
+  await expect(inspector.locator(".library-graph-count-badge")).toHaveText("2");
+  await expect(inspector).not.toContainText("条原因");
   await expect(inspector).toContainText("跨项目");
   await expect(inspector).toContainText("实测首屏延迟下降 42% 支撑方案");
   await expect(inspector).toContainText("边界条件下存在内存冲突问题");
+  const countBox = await inspector.locator(".library-graph-count-badge").boundingBox();
+  const kindBox = await inspector.locator(".relation-kind-pill").first().boundingBox();
+  expect(countBox).not.toBeNull();
+  expect(kindBox).not.toBeNull();
+  expect(countBox!.height).toBeLessThanOrEqual(26);
+  expect(kindBox!.height).toBeLessThanOrEqual(26);
 
-  // 补充第 3 条原因（extends）
+  // 补充第 3 条关联（extends）
   await inspector
     .getByRole("combobox", { name: "补充关联类型" })
     .selectOption("extends");
   await inspector
     .getByRole("textbox", { name: "补充关联原因" })
     .fill("第三条原因：补充了异步指标延伸维度");
-  await inspector.getByRole("button", { name: "添加原因", exact: true }).click();
-  await expect(inspector).toContainText("×3 条原因");
+  await inspector.getByRole("button", { name: "添加", exact: true }).click();
+  await expect(inspector.locator(".library-graph-count-badge")).toHaveText("3");
   await expect(inspector).toContainText("第三条原因：补充了异步指标延伸维度");
-  await expect(stats).toContainText("3 条原因");
+  await expect(stats).toContainText("3 关联");
 
-  // 内联编辑其中一条原因
+  // 内联编辑其中一条
   await inspector
     .getByRole("button", {
       name: "编辑原因：第三条原因：补充了异步指标延伸维度",
@@ -213,32 +223,31 @@ test("资料多原因关联、图谱单边聚合、抽屉增删改、筛选、�
   await inspector.getByRole("button", { name: "保存", exact: true }).click();
   await expect(inspector).toContainText("第三条原因：已核对完成");
 
-  // 移除该条关联，回落 ×2
+  // 移除该条关联，回落 2
   await inspector
     .getByRole("button", { name: "移除原因：第三条原因：已核对完成" })
     .click();
-  await expect(inspector).toContainText("×2 条原因");
-  await expect(stats).toContainText("2 条原因");
+  await expect(inspector.locator(".library-graph-count-badge")).toHaveText("2");
+  await expect(stats).toContainText("2 关联");
   await inspector.getByRole("button", { name: "关闭详情" }).click();
   await expect(inspector).toBeHidden();
 
-  // 4. 类型筛选 & 含孤立开关
+  // 4. 类型筛选 & 未关联开关
   await graphView
     .getByRole("tablist", { name: "按关联类型筛选" })
     .getByRole("tab", { name: "冲突" })
     .click();
-  await expect(stats).toContainText("1 组连线");
-  await expect(stats).toContainText("1 条原因");
+  await expect(stats).toContainText("1 关联");
 
-  await graphView.getByRole("button", { name: "含孤立", exact: true }).click();
-  await expect(stats).toContainText("2 份资料");
+  await graphView.getByRole("button", { name: "未关联", exact: true }).click();
+  await expect(stats).toContainText("2 资料");
 
   await graphView
     .getByRole("tablist", { name: "按关联类型筛选" })
     .getByRole("tab", { name: "全部" })
     .click();
-  await graphView.getByRole("button", { name: "含孤立", exact: true }).click();
-  await expect(stats).toContainText("4 份资料");
+  await graphView.getByRole("button", { name: "未关联", exact: true }).click();
+  await expect(stats).toContainText("4 资料");
 
   // 5. 新建资料关联弹窗
   await graphView.getByRole("button", { name: "新建资料关联" }).click();
@@ -260,8 +269,7 @@ test("资料多原因关联、图谱单边聚合、抽屉增删改、筛选、�
 
   await expect(inspector).toBeVisible();
   await expect(inspector).toContainText("核心方案概念派生自该备忘录");
-  await expect(stats).toContainText("2 组连线");
-  await expect(stats).toContainText("3 条原因");
+  await expect(stats).toContainText("3 关联");
 
   // 6. 亮暗切换 & 390px 窄屏无横向溢出
   await page.emulateMedia({ colorScheme: "light" });

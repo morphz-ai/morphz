@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { MarkdownTable } from "./MarkdownTable.js";
 import { markdownRemarkPlugins } from "./markdown-parsing.js";
@@ -67,9 +67,14 @@ export function TaskSummary({
       !state.artifacts.some((a) => a.id === id) &&
       !client?.contentCatalog.some((entry) => entry.id === id),
   );
+  const clientRef = useRef(client);
+  clientRef.current = client;
   const missingScope = JSON.stringify([
+    client?.boot?.centerId ?? "",
+    client?.boot?.principalId ?? "",
     client?.boot?.csrfToken ?? "",
     client?.contentCatalogVersion ?? 0,
+    client?.online ? 1 : 0,
     missingResultIds,
   ]);
   const [resolvedResults, setResolvedResults] = useState<{
@@ -78,37 +83,67 @@ export function TaskSummary({
   }>({ scope: "", entries: new Map() });
   const [resolvingResults, setResolvingResults] = useState(false);
   useEffect(() => {
-    if (!client || missingResultIds.length === 0) {
+    const currentClient = clientRef.current;
+    const uniqueMissingIds = Array.from(new Set(missingResultIds));
+    if (!currentClient || uniqueMissingIds.length === 0) {
       setResolvingResults(false);
       return;
     }
-    let active = true;
+    const controller = new AbortController();
     setResolvingResults(true);
     void (async () => {
       const entries = new Map<string, PlatformContent>();
       try {
-        for (let i = 0; i < missingResultIds.length; i += 8) {
-          const batch = await Promise.all(
-            missingResultIds
-              .slice(i, i + 8)
-              .map((id) =>
-                client
-                  .resolveCatalogContent(id, { includeDeleted: true })
-                  .catch(() => null),
-              ),
+        if (typeof currentClient.listContentPage === "function") {
+          const chunks: string[][] = [];
+          for (let i = 0; i < uniqueMissingIds.length; i += 50) {
+            chunks.push(uniqueMissingIds.slice(i, i + 50));
+          }
+          const pages = await Promise.all(
+            chunks.map((chunk) =>
+              currentClient
+                .listContentPage(
+                  {
+                    contentIds: chunk,
+                    archived: "all",
+                    includeDeleted: true,
+                    limit: chunk.length,
+                  },
+                  controller.signal,
+                )
+                .catch(() => null),
+            ),
           );
-          if (!active) return;
-          for (const entry of batch) if (entry) entries.set(entry.id, entry);
+          if (controller.signal.aborted) return;
+          for (const page of pages) {
+            for (const entry of page?.items ?? []) entries.set(entry.id, entry);
+          }
+        } else {
+          for (let i = 0; i < uniqueMissingIds.length; i += 8) {
+            const batch = await Promise.all(
+              uniqueMissingIds
+                .slice(i, i + 8)
+                .map((id) =>
+                  currentClient
+                    .resolveCatalogContent(id, { includeDeleted: true })
+                    .catch(() => null),
+                ),
+            );
+            if (controller.signal.aborted) return;
+            for (const entry of batch) if (entry) entries.set(entry.id, entry);
+          }
         }
-        if (active) setResolvedResults({ scope: missingScope, entries });
+        if (!controller.signal.aborted) {
+          setResolvedResults({ scope: missingScope, entries });
+        }
       } finally {
-        if (active) setResolvingResults(false);
+        if (!controller.signal.aborted) setResolvingResults(false);
       }
     })();
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [client, missingScope]);
+  }, [missingScope]);
   const results = value.resultIds.map((id) => {
     const entry =
       state.artifacts.find((a) => a.id === id) ??

@@ -253,6 +253,18 @@ async function postgresReaderHasBooks(
   }
 }
 
+async function settleAll<T extends readonly unknown[] | []>(
+  promises: T,
+): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }> {
+  const settled = await Promise.allSettled(promises);
+  for (const item of settled) {
+    if (item.status === "rejected") throw item.reason;
+  }
+  return settled.map((item) =>
+    item.status === "fulfilled" ? item.value : undefined,
+  ) as { -readonly [K in keyof T]: Awaited<T[K]> };
+}
+
 /** Opens Platform and application-domain storage behind the trusted Host.
  * Neither a renderer nor an Agent receives a database handle or credential.
  */
@@ -603,21 +615,125 @@ export async function openApplicationDomainsHost(
         if (!routeRef) throw new Error("认知应用保存方尚未登记。");
         return { routeKind: "service", routeRef };
       };
+    const imageRoot = cloudStore
+      ? join(cloudStore.stagingRoot, tenantId, "images")
+      : join(directory, "objects-images");
+    if (
+      cloudStore &&
+      existsSync(join(directory, "objects-images", "manifest.sqlite"))
+    )
+      throw new Error("本机已有图片 Store；请先显式迁移原件，再切到云 Store。");
+    const avatarRoot = cloudStore
+      ? join(cloudStore.stagingRoot, tenantId, "avatars")
+      : join(directory, "profile-avatars");
+    if (
+      cloudStore &&
+      existsSync(join(directory, "profile-avatars", "manifest.sqlite"))
+    )
+      throw new Error("已有本机头像 Store；请显式迁移原件后再切到云 Store。");
+    const readerOriginalStoreId = `store_${instanceIds.reader}`;
+    const readerRoot = cloudStore
+      ? join(cloudStore.stagingRoot, tenantId, "reader")
+      : join(directory, "reader-originals");
+    if (
+      cloudStore &&
+      existsSync(join(directory, "reader-originals", "manifest.sqlite"))
+    )
+      throw new Error(
+        "本机已有阅读原件 Store；请先显式迁移原件，再切到云 Store。",
+      );
     const objectsAuthority = platformObjectsAuthority(
       platform,
       instanceIds.objects,
       serviceProvider("objects"),
     );
-    objects = privatePostgres
-      ? await ObjectsStore.postgres({
-          connectionString: privatePostgres.connectionStrings.objects,
-          schema: privatePostgres.schemas.objects,
-          authority: objectsAuthority,
-        })
-      : await ObjectsStore.sqlite(
-          join(directory, "objects.sqlite"),
-          objectsAuthority,
-        );
+    const browserAuthority = platformBrowserBookmarkAuthority(
+      platform,
+      instanceIds.browser,
+      serviceProvider("browser"),
+    );
+    const [
+      openedObjects,
+      openedBrowser,
+      openedMessageAttachments,
+      avatarReferences,
+      readerHasBooks,
+      privateBindings,
+    ] = await settleAll([
+      (privatePostgres
+        ? ObjectsStore.postgres({
+            connectionString: privatePostgres.connectionStrings.objects,
+            schema: privatePostgres.schemas.objects,
+            authority: objectsAuthority,
+          })
+        : ObjectsStore.sqlite(
+            join(directory, "objects.sqlite"),
+            objectsAuthority,
+          )
+      ).then((store) => {
+        objects = store;
+        return store;
+      }),
+      (privatePostgres
+        ? BrowserStore.postgres({
+            connectionString: privatePostgres.connectionStrings.browser,
+            schema: privatePostgres.schemas.browser,
+            authority: browserAuthority,
+          })
+        : BrowserStore.sqlite(
+            join(directory, "browser.sqlite"),
+            browserAuthority,
+          )
+      ).then((store) => {
+        browser = store;
+        return store;
+      }),
+      MessageAttachmentService.open({
+        root: join(directory, "message-attachments"),
+        tenantId,
+        verifier,
+        human,
+      }).then((service) => {
+        messageAttachments = service;
+        return service;
+      }),
+      platform.hasProfileAvatarReferences(tenantId),
+      privatePostgres
+        ? postgresReaderHasBooks(privatePostgres, tenantId)
+        : Promise.resolve(false),
+      privatePostgres
+        ? postgresApplicationBindings(privatePostgres, tenantId)
+        : Promise.resolve(null),
+    ]);
+    objects = openedObjects;
+    browser = openedBrowser;
+    messageAttachments = openedMessageAttachments;
+    const objectsHasImages = await objects.hasImageVersions(tenantId);
+    if (
+      !cloudStore &&
+      objectsHasImages &&
+      !existsSync(join(imageRoot, "manifest.sqlite"))
+    )
+      throw new Error(
+        "Objects 图片原件 Store 缺失，拒绝创建空 Store 覆盖已登记图片。",
+      );
+    if (
+      !cloudStore &&
+      avatarReferences &&
+      !existsSync(join(avatarRoot, "manifest.sqlite"))
+    )
+      throw new Error("头像原件 Store 缺失，拒绝创建空 Store 覆盖已保存头像。");
+    if (cloudStore && !cloudStore.schemas.avatars && avatarReferences)
+      throw new Error("已有头像引用但云头像 Store 未配置，拒绝不完整启动。");
+    if (
+      privatePostgres &&
+      !cloudStore &&
+      !existsSync(join(readerRoot, "manifest.sqlite")) &&
+      readerHasBooks
+    )
+      throw new Error(
+        "阅读器 PostgreSQL 私库已有书籍，但本节点缺少原件 Store；拒绝创建空 Store 遮盖书籍。",
+      );
     const studioAuthority = platformScriptStudioAuthority(
       platform,
       instanceIds.scriptStudio,
@@ -631,145 +747,6 @@ export async function openApplicationDomainsHost(
         },
       },
     );
-    studio = privatePostgres
-      ? await ScriptStudioStore.postgres({
-          connectionString: privatePostgres.connectionStrings.scriptStudio,
-          schema: privatePostgres.schemas.scriptStudio,
-          authority: studioAuthority,
-        })
-      : await ScriptStudioStore.sqlite(
-          join(directory, "script-studio.sqlite"),
-          studioAuthority,
-        );
-    const browserAuthority = platformBrowserBookmarkAuthority(
-      platform,
-      instanceIds.browser,
-      serviceProvider("browser"),
-    );
-    browser = privatePostgres
-      ? await BrowserStore.postgres({
-          connectionString: privatePostgres.connectionStrings.browser,
-          schema: privatePostgres.schemas.browser,
-          authority: browserAuthority,
-        })
-      : await BrowserStore.sqlite(
-          join(directory, "browser.sqlite"),
-          browserAuthority,
-        );
-    messageAttachments = await MessageAttachmentService.open({
-      root: join(directory, "message-attachments"),
-      tenantId,
-      verifier,
-      human,
-    });
-    const imageRoot = cloudStore
-      ? join(cloudStore.stagingRoot, tenantId, "images")
-      : join(directory, "objects-images");
-    if (
-      cloudStore &&
-      existsSync(join(directory, "objects-images", "manifest.sqlite"))
-    )
-      throw new Error("本机已有图片 Store；请先显式迁移原件，再切到云 Store。");
-    if (
-      !cloudStore &&
-      (await objects.hasImageVersions(tenantId)) &&
-      !existsSync(join(imageRoot, "manifest.sqlite"))
-    )
-      throw new Error(
-        "Objects 图片原件 Store 缺失，拒绝创建空 Store 覆盖已登记图片。",
-      );
-    images = await ImageService.open({
-      root: imageRoot,
-      tenantId,
-      verifier,
-      objects,
-      authorizeProvider: async (actor) => {
-        await platform.authorizePersonalApplicationAtRoute(
-          actor,
-          instanceIds.objects,
-          "morphz.objects",
-          serviceProvider("objects")(),
-        );
-      },
-      ...(cloudStore
-        ? {
-            cloud: {
-              connectionString: cloudStore.connectionString,
-              schema: cloudStore.schemas.images,
-              bytes: cloudBytes("images"),
-              ...(cloudStore.s3Client ? { s3Client: cloudStore.s3Client } : {}),
-            },
-          }
-        : {}),
-    });
-    const avatarRoot = cloudStore
-      ? join(cloudStore.stagingRoot, tenantId, "avatars")
-      : join(directory, "profile-avatars");
-    const avatarReferences =
-      await platform.hasProfileAvatarReferences(tenantId);
-    if (
-      cloudStore &&
-      existsSync(join(directory, "profile-avatars", "manifest.sqlite"))
-    )
-      throw new Error("已有本机头像 Store；请显式迁移原件后再切到云 Store。");
-    if (
-      !cloudStore &&
-      avatarReferences &&
-      !existsSync(join(avatarRoot, "manifest.sqlite"))
-    )
-      throw new Error("头像原件 Store 缺失，拒绝创建空 Store 覆盖已保存头像。");
-    if (cloudStore && !cloudStore.schemas.avatars && avatarReferences)
-      throw new Error("已有头像引用但云头像 Store 未配置，拒绝不完整启动。");
-    if (!cloudStore || cloudStore.schemas.avatars) {
-      avatars = await ProfileAvatarService.open({
-        root: avatarRoot,
-        tenantId,
-        platform,
-        verifier,
-        ...(cloudStore
-          ? {
-              cloud: {
-                connectionString: cloudStore.connectionString,
-                schema: cloudStore.schemas.avatars!,
-                bytes: cloudBytes("avatars"),
-                ...(cloudStore.s3Client
-                  ? { s3Client: cloudStore.s3Client }
-                  : {}),
-              },
-            }
-          : {}),
-      });
-    }
-    if (avatarReferences && avatars && !(await avatars.hasCommittedVersions()))
-      throw new Error(
-        "已保存头像引用但头像 Store 缺少已提交原件，拒绝不完整启动。",
-      );
-    if (
-      cloudStore &&
-      (await objects.hasImageVersions(tenantId)) &&
-      !(await images.hasCommittedVersions())
-    )
-      throw new Error("Objects 已有图片版本，但云 Store 缺少图片原件。");
-    const readerOriginalStoreId = `store_${instanceIds.reader}`;
-    const readerRoot = cloudStore
-      ? join(cloudStore.stagingRoot, tenantId, "reader")
-      : join(directory, "reader-originals");
-    if (
-      cloudStore &&
-      existsSync(join(directory, "reader-originals", "manifest.sqlite"))
-    )
-      throw new Error(
-        "本机已有阅读原件 Store；请先显式迁移原件，再切到云 Store。",
-      );
-    if (
-      privatePostgres &&
-      !cloudStore &&
-      !existsSync(join(readerRoot, "manifest.sqlite")) &&
-      (await postgresReaderHasBooks(privatePostgres, tenantId))
-    )
-      throw new Error(
-        "阅读器 PostgreSQL 私库已有书籍，但本节点缺少原件 Store；拒绝创建空 Store 遮盖书籍。",
-      );
     const readerStoreOptions = {
       root: readerRoot,
       storeId: readerOriginalStoreId,
@@ -797,20 +774,107 @@ export async function openApplicationDomainsHost(
       },
       maxBytes: 32 * 1024 * 1024,
     };
-    readerOriginals = cloudStore
-      ? await ManagedArtifactStore.cloud({
-          ...readerStoreOptions,
-          connectionString: cloudStore.connectionString,
-          schema: cloudStore.schemas.reader,
-          bytes: cloudBytes("reader"),
-          ...(cloudStore.s3Client ? { s3Client: cloudStore.s3Client } : {}),
-        })
-      : await ManagedArtifactStore.sqlite(readerStoreOptions);
-    if (
-      cloudStore &&
-      (await postgresReaderHasBooks(privatePostgres!, tenantId)) &&
-      !(await readerOriginals.hasCommittedVersions())
-    )
+    const [
+      openedStudio,
+      openedImages,
+      openedAvatars,
+      openedReaderOriginals,
+    ] = await settleAll([
+      (privatePostgres
+        ? ScriptStudioStore.postgres({
+            connectionString: privatePostgres.connectionStrings.scriptStudio,
+            schema: privatePostgres.schemas.scriptStudio,
+            authority: studioAuthority,
+          })
+        : ScriptStudioStore.sqlite(
+            join(directory, "script-studio.sqlite"),
+            studioAuthority,
+          )
+      ).then((store) => {
+        studio = store;
+        return store;
+      }),
+      ImageService.open({
+        root: imageRoot,
+        tenantId,
+        verifier,
+        objects,
+        authorizeProvider: async (actor) => {
+          await platform.authorizePersonalApplicationAtRoute(
+            actor,
+            instanceIds.objects,
+            "morphz.objects",
+            serviceProvider("objects")(),
+          );
+        },
+        ...(cloudStore
+          ? {
+              cloud: {
+                connectionString: cloudStore.connectionString,
+                schema: cloudStore.schemas.images,
+                bytes: cloudBytes("images"),
+                ...(cloudStore.s3Client ? { s3Client: cloudStore.s3Client } : {}),
+              },
+            }
+          : {}),
+      }).then((service) => {
+        images = service;
+        return service;
+      }),
+      (!cloudStore || cloudStore.schemas.avatars
+        ? ProfileAvatarService.open({
+            root: avatarRoot,
+            tenantId,
+            platform,
+            verifier,
+            ...(cloudStore
+              ? {
+                  cloud: {
+                    connectionString: cloudStore.connectionString,
+                    schema: cloudStore.schemas.avatars!,
+                    bytes: cloudBytes("avatars"),
+                    ...(cloudStore.s3Client
+                      ? { s3Client: cloudStore.s3Client }
+                      : {}),
+                  },
+                }
+              : {}),
+          })
+        : Promise.resolve(undefined)
+      ).then((service) => {
+        avatars = service;
+        return service;
+      }),
+      (cloudStore
+        ? ManagedArtifactStore.cloud({
+            ...readerStoreOptions,
+            connectionString: cloudStore.connectionString,
+            schema: cloudStore.schemas.reader,
+            bytes: cloudBytes("reader"),
+            ...(cloudStore.s3Client ? { s3Client: cloudStore.s3Client } : {}),
+          })
+        : ManagedArtifactStore.sqlite(readerStoreOptions)
+      ).then((store) => {
+        readerOriginals = store;
+        return store;
+      }),
+    ]);
+    studio = openedStudio;
+    images = openedImages;
+    avatars = openedAvatars;
+    readerOriginals = openedReaderOriginals;
+    const [avatarsCommitted, imagesCommitted, readerCommitted] = await Promise.all([
+      avatarReferences && avatars ? avatars.hasCommittedVersions() : Promise.resolve(true),
+      cloudStore && objectsHasImages ? images.hasCommittedVersions() : Promise.resolve(true),
+      cloudStore && readerHasBooks ? readerOriginals.hasCommittedVersions() : Promise.resolve(true),
+    ]);
+    if (!avatarsCommitted)
+      throw new Error(
+        "已保存头像引用但头像 Store 缺少已提交原件，拒绝不完整启动。",
+      );
+    if (!imagesCommitted)
+      throw new Error("Objects 已有图片版本，但云 Store 缺少图片原件。");
+    if (!readerCommitted)
       throw new Error("Reader 已有书籍，但云 Store 缺少阅读原件。");
     const readerAuthority = platformReaderAuthority({
       platform,
@@ -837,9 +901,6 @@ export async function openApplicationDomainsHost(
         );
     if (!privatePostgres)
       sealEmbeddedApplicationInstances(directory, tenantId, instanceIds);
-    const privateBindings = privatePostgres
-      ? await postgresApplicationBindings(privatePostgres, tenantId)
-      : null;
     registeredRoutes = {
       terminal: `runtime:${instanceIds.terminal}`,
       writing: `objects:${instanceIds.writing}`,
@@ -860,52 +921,54 @@ export async function openApplicationDomainsHost(
     // identifies one private data authority. A tenant may have more than one
     // instance of the same app, so installation IDs must not derive from the
     // private database's instance ID.
-    await platform.registerApplication(tenantId, {
-      appId: "morphz.objects",
-      installationId: "install_morphz_objects",
-      instanceId: instanceIds.objects,
-      routeKind: "service",
-      routeRef: registeredRoutes.objects,
-    });
-    await platform.registerApplication(tenantId, {
-      appId: "morphz.script-studio",
-      installationId: "install_morphz_script_studio",
-      instanceId: instanceIds.scriptStudio,
-      routeKind: "service",
-      routeRef: registeredRoutes.scriptStudio,
-    });
-    await platform.registerApplication(tenantId, {
-      appId: "morphz.reader",
-      installationId: "install_morphz_reader",
-      instanceId: instanceIds.reader,
-      routeKind: "service",
-      routeRef: registeredRoutes.reader,
-    });
-    await platform.registerApplication(tenantId, {
-      appId: "morphz.browser",
-      installationId: "install_morphz_browser",
-      instanceId: instanceIds.browser,
-      routeKind: "service",
-      routeRef: registeredRoutes.browser,
-    });
-    // Terminal originals are Runtime resources, not another private content
-    // database. This stable instance supplies only the builtin view route.
-    await platform.registerApplication(tenantId, {
-      appId: "morphz.terminal",
-      installationId: "install_morphz_terminal",
-      instanceId: instanceIds.terminal,
-      routeKind: "service",
-      routeRef: `runtime:${instanceIds.terminal}`,
-    });
-    // Writing originals live in morphz.objects as documents, not another private
-    // database. This stable instance supplies the builtin view and project link route.
-    await platform.registerApplication(tenantId, {
-      appId: "morphz.writing",
-      installationId: "install_morphz_writing",
-      instanceId: instanceIds.writing,
-      routeKind: "service",
-      routeRef: `objects:${instanceIds.writing}`,
-    });
+    await platform.registerApplications(tenantId, [
+      {
+        appId: "morphz.objects",
+        installationId: "install_morphz_objects",
+        instanceId: instanceIds.objects,
+        routeKind: "service",
+        routeRef: registeredRoutes.objects,
+      },
+      {
+        appId: "morphz.script-studio",
+        installationId: "install_morphz_script_studio",
+        instanceId: instanceIds.scriptStudio,
+        routeKind: "service",
+        routeRef: registeredRoutes.scriptStudio,
+      },
+      {
+        appId: "morphz.reader",
+        installationId: "install_morphz_reader",
+        instanceId: instanceIds.reader,
+        routeKind: "service",
+        routeRef: registeredRoutes.reader,
+      },
+      {
+        appId: "morphz.browser",
+        installationId: "install_morphz_browser",
+        instanceId: instanceIds.browser,
+        routeKind: "service",
+        routeRef: registeredRoutes.browser,
+      },
+      // Terminal originals are Runtime resources, not another private content
+      // database. This stable instance supplies only the builtin view route.
+      {
+        appId: "morphz.terminal",
+        installationId: "install_morphz_terminal",
+        instanceId: instanceIds.terminal,
+        routeKind: "service",
+        routeRef: `runtime:${instanceIds.terminal}`,
+      },
+      // Writing originals live in morphz.objects as documents, not another private
+      // database. This stable instance supplies the builtin view and project link route.
+      {
+        appId: "morphz.writing",
+        installationId: "install_morphz_writing",
+        instanceId: instanceIds.writing,
+        routeKind: "service",
+        routeRef: `objects:${instanceIds.writing}`,
+      },
+    ]);
     await recoverEmbeddedDirectory({
       tenantId,
       platform,
@@ -918,13 +981,36 @@ export async function openApplicationDomainsHost(
     });
     await identity?.reconcileCurrentMemberships();
     const metadataBackfillAbort = new AbortController();
-    const metadataBackfillTask = backfillHistoricalContentMetadata({
-      tenantId,
-      platform,
-      objects,
-      reader,
-      signal: metadataBackfillAbort.signal,
-    }).catch(() => undefined);
+    const metadataBackfillTask = new Promise<void>((resolve) => {
+      if (metadataBackfillAbort.signal.aborted) {
+        resolve();
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(delayTimer);
+        resolve();
+      };
+      const delayTimer = setTimeout(() => {
+        metadataBackfillAbort.signal.removeEventListener("abort", onAbort);
+        if (!objects || !reader) {
+          resolve();
+          return;
+        }
+        void backfillHistoricalContentMetadata({
+          tenantId,
+          platform,
+          objects,
+          reader,
+          signal: metadataBackfillAbort.signal,
+        })
+          .catch(() => undefined)
+          .finally(resolve);
+      }, 15_000);
+      delayTimer.unref?.();
+      metadataBackfillAbort.signal.addEventListener("abort", onAbort, {
+        once: true,
+      });
+    });
     const contentObjects = objects;
     const contentStudio = studio;
     const contentBrowser = browser;

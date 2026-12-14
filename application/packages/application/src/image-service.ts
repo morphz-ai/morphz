@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { etagMatches } from "../../core/src/etag.js";
 import { DomainError } from "../../core/src/model.js";
 import {
   ManagedArtifactStore,
@@ -226,6 +227,21 @@ export class ImageService {
   }
 
   async read(actor: PlatformActor, assetId: string) {
+    const result = await this.readConditional(actor, assetId);
+    if (result.notModified) {
+      throw new Error("非条件读取不应返回 304 状态。");
+    }
+    return { mime: result.mime, bytes: result.bytes };
+  }
+
+  async readConditional(
+    actor: PlatformActor,
+    assetId: string,
+    ifNoneMatch?: string | string[],
+  ): Promise<
+    | { notModified: true; mime: string; sha256: string }
+    | { notModified: false; mime: string; bytes: Uint8Array; sha256: string }
+  > {
     await this.principal(actor);
     const authorized = await this.objects.authorizeAssetBytes({
       credential: actor.credential,
@@ -236,6 +252,9 @@ export class ImageService {
     if (!authorized || authorized.reference.storeId !== this.store.storeId)
       throw new DomainError("not_found", "图片不存在或无权访问。");
     const { reference } = authorized;
+    if (ifNoneMatch && etagMatches(ifNoneMatch, `"${assetId}"`)) {
+      return { notModified: true, mime: reference.mime, sha256: assetId };
+    }
     const assertAccess = async () => {
       const current = await this.objects.authorizeVersionBytes({
         credential: actor.credential,
@@ -260,7 +279,6 @@ export class ImageService {
           artifactId: reference.artifactId,
           revision: reference.revision,
         }),
-      assertAccess,
     );
     await assertAccess();
     if (
@@ -272,7 +290,7 @@ export class ImageService {
       createHash("sha256").update(bytes).digest("hex") !== assetId
     )
       throw new Error("图片字节与 Objects 原件版本不匹配。");
-    return { mime: version.mime, bytes };
+    return { notModified: false, mime: version.mime, bytes, sha256: assetId };
   }
 
   async purgeArtifacts(

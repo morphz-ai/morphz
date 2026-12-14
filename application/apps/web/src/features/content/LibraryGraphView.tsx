@@ -53,6 +53,12 @@ import {
 } from "../../components/ui/index.js";
 import { cn } from "../../lib/utils.js";
 import {
+  contentGraphCache,
+  syncWorkspaceCacheScope,
+  workRelationsCache,
+  workspaceCacheScope,
+} from "../../cache/workspace-caches.js";
+import {
   buildLibraryGraphData,
   computeLibraryNeighborhood,
   matchLibraryGraphQuery,
@@ -439,6 +445,7 @@ export function LibraryGraphView({
   const loadGraph = useCallback(
     async (opts?: {
       silent?: boolean;
+      force?: boolean;
       nextLimit?: GraphLimitPreset;
       selectPairKey?: string;
     }) => {
@@ -449,11 +456,32 @@ export function LibraryGraphView({
         setErrorText("当前环境不支持资料关联图谱读取。");
         return;
       }
+      const targetLimit = opts?.nextLimit ?? limit;
+      const cacheScope = workspaceCacheScope(currentClient);
+      if (cacheScope) syncWorkspaceCacheScope(cacheScope);
+      const graphCacheKey = `${authScope}:${effectiveProjectId ?? "all"}:${kindFilter}:${includeIsolated ? "1" : "0"}:${focusContentId ?? ""}:${targetLimit}`;
+      const cached =
+        !opts?.force && cacheScope
+          ? contentGraphCache.get(graphCacheKey)
+          : undefined;
+      if (cached) {
+        hasLoadedRef.current = true;
+        setGraph(cached.snapshot);
+        setErrorText(null);
+        if (cached.catalogVersion === currentClient.contentCatalogVersion) {
+          setLoading(false);
+          setRefreshing(false);
+          if (opts?.selectPairKey) {
+            setSelectedNodeId(null);
+            setSelectedPairKey(opts.selectPairKey);
+          }
+          return;
+        }
+      }
       loadAbortRef.current?.abort();
       const ac = new AbortController();
       loadAbortRef.current = ac;
-      const targetLimit = opts?.nextLimit ?? limit;
-      if (opts?.silent) setRefreshing(true);
+      if (opts?.silent || cached) setRefreshing(true);
       else setLoading(true);
       setErrorText(null);
       try {
@@ -469,6 +497,12 @@ export function LibraryGraphView({
         );
         if (ac.signal.aborted || !mountedRef.current) return;
         hasLoadedRef.current = true;
+        if (cacheScope) {
+          contentGraphCache.set(graphCacheKey, {
+            catalogVersion: currentClient.contentCatalogVersion,
+            snapshot: next,
+          });
+        }
         setGraph(next);
         if (opts?.selectPairKey) {
           setSelectedNodeId(null);
@@ -855,7 +889,7 @@ export function LibraryGraphView({
         const rgb = p.byKind[link.dominantKind] ?? p.accent;
         const label =
           link.count > 1
-            ? `×${link.count}`
+            ? String(link.count)
             : relationMeta(link.dominantKind).label;
 
         const fontSize = Math.max(4, Math.min(10.5, 9.5 / globalScale));
@@ -1226,7 +1260,9 @@ export function LibraryGraphView({
         reason: editReason.trim() || null,
       });
       setEditingRelationId(null);
-      await loadGraph({ silent: true });
+      contentGraphCache.clear();
+      workRelationsCache.clear();
+      await loadGraph({ silent: true, force: true });
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : "更新关联失败，请重试。",
@@ -1243,7 +1279,9 @@ export function LibraryGraphView({
     try {
       await client.unlinkWorkRelation(edge.id);
       if (editingRelationId === edge.id) setEditingRelationId(null);
-      await loadGraph({ silent: true });
+      contentGraphCache.clear();
+      workRelationsCache.clear();
+      await loadGraph({ silent: true, force: true });
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : "移除关联失败，请重试。",
@@ -1271,7 +1309,9 @@ export function LibraryGraphView({
         ...(reason ? { reason } : {}),
       });
       setAppendReason("");
-      await loadGraph({ silent: true });
+      contentGraphCache.clear();
+      workRelationsCache.clear();
+      await loadGraph({ silent: true, force: true });
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : "补充关联原因失败，请重试。",
@@ -1338,7 +1378,9 @@ export function LibraryGraphView({
       });
       const pairKey = unorderedPairKey(createFromId, createToId);
       setCreateOpen(false);
-      await loadGraph({ silent: true, selectPairKey: pairKey });
+      contentGraphCache.clear();
+      workRelationsCache.clear();
+      await loadGraph({ silent: true, force: true, selectPairKey: pairKey });
     } catch (err) {
       setCreateError(
         err instanceof Error ? err.message : "创建关联失败，请重试。",
@@ -1452,13 +1494,14 @@ export function LibraryGraphView({
               size="xs"
               variant="ghost"
               aria-pressed={includeIsolated}
+              title="显示暂无关联的资料"
               className={cn(
                 "library-graph-toggle-btn",
                 includeIsolated && "is-active",
               )}
               onClick={() => setIncludeIsolated((v) => !v)}
             >
-              含孤立
+              未关联
             </Button>
 
             <span className="library-graph-hud-divider" aria-hidden="true" />
@@ -1483,7 +1526,7 @@ export function LibraryGraphView({
                 maxLength={120}
                 className="library-graph-search-input"
                 aria-label="搜索图谱节点或原因"
-                placeholder="搜索资料或原因…"
+                placeholder="搜索…"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -1515,14 +1558,14 @@ export function LibraryGraphView({
                   {searchResultItems.nodes.length === 0 &&
                   searchResultItems.links.length === 0 ? (
                     <div className="library-graph-search-empty">
-                      未找到匹配的资料或关联原因
+                      无匹配结果
                     </div>
                   ) : (
                     <>
                       {searchResultItems.links.length > 0 && (
                         <div className="library-graph-search-group">
                           <div className="library-graph-search-group-title">
-                            关联连线
+                            关联
                           </div>
                           {searchResultItems.links.map((link) => {
                             const fromTitle =
@@ -1552,7 +1595,7 @@ export function LibraryGraphView({
                                     data-kind={link.dominantKind}
                                   >
                                     {link.count > 1
-                                      ? `×${link.count}`
+                                      ? String(link.count)
                                       : meta.label}
                                   </span>
                                 </div>
@@ -1569,7 +1612,7 @@ export function LibraryGraphView({
                       {searchResultItems.nodes.length > 0 && (
                         <div className="library-graph-search-group">
                           <div className="library-graph-search-group-title">
-                            资料节点
+                            资料
                           </div>
                           {searchResultItems.nodes.map((node) => (
                             <Button
@@ -1706,7 +1749,7 @@ export function LibraryGraphView({
                 aria-label="刷新图谱"
                 title="刷新图谱"
                 disabled={loading || refreshing}
-                onClick={() => void loadGraph({ silent: true })}
+                onClick={() => void loadGraph({ silent: true, force: true })}
               >
                 <RefreshCw
                   size={12}
@@ -1806,18 +1849,14 @@ export function LibraryGraphView({
           {graph && (
             <div className="library-graph-stats" aria-label="图谱统计指标">
               <span>
-                <strong>{graph.stats.displayedNodes}</strong> 份资料
+                <strong>{graph.stats.displayedNodes}</strong> 资料
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                <strong>{graph.stats.displayedPairs}</strong> 组连线
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                <strong>{graph.stats.displayedEdges}</strong> 条原因
+                <strong>{graph.stats.displayedEdges}</strong> 关联
               </span>
               {graph.stats.truncated && (
-                <span className="library-graph-truncated-badge">已按上限截断</span>
+                <span className="library-graph-truncated-badge">部分显示</span>
               )}
             </div>
           )}
@@ -1825,51 +1864,81 @@ export function LibraryGraphView({
       </div>
 
       {/* 悬停浮标提示 */}
-      {hoverScreenPos && !selectedNodeId && !selectedPairKey && (hoveredNode || hoveredLink) && (
-        <div
-          className="library-graph-hover-card"
-          style={{
-            left: Math.max(16, hoverScreenPos.x + 14),
-            top: Math.max(92, hoverScreenPos.y + 14),
-          }}
-        >
-          {hoveredLink ? (
-            <>
-              <div className="library-graph-hover-title">
-                {(nodesById.get(hoveredLink.fromId)?.title ?? "未知资料")} ↔{" "}
-                {(nodesById.get(hoveredLink.toId)?.title ?? "未知资料")}
-              </div>
-              <div className="library-graph-hover-meta">
-                <span
-                  className="relation-kind-pill"
-                  data-kind={hoveredLink.dominantKind}
-                >
-                  {relationMeta(hoveredLink.dominantKind).label}
-                </span>
-                <span>{hoveredLink.count} 条原因</span>
-                {hoveredLink.primaryReason && (
-                  <span className="truncate max-w-[200px]">
-                    · {hoveredLink.primaryReason}
+      {hoverScreenPos && !selectedNodeId && !selectedPairKey && (hoveredNode || hoveredLink) && (() => {
+        const maxLeft = Math.max(
+          16,
+          (containerRef.current?.clientWidth ?? 960) - 316,
+        );
+        const maxTop = Math.max(
+          92,
+          (containerRef.current?.clientHeight ?? 600) - 136,
+        );
+        return (
+          <div
+            className="library-graph-hover-card"
+            style={{
+              left: Math.min(maxLeft, Math.max(16, hoverScreenPos.x + 14)),
+              top: Math.min(maxTop, Math.max(92, hoverScreenPos.y + 14)),
+            }}
+          >
+            {hoveredLink ? (
+              <>
+                <div className="library-graph-hover-head">
+                  <span
+                    className="relation-kind-pill"
+                    data-kind={hoveredLink.dominantKind}
+                  >
+                    {relationMeta(hoveredLink.dominantKind).label}
                   </span>
+                  {hoveredLink.count > 1 && (
+                    <span className="library-graph-count-badge">
+                      {hoveredLink.count}
+                    </span>
+                  )}
+                </div>
+                <div className="library-graph-hover-pair">
+                  <span className="library-graph-hover-endpoint">
+                    {nodesById.get(hoveredLink.fromId)?.title ?? "未知资料"}
+                  </span>
+                  <span className="library-graph-hover-arrow" aria-hidden="true">
+                    ↔
+                  </span>
+                  <span className="library-graph-hover-endpoint">
+                    {nodesById.get(hoveredLink.toId)?.title ?? "未知资料"}
+                  </span>
+                </div>
+                {hoveredLink.primaryReason && (
+                  <p className="library-graph-hover-reason">
+                    {hoveredLink.primaryReason}
+                  </p>
                 )}
-              </div>
-            </>
-          ) : hoveredNode ? (
-            <>
-              <div className="library-graph-hover-title">{hoveredNode.title}</div>
-              <div className="library-graph-hover-meta">
-                <span>
-                  {projectTitleMap.get(hoveredNode.projectId) ?? "无项目"}
-                </span>
-                <span>·</span>
-                <span>{contentKindBadge(hoveredNode.kind)}</span>
-                <span>·</span>
-                <span>{hoveredNode.degree} 条关联</span>
-              </div>
-            </>
-          ) : null}
-        </div>
-      )}
+              </>
+            ) : hoveredNode ? (
+              <>
+                <div className="library-graph-hover-title">{hoveredNode.title}</div>
+                <div className="library-graph-hover-meta">
+                  <span className="library-graph-hover-project">
+                    {projectTitleMap.get(hoveredNode.projectId) ?? "无项目"}
+                  </span>
+                  <span className="library-graph-hover-sep" aria-hidden="true">·</span>
+                  <span className="library-graph-hover-tag">
+                    {contentKindBadge(hoveredNode.kind)}
+                  </span>
+                  {hoveredNode.degree > 0 && (
+                    <>
+                      <span className="library-graph-hover-sep" aria-hidden="true">·</span>
+                      <span className="library-graph-hover-degree">
+                        <Network size={10} aria-hidden="true" />
+                        <span>{hoveredNode.degree}</span>
+                      </span>
+                    </>
+                  )}
+                </div>
+              </>
+            ) : null}
+          </div>
+        );
+      })()}
 
       {/* 加载、错误与空状态 */}
       {loading && !graph ? (
@@ -1887,7 +1956,7 @@ export function LibraryGraphView({
               type="button"
               size="sm"
               onClick={() =>
-                engineError ? setEngineError(null) : void loadGraph()
+                engineError ? setEngineError(null) : void loadGraph({ force: true })
               }
             >
               重试加载
@@ -1901,13 +1970,13 @@ export function LibraryGraphView({
             icon={<Compass className="w-5 h-5" aria-hidden="true" />}
             title={
               kindFilter !== "all" || !includeIsolated || focusContentId
-                ? "当前筛选下暂无关联资料"
-                : "还没有资料关联"
+                ? "暂无匹配关联"
+                : "暂无资料关联"
             }
             description={
               kindFilter !== "all" || !includeIsolated || focusContentId
-                ? "可以放宽关联类型或显示孤立资料，也可以直接新建一条语义关联。"
-                : "让智能体整理资料关系，或手动为两份资料建立带原因的关联。"
+                ? "调整筛选条件，或直接新建关联。"
+                : "可让智能体自动整理，或手动建立关联。"
             }
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
@@ -1953,9 +2022,11 @@ export function LibraryGraphView({
                   >
                     {relationMeta(selectedLink.dominantKind).label}
                   </span>
-                  <span className="library-graph-count-badge">
-                    ×{selectedLink.count} 条原因
-                  </span>
+                  {selectedLink.count > 1 && (
+                    <span className="library-graph-count-badge">
+                      {selectedLink.count}
+                    </span>
+                  )}
                   {selectedLink.isCrossProject && (
                     <span className="library-graph-bridge-badge">跨项目</span>
                   )}
@@ -1966,9 +2037,7 @@ export function LibraryGraphView({
                     {contentKindBadge(selectedNode.kind)}
                   </span>
                   <span className="library-graph-bridge-badge">
-                    {selectedNode.inScope
-                      ? (projectTitleMap.get(selectedNode.projectId) ?? "无项目")
-                      : `跨项目桥接 · ${projectTitleMap.get(selectedNode.projectId) ?? "其他项目"}`}
+                    {projectTitleMap.get(selectedNode.projectId) ?? "无项目"}
                   </span>
                 </>
               ) : null}
@@ -2061,7 +2130,7 @@ export function LibraryGraphView({
         <DialogHeader>
           <DialogTitle>新建资料关联</DialogTitle>
           <DialogDescription>
-            为两份资料建立带有语义类型和原因说明的关联关系。
+            建立两份资料之间的关联。
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={(e) => void handleCreateSubmit(e)}>
@@ -2129,10 +2198,10 @@ export function LibraryGraphView({
               </Select>
             </label>
             <label className="library-graph-form-field">
-              <span>关联原因</span>
+              <span>说明</span>
               <Input
                 aria-label="填写关联原因"
-                placeholder="例如：补充了该结论的三条实测证据…"
+                placeholder="简述关联依据（可选）…"
                 maxLength={500}
                 value={createReason}
                 disabled={createBusy}
@@ -2294,6 +2363,32 @@ function LinkInspectorBody({
                     {formatEdgeTimestamp(edge.updatedAt)}
                   </time>
                 )}
+                {!isEditing && !edge.reason && online && (
+                  <div className="library-graph-reason-actions">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      disabled={Boolean(mutatingId)}
+                      aria-label={`编辑原因：${edge.reason || meta.label}`}
+                      title="编辑"
+                      onClick={() => onBeginEdit(edge)}
+                    >
+                      <Pencil size={12} aria-hidden="true" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      disabled={Boolean(mutatingId)}
+                      aria-label={`移除原因：${edge.reason || meta.label}`}
+                      title="移除"
+                      onClick={() => onDeleteEdge(edge)}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                    </Button>
+                  </div>
+                )}
               </div>
 
               {isEditing ? (
@@ -2314,7 +2409,7 @@ function LinkInspectorBody({
                   </Select>
                   <Input
                     aria-label="修改关联原因"
-                    placeholder="补充或修改关联原因…"
+                    placeholder="说明（可选）…"
                     maxLength={500}
                     value={editReason}
                     disabled={busyThis}
@@ -2339,16 +2434,9 @@ function LinkInspectorBody({
                     取消
                   </Button>
                 </div>
-              ) : (
+              ) : edge.reason ? (
                 <div className="library-graph-reason-body">
-                  <p
-                    className={cn(
-                      "library-graph-reason-text",
-                      !edge.reason && "is-empty",
-                    )}
-                  >
-                    {edge.reason ?? "未填写具体原因"}
-                  </p>
+                  <p className="library-graph-reason-text">{edge.reason}</p>
                   {online && (
                     <div className="library-graph-reason-actions">
                       <Button
@@ -2357,7 +2445,7 @@ function LinkInspectorBody({
                         size="icon-xs"
                         disabled={Boolean(mutatingId)}
                         aria-label={`编辑原因：${edge.reason || meta.label}`}
-                        title="编辑此条原因"
+                        title="编辑"
                         onClick={() => onBeginEdit(edge)}
                       >
                         <Pencil size={12} aria-hidden="true" />
@@ -2368,7 +2456,7 @@ function LinkInspectorBody({
                         size="icon-xs"
                         disabled={Boolean(mutatingId)}
                         aria-label={`移除原因：${edge.reason || meta.label}`}
-                        title="移除此条关联"
+                        title="移除"
                         onClick={() => onDeleteEdge(edge)}
                       >
                         <Trash2 size={12} aria-hidden="true" />
@@ -2376,7 +2464,7 @@ function LinkInspectorBody({
                     </div>
                   )}
                 </div>
-              )}
+              ) : null}
             </div>
           );
         })}
@@ -2389,7 +2477,7 @@ function LinkInspectorBody({
           aria-label="补充一条关联原因"
         >
           <div className="library-graph-append-head">
-            <span className="font-medium">补充一条关联原因</span>
+            <span className="font-medium">补充关联</span>
             <Button
               type="button"
               variant="ghost"
@@ -2423,8 +2511,8 @@ function LinkInspectorBody({
               aria-label="补充关联原因"
               placeholder={
                 atLimit
-                  ? `该组连线已达 ${WORK_RELATION_PAIR_MAX_REASONS} 条原因上限`
-                  : "补充一条关联原因…"
+                  ? `已达上限（${WORK_RELATION_PAIR_MAX_REASONS}）`
+                  : "说明（可选）…"
               }
               maxLength={500}
               value={appendReason}
@@ -2438,7 +2526,7 @@ function LinkInspectorBody({
             size="xs"
             disabled={appending || atLimit}
           >
-            {appending ? "添加中…" : "添加原因"}
+            {appending ? "添加中…" : "添加"}
           </Button>
         </form>
       )}
@@ -2486,7 +2574,7 @@ function NodeInspectorBody({
           onClick={onFocusNeighborhood}
         >
           <Focus size={12} aria-hidden="true" />
-          <span>{isFocused ? "取消聚焦" : "聚焦邻域"}</span>
+          <span>{isFocused ? "显示全部" : "只看相关"}</span>
         </Button>
         {online && (
           <Button
@@ -2504,11 +2592,11 @@ function NodeInspectorBody({
       <div className="library-graph-neighbors">
         <div className="library-graph-neighbors-title">
           <Network size={12} aria-hidden="true" />
-          <span>已关联资料（{connectedLinks.length}）</span>
+          <span>关联（{connectedLinks.length}）</span>
         </div>
         {connectedLinks.length === 0 ? (
           <p className="library-graph-neighbors-empty">
-            该资料暂未与其他资料建立关联。
+            暂无关联资料
           </p>
         ) : (
           <div className="library-graph-neighbors-list">
@@ -2534,20 +2622,22 @@ function NodeInspectorBody({
                       data-kind={link.dominantKind}
                     >
                       {link.count > 1
-                        ? `${meta.label} ×${link.count}`
+                        ? `${meta.label} ${link.count}`
                         : meta.label}
                     </span>
                   </div>
-                  <div className="library-graph-neighbor-sub">
-                    {link.primaryReason ? (
-                      <span className="truncate">{link.primaryReason}</span>
-                    ) : (
-                      <span className="opacity-65">点击查看关联详情</span>
-                    )}
-                    {peerProject && (
-                      <span className="shrink-0 opacity-70">{peerProject}</span>
-                    )}
-                  </div>
+                  {(link.primaryReason || peerProject) && (
+                    <div className="library-graph-neighbor-sub">
+                      {link.primaryReason ? (
+                        <span className="truncate">{link.primaryReason}</span>
+                      ) : (
+                        <span />
+                      )}
+                      {peerProject && (
+                        <span className="shrink-0 opacity-70">{peerProject}</span>
+                      )}
+                    </div>
+                  )}
                 </Button>
               );
             })}
