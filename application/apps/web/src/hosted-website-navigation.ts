@@ -1,7 +1,21 @@
+import {
+  extractAgentRouteFromPathname,
+  readWorkspaceAgentMeta,
+} from "./cloud-workspace-agent.js";
+
 export interface HostedWebsiteContext {
   pathname: string;
   cloudWorkspaceProjection?: boolean;
   hasDesktopBridge: boolean;
+}
+
+function isAppSubpathWebsite(pathname: string): boolean {
+  if (pathname === "/app" || pathname.startsWith("/app/")) {
+    return true;
+  }
+  const route = extractAgentRouteFromPathname(pathname);
+  if (route.basePath === "/app") return true;
+  return readWorkspaceAgentMeta()?.basePath === "/app";
 }
 
 export function hostedWebsiteHomeHref(
@@ -10,7 +24,7 @@ export function hostedWebsiteHomeHref(
   if (input.hasDesktopBridge || input.cloudWorkspaceProjection !== true) {
     return undefined;
   }
-  if (input.pathname === "/app" || input.pathname.startsWith("/app/")) {
+  if (isAppSubpathWebsite(input.pathname)) {
     return "/?home=1";
   }
   return undefined;
@@ -22,7 +36,7 @@ export function hostedWebsiteLogoutTarget(
   if (input.hasDesktopBridge || input.cloudWorkspaceProjection !== true) {
     return undefined;
   }
-  return input.pathname === "/app" || input.pathname.startsWith("/app/")
+  return isAppSubpathWebsite(input.pathname)
     ? "/login"
     : "/";
 }

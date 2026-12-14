@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { ComposerOptions } from "./ComposerOptions.js";
+import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
 import {
   Archive,
   BookOpen,
@@ -1397,7 +1398,7 @@ export function ArtifactEditor({
           <>
             <img
               className="artifact-image"
-              src={"/api/assets/" + shown.content.assetId}
+              src={scopeCloudApiUrl("/api/assets/" + shown.content.assetId)}
               alt={shown.content.alt || shown.title}
             />
             {draft?.content.kind === "image" && (

@@ -3,6 +3,7 @@ import type {
   StartupPreloadResult,
   StartupScopeHint,
 } from "./startup-preload-hint.js";
+import { readWorkspaceAgentMeta } from "./cloud-workspace-agent.js";
 
 const STARTUP_SCOPE_HINT_KEY = "morphz:startup-scope-hint";
 const SCOPE_ID_PATTERN = /^[0-9a-zA-Z_-]{8,64}$/;
@@ -124,6 +125,7 @@ export function startStartupPreload(
     url += `?${query.toString()}`;
   }
   const controller = new AbortController();
+  const agentMeta = readWorkspaceAgentMeta(win);
   const promise: Promise<StartupPreloadResult> = (async () => {
     try {
       const response = await fetchImpl(url, {
@@ -132,6 +134,9 @@ export function startStartupPreload(
         headers: {
           Accept: "application/json",
           "X-Morphz-Startup": "1",
+          ...(agentMeta?.agentId
+            ? { "X-Morphz-Agent-Id": agentMeta.agentId }
+            : {}),
         },
         signal: controller.signal,
       });

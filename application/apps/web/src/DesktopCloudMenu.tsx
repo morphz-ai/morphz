@@ -1,15 +1,18 @@
 import { useMemo, useRef, useState } from "react";
 import {
+  Bot,
   Check,
   Copy,
   ExternalLink,
   LogOut,
   Monitor,
   Plus,
+  Upload,
 } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { copyText } from "./clipboard-text.js";
 import type {
+  CloudAgentListResponse,
   DesktopCloudAccountSummary,
   DesktopCloudState,
 } from "./desktop.js";
@@ -60,10 +63,12 @@ function friendlyError(cause: unknown, fallback: string): string {
 export function DesktopCloudMenu({
   state,
   onOpenSettings,
+  onOpenLocalUpload,
   onHide,
 }: {
   state: DesktopCloudState | null;
   onOpenSettings: () => void;
+  onOpenLocalUpload?: () => void;
   onHide: () => void;
 }) {
   const cloudBridge =
@@ -72,6 +77,10 @@ export function DesktopCloudMenu({
   const [actionError, setActionError] = useState("");
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [confirmLogoutId, setConfirmLogoutId] = useState<string | null>(null);
+  const [agentList, setAgentList] = useState<{
+    accountId: string;
+    data: CloudAgentListResponse;
+  } | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
 
   const normalizedAccounts = useMemo<DesktopCloudAccountSummary[]>(() => {
@@ -218,6 +227,25 @@ export function DesktopCloudMenu({
           setActionError("");
           setCopiedUrl(false);
           setConfirmLogoutId(null);
+          return;
+        }
+        const targetId =
+          state?.activeAccountId ??
+          (state?.hasSession ? normalizedAccounts[0]?.id ?? null : null);
+        const targetAccount = normalizedAccounts.find((a) => a.id === targetId);
+        if (
+          open &&
+          targetId &&
+          targetAccount &&
+          !targetAccount.account.inviteRequired &&
+          cloudBridge?.listAgents
+        ) {
+          void cloudBridge
+            .listAgents(undefined, targetId)
+            .then((data) => {
+              setAgentList({ accountId: targetId, data });
+            })
+            .catch(() => {});
         }
       }}
       content={(close) => (
@@ -529,7 +557,105 @@ export function DesktopCloudMenu({
                 </Button>
               </div>
               {displayError && <FieldError>{displayError}</FieldError>}
+              {activeId &&
+                agentList?.accountId === activeId &&
+                agentList.data.agents.length >= 2 && (
+                  <>
+                    <div className="desktop-cloud-divider" role="separator" />
+                    <div className="px-2 pt-1 pb-1 text-[11px] font-medium text-muted-foreground">
+                      云端 Agent（{agentList.data.agents.length}）
+                    </div>
+                    <div
+                      className="desktop-cloud-modes"
+                      role="radiogroup"
+                      aria-label="切换云端 Agent"
+                    >
+                      {agentList.data.agents.map((agent) => {
+                        const activeAgentId =
+                          state?.activeAgentId ??
+                          agentList.data.activeAgentId ??
+                          agentList.data.defaultAgentId;
+                        const checked =
+                          isCloudMode && activeAgentId === agent.agentId;
+                        return (
+                          <Button
+                            key={agent.agentId}
+                            unstyled
+                            role="radio"
+                            aria-checked={checked}
+                            className="desktop-cloud-mode-option"
+                            disabled={busy || !cloudBridge.switchAgent}
+                            onClick={() => {
+                              if (checked) {
+                                close();
+                                return;
+                              }
+                              clearStartupScopeHint();
+                              writeDesktopCloudModeHint("cloud");
+                              void runAction(async () => {
+                                await cloudBridge.switchAgent?.(
+                                  agent.agentId,
+                                  activeId,
+                                  { enterCloud: true },
+                                );
+                                close();
+                              }, "切换云端 Agent 失败。");
+                            }}
+                          >
+                            <Bot
+                              size={15}
+                              strokeWidth={1.85}
+                              className="desktop-cloud-mode-icon shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="desktop-cloud-mode-copy">
+                              <strong>{agent.title || agent.agentId}</strong>
+                              <small>
+                                {agent.sourceKind === "local_imported"
+                                  ? "本机迁入"
+                                  : "云端"}
+                                {agent.isDefault ? " · 默认" : ""}
+                              </small>
+                            </span>
+                            {checked && (
+                              <Check
+                                size={14}
+                                strokeWidth={2.2}
+                                className="desktop-cloud-mode-check shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
               <div className="desktop-cloud-divider" role="separator" />
+              {onOpenLocalUpload &&
+                cloudBridge.uploadPreflight &&
+                activeId &&
+                !inviteRequired && (
+                  <Button
+                    unstyled
+                    className="desktop-cloud-action"
+                    disabled={busy}
+                    onClick={() => {
+                      close();
+                      onOpenLocalUpload();
+                    }}
+                  >
+                    <Upload
+                      size={14}
+                      strokeWidth={1.85}
+                      className="desktop-cloud-action-icon"
+                      aria-hidden="true"
+                    />
+                    <span className="desktop-cloud-action-label">
+                      上传本机 Agent 到云端
+                    </span>
+                  </Button>
+                )}
               <Button
                 unstyled
                 className="desktop-cloud-action"

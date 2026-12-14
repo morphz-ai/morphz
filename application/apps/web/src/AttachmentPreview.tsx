@@ -5,6 +5,7 @@ import type { WorkspaceClient } from "./client.js";
 import { copyText } from "./clipboard-text.js";
 import { useImagePreviewSize } from "./useImagePreviewSize.js";
 import { MessageFileLabel } from "./MessageFileLabel.js";
+import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
 import {
   Button,
   Dialog,
@@ -105,7 +106,9 @@ export function AttachmentPreview({
 }) {
   const [open, setOpen] = useState(false);
   const image = isRasterImageMime(a.mime);
-  const url = `/api/attachments/${a.assetId}${source ? `?${new URLSearchParams(source)}` : ""}`;
+  const url = scopeCloudApiUrl(
+    `/api/attachments/${a.assetId}${source ? `?${new URLSearchParams(source)}` : ""}`,
+  );
   return (
     <>
       <Button

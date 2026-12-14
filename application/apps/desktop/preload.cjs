@@ -213,6 +213,26 @@ contextBridge.exposeInMainWorld(
             ipcRenderer.invoke("cloud:switch-mode", mode, accountId),
           switchAccount: (accountId) =>
             ipcRenderer.invoke("cloud:switch-account", accountId),
+          listAgents: (options, accountId) =>
+            ipcRenderer.invoke("cloud:list-agents", options, accountId),
+          createAgent: (input, accountId) =>
+            ipcRenderer.invoke("cloud:create-agent", input, accountId),
+          updateAgent: (agentId, patch, accountId) =>
+            ipcRenderer.invoke("cloud:update-agent", agentId, patch, accountId),
+          deleteAgent: (agentId, accountId) =>
+            ipcRenderer.invoke("cloud:delete-agent", agentId, accountId),
+          switchAgent: (agentId, accountId, options) =>
+            ipcRenderer.invoke("cloud:switch-agent", agentId, accountId, options),
+          uploadPreflight: () => ipcRenderer.invoke("cloud:upload-preflight"),
+          uploadState: () => ipcRenderer.invoke("cloud:upload-state"),
+          onUploadState: (callback) => {
+            const receive = (_event, state) => callback(state);
+            ipcRenderer.on("cloud:upload-changed", receive);
+            return () => ipcRenderer.removeListener("cloud:upload-changed", receive);
+          },
+          startLocalUpload: (options) =>
+            ipcRenderer.invoke("cloud:upload-start", options),
+          cancelLocalUpload: () => ipcRenderer.invoke("cloud:upload-cancel"),
           completeWelcome: (choice) =>
             ipcRenderer.invoke("cloud:complete-welcome", choice),
           setTourCompleted: (completed) =>

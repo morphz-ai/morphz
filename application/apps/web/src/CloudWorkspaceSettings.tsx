@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bot,
   Check,
   Cloud,
   Copy,
@@ -11,17 +12,26 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Star,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import type { WorkspaceClient } from "./client.js";
 import { copyText } from "./clipboard-text.js";
 import { CloudSandboxPanel } from "./AddExecutionNodeDialog.js";
+import {
+  buildWorkspaceAgentHref,
+  readWorkspaceAgentMeta,
+  scopeCloudFetch,
+} from "./cloud-workspace-agent.js";
 import { invalidateExecutionTargetsCache } from "./ComposerSessionPermissions.js";
 import { writeDesktopCloudModeHint } from "./StartupButterflyStage.js";
 import { clearStartupScopeHint } from "./startup-preload-hint.js";
 import { useShowDesktopCloudEntry } from "./desktop-cloud-entry.js";
 import type {
+  CloudAgentListResponse,
+  CloudAgentSummary,
   CloudEdgeNodeSummary,
   DesktopCloudAccountSummary,
   DesktopCloudState,
@@ -68,10 +78,12 @@ export function CloudWorkspaceSettings({
   client,
   onBusy,
   onAddExecutionNode,
+  onOpenLocalUpload,
 }: {
   client?: WorkspaceClient;
   onBusy?: (busy: boolean) => void;
   onAddExecutionNode?: () => void;
+  onOpenLocalUpload?: () => void;
 }) {
   const cloudBridge = window.morphzDesktop?.cloud;
   const isWebCloudWorkspace =
@@ -103,15 +115,33 @@ export function CloudWorkspaceSettings({
   } | null>(null);
   const [showSidebarCloudEntry, setShowSidebarCloudEntry] =
     useShowDesktopCloudEntry();
+  const [agentsData, setAgentsData] = useState<CloudAgentListResponse | null>(
+    null,
+  );
+  const [agentsLoading, setAgentsLoading] = useState(false);
+  const [agentsError, setAgentsError] = useState("");
+  const [agentActingId, setAgentActingId] = useState<string | null>(null);
+  const [creatingAgentOpen, setCreatingAgentOpen] = useState(false);
+  const [newAgentTitle, setNewAgentTitle] = useState("");
+  const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
+  const [editingAgentTitle, setEditingAgentTitle] = useState("");
+  const [confirmDeleteAgentId, setConfirmDeleteAgentId] = useState<string | null>(
+    null,
+  );
 
   useEffect(() => {
-    onBusy?.(busy || Boolean(removingNodeId) || Boolean(renamingNodeId));
-  }, [busy, removingNodeId, renamingNodeId, onBusy]);
+    onBusy?.(
+      busy ||
+        Boolean(removingNodeId) ||
+        Boolean(renamingNodeId) ||
+        Boolean(agentActingId),
+    );
+  }, [busy, removingNodeId, renamingNodeId, agentActingId, onBusy]);
 
   useEffect(() => {
     if (!isWebCloudWorkspace) return;
     const controller = new AbortController();
-    void fetch("/api/cloud/account", {
+    void scopeCloudFetch("/api/cloud/account", {
       method: "GET",
       credentials: "same-origin",
       redirect: "error",
@@ -226,6 +256,13 @@ export function CloudWorkspaceSettings({
     setLeasesLoaded(false);
     setConfirmRevoke(false);
     setInviteCode("");
+    setAgentsData(null);
+    setAgentsError("");
+    setCreatingAgentOpen(false);
+    setNewAgentTitle("");
+    setEditingAgentId(null);
+    setEditingAgentTitle("");
+    setConfirmDeleteAgentId(null);
   }, [effectiveSelectedId]);
 
   const isCloudMode = state?.mode === "cloud";
@@ -260,7 +297,7 @@ export function CloudWorkspaceSettings({
           const qs = cursor
             ? `?limit=50&cursor=${encodeURIComponent(cursor)}`
             : "";
-          const res = await fetch(`/api/cloud/edge/nodes${qs}`, {
+          const res = await scopeCloudFetch(`/api/cloud/edge/nodes${qs}`, {
             method: "GET",
             credentials: "same-origin",
           });
@@ -342,7 +379,7 @@ export function CloudWorkspaceSettings({
           requestAccountId ?? undefined,
         );
       } else {
-        const res = await fetch(
+        const res = await scopeCloudFetch(
           `/api/cloud/edge/nodes/${encodeURIComponent(node.id)}`,
           {
             method: "DELETE",
@@ -401,7 +438,7 @@ export function CloudWorkspaceSettings({
           requestAccountId ?? undefined,
         );
       } else {
-        const res = await fetch(
+        const res = await scopeCloudFetch(
           `/api/cloud/edge/nodes/${encodeURIComponent(node.id)}`,
           {
             method: "PATCH",
@@ -445,6 +482,597 @@ export function CloudWorkspaceSettings({
     } finally {
       setRenamingNodeId(null);
     }
+  }
+
+  const fetchAgents = useCallback(async () => {
+    const requestAccountId = effectiveSelectedIdRef.current;
+    if (!canListCloudNodes) return;
+    setAgentsLoading(true);
+    setAgentsError("");
+    try {
+      let data: CloudAgentListResponse;
+      if (cloudBridge?.listAgents) {
+        data = await cloudBridge.listAgents(
+          undefined,
+          requestAccountId ?? undefined,
+        );
+      } else {
+        const res = await scopeCloudFetch("/api/cloud/agents", {
+          method: "GET",
+          credentials: "same-origin",
+          redirect: "error",
+        });
+        if (!res.ok) {
+          const payload = (await res.json().catch(() => ({}))) as {
+            error?: { message?: string };
+            message?: string;
+          };
+          throw new Error(
+            payload?.error?.message ||
+              payload?.message ||
+              `获取云端 Agent 列表失败（HTTP ${res.status}）`,
+          );
+        }
+        data = (await res.json()) as CloudAgentListResponse;
+      }
+      if (cloudBridge && effectiveSelectedIdRef.current !== requestAccountId) {
+        return;
+      }
+      setAgentsData({
+        agents: Array.isArray(data.agents) ? data.agents : [],
+        defaultAgentId: data.defaultAgentId ?? null,
+        activeAgentId: data.activeAgentId ?? null,
+        quota: data.quota ?? null,
+      });
+    } catch (cause) {
+      if (cloudBridge && effectiveSelectedIdRef.current !== requestAccountId) {
+        return;
+      }
+      setAgentsError(errorMessage(cause, "获取云端 Agent 列表失败。"));
+    } finally {
+      setAgentsLoading(false);
+    }
+  }, [canListCloudNodes, cloudBridge]);
+
+  useEffect(() => {
+    if (!canListCloudNodes) {
+      setAgentsData(null);
+      return;
+    }
+    void fetchAgents();
+  }, [canListCloudNodes, effectiveSelectedId, fetchAgents]);
+
+  async function handleCreateBlankAgent() {
+    const requestAccountId = effectiveSelectedIdRef.current;
+    const title = newAgentTitle.trim();
+    if (!title) return;
+    setAgentActingId("create");
+    setAgentsError("");
+    try {
+      if (cloudBridge?.createAgent) {
+        await cloudBridge.createAgent({ title }, requestAccountId ?? undefined);
+      } else {
+        const res = await scopeCloudFetch("/api/cloud/agents", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title }),
+        });
+        if (!res.ok) {
+          const payload = (await res.json().catch(() => ({}))) as {
+            error?: { message?: string };
+            message?: string;
+          };
+          throw new Error(
+            payload?.error?.message ||
+              payload?.message ||
+              `创建云端 Agent 失败（HTTP ${res.status}）`,
+          );
+        }
+      }
+      setCreatingAgentOpen(false);
+      setNewAgentTitle("");
+      await fetchAgents();
+    } catch (cause) {
+      setAgentsError(errorMessage(cause, "创建云端 Agent 失败。"));
+    } finally {
+      setAgentActingId(null);
+    }
+  }
+
+  async function handleRenameAgent(agent: CloudAgentSummary) {
+    const requestAccountId = effectiveSelectedIdRef.current;
+    const trimmed = editingAgentTitle.trim();
+    if (!trimmed) return;
+    setAgentActingId(agent.agentId);
+    setAgentsError("");
+    try {
+      if (cloudBridge?.updateAgent) {
+        await cloudBridge.updateAgent(
+          agent.agentId,
+          { title: trimmed },
+          requestAccountId ?? undefined,
+        );
+      } else {
+        const res = await scopeCloudFetch(
+          `/api/cloud/agents/${encodeURIComponent(agent.agentId)}`,
+          {
+            method: "PATCH",
+            credentials: "same-origin",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ title: trimmed }),
+          },
+        );
+        if (!res.ok) {
+          const payload = (await res.json().catch(() => ({}))) as {
+            error?: { message?: string };
+            message?: string;
+          };
+          throw new Error(
+            payload?.error?.message ||
+              payload?.message ||
+              `重命名 Agent 失败（HTTP ${res.status}）`,
+          );
+        }
+      }
+      setEditingAgentId(null);
+      setEditingAgentTitle("");
+      await fetchAgents();
+    } catch (cause) {
+      setAgentsError(errorMessage(cause, "重命名云端 Agent 失败。"));
+    } finally {
+      setAgentActingId(null);
+    }
+  }
+
+  async function handleSetDefaultAgent(agent: CloudAgentSummary) {
+    const requestAccountId = effectiveSelectedIdRef.current;
+    setAgentActingId(agent.agentId);
+    setAgentsError("");
+    try {
+      if (cloudBridge?.updateAgent) {
+        await cloudBridge.updateAgent(
+          agent.agentId,
+          { setDefault: true },
+          requestAccountId ?? undefined,
+        );
+      } else {
+        const res = await scopeCloudFetch(
+          `/api/cloud/agents/${encodeURIComponent(agent.agentId)}`,
+          {
+            method: "PATCH",
+            credentials: "same-origin",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ setDefault: true }),
+          },
+        );
+        if (!res.ok) {
+          const payload = (await res.json().catch(() => ({}))) as {
+            error?: { message?: string };
+            message?: string;
+          };
+          throw new Error(
+            payload?.error?.message ||
+              payload?.message ||
+              `设置默认 Agent 失败（HTTP ${res.status}）`,
+          );
+        }
+      }
+      await fetchAgents();
+    } catch (cause) {
+      setAgentsError(errorMessage(cause, "设置默认云端 Agent 失败。"));
+    } finally {
+      setAgentActingId(null);
+    }
+  }
+
+  async function handleDeleteAgent(agent: CloudAgentSummary) {
+    const requestAccountId = effectiveSelectedIdRef.current;
+    setAgentActingId(agent.agentId);
+    setAgentsError("");
+    try {
+      if (cloudBridge?.deleteAgent) {
+        await cloudBridge.deleteAgent(
+          agent.agentId,
+          requestAccountId ?? undefined,
+        );
+      } else {
+        const res = await scopeCloudFetch(
+          `/api/cloud/agents/${encodeURIComponent(agent.agentId)}`,
+          {
+            method: "DELETE",
+            credentials: "same-origin",
+          },
+        );
+        if (!res.ok) {
+          const payload = (await res.json().catch(() => ({}))) as {
+            error?: { message?: string };
+            message?: string;
+          };
+          throw new Error(
+            payload?.error?.message ||
+              payload?.message ||
+              `删除云端 Agent 失败（HTTP ${res.status}）`,
+          );
+        }
+      }
+      setConfirmDeleteAgentId(null);
+      await fetchAgents();
+    } catch (cause) {
+      setAgentsError(errorMessage(cause, "删除云端 Agent 失败。"));
+    } finally {
+      setAgentActingId(null);
+    }
+  }
+
+  async function handleSwitchAgent(agent: CloudAgentSummary) {
+    const requestAccountId = effectiveSelectedIdRef.current;
+    if (!cloudBridge?.switchAgent) {
+      const meta = readWorkspaceAgentMeta();
+      window.location.assign(
+        buildWorkspaceAgentHref(agent.agentId, meta?.basePath ?? "/"),
+      );
+      return;
+    }
+    setAgentActingId(agent.agentId);
+    setAgentsError("");
+    try {
+      clearStartupScopeHint();
+      writeDesktopCloudModeHint("cloud");
+      await cloudBridge.switchAgent(agent.agentId, requestAccountId ?? undefined, {
+        enterCloud: true,
+      });
+    } catch (cause) {
+      setAgentsError(errorMessage(cause, "切换云端 Agent 失败。"));
+    } finally {
+      setAgentActingId(null);
+    }
+  }
+
+  function renderAgentsSection() {
+    const agents = agentsData?.agents ?? [];
+    const quota = agentsData?.quota ?? null;
+    const maxCreatedAgents = quota?.maxAgents ?? 1;
+    const usedCreatedAgents =
+      quota?.usedCreatedAgents ??
+      agents.filter((a) => a.sourceKind !== "local_imported").length;
+    const maxImportedAgents =
+      quota?.maxImportedAgents ?? (maxCreatedAgents > 0 ? 1 : 0);
+    const usedImportedAgents =
+      quota?.usedImportedAgents ??
+      agents.filter((a) => a.sourceKind === "local_imported").length;
+    const canCreateBlankAgent = usedCreatedAgents < maxCreatedAgents;
+    const hasFreeImportSlot =
+      maxImportedAgents > 0 && usedImportedAgents < maxImportedAgents;
+    const meta = readWorkspaceAgentMeta();
+    const basePath = meta?.basePath ?? "/";
+    const activeAgentId = cloudBridge
+      ? (selectedEntry?.activeAgentId ??
+          agentsData?.activeAgentId ??
+          selectedEntry?.account.workspaceAgentId ??
+          agentsData?.defaultAgentId ??
+          null)
+      : (meta?.agentId ??
+          webAccount?.workspaceAgentId ??
+          agentsData?.defaultAgentId ??
+          null);
+
+    return (
+      <>
+        <Separator className="my-3" />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="settings-subheading m-0">我的 Agents</h3>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {cloudBridge && onOpenLocalUpload && !hasFreeImportSlot && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy || Boolean(agentActingId)}
+                onClick={onOpenLocalUpload}
+              >
+                <Upload size={13} className="mr-1" aria-hidden="true" />
+                更新本机 Agent
+              </Button>
+            )}
+            {canCreateBlankAgent && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || Boolean(agentActingId)}
+                title="新建空白云端 Agent"
+                onClick={() => {
+                  setAgentsError("");
+                  setCreatingAgentOpen((prev) => !prev);
+                }}
+              >
+                <Plus size={13} className="mr-1" aria-hidden="true" />
+                新建空白 Agent
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || agentsLoading}
+              onClick={() => void fetchAgents()}
+            >
+              <RefreshCw
+                size={13}
+                className={agentsLoading ? "mr-1 animate-spin" : "mr-1"}
+                aria-hidden="true"
+              />
+              刷新
+            </Button>
+          </div>
+        </div>
+
+        {creatingAgentOpen && canCreateBlankAgent && (
+          <form
+            className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/30 p-2.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleCreateBlankAgent();
+            }}
+          >
+            <Input
+              aria-label="新建云端 Agent 名称"
+              value={newAgentTitle}
+              onChange={(event) => setNewAgentTitle(event.target.value)}
+              placeholder="输入新 Agent 名称…"
+              disabled={agentActingId === "create"}
+              className="h-8 max-w-[240px]"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="primary"
+              disabled={!newAgentTitle.trim() || agentActingId === "create"}
+            >
+              {agentActingId === "create" ? "创建中…" : "确认创建"}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={agentActingId === "create"}
+              onClick={() => {
+                setCreatingAgentOpen(false);
+                setNewAgentTitle("");
+              }}
+            >
+              取消
+            </Button>
+          </form>
+        )}
+
+        {agentsError && <FieldError className="mt-2">{agentsError}</FieldError>}
+
+        {agentsLoading && !agentsData ? (
+          <p className="settings-note">正在读取云端 Agent 列表…</p>
+        ) : agents.length === 0 ? (
+          <p className="settings-note">暂无云端 Agent。</p>
+        ) : (
+          <ul className="mt-2 space-y-2" aria-label="我的云端 Agents">
+            {agents.map((agent) => {
+              const isCurrent = agent.agentId === activeAgentId;
+              const isDefault = Boolean(
+                agent.isDefault || agent.agentId === agentsData?.defaultAgentId,
+              );
+              const isEditing = editingAgentId === agent.agentId;
+              const isConfirmingDelete = confirmDeleteAgentId === agent.agentId;
+              const acting = agentActingId === agent.agentId;
+              const webHref = buildWorkspaceAgentHref(agent.agentId, basePath);
+              const canDelete = agents.length > 1;
+              return (
+                <li
+                  key={agent.agentId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    {isEditing ? (
+                      <form
+                        className="flex flex-wrap items-center gap-1.5"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void handleRenameAgent(agent);
+                        }}
+                      >
+                        <Input
+                          aria-label={`重命名 ${agent.title || agent.agentId}`}
+                          value={editingAgentTitle}
+                          onChange={(event) =>
+                            setEditingAgentTitle(event.target.value)
+                          }
+                          disabled={acting}
+                          className="h-7 max-w-[200px] text-xs"
+                        />
+                        <Button
+                          type="submit"
+                          size="sm"
+                          variant="primary"
+                          disabled={acting || !editingAgentTitle.trim()}
+                        >
+                          保存
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={acting}
+                          onClick={() => {
+                            setEditingAgentId(null);
+                            setEditingAgentTitle("");
+                          }}
+                        >
+                          <X size={13} aria-hidden="true" />
+                        </Button>
+                      </form>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Bot
+                          size={14}
+                          className="text-muted-foreground shrink-0"
+                          aria-hidden="true"
+                        />
+                        <strong className="text-sm text-foreground">
+                          {agent.title || agent.agentId}
+                        </strong>
+                        {isCurrent && <Badge variant="accent">当前使用</Badge>}
+                        {isDefault && <Badge variant="outline">默认</Badge>}
+                        <Badge variant="outline">
+                          {agent.sourceKind === "local_imported"
+                            ? "本机迁入"
+                            : "云端"}
+                        </Badge>
+                      </div>
+                    )}
+                    <div className="font-mono text-[11px] text-muted-foreground break-all">
+                      {agent.agentId}
+                      {agent.region ? ` · ${agent.region}` : ""}
+                      {agent.status ? ` · ${agent.status}` : ""}
+                    </div>
+                  </div>
+
+                  {!isConfirmingDelete ? (
+                    <div className="flex flex-wrap items-center gap-1 shrink-0">
+                      {!isCurrent && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy || Boolean(agentActingId)}
+                          onClick={() => void handleSwitchAgent(agent)}
+                        >
+                          切换使用
+                        </Button>
+                      )}
+                      {isWebCloudWorkspace && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title="在新标签页打开"
+                          onClick={() => {
+                            window.open(
+                              webHref,
+                              "_blank",
+                              "noopener,noreferrer",
+                            );
+                          }}
+                        >
+                          <ExternalLink
+                            size={13}
+                            className="mr-1"
+                            aria-hidden="true"
+                          />
+                          新标签页
+                        </Button>
+                      )}
+                      {!isDefault && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy || Boolean(agentActingId)}
+                          onClick={() => void handleSetDefaultAgent(agent)}
+                        >
+                          <Star
+                            size={13}
+                            className="mr-1"
+                            aria-hidden="true"
+                          />
+                          设为默认
+                        </Button>
+                      )}
+                      {!isEditing && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy || Boolean(agentActingId)}
+                          onClick={() => {
+                            setEditingAgentId(agent.agentId);
+                            setEditingAgentTitle(agent.title || "");
+                          }}
+                        >
+                          <Pencil
+                            size={13}
+                            className="mr-1"
+                            aria-hidden="true"
+                          />
+                          重命名
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy || Boolean(agentActingId) || !canDelete}
+                        title={
+                          canDelete
+                            ? "删除此云端 Agent"
+                            : "至少保留一个云端 Agent"
+                        }
+                        onClick={() => setConfirmDeleteAgentId(agent.agentId)}
+                      >
+                        <Trash2
+                          size={13}
+                          className="mr-1"
+                          aria-hidden="true"
+                        />
+                        删除
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={acting}
+                        onClick={() => setConfirmDeleteAgentId(null)}
+                      >
+                        取消
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        disabled={acting}
+                        onClick={() => void handleDeleteAgent(agent)}
+                      >
+                        {acting ? "删除中…" : "确认删除"}
+                      </Button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {cloudBridge && onOpenLocalUpload && hasFreeImportSlot && agentsData && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-border bg-muted/20 px-3.5 py-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Laptop
+                size={16}
+                className="shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <div className="min-w-0 space-y-0.5 text-xs">
+                <div className="font-medium text-foreground">
+                  把本机 Agent 也带上云
+                </div>
+                <p className="text-muted-foreground">
+                  免费保留 1 个独立席位，与当前云端并存、互不覆盖。
+                </p>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy || Boolean(agentActingId)}
+              onClick={onOpenLocalUpload}
+            >
+              <Upload size={13} className="mr-1" aria-hidden="true" />
+              上传本机 Agent
+            </Button>
+          </div>
+        )}
+      </>
+    );
   }
 
   function renderCloudNodesSection() {
@@ -678,8 +1306,9 @@ export function CloudWorkspaceSettings({
             </div>
           )}
           <p className="settings-note">
-            查看当前账号下的云端沙盒和已接入设备。
+            查看和管理当前账号下的多个云端 Agent 与已接入执行设备。
           </p>
+          {renderAgentsSection()}
           {renderCloudNodesSection()}
         </section>
       );
@@ -1288,6 +1917,8 @@ export function CloudWorkspaceSettings({
                     )}
                   </>
                 )}
+
+                {renderAgentsSection()}
 
                 {renderCloudNodesSection()}
               </>

@@ -125,12 +125,14 @@ export function setCloudSandboxAutoEnableSuppressed(
   } catch {}
 }
 
+import { scopeCloudFetch } from "./cloud-workspace-agent.js";
+
 async function readCloudJson<T>(
   url: string,
   init?: RequestInit,
   fallback = "请求失败，请稍后重试。",
 ): Promise<T> {
-  const res = await fetch(url, {
+  const res = await scopeCloudFetch(url, {
     credentials: "same-origin",
     ...init,
     headers: {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getDocument, type PDFDocumentProxy } from "pdfjs-dist";
 import { PdfPage } from "./PdfReader.js";
 import { retainReaderPdfDocument } from "./cache/workspace-caches.js";
+import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
 
 /** Lazy: the PDF engine does not increase the normal conversation startup cost. */
 export default function ReaderPdf({
@@ -21,7 +22,7 @@ export default function ReaderPdf({
   line?: number;
   zoom?: number;
 }) {
-  const docUrl = url ?? `/api/assets/${assetId}`;
+  const docUrl = url ? scopeCloudApiUrl(url) : scopeCloudApiUrl(`/api/assets/${assetId}`);
   const key = JSON.stringify([bookKey, docUrl]);
   const [loaded, setLoaded] = useState<{
     key: string;

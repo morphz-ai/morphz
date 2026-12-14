@@ -5,6 +5,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
 import {
   Film,
   MoreHorizontal,
@@ -1227,7 +1228,7 @@ function SandboxApplication({
       title={`${manifest.title}应用界面`}
       sandbox="allow-scripts"
       allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"
-      src={`/api/application-view/${encodeURIComponent(`${manifest.id}@${manifest.version}`)}`}
+      src={scopeCloudApiUrl(`/api/application-view/${encodeURIComponent(`${manifest.id}@${manifest.version}`)}`)}
       onLoad={surfaceLoaded}
       onError={() => onNotice("应用界面未能加载，已保存的内容仍保留。")}
     />

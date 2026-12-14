@@ -75,6 +75,7 @@ export function SettingsDialog({
   onClose,
   profile,
   onAddExecutionNode,
+  onOpenLocalUpload,
   onPreviewWelcome,
   onStartTour,
   composerPreferences,
@@ -89,6 +90,7 @@ export function SettingsDialog({
   onClose: () => void;
   profile?: ProfileController;
   onAddExecutionNode?: () => void;
+  onOpenLocalUpload?: () => void;
   onPreviewWelcome?: () => void;
   onStartTour?: () => void;
   composerPreferences?: ComposerPreferences;
@@ -132,7 +134,7 @@ export function SettingsDialog({
       ? [
           {
             id: "cloud" as const,
-            label: window.morphzDesktop?.cloud ? "云端账号" : "执行节点",
+            label: window.morphzDesktop?.cloud ? "云端账号" : "云端工作空间",
             icon: Cloud,
           },
         ]
@@ -591,6 +593,14 @@ export function SettingsDialog({
                   client={client}
                   onBusy={setCloudBusy}
                   onAddExecutionNode={onAddExecutionNode}
+                  onOpenLocalUpload={
+                    onOpenLocalUpload
+                      ? () => {
+                          onClose();
+                          onOpenLocalUpload();
+                        }
+                      : undefined
+                  }
                 />
               </div>
             )}

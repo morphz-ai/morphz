@@ -733,3 +733,112 @@ test("Desktop cloud navigation does not stop the owned local Runtime; quit still
   assert.doesNotMatch(activate, /managedRuntime[?.]+(?:stop|shutdown)\s*\(/);
   assert.match(source, /await host\.close\(\);\s*else await application\?\.close\(\);\s*await managedRuntime\?\.shutdown\(\);/);
 });
+
+test("CloudSessionManager 支持多 Agent 切换、持久化与 x-morphz-agent-id 请求头注入", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-desktop-multi-agent-"));
+  try {
+    const userDataDir = join(root, "userData");
+    mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    const safeStorage = createFakeSafeStorage();
+    const seenAgentHeaders: Array<string | null> = [];
+    let defaultAgentId = "u-418483";
+    const agents = [
+      { agentId: "u-418483", title: "默认云端助手", isDefault: true, status: "running" },
+      { agentId: "ag_mbp", title: "Mac 工作助手", isDefault: false, status: "stopped" },
+    ];
+
+    const fakeFetch = async (url: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      if (url === "https://morphz.ai/api/cloud/account") {
+        return Response.json({
+          user: { githubLogin: "shafreeck", githubId: 418483 },
+          inviteRequired: false,
+          workspaceAgentId: defaultAgentId,
+          defaultAgentId,
+          quota: { maxAgents: 2, activeAgents: agents.length },
+        });
+      }
+      if (url === "https://morphz.ai/api/cloud/agents" && (init?.method ?? "GET") === "GET") {
+        return Response.json({
+          agents,
+          defaultAgentId,
+          quota: { maxAgents: 2, activeAgents: agents.length },
+        });
+      }
+      if (url === "https://morphz.ai/api/cloud/agents/ag_mbp" && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body || "{}"));
+        if (body.setDefault) defaultAgentId = "ag_mbp";
+        return Response.json({ ok: true, defaultAgentId });
+      }
+      if (url === "https://morphz.ai/api/cloud/agents/ag_mbp" && init?.method === "DELETE") {
+        agents.splice(1, 1);
+        defaultAgentId = "u-418483";
+        return Response.json({ ok: true, defaultAgentId, quota: { maxAgents: 2, activeAgents: 1 } });
+      }
+      if (url === "https://morphz.ai/api/ping") {
+        seenAgentHeaders.push(headers.get("x-morphz-agent-id"));
+        return Response.json({ ok: true });
+      }
+      return Response.json({});
+    };
+
+    const manager = new CloudSessionManager({
+      userDataDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+      fetch: fakeFetch,
+    });
+    manager._upsertLoggedInAccount({
+      token: "tok-418483",
+      expiresAt: "2028-01-01T00:00:00Z",
+      account: {
+        githubLogin: "shafreeck",
+        githubId: 418483,
+        inviteRequired: false,
+        workspaceAgentId: "u-418483",
+      },
+    });
+    manager.persisted.activeAccountId = "u-418483";
+    manager._saveConfig();
+
+    await manager.refreshAccount();
+    assert.equal(manager.getActiveAgentId(), "u-418483");
+    assert.equal(manager.getState().defaultAgentId, "u-418483");
+    assert.equal(manager.getState().quota?.maxAgents, 2);
+
+    const listed = await manager.listAgents();
+    assert.equal(listed.agents.length, 2);
+
+    manager.setActiveAgentId("ag_mbp");
+    assert.equal(manager.getActiveAgentId(), "ag_mbp");
+    assert.equal(manager.getAccount()?.workspaceAgentId, "ag_mbp");
+    assert.equal(manager.getState().activeAccountId, "u-418483");
+
+    // Account ID remains u-418483 across refreshAccount even when activeAgentId / defaultAgentId is ag_mbp
+    await manager.updateAgent("ag_mbp", { setDefault: true });
+    await manager.refreshAccount();
+    assert.equal(manager.getState().accounts.length, 1);
+    assert.equal(manager.getState().activeAccountId, "u-418483");
+    assert.equal(manager.getActiveAgentId(), "ag_mbp");
+
+    const authedFetch = manager.createAuthedFetch();
+    await authedFetch("https://morphz.ai/api/ping");
+    assert.deepEqual(seenAgentHeaders, ["ag_mbp"]);
+
+    // Reload from disk preserves activeAgentId and defaultAgentId
+    const reloaded = new CloudSessionManager({
+      userDataDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+      fetch: fakeFetch,
+    });
+    assert.equal(reloaded.getActiveAgentId(), "ag_mbp");
+    assert.equal(reloaded.getState().defaultAgentId, "ag_mbp");
+
+    // Deleting currently active agent falls back to defaultAgentId
+    await reloaded.deleteAgent("ag_mbp");
+    assert.equal(reloaded.getActiveAgentId(), "u-418483");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

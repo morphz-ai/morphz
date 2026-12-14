@@ -8,6 +8,7 @@ import {
   type RenderTask,
 } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
 import {
   ChevronLeft,
   ChevronRight,
@@ -257,7 +258,7 @@ export default function PdfReader({
   const [width, setWidth] = useState(600);
   useEffect(() => {
     const task = getDocument({
-      url: "/api/assets/" + content.assetId,
+      url: scopeCloudApiUrl("/api/assets/" + content.assetId),
       cMapUrl: "/pdfjs/cmaps/",
       cMapPacked: true,
       standardFontDataUrl: "/pdfjs/standard_fonts/",

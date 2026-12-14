@@ -100,6 +100,8 @@ import {
 import type { DesktopCloudState } from "./desktop.js";
 import { DesktopCloudMenu } from "./DesktopCloudMenu.js";
 import { CloudLoginDialog } from "./CloudLoginDialog.js";
+import { WebCloudAgentMenu } from "./WebCloudAgentMenu.js";
+import { LocalAgentUploadDialog } from "./LocalAgentUploadDialog.js";
 import { useShowDesktopCloudEntry } from "./desktop-cloud-entry.js";
 import { useProfile } from "./useProfile.js";
 import { useComposerPreferences } from "./useComposerPreferences.js";
@@ -1355,6 +1357,7 @@ function WorkspaceApp({
       null,
     ),
     [addNodeDialogOpen, setAddNodeDialogOpen] = useState(false),
+    [localUploadOpen, setLocalUploadOpen] = useState(false),
     [cloudState, setCloudState] = useState<DesktopCloudState | null>(
       initialCloudState,
     ),
@@ -5363,9 +5366,20 @@ function WorkspaceApp({
             setMobileNavOpen(false);
             setSettingsSection("cloud");
           }}
+          onOpenLocalUpload={() => {
+            setMobileNavOpen(false);
+            setLocalUploadOpen(true);
+          }}
           onHide={() => setShowDesktopCloudEntry(false)}
         />
       )}
+      <WebCloudAgentMenu
+        enabled={Boolean(client.boot?.capabilities.cloudWorkspaceProjection)}
+        onOpenSettings={() => {
+          setMobileNavOpen(false);
+          setSettingsSection("cloud");
+        }}
+      />
       <AppearanceMenu
         prefs={prefs}
         onPreference={prefer}
@@ -8067,6 +8081,12 @@ function WorkspaceApp({
           prefs={prefs}
           onPreference={prefer}
           onAddExecutionNode={openAddExecutionNode}
+          onOpenLocalUpload={
+            typeof window !== "undefined" &&
+            window.morphzDesktop?.cloud?.uploadPreflight
+              ? () => setLocalUploadOpen(true)
+              : undefined
+          }
           onPreviewWelcome={
             typeof window !== "undefined" && window.morphzDesktop?.cloud
               ? () => setPreviewWelcomeOpen(true)
@@ -8104,6 +8124,10 @@ function WorkspaceApp({
         mode={isCloudWorkspaceSurface ? "cloud" : "local"}
         onClose={() => setAddNodeDialogOpen(false)}
         onNodeChanged={() => invalidateExecutionTargetsCache()}
+      />
+      <LocalAgentUploadDialog
+        open={localUploadOpen}
+        onClose={() => setLocalUploadOpen(false)}
       />
       {speech &&
         (speech.modal || dictationSlot) &&

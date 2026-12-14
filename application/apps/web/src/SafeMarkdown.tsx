@@ -9,6 +9,7 @@ import {
   type ReactNode,
   type MouseEvent,
 } from "react";
+import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
 import Markdown from "react-markdown";
 import { MarkdownTable } from "./MarkdownTable.js";
 import { MarkdownTextBlock } from "./MarkdownTextBlock.js";
@@ -583,7 +584,7 @@ function Picture({
   if (accessible && !failed)
     return (
       <img
-        src={"/api/assets/" + asset}
+        src={scopeCloudApiUrl("/api/assets/" + asset)}
         alt={alt}
         loading="lazy"
         onError={() => setFailed(true)}

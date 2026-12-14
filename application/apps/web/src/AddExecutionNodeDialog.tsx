@@ -61,6 +61,8 @@ function friendlyCloudError(cause: unknown, fallback: string): string {
   return fallback;
 }
 
+import { scopeCloudFetch } from "./cloud-workspace-agent.js";
+
 async function requestCloudEdgePairing(options: {
   expires_in_seconds: number;
 }): Promise<EdgePairingResult> {
@@ -68,7 +70,7 @@ async function requestCloudEdgePairing(options: {
   if (cloudBridge?.createEdgePairing) {
     return cloudBridge.createEdgePairing(options);
   }
-  const res = await fetch("/api/cloud/edge-pairing", {
+  const res = await scopeCloudFetch("/api/cloud/edge-pairing", {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },

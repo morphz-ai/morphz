@@ -1,5 +1,12 @@
+import { readWorkspaceAgentMeta } from "./cloud-workspace-agent.js";
+
 export const STARTUP_SCOPE_HINT_KEY = "morphz:startup-scope-hint";
 const SCOPE_ID_PATTERN = /^[0-9a-zA-Z_-]{8,64}$/;
+
+function resolveStartupScopeHintStorageKey(): string {
+  const agentId = readWorkspaceAgentMeta()?.agentId;
+  return agentId ? `${STARTUP_SCOPE_HINT_KEY}:${agentId}` : STARTUP_SCOPE_HINT_KEY;
+}
 
 export type StartupScopeHint = {
   projectId: string;
@@ -43,7 +50,7 @@ export function readStartupScopeHint(
     : localStorage,
 ): StartupScopeHint | null {
   try {
-    const raw = storage?.getItem(STARTUP_SCOPE_HINT_KEY);
+    const raw = storage?.getItem(resolveStartupScopeHintStorageKey());
     if (!raw) return null;
     const parsed = JSON.parse(raw) as {
       projectId?: unknown;
@@ -80,7 +87,7 @@ export function writeStartupScopeHint(
       isValidScopeId(scope.conversationId)
     ) {
       storage.setItem(
-        STARTUP_SCOPE_HINT_KEY,
+        resolveStartupScopeHintStorageKey(),
         JSON.stringify({
           projectId: scope.projectId,
           conversationId: scope.conversationId,
@@ -88,7 +95,7 @@ export function writeStartupScopeHint(
       );
       return;
     }
-    storage.removeItem(STARTUP_SCOPE_HINT_KEY);
+    storage.removeItem(resolveStartupScopeHintStorageKey());
   } catch {
     /* Non-critical hint storage failure never blocks workspace startup. */
   }
@@ -100,7 +107,7 @@ export function clearStartupScopeHint(
     : localStorage,
 ): void {
   try {
-    storage?.removeItem(STARTUP_SCOPE_HINT_KEY);
+    storage?.removeItem(resolveStartupScopeHintStorageKey());
   } catch {
     /* Ignore restricted storage during logout/auth fallback. */
   }

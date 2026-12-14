@@ -62,9 +62,13 @@ import {
   runtimeStatusFrameSchema,
   type RuntimeStatusFrame,
 } from "../../../packages/core/src/runtime-status-stream.js";
+import {
+  scopeCloudApiUrl,
+  scopeCloudFetch,
+} from "./cloud-workspace-agent.js";
 
 export { ApplicationRequestError as RequestError };
-const http = new HttpApplicationClient();
+const http = new HttpApplicationClient("", scopeCloudFetch);
 let identity = "disconnected",
   generation = "",
   connectionEpoch = 0,
@@ -139,7 +143,7 @@ export async function openSessionFile(
       throw new Error("文件下载凭证无效。");
     signal.throwIfAborted();
     const anchor = document.createElement("a");
-    anchor.href = "/api/session-files/download/" + file.ticket;
+    anchor.href = scopeCloudApiUrl("/api/session-files/download/" + file.ticket);
     anchor.download = "";
     anchor.rel = "noreferrer";
     document.body.appendChild(anchor);
@@ -564,7 +568,7 @@ function createWebEventSource({
     clearTimeout(retryTimer);
     retryTimer = undefined;
     stream?.close();
-    const next = new EventSource(url);
+    const next = new EventSource(scopeCloudApiUrl(url));
     stream = next;
     next.onopen = () => {
       if (closed || stream !== next) return;

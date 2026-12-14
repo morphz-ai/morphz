@@ -1,5 +1,6 @@
 import { publicationLabels } from "./content-catalog.js";
 import { CollectionSearch } from "./CollectionSearch.js";
+import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
 import {
   lazy,
   memo,
@@ -480,7 +481,9 @@ function ReadingBook({
       : "";
   const pdfUrl =
     version.content.kind === "publication" && version.content.format === "pdf"
-      ? `/api/reader/original?artifactId=${encodeURIComponent(artifact.id)}&revision=${version.revision}`
+      ? scopeCloudApiUrl(
+          `/api/reader/original?artifactId=${encodeURIComponent(artifact.id)}&revision=${version.revision}`,
+        )
       : undefined;
   const owner = client.boot!.principalId;
   const centerId = client.boot!.centerId;

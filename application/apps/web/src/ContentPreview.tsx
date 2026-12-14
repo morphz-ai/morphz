@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { Artifact } from "../../../packages/core/src/model.js";
 import { catalogExcerpt, publicationLabels } from "./content-catalog.js";
+import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
 const PdfPreview = lazy(() => import("./PdfPreview.js"));
 export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
   const root = useRef<HTMLDivElement>(null);
@@ -24,7 +25,7 @@ export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
       {c.kind === "image" ? (
         <img
           loading="lazy"
-          src={`/api/assets/${c.assetId}`}
+          src={scopeCloudApiUrl(`/api/assets/${c.assetId}`)}
           alt={c.alt || a.title}
         />
       ) : c.kind === "pdf" ||
@@ -36,7 +37,9 @@ export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
                 assetId={c.assetId}
                 url={
                   c.kind === "publication"
-                    ? `/api/reader/original?artifactId=${encodeURIComponent(a.id)}&revision=${a.revision}`
+                    ? scopeCloudApiUrl(
+                        `/api/reader/original?artifactId=${encodeURIComponent(a.id)}&revision=${a.revision}`,
+                      )
                     : undefined
                 }
               />

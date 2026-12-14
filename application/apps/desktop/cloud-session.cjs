@@ -105,11 +105,11 @@ function defaultAccountSnapshot(raw) {
 
 function canonicalAccountId(account) {
   if (!account) return null;
-  if (typeof account.workspaceAgentId === "string" && account.workspaceAgentId) {
-    return account.workspaceAgentId;
-  }
   if (typeof account.githubId === "number" && Number.isFinite(account.githubId)) {
     return `u-${account.githubId}`;
+  }
+  if (typeof account.workspaceAgentId === "string" && account.workspaceAgentId) {
+    return account.workspaceAgentId;
   }
   return null;
 }
@@ -263,6 +263,9 @@ class CloudSessionManager {
     this.accounts.push({
       id: LEGACY_ACCOUNT_ID,
       account: null,
+      activeAgentId: null,
+      defaultAgentId: null,
+      quota: null,
       token: nextToken,
       tokenStorage: null,
       encryptedToken: null,
@@ -294,6 +297,21 @@ class CloudSessionManager {
         ? rawEntry.expiresAt
         : null;
     const edge = this._sanitizeEdgeConfig(rawEntry.edge);
+    const activeAgentId =
+      typeof rawEntry.activeAgentId === "string" && rawEntry.activeAgentId.trim()
+        ? rawEntry.activeAgentId.trim()
+        : (account?.workspaceAgentId ?? id ?? null);
+    const defaultAgentId =
+      typeof rawEntry.defaultAgentId === "string" && rawEntry.defaultAgentId.trim()
+        ? rawEntry.defaultAgentId.trim()
+        : (account?.workspaceAgentId ?? id ?? null);
+    const quota =
+      rawEntry.quota && typeof rawEntry.quota === "object"
+        ? { ...rawEntry.quota }
+        : null;
+    if (account && activeAgentId) {
+      account.workspaceAgentId = activeAgentId;
+    }
     const decrypted = this._decryptToken({ tokenStorage, encryptedToken });
     if (!decrypted) {
       return { expiredOrFailed: Boolean(encryptedToken), id };
@@ -307,6 +325,9 @@ class CloudSessionManager {
       entry: {
         id,
         account,
+        activeAgentId,
+        defaultAgentId,
+        quota,
         token: decrypted,
         tokenStorage,
         encryptedToken,
@@ -510,6 +531,9 @@ class CloudSessionManager {
       serializedAccounts.push({
         id: entry.id,
         account: entry.account,
+        activeAgentId: entry.activeAgentId ?? entry.account?.workspaceAgentId ?? entry.id,
+        defaultAgentId: entry.defaultAgentId ?? entry.account?.workspaceAgentId ?? entry.id,
+        quota: entry.quota ?? null,
         tokenStorage: enc.tokenStorage,
         encryptedToken: enc.encryptedToken,
         expiresAt: entry.expiresAt ?? null,
@@ -731,6 +755,10 @@ class CloudSessionManager {
       .map((entry) => ({
         id: entry.id,
         account: { ...entry.account },
+        activeAgentId: this.getActiveAgentId(entry.id),
+        defaultAgentId:
+          entry.defaultAgentId ?? entry.account?.workspaceAgentId ?? entry.id,
+        quota: entry.quota ? { ...entry.quota } : null,
         expiresAt: entry.expiresAt ?? null,
         edge: { ...entry.edge },
       }));
@@ -739,6 +767,11 @@ class CloudSessionManager {
       lockedToArgs: this.lockedToArgs,
       hasSession: Boolean(active?.token),
       activeAccountId: active?.id ?? null,
+      activeAgentId: active ? this.getActiveAgentId(active.id) : null,
+      defaultAgentId: active
+        ? (active.defaultAgentId ?? active.account?.workspaceAgentId ?? active.id)
+        : null,
+      quota: active?.quota ? { ...active.quota } : null,
       welcomeCompleted: this.persisted.welcomeCompleted !== false,
       tourCompleted: this.persisted.tourCompleted !== false,
       workspaceOrigin: this.workspaceOrigin,
@@ -751,8 +784,12 @@ class CloudSessionManager {
     };
   }
 
-  createAuthedFetch(baseFetch = this.fetchImpl, accountId = null) {
+  createAuthedFetch(baseFetch = this.fetchImpl, accountId = null, options = {}) {
     const pinnedId = typeof accountId === "string" && accountId ? accountId : null;
+    const pinnedAgentId =
+      typeof options?.agentId === "string" && options.agentId.trim()
+        ? options.agentId.trim()
+        : null;
     return async (input, init = {}) => {
       const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       let targetOrigin = "";
@@ -777,6 +814,10 @@ class CloudSessionManager {
       );
       if (!headers.has("authorization")) {
         headers.set("authorization", `Bearer ${token}`);
+      }
+      const activeAgentId = pinnedAgentId ?? this.getActiveAgentId(targetId);
+      if (activeAgentId && !headers.has("x-morphz-agent-id")) {
+        headers.set("x-morphz-agent-id", activeAgentId);
       }
       const res = await baseFetch(input, {
         ...init,
@@ -904,23 +945,45 @@ class CloudSessionManager {
     if (!githubLogin || !Number.isFinite(githubId)) {
       throw new Error("云端账号响应格式无效。");
     }
-    const canonicalId =
-      typeof data.workspaceAgentId === "string" && data.workspaceAgentId
-        ? data.workspaceAgentId
-        : `u-${githubId}`;
+    const canonicalId = `u-${githubId}`;
+    const defaultAgentId =
+      typeof data.defaultAgentId === "string" && data.defaultAgentId
+        ? data.defaultAgentId
+        : typeof data.workspaceAgentId === "string" && data.workspaceAgentId
+          ? data.workspaceAgentId
+          : canonicalId;
+    const resolvedActiveAgentId =
+      (typeof latestEntry.activeAgentId === "string" && latestEntry.activeAgentId) ||
+      (typeof data.workspaceAgentId === "string" && data.workspaceAgentId) ||
+      defaultAgentId;
+    const resolvedQuota =
+      data.quota && typeof data.quota === "object"
+        ? { ...data.quota }
+        : (latestEntry.quota ?? null);
     const accountSnap = {
       githubLogin,
       githubId,
       inviteRequired: Boolean(data.inviteRequired),
-      workspaceAgentId: canonicalId,
+      workspaceAgentId: resolvedActiveAgentId,
     };
 
     if (latestEntry.id === canonicalId) {
       latestEntry.account = accountSnap;
+      latestEntry.activeAgentId = resolvedActiveAgentId;
+      latestEntry.defaultAgentId = defaultAgentId;
+      latestEntry.quota = resolvedQuota;
     } else {
       const duplicate = this._findEntry(canonicalId);
       if (duplicate) {
         duplicate.account = accountSnap;
+        duplicate.activeAgentId =
+          (typeof duplicate.activeAgentId === "string" && duplicate.activeAgentId) ||
+          resolvedActiveAgentId;
+        if (duplicate.account) {
+          duplicate.account.workspaceAgentId = duplicate.activeAgentId;
+        }
+        duplicate.defaultAgentId = defaultAgentId;
+        duplicate.quota = resolvedQuota;
         duplicate.token = latestEntry.token;
         duplicate.tokenStorage = latestEntry.tokenStorage;
         duplicate.encryptedToken = latestEntry.encryptedToken;
@@ -929,6 +992,9 @@ class CloudSessionManager {
       } else {
         latestEntry.id = canonicalId;
         latestEntry.account = accountSnap;
+        latestEntry.activeAgentId = resolvedActiveAgentId;
+        latestEntry.defaultAgentId = defaultAgentId;
+        latestEntry.quota = resolvedQuota;
       }
       if (this.persisted.activeAccountId === targetId) {
         this.persisted.activeAccountId = canonicalId;
@@ -1022,7 +1088,12 @@ class CloudSessionManager {
       existing.encryptedToken = null;
       existing.expiresAt = expiresAt;
       if (account) {
-        existing.account = account;
+        const preservedActive =
+          typeof existing.activeAgentId === "string" && existing.activeAgentId
+            ? existing.activeAgentId
+            : (account.workspaceAgentId ?? canonicalId);
+        existing.activeAgentId = preservedActive;
+        existing.account = { ...account, workspaceAgentId: preservedActive };
       }
       this._refresh401Promises.delete(existing.id);
       this._last401RefreshAtById.delete(existing.id);
@@ -1031,9 +1102,13 @@ class CloudSessionManager {
     if (this.accounts.length >= MAX_ACCOUNTS) {
       throw new Error(`最多支持同时登录 ${MAX_ACCOUNTS} 个云端账号。`);
     }
+    const initialAgentId = account?.workspaceAgentId ?? canonicalId;
     const entry = {
       id: canonicalId,
       account,
+      activeAgentId: initialAgentId,
+      defaultAgentId: initialAgentId,
+      quota: null,
       token,
       tokenStorage: null,
       encryptedToken: null,
@@ -1183,6 +1258,230 @@ class CloudSessionManager {
       return this._emit();
     }
     return this.getState();
+  }
+
+  getActiveAgentId(accountId = null) {
+    const entry = this._resolveEntry(accountId);
+    if (!entry) return null;
+    return (
+      (typeof entry.activeAgentId === "string" && entry.activeAgentId.trim()) ||
+      (typeof entry.account?.workspaceAgentId === "string" && entry.account.workspaceAgentId.trim()) ||
+      (typeof entry.defaultAgentId === "string" && entry.defaultAgentId.trim()) ||
+      entry.id ||
+      null
+    );
+  }
+
+  setActiveAgentId(agentId, accountId = null, edgeState = null) {
+    const normalized = typeof agentId === "string" ? agentId.trim() : "";
+    if (!normalized) {
+      throw new Error("无效的云端智能体 ID。");
+    }
+    const entry = this._resolveEntry(accountId);
+    if (!entry || !entry.token) {
+      throw new Error("请先登录云端账号。");
+    }
+    entry.activeAgentId = normalized;
+    if (entry.account) {
+      entry.account = { ...entry.account, workspaceAgentId: normalized };
+    }
+    this._saveConfig();
+    const resolvedEdge = entry.id === this.getActiveAccountId() ? edgeState : null;
+    return this._emit(resolvedEdge);
+  }
+
+  _requireAuthedEntry(accountId = null) {
+    const explicitId = typeof accountId === "string" && accountId ? accountId : null;
+    const targetId = explicitId ?? this.getActiveAccountId();
+    const entry = targetId ? this._findEntry(targetId) : null;
+    if (!targetId || !entry || !entry.token) {
+      throw new Error("请先登录云端账号。");
+    }
+    return {
+      targetId,
+      entry,
+      authedFetch: this.createAuthedFetch(this.fetchImpl, targetId),
+    };
+  }
+
+  async _readJsonError(res, fallbackMessage) {
+    const payload = await res.json().catch(() => ({}));
+    const msg = payload?.error?.message || fallbackMessage;
+    const err = new Error(msg);
+    err.code = payload?.error?.code || undefined;
+    err.status = res.status;
+    return err;
+  }
+
+  async listAgents(options = {}, accountId = null) {
+    const { targetId, entry, authedFetch } = this._requireAuthedEntry(accountId);
+    const includeArchived = Boolean(options?.includeArchived);
+    const qs = includeArchived ? "?includeArchived=true" : "";
+    const res = await authedFetch(`${this.workspaceOrigin}/api/cloud/agents${qs}`, {
+      method: "GET",
+      credentials: "omit",
+      redirect: "error",
+    });
+    if (!res.ok) {
+      throw await this._readJsonError(res, `获取云端智能体列表失败（HTTP ${res.status}）`);
+    }
+    const data = await res.json();
+    const agents = Array.isArray(data?.agents) ? data.agents : [];
+    let dirty = false;
+    if (typeof data?.defaultAgentId === "string" && data.defaultAgentId && entry.defaultAgentId !== data.defaultAgentId) {
+      entry.defaultAgentId = data.defaultAgentId;
+      dirty = true;
+    }
+    if (data?.quota && typeof data.quota === "object") {
+      entry.quota = { ...data.quota };
+      dirty = true;
+    }
+    const currentActive = this.getActiveAgentId(targetId);
+    if (
+      agents.length > 0 &&
+      currentActive &&
+      !agents.some((item) => item && item.agentId === currentActive)
+    ) {
+      const fallbackId =
+        (typeof data?.defaultAgentId === "string" &&
+          agents.some((item) => item && item.agentId === data.defaultAgentId) &&
+          data.defaultAgentId) ||
+        agents[0].agentId;
+      if (fallbackId) {
+        entry.activeAgentId = fallbackId;
+        if (entry.account) {
+          entry.account = { ...entry.account, workspaceAgentId: fallbackId };
+        }
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      this._saveConfig();
+      this._emit(targetId === this.getActiveAccountId() ? (this.getEdgeState?.() ?? null) : null);
+    }
+    return {
+      agents,
+      defaultAgentId: entry.defaultAgentId ?? data?.defaultAgentId ?? null,
+      activeAgentId: this.getActiveAgentId(targetId),
+      quota: entry.quota ? { ...entry.quota } : (data?.quota ?? null),
+    };
+  }
+
+  async createAgent(input = {}, accountId = null) {
+    const { targetId, entry, authedFetch } = this._requireAuthedEntry(accountId);
+    const body = {};
+    if (typeof input?.title === "string" && input.title.trim()) {
+      body.title = input.title.trim();
+    }
+    if (typeof input?.customAgentId === "string" && input.customAgentId.trim()) {
+      body.customAgentId = input.customAgentId.trim();
+    }
+    if (typeof input?.provider === "string" && input.provider.trim()) {
+      body.provider = input.provider.trim();
+    }
+    if (typeof input?.region === "string" && input.region.trim()) {
+      body.region = input.region.trim();
+    }
+    if (typeof input?.spec === "string" && input.spec.trim()) {
+      body.spec = input.spec.trim();
+    }
+    const res = await authedFetch(`${this.workspaceOrigin}/api/cloud/agents`, {
+      method: "POST",
+      credentials: "omit",
+      redirect: "error",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      throw await this._readJsonError(res, `创建云端智能体失败（HTTP ${res.status}）`);
+    }
+    const data = await res.json();
+    if (data?.quota && typeof data.quota === "object") {
+      entry.quota = { ...data.quota };
+      this._saveConfig();
+      this._emit(targetId === this.getActiveAccountId() ? (this.getEdgeState?.() ?? null) : null);
+    }
+    return data;
+  }
+
+  async updateAgent(agentId, patch = {}, accountId = null) {
+    const normalized = typeof agentId === "string" ? agentId.trim() : "";
+    if (!normalized) {
+      throw new Error("无效的云端智能体 ID。");
+    }
+    const { targetId, entry, authedFetch } = this._requireAuthedEntry(accountId);
+    const body = {};
+    if (typeof patch?.title === "string") {
+      body.title = patch.title.trim();
+    }
+    if (typeof patch?.setDefault === "boolean") {
+      body.setDefault = patch.setDefault;
+    }
+    if (typeof patch?.archived === "boolean") {
+      body.archived = patch.archived;
+    }
+    const res = await authedFetch(
+      `${this.workspaceOrigin}/api/cloud/agents/${encodeURIComponent(normalized)}`,
+      {
+        method: "PATCH",
+        credentials: "omit",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    );
+    if (!res.ok) {
+      throw await this._readJsonError(res, `更新云端智能体失败（HTTP ${res.status}）`);
+    }
+    const data = await res.json();
+    if (patch?.setDefault === true) {
+      entry.defaultAgentId = normalized;
+      this._saveConfig();
+      this._emit(targetId === this.getActiveAccountId() ? (this.getEdgeState?.() ?? null) : null);
+    }
+    return data;
+  }
+
+  async deleteAgent(agentId, accountId = null) {
+    const normalized = typeof agentId === "string" ? agentId.trim() : "";
+    if (!normalized) {
+      throw new Error("无效的云端智能体 ID。");
+    }
+    const { targetId, entry, authedFetch } = this._requireAuthedEntry(accountId);
+    const res = await authedFetch(
+      `${this.workspaceOrigin}/api/cloud/agents/${encodeURIComponent(normalized)}`,
+      {
+        method: "DELETE",
+        credentials: "omit",
+        redirect: "error",
+      },
+    );
+    if (!res.ok) {
+      throw await this._readJsonError(res, `删除云端智能体失败（HTTP ${res.status}）`);
+    }
+    const data = await res.json();
+    let dirty = false;
+    if (typeof data?.defaultAgentId === "string" && data.defaultAgentId) {
+      entry.defaultAgentId = data.defaultAgentId;
+      dirty = true;
+    }
+    if (data?.quota && typeof data.quota === "object") {
+      entry.quota = { ...data.quota };
+      dirty = true;
+    }
+    if (entry.activeAgentId === normalized) {
+      const nextActive = data?.defaultAgentId ?? entry.defaultAgentId ?? entry.id;
+      entry.activeAgentId = nextActive;
+      if (entry.account) {
+        entry.account = { ...entry.account, workspaceAgentId: nextActive };
+      }
+      dirty = true;
+    }
+    if (dirty) {
+      this._saveConfig();
+      this._emit(targetId === this.getActiveAccountId() ? (this.getEdgeState?.() ?? null) : null);
+    }
+    return data;
   }
 
   async redeemInvite(code, accountId = null) {

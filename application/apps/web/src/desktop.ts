@@ -285,6 +285,48 @@ declare global {
           accountId?: string,
         ): Promise<DesktopCloudState>;
         switchAccount?(accountId: string): Promise<DesktopCloudState>;
+        listAgents?(
+          options?: { includeArchived?: boolean },
+          accountId?: string,
+        ): Promise<CloudAgentListResponse>;
+        createAgent?(
+          input?: {
+            title?: string;
+            customAgentId?: string;
+            provider?: string;
+            region?: string;
+            spec?: string;
+          },
+          accountId?: string,
+        ): Promise<{ agent: CloudAgentSummary; quota?: CloudAgentQuota | null }>;
+        updateAgent?(
+          agentId: string,
+          patch: { title?: string; setDefault?: boolean; archived?: boolean },
+          accountId?: string,
+        ): Promise<{ ok?: boolean; agent?: CloudAgentSummary; defaultAgentId?: string }>;
+        deleteAgent?(
+          agentId: string,
+          accountId?: string,
+        ): Promise<{ ok?: boolean; deletedAgentId?: string; defaultAgentId?: string; quota?: CloudAgentQuota | null }>;
+        switchAgent?(
+          agentId: string,
+          accountId?: string | null,
+          options?: { reload?: boolean; enterCloud?: boolean },
+        ): Promise<DesktopCloudState>;
+        uploadPreflight?(): Promise<LocalAgentUploadPreflight>;
+        uploadState?(): Promise<LocalAgentUploadState>;
+        onUploadState?(callback: (state: LocalAgentUploadState) => void): () => void;
+        startLocalUpload?(options?: {
+          mode?: "create" | "overwrite";
+          targetAgentId?: string | null;
+          title?: string;
+          provider?: string;
+          region?: string;
+          includeModelConfig?: boolean;
+          includeChannels?: boolean;
+          accountId?: string | null;
+        }): Promise<LocalAgentUploadState>;
+        cancelLocalUpload?(): Promise<LocalAgentUploadState>;
         completeWelcome?(choice: "local" | "cloud"): Promise<DesktopCloudState>;
         setTourCompleted?(completed: boolean): Promise<DesktopCloudState>;
         setEdgeEnabled(
@@ -434,9 +476,105 @@ export type DesktopCloudAccountInfo = {
   workspaceAgentId: string;
 };
 
+export type CloudAgentQuota = {
+  maxAgents: number;
+  usedAgents: number;
+  usedCreatedAgents?: number;
+  maxImportedAgents?: number;
+  usedImportedAgents?: number;
+  maxSandboxes?: number;
+  sandboxEnabled?: boolean;
+  allowedSandboxInstanceTypes?: string[];
+};
+
+export type CloudAgentSummary = {
+  agentId: string;
+  title: string;
+  provider?: string;
+  region?: string;
+  spec?: string;
+  status?: string;
+  sourceKind?: "cloud_created" | "local_imported" | string;
+  isDefault?: boolean;
+  archived?: boolean;
+  archivedAt?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  cellNamespace?: string | null;
+};
+
+export type CloudAgentListResponse = {
+  agents: CloudAgentSummary[];
+  defaultAgentId: string | null;
+  activeAgentId?: string | null;
+  quota: CloudAgentQuota | null;
+};
+
+export type LocalAgentUploadPreflight = {
+  available: boolean;
+  unavailableReason: string | null;
+  dataDir: string;
+  centerDir: string;
+  runtimeDir: string;
+  defaultTitle: string;
+  breakdown: {
+    conversationsAndMemoryBytes: number;
+    documentsAndWorkspaceBytes: number;
+    attachmentsBytes: number;
+    modelConfigBytes: number;
+    channelsBytes: number;
+    totalRawBytes: number;
+    estimatedArchiveBytes: number;
+  };
+  hasModelConfig: boolean;
+  hasChannels: boolean;
+  activeChannelCount: number;
+  activeChannels: string[];
+  schemaInfo: {
+    namespace: string | null;
+    ownerPrincipalId: string | null;
+    identityMode: string | null;
+    runtimeMaxMigration: string | null;
+    platformSchemaVersion: number;
+  } | null;
+};
+
+export type LocalAgentUploadState = {
+  uploading: boolean;
+  uploadId: string | null;
+  agentId: string | null;
+  mode: "create" | "overwrite" | null;
+  title: string | null;
+  stage:
+    | "idle"
+    | "snapshotting"
+    | "compressing"
+    | "preparing"
+    | "uploading_parts"
+    | "committing"
+    | "restoring"
+    | "booting"
+    | "ready"
+    | "failed"
+    | "aborted"
+    | string;
+  progressPct: number;
+  uploadedBytes: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+  etaSeconds: number | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  rolledBack: boolean;
+  agent: CloudAgentSummary | null;
+};
+
 export type DesktopCloudAccountSummary = {
   id: string;
   account: DesktopCloudAccountInfo;
+  activeAgentId?: string | null;
+  defaultAgentId?: string | null;
+  quota?: CloudAgentQuota | null;
   expiresAt: string | null;
   edge: DesktopCloudEdgeConfig;
 };
@@ -446,6 +584,9 @@ export type DesktopCloudState = {
   lockedToArgs: boolean;
   hasSession: boolean;
   activeAccountId?: string | null;
+  activeAgentId?: string | null;
+  defaultAgentId?: string | null;
+  quota?: CloudAgentQuota | null;
   welcomeCompleted?: boolean;
   tourCompleted?: boolean;
   workspaceOrigin: string;

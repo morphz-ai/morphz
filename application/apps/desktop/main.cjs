@@ -24,7 +24,7 @@ const {
   ClipboardItem,
   safeStorage,
 } = require("electron");
-const { join, isAbsolute, resolve } = require("node:path");
+const { dirname, join, isAbsolute, resolve } = require("node:path");
 const { tmpdir } = require("node:os");
 const { lstatSync, writeFileSync } = require("node:fs");
 const {
@@ -60,6 +60,7 @@ const { registerDesktopShutdown } = require("./shutdown.cjs");
 const { prepareNativeQuitGuard } = require("./native-quit-guard.cjs");
 const { CloudSessionManager } = require("./cloud-session.cjs");
 const { CloudEdgeManager } = require("./cloud-edge-manager.cjs");
+const { LocalAgentUploadManager } = require("./local-agent-uploader.cjs");
 const {
   LocalEdgeRelayManager,
   buildLocalEdgeServerUrl,
@@ -132,6 +133,7 @@ else {
   let connection;
   let cloudSession;
   let cloudEdgeManager;
+  let localAgentUploader;
   let localEdgeRelay;
   let managedRuntime;
   let preferences;
@@ -639,6 +641,21 @@ else {
           bypassCustomProtocolHandlers: true,
         });
 
+      const pushUploadState = (snapshot) => {
+        if (!window || window.isDestroyed()) return;
+        try {
+          if (!trustedMainURL(window.webContents.getURL(), uiURL)) return;
+          window.webContents.send("cloud:upload-changed", snapshot);
+        } catch {}
+      };
+      localAgentUploader = new LocalAgentUploadManager({
+        dataDir: localDirectory || dirname(profilePath),
+        cloudSession,
+        fetchImpl: cloudFetch,
+        directFetch: cloudFetch,
+        onStateChanged: (snapshot) => pushUploadState(snapshot),
+      });
+
       const clearWorkspaceOriginCookies = async (origin) => {
         if (!origin || !appSession?.cookies) return;
         try {
@@ -791,6 +808,60 @@ else {
             }
           }
         });
+
+      const switchCloudAgent = async (
+        agentId,
+        accountId = null,
+        { reload = true, enterCloud = false } = {},
+      ) => {
+        const targetAccountId =
+          typeof accountId === "string" && accountId.trim()
+            ? accountId.trim()
+            : cloudSession.getActiveAccountId();
+        cloudSession.setActiveAgentId(
+          agentId,
+          targetAccountId,
+          cloudEdgeManager.getEdgeState(),
+        );
+        const isViewingTargetCloud =
+          connection?.mode === "cloud" &&
+          activeCloudAccountId === targetAccountId;
+        if (!isViewingTargetCloud && enterCloud) {
+          await activateMode("cloud", {
+            reload,
+            accountId: targetAccountId,
+          });
+          return cloudSession.getState(cloudEdgeManager.getEdgeState());
+        }
+        if (isViewingTargetCloud) {
+          await runModeSwitch(async () => {
+            browser?.close();
+            scriptExports?.invalidate();
+            messageImages?.invalidate();
+            application.invalidate();
+            await cloudEdgeManager.stopForAccountSwitch();
+            const previousTarget = application.current();
+            const nextRemote = await createRemoteConnection(
+              cloudSession.workspaceOrigin,
+              cloudSession.createAuthedFetch(cloudFetch, targetAccountId),
+            );
+            if (previousTarget && previousTarget !== nextRemote) {
+              await previousTarget.close();
+            }
+            await cloudNetworkSession.closeAllConnections?.().catch(() => {});
+            await clearWorkspaceOriginCookies(cloudSession.workspaceOrigin);
+            application.replace(nextRemote);
+            if (reload && window && !window.isDestroyed()) {
+              await window.loadURL(uiURL + "/");
+              window.webContents.navigationHistory.clear();
+            }
+            if (!cloudSession.getAccount(targetAccountId)?.inviteRequired) {
+              void cloudEdgeManager.reconcile().catch(() => {});
+            }
+          });
+        }
+        return cloudSession.getState(cloudEdgeManager.getEdgeState());
+      };
 
       cloudSession.onLoginCompleted = async (snapshot, meta = {}) => {
         const loggedInId =
@@ -1187,6 +1258,57 @@ else {
           accountId: accountId.trim(),
         });
         return cloudSession.getState(cloudEdgeManager.getEdgeState());
+      });
+      ipcMain.handle("cloud:list-agents", async (event, options, accountId) => {
+        requireMain(event);
+        return cloudSession.listAgents(options, accountId);
+      });
+      ipcMain.handle("cloud:create-agent", async (event, input, accountId) => {
+        requireMain(event);
+        return cloudSession.createAgent(input, accountId);
+      });
+      ipcMain.handle("cloud:update-agent", async (event, agentId, patch, accountId) => {
+        requireMain(event);
+        return cloudSession.updateAgent(agentId, patch, accountId);
+      });
+      ipcMain.handle("cloud:delete-agent", async (event, agentId, accountId) => {
+        requireMain(event);
+        const resolvedAccountId =
+          typeof accountId === "string" && accountId.trim()
+            ? accountId.trim()
+            : cloudSession.getActiveAccountId();
+        const prevActiveAgentId = cloudSession.getActiveAgentId(resolvedAccountId);
+        const result = await cloudSession.deleteAgent(agentId, resolvedAccountId);
+        const nextActiveAgentId = cloudSession.getActiveAgentId(resolvedAccountId);
+        if (
+          prevActiveAgentId === agentId &&
+          nextActiveAgentId &&
+          connection?.mode === "cloud" &&
+          activeCloudAccountId === resolvedAccountId
+        ) {
+          await switchCloudAgent(nextActiveAgentId, resolvedAccountId, { reload: true });
+        }
+        return result;
+      });
+      ipcMain.handle("cloud:switch-agent", async (event, agentId, accountId, options) => {
+        requireMain(event);
+        return switchCloudAgent(agentId, accountId, options);
+      });
+      ipcMain.handle("cloud:upload-preflight", async (event) => {
+        requireMain(event);
+        return localAgentUploader.preflight();
+      });
+      ipcMain.handle("cloud:upload-state", async (event) => {
+        requireMain(event);
+        return localAgentUploader.getState();
+      });
+      ipcMain.handle("cloud:upload-start", async (event, options) => {
+        requireMain(event);
+        return localAgentUploader.startUpload(options);
+      });
+      ipcMain.handle("cloud:upload-cancel", async (event) => {
+        requireMain(event);
+        return localAgentUploader.cancelUpload();
       });
       ipcMain.handle(
         "cloud:set-edge-enabled",
