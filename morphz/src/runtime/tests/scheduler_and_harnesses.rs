@@ -3247,7 +3247,7 @@ async fn build_delta_counter_runtime(
 }
 
 #[tokio::test]
-async fn structured_context_delta_reuses_seed_across_multi_turn_chat_with_strict_wire_prefix() {
+async fn structured_context_delta_reuses_chat_facts_and_replaces_only_the_evaluation() {
     check_chat_delta(DeltaCounter::Normal).await;
 }
 
@@ -3336,7 +3336,23 @@ async fn check_chat_delta(counter: DeltaCounter) {
         );
         assert_eq!(t2.parts[..t1.parts.len()], t1.parts[..]);
         assert!(t3.parts.len() > t2.parts.len());
-        assert_eq!(t3.parts[..t2.parts.len()], t2.parts[..]);
+        // The previous evaluation was relative to the seed. Preserve all
+        // prior facts byte-for-byte, then append the reply and the next input.
+        let (old_evaluation, stable) = t2.parts.split_last().unwrap();
+        assert!(t3.parts.starts_with(stable));
+        assert!(!t3.parts.contains(old_evaluation));
+        let added = &t3.parts[stable.len()..t3.parts.len() - 1];
+        assert_eq!(added.len(), 2);
+        assert!(added[0].text.contains("turn-reply-2"));
+        assert!(added[1].text.contains("Turn three continuation"));
+        for turn in [&t2, &t3] {
+            assert_eq!(
+                turn.visible_text()
+                    .matches("(operation set-active-evaluation)")
+                    .count(),
+                1
+            );
+        }
         assert!(t2
             .parts
             .last()
