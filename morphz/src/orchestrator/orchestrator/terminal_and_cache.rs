@@ -1229,6 +1229,7 @@ pub(super) fn compact_thread_scheduler(seed: &SExpr, current: &SExpr) -> Option<
 pub(super) struct DeltaEvaluation {
     pub(super) forms: Vec<SExpr>,
     pub(super) mind: MindAdditions,
+    pub(super) patch: Option<EvaluationPatch>,
 }
 
 impl DeltaEvaluation {
@@ -1341,7 +1342,8 @@ pub(super) fn current_evaluation_forms(
     forms.push(delta_list("kernel", changed));
     forms.push(named_form(&view, "evaluation-environment")?.clone());
     forms.push(named_form(&view, "evaluate")?.clone());
-    Some(DeltaEvaluation { forms, mind })
+    let patch = evaluation_patch(&base, &view);
+    Some(DeltaEvaluation { forms, mind, patch })
 }
 
 // The canonical serializer emits one part per authorized Inbox observation.
@@ -1408,17 +1410,45 @@ pub(super) fn annotation_tail(mut sources: Vec<SExpr>) -> SExpr {
             .collect()
     };
     if sources.len() > 1 {
-        if let Some(shared) = common(&sources[0]).filter(|first| {
+        if let Some(mut shared) = common(&sources[0]).filter(|first| {
             sources[1..]
                 .iter()
                 .all(|row| common(row).as_ref() == Some(first))
         }) {
+            // Preserve the exact Event ID and sequence. Only factor out
+            // identifiers proved equal for every canonical receipt. A
+            // retry has its own attempt and keeps its distinct activation.
+            let identities = sources.iter().all(|source| {
+                let Some(receipt) = named_form(source, "response-annotation-receipt") else {
+                    return false;
+                };
+                matches!((
+                    receipt.get_path(&["version"]),
+                    receipt.get_path(&["source-event"]),
+                    receipt.get_path(&["model-attempt"]),
+                    receipt.get_path(&["activation"]),
+                ), (Some(SExpr::Atom(v)), Some(SExpr::Atom(id)), Some(SExpr::Atom(attempt)), Some(SExpr::Atom(active)))
+                    if v == "1" && !active.is_empty() && attempt.starts_with("work_")
+                    && id.strip_prefix("call_") == Some(attempt.as_str()))
+            });
+            if identities {
+                shared.push(delta_pair("identity-encoding", delta_atom(
+                    "model-attempt is source-event without call_. Omitted activation equals model-attempt.",
+                )));
+            }
             for source in &mut sources {
+                let same_activation = identities
+                    && source.get_path(&["response-annotation-receipt", "activation"])
+                        == source.get_path(&["response-annotation-receipt", "model-attempt"]);
                 if let Some(SExpr::List(fields)) =
                     source.get_path_mut(&["response-annotation-receipt"])
                 {
                     fields.retain(|field| {
-                        form_name(field).is_none_or(|name| !COMMON.contains(&name))
+                        form_name(field).is_none_or(|name| {
+                            !COMMON.contains(&name)
+                                && !(identities && name == "model-attempt")
+                                && !(same_activation && name == "activation")
+                        })
                     });
                 }
             }
@@ -1453,49 +1483,38 @@ pub(super) fn split_state_delta_message(
     deltas: &[PromptCacheStructuredDelta],
     receipt_tail: Option<&ModelTextPart>,
     contract: &str,
+    patch: Option<&PromptCacheStructuredDelta>,
 ) -> Result<Message, DynError> {
     let current = deltas.iter().enumerate().filter_map(|(i, delta)| {
-        (delta.kind != PromptCacheDeltaKind::TurnEntry || i + 1 == deltas.len()).then_some(delta)
+        if delta.kind != PromptCacheDeltaKind::TurnEntry {
+            Some(delta)
+        } else {
+            (i + 1 == deltas.len()).then_some(patch.unwrap_or(delta))
+        }
     });
     encode_delta_message(context_message, current, receipt_tail, Some(contract))
 }
 
-/// A last chance for an already verified Responses continuation that would
-/// otherwise cross a pressure boundary. Only its volatile item may change.
-/// Stored deltas, earlier input items, cache key, tool results and receipts
-/// stay byte-identical. The caller measures this version again before use.
-pub(super) fn compact_split_evaluation(
-    seed: &Message,
-    prefix: &str,
-    candidate: &Message,
-) -> Option<Message> {
-    if candidate.name.as_deref() != Some(crate::llm::MODEL_DELTA_TAIL_NAME) {
-        return None;
-    }
-    let mut wire = segmented_model_text(candidate)?;
-    let item = wire
-        .parts
-        .iter_mut()
-        .find(|part| !part.cache_boundary_after)?;
-    let mut step = crate::sexpr::parse(item.text.strip_prefix('\n')?).ok()?;
-    if form_name(&step) != Some("context-delta")
-        || step.get_path(&["operation"])? != &delta_atom("set-active-evaluation")
-    {
-        return None;
-    }
-    let base = parse_context_sexpr_body(seed, prefix).ok()?;
+/// Compute from the two views already parsed for admission. Never parse a
+/// second copy of a large Mind just to compress the volatile item.
+pub(super) struct EvaluationPatch {
+    activity: SExpr,
+    evaluation: SExpr,
+}
+
+fn evaluation_patch(base: &SExpr, view: &SExpr) -> Option<EvaluationPatch> {
     let id = base.get_path(&["kernel", "active-session"])?;
     let SExpr::Atom(value) = id else { return None };
     if value.is_empty() {
         return None;
     }
-    let SExpr::List(old) = named_form(&base, "session-directory")? else {
+    let SExpr::List(old) = named_form(base, "session-directory")? else {
         return None;
     };
-    let SExpr::List(new) = named_form(&step, "session-directory")? else {
+    let SExpr::List(new) = named_form(view, "session-directory")? else {
         return None;
     };
-    if old.len() != new.len() {
+    if old.len() != new.len() || old == new {
         return None;
     }
     let mut activity = None;
@@ -1521,29 +1540,50 @@ pub(super) fn compact_split_evaluation(
         }
     }
     let evaluation = seed_field_patch(
-        named_form(&base, "evaluate")?,
-        named_form(&step, "evaluate")?,
+        named_form(base, "evaluate")?,
+        named_form(view, "evaluate")?,
         "patch-evaluate",
         &["activation", "thread", "root-input"],
     )?;
+    Some(EvaluationPatch {
+        activity: activity?,
+        evaluation,
+    })
+}
+
+/// Only the last, separately transmitted evaluation may use this shorthand.
+/// Durable lineage keeps the complete step, including its return binding.
+pub(super) fn compact_split_evaluation(
+    patch: EvaluationPatch,
+    candidate: &PromptCacheStructuredDelta,
+) -> Option<PromptCacheStructuredDelta> {
+    if candidate.kind != PromptCacheDeltaKind::TurnEntry {
+        return None;
+    }
+    let mut step = crate::sexpr::parse(&candidate.text).ok()?;
+    if form_name(&step) != Some("context-delta")
+        || step.get_path(&["operation"])? != &delta_atom("set-active-evaluation")
+    {
+        return None;
+    }
     let SExpr::List(fields) = &mut step else {
         return None;
     };
     let directory = crate::sexpr::find_sub_idx_in_list(fields, "session-directory")?;
     let evaluate = crate::sexpr::find_sub_idx_in_list(fields, "evaluate")?;
-    fields[directory] = activity?;
-    fields[evaluate] = evaluation;
+    fields[directory] = patch.activity;
+    fields[evaluate] = patch.evaluation;
     fields.insert(1, delta_pair("patch-encoding", delta_atom(
         "Patch only the listed fields of seed evaluate and of the seed session with the given id. Preserve all other fields and sessions.",
     )));
-    let text = format!("\n{step}");
-    if text.len() >= item.text.len() {
+    let text = step.to_string();
+    if text.len() >= candidate.text.len() {
         return None;
     }
-    item.text = text;
-    let mut result = segmented_text_message(&candidate.role, wire).ok()?;
-    result.name.clone_from(&candidate.name);
-    Some(result)
+    Some(PromptCacheStructuredDelta {
+        text,
+        ..candidate.clone()
+    })
 }
 
 /// Restrict the wire shorthand to an exact replacement of named fields.

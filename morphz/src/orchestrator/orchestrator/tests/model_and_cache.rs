@@ -1,6 +1,85 @@
 use super::*;
 
 #[test]
+fn delta_posture_only_defers_settlement_for_live_work_until_the_original_deadline() {
+    let policy = crate::config::SessionPostureConfig::default();
+    let now = Utc::now();
+    let hot = SessionPostureState {
+        posture: SessionPosture::Work,
+        last_work_activity_at: Some(now),
+        ..Default::default()
+    };
+    let mut state = hot.clone();
+    for seconds in [1, 2, 9, 299] {
+        let at = now + chrono::Duration::seconds(seconds);
+        assert!(!state.work_expired(at, policy.idle_ttl_secs));
+        assert_eq!(state.finish_dialogue(&policy, true, at), None);
+        assert_eq!(state.last_work_activity_at, Some(now));
+        assert_eq!(state.posture, SessionPosture::Work);
+    }
+    let deadline = now + chrono::Duration::seconds(300);
+    assert!(state.work_expired(deadline, policy.idle_ttl_secs));
+    assert_eq!(state.finish_dialogue(&policy, true, deadline), Some(5));
+    assert_eq!(state.posture, SessionPosture::Chat);
+    assert_eq!(state.consecutive_pure_chat_turns, 0);
+    for (continued, ttl, activity) in [
+        (false, 300, Some(now)),
+        (true, 0, Some(now)),
+        (true, 300, None),
+    ] {
+        let mut state = hot.clone();
+        state.last_work_activity_at = activity;
+        let policy = crate::config::SessionPostureConfig {
+            idle_ttl_secs: ttl,
+            ..Default::default()
+        };
+        assert_eq!(state.finish_dialogue(&policy, continued, now), None);
+        assert_eq!(state.finish_dialogue(&policy, continued, now), Some(2));
+    }
+    let mut state = hot;
+    let mut policy = policy;
+    policy.pure_chat_turns_to_settle = 0;
+    for _ in 0..4 {
+        assert!(state.finish_dialogue(&policy, false, now).is_none());
+    }
+}
+
+#[test]
+fn delta_read_table_projection_never_reinterprets_prose_partial_or_unsuccessful_outputs() {
+    let rows = (1..=12)
+        .map(|n| json!({"row":n,"values":["00",n.to_string()]}))
+        .collect::<Vec<_>>();
+    let text=json!({"kind":"resource_read","view":"rows","ref":{"id":"a","source":"workspace:t","revision":"a1"},"complete":true,"next":null,"content":{"rows":rows}}).to_string();
+    let mut result = receipt_delta_test_observation("read", 3);
+    result.tool_status = Some("success".into());
+    result.preview = text.clone();
+    result.total_chars = text.chars().count();
+    result.visible_chars = result.total_chars;
+    let content = |row: &ContextObservation| {
+        let form = crate::orchestrator::context::render_context_delta_observation(row);
+        let SExpr::Atom(value) = form.get_path(&["content", "text"]).unwrap() else {
+            panic!()
+        };
+        value.clone()
+    };
+    let compact = content(&result);
+    assert!(compact.contains("rows_csv") && compact.len() < text.len());
+    assert_eq!(result.preview, text);
+    for update in 0..6 {
+        let mut row = result.clone();
+        match update {
+            0 => row.kind = "user_message".into(),
+            1 => row.tool_name = Some("exec".into()),
+            2 => row.tool_status = Some("failed".into()),
+            3 => row.truncated = true,
+            4 => row.representation = "preview".into(),
+            _ => row.visible_chars -= 1,
+        }
+        assert_eq!(content(&row), text);
+    }
+}
+
+#[test]
 fn delta_projection_tracks_reference_only_user_rows_even_with_tool_continuations() {
     let mut full = receipt_delta_test_observation("u", 2);
     full.kind = crate::event::TYPE_USER_MESSAGE.into();
@@ -1555,13 +1634,14 @@ fn prompt_cache_transport_seed_round_trip_is_one_user_message_with_structured_bl
     let history = [delta, entry(10), observation, entry(12)];
     // Responses must have the same append-only prefix both before and
     // after a second evaluation, even with a different receipt each time.
-    let first = split_state_delta_message(&context, &history[..2], None, "session-a").unwrap();
-    let next = split_state_delta_message(&context, &history, None, "session-a").unwrap();
+    let first =
+        split_state_delta_message(&context, &history[..2], None, "session-a", None).unwrap();
+    let next = split_state_delta_message(&context, &history, None, "session-a", None).unwrap();
     let first = segmented_model_text(&first).unwrap();
     let next = segmented_model_text(&next).unwrap();
     assert_eq!(first.parts[..2], next.parts[..2]);
     assert_eq!(first.prompt_cache_key, next.prompt_cache_key);
-    let other = split_state_delta_message(&context, &history, None, "session-b").unwrap();
+    let other = split_state_delta_message(&context, &history, None, "session-b", None).unwrap();
     assert_ne!(
         next.prompt_cache_key,
         segmented_model_text(&other).unwrap().prompt_cache_key
@@ -3637,6 +3717,46 @@ fn delta_mind_preserves_checkpoints_and_protection_only_on_verified_additions() 
 }
 
 #[test]
+fn delta_receipt_identity_encoding_preserves_distinct_retry_attempts() {
+    use crate::orchestrator::orchestrator::terminal_and_cache::annotation_tail;
+    let source = |i: usize, attempt: &str| {
+        crate::sexpr::parse(&format!("(source (ref @e{i}) (response-annotation-receipt (version 1) (protocol on) (source-event call_{attempt}) (source-seq {i}) (activation work_{i}) (model-attempt {attempt}) (execution t) (generation 2) (state accepted) (accepted (record (kind intent) (call-id c{i}))) (diagnostic-count 0) (omitted-diagnostics 0) (truncated false)))")).unwrap()
+    };
+    let rows = vec![source(1, "work_1_response_retry_2"), source(2, "work_2")];
+    let SExpr::List(items) = annotation_tail(rows.clone()) else {
+        panic!()
+    };
+    assert!(items[1].get_path(&["identity-encoding"]).is_some());
+    for (original, wire) in rows.iter().zip(&items[2..]) {
+        let a = original.get_path(&["response-annotation-receipt"]).unwrap();
+        let b = wire.get_path(&["response-annotation-receipt"]).unwrap();
+        for key in ["state", "accepted", "source-event", "source-seq"] {
+            assert_eq!(a.get_path(&[key]), b.get_path(&[key]));
+        }
+        let SExpr::Atom(id) = b.get_path(&["source-event"]).unwrap() else {
+            panic!()
+        };
+        let attempt = SExpr::Atom(id.strip_prefix("call_").unwrap().to_owned());
+        assert!(b.get_path(&["model-attempt"]).is_none());
+        assert_eq!(a.get_path(&["model-attempt"]), Some(&attempt));
+        assert_eq!(
+            b.get_path(&["activation"]).unwrap_or(&attempt),
+            a.get_path(&["activation"]).unwrap()
+        );
+    }
+    let mut mismatched = rows;
+    mismatched[1]
+        .set_path(
+            &["response-annotation-receipt", "source-event"],
+            SExpr::Atom("other".into()),
+        )
+        .unwrap();
+    let mixed = annotation_tail(mismatched).to_string();
+    assert!(!mixed.contains("identity-encoding"));
+    assert_eq!(mixed.matches("(model-attempt ").count(), 2);
+}
+
+#[test]
 fn delta_receipt_common_fields_are_lossless_and_local_to_one_scope() {
     use crate::orchestrator::orchestrator::terminal_and_cache::annotation_tail;
     let source = |i, gen| {
@@ -4068,7 +4188,7 @@ fn delta_scheduler_wire_reuses_only_rows_available_in_the_request() {
         .text
         .contains("(prior-thread a) (prior-thread b) (thread (id c) (phase cancelled))"));
     assert!(entries[2].text.contains(third));
-    let current = split_state_delta_message(&seed, &entries, None, "session-a").unwrap();
+    let current = split_state_delta_message(&seed, &entries, None, "session-a", None).unwrap();
     let current = segmented_model_text(&current).unwrap();
     assert_eq!(current.parts.len(), 2);
     assert!(!current.parts[1].text.contains("(prior-thread "));
@@ -4219,17 +4339,20 @@ fn delta_pressure_patch_reconstructs_current_fields_and_keeps_wire_boundaries() 
         cache_boundary_candidate_after: false,
     };
     let encode = |view: &str| {
-        let forms = current_evaluation_forms(&seed, &build(view), prefix, Some(1), None)
-            .unwrap()
-            .forms;
-        let step = prompt_cache_turn_entry_delta("r", "c", 2, forms);
+        let view = current_evaluation_forms(&seed, &build(view), prefix, Some(1), None).unwrap();
+        let step = prompt_cache_turn_entry_delta("r", "c", 2, view.forms);
         let mut added = step.clone();
         added.kind = PromptCacheDeltaKind::Observation;
         added.text = "(context-delta (operation append-inbox-observation) (inbox-append (observation (ref @e2))))".into();
-        let wire =
-            split_state_delta_message(&seed, &[added, step.clone()], Some(&receipt), "scope")
-                .unwrap();
-        let compact = compact_split_evaluation(&seed, prefix, &wire);
+        let history = [added, step.clone()];
+        let emit = |patch: Option<&PromptCacheStructuredDelta>| {
+            split_state_delta_message(&seed, &history, Some(&receipt), "scope", patch).unwrap()
+        };
+        let wire = emit(None);
+        let compact = view
+            .patch
+            .and_then(|patch| compact_split_evaluation(patch, &step))
+            .map(|d| emit(Some(&d)));
         assert!(step.is_valid_cached_form());
         (wire, compact)
     };
@@ -4297,7 +4420,7 @@ fn delta_pressure_patch_reconstructs_current_fields_and_keeps_wire_boundaries() 
             "unexpected patch for {from}"
         );
     }
-    assert!(compact_split_evaluation(&seed, prefix, &seed).is_none());
+    assert!(encode(&body).1.is_none());
 }
 
 #[test]
@@ -4329,7 +4452,7 @@ fn delta_long_mind_reuses_whole_frames_and_rebinds_only_the_current_return() {
     let a = make("old (mind (frame (id injected)))", "original", "tail1");
     let b = make("current", "original", "tail2");
     let c = make("current", "revised", "tail2");
-    let split = |message| split_state_delta_message(message, &[], None, "session-a").unwrap();
+    let split = |message| split_state_delta_message(message, &[], None, "session-a", None).unwrap();
     let wire = |message| segmented_model_text(&split(message)).unwrap();
     let first = wire(&a);
     let rebuilt = wire(&b);
@@ -4391,7 +4514,7 @@ fn delta_long_mind_reuses_whole_frames_and_rebinds_only_the_current_return() {
         .unwrap()
         .forms;
     let step = prompt_cache_turn_entry_delta("r", "act2", 3, forms);
-    let current = split_state_delta_message(&b, &[step], None, "session-a").unwrap();
+    let current = split_state_delta_message(&b, &[step], None, "session-a", None).unwrap();
     let rebound = replace_context_return_binding(&current, prefix, &binding).unwrap();
     let after = segmented_model_text(&rebound).unwrap();
     assert!(after.parts.starts_with(&rebuilt.parts));
@@ -4429,6 +4552,7 @@ fn replace_context_return_binding_updates_turn_entry_delta_and_preserves_block_z
         std::slice::from_ref(&turn_entry),
         Some(&tail),
         "session-a",
+        None,
     )
     .unwrap();
     let combined = structured_context_delta_message(&seed, &[turn_entry], Some(&tail)).unwrap();
