@@ -2610,7 +2610,9 @@ impl Orchestrator {
                                 || trigger_event.as_ref().is_some_and(context_tx_output_succeeded)),
                             new_seed: prompt_cache_transport_seed_to_persist.is_some() && request_index == 0,
                             critical_at: context.pressure.hard_limit.saturating_sub(context.pressure.maintenance_reserve) as u64,
-                            retry: request_index!=0 || bounded_critical_projection,
+                            // Reclaiming a frozen Activation starts a new physical
+                            // attempt even when the local loop restarts at zero.
+                            retry: model_attempt_id != attempt_id || bounded_critical_projection,
                         }),
                         messages: protocol_messages.clone(),
                         tools: tools.clone(),

@@ -2678,6 +2678,16 @@ async fn expired_activation_is_recovered_without_restarting_the_runtime() {
 
 #[tokio::test]
 async fn stale_same_host_activation_recovers_before_lease_expiry_after_restart() {
+    assert_restart_recovery(None).await;
+}
+
+#[tokio::test]
+async fn reclaimed_model_request_is_a_recovery_even_at_index_zero() {
+    // A blank Context was frozen before the previous worker stopped.
+    assert_restart_recovery(Some(0)).await;
+}
+
+async fn assert_restart_recovery(previous_snapshot: Option<u64>) {
     let database = TempSqliteDb::new().unwrap();
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::Custom;
@@ -2819,7 +2829,7 @@ async fn stale_same_host_activation_recovers_before_lease_expiry_after_restart()
             // to model a host process that the OS can prove has exited.
             Some("runtime:2147483647:previous-process-instance"),
             Some(chrono::Utc::now() + chrono::Duration::minutes(10)),
-            None,
+            previous_snapshot,
         )
         .await
         .unwrap()
@@ -2871,6 +2881,25 @@ async fn stale_same_host_activation_recovers_before_lease_expiry_after_restart()
         .unwrap()
         .unwrap();
     assert!(activation.status.is_terminal());
+    let states = recovered
+        .query_events(QueryFilter {
+            session_id: Some(activation.session_id.clone()),
+            activation_id: Some(activation.id.clone()),
+            topic: Some("runtime/model_attempt_state".into()),
+            latest_k: Some(12),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut starts = states
+        .iter()
+        .filter(|event| event.payload.get("state").and_then(Value::as_str) == Some("streaming"));
+    let start = starts.next().expect("one resumed request");
+    assert!(starts.next().is_none());
+    assert_eq!(
+        start.payload["context_shadow"]["view"]["retry"],
+        previous_snapshot.is_some()
+    );
     let lease_timer_id = format!("activation-lease:{}", activation.id);
     let lease_timer = tokio::time::timeout(std::time::Duration::from_secs(1), async {
         loop {

@@ -100,6 +100,42 @@ class FieldReportTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "conflicting usage"):
                 measure(path, 0)
 
+    def test_reclaim_at_request_zero_has_its_own_bill_and_cannot_fill_the_lost_receipt(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "events.sqlite"
+            db = sqlite3.connect(path)
+            db.execute("create table events(topic text, payload text)")
+            view = dict(new_seed=True, delta=True, retry=False)
+            start = dict(activation_id="a", state="streaming", model="m",
+                         context_shadow=dict(view=view))
+            receipt = dict(model="m", usage=dict(input_tokens=100, output_tokens=3,
+                                                 cached_input_tokens=0))
+
+            def write(attempt, row):
+                topic = "runtime/model_usage" if "usage" in row else "runtime/model_attempt_state"
+                db.execute("insert into events values (?, ?)",
+                           (topic, json.dumps(dict(row, attempt_id=attempt))))
+
+            write("a", start)
+            write("a_response_retry_claim_6_0", start)
+            write("a_response_retry_claim_6_0", receipt)
+            write("a_response_retry_1", dict(receipt, activation_id="a"))
+            write("a_response_retry_claim_6_x", dict(receipt, activation_id="a"))
+            write("other_response_retry_claim_6_0", dict(receipt, activation_id="a"))
+            write("a", receipt)
+            db.commit()
+            db.close()
+            gap = measure(path, 0, 3)
+            self.assertEqual(gap["coverage"]["starts_without_usage"], 1)
+            self.assertIsNone(gap["overall"]["equivalent_input_tokens"])
+            self.assertEqual(gap["retries"]["equivalent_input_tokens"], 112)
+            self.assertEqual(gap["layouts"]["new_seed"]["requests"], 2)
+            self.assertEqual(gap["metered_only"]["zero_hits"], 1)
+            complete = measure(path, 0)
+            self.assertEqual(complete["retries"]["requests"], 2)
+            self.assertEqual(complete["retries"]["equivalent_input_tokens"], 224)
+            self.assertEqual(complete["overall"]["equivalent_input_tokens"], 560)
+
     def test_conflicting_identity_cannot_become_an_extra_hit(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "conflicting.sqlite"

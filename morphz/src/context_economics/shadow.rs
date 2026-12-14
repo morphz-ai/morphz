@@ -138,7 +138,7 @@ impl History {
         usage: &ModelUsage,
         charge: Option<&Charge>,
     ) {
-        if view.after_commit {
+        if view.after_commit && !view.retry {
             if let (Some(before), Some(after), Some(cost)) = (s.last_full, view.full, s.last_amount)
             {
                 if before > 0 {

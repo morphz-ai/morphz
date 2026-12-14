@@ -117,6 +117,57 @@ fn exact_delegation_roots_retries_gaps_and_duplicate_usage() {
 }
 
 #[test]
+fn recovered_cost_is_not_another_cold_start_or_a_maintenance_sample() {
+    let p = rates();
+    let u = usage(1000);
+    let c = p.charge("direct", "m", &u).unwrap();
+    let mut task = TaskCosts::new("c", "s", "r");
+    let view = View {
+        new_seed: true,
+        after_commit: true,
+        full: Some(1000),
+        ..Default::default()
+    };
+    for (id, shadow) in [
+        ("a_response_retry_claim_6_0", json!({"view":view})),
+        ("a_response_retry_1", serde_json::Value::Null),
+        ("a_response_retry_claim_6_bad", serde_json::Value::Null),
+        ("other_response_retry_claim_6_0", serde_json::Value::Null),
+    ] {
+        let row = json!({
+            "context_id":"c", "session_id":"s", "root_turn_id":"r",
+            "activation_id":"a", "attempt_id":id, "context_shadow":shadow,
+            "state":"streaming", "usage":u, "charge":c,
+        });
+        task.observe(&event("runtime/model_attempt_state", row.clone()));
+        task.observe(&event("runtime/model_usage", row));
+    }
+    let report = task.report();
+    assert_eq!(report.attempts, 4);
+    let phases = &report.subtotals[0].by_phase;
+    assert_eq!(phases[&Phase::RetryOrRecovery], c.amount * 2.);
+    assert_eq!(phases[&Phase::Unclassified], c.amount * 2.);
+
+    let (mut history, mut segment) = (History::default(), Segment::default());
+    history.observe(&mut segment, view, &u, Some(&c));
+    history.observe(
+        &mut segment,
+        View {
+            retry: true,
+            ..view
+        },
+        &u,
+        Some(&c),
+    );
+    assert_eq!(
+        segment
+            .predict(&history, view, &p, "direct", "m")
+            .relief_samples,
+        0
+    );
+}
+
+#[test]
 fn predicts_before_usage_short_long_and_safety_boundaries() {
     let pricing = rates();
     let view = View {

@@ -34,6 +34,26 @@ impl ShadowCounts {
     }
 }
 
+// Recovery is a property of a physical request, even when the optional
+// shadow observation was absent. Match only this Activation's own suffix.
+fn is_response_retry(activation: &str, attempt: &str) -> bool {
+    if activation.is_empty() {
+        return false;
+    }
+    let Some(suffix) = attempt
+        .strip_prefix(activation)
+        .and_then(|s| s.strip_prefix("_response_retry_"))
+    else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(suffix)
+        || suffix
+            .strip_prefix("claim_")
+            .and_then(|s| s.split_once('_'))
+            .is_some_and(|(revision, index)| digits(revision) && digits(index))
+}
+
 #[derive(Default)]
 struct Attempt {
     recorded: bool,
@@ -277,6 +297,9 @@ impl TaskCosts {
         if a.recorded {
             return;
         }
+        if is_response_retry(field("activation_id"), attempt) {
+            a.phase = Phase::RetryOrRecovery;
+        }
         if !a.diagnosed {
             if let Some(d) = e.payload.get("context_shadow") {
                 if let Some(advice) = d.get("advice").and_then(|v| Advice::deserialize(v).ok()) {
@@ -284,7 +307,7 @@ impl TaskCosts {
                     a.diagnosed = true;
                 }
                 if let Some(view) = d.get("view").and_then(|v| View::deserialize(v).ok()) {
-                    a.phase = if view.retry {
+                    a.phase = if view.retry || a.phase == Phase::RetryOrRecovery {
                         Phase::RetryOrRecovery
                     } else if view.after_commit {
                         Phase::AfterMaintenance

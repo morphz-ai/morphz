@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 from collections import defaultdict
 from dataclasses import asdict, dataclass
@@ -20,6 +21,11 @@ from pathlib import Path
 # Same linear reference as context_maintenance_eval::weights. Keep tenths
 # integral across the entire interval. Never round individual request costs.
 REFERENCE_TENTHS = {"uncached": 10, "cached": 1, "cache_write": 10, "output": 40}
+
+# A resumed Activation can restart the local request counter at zero.
+# Check the precise, Runtime-issued suffix against its own activation, even
+# when the shadow observation was missing or tagged it as the first request.
+RETRY_SUFFIX = re.compile(r"_response_retry_(?:claim_[0-9]+_)?[0-9]+")
 
 # The rowid seek bounds SQLite work even if there is no usage in the interval.
 # Force a primary-key seek: with a topic index SQLite may otherwise fetch
@@ -38,6 +44,9 @@ SELECT topic,
             WHEN payload->>'$.context_shadow.view.delta' = 0 THEN 'full'
             ELSE 'unknown' END,
        payload->>'$.context_shadow.view.retry',
+       CASE WHEN json_type(payload, '$.activation_id') = 'text'
+                  AND length(payload->>'$.activation_id') BETWEEN 1 AND 512
+            THEN payload->>'$.activation_id' END,
        json_type(payload, '$.charge') = 'object',
        payload->>'$.usage.input_tokens',
        payload->>'$.usage.cached_input_tokens',
@@ -132,10 +141,15 @@ def measure(path: Path, after: int, through: int | None = None):
         duplicates = 0
         for start in range(after, through, PAGE):
             page = conn.execute(QUERY, (start, min(through, start + PAGE), PAGE))
-            for topic, attempt, model, layout, retry, priced, *counts in page:
+            for topic, attempt, model, layout, retry, activation, priced, *counts in page:
                 if not attempt:
                     raise ValueError("cannot reconcile missing or invalid attempt ID")
-                identity = (model, layout, retry)
+                resumed = (
+                    activation is not None
+                    and attempt.startswith(activation)
+                    and RETRY_SUFFIX.fullmatch(attempt, len(activation)) is not None
+                )
+                identity = (model, layout, retry == 1 or resumed)
                 if topic == "runtime/model_attempt_state":
                     if starts.setdefault(attempt, identity) != identity:
                         raise ValueError("inconsistent attempt start")
@@ -161,8 +175,15 @@ def measure(path: Path, after: int, through: int | None = None):
                 retries.record(*counts)
 
         for attempt, (identity, priced, counts) in records.items():
-            if attempt in starts and starts[attempt][0] != identity[0]:
-                raise ValueError("model changed within a single physical attempt")
+            if attempt in starts:
+                model, layout, retry = starts[attempt]
+                if model != identity[0]:
+                    raise ValueError("model changed within a single physical attempt")
+                # Some usage receipts lack a shadow view. Keep the attributes
+                # observed at admission without adding another physical call.
+                if identity[1] != "unknown":
+                    layout = identity[1]
+                identity = (model, layout, retry or identity[2])
             metered.record(*counts)
             without_charge += int(not priced)
             add(identity, counts)
