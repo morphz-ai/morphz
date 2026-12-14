@@ -1180,6 +1180,84 @@ pub(super) fn projected_chat_focus(
     Some(projected)
 }
 
+/// Number exact origin records in first-appearance order. Appending a
+/// frame can never renumber an earlier record or conflate two Principals.
+fn render_frame_origin<'a>(
+    origin: &'a FrameIdentityProvenance,
+    keys: &mut HashMap<&'a FrameIdentityProvenance, usize>,
+) -> SExpr {
+    if let Some(key) = keys.get(origin) {
+        return list("provenance", vec![pair("ref", atom(format!("p{key}")))]);
+    }
+    let key = keys.len() + 1;
+    keys.insert(origin, key);
+    list(
+        "provenance",
+        vec![
+            pair("key", atom(format!("p{key}"))),
+            pair(
+                "state",
+                atom(match origin.state {
+                    FrameProvenanceState::Unknown => "unknown",
+                    FrameProvenanceState::Unattributed => "unattributed",
+                    FrameProvenanceState::Attributed => "attributed",
+                }),
+            ),
+            pair("authority", atom("runtime-derived")),
+            list(
+                "formation",
+                vec![
+                    pair(
+                        "principal",
+                        atom(origin.formed_principal_id.as_deref().unwrap_or("unknown")),
+                    ),
+                    pair(
+                        "session",
+                        atom(origin.formed_session_id.as_deref().unwrap_or("unknown")),
+                    ),
+                ],
+            ),
+            list(
+                "source-principals",
+                origin.source_principal_ids.iter().map(atom).collect(),
+            ),
+            list(
+                "source-sessions",
+                origin.source_session_ids.iter().map(atom).collect(),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn origin_reuse_requires_equal_formation_and_evidence() {
+    let a = FrameIdentityProvenance {
+        formed_principal_id: Some("a".into()),
+        source_principal_ids: vec!["x".into()],
+        ..Default::default()
+    };
+    let second_user = FrameIdentityProvenance {
+        formed_principal_id: Some("b".into()),
+        ..a.clone()
+    };
+    let mixed = FrameIdentityProvenance {
+        source_principal_ids: vec!["x".into(), "y".into()],
+        ..a.clone()
+    };
+    let same = a.clone();
+    let mut keys = HashMap::new();
+    for (origin, num) in [(&a, 1), (&second_user, 2), (&mixed, 3)] {
+        assert_eq!(
+            render_frame_origin(origin, &mut keys).get_path(&["key"]),
+            Some(&atom(format!("p{num}")))
+        );
+    }
+    assert_eq!(
+        render_frame_origin(&same, &mut keys).to_string(),
+        "(provenance (ref p1))"
+    );
+}
+
 pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput<'_>) -> String {
     let ContextRenderInput {
         local_clock,
@@ -1482,6 +1560,7 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
     );
 
     let mut mind = vec![atom("mind")];
+    let mut origins = HashMap::new();
     for frame in state
         .frames
         .iter()
@@ -1496,63 +1575,7 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
                 .map(|source| atom(references.source_name(source)))
                 .collect::<Vec<SExpr>>(),
         );
-        let provenance = list(
-            "provenance",
-            vec![
-                pair(
-                    "state",
-                    atom(match frame.provenance.state {
-                        FrameProvenanceState::Unknown => "unknown",
-                        FrameProvenanceState::Unattributed => "unattributed",
-                        FrameProvenanceState::Attributed => "attributed",
-                    }),
-                ),
-                pair("authority", atom("runtime-derived")),
-                list(
-                    "formation",
-                    vec![
-                        pair(
-                            "principal",
-                            atom(
-                                frame
-                                    .provenance
-                                    .formed_principal_id
-                                    .as_deref()
-                                    .unwrap_or("unknown"),
-                            ),
-                        ),
-                        pair(
-                            "session",
-                            atom(
-                                frame
-                                    .provenance
-                                    .formed_session_id
-                                    .as_deref()
-                                    .unwrap_or("unknown"),
-                            ),
-                        ),
-                    ],
-                ),
-                list(
-                    "source-principals",
-                    frame
-                        .provenance
-                        .source_principal_ids
-                        .iter()
-                        .map(atom)
-                        .collect(),
-                ),
-                list(
-                    "source-sessions",
-                    frame
-                        .provenance
-                        .source_session_ids
-                        .iter()
-                        .map(atom)
-                        .collect(),
-                ),
-            ],
-        );
+        let provenance = render_frame_origin(&frame.provenance, &mut origins);
         let mut fields = vec![
             pair("id", atom(&frame.id)),
             pair("revision", atom(frame.revision.to_string())),

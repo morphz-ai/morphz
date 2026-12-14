@@ -26,7 +26,7 @@ pub struct ContextFrame {
     pub updated_version: u64,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
 pub enum FrameProvenanceState {
     /// Legacy data or evidence whose Runtime origin is unavailable.
@@ -38,7 +38,7 @@ pub enum FrameProvenanceState {
     Attributed,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct FrameIdentityProvenance {
     pub formed_principal_id: Option<String>,
     pub formed_session_id: Option<String>,
