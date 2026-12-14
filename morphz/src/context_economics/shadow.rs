@@ -2,6 +2,44 @@
 use super::*;
 use std::collections::{BTreeMap, VecDeque};
 
+/// The local transport decision. Never derived from provider cache hits.
+/// Keep this closed vocabulary free of application data, IDs and prompt text.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeltaReason {
+    Disabled,
+    UnsupportedShape,
+    MissingMeasurement,
+    CriticalProjection,
+    Recovery,
+    PolicyChanged,
+    Initial,
+    DirectoryUnavailable,
+    SeedUnavailable,
+    ContractChanged,
+    PressureChanged,
+    Retired,
+    SourceUnavailable,
+    CrossTurnBlocked,
+    DirectoryChanged,
+    ObservationChanged,
+    ProjectionChanged,
+    MindProjectionChanged,
+    LineageUnavailable,
+    MindReceiptMissing,
+    MindReceiptMismatch,
+    MissingCommitSource,
+    InvalidHistory,
+    MissingMedia,
+    MissingOutput,
+    BlockLimit,
+    Reuse,
+    AppendMind,
+    Budget,
+    LateBudget,
+    WorkEscalation,
+}
+
 #[derive(Debug, Copy, Clone, Default, Serialize, Deserialize)]
 pub struct View {
     pub full: Option<u64>,
@@ -13,6 +51,10 @@ pub struct View {
     /// A newly selected Delta seed, not a user-visible maintenance action.
     #[serde(default)]
     pub new_seed: bool,
+    /// Reason for starting a seed or continuing a previous segment. Missing
+    /// for historical measurements that did not carry transport diagnostics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_reason: Option<DeltaReason>,
     pub retry: bool,
 }
 

@@ -713,6 +713,8 @@ pub(super) fn cache_projection_budget(hard_limit: usize, context: &Message) -> u
 }
 
 pub(in crate::orchestrator::orchestrator) struct SessionDeltaCacheRequest<'a> {
+    pub(super) context_id: &'a str,
+    pub(super) principal_id: Option<&'a str>,
     pub(in crate::orchestrator::orchestrator) max_bytes: usize,
     pub(in crate::orchestrator::orchestrator) session_id: &'a str,
     pub(in crate::orchestrator::orchestrator) root_turn_id: &'a str,
@@ -723,6 +725,7 @@ pub(in crate::orchestrator::orchestrator) struct SessionDeltaCacheRequest<'a> {
     pub(in crate::orchestrator::orchestrator) session_contract_digest: &'a str,
     pub(in crate::orchestrator::orchestrator) posture: SessionPosture,
     pub(in crate::orchestrator::orchestrator) allow_cross_turn: bool,
+    pub(super) allow_bound_turn: bool,
     pub(in crate::orchestrator::orchestrator) context_version: u64,
     pub(in crate::orchestrator::orchestrator) session_directory_fingerprint: &'a str,
     pub(in crate::orchestrator::orchestrator) observation_state_fingerprint: &'a str,
@@ -1369,11 +1372,60 @@ pub(super) fn delta_context_projection(
         return Ok((full.clone(), None));
     }
     let tail = ModelTextPart {
-        text: format!("\n{}", delta_list("current-response-annotations", sources)),
+        text: format!("\n{}", annotation_tail(sources)),
         cache_boundary_after: false,
         cache_boundary_candidate_after: false,
     };
     Ok((segmented_text_message("user", context)?, Some(tail)))
+}
+
+/// Share only identical, verified scope and zero diagnostics within THIS
+/// request. Keep all source IDs, sequences, dispositions and accepted records
+/// beside their own reference. The Full projection and ledger are unchanged.
+pub(super) fn annotation_tail(mut sources: Vec<SExpr>) -> SExpr {
+    const COMMON: [&str; 7] = [
+        "version",
+        "protocol",
+        "execution",
+        "generation",
+        "diagnostic-count",
+        "omitted-diagnostics",
+        "truncated",
+    ];
+    let common = |source: &SExpr| -> Option<Vec<SExpr>> {
+        let receipt = named_form(source, "response-annotation-receipt")?;
+        if !matches!(receipt.get_path(&["state"])?, SExpr::Atom(value) if value=="accepted" || value=="none_accepted")
+            || receipt.get_path(&["truncated"])? != &delta_atom("false")
+            || receipt.get_path(&["diagnostic-count"])? != &delta_atom("0")
+            || receipt.get_path(&["omitted-diagnostics"])? != &delta_atom("0")
+            || receipt.get_path(&["protocol"])? != &delta_atom("on")
+        {
+            return None;
+        }
+        COMMON
+            .iter()
+            .map(|name| named_form(receipt, name).cloned())
+            .collect()
+    };
+    if sources.len() > 1 {
+        if let Some(shared) = common(&sources[0]).filter(|first| {
+            sources[1..]
+                .iter()
+                .all(|row| common(row).as_ref() == Some(first))
+        }) {
+            for source in &mut sources {
+                if let Some(SExpr::List(fields)) =
+                    source.get_path_mut(&["response-annotation-receipt"])
+                {
+                    fields.retain(|field| {
+                        form_name(field).is_none_or(|name| !COMMON.contains(&name))
+                    });
+                }
+            }
+            sources.insert(0, delta_list("fields-shared-by-each-receipt", shared));
+        }
+    }
+    delta_list("current-response-annotations", sources)
 }
 
 fn take_annotation_receipt(row: &mut SExpr) -> Option<SExpr> {
@@ -1739,6 +1791,28 @@ fn encode_delta_message<'a>(
         message.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.into());
     }
     Ok(message)
+}
+
+pub(super) fn retired_by_trigger(event: &Event, version: u64, retired: &BTreeSet<String>) -> bool {
+    if event.event_type != TYPE_TOOL_OUTPUT
+        || retired.is_empty()
+        || !context_tx_output_succeeded(event)
+    {
+        return false;
+    }
+    event
+        .payload
+        .get("text")
+        .and_then(|v| v.as_str())
+        .and_then(|s| serde_json::from_str::<crate::orchestrator::context::ContextCommit>(s).ok())
+        .is_some_and(|tx| {
+            tx.after_version == version
+                && tx.before_version.checked_add(1) == Some(version)
+                && tx
+                    .changes
+                    .iter()
+                    .any(|c| c.operation == "retire" && retired.contains(&c.target))
+        })
 }
 
 pub(in crate::orchestrator::orchestrator) fn prompt_cache_seed_requires_rebase(

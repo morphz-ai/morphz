@@ -289,6 +289,119 @@ impl MindAdditions {
                 }
     }
 
+    pub(in crate::orchestrator::orchestrator) fn has_missing_receipts(
+        &self,
+        events: &[Event],
+    ) -> bool {
+        events
+            .iter()
+            .filter(|e| e.event_type == TYPE_TOOL_OUTPUT && context_tx_output_succeeded(e))
+            .count()
+            < self.versions.len()
+    }
+
+    /// A parallel writer is deliberately outside the active tool transcript.
+    /// Its transaction can justify a change already visible in this Mind, but
+    /// cannot contribute arguments, user messages or tool output to the model.
+    pub(in crate::orchestrator::orchestrator) fn verify_shared(
+        &self,
+        proof: &[Event],
+        lineage: &[Event],
+        req: &SessionDeltaCacheRequest<'_>,
+    ) -> Option<VerifiedMind> {
+        use sha2::{Digest, Sha256};
+        fn value<'a>(e: &'a Event, key: &str) -> Option<&'a str> {
+            e.payload.get(key)?.as_str().filter(|s| !s.is_empty())
+        }
+        let mut verified = self.verify(proof, req.context_observations)?;
+        let mut by_id = HashMap::new();
+        for e in proof {
+            if by_id.insert(e.id.as_str(), e).is_some() {
+                return None;
+            }
+        }
+        let scoped = lineage
+            .iter()
+            .filter(|e| e.event_type == TYPE_TOOL_OUTPUT && context_tx_output_succeeded(e))
+            .map(|e| (e.id.as_str(), e))
+            .collect::<HashMap<_, _>>();
+        let mut local_count = 0;
+        let mut peer_count = 0;
+        for output in proof
+            .iter()
+            .filter(|e| e.event_type == TYPE_TOOL_OUTPUT && context_tx_output_succeeded(e))
+        {
+            let call = *by_id.get(value(output, "assistant_call_event_id")?)?;
+            let receipt: ContextCommit = serde_json::from_str(value(output, "text")?).ok()?;
+            let commit = *by_id.get(receipt.transaction_id.as_str())?;
+            let model_attempt = value(output, "model_attempt_id")?;
+            let attempt = value(output, "attempt_id")?;
+            let call_id = value(output, "tool_call_id")?;
+            if call.topic != "chat/assistant_call"
+                || call.event_type != TYPE_AGENT_CALL
+                || commit.topic != "chat/context_tx_committed"
+                || commit.actor != "Agent-Context"
+                || commit.event_type != crate::event::TYPE_CONTEXT_TRANSACTION
+                || output.topic != "chat/tool_output"
+                || call.sequence? >= commit.sequence?
+                || commit.sequence? >= output.sequence?
+                || output.sequence? > req.event_sequence_upper_bound
+                || value(call, "attempt_id")? != attempt
+                || value(call, "call_id")? != call_id
+                || !value(commit, "scope_hash")?
+                    .strip_prefix("sha256:")
+                    .is_some_and(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+                || commit.id
+                    != format!(
+                        "ctx_tx_model_{:x}",
+                        Sha256::digest(model_attempt.as_bytes())
+                    )
+                || commit.payload.get("before_version")?.as_u64()? != receipt.before_version
+                || commit.payload.get("after_version")?.as_u64()? != receipt.after_version
+                || commit.payload.get("changes")? != &serde_json::to_value(&receipt.changes).ok()?
+            {
+                return None;
+            }
+            for key in [
+                "root_turn_id",
+                "session_id",
+                "thread_id",
+                "activation_id",
+                "model_attempt_id",
+            ] {
+                let bound = value(output, key)?;
+                if value(call, key)? != bound || value(commit, key)? != bound {
+                    return None;
+                }
+            }
+            if let Some(own) = scoped.get(output.id.as_str()) {
+                if own.sequence != output.sequence
+                    || ["text", "attempt_id", "tool_call_id"]
+                        .iter()
+                        .any(|k| value(own, k) != value(output, k))
+                {
+                    return None;
+                }
+                local_count += 1;
+                continue;
+            }
+            // A missing receipt from our own root or a revoked source can
+            // never be repaired by consulting the shared proof page.
+            if value(output, "root_turn_id")? == req.root_turn_id
+                || req.retired_observation_ids.contains(&call.id)
+                || req.retired_observation_ids.contains(&output.id)
+                || !verified
+                    .calls
+                    .remove(&(attempt.to_owned(), call_id.to_owned()))
+            {
+                return None;
+            }
+            peer_count += 1;
+        }
+        (peer_count > 0 && local_count == scoped.len() && verified.calls.len() == local_count)
+            .then_some(verified)
+    }
+
     pub(in crate::orchestrator::orchestrator) fn verify(
         &self,
         events: &[Event],

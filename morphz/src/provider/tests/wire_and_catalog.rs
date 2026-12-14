@@ -783,7 +783,28 @@ fn structured_delta_cache_opt_in_emits_one_user_item_with_multiple_text_blocks()
         long_seed.parts.truncate(2);
         long_seed.parts[1].text = ") (inbox new))".into();
         long.content = serde_json::to_string(&long_seed).unwrap();
-        let fresh = send(long);
+        let fresh = send(long.clone());
+        let receipt = "\n(current-response-annotations (source (ref @e17)))";
+        long_seed.parts.push(ModelTextPart {
+            text: receipt.into(),
+            cache_boundary_after: false,
+            cache_boundary_candidate_after: false,
+        });
+        long.content = serde_json::to_string(&long_seed).unwrap();
+        assert_eq!(send(long.clone())["input"].as_array().unwrap().len(), 3);
+        long.name = Some(crate::llm::MODEL_RETIRED_SEED_NAME.into());
+        let reset = send(long.clone());
+        assert_eq!(reset["input"].as_array().unwrap().len(), 2);
+        assert_eq!(reset["input"][0], fresh["input"][0]);
+        assert_eq!(
+            reset["input"][1]["content"][0],
+            fresh["input"][1]["content"][0]
+        );
+        assert_eq!(reset["input"][1]["content"][1]["text"], receipt);
+        assert_eq!(reset["prompt_cache_key"], fresh["prompt_cache_key"]);
+        long_seed.parts[1].text = "more volatile than stable".repeat(5);
+        long.content = serde_json::to_string(&long_seed).unwrap();
+        assert_eq!(send(long)["input"].as_array().unwrap().len(), 3);
         assert_eq!(fresh["input"].as_array().unwrap().len(), 2);
         assert_eq!(fresh["input"][0], continued["input"][0]);
         assert_ne!(fresh["input"][1], continued["input"][1]);

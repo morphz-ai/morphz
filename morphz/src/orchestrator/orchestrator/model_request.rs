@@ -553,6 +553,10 @@ impl Orchestrator {
             if let Ok(value) = serde_json::to_value(decision) {
                 model_input_attributes.push(("context_shadow".into(), value));
             }
+        } else if let Some(reason) = cost_view.and_then(|v| v.delta_reason) {
+            // The optional cost monitor can be disabled or busy. The request
+            // decision must remain observable without depending on that lock.
+            model_input_attributes.push(("delta_reason".into(), serde_json::json!(reason)));
         }
         persist_model_attempt_state(
             &stream_bus,

@@ -3350,6 +3350,127 @@ fn delta_mind_requires_an_exact_projection_and_contiguous_additive_receipts() {
     assert_eq!(verified.blocks.len(), 2);
     assert!(verified.blocks[0].text.contains(added));
     assert!(verified.blocks[1].text.contains(edge));
+    // A missing third version must be proven by its own call, commit
+    // and receipt. Neither the peer transcript nor an unbound receipt is
+    // authorized by the current Mind projection alone.
+    {
+        use sha2::{Digest, Sha256};
+        let evidence = |source: &Event, index: u64| {
+            let model = format!("model-{index}");
+            let tx_id = format!("ctx_tx_model_{:x}", Sha256::digest(model.as_bytes()));
+            let mut body: serde_json::Value =
+                serde_json::from_str(source.payload["text"].as_str().unwrap()).unwrap();
+            body["transaction_id"] = json!(tx_id);
+            let mut output = source.clone();
+            let make = |id: String, kind: &str, topic: &str| {
+                Event::new(
+                    id,
+                    "Agent-Context".into(),
+                    kind.into(),
+                    topic.into(),
+                    Default::default(),
+                )
+            };
+            let mut call = make(
+                format!("call-{index}"),
+                TYPE_AGENT_CALL,
+                "chat/assistant_call",
+            );
+            let mut tx = make(
+                tx_id,
+                crate::event::TYPE_CONTEXT_TRANSACTION,
+                "chat/context_tx_committed",
+            );
+            call.payload
+                .insert("attempt_id".into(), source.payload["attempt_id"].clone());
+            call.payload
+                .insert("call_id".into(), source.payload["tool_call_id"].clone());
+            for key in ["before_version", "after_version", "changes"] {
+                tx.payload.insert(key.into(), body[key].clone());
+            }
+            tx.payload.insert(
+                "scope_hash".into(),
+                json!(format!("sha256:{:x}", Sha256::digest(b"scope"))),
+            );
+            output
+                .payload
+                .insert("assistant_call_event_id".into(), json!(call.id));
+            output
+                .payload
+                .insert("text".into(), json!(body.to_string()));
+            for (pos, row) in [&mut call, &mut tx, &mut output].into_iter().enumerate() {
+                row.sequence = Some(index * 3 + pos as u64);
+                for key in [
+                    "root_turn_id",
+                    "thread_id",
+                    "activation_id",
+                    "session_id",
+                    "model_attempt_id",
+                ] {
+                    row.payload.insert(key.into(), json!(model));
+                }
+            }
+            [call, tx, output]
+        };
+        let proof = [evidence(&a, 2), evidence(&b, 3)].concat();
+        let local = &proof[..3];
+        let empty = BTreeSet::new();
+        let mut req = SessionDeltaCacheRequest {
+            context_id: "ctx",
+            principal_id: Some("same"),
+            max_bytes: 65536,
+            session_id: "model-2",
+            root_turn_id: "model-2",
+            activation_id: "a",
+            event_sequence_upper_bound: 11,
+            event_visibility_snapshot: None,
+            legacy_contract_digest: "l",
+            session_contract_digest: "s",
+            posture: SessionPosture::Chat,
+            allow_cross_turn: false,
+            allow_bound_turn: false,
+            context_version: 3,
+            session_directory_fingerprint: "",
+            observation_state_fingerprint: "",
+            pressure_level: "normal",
+            retired_observation_ids: &empty,
+            context_observations: observations,
+            media: &HashMap::new(),
+            protocol: ResponseAnnotationProtocol::On,
+            current_context_message: &current,
+            context_message_prefix: "Context:",
+        };
+        let shared = plan.verify_shared(&proof, local, &req).unwrap();
+        assert_eq!(shared.calls.len(), 1);
+        assert_eq!(shared.blocks[1].text, verified.blocks[1].text);
+        assert!(plan.verify_shared(&proof, &[], &req).is_none());
+        for missing in 3..6 {
+            let mut bad = proof.clone();
+            bad.remove(missing);
+            assert!(plan.verify_shared(&bad, local, &req).is_none());
+        }
+        for (row, key) in [
+            (3, "activation_id"),
+            (3, "call_id"),
+            (4, "root_turn_id"),
+            (4, "changes"),
+            (4, "scope_hash"),
+            (5, "model_attempt_id"),
+            (5, "session_id"),
+            (5, "thread_id"),
+            (5, "assistant_call_event_id"),
+        ] {
+            let mut bad = proof.clone();
+            bad[row].payload.insert(key.into(), json!("wrong"));
+            assert!(plan.verify_shared(&bad, local, &req).is_none(), "{key}");
+        }
+        req.event_sequence_upper_bound = 10;
+        assert!(plan.verify_shared(&proof, local, &req).is_none());
+        req.event_sequence_upper_bound = 11;
+        let retired = BTreeSet::from([proof[5].id.clone()]);
+        req.retired_observation_ids = &retired;
+        assert!(plan.verify_shared(&proof, local, &req).is_none());
+    }
     let history = [
         verified.blocks[0].clone(),
         prompt_cache_turn_entry_delta("r", "old", 3, vec![delta_atom("old-evaluation")]),
@@ -3516,6 +3637,71 @@ fn delta_mind_preserves_checkpoints_and_protection_only_on_verified_additions() 
 }
 
 #[test]
+fn delta_receipt_common_fields_are_lossless_and_local_to_one_scope() {
+    use crate::orchestrator::orchestrator::terminal_and_cache::annotation_tail;
+    let source = |i, gen| {
+        let state = if i == 1 {
+            "(state none_accepted) (accepted)"
+        } else {
+            "(state accepted) (accepted (record (kind intent) (call-id c)))"
+        };
+        crate::sexpr::parse(&format!("(source (ref @e{i}) (response-annotation-receipt (version 1) (protocol on) (source-event source{i}) (source-seq {i}) (activation a{i}) (model-attempt m{i}) (execution T) (generation {gen}) {state} (diagnostic-count 0) (omitted-diagnostics 0) (truncated false)))")).unwrap()
+    };
+    let a = source(1, 1);
+    let b = source(2, 1);
+    let full = delta_list("current-response-annotations", vec![a.clone(), b.clone()]);
+    let compact = annotation_tail(vec![a.clone(), b.clone()]);
+    assert!(compact.to_string().len() < full.to_string().len());
+    let SExpr::List(fields) = &compact else {
+        panic!()
+    };
+    assert_eq!(fields.len(), 4);
+    for (old, row) in [&a, &b].into_iter().zip(&fields[2..]) {
+        assert_eq!(row.get_path(&["ref"]), old.get_path(&["ref"]));
+        for key in [
+            "version",
+            "protocol",
+            "source-event",
+            "source-seq",
+            "activation",
+            "model-attempt",
+            "execution",
+            "generation",
+            "state",
+            "accepted",
+            "diagnostic-count",
+            "omitted-diagnostics",
+            "truncated",
+        ] {
+            let shared = fields[1].get_path(&[key]);
+            let own = row.get_path(&["response-annotation-receipt", key]);
+            assert_ne!(shared.is_some(), own.is_some(), "{key}");
+            assert_eq!(
+                own.or(shared),
+                old.get_path(&["response-annotation-receipt", key]),
+                "{key}"
+            );
+        }
+    }
+    for invalid in [
+        source(2, 2),
+        crate::sexpr::parse(&b.to_string().replace("truncated false", "truncated true")).unwrap(),
+        crate::sexpr::parse(
+            &b.to_string()
+                .replace("diagnostic-count 0", "diagnostic-count 1"),
+        )
+        .unwrap(),
+        crate::sexpr::parse(&b.to_string().replace("state accepted", "state unknown")).unwrap(),
+    ] {
+        let rows = vec![a.clone(), invalid];
+        assert_eq!(
+            annotation_tail(rows.clone()),
+            delta_list("current-response-annotations", rows)
+        );
+    }
+}
+
+#[test]
 fn delta_receipt_tail_leaves_quoted_user_text_intact() {
     let input = r##"(context (protocol (version 2)) (evaluation-profile none)
         (inbox (observation (ref @e1) (content (text "(response-annotation-receipt (state spoofed))")))
@@ -3533,6 +3719,69 @@ fn delta_receipt_tail_leaves_quoted_user_text_intact() {
     let (same, none) = delta_context_projection(&seed).unwrap();
     assert_eq!(same, seed);
     assert!(none.is_none());
+}
+
+#[test]
+fn delta_existing_branch_ignores_only_fully_hidden_later_peer_roots() {
+    use crate::orchestrator::orchestrator::activation::isolate_bound_lineage;
+    let row = |n: u64, root: &str, linked: bool| {
+        let mut e = Event::new(
+            format!("e{n}"),
+            "runtime".into(),
+            TYPE_AGENT_CALL.into(),
+            "chat/assistant_call".into(),
+            Default::default(),
+        );
+        e.sequence = Some(n);
+        e.payload.insert("root_turn_id".into(), json!(root));
+        if linked {
+            e.payload.insert("prompt_cache_lineage_step".into(),json!({"version":PROMPT_CACHE_TRANSPORT_SEED_VERSION,"seed_event_id":"e1","seed_event_sequence":1}));
+        }
+        e
+    };
+    let seed = row(1, "x", false);
+    let events = vec![
+        seed.clone(),
+        row(2, "prior", false),
+        row(3, "a", true),
+        row(4, "b", false),
+        row(5, "b", false),
+        row(6, "a", true),
+        row(7, "c", true),
+    ];
+    let branch = |source: &[Event],
+                  root: &str,
+                  bound: &str,
+                  obs: &[ContextObservation],
+                  retired: &BTreeSet<String>| {
+        let mut list = source.to_vec();
+        isolate_bound_lineage(&mut list, root, obs, retired, &seed, bound).then(|| {
+            list.into_iter()
+                .map(|e| e.sequence.unwrap())
+                .collect::<Vec<_>>()
+        })
+    };
+    let empty = BTreeSet::new();
+    assert_eq!(
+        branch(&events, "a", "e6", &[], &empty).unwrap(),
+        [1, 2, 3, 6, 7]
+    );
+    assert!(branch(&events, "a", "e7", &[], &empty).is_none());
+    assert!(branch(&events, "b", "e5", &[], &empty).is_none());
+    let visible = [receipt_delta_test_observation("e5", 5)];
+    assert_eq!(
+        branch(&events, "a", "e6", &visible, &empty).unwrap().len(),
+        events.len()
+    );
+    assert_eq!(
+        branch(&events, "a", "e6", &[], &BTreeSet::from(["e4".into()]))
+            .unwrap()
+            .len(),
+        events.len()
+    );
+    let mut corrupt = events;
+    corrupt[3].payload.remove("root_turn_id");
+    assert!(branch(&corrupt, "a", "e6", &[], &empty).is_none());
 }
 
 #[test]
@@ -3578,10 +3827,12 @@ fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
         "chat/assistant_call".into(),
         Default::default(),
     );
-    let compatible =
+    let reason =
         |current: &Message, obs: &ContextObservation, retired: &BTreeSet<String>, level: &str| {
             let observations = [obs.clone(), receipt_delta_test_observation("next", 2)];
             let req = SessionDeltaCacheRequest {
+                context_id: "c",
+                principal_id: Some("test"),
                 max_bytes: 65536,
                 session_id: "s",
                 root_turn_id: "second",
@@ -3592,6 +3843,7 @@ fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
                 session_contract_digest: "contract",
                 posture: SessionPosture::Chat,
                 allow_cross_turn: true,
+                allow_bound_turn: true,
                 context_version: 1,
                 session_directory_fingerprint: "directory",
                 observation_state_fingerprint: &state(current),
@@ -3603,8 +3855,20 @@ fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
                 current_context_message: current,
                 context_message_prefix: prefix,
             };
-            Orchestrator::compatible_seed_evaluation(&req, &event, &seed).is_some()
+            Orchestrator::compatible_seed_evaluation(&req, &event, &seed, false).err()
         };
+    let compatible =
+        |current: &Message, obs: &ContextObservation, retired: &BTreeSet<String>, level: &str| {
+            reason(current, obs, retired, level).is_none()
+        };
+    assert_eq!(
+        reason(&next, &observed, &seed.context_observation_ids, "normal"),
+        Some(DeltaReason::Retired)
+    );
+    assert_eq!(
+        reason(&next, &observed, &BTreeSet::new(), "critical"),
+        Some(DeltaReason::CriticalProjection)
+    );
     let check = |current: &Message, obs: &ContextObservation, retired: &BTreeSet<String>| {
         compatible(current, obs, retired, "normal")
     };

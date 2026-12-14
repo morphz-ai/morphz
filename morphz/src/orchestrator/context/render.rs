@@ -1043,13 +1043,13 @@ pub(in crate::orchestrator::context) fn render_execution_targets(
 /// Point the kernel at the Event. Only use this reference as the final
 /// root-input when the body is present. A paged Event still needs its
 /// actionable head/tail preview in evaluate.
-fn projected_chat_focus(
+pub(super) fn projected_chat_focus(
     focus: &ActivationFocus,
     observations: &[ContextObservation],
+    rendered: &[SExpr],
     references: &ContextReferences,
 ) -> Option<ActivationFocus> {
     if focus.root_kind != "chat/user_message"
-        || focus.root_input_format.is_some()
         || focus
             .signal_batch
             .iter()
@@ -1057,10 +1057,44 @@ fn projected_chat_focus(
     {
         return None;
     }
-    let row = observations
+    let (row, encoded) = observations
         .iter()
-        .find(|row| row.id == focus.root_event_id)?;
-    if !row.budgeted_user_text() || references.observation_reference(&row.id)? != row.reference {
+        .zip(rendered)
+        .find(|(row, _)| row.id == focus.root_event_id)?;
+    if references.observation_reference(&row.id)? != row.reference {
+        return None;
+    }
+    if let Some(format) = focus.root_input_format.as_ref() {
+        // The renderer owns the final byte budget. A non-truncated Event
+        // can still be reference-only after format and resource overhead.
+        let io = row.session_io.as_ref()?;
+        if row.truncated
+            || row.io_page.is_some()
+            || row.topic != focus.root_kind
+            || row.session_id.as_deref() != Some(focus.session_id.as_str())
+            || row.principal_id.as_ref()? != focus.principal_id.as_ref()?
+            || focus.trigger_event_id != row.id
+            || focus.trigger_kind != row.topic
+            || !focus.root_preview.is_empty()
+            || &io.request.message.format != format
+            || io.binding.input.format.id != format.id
+            || io.binding.input.format.version != format.version
+            || io.binding.input.format.encoding != io.request.message.content.encoding()
+            || (format.schema_hash.is_some()
+                && io.binding.input.format.schema_hash != format.schema_hash)
+            || (format.contract_hash.is_some()
+                && io.binding.input.format.contract_hash != format.contract_hash)
+            || encoded.get_path(&["ref"]) != Some(&atom(&row.reference))
+            || encoded.get_path(&["content", "complete"]) != Some(&atom("true"))
+            || preview_text(&io.request.message.wire_data().json(), 800).0 != focus.trigger_preview
+        {
+            return None;
+        }
+        let mut projected = focus.clone();
+        projected.trigger_preview.clone_from(&row.reference);
+        return Some(projected);
+    }
+    if !row.budgeted_user_text() {
         return None;
     }
     let message = row.io_message.as_ref()?;
@@ -1124,8 +1158,23 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
         wake,
         references,
     } = input;
-    let projected =
-        activation.and_then(|focus| projected_chat_focus(focus, observations, references));
+    let mut inbox = Vec::with_capacity(1 + observations.len());
+    inbox.push(atom("inbox"));
+    let mut observation_state = vec![atom("observation-state")];
+    for observation in observations {
+        inbox.push(render_inbox_observation(observation));
+
+        // Observation payload and causal identity are immutable Event facts.
+        // Mutable projection metadata lives after the long Inbox so changes
+        // in protection, residency, freshness, or usage do not invalidate the
+        // cached prefix containing earlier observations.
+        if let Some(state) = render_observation_state(observation, references) {
+            observation_state.push(state);
+        }
+    }
+
+    let projected = activation
+        .and_then(|focus| projected_chat_focus(focus, observations, &inbox[1..], references));
     let mut kernel = vec![atom("kernel"), pair("context", atom(context_id))];
     kernel.push(pair("active-session", atom(active_session_id)));
     kernel.push(list(
@@ -1579,20 +1628,6 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
                 })
                 .collect(),
         ));
-    }
-
-    let mut inbox = vec![atom("inbox")];
-    let mut observation_state = vec![atom("observation-state")];
-    for observation in observations {
-        inbox.push(render_inbox_observation(observation));
-
-        // Observation payload and causal identity are immutable Event facts.
-        // Mutable projection metadata lives after the long Inbox so changes
-        // in protection, residency, freshness, or usage do not invalidate the
-        // cached prefix containing earlier observations.
-        if let Some(state) = render_observation_state(observation, references) {
-            observation_state.push(state);
-        }
     }
 
     // Prefix-cache order is a physical request invariant. The immutable

@@ -116,6 +116,9 @@ pub(in crate::orchestrator::orchestrator) use plan_children::PlanChildRunners;
 #[path = "delegation_tests.rs"]
 mod delegation_tests;
 
+use crate::context_economics::DeltaReason;
+use activation::DeltaLookup;
+
 mod activation;
 mod approvals;
 mod attempt;

@@ -378,8 +378,19 @@ pub(in crate::provider) fn build_openai_responses_request(
                 // A mutable last block in a growing User item can prevent
                 // reuse of the entire item. Keep the closed, append-only
                 // blocks together and replace only the separate current item.
-                let split_tail = message.name.as_deref() == Some(crate::llm::MODEL_DELTA_TAIL_NAME);
+                let split_tail = crate::llm::is_delta_envelope(message);
                 let split_seed = split_tail && segmented.has_split_seed();
+                // A rebase has no append-only history yet. Keep the receipt
+                // as its own content block in the volatile item, preserving
+                // the older complete Mind item. On continuation keep the
+                // evaluation separate, so the growing Inbox stays reusable.
+                let join_receipt = split_seed
+                    && message.name.as_deref() == Some(crate::llm::MODEL_RETIRED_SEED_NAME)
+                    && segmented.parts.len() == 3
+                    && segmented.parts[0].text.len() >= segmented.parts[1].text.len()
+                    && segmented.parts[2]
+                        .text
+                        .starts_with("\n(current-response-annotations ");
                 let mut content = Vec::new();
                 let mut tail = false;
                 for (index, part) in segmented.parts.into_iter().enumerate() {
@@ -387,7 +398,9 @@ pub(in crate::provider) fn build_openai_responses_request(
                         continue;
                     }
                     let start_tail = split_tail && !tail && !part.cache_boundary_after;
-                    if (split_seed && index == 1 || start_tail) && !content.is_empty() {
+                    if (split_seed && index == 1 || (start_tail && !join_receipt))
+                        && !content.is_empty()
+                    {
                         input.push(json!({"role": message.role, "content": content}));
                         content.clear();
                     }

@@ -83,7 +83,7 @@ async fn sqlite_prompt_cache_resolves_seed_outside_large_recent_tail() {
     );
 }
 
-fn windows() -> [PromptCacheRead<'static>; 4] {
+fn windows() -> [PromptCacheRead<'static>; 6] {
     let read = PromptCacheRead {
         session_id: "sparse",
         max_bytes: 2 * CHUNK_BYTES as usize,
@@ -112,15 +112,33 @@ fn windows() -> [PromptCacheRead<'static>; 4] {
             },
             ..read
         },
+        proof_window(25990),
+        proof_window(1),
     ]
 }
 
-fn expect() -> [Vec<(i64, Option<i64>)>; 4] {
+fn proof_window(from: u64) -> PromptCacheRead<'static> {
+    PromptCacheRead {
+        session_id: "sparse",
+        max_bytes: 4096,
+        through: 25998,
+        visibility_snapshot: None,
+        window: PromptCacheWindow::MindEvidence {
+            from,
+            context_id: "shared",
+            principal_id: "owner",
+        },
+    }
+}
+
+fn expect() -> [Vec<(i64, Option<i64>)>; 6] {
     [
         vec![(1, Some(2)), (1, Some(26000))],
         vec![(1, Some(2))],
         vec![(0, None)],
         vec![(1, Some(26000))],
+        vec![(1, Some(25994))],
+        vec![(0, None)],
     ]
 }
 
@@ -136,13 +154,25 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
         CASE WHEN n IN (2,26000) THEN 'root' ELSE 'wrong-root' END,
         CASE WHEN n IN (2,26000) THEN 'agent_call' ELSE 'noise' END,
         CASE WHEN n IN (2,26000) THEN 'chat/assistant_call' ELSE 'unrelated' END,
-        '2026-01-01T00:00:00Z','testing','{}' FROM nums; ANALYZE events;")
+        '2026-01-01T00:00:00Z','testing','{}' FROM nums;
+        ALTER TABLE events ADD COLUMN context_id TEXT DEFAULT 'shared';
+        ALTER TABLE events ADD COLUMN thread_id TEXT DEFAULT 'peer';
+        CREATE INDEX idx_events_context_sequence ON events(context_id);
+        UPDATE events SET type='agent_call', topic='chat/assistant_call',
+        context_id=CASE WHEN rowid=25996 THEN 'other' ELSE 'shared' END,
+        payload=json_object('principal_id',CASE WHEN rowid=25995 THEN 'other' ELSE 'owner' END,
+        'text','not projected','tool_calls',json_array(json_object('id','proof-id',
+        'function',json_object('name',CASE WHEN rowid=25997 THEN 'read' ELSE 'context_tx' END,
+        'arguments','not projected')))) WHERE rowid IN (25994,25995,25996,25997,25999);
+         ANALYZE events;")
         .execute(&pool).await.unwrap();
     for ((read, rows), index) in windows().into_iter().zip(expect()).zip([
         "idx_events_session_topic (session_id=? AND topic=? AND rowid<?)",
         "sqlite_autoindex_events_1 (id=?)",
         "idx_events_session_sequence (session_id=? AND rowid>? AND rowid<?)",
         "idx_events_session_sequence (session_id=? AND rowid>? AND rowid<?)",
+        "idx_events_context_sequence (context_id=? AND rowid>? AND rowid<?)",
+        "idx_events_context_sequence (context_id=? AND rowid>? AND rowid<?)",
     ]) {
         let mut builder = sqlite_query(read);
         let actual = builder.build().fetch_all(&pool).await.unwrap();
@@ -153,6 +183,16 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
                 .collect::<Vec<_>>(),
             rows
         );
+        if matches!(
+            read.window,
+            PromptCacheWindow::MindEvidence { from: 25990, .. }
+        ) {
+            let raw = actual[0].get::<Vec<u8>, _>("payload");
+            let body = serde_json::from_slice::<serde_json::Value>(&raw).unwrap();
+            assert_eq!(body["call_id"], "proof-id");
+            assert_eq!(body["thread_id"], "peer");
+            assert!(!body.to_string().contains("not projected"));
+        }
         let mut builder = sqlite_query(read);
         let mut query = builder.build();
         let sql = format!("EXPLAIN QUERY PLAN {}", query.sql());
@@ -275,6 +315,16 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         CASE WHEN n IN (2,26000) THEN 'agent_call' ELSE 'noise' END,
         CASE WHEN n IN (2,26000) THEN 'chat/assistant_call' ELSE 'unrelated' END,
         '2026-01-01T00:00:00Z','testing','{}'::jsonb FROM generate_series(1,26000) n;
+        ALTER TABLE events ADD COLUMN context_id TEXT DEFAULT 'shared';
+        ALTER TABLE events ADD COLUMN thread_id TEXT DEFAULT 'peer';
+        CREATE INDEX idx_pg_events_context_sequence ON events(context_id,sequence);
+        UPDATE events SET type='agent_call', topic='chat/assistant_call',
+        context_id=CASE WHEN sequence=25996 THEN 'other' ELSE 'shared' END,
+        payload=jsonb_build_object('principal_id',CASE WHEN sequence=25995 THEN 'other' ELSE 'owner' END,
+        'text','not projected','tool_calls',jsonb_build_array(jsonb_build_object('id','proof-id',
+        'function',jsonb_build_object('name',CASE WHEN sequence=25997 THEN 'read' ELSE 'context_tx' END,
+        'arguments','not projected')))) WHERE sequence IN (25994,25995,25996,25997,25999);
+
         ANALYZE events;")
         .execute(&mut *connection).await.unwrap();
     for ((read, rows), index) in windows().into_iter().zip(expect()).zip([
@@ -282,6 +332,8 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         "events_id_key",
         "idx_pg_events_session_sequence",
         "idx_pg_events_session_sequence",
+        "idx_pg_events_context_sequence",
+        "idx_pg_events_context_sequence",
     ]) {
         let mut builder = postgres_query(read);
         let actual = builder.build().fetch_all(&mut *connection).await.unwrap();
@@ -292,6 +344,16 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
                 .collect::<Vec<_>>(),
             rows
         );
+        if matches!(
+            read.window,
+            PromptCacheWindow::MindEvidence { from: 25990, .. }
+        ) {
+            let raw = actual[0].get::<Vec<u8>, _>("payload");
+            let body = serde_json::from_slice::<serde_json::Value>(&raw).unwrap();
+            assert_eq!(body["call_id"], "proof-id");
+            assert_eq!(body["thread_id"], "peer");
+            assert!(!body.to_string().contains("not projected"));
+        }
         let mut builder = postgres_query(read);
         let mut query = builder.build();
         let sql = format!("EXPLAIN (ANALYZE, FORMAT JSON) {}", query.sql());

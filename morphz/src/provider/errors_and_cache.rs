@@ -833,8 +833,7 @@ pub(in crate::provider) fn prompt_cache_cohort_key(
             // Hash its Runtime-provided scope, not that entire snapshot.
             // Full and unmarked segmented messages keep their original key.
             if let Some(scope) = segmented.prompt_cache_key.as_deref().filter(|key| {
-                message.name.as_deref() == Some(crate::llm::MODEL_DELTA_TAIL_NAME)
-                    && key.starts_with("morphz-delta-v1-")
+                crate::llm::is_delta_envelope(message) && key.starts_with("morphz-delta-v1-")
             }) {
                 hash_prompt_cache_field(&mut hasher, scope.as_bytes());
             } else {
