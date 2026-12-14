@@ -1,5 +1,25 @@
 use super::*;
 
+impl SqliteStore {
+    // Queue before checkout: competing inputs shouldn't hold connections
+    // while sleeping through SQLite's busy retries.
+    // Only a contended claim needs a deadline and a pool-close listener.
+    async fn message_writer_turn(&self) -> Result<tokio::sync::SemaphorePermit<'_>, sqlx::Error> {
+        if let Ok(turn) = self.message_writer.try_acquire() {
+            return Ok(turn);
+        }
+        self.pool
+            .close_event()
+            .do_until(tokio::time::timeout(
+                self.pool.options().get_acquire_timeout(),
+                self.message_writer.acquire(),
+            ))
+            .await?
+            .map_err(|_| sqlx::Error::PoolTimedOut)?
+            .map_err(|_| sqlx::Error::PoolClosed)
+    }
+}
+
 #[async_trait::async_trait]
 impl DeliveryIngressStore for SqliteStore {
     async fn commit_io_output(
@@ -148,6 +168,9 @@ impl DeliveryIngressStore for SqliteStore {
         referenced_session_ids.sort();
         referenced_session_ids.dedup();
 
+        // Declare before tx: commit, rollback or cancellation drops the
+        // transaction before handing the turn to the next local claim.
+        let _turn = self.message_writer_turn().await?;
         // BEGIN IMMEDIATE acquires SQLite's single-writer authority before any
         // mutable Session read.  The previous no-op UPDATE achieved the same
         // fencing at the cost of an extra statement on every message.

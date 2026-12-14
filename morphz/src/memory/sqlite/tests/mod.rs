@@ -18,6 +18,7 @@ pub(super) use std::sync::Arc;
 pub(super) use std::time::Duration;
 
 mod execution_and_approvals;
+mod message_admission;
 mod migrations_and_recall;
 mod objectives_and_projections;
 mod threads_and_sessions;
