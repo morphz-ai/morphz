@@ -52,6 +52,70 @@ fn fit_user_text(
 }
 
 impl ContextEngine {
+    // An observation can leave Inbox while active frames still cite it.
+    // Resolve only the exact IDs already visible in the Mind. Never fetch
+    // bodies, guess sequence numbers, or hide unresolved / frame references.
+    async fn mind_source_names(
+        &self,
+        context_id: &str,
+        state: &MindState,
+        through: u64,
+        visibility: Option<&str>,
+    ) -> Result<HashMap<String, String>, DynError> {
+        let cell = self
+            .resident_context_state_entry(context_id)
+            .filter(|entry| visibility.is_none() && entry.state.version == state.version)
+            .map(|entry| entry.source_sequences)
+            .unwrap_or_default();
+        let refs = cell
+            .get_or_try_init(|| async {
+                let frames = state
+                    .frames
+                    .iter()
+                    .map(|f| f.id.as_str())
+                    .collect::<HashSet<_>>();
+                let mut ids = state
+                    .frames
+                    .iter()
+                    .filter(|f| !state.retired.contains(&f.id))
+                    .flat_map(|f| f.sources.iter().map(String::as_str))
+                    .filter(|id| {
+                        (8..=512).contains(&id.len())
+                            && !id.starts_with(EVENT_REFERENCE_PREFIX)
+                            && !frames.contains(id)
+                    })
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                ids.sort_unstable();
+                let mut found = HashMap::new();
+                for page in ids.chunks(256) {
+                    let batch = page.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+                    let rows = self
+                        .store
+                        .mind_source_sequences(
+                            context_id,
+                            &batch,
+                            through,
+                            visibility.map(str::to_owned),
+                        )
+                        .await?;
+                    for (id, seq) in rows {
+                        if seq <= through && page.binary_search(&id.as_str()).is_ok() {
+                            found.insert(id, seq);
+                        }
+                    }
+                }
+                Ok::<_, DynError>(found)
+            })
+            .await?;
+        Ok(refs
+            .iter()
+            .filter(|(_, seq)| **seq <= through)
+            .map(|(id, seq)| (id.clone(), format!("{EVENT_REFERENCE_PREFIX}{seq}")))
+            .collect())
+    }
+
     pub async fn build_view(&self, session_id: &str) -> Result<ContextView, DynError> {
         let context_id = self.context_id_for_session(session_id).await?;
         self.build_context_encoding(&context_id, session_id, &HashSet::new())
@@ -719,7 +783,7 @@ impl ContextEngine {
                 ids
             })
             .unwrap_or_default();
-        let references = ContextReferences::from_events(&events);
+        let mut references = ContextReferences::from_events(&events);
         let metadata = observation_metadata(&events, &state);
         let active_principal_id = match activation_record {
             Some(activation) => activation
@@ -1513,6 +1577,25 @@ impl ContextEngine {
                     .flat_map(|focus| focus.signal_batch.iter().map(|signal| signal.sequence)),
             )
             .fold(event_sequence_upper_bound, u64::max);
+        if include_encoding && include_working_set && !state.frames.is_empty() {
+            match self
+                .mind_source_names(
+                    context_id,
+                    &state,
+                    event_sequence_upper_bound,
+                    event_visibility_snapshot.as_deref(),
+                )
+                .await
+            {
+                Ok(names) => references.mind_source_names = names,
+                #[cfg(feature = "remote-store")]
+                Err(err) if err.is::<crate::memory::remote::ReadScopeAdvanced>() => return Err(err),
+                Err(_) => tracing::warn!(
+                    event_code = "context.mind_alias_unavailable",
+                    "Using full source IDs for this projection"
+                ),
+            }
+        }
         let sexpr = if include_encoding {
             {
                 render_context(ContextRenderInput {

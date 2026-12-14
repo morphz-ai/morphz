@@ -1,6 +1,67 @@
 use super::*;
 
 #[tokio::test]
+async fn source_short_names_respect_context_visibility_and_keep_frame_ids() {
+    let tmp = TempDir::new().unwrap();
+    let store = SqliteStore::new(tmp.path().join("sources.sqlite").to_str().unwrap())
+        .await
+        .unwrap();
+    for (id, ctx, tool) in [
+        ("output_work_read", "a", "read"),
+        ("output_work_foreign", "b", "read"),
+        ("output_work_commit", "a", "context_tx"),
+    ] {
+        store
+            .append(Event::new(
+                id.into(),
+                "tool".into(),
+                TYPE_TOOL_OUTPUT.into(),
+                "chat/tool_output".into(),
+                serde_json::Map::from_iter([
+                    ("context_id".into(), json!(ctx)),
+                    ("tool_name".into(), json!(tool)),
+                    ("text".into(), json!("fixture")),
+                ]),
+            ))
+            .await
+            .unwrap();
+    }
+    let ids = vec![
+        "output_work_read".to_string(),
+        "output_work_foreign".into(),
+        "output_work_commit".into(),
+        "missing".into(),
+    ];
+    let found = store
+        .mind_source_sequences("a", &ids, u64::MAX, None)
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    let (id, n) = &found[0];
+    assert_eq!(id, "output_work_read");
+    assert!(store
+        .mind_source_sequences("a", &ids, *n - 1, None)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .mind_source_sequences("a", &[], *n, None)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .mind_source_sequences("a", &vec![id.clone(); 257], *n, None)
+        .await
+        .is_err());
+    let mut names = ContextReferences::default();
+    names.mind_source_names.insert(id.clone(), format!("@e{n}"));
+    assert_eq!(names.source_name(id), format!("@e{n}"));
+    assert_eq!(names.source_name("frame-foo"), "frame-foo");
+    assert!(names.observation_reference(id).is_none());
+    assert!(names.resolve(&format!("@e{n}")).is_err());
+}
+
+#[tokio::test]
 async fn recovery_event_boundary_is_one_exact_context_scoped_query() {
     let tmp = TempDir::new().unwrap();
     let inner = Arc::new(

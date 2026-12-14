@@ -373,6 +373,7 @@ fn render_has_kernel_mind_and_inbox_without_fixed_cognitive_schema() {
         visible_in_inbox: true,
     };
     let references = ContextReferences {
+        mind_source_names: Default::default(),
         alias_to_id: HashMap::from([("@e7".to_string(), "user:1".to_string())]),
         id_to_alias: HashMap::from([("user:1".to_string(), "@e7".to_string())]),
     };

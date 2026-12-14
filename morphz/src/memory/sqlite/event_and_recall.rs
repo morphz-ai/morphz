@@ -2,6 +2,46 @@ use super::*;
 
 #[async_trait::async_trait]
 impl EventStore for SqliteStore {
+    async fn mind_source_sequences(
+        &self,
+        context_id: &str,
+        ids: &[String],
+        through: u64,
+        visibility: Option<String>,
+    ) -> Result<Vec<(String, u64)>, Box<dyn std::error::Error + Send + Sync>> {
+        if visibility.is_some() || ids.len() > 256 || ids.iter().any(|id| id.len() > 512) {
+            return Err("Invalid SQLite source reference page".into());
+        }
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(
+            "SELECT e.id,e.rowid AS sequence FROM json_each(?) AS src
+             CROSS JOIN events AS e ON e.id=src.value
+             WHERE e.context_id=? AND e.rowid<=? AND (
+               (e.type='session_message' AND e.topic='chat/user_message') OR
+               (e.type='user_message' AND e.topic='chat/user_message') OR
+               (e.type='agent_call' AND e.topic='chat/reply') OR
+               (e.type='tool_output' AND e.topic='chat/tool_output' AND
+                COALESCE(json_extract(e.payload,'$.tool_name'),'') <> 'context_tx')
+             ) LIMIT 256",
+        )
+        .bind(serde_json::to_string(ids)?)
+        .bind(context_id)
+        .bind(i64::try_from(through).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                Some((
+                    r.get("id"),
+                    u64::try_from(r.get::<i64, _>("sequence")).ok()?,
+                ))
+            })
+            .collect())
+    }
+
     async fn get_thread_cache_usage(
         &self,
         context: &str,

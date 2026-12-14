@@ -1493,7 +1493,7 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
             frame
                 .sources
                 .iter()
-                .map(|source| atom(references.display(source)))
+                .map(|source| atom(references.source_name(source)))
                 .collect::<Vec<SExpr>>(),
         );
         let provenance = list(

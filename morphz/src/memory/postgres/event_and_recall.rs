@@ -72,6 +72,41 @@ fn event_from_row(row: PgRow) -> Result<Event, StoreError> {
 
 #[async_trait::async_trait]
 impl EventStore for PostgresStore {
+    async fn mind_source_sequences(
+        &self,
+        context_id: &str,
+        ids: &[String],
+        through: u64,
+        visibility: Option<String>,
+    ) -> Result<Vec<(String, u64)>, StoreError> {
+        if ids.len() > 256 || ids.iter().any(|id| id.len() > 512) {
+            return Err("Invalid PostgreSQL source reference page".into());
+        }
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows=sqlx::query(
+            "SELECT id,sequence FROM events
+             WHERE id=ANY($1::text[]) AND context_id=$2 AND sequence <= $3
+              AND ($4::text IS NULL OR pg_visible_in_snapshot((events.xmin::text)::xid8, CAST($4::text AS pg_snapshot)))
+              AND ((type IN ('session_message','user_message') AND topic='chat/user_message') OR
+                   (type='agent_call' AND topic='chat/reply') OR
+                   (type='tool_output' AND topic='chat/tool_output' AND
+                    COALESCE(payload->>'tool_name','') <> 'context_tx'))
+             LIMIT 256",
+        ).bind(ids).bind(context_id).bind(i64::try_from(through).unwrap_or(i64::MAX))
+         .bind(visibility).fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                Some((
+                    r.get("id"),
+                    u64::try_from(r.get::<i64, _>("sequence")).ok()?,
+                ))
+            })
+            .collect())
+    }
+
     async fn get_thread_cache_usage(
         &self,
         context: &str,

@@ -661,6 +661,7 @@ impl ContextEngine {
         let stored_hash = record.state_hash.clone();
         let (state, proof) = Self::validate_context_state_record_with_proof(context_id, record)?;
         let entry = CachedContextState {
+            source_sequences: Default::default(),
             state: Arc::new(state),
             // The store fence may be a legacy hash. Never use it as a native proof.
             state_hash: Some(stored_hash),

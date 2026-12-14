@@ -190,11 +190,21 @@ pub(in crate::orchestrator::context) struct ParsedTransaction {
 
 #[derive(Debug, Clone, Default)]
 pub(in crate::orchestrator::context) struct ContextReferences {
+    /// Display only. Never turns a nonresident source into an Inbox entry,
+    /// changes transaction authorization, or widens the Event visibility fence.
+    pub(super) mind_source_names: HashMap<String, String>,
     pub(in crate::orchestrator::context) alias_to_id: HashMap<String, String>,
     pub(in crate::orchestrator::context) id_to_alias: HashMap<String, String>,
 }
 
 impl ContextReferences {
+    pub(super) fn source_name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.mind_source_names
+            .get(id)
+            .map(String::as_str)
+            .unwrap_or_else(|| self.display(id))
+    }
+
     pub(in crate::orchestrator::context) fn from_events(events: &[Event]) -> Self {
         let mut references = Self::default();
         for event in events.iter().filter(|event| is_observation(event)) {

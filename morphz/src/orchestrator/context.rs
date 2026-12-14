@@ -197,6 +197,9 @@ pub struct ContextEngine {
 
 #[derive(Clone)]
 pub(in crate::orchestrator::context) struct CachedContextState {
+    // SQLite's immutable event addresses, evicted with this exact Mind. A
+    // PostgreSQL visibility snapshot must always be checked afresh.
+    source_sequences: Arc<tokio::sync::OnceCell<HashMap<String, u64>>>,
     pub(in crate::orchestrator::context) state: Arc<MindState>,
     pub(in crate::orchestrator::context) state_hash: Option<String>,
     // Kept together with the exact immutable Mind that produced these roots.
@@ -207,6 +210,7 @@ pub(in crate::orchestrator::context) struct CachedContextState {
 impl CachedContextState {
     fn unverified(state: MindState) -> Self {
         Self {
+            source_sequences: Default::default(),
             state: Arc::new(state),
             state_hash: None,
             commitment: None,
@@ -215,6 +219,7 @@ impl CachedContextState {
 
     fn committed(state: MindState, proof: ContextStateCommitment) -> Self {
         Self {
+            source_sequences: Default::default(),
             state: Arc::new(state),
             state_hash: Some(proof.state_hash().to_owned()),
             commitment: Some(Arc::new(proof)),

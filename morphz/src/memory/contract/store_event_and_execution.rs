@@ -4,6 +4,18 @@ use chrono::{DateTime, Utc};
 
 #[async_trait::async_trait]
 pub trait EventStore: Send + Sync {
+    /// Resolve only plain, recallable Observation sources of the visible Mind.
+    /// No bodies or control-plane IDs. A miss leaves the full ID intact.
+    async fn mind_source_sequences(
+        &self,
+        _context_id: &str,
+        _ids: &[String],
+        _through: u64,
+        _visibility: Option<String>,
+    ) -> Result<Vec<(String, u64)>, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(Vec::new())
+    }
+
     /// Exact totals for one thread, including requests outside the monitor page.
     async fn get_thread_cache_usage(
         &self,
