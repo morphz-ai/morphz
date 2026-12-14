@@ -295,7 +295,7 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
       .locator(".text-quote-editor")
       .boundingBox())!;
     expect(commentBounds.width).toBeLessThanOrEqual(260);
-    expect(commentBounds.height).toBeLessThanOrEqual(60);
+    expect(commentBounds.height).toBeLessThanOrEqual(96);
     await info.attach("browser-inline-comment", {
       body: await page.screenshot({
         path: info.outputPath("browser-inline-comment.png"),

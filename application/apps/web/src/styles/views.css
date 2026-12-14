@@ -13980,29 +13980,98 @@ button.needs-input::before,
   display: flex;
   flex-direction: column;
   width: min(260px, calc(100vw - 16px));
-}
-.app .text-quote-editor textarea {
-  display: block;
-  width: 100%;
-  min-height: 0;
-  max-height: inherit;
-  margin: 0;
-  padding: 8px 10px;
+  overflow: hidden;
   border: 1px solid color-mix(in oklab, var(--studio-accent) 60%, var(--studio-border-strong));
   border-radius: var(--radius-card);
   background-color: var(--studio-surface-popover);
   background-image: var(--studio-popover-sheen);
   -webkit-backdrop-filter: var(--studio-popup-blur);
   backdrop-filter: var(--studio-popup-blur);
-  color: var(--ink);
   box-shadow:
     var(--studio-elevation-popover),
     var(--studio-composer-focus-ring),
     var(--studio-glass-rim);
+}
+.app .text-quote-editor textarea {
+  display: block;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  max-height: inherit;
+  margin: 0;
+  padding: 8px 10px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  box-shadow: none;
   font-size: 13px;
   line-height: 1.5;
   resize: none;
   outline: none;
+}
+.app .text-quote-editor textarea:focus,
+.app .text-quote-editor textarea:focus-visible {
+  outline: none;
+  border: 0;
+  box-shadow: none;
+}
+.app .text-quote-editor-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 2px 6px 6px 10px;
+}
+.app .text-quote-editor-hint {
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--muted);
+  opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
+}
+.app .text-quote-editor-send {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--studio-accent) 18%, transparent);
+  color: var(--studio-accent);
+  box-shadow: none;
+  transition: background-color 120ms ease;
+}
+.app .text-quote-editor-send svg {
+  width: 13px;
+  height: 13px;
+}
+.app .text-quote-editor-send[data-ready="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.app .text-quote-editor-send:hover:not(:disabled) {
+  background: var(--accent-strong);
+  color: var(--on-accent);
+}
+.app .text-quote-editor-send:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.app .text-quote-editor-send:disabled {
+  background: var(--soft);
+  color: var(--faint);
+  opacity: 0.55;
 }
 .text-quote-number,
 .app .text-quote-marker {
@@ -18521,7 +18590,8 @@ button.needs-input::before,
     min-height: 28px;
   }
   .app .personality-camera::after,
-  .app .composer-continuation .icon-button::after {
+  .app .composer-continuation .icon-button::after,
+  .app .text-quote-editor-send::after {
     content: "";
     position: absolute;
     inset: -6px;

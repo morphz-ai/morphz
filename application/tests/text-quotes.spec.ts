@@ -1,6 +1,7 @@
 import { expect, type Page, type Locator } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import {composerAction, openInput, openWorkspaceDesk } from "./interaction-helpers.js";
+import { openSettings } from "./settings-helpers.js";
 import {
   mockPlatformConversation,
   test,
@@ -755,20 +756,24 @@ test("评论只呈现两行输入，失焦保留草稿，窄窗和明暗主题�
     await expect(comment).toBeFocused();
     const box = (await editor.boundingBox())!;
     expect(box.width).toBeLessThanOrEqual(260);
-    expect(box.height).toBeLessThanOrEqual(60);
+    expect(box.height).toBeLessThanOrEqual(96);
     expect(box.x).toBeGreaterThanOrEqual(8);
     expect(box.x + box.width).toBeLessThanOrEqual(width - 8);
     expect(box.y).toBeGreaterThanOrEqual(8);
     expect(box.y + box.height).toBeLessThanOrEqual(752);
     await expect(
-      editor.locator("header, blockquote, footer, button"),
+      editor.locator("header, blockquote, footer"),
     ).toHaveCount(0);
+    await expect(editor.locator("button")).toHaveCount(1);
+    await expect(editor.locator(".text-quote-editor-hint")).toHaveText(
+      "Enter 发送 · 点空白保留",
+    );
     await expect(comment).toHaveAttribute("rows", "2");
     expect(
       await comment.evaluate((node) => getComputedStyle(node).outlineStyle),
     ).toBe("none");
     await comment.fill("TEST 紧凑评论");
-    await comment.press("Enter");
+    await comment.press("Shift+Enter");
     await comment.pressSequentially("TEST");
     await expect(comment).toHaveValue("TEST 紧凑评论\nTEST");
     await page.screenshot({
@@ -782,8 +787,11 @@ test("评论只呈现两行输入，失焦保留草稿，窄窗和明暗主题�
       .getByRole("button", { name: "编辑引用 1 的评论", exact: true })
       .click();
     await expect(comment).toHaveValue("TEST 紧凑评论\nTEST");
-    // A keyboard blur must dismiss too, without moving focus back to the editor.
+    // Tab moves to the editor's send button first, then blurring past the dialog dismisses it.
     await comment.press("Tab");
+    await expect(editor).toHaveCount(1);
+    await expect(editor.locator(".text-quote-editor-send")).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(editor).toHaveCount(0);
     await expect(drafts.locator(".text-quote-chip")).toHaveCount(1);
   }
@@ -1227,4 +1235,95 @@ test("消息回执丢失时，原评论使用同一命令重试且不重复提�
       i.operation.textQuotes?.some((q) => q.comment === comment),
     ),
   ).toHaveLength(1);
+});
+
+test("划词浮窗支持直接点击发送裸引用、Enter 发送、多条连同草稿发送及切换 mod-enter 偏好", async ({
+  page,
+}) => {
+  const { reply, records, sentIds } = await fixture(page);
+  const source = reply.locator("[data-quotable]");
+  const editor = page.locator(".text-quote-editor");
+  const comment = page.getByLabel("引用 1 的评论（可选）");
+  const sendButton = editor.locator(".text-quote-editor-send");
+  const drafts = page.getByRole("group", { name: "选文与评论", exact: true });
+
+  // 1. 裸引用直接点击浮窗发送按钮
+  await selectText(source, "先理解问题，再选择工具。");
+  await page.getByRole("button", { name: "加入对话" }).click();
+  await expect(sendButton).toHaveAttribute("aria-label", "发送");
+  const bareReq = page.waitForRequest("**/api/platform/messages");
+  await sendButton.click();
+  const bareCmd = commandSchema.parse((await bareReq).postDataJSON());
+  expect(bareCmd.operation).toMatchObject({
+    type: "record-input",
+    body: "",
+    dispatchMode: "interrupt",
+    textQuotes: [{ text: "先理解问题，再选择工具。", comment: "" }],
+  });
+  await expect(editor).toHaveCount(0);
+  await expect(drafts).toHaveCount(0);
+
+  // 2. 输入评论后按 Enter 直接发送
+  await selectText(source, "可以比较多个方案。");
+  await page.getByRole("button", { name: "加入对话" }).click();
+  await comment.fill("TEST 直接 Enter 发送");
+  const enterReq = page.waitForRequest("**/api/platform/messages");
+  await comment.press("Enter");
+  const enterCmd = commandSchema.parse((await enterReq).postDataJSON());
+  expect(enterCmd.operation).toMatchObject({
+    type: "record-input",
+    body: "",
+    dispatchMode: "interrupt",
+    textQuotes: [{ text: "可以比较多个方案。", comment: "TEST 直接 Enter 发送" }],
+  });
+  await expect(editor).toHaveCount(0);
+  await expect(drafts).toHaveCount(0);
+
+  // 3. 保留第 1 条后划第 2 条，提示"连同草稿一起发送"并合并提交
+  await selectText(source, "理解问题");
+  await page.getByRole("button", { name: "加入对话" }).click();
+  await comment.fill("TEST 第一条");
+  await page.getByLabel("AI 输入内容", { exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  await selectText(source, "代码与标点");
+  await page.getByRole("button", { name: "加入对话" }).click();
+  const comment2 = page.getByLabel("引用 2 的评论（可选）");
+  await comment2.fill("TEST 第二条");
+  await expect(sendButton).toHaveAttribute("aria-label", "连同草稿一起发送");
+  const mergedReq = page.waitForRequest("**/api/platform/messages");
+  await sendButton.click();
+  const mergedCmd = commandSchema.parse((await mergedReq).postDataJSON());
+  expect(mergedCmd.operation).toMatchObject({
+    type: "record-input",
+    dispatchMode: "interrupt",
+    textQuotes: [
+      { text: "理解问题", comment: "TEST 第一条" },
+      { text: "代码与标点", comment: "TEST 第二条" },
+    ],
+  });
+  await expect(editor).toHaveCount(0);
+  await expect(drafts).toHaveCount(0);
+
+  // 4. 切换到 mod-enter 偏好：hint 切换、Enter 换行、ControlOrMeta+Enter 发送
+  const settings = await openSettings(page, "输入");
+  await settings.getByLabel("发送快捷键").selectOption("mod-enter");
+  await page.keyboard.press("Escape");
+  await selectText(source, "再选择工具");
+  await page.getByRole("button", { name: "加入对话" }).click();
+  await expect(editor.locator(".text-quote-editor-hint")).toHaveText(
+    /^(⌘↵|Ctrl\+↵) 发送 · 点空白保留$/,
+  );
+  await comment.fill("TEST mod-enter");
+  await comment.press("Enter");
+  await expect(comment).toHaveValue("TEST mod-enter\n");
+  expect(sentIds).toHaveLength(3);
+  const modReq = page.waitForRequest("**/api/platform/messages");
+  await comment.press("ControlOrMeta+Enter");
+  const modCmd = commandSchema.parse((await modReq).postDataJSON());
+  expect(modCmd.operation).toMatchObject({
+    type: "record-input",
+    dispatchMode: "interrupt",
+    textQuotes: [{ text: "再选择工具", comment: "TEST mod-enter\n" }],
+  });
+  await expect.poll(() => records.size).toBe(4);
 });

@@ -314,36 +314,37 @@ test("评论框 Option Enter 通过原 Host 并发发送，前一条输入与投
   expect(next.request.activation).not.toHaveProperty("interrupt_if_pending");
 });
 
-test("评论 Enter 保留换行，Option Enter 不误发输入法、重复键或混合修饰键", async ({
+test("评论 Shift+Enter 保留换行，输入法/重复键/混合修饰键不误发，默认 Enter 直接发送", async ({
   page,
   messageHost,
 }) => {
-  const { comment } = await openQueuedInputComment(page);
+  const { comment, original } = await openQueuedInputComment(page);
   await comment.fill("TEST 多行评论");
-  await comment.press("Enter");
   await comment.press("Shift+Enter");
-  const body = "TEST 多行评论\n\n";
+  const body = "TEST 多行评论\n";
   await expect(comment).toHaveValue(body);
   for (const guard of [
     { isComposing: true },
     { keyCode: 229 },
     { repeat: true },
-    { ctrlKey: true },
-    { metaKey: true },
-    { shiftKey: true },
+    { ctrlKey: true, altKey: true },
+    { metaKey: true, altKey: true },
+    { shiftKey: true, altKey: true },
   ]) {
     await comment.dispatchEvent("keydown", {
       key: "Enter",
       code: "Enter",
-      altKey: true,
       ...guard,
     });
     await expect(comment).toHaveValue(body);
     expect(messageHost.deliveries()).toHaveLength(1);
   }
-  await comment.press("Alt+Enter");
+  await comment.press("Enter");
   await expect.poll(() => messageHost.deliveries().length).toBe(2);
-  expect(
-    messageHost.deliveries()[1]!.platformSource.textQuotes?.[0]?.comment,
-  ).toBe(body);
+  const sent = messageHost.deliveries()[1]!;
+  expect(sent.requestedDispatchMode).toBe("interrupt");
+  expect(sent.platformSource.textQuotes?.[0]).toMatchObject({
+    text: original,
+    comment: body,
+  });
 });

@@ -5533,7 +5533,18 @@ function WorkspaceApp({
   return createElement(
     TextQuoteProvider,
     {
+      sendShortcut: prefs.sendShortcut,
       sendBindings: prefs.sendBindings,
+      sendDisabled: Boolean(sendDisabled),
+      sendDisabledReason,
+      hasExtraDraft:
+        draft.textQuotes.length > 1 ||
+        Boolean(draft.body.trim()) ||
+        Boolean(draft.attachments?.length) ||
+        Boolean(draft.browserFiles?.length) ||
+        Boolean(draft.browserWorkspace) ||
+        Boolean(draft.executionFiles?.length) ||
+        Boolean(currentLibraryRefs.length),
       onDiscuss: commentDiscussions.open,
       discussionDisabled: !commentDiscussions.enabled,
       discussionPanel: (
@@ -5571,7 +5582,7 @@ function WorkspaceApp({
       onOpen: (quote) => void openTextQuote(quote),
       onNotice: setNotice,
       onSubmit: (mode) => {
-        if (client.online && !cognitiveInputBlocked)
+        if (!sendDisabled)
           void sendWithStagedDraft(draft.annotation === true, mode);
       },
     },

@@ -11,7 +11,16 @@ import {
 import { createPortal } from "react-dom";
 import { MessageSquarePlus, MessageCircle, X, ArrowUpLeft } from "lucide-react";
 import type { InputDispatchMode } from "../../../packages/core/src/model.js";
-import { inputDispatchMode, type SendBindings } from "./interface-preferences.js";
+import {
+  defaultSendBindings,
+  inputDispatchMode,
+  sendGesture,
+  type InterfacePreferences,
+  type SendBindings,
+  type SendGesture,
+} from "./interface-preferences.js";
+import { SendModeIcon } from "./ComposerSendButton.js";
+import { Tooltip } from "./ui/Tooltip.js";
 import {
   sameQuote,
   textQuotesSchema,
@@ -64,7 +73,11 @@ export function TextQuoteProvider({
   onOpen,
   onNotice,
   onSubmit,
+  sendShortcut = "enter",
   sendBindings,
+  sendDisabled = false,
+  sendDisabledReason,
+  hasExtraDraft = false,
   onDiscuss,
   discussionDisabled = true,
   discussionPanel,
@@ -79,8 +92,12 @@ export function TextQuoteProvider({
   onFocusComposer: () => void;
   onOpen: (quote: TextQuote) => void;
   onNotice: (text: string) => void;
-  onSubmit: (mode: InputDispatchMode) => void;
+  onSubmit?: (mode: InputDispatchMode) => void;
+  sendShortcut?: InterfacePreferences["sendShortcut"];
   sendBindings?: SendBindings;
+  sendDisabled?: boolean;
+  sendDisabledReason?: string;
+  hasExtraDraft?: boolean;
   onDiscuss?: (selection?: QuoteSelection | null) => void;
   discussionDisabled?: boolean;
   discussionPanel?: ReactNode;
@@ -95,6 +112,9 @@ export function TextQuoteProvider({
     onOpen,
     onNotice,
     onSubmit,
+    sendShortcut,
+    sendBindings,
+    sendDisabled,
     onDiscuss,
     discussionDisabled,
   });
@@ -107,6 +127,9 @@ export function TextQuoteProvider({
     onOpen,
     onNotice,
     onSubmit,
+    sendShortcut,
+    sendBindings,
+    sendDisabled,
     onDiscuss,
     discussionDisabled,
   };
@@ -525,66 +548,183 @@ export function TextQuoteProvider({
                 {m.index + 1}
               </Button>
             ))}
-            {quote && editing && (
-              <div
-                ref={panel}
-                data-quote-ui="true"
-                className="text-quote-editor"
-                role="dialog"
-                aria-label={`引用 ${index} 的评论`}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.stopPropagation();
-                    finish(true);
-                  }
-                }}
-              >
-                <Textarea
-                  unstyled
-                  key={quote.id}
-                  autoFocus
-                  rows={2}
-                  aria-label={`引用 ${index} 的评论（可选）`}
-                  aria-keyshortcuts="Alt+Enter"
-                  placeholder="写下评论…"
-                  maxLength={10000}
-                  disabled={disabled}
-                  value={quote.comment}
-                  onKeyDown={(event) => {
-                    // Comments keep Enter for newlines. Option+Enter submits
-                    // the shared draft with the same binding as the button.
-                    if (!event.altKey) return;
-                    const mode = inputDispatchMode(
-                      event.nativeEvent,
-                      "mod-enter",
-                      sendBindings,
-                    );
-                    if (!mode) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    if (!latest.current.disabled) latest.current.onSubmit(mode);
+            {quote && editing && (() => {
+              const effectiveSendDisabled = disabled || sendDisabled || !onSubmit;
+              const isMac =
+                typeof navigator !== "undefined" &&
+                /Mac|iPhone|iPad/.test(navigator.platform);
+              const hintText = `${sendShortcut === "mod-enter" ? (isMac ? "⌘↵" : "Ctrl+↵") : "Enter"} 发送 · 点空白保留`;
+              const submitFromEditor = (mode: InputDispatchMode) => {
+                if (
+                  latest.current.disabled ||
+                  latest.current.sendDisabled ||
+                  !latest.current.onSubmit
+                )
+                  return;
+                setEditing(null);
+                latest.current.onSubmit(mode);
+              };
+              return (
+                <div
+                  ref={panel}
+                  data-quote-ui="true"
+                  className="text-quote-editor"
+                  role="dialog"
+                  aria-label={`引用 ${index} 的评论`}
+                  onBlur={(event) => {
+                    if (
+                      !panel.current?.contains(
+                        event.relatedTarget as Node | null,
+                      )
+                    ) {
+                      setEditing((current) =>
+                        current?.id === quote.id ? null : current,
+                      );
+                    }
                   }}
-                  onBlur={() =>
-                    setEditing((current) =>
-                      current?.id === quote.id ? null : current,
-                    )
-                  }
-                  onChange={(e) =>
-                    onChange(
-                      quotes.map((q) =>
-                        q.id === quote.id
-                          ? { ...q, comment: e.target.value }
-                          : q,
-                      ),
-                    )
-                  }
-                />
-              </div>
-            )}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.stopPropagation();
+                      finish(true);
+                    }
+                  }}
+                >
+                  <Textarea
+                    unstyled
+                    key={quote.id}
+                    autoFocus
+                    rows={2}
+                    aria-label={`引用 ${index} 的评论（可选）`}
+                    aria-keyshortcuts={
+                      sendShortcut === "mod-enter"
+                        ? "Control+Enter Meta+Enter Alt+Enter"
+                        : "Enter Alt+Enter"
+                    }
+                    placeholder="写下评论…"
+                    maxLength={10000}
+                    disabled={disabled}
+                    value={quote.comment}
+                    onKeyDown={(event) => {
+                      if (
+                        event.nativeEvent.isComposing ||
+                        event.keyCode === 229
+                      )
+                        return;
+                      const mode = inputDispatchMode(
+                        event.nativeEvent,
+                        latest.current.sendShortcut,
+                        latest.current.sendBindings,
+                      );
+                      if (!mode) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      submitFromEditor(mode);
+                    }}
+                    onChange={(e) =>
+                      onChange(
+                        quotes.map((q) =>
+                          q.id === quote.id
+                            ? { ...q, comment: e.target.value }
+                            : q,
+                        ),
+                      )
+                    }
+                  />
+                  <div className="text-quote-editor-bar">
+                    <span className="text-quote-editor-hint" aria-hidden="true">
+                      {hintText}
+                    </span>
+                    <QuoteEditorSendButton
+                      disabled={effectiveSendDisabled}
+                      disabledReason={sendDisabledReason}
+                      ready={Boolean(quote.comment.trim() || hasExtraDraft)}
+                      hasExtraDraft={hasExtraDraft}
+                      shortcut={sendShortcut}
+                      bindings={sendBindings}
+                      onSend={submitFromEditor}
+                    />
+                  </div>
+                </div>
+              );
+            })()}
           </>,
           host,
         )}
     </Context.Provider>
+  );
+}
+
+function QuoteEditorSendButton({
+  disabled,
+  disabledReason,
+  ready,
+  hasExtraDraft,
+  shortcut,
+  bindings = defaultSendBindings,
+  onSend,
+}: {
+  disabled: boolean;
+  disabledReason?: string;
+  ready: boolean;
+  hasExtraDraft: boolean;
+  shortcut: InterfacePreferences["sendShortcut"];
+  bindings?: SendBindings;
+  onSend: (mode: InputDispatchMode) => void;
+}) {
+  const [gesture, setGesture] = useState<SendGesture>("primary");
+  useEffect(() => {
+    const update = (event: KeyboardEvent) => {
+      if (!["Alt", "Control", "Meta", "Shift"].includes(event.key)) return;
+      setGesture(sendGesture(event, shortcut) ?? "primary");
+    };
+    const reset = () => setGesture("primary");
+    window.addEventListener("keydown", update, true);
+    window.addEventListener("keyup", update, true);
+    window.addEventListener("blur", reset);
+    document.addEventListener("visibilitychange", reset);
+    return () => {
+      window.removeEventListener("keydown", update, true);
+      window.removeEventListener("keyup", update, true);
+      window.removeEventListener("blur", reset);
+      document.removeEventListener("visibilitychange", reset);
+    };
+  }, [shortcut]);
+
+  const mode = bindings[gesture];
+  const label =
+    mode === "parallel"
+      ? "并发发送"
+      : mode === "follow_up"
+        ? "跟进发送"
+        : mode === "interrupt" && gesture !== "primary"
+          ? "打断发送"
+          : hasExtraDraft
+            ? "连同草稿一起发送"
+            : "发送";
+  const unavailable = disabled ? disabledReason : undefined;
+  return (
+    <Tooltip label={unavailable ? "" : label}>
+      <Button
+        unstyled
+        type="button"
+        className="text-quote-editor-send"
+        aria-label={label}
+        data-dispatch-mode={mode}
+        data-ready={ready || undefined}
+        title={unavailable}
+        disabled={disabled}
+        onPointerDown={(event) => event.preventDefault()}
+        onPointerEnter={(event) =>
+          setGesture(sendGesture(event, shortcut) ?? "primary")
+        }
+        onClick={(event) => {
+          const clicked = sendGesture(event, shortcut);
+          if (clicked) onSend(bindings[clicked]);
+        }}
+      >
+        <SendModeIcon mode={mode} />
+      </Button>
+    </Tooltip>
   );
 }
 
