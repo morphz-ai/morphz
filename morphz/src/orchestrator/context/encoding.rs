@@ -614,17 +614,8 @@ impl ContextEngine {
                         let event_visibility_snapshot = snapshot.event_visibility_snapshot.clone();
                         let state = match snapshot.context_state {
                             Some(record) => {
-                                let (state, state_hash) =
-                                    Self::validate_context_state_record_with_hash(
-                                        context_id, record,
-                                    )?;
-                                let shared = Arc::new(state);
-                                self.cache_context_state_arc(
-                                    context_id,
-                                    Arc::clone(&shared),
-                                    Some(state_hash),
-                                );
-                                (*shared).clone()
+                                let entry = self.cache_validated_record(context_id, record)?;
+                                Arc::unwrap_or_clone(entry.state)
                             }
                             None => {
                                 let head = snapshot.context_state_head.ok_or_else(|| {

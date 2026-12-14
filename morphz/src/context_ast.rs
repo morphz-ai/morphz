@@ -130,91 +130,147 @@ pub(crate) type NativeMindStateCommitmentParts = (String, Vec<NativeCollectionCo
 pub(crate) fn native_mind_state_commitment_parts(
     state: &MindState,
 ) -> Result<NativeMindStateCommitmentParts, String> {
+    mind_commitment_parts(state, None)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static HASHED_COLLECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Hash the actual domain state, independently of the mutation list the
+/// Store will apply. A missing mutation must not hide a changed collection.
+pub(crate) fn mind_commitment_parts(
+    state: &MindState,
+    prior: Option<(&MindState, &[NativeCollectionCommitment])>,
+) -> Result<NativeMindStateCommitmentParts, String> {
     let mut roots = Vec::with_capacity(STATE_ROOTS.len());
 
-    roots.push(collection_subtree_hash(
-        ContextCollection::Frame,
-        FRAMES_NODE_ID,
-        "frames",
-        state
-            .frames
-            .iter()
-            .enumerate()
-            .map(|(index, frame)| {
-                ordered_value_descriptor(index, ContextNodeValue::Frame(frame.clone()))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-    )?);
-    roots.push(collection_subtree_hash(
-        ContextCollection::Relation,
-        RELATIONS_NODE_ID,
-        "relations",
-        state
-            .relations
-            .iter()
-            .enumerate()
-            .map(|(index, relation)| {
-                ordered_value_descriptor(index, ContextNodeValue::Relation(relation.clone()))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-    )?);
-    roots.push(collection_subtree_hash(
-        ContextCollection::Retired,
-        RETIRED_NODE_ID,
-        "retired",
-        state
-            .retired
-            .iter()
-            .map(|id| unordered_value_descriptor(ContextNodeValue::Retired(id.clone())))
-            .collect::<Result<Vec<_>, _>>()?,
-    )?);
-    roots.push(collection_subtree_hash(
-        ContextCollection::Retiring,
-        RETIRING_NODE_ID,
-        "retiring",
-        state
-            .retiring
-            .values()
-            .cloned()
-            .map(ContextNodeValue::Retiring)
-            .map(unordered_value_descriptor)
-            .collect::<Result<Vec<_>, _>>()?,
-    )?);
-    roots.push(collection_subtree_hash(
-        ContextCollection::Protected,
-        PROTECTED_NODE_ID,
-        "protected",
-        state
-            .protected
-            .iter()
-            .map(|id| unordered_value_descriptor(ContextNodeValue::Protected(id.clone())))
-            .collect::<Result<Vec<_>, _>>()?,
-    )?);
-    roots.push(collection_subtree_hash(
-        ContextCollection::Checkpoint,
-        CHECKPOINTS_NODE_ID,
-        "checkpoints",
-        state
-            .checkpoints
-            .iter()
-            .enumerate()
-            .map(|(index, checkpoint)| {
-                ordered_value_descriptor(index, ContextNodeValue::Checkpoint(checkpoint.clone()))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-    )?);
+    // Keep the same canonical order as STATE_ROOTS. The fallback expression
+    // must stay lazy: building the descriptors is most of the hash cost.
+    macro_rules! root {
+        ($field:ident, $fresh:expr) => {{
+            let value = match prior {
+                Some((old, previous)) if old.$field == state.$field => previous
+                    .get(roots.len())
+                    .ok_or("Missing previous collection commitment")?
+                    .clone(),
+                _ => {
+                    #[cfg(test)]
+                    HASHED_COLLECTIONS.with(|count| count.set(count.get() + 1));
+                    $fresh
+                }
+            };
+            roots.push(value);
+        }};
+    }
 
-    let clocks = ContextNodeValue::MutationClocks(state.mutation_clocks.clone());
-    roots.push((
-        70,
-        CLOCKS_NODE_ID.to_string(),
-        hash_context_node(
-            CLOCKS_NODE_ID,
-            AGENT_MIND_DOMAIN,
-            &encode_context_value(&clocks)?,
-            &[],
-        ),
-    ));
+    root!(
+        frames,
+        collection_subtree_hash(
+            ContextCollection::Frame,
+            FRAMES_NODE_ID,
+            "frames",
+            state
+                .frames
+                .iter()
+                .enumerate()
+                .map(|(index, frame)| {
+                    ordered_value_descriptor(index, ContextNodeValue::Frame(frame.clone()))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        )?
+    );
+    root!(
+        relations,
+        collection_subtree_hash(
+            ContextCollection::Relation,
+            RELATIONS_NODE_ID,
+            "relations",
+            state
+                .relations
+                .iter()
+                .enumerate()
+                .map(|(index, relation)| {
+                    ordered_value_descriptor(index, ContextNodeValue::Relation(relation.clone()))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        )?
+    );
+    root!(
+        retired,
+        collection_subtree_hash(
+            ContextCollection::Retired,
+            RETIRED_NODE_ID,
+            "retired",
+            state
+                .retired
+                .iter()
+                .map(|id| unordered_value_descriptor(ContextNodeValue::Retired(id.clone())))
+                .collect::<Result<Vec<_>, _>>()?,
+        )?
+    );
+    root!(
+        retiring,
+        collection_subtree_hash(
+            ContextCollection::Retiring,
+            RETIRING_NODE_ID,
+            "retiring",
+            state
+                .retiring
+                .values()
+                .cloned()
+                .map(ContextNodeValue::Retiring)
+                .map(unordered_value_descriptor)
+                .collect::<Result<Vec<_>, _>>()?,
+        )?
+    );
+    root!(
+        protected,
+        collection_subtree_hash(
+            ContextCollection::Protected,
+            PROTECTED_NODE_ID,
+            "protected",
+            state
+                .protected
+                .iter()
+                .map(|id| unordered_value_descriptor(ContextNodeValue::Protected(id.clone())))
+                .collect::<Result<Vec<_>, _>>()?,
+        )?
+    );
+    root!(
+        checkpoints,
+        collection_subtree_hash(
+            ContextCollection::Checkpoint,
+            CHECKPOINTS_NODE_ID,
+            "checkpoints",
+            state
+                .checkpoints
+                .iter()
+                .enumerate()
+                .map(|(index, checkpoint)| {
+                    ordered_value_descriptor(
+                        index,
+                        ContextNodeValue::Checkpoint(checkpoint.clone()),
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        )?
+    );
+
+    root!(mutation_clocks, {
+        let clocks = ContextNodeValue::MutationClocks(state.mutation_clocks.clone());
+        (
+            70,
+            CLOCKS_NODE_ID.to_string(),
+            hash_context_node(
+                CLOCKS_NODE_ID,
+                AGENT_MIND_DOMAIN,
+                &encode_context_value(&clocks)?,
+                &[],
+            ),
+        )
+    });
 
     let state_hash = native_mind_state_hash_from_roots(state.version, &roots)?;
     Ok((state_hash, roots))

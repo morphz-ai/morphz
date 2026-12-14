@@ -1495,6 +1495,72 @@ async fn frame_retirement_uses_cognitive_ticks_and_successor_fast_path() {
 }
 
 #[tokio::test]
+async fn resident_commit_reuses_verified_roots_and_cold_load_revalidates() {
+    use crate::context_ast::HASHED_COLLECTIONS;
+    use crate::context_store::context_state_commitment;
+
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("mind-roots.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let id = "mind-roots";
+    store
+        .create_test_context(NewCognitiveContext {
+            id: id.into(),
+            agent_id: "agent".into(),
+            title: "Test".into(),
+        })
+        .await
+        .unwrap();
+    let engine = ContextEngine::new(store.clone(), OrchestratorConfig::default())
+        .with_context_store(store.clone());
+    engine
+        .apply_context_transaction_strict(
+            id,
+            id,
+            "(context-tx (base-version 0) (create f (fact first)))",
+        )
+        .await
+        .unwrap();
+    let before = engine.resident_context_state_entry(id).unwrap();
+    let proof = before.commitment.as_ref().unwrap();
+    assert_eq!(**proof, context_state_commitment(&before.state).unwrap());
+    HASHED_COLLECTIONS.set(0);
+    engine
+        .apply_context_transaction_strict(
+            id,
+            id,
+            "(context-tx (base-version 1) (revise f (fact second)))",
+        )
+        .await
+        .unwrap();
+    assert_eq!(HASHED_COLLECTIONS.get(), 1);
+    let after = engine.resident_context_state_entry(id).unwrap();
+    assert_eq!(
+        after.commitment.as_deref(),
+        Some(&context_state_commitment(&after.state).unwrap())
+    );
+    assert_eq!(before.state.version, 1);
+    assert_eq!(after.state.version, 2);
+    engine.invalidate_cached_context_state(id);
+    let mut corrupt = store.get_context_state(id).await.unwrap().unwrap();
+    corrupt.state.frames[0].body = "(fact corrupt)".into();
+    assert!(engine.cache_validated_record(id, corrupt).is_err());
+    assert!(engine.resident_context_state_entry(id).is_none());
+    HASHED_COLLECTIONS.set(0);
+    let loaded = engine.load_current_mind_arc(id, None).await.unwrap();
+    assert!(HASHED_COLLECTIONS.get() >= 7);
+    assert_eq!(loaded, after.state);
+    assert_eq!(
+        engine.resident_context_state_entry(id).unwrap().commitment,
+        after.commitment
+    );
+    assert!(engine.audit_mind_projection(id).await.unwrap().matches);
+}
+
+#[tokio::test]
 async fn committed_mind_survives_engine_restart_and_observation_retirement() {
     let tmp = TempDir::new().unwrap();
     let db = tmp.path().join("context-persistence.db");

@@ -36,7 +36,7 @@ pub fn context_state_hash(state: &MindState) -> Result<String, String> {
 pub struct ContextStateCommitment {
     revision: u64,
     state_hash: String,
-    pub(crate) roots: Vec<(i64, String, String)>,
+    roots: Vec<(i64, String, String)>,
 }
 
 impl ContextStateCommitment {
@@ -62,6 +62,24 @@ pub fn context_state_commitment(state: &MindState) -> Result<ContextStateCommitm
         state_hash,
         roots,
     })
+}
+
+impl ContextStateCommitment {
+    /// Only use with the immutable state that produced this proof. The new
+    /// commitment stays independent of the Store's physical mutation plan.
+    pub(crate) fn advance(&self, current: &MindState, next: &MindState) -> Result<Self, String> {
+        if self.revision != current.version || current.version.checked_add(1) != Some(next.version)
+        {
+            return Err("Context commitment revision mismatch".into());
+        }
+        let (state_hash, roots) =
+            crate::context_ast::mind_commitment_parts(next, Some((current, self.roots())))?;
+        Ok(Self {
+            revision: next.version,
+            state_hash,
+            roots,
+        })
+    }
 }
 
 /// Typed authoritative Context state returned to the Runtime.
@@ -403,6 +421,102 @@ impl ContextMutationPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advance_rehashes_only_changed_collections_and_preserves_full_identity() {
+        use crate::context_ast::HASHED_COLLECTIONS;
+        let frame = |id: &str| ContextFrame {
+            id: id.into(),
+            body: "(fact test)".into(),
+            sources: vec![],
+            provenance: Default::default(),
+            revision: 1,
+            created_version: 1,
+            updated_version: 1,
+        };
+        let initial = MindState {
+            version: 1,
+            frames: vec![frame("a"), frame("b")],
+            retired: ["event-a".to_string()].into(),
+            ..Default::default()
+        };
+        let mut state = initial.clone();
+        let mut proof = context_state_commitment(&state).unwrap();
+        assert!(proof.advance(&state, &state).is_err());
+        let mut change = |expected: usize, edit: fn(&mut MindState)| {
+            let mut next = state.clone();
+            next.version += 1;
+            edit(&mut next);
+            HASHED_COLLECTIONS.set(0);
+            let result = proof.advance(&state, &next).unwrap();
+            assert_eq!(HASHED_COLLECTIONS.get(), expected);
+            assert_eq!(result, context_state_commitment(&next).unwrap());
+            assert_ne!(proof.state_hash(), result.state_hash());
+            proof = result;
+            state = next;
+        };
+        change(0, |_| {});
+        change(1, |s| s.frames.swap(0, 1));
+        change(1, |s| s.frames[0].sources.push("event-a".into()));
+        change(1, |s| {
+            s.frames[0].provenance.formed_session_id = Some("source".into())
+        });
+        change(1, |s| {
+            s.relations.push(ContextRelation {
+                subject: "a".into(),
+                relation: "supports".into(),
+                object: "b".into(),
+                created_version: s.version,
+            })
+        });
+        change(1, |s| {
+            s.retired.remove("event-a");
+            s.retired.insert("event-b".into());
+        });
+        change(1, |s| {
+            s.retiring.insert(
+                "a".into(),
+                FrameRetirement {
+                    frame_id: "a".into(),
+                    requested_frame_revision: 1,
+                    requested_mind_version: s.version,
+                    requested_at_tick: 1,
+                    eligible_at_tick: 2,
+                    generation: 1,
+                    reason: "old".into(),
+                },
+            );
+        });
+        change(1, |s| s.retiring.get_mut("a").unwrap().generation += 1);
+        change(1, |s| {
+            s.protected.insert("b".into());
+        });
+        change(1, |s| {
+            s.checkpoints.push(MindCheckpoint {
+                id: "cp".into(),
+                frames: s.frames.clone(),
+                relations: s.relations.clone(),
+                retired: s.retired.clone(),
+                retiring: s.retiring.clone(),
+                protected: s.protected.clone(),
+                created_version: s.version,
+            })
+        });
+        change(1, |s| s.checkpoints[0].frames[0].revision += 1);
+        change(1, |s| {
+            s.mutation_clocks
+                .lifecycle_versions
+                .insert("a".into(), s.version);
+        });
+        change(3, |s| {
+            s.retiring.clear();
+            s.retired.insert("a".into());
+            s.mutation_clocks
+                .lifecycle_versions
+                .insert("a".into(), s.version);
+        });
+        assert!(proof.advance(&initial, &state).is_err());
+    }
 
     fn plan(mutations: Vec<ContextStateMutation>) -> ContextMutationPlan {
         ContextMutationPlan {
