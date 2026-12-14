@@ -1893,10 +1893,12 @@ impl Orchestrator {
         req: &SessionDeltaCacheRequest<'_>,
         seed_event: &Event,
         seed: &PromptCacheTransportSeed,
-    ) -> Option<(bool, Vec<SExpr>)> {
+    ) -> Option<(bool, DeltaEvaluation)> {
+        let version = seed.context_version?;
+        let advance = (version < req.context_version).then_some((version, req.context_version));
         if seed.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION
             || seed.session_contract_digest.as_deref() != Some(req.session_contract_digest)
-            || seed.context_version != Some(req.context_version)
+            || version > req.context_version
             || seed.pressure_level.as_deref() != Some(req.pressure_level)
             || !receipt_cache_seed_sources_visible(seed, req.context_observations)
             || prompt_cache_seed_requires_rebase(seed, req.retired_observation_ids)
@@ -1917,8 +1919,9 @@ impl Orchestrator {
         } else if !req.allow_cross_turn
             || seed.session_directory_fingerprint.as_deref()
                 != Some(req.session_directory_fingerprint)
-            || seed.observation_state_fingerprint.as_deref()
-                != Some(req.observation_state_fingerprint)
+            || (advance.is_none()
+                && seed.observation_state_fingerprint.as_deref()
+                    != Some(req.observation_state_fingerprint))
             || req.context_observations.iter().any(|obs| {
                 seed.context_observation_ids.contains(&obs.id)
                     && !context_observation_is_reusable(obs)
@@ -1932,7 +1935,8 @@ impl Orchestrator {
             &seed.context_message,
             req.current_context_message,
             req.context_message_prefix,
-            (!is_same_root).then_some(seed.context_observation_ids.len()),
+            (!is_same_root || advance.is_some()).then_some(seed.context_observation_ids.len()),
+            advance,
         )?;
         Some((is_same_root, forms))
     }
@@ -1978,7 +1982,7 @@ impl Orchestrator {
                 }
             }
         }
-        let Some((seed_event, seed, is_same_root, forms)) = candidate else {
+        let Some((seed_event, seed, is_same_root, evaluation)) = candidate else {
             return Ok(None);
         };
         let Some(seed_sequence) = seed_event.sequence else {
@@ -1998,9 +2002,14 @@ impl Orchestrator {
         if events.first().map(|event| event.id.as_str()) != Some(seed_event.id.as_str()) {
             return Ok(None);
         }
-        if prompt_cache_transport_context_commit_after_sequence(&events) > seed_sequence {
+        // Require a contiguous, typed Runtime receipt for every version.
+        // No additional reads, even when multiple commits share this seed.
+        let DeltaEvaluation { forms, mind } = evaluation;
+        let Some(mut verified) = mind.verify(&events, req.context_observations) else {
             return Ok(None);
-        }
+        };
+        let mut represented_versions = 0;
+        let mut commit_sources = HashSet::new();
 
         let observations = req
             .context_observations
@@ -2009,7 +2018,8 @@ impl Orchestrator {
             .collect::<HashMap<_, _>>();
         if seed.initial_deltas.len() >= MAX_DELTA_BLOCKS
             || seed.initial_deltas.iter().any(|delta| {
-                !delta.is_valid_cached_form()
+                delta.kind != PromptCacheDeltaKind::ToolOutput
+                    || !delta.is_valid_cached_form()
                     || !observations.contains_key(delta.observation_id.as_str())
                     || req.retired_observation_ids.contains(&delta.observation_id)
             })
@@ -2060,6 +2070,16 @@ impl Orchestrator {
                 return Ok(None);
             }
             for delta in step.appended_deltas {
+                if delta.kind == PromptCacheDeltaKind::MindAppend {
+                    // Re-prove saved additions using this view. Missing, duplicated
+                    // or altered historical patches cannot grant visibility.
+                    if verified.blocks.get(represented_versions) != Some(&delta) {
+                        return Ok(None);
+                    }
+                    represented_versions += 1;
+                    deltas.push(delta);
+                    continue;
+                }
                 if !delta.is_valid_cached_form() {
                     return Ok(None);
                 }
@@ -2073,7 +2093,7 @@ impl Orchestrator {
                     let Some(obs) = observations.get(delta.observation_id.as_str()) else {
                         return Ok(None);
                     };
-                    if !context_observation_supports_delta(obs) {
+                    if !mind.supports(obs) {
                         return Ok(None);
                     }
                     if !req.protocol.is_off()
@@ -2170,9 +2190,26 @@ impl Orchestrator {
             let Some(calls_value) = calls_value else {
                 continue;
             };
+            let calls = serde_json::from_value::<Vec<crate::llm::ToolCall>>(calls_value.clone())?;
+            for call in &calls {
+                if call.function.name == "context_tx"
+                    && verified
+                        .calls
+                        .remove(&(attempt_id.to_owned(), call.id.clone()))
+                {
+                    // Its successful output is represented by Mind. Keep the
+                    // authorized call Observation exactly as in the Inbox.
+                    if !observations.contains_key(event.id.as_str())
+                        || req.retired_observation_ids.contains(&event.id)
+                    {
+                        return Ok(None);
+                    }
+                    commit_sources.insert(event.id.as_str());
+                }
+            }
             let calls = retain_pending_continuation_calls(
                 attempt_id,
-                serde_json::from_value::<Vec<crate::llm::ToolCall>>(calls_value.clone())?,
+                calls,
                 &outputs,
                 req.retired_observation_ids,
             );
@@ -2220,6 +2257,9 @@ impl Orchestrator {
                 });
             }
         }
+        if !verified.calls.is_empty() {
+            return Ok(None);
+        }
         if !is_same_root || seed.seed_max_observation_sequence.is_some() {
             let seed_max_obs_seq = seed.seed_max_observation_sequence.unwrap_or(0);
             for obs in req.context_observations {
@@ -2235,6 +2275,7 @@ impl Orchestrator {
                 }
                 if obs.topic == "chat/assistant_call"
                     && obs.response_disposition.as_deref().is_none()
+                    && !commit_sources.contains(obs.id.as_str())
                     && events.iter().any(|ev| {
                         ev.id == obs.id
                             && ev.payload.get("terminal_outcome")
@@ -2245,7 +2286,7 @@ impl Orchestrator {
                     // to partial output retirement) rebases cleanly.
                     return Ok(None);
                 }
-                if !context_observation_supports_delta(obs) {
+                if !mind.supports(obs) {
                     return Ok(None);
                 }
                 emitted_obs_ids.insert(obs.id.clone());
@@ -2255,7 +2296,12 @@ impl Orchestrator {
         pending.sort_by_key(|item| item.source_sequence());
         pending.dedup_by(|right, left| right.observation_id() == left.observation_id());
         // Every reused segment also needs a final current-evaluation block.
-        if deltas.len().saturating_add(pending.len()) >= MAX_DELTA_BLOCKS {
+        if deltas
+            .len()
+            .saturating_add(pending.len())
+            .saturating_add(verified.blocks.len() - represented_versions)
+            >= MAX_DELTA_BLOCKS
+        {
             return Ok(None);
         }
         let mut new_deltas = Vec::with_capacity(pending.len());
@@ -2279,12 +2325,17 @@ impl Orchestrator {
                     observation,
                     &mut known_format_refs,
                     omit_default_chat_format,
+                    &mind,
                 ),
             };
             let Some(delta) = delta else {
                 return Ok(None);
             };
             new_deltas.push(delta);
+        }
+        if represented_versions < verified.blocks.len() {
+            new_deltas.extend(verified.blocks.into_iter().skip(represented_versions));
+            new_deltas.sort_by_key(|d| d.source_sequence);
         }
         deltas.extend(new_deltas);
 

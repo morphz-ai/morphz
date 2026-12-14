@@ -301,6 +301,7 @@ fn native_result_refs_replace_only_the_runtime_return_slot_in_both_context_trans
             covered_assistant_call_id: None,
             text: "(context-delta (observation (ref @e42)))".into(),
         }],
+        None,
     )
     .unwrap();
     let replaced = super::replace_context_return_binding(&delta, prefix, &binding).unwrap();

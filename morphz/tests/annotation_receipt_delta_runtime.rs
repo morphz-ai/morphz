@@ -178,7 +178,7 @@ fn nodes_named<'a>(node: &'a SExpr, name: &str) -> Vec<&'a SExpr> {
     nodes
 }
 
-fn actual_deltas(request: &CapturedRequest) -> Vec<SExpr> {
+fn actual_deltas(request: &CapturedRequest) -> (Vec<SExpr>, SExpr) {
     // A Full/FC fallback is deliberately a failure, even if a Full Inbox
     // happens to carry the same acceptance metadata.
     assert_eq!(request.messages.len(), 2, "Delta must be system + one user");
@@ -190,8 +190,14 @@ fn actual_deltas(request: &CapturedRequest) -> Vec<SExpr> {
         .all(|message| message.tool_calls.is_none()));
     let segmented = segmented_model_text(&request.messages[1])
         .expect("actual Delta user request must carry segmented model text");
-    let deltas = segmented
-        .parts
+    let (tail, stable) = segmented.parts.split_last().unwrap();
+    assert!(!tail.cache_boundary_after && !tail.cache_boundary_candidate_after);
+    let receipts = parse(tail.text.trim()).unwrap();
+    assert!(tail.text.starts_with("\n(current-response-annotations "));
+    assert!(stable
+        .iter()
+        .all(|part| !part.text.contains("(response-annotation-receipt ")));
+    let deltas = stable
         .iter()
         .skip(1)
         .map(|part| {
@@ -206,7 +212,7 @@ fn actual_deltas(request: &CapturedRequest) -> Vec<SExpr> {
         !deltas.is_empty(),
         "Full/FC fallback cannot pass the actual Delta gate"
     );
-    deltas
+    (deltas, receipts)
 }
 
 fn source_for_call<'a>(events: &'a [Event], call_id: &str) -> &'a Event {
@@ -419,7 +425,7 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
     let first = source_for_call(&events, "delta-receipt-1");
     let seed = &first.payload["prompt_cache_transport_seed"];
     assert_eq!(
-        seed["version"], 5,
+        seed["version"], 6,
         "the actual request must persist its canonical seed"
     );
     assert!(seed["initial_deltas"].as_array().unwrap().is_empty());
@@ -434,7 +440,7 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
         .unwrap();
     assert_eq!(first_queued.payload["configured_reasoning_effort"], "low");
     let base_digest = digest(&json!({
-        "version":5,"model_alias":MODEL,"reasoning_effort":"low",
+        "version":6,"model_alias":MODEL,"reasoning_effort":"low",
         "phase":first_queued.payload["phase"],"system_role":requests[0].messages[0].role,
         "system_content":model_visible_message_text(&requests[0].messages[0]),
         "tools":requests[0].tools,
@@ -475,6 +481,17 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
         "the real seed contract includes actual model/tools/Custom/protocol/Thread/generation"
     );
 
+    for event in &events {
+        let key = if event.id == first.id {
+            "prompt_cache_transport_seed"
+        } else {
+            "prompt_cache_lineage_step"
+        };
+        let durable = event.payload.get(key).expect("missing Delta record");
+        assert!(!durable
+            .to_string()
+            .contains("(response-annotation-receipt "));
+    }
     for (index, request) in requests.iter().enumerate().skip(1) {
         assert_eq!(
             segmented_model_text(&request.messages[1]).unwrap().parts[0].text,
@@ -484,7 +501,11 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
                 .text,
             "ContextDelta reuse must keep the canonical seed prefix byte-identical"
         );
-        let deltas = actual_deltas(request);
+        let (deltas, receipt_tail) = actual_deltas(request);
+        assert_eq!(
+            nodes_named(&receipt_tail, "response-annotation-receipt").len(),
+            index
+        );
         let tool_deltas = deltas
             .iter()
             .filter(|delta| delta.get_path(&["source", "tool-call"]).is_some())
@@ -598,11 +619,18 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
                 atom(delta_source.get_path(&["tool-call"]).unwrap(), "arguments"),
                 raw.arguments
             );
-            let receipts = nodes_named(delta_source, "response-annotation-receipt");
+            let reference = format!("@e{}", source.sequence.unwrap());
+            assert_eq!(atom(delta_source, "ref"), reference);
+            let sources = nodes_named(&receipt_tail, "source")
+                .into_iter()
+                .filter(|item| atom(item, "ref") == reference)
+                .collect::<Vec<_>>();
+            assert_eq!(sources.len(), 1);
+            let receipts = nodes_named(sources[0], "response-annotation-receipt");
             assert_eq!(
                 receipts.len(),
                 1,
-                "actual Delta source, not Full fallback, carries its receipt"
+                "each visible source has its own request-only receipt"
             );
             let receipt = receipts[0];
             assert_eq!(atom(receipt, "source-event"), source.id);

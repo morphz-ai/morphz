@@ -1897,7 +1897,7 @@ impl Orchestrator {
                     &receipt_cache_owner_binding(&thread),
                 )
             };
-            let current_context_message = messages[1].clone();
+            let (current_context_message, receipt_tail) = delta_context_projection(&messages[1])?;
             let session_contract_digest = session_delta_contract_digest(&SessionDeltaContractInputs {
                 legacy_contract_digest: &legacy_contract_digest,
                 agent_id: &thread.agent_id,
@@ -2006,6 +2006,7 @@ impl Orchestrator {
                     structured_context_delta_message(
                         &seed.context_message,
                         &structured.structured_deltas,
+                        receipt_tail.as_ref(),
                     )?,
                 ];
                 let baseline = request_prompt_measurement.as_ref();
@@ -2017,7 +2018,7 @@ impl Orchestrator {
                 let mut measured = count.and_then(|value|
                     receipt_delta_candidate_measurement(baseline, value, &context.pressure));
                 if measured.is_none() && oversized {
-                    if let Some(compact) = compact_delta_message(&seed.context_message, &structured.structured_deltas)? {
+                    if let Some(compact) = compact_delta_message(&seed.context_message, &structured.structured_deltas, receipt_tail.as_ref())? {
                         candidate_messages[1] = compact;
                         measured = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
                             &initial_request_policy.model_alias, baseline).await;
@@ -2073,6 +2074,7 @@ impl Orchestrator {
                     structured_context_delta_message(
                         &current_context_message,
                         &continuation.structured_deltas,
+                        receipt_tail.as_ref(),
                     )?,
                 ];
                 if let Some(measured) = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
@@ -3439,7 +3441,8 @@ impl Orchestrator {
                             context_message_prefix,
                             "observation-state",
                         )?;
-                        let work_delta_msg = structured_context_delta_message(&work_seed_msg, &[])?;
+                        let (work_base, work_receipts) = delta_context_projection(&work_seed_msg)?;
+                        let work_delta_msg = structured_context_delta_message(&work_base, &[], work_receipts.as_ref())?;
                         let can_adopt_work_seed = {
                             let work_baseline = self
                                 .count_encoding_tokens(
@@ -3462,7 +3465,7 @@ impl Orchestrator {
                         if can_adopt_work_seed {
                             let work_seed = prompt_cache_transport_seed(
                                 work_contract_digest.clone(),
-                                &work_seed_msg,
+                                &work_base,
                                 context
                                     .observations
                                     .iter()

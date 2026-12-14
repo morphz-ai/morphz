@@ -1028,9 +1028,12 @@ pub(in crate::orchestrator::orchestrator) fn replace_context_return_binding(
 ) -> Result<Message, DynError> {
     let mut segmented = segmented_model_text(message)
         .ok_or("Return binding requires the actual segmented Runtime Context")?;
+    // A request-only receipt tail follows the active evaluation in Delta.
+    // Rebinding a retry must not rewrite its seed or its receipt evidence.
     let last = segmented
         .parts
-        .last_mut()
+        .iter_mut()
+        .rfind(|part| !part.text.starts_with("\n(current-response-annotations "))
         .ok_or("Runtime Context has no parts")?;
     if update_full_tail(last, |tree| {
         *tree

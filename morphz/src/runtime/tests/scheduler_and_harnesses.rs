@@ -3134,6 +3134,7 @@ type ScriptedDeltaHandler = dyn Fn(u64, &[Message], &[ToolDefinition]) -> Respon
 
 #[derive(Clone, Copy)]
 enum DeltaCounter {
+    Full,
     Normal,
     RejectSecondStep,
     Unavailable,
@@ -3149,7 +3150,7 @@ struct ScriptedDeltaCacheClient {
 #[async_trait::async_trait]
 impl Client for ScriptedDeltaCacheClient {
     fn prefers_structured_delta_cache_transport(&self, _requested_model: Option<&str>) -> bool {
-        true
+        !matches!(self.counter, DeltaCounter::Full)
     }
 
     async fn count_prompt_tokens(
@@ -3672,34 +3673,68 @@ async fn structured_context_delta_preserves_block_zero_with_response_annotations
         assert_eq!(a1.parts[0], a2.parts[0], "Block 0 mutated on Attempt 2!");
         assert_eq!(a2.parts[0], a3.parts[0], "Block 0 mutated on Attempt 3!");
         assert_eq!(a3.parts[0], t2.parts[0], "Block 0 mutated on Turn 2!");
-        assert_eq!(a3.parts[..a2.parts.len()], a2.parts[..]);
-        assert_eq!(t2.parts[..a3.parts.len()], a3.parts[..]);
+        // Only the execution-scoped receipt tail can change. Everything
+        // through the current evaluation remains a literal wire prefix.
+        for (current, next) in [(&a2, &a3), (&a3, &t2)] {
+            let (tail, stable) = current.parts.split_last().unwrap();
+            assert!(tail.text.contains("(response-annotation-receipt "));
+            assert!(stable
+                .iter()
+                .all(|p| !p.text.contains("(response-annotation-receipt ")));
+            assert!(next.parts.starts_with(stable));
+        }
+        assert!(!t2.visible_text().contains("(response-annotation-receipt "));
     }
 }
 
 #[tokio::test]
-async fn structured_context_delta_rebases_on_context_tx_commit() {
+async fn structured_context_delta_rebases_on_mixed_commit() {
+    check_delta_commit(false, DeltaCounter::Normal).await;
+}
+
+#[tokio::test]
+async fn structured_context_delta_appends_mind_and_expires_only_the_receipt() {
+    check_delta_commit(true, DeltaCounter::Normal).await;
+}
+
+#[tokio::test]
+async fn structured_context_delta_keeps_canonical_receipts_and_mind_in_full() {
+    check_delta_commit(true, DeltaCounter::Full).await;
+    check_delta_commit(true, DeltaCounter::Unavailable).await;
+}
+
+async fn check_delta_commit(add_only: bool, counter: DeltaCounter) {
     let database = TempSqliteDb::new().unwrap();
-    let (runtime, requests) = build_delta_test_runtime(
+    let (runtime, requests) = build_delta_counter_runtime(
         &database,
         false,
-        Arc::new(|call, _messages, _tools| match call {
-            0 => text_response("before-context-tx"),
-            1 => Response {
+        Arc::new(move |call, messages, _tools| {
+            let tx = |transaction: String| Response {
                 content: String::new(),
                 tool_calls: vec![ToolCallRepr {
-                    id: "tx-1".into(),
+                    id: format!("tx-{call}"),
                     r#type: "function".into(),
                     func_name: "context_tx".into(),
-                    arguments: json!({
-                        "transaction": "(context-tx (base-version 0) (reason checkpoint) (create note (summary committed-fact)))"
-                    })
-                    .to_string(),
+                    arguments: json!({"transaction":transaction}).to_string(),
                 }],
-            },
-            2 => text_response("after-context-tx-turn-2"),
-            _ => text_response("turn-3-post-rebase"),
+            };
+            match call {
+                0 => text_response("before-context-tx"),
+                1 => {
+                    let text = crate::llm::model_visible_message_text(&messages[1]);
+                    let source = text.split("(observation (ref ").nth(1).unwrap().split(')').next().unwrap();
+                    let extra = if add_only { "" } else { "(checkpoint saved)" };
+                    tx(format!(
+                        "(context-tx (base-version 0) (create note (summary committed-fact)) \
+                         (derive fact (from {source}) (fact derived)) (relate fact supports note) {extra})"
+                    ))
+                }
+                2 if add_only => tx("(context-tx (base-version 1) (derive next (from note) (fact next)))".into()),
+                3 if add_only => tx("(context-tx (base-version 2) (relate next extends fact))".into()),
+                _ => text_response("committed"),
+            }
         }),
+        counter,
     )
     .await;
     let session = runtime
@@ -3721,7 +3756,16 @@ async fn structured_context_delta_rebases_on_context_tx_commit() {
         .enumerate()
     {
         session
-            .send(*prompt, "User-Test", Some(format!("tx-rebase-{index}")))
+            .send_as_principal_with_options(
+                *prompt,
+                "User-Test",
+                runtime.identity().principal_id.clone(),
+                Some(format!("tx-rebase-{index}")),
+                SessionMessageOptions {
+                    response_annotations: Some(crate::response_annotations::Protocol::On),
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap();
         let _ = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
@@ -3733,18 +3777,74 @@ async fn structured_context_delta_rebases_on_context_tx_commit() {
     let captured = requests
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    assert_eq!(captured.len(), 4);
-    {
-        let t1 = crate::llm::segmented_model_text(&captured[0][1]).unwrap();
-        let t2_pre_tx = crate::llm::segmented_model_text(&captured[1][1]).unwrap();
-        let t2_post_tx = crate::llm::segmented_model_text(&captured[2][1]).unwrap();
-        let t3 = crate::llm::segmented_model_text(&captured[3][1]).unwrap();
-        assert_eq!(t2_pre_tx.parts[..1], t1.parts[..]);
-        // After context_tx commits, Activation rebases to a clean 1-part Block 0
-        // carrying the newly committed Mind frame, and Turn 3 extends THAT new seed.
-        assert_eq!(t2_post_tx.parts.len(), 1);
-        assert!(t2_post_tx.parts[0].text.contains("committed-fact"));
-        assert_eq!(t3.parts[..1], t2_post_tx.parts[..]);
+    assert_eq!(captured.len(), if add_only { 6 } else { 4 });
+    let wire = captured
+        .iter()
+        .map(|req| crate::llm::segmented_model_text(&req[1]).unwrap())
+        .collect::<Vec<_>>();
+    let after_first = wire[2].visible_text();
+    assert!(after_first.contains("(frame (id note)"));
+    assert!(after_first.contains("(relation (subject fact) (type supports) (object note)"));
+    assert!(after_first.contains("(referenced-by-active-frames 1)"));
+    let followup = wire.last().unwrap().visible_text();
+    assert!(!followup.contains("(response-annotation-receipt "));
+    if !matches!(counter, DeltaCounter::Normal) {
+        for msg in &wire {
+            assert!(!msg.visible_text().contains("(context-delta "));
+            assert!(!msg
+                .visible_text()
+                .contains("(current-response-annotations "));
+        }
+        assert!(wire[2]
+            .parts
+            .iter()
+            .any(|p| p.text.starts_with(" (observation ")
+                && p.text.contains("(response-annotation-receipt ")));
+        assert!(followup.contains("(mind (frame (id note)"));
+        assert!(followup.contains("(relation (subject next) (type extends) (object fact)"));
+        return;
+    }
+    assert!(wire[1].parts.starts_with(&wire[0].parts));
+    if add_only {
+        assert!(
+            wire[2].parts.starts_with(&wire[1].parts),
+            "commit lost prior prefix"
+        );
+        for (version, request) in wire[2..5].iter().enumerate() {
+            let text = request.visible_text();
+            assert_eq!(text.matches("(operation append-mind)").count(), version + 1);
+            assert!(text.contains(&format!("(to-version {})", version + 1)));
+        }
+        assert!(followup
+            .contains("(frame-usage (frame (id note) (usage (referenced-by-active-frames 1)))"));
+        assert_eq!(followup.matches("(frame (id note) (revision ").count(), 1);
+        assert_eq!(followup.matches("(frame (id next) (revision ").count(), 1);
+        assert_eq!(
+            followup
+                .matches("(relation (subject next) (type extends) (object fact)")
+                .count(),
+            1
+        );
+        let latest =
+            crate::sexpr::parse(wire.last().unwrap().parts.last().unwrap().text.trim()).unwrap();
+        assert_eq!(
+            latest.get_path(&["kernel", "version"]),
+            Some(&crate::sexpr::SExpr::Atom("3".into()))
+        );
+    } else {
+        assert!(wire[2].parts[0].text.contains("committed-fact"));
+        assert!(!after_first.contains("(operation append-mind)"));
+    }
+    for pair in wire[2..].windows(2) {
+        let (tail, stable) = pair[0].parts.split_last().unwrap();
+        assert!(tail.text.contains("(response-annotation-receipt "));
+        assert!(stable
+            .iter()
+            .all(|p| !p.text.contains("(response-annotation-receipt ")));
+        assert!(
+            pair[1].parts.starts_with(stable),
+            "lost prefix on append or receipt expiry"
+        );
     }
 }
 

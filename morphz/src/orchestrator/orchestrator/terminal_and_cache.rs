@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "delta_mind.rs"]
+mod delta_mind;
+pub(super) use delta_mind::MindAdditions;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) enum TerminalDecision {
     Deliver(String),
@@ -500,8 +504,8 @@ pub(in crate::orchestrator::orchestrator) fn validate_schedule_tx_response(
     Ok(())
 }
 
-pub(in crate::orchestrator::orchestrator) const PROMPT_CACHE_TRANSPORT_SEED_VERSION: u8 = 5;
-pub(in crate::orchestrator::orchestrator) const STRUCTURED_CONTEXT_DELTA_VERSION: u8 = 3;
+pub(in crate::orchestrator::orchestrator) const PROMPT_CACHE_TRANSPORT_SEED_VERSION: u8 = 6;
+pub(in crate::orchestrator::orchestrator) const STRUCTURED_CONTEXT_DELTA_VERSION: u8 = 4;
 pub(super) const MAX_DELTA_BLOCKS: usize = 128;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -510,6 +514,7 @@ pub(in crate::orchestrator::orchestrator) enum PromptCacheDeltaKind {
     #[default]
     ToolOutput,
     Observation,
+    MindAppend,
     TurnEntry,
 }
 
@@ -549,6 +554,9 @@ impl PromptCacheStructuredDelta {
                     && ["kernel", "evaluation-environment", "evaluate"]
                         .iter()
                         .all(|key| named_form(&form, key).is_some())
+            }
+            PromptCacheDeltaKind::MindAppend => {
+                form.get_path(&["operation"]) == Some(&delta_atom("append-mind"))
             }
             PromptCacheDeltaKind::Observation | PromptCacheDeltaKind::ToolOutput => {
                 form.get_path(&["operation"]) == Some(&delta_atom("append-inbox-observation"))
@@ -1127,18 +1135,25 @@ pub(super) fn compact_thread_scheduler(seed: &SExpr, current: &SExpr) -> Option<
     Some(SExpr::List(scheduler))
 }
 
-pub(in crate::orchestrator::orchestrator) fn current_evaluation_forms(
+pub(super) struct DeltaEvaluation {
+    pub(super) forms: Vec<SExpr>,
+    pub(super) mind: MindAdditions,
+}
+
+pub(super) fn current_evaluation_forms(
     seed: &Message,
     current: &Message,
     prefix: &str,
-    cross_turn_seed_len: Option<usize>,
-) -> Option<Vec<SExpr>> {
+    expected_inbox_prefix: Option<usize>,
+    advance: Option<(u64, u64)>,
+) -> Option<DeltaEvaluation> {
     let base = parse_context_sexpr_body(seed, prefix).ok()?;
     let view = parse_context_sexpr_body(current, prefix).ok()?;
-    if let Some(count) = cross_turn_seed_len {
+    if let Some(count) = expected_inbox_prefix {
         // A seed already carries its own usage metadata. Reuse it only if
         // all old rows (including order, references and previews) are still
-        // the exact leading projection and their state is unchanged.
+        // the exact leading projection. Across versions MindAdditions
+        // separately checks derived reference counts and all other state.
         let (SExpr::List(before), SExpr::List(now)) =
             (named_form(&base, "inbox")?, named_form(&view, "inbox")?)
         else {
@@ -1146,7 +1161,9 @@ pub(in crate::orchestrator::orchestrator) fn current_evaluation_forms(
         };
         if before.len() != count + 1
             || !now.starts_with(before)
-            || named_form(&base, "observation-state")? != named_form(&view, "observation-state")?
+            || (advance.is_none()
+                && named_form(&base, "observation-state")?
+                    != named_form(&view, "observation-state")?)
         {
             return None;
         }
@@ -1157,7 +1174,6 @@ pub(in crate::orchestrator::orchestrator) fn current_evaluation_forms(
         "protocol",
         "custom",
         "evaluation-profile",
-        "mind",
         "cognitive-capabilities",
     ] {
         if named_form(&view, name) != named_form(&base, name) {
@@ -1174,13 +1190,24 @@ pub(in crate::orchestrator::orchestrator) fn current_evaluation_forms(
         "active-session",
         "active-principal",
         "parent-session",
-        "version",
         "execution-targets",
     ] {
         if named_form(new, name) != named_form(old, name) {
             return None;
         }
     }
+    let mut forms = Vec::new();
+    let mind = match advance {
+        Some((from, to)) => MindAdditions::project(&base, &view, from, to, &mut forms)?,
+        None => {
+            if named_form(&base, "mind") != named_form(&view, "mind")
+                || named_form(old, "version") != named_form(new, "version")
+            {
+                return None;
+            }
+            MindAdditions::default()
+        }
+    };
     let mut changed = Vec::new();
     // The renderer elides this list exactly when empty. Explicitly replace
     // the seed's old list so finished peers do not remain visible. Missing
@@ -1206,7 +1233,6 @@ pub(in crate::orchestrator::orchestrator) fn current_evaluation_forms(
             changed.push(compact.unwrap_or_else(|| field.clone()));
         }
     }
-    let mut forms = Vec::new();
     for name in ["observation-state", "session-directory"] {
         if named_form(&view, name) != named_form(&base, name) {
             forms.push(named_form(&view, name)?.clone());
@@ -1215,14 +1241,58 @@ pub(in crate::orchestrator::orchestrator) fn current_evaluation_forms(
     forms.push(delta_list("kernel", changed));
     forms.push(named_form(&view, "evaluation-environment")?.clone());
     forms.push(named_form(&view, "evaluate")?.clone());
-    Some(forms)
+    Some(DeltaEvaluation { forms, mind })
+}
+
+// The canonical serializer emits one part per authorized Inbox observation.
+// Only move the direct metadata child, never a matching string in its body.
+// This tail belongs to the current physical request, not to a seed or step.
+pub(super) fn delta_context_projection(
+    full: &Message,
+) -> Result<(Message, Option<ModelTextPart>), DynError> {
+    if !full.content.contains("(response-annotation-receipt ") {
+        return Ok((full.clone(), None));
+    }
+    let mut context = segmented_model_text(full).ok_or("Missing segmented Context")?;
+    let mut sources = Vec::new();
+    for part in &mut context.parts {
+        if !part.text.starts_with(" (observation ")
+            || !part.text.contains("(response-annotation-receipt ")
+        {
+            continue;
+        }
+        let mut row = crate::sexpr::parse(part.text.trim_start())?;
+        if let Some(receipt) = take_annotation_receipt(&mut row) {
+            let reference = named_form(&row, "ref").ok_or("Receipt without a source reference")?;
+            sources.push(delta_list("source", vec![reference.clone(), receipt]));
+            part.text = format!(" {row}");
+        }
+    }
+    if sources.is_empty() {
+        return Ok((full.clone(), None));
+    }
+    let tail = ModelTextPart {
+        text: format!("\n{}", delta_list("current-response-annotations", sources)),
+        cache_boundary_after: false,
+        cache_boundary_candidate_after: false,
+    };
+    Ok((segmented_text_message("user", context)?, Some(tail)))
+}
+
+fn take_annotation_receipt(row: &mut SExpr) -> Option<SExpr> {
+    let SExpr::List(fields) = row else {
+        return None;
+    };
+    let index = crate::sexpr::find_sub_idx_in_list(fields, "response-annotation-receipt")?;
+    Some(fields.remove(index))
 }
 
 pub(in crate::orchestrator::orchestrator) fn structured_context_delta_message(
     context_message: &Message,
     deltas: &[PromptCacheStructuredDelta],
+    receipt_tail: Option<&ModelTextPart>,
 ) -> Result<Message, DynError> {
-    encode_delta_message(context_message, deltas.iter())
+    encode_delta_message(context_message, deltas.iter(), receipt_tail)
 }
 
 /// Only the last set-active-evaluation applies, relative to the original
@@ -1232,6 +1302,7 @@ pub(in crate::orchestrator::orchestrator) fn structured_context_delta_message(
 pub(super) fn compact_delta_message(
     context_message: &Message,
     deltas: &[PromptCacheStructuredDelta],
+    receipt_tail: Option<&ModelTextPart>,
 ) -> Result<Option<Message>, DynError> {
     let Some((current, history)) = deltas.split_last() else {
         return Ok(None);
@@ -1246,7 +1317,12 @@ pub(super) fn compact_delta_message(
     let kept = history
         .iter()
         .filter(|d| d.kind != PromptCacheDeltaKind::TurnEntry);
-    encode_delta_message(context_message, kept.chain(std::iter::once(current))).map(Some)
+    encode_delta_message(
+        context_message,
+        kept.chain(std::iter::once(current)),
+        receipt_tail,
+    )
+    .map(Some)
 }
 
 // The durable evaluation is self-contained relative to the seed. Only the
@@ -1306,6 +1382,7 @@ impl WireThreadRows {
 fn encode_delta_message<'a>(
     context_message: &Message,
     deltas: impl Iterator<Item = &'a PromptCacheStructuredDelta>,
+    receipt_tail: Option<&ModelTextPart>,
 ) -> Result<Message, DynError> {
     let context = segmented_model_text(context_message)
         .ok_or("Structured ContextDelta transport requires a segmented Context message")?;
@@ -1319,9 +1396,14 @@ fn encode_delta_message<'a>(
         cache_boundary_candidate_after: false,
     });
     let mut thread_rows = WireThreadRows::default();
+    let mut explained_mind = false;
     for (index, delta) in deltas.enumerate() {
         let encoded = match delta.kind {
             PromptCacheDeltaKind::TurnEntry => thread_rows.encode(&delta.text),
+            PromptCacheDeltaKind::MindAppend if !explained_mind => {
+                explained_mind = true;
+                Some(delta.text.replacen("(context-delta ", "(context-delta (mind-encoding \"Apply append-mind blocks once in order. Append frames and relations to their respective lists. The last evaluation's frame-usage replaces usage for those IDs; other counts come from original rows.\") ", 1))
+            }
             _ => None,
         };
         let body = encoded.as_deref().unwrap_or(&delta.text);
@@ -1339,6 +1421,7 @@ fn encode_delta_message<'a>(
             cache_boundary_candidate_after: true,
         });
     }
+    parts.extend(receipt_tail.cloned());
     Ok(segmented_text_message(
         "user",
         SegmentedModelText {
@@ -1366,18 +1449,6 @@ pub(in crate::orchestrator::orchestrator) fn active_prompt_cache_seed_deltas(
         .filter(|delta| !retired_observation_ids.contains(&delta.observation_id))
         .cloned()
         .collect()
-}
-
-pub(in crate::orchestrator::orchestrator) fn prompt_cache_transport_context_commit_after_sequence(
-    events: &[Event],
-) -> u64 {
-    events
-        .iter()
-        .filter(|event| event.event_type == TYPE_TOOL_OUTPUT)
-        .filter(|event| context_tx_output_succeeded(event))
-        .filter_map(|event| event.sequence)
-        .max()
-        .unwrap_or(0)
 }
 
 pub(in crate::orchestrator::orchestrator) fn delta_atom(value: impl ToString) -> SExpr {
@@ -1595,10 +1666,9 @@ fn prompt_cache_inbox_delta_text(
     if let Some(source) = source {
         fields.push(source);
     }
-    fields.push(delta_list(
-        "inbox-append",
-        vec![render_context_delta_observation(observation)],
-    ));
+    let mut row = render_context_delta_observation(observation);
+    take_annotation_receipt(&mut row);
+    fields.push(delta_list("inbox-append", vec![row]));
     let (definitions, emitted_refs) =
         crate::orchestrator::context::render_session_io_definitions_excluding(
             std::slice::from_ref(observation),
@@ -1652,11 +1722,10 @@ pub(in crate::orchestrator::orchestrator) fn prompt_cache_structured_delta(
         ),
     ];
     if !protocol.is_off() {
-        if let Some(receipt) =
-            source_observation.and_then(|source| source.response_annotation_receipt.as_ref())
-        {
-            source_fields.push(receipt.expression());
-        }
+        source_fields.push(delta_pair(
+            "ref",
+            delta_atom(&source_observation?.reference),
+        ));
     }
     let text = prompt_cache_inbox_delta_text(
         observation,
@@ -1678,8 +1747,9 @@ pub(in crate::orchestrator::orchestrator) fn prompt_cache_observation_delta(
     observation: &ContextObservation,
     known_format_refs: &mut BTreeSet<String>,
     omit_default_chat_format: bool,
+    mind: &MindAdditions,
 ) -> Option<PromptCacheStructuredDelta> {
-    if !context_observation_supports_delta(observation) {
+    if !mind.supports(observation) {
         return None;
     }
     Some(PromptCacheStructuredDelta {
