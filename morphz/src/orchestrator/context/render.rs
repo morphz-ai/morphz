@@ -486,9 +486,48 @@ pub(in crate::orchestrator::context) fn render_thread_scheduler(
     signals: &[ThreadSignalRecord],
     scheduled: &[ScheduleRecord],
     background_tasks: &[BackgroundTaskView],
+    current_thread: Option<&str>,
 ) -> SExpr {
+    // The scheduler is a decision surface, not the execution log. Keep every
+    // outstanding responsibility, including terminal children of live work.
+    let mut required = HashSet::new();
+    required.extend(current_thread);
+    required.extend(thread_group_members.iter().map(|m| m.thread_id.as_str()));
+    required.extend(thread_groups.iter().map(|g| g.supervisor_id.as_str()));
+    required.extend(thread_outcomes.iter().map(|o| o.thread_id.as_str()));
+    for schedule in scheduled {
+        required.insert(schedule.thread_id.as_str());
+        required.extend(schedule.dependency_thread_ids.iter().map(String::as_str));
+    }
+    required.extend(
+        signals
+            .iter()
+            .filter(|s| s.status == ThreadSignalStatus::Pending)
+            .map(|s| s.thread_id.as_str()),
+    );
+    let mut live_roots = HashSet::new();
+    live_roots.extend(activations.iter().map(|a| a.root_turn_id.as_str()));
+    live_roots.extend(
+        background_tasks
+            .iter()
+            .filter_map(|t| t.root_turn_id.as_deref()),
+    );
+    for t in threads.iter().filter(|t| !t.lifecycle.is_terminal()) {
+        required.insert(&t.id);
+        required.extend(t.supervision.parent_thread_id.as_deref());
+        required.extend(t.supervision.supervisor_id.as_deref());
+    }
     let thread_entries = threads
         .iter()
+        .filter(|t| {
+            required.contains(t.id.as_str())
+                || live_roots.contains(t.root_turn_id.as_str())
+                || t.supervision
+                    .parent_thread_id
+                    .as_deref()
+                    .is_some_and(|p| required.contains(p))
+                || !settled_thread(t)
+        })
         .map(|thread| {
             let mut fields = vec![
                 pair("id", atom(&thread.id)),
@@ -653,6 +692,24 @@ pub(in crate::orchestrator::context) fn render_thread_scheduler(
             list("queue", scheduled_entries),
         ],
     )
+}
+
+fn settled_thread(t: &ThreadRecord) -> bool {
+    if !t.lifecycle.is_terminal() {
+        return false;
+    }
+    match t.delivery_status {
+        DeliveryStatus::Pending | DeliveryStatus::Deferred => false,
+        DeliveryStatus::Delivered => t
+            .delivery_event_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty()),
+        DeliveryStatus::None => {
+            t.lifecycle != crate::memory::ThreadLifecycle::Failed
+                && t.result_text.is_none()
+                && t.result_event_id.is_none()
+        }
+    }
 }
 
 /// A delivered result already has an immutable delivery Event and therefore
@@ -1250,6 +1307,7 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
             thread_signals,
             schedules,
             background_tasks,
+            activation.and_then(|a| a.thread_id.as_deref()),
         ));
     }
     if !concurrent_activations.is_empty() {

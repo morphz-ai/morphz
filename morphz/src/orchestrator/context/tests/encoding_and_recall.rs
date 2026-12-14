@@ -1712,13 +1712,65 @@ fn delivered_thread_result_is_suppressed_only_with_a_durable_delivery_event() {
         created_at: now,
         updated_at: now,
     };
-    let rendered =
-        render_thread_scheduler(&[thread.clone()], &[], &[], &[], &[], &[], &[], &[]).to_string();
+    let show = |t: &ThreadRecord, current: Option<&str>| {
+        render_thread_scheduler(
+            std::slice::from_ref(t),
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            current,
+        )
+        .to_string()
+    };
+    let rendered = show(&thread, None);
     assert!(!rendered.contains("already delivered result"));
+    assert!(!rendered.contains("thread-delivered"));
+    assert!(show(&thread, Some(&thread.id)).contains("thread-delivered"));
+    for status in [
+        DeliveryStatus::Pending,
+        DeliveryStatus::Deferred,
+        DeliveryStatus::None,
+    ] {
+        thread.delivery_status = status;
+        assert!(show(&thread, None).contains("already delivered result"));
+    }
+    thread.delivery_status = DeliveryStatus::Delivered;
+    thread.lifecycle = ThreadLifecycle::Open;
+    assert!(show(&thread, None).contains("thread-delivered"));
+    thread.lifecycle = ThreadLifecycle::Completed;
 
     thread.delivery_event_id = None;
-    let legacy = render_thread_scheduler(&[thread], &[], &[], &[], &[], &[], &[], &[]).to_string();
+    let legacy = show(&thread, None);
     assert!(legacy.contains("already delivered result"));
+    thread.delivery_status = DeliveryStatus::None;
+    thread.lifecycle = ThreadLifecycle::Cancelled;
+    thread.result_text = None;
+    thread.result_event_id = None;
+    assert!(!show(&thread, None).contains("thread-delivered"));
+    let intent = crate::memory::ScheduleRecord {
+        id: "follow-up".into(),
+        revision: 1,
+        thread_id: "other".into(),
+        source_turn_id: "src".into(),
+        intent: "follow".into(),
+        model_alias: None,
+        reasoning_effort: None,
+        status: ScheduleStatus::Queued,
+        not_before: None,
+        interval_seconds: None,
+        dependency_thread_ids: vec![thread.id.clone()],
+        created_at: now,
+        updated_at: now,
+    };
+    assert!(
+        render_thread_scheduler(&[thread], &[], &[], &[], &[], &[], &[intent], &[], None)
+            .to_string()
+            .contains("(id thread-delivered)")
+    );
 }
 
 #[tokio::test]

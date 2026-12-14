@@ -848,6 +848,9 @@ pub(in crate::orchestrator::orchestrator) fn compose_context_sexpr(
                     Some("thread-scheduler") => {
                         let text = item.to_string();
                         text.contains("(kind execution)")
+                            || text.contains("(delivery pending)")
+                            || text.contains("(delivery deferred)")
+                            || text.contains("(result ")
                             || text.contains("(scheduled ")
                             || text.contains("(thread-groups ")
                             || text.contains("(schedules ")

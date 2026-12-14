@@ -2771,6 +2771,23 @@ fn chat_posture_prompt_and_protocol_preserve_memory_contracts_and_morph_primitiv
     assert!(!chat_context.contains("(frame-retirement-policy (clock"));
     assert!(!chat_context.contains("(in-flight-activations 0)"));
     assert!(!chat_context.contains("(thread-scheduler"));
+    for state in [
+        "(delivery pending)",
+        "(delivery deferred)",
+        "(result undelivered)",
+    ] {
+        let outstanding = base_context.replace("(status settled)", state);
+        assert!(compose_context_encoding(
+            &outstanding,
+            EvaluationContextOverlay {
+                omit_language_card: true,
+                posture: SessionPosture::Chat,
+                ..Default::default()
+            }
+        )
+        .unwrap()
+        .contains(state));
+    }
     assert!(!chat_context.contains("(session-working-set"));
     assert!(!chat_context.contains("(application-format-definitions"));
     assert!(work_context.contains("(objective-contract"));

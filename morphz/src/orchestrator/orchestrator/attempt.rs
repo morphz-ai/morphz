@@ -2014,10 +2014,9 @@ impl Orchestrator {
         let mut prompt_cache_transport_seed_to_persist = None;
         let mut prompt_cache_lineage_step_to_persist: Option<PromptCacheLineageStep> = None;
         let mut full_fallback = None;
-        let separate_items = delta_requested && self.client.separates_delta_state(&activation_model_alias);
-        // In ordinary chat the next message already appends to the entire
-        // previous request. Preserve that layout and its existing key.
-        let split_state = separate_items && active_posture == SessionPosture::Work;
+        // A Chat evaluation also replaces the seed's state. Only the Inbox and
+        // Mind additions accumulate. Preserve the stored lineage for recovery.
+        let split_state = delta_requested && self.client.separates_delta_state(&activation_model_alias);
         let transport_shape_is_safe = delta_requested
             && initial_request_policy.model_alias == activation_model_alias
             && request_prompt_measurement.is_some()
@@ -2163,19 +2162,16 @@ impl Orchestrator {
                     context_message_prefix,
                 })
                 .await?;
-            // Chat-only cognitive tools can still have a temporary receipt.
-            // Isolate it without changing the chat cohort or its prior blocks.
-            let mark_receipt = |mut message: Message| {
-                if separate_items && receipt_tail.is_some() {
-                    message.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.into());
-                }
-                message
-            };
             let encode = |base: &Message, blocks: &[PromptCacheStructuredDelta], patch: Option<&PromptCacheStructuredDelta>| {
                 if split_state {
                     split_state_delta_message(base, blocks, receipt_tail.as_ref(), &session_contract_digest, patch)
                 } else {
-                    structured_context_delta_message(base, blocks, receipt_tail.as_ref()).map(mark_receipt)
+                    if active_posture == SessionPosture::Chat {
+                        if let Some(current) = compact_delta_message(base, blocks, receipt_tail.as_ref())? {
+                            return Ok(current);
+                        }
+                    }
+                    structured_context_delta_message(base, blocks, receipt_tail.as_ref())
                 }
             };
             let candidate = match structured {
@@ -2223,9 +2219,10 @@ impl Orchestrator {
                         } else {
                             None
                         }
+                    } else if active_posture == SessionPosture::Chat {
+                        None
                     } else {
                         compact_delta_message(&seed.context_message, &structured.structured_deltas, receipt_tail.as_ref())?
-                            .map(mark_receipt)
                     };
                     if let Some(compact) = compact {
                         candidate_messages[1] = compact;
@@ -2503,7 +2500,7 @@ impl Orchestrator {
                 if model_choices_changed || fallback.model != request_policy.model_alias
                     || fallback.effort != request_policy.reasoning_effort
                     || !self.client.prefers_structured_delta_cache_transport(Some(&request_policy.model_alias))
-                    || self.client.separates_delta_state(&request_policy.model_alias) != separate_items
+                    || self.client.separates_delta_state(&request_policy.model_alias) != split_state
                 {
                     fallback.restore(
                         &mut base_protocol_messages,
@@ -3638,7 +3635,7 @@ impl Orchestrator {
                             "observation-state",
                         )?;
                         let (work_base, work_receipts) = delta_context_projection(&work_seed_msg)?;
-                        let work_delta_msg = if separate_items {
+                        let work_delta_msg = if split_state {
                             split_state_delta_message(&work_base, &[], work_receipts.as_ref(), &work_session_digest, None)?
                         } else {
                             structured_context_delta_message(&work_base, &[], work_receipts.as_ref())?
