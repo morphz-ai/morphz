@@ -2,7 +2,7 @@
 
 > 2026-12-14 · 设计与验收契约 · 原行为基线 `906186e0`
 >
-> 适用范围：Context Engine、ContextDB、Recall、委托与执行节点。请对照[当前实现、限制与复验记录](cognitive_fork_validation.md)；目标能力不等于当前节点声明的能力。
+> 状态：`570fb398` 的实现已从 main 撤出，本文保留为需求与设计，不代表当前 Runtime 可用能力。参见[存储重设计评审稿](cognitive_fork_storage_review.md)与[历史复验记录](cognitive_fork_validation.md)。
 
 阅读路径：使用示例与选择规则见 §3–4，存储和查询见 §5–6，执行与恢复见 §7–8，验收和分阶段交付见 §9–10。
 

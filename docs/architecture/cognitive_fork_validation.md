@@ -1,6 +1,6 @@
 # 认知分叉：实现边界与复验记录
 
-2026-12-14 · [设计与验收条件](cognitive_fork.md) · 分支起点 `906186e0`
+2026-12-14 · [设计与验收条件](cognitive_fork.md) · 分支起点 `906186e0`。本文只记录已撤出的 `570fb398` 版本，命令与源码路径均针对该版本，不适用于当前 main。
 
 ## 可用入口
 
@@ -14,11 +14,11 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| [快照引擎](../../morphz/src/orchestrator/context/cognitive_snapshot.rs) / [Store](../../morphz/src/memory/cognitive_snapshot.rs) | 固定版本、水位、可见事务、实际 Inbox 成员、顺序与绑定代次；按已有锚点回放。观察首次引用时核算版本，后续选择时按需核验 |
-| [构造器](../../morphz/src/orchestrator/context/cognitive_fork.rs) / [委托](../../morphz/src/tool/tasks_and_discovery.rs) | 先选择、再顺序补丁；切断隐藏来源；在子域重编号；预检；命令去重与交付 |
-| [AST](../../morphz/src/context_db_fork.rs) / [分支索引](../../morphz/src/memory/fork_recall.rs) | 按固定基线物理序号保存区间。语义排序键可以相同，不能充当物理主键。首次修改时脱离，检查点按脱离版本重建 |
-| [启动及审计](../../morphz/src/memory/cognitive_branch.rs) / [执行节点](../../morphz/src/memory/fork_workspace.rs) | 原子创建子上下文、会话、委托、选择、审计和持久化 Signal；提交后唤醒。工作区命令 CAS，结果不回写父 Mind |
-| [请求](../../morphz/src/orchestrator/orchestrator/model_request.rs) / [适配](../../morphz/src/provider/protocol_client.rs) | 工具过滤、首轮 Full、路由校验、适配器最终请求摘要；不含 HTTP 凭据 |
+| 快照引擎（`morphz/src/orchestrator/context/cognitive_snapshot.rs`） / Store（`morphz/src/memory/cognitive_snapshot.rs`） | 固定版本、水位、可见事务、实际 Inbox 成员、顺序与绑定代次；按已有锚点回放。观察首次引用时核算版本，后续选择时按需核验 |
+| 构造器（`morphz/src/orchestrator/context/cognitive_fork.rs`） / 委托（`morphz/src/tool/tasks_and_discovery.rs`） | 先选择、再顺序补丁；切断隐藏来源；在子域重编号；预检；命令去重与交付 |
+| AST（`morphz/src/context_db_fork.rs`） / 分支索引（`morphz/src/memory/fork_recall.rs`） | 按固定基线物理序号保存区间。语义排序键可以相同，不能充当物理主键。首次修改时脱离，检查点按脱离版本重建 |
+| 启动及审计（`morphz/src/memory/cognitive_branch.rs`） / 执行节点（`morphz/src/memory/fork_workspace.rs`） | 原子创建子上下文、会话、委托、选择、审计和持久化 Signal；提交后唤醒。工作区命令 CAS，结果不回写父 Mind |
+| 请求（`morphz/src/orchestrator/orchestrator/model_request.rs`） / 适配（`morphz/src/provider/protocol_client.rs`） | 工具过滤、首轮 Full、路由校验、适配器最终请求摘要；不含 HTTP 凭据 |
 
 单会话至多 64 个未过期句柄，期限 24 小时；主清单最多 16,384 个成员，另有来源映射上限，描述符总计不超过 8 MiB，单项不超过 4 KiB。普通推理不会周期性捕获。句柄释放后禁止新派生；已提交分支的清单仍由审计引用固定。宿主可通过 `end_branch_retention` 对已终态、会话已归档、无在途工作及新快照引用的受限分支按页清理；以委托 ID 与预期初始摘要作条件，重复至 `complete`。首批后不可再重建，最后一个使用者解除引用后回收共享块。原始事件、仍被引用的观察正文、审计与终态事实保留。清理派生表不等于删除历史，SQLite 可复用空页不等于文件缩小。
 
@@ -79,7 +79,7 @@ SQLite / PostgreSQL 增量建表，旧自包含 Seed 仍按原格式读取。远
 
 ## 可复验的行为
 
-测试分别在[Context Engine](../../morphz/src/orchestrator/context/tests/cognitive_fork.rs)、[存储](../../morphz/src/orchestrator/context/tests/fork_storage.rs)、[Runtime](../../morphz/src/runtime/tests/cognitive_fork.rs)、[PostgreSQL](../../morphz/tests/postgres_context_db_conformance.rs)和原有[委托回归](../../morphz/src/orchestrator/delegation_tests.rs)中。表内是被检查的断言，不把单项检查扩展为所有产品入口认证。
+测试分别在Context Engine（`morphz/src/orchestrator/context/tests/cognitive_fork.rs`）、存储（`morphz/src/orchestrator/context/tests/fork_storage.rs`）、Runtime（`morphz/src/runtime/tests/cognitive_fork.rs`）、PostgreSQL（`morphz/tests/postgres_context_db_conformance.rs`）和原有委托回归（`morphz/src/orchestrator/delegation_tests.rs`）中。表内是被检查的断言，不把单项检查扩展为所有产品入口认证。
 
 | 编号 | 检查点 |
 | --- | --- |

@@ -2,7 +2,7 @@
 
 > 2026-12-14 · Desktop 认知应用设计提案 · 讨论：用户、Morphz、Codex
 >
-> 基线：`570fb398`。本文规定目标行为和验收条件。**认知分叉已合入；幻境应用、资料模拟器、交互式环境接口均待开发。** 示例数据是合成的，不是用户资料还原或实验结果。
+> 历史基线：`570fb398`。**该版认知分叉已从 main 撤出，幻境暂停。本提案中的分叉接口与路径只描述历史版本，不是当前能力。** 示例数据是合成的，不是用户资料还原或实验结果。
 
 用户说「帮我整理一下资料」。智能体把未归类的资料全部移进项目，报告完成。第二天，用户打开「最近」，昨天写了一半的稿子不见了。文件没丢，只是被一批刚移动的资料挤出了首页。原本希望串起来的书评和原著，仍然互不相识。
 
@@ -365,10 +365,10 @@ check(frozen_evidence, private_tests)  -> findings_with_sources
 
 | 现有入口 | 可以复用 | 不能直接承担 |
 | --- | --- | --- |
-| [快照工具](../../morphz/src/context_tools/snapshot.rs) | `context_snapshot` 的 capabilities、capture、list、audit、release | 读取任意历史时间、给房间所有者任意跨 Context 读取权 |
-| [委托](../../morphz/src/tool/tasks_and_discovery.rs)和[认知构造器](../../morphz/src/orchestrator/context/cognitive_fork.rs) | `delegate.initial_context` 与 `execution`、选材与补丁、实际模型继承 | 直接向正在运行的分身打补丁，或从该分身任意嵌套委托 |
-| [分支策略与提交](../../morphz/src/memory/cognitive_branch.rs) | 隔离、原子启动、审计、分支内检索和自身认知维护 | `sealed` 的工具只有 `context_tx`、`recall`、`no_reply`，不能从外部塞下一幕 |
-| [离线执行节点](../../morphz/src/memory/fork_workspace.rs) | 版本绑定、私有状态、动作校验、CAS、幂等结果的做法 | 现有 `independent` 是受限 Yao 工程；`fork_workspace` 不认识资料、对话角色或通用工作区 |
+| 快照工具（`morphz/src/context_tools/snapshot.rs`） | `context_snapshot` 的 capabilities、capture、list、audit、release | 读取任意历史时间、给房间所有者任意跨 Context 读取权 |
+| 委托（`morphz/src/tool/tasks_and_discovery.rs`）和认知构造器（`morphz/src/orchestrator/context/cognitive_fork.rs`） | `delegate.initial_context` 与 `execution`、选材与补丁、实际模型继承 | 直接向正在运行的分身打补丁，或从该分身任意嵌套委托 |
+| 分支策略与提交（`morphz/src/memory/cognitive_branch.rs`） | 隔离、原子启动、审计、分支内检索和自身认知维护 | `sealed` 的工具只有 `context_tx`、`recall`、`no_reply`，不能从外部塞下一幕 |
+| 离线执行节点（`morphz/src/memory/fork_workspace.rs`） | 版本绑定、私有状态、动作校验、CAS、幂等结果的做法 | 现有 `independent` 是受限 Yao 工程；`fork_workspace` 不认识资料、对话角色或通用工作区 |
 | [应用契约](../../application/docs/42-third-party-cognitive-app-contract.md)与[输入来源](../../application/docs/43-cognitive-app-input-provenance.md) | 有权限的原件引用、Human / Agent 共享操作、精确版本与回执 | 不能凭应用声明直接取得分叉权限，或从渲染进程读取 Runtime 数据库 |
 
 现有快照固定当前有效视图，句柄有期限，当前实现为 24 小时。只把 `snapshot_id` 存进房间不能保证明天还能派生。普通 `normal` 可接触共享环境，不能用来替代互动隔离。**只做一次密封回答，再把答案贴给新的分身，不是连续历练。**
@@ -431,7 +431,7 @@ Runtime 先宣告新节点能力（拟名 `scenario_offline_v1`），再允许�
 | 未知结果 | 保留原命令身份查回执。遇到 `FORK_OUTCOME_UNKNOWN` 或无法核验已发请求时停下，不把再次采样冒充恢复 |
 | 完成 | 按原委托提交一个逻辑终态；时间线、作品和父侧交付引用同一事实。成员完成不代表整组完成，也不代替人验收 |
 
-**两本账**：世界里的时间、机会和资源可以重置；现实中的推理费用、人工干预和外部权限不可重置。总预算在派生前预留给各成员，并发时原子扣减，尚未核清的消耗不能再次分配。沿用 [TaskCosts](../../morphz/src/context_economics/ledger.rs) 计量。价格未知显示未知；若要求硬费用上限却不能保守核算，不能开跑。
+**两本账**：世界里的时间、机会和资源可以重置；现实中的推理费用、人工干预和外部权限不可重置。总预算在派生前预留给各成员，并发时原子扣减，尚未核清的消耗不能再次分配。沿用 TaskCosts（`morphz/src/context_economics/ledger.rs`） 计量。价格未知显示未知；若要求硬费用上限却不能保守核算，不能开跑。
 
 初始工程预算建议（待实测）：每轮最多 4 人、同时 2 路，每人每幕最多 12 次动作、每轮最多 3 幕，另有限制模型调用次数、Token 和真实墙钟的总闸。示例第一幕从第 10 刻起，最迟第 22 刻结束，跨日事件固定为第 30 刻。分身可在未用完预算时提前交卷。深度、并发、模型和上限交集在派发前可见。
 
