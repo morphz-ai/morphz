@@ -3114,25 +3114,69 @@ fn session_delta_contract_digest_fences_principal_posture_annotations_harness_an
     });
     assert_ne!(baseline, annotations_on);
 
-    let with_caps = session_delta_contract_digest(&SessionDeltaContractInputs {
-        legacy_contract_digest: "sha256:legacy",
-        agent_id: "agent-a",
-        context_id: "ctx",
-        session_id: "sess",
-        initiating_principal_id: Some("alice"),
-        posture: SessionPosture::Chat,
-        omit_language_card: false,
-        response_annotations: ResponseAnnotationProtocol::Off,
-        harness_profile: Some("profile-b"),
-        harness_binding: Some("binding-a"),
-        runtime_directive: Some(("work", "directive-a")),
-        return_binding: &binding_a,
-        capability_bindings: &[cap_record],
-        execution_targets: &[target_record],
-        execution_target_access: &[access_view],
-        evaluation_model_policy: &policy,
-    });
-    assert_ne!(baseline, with_caps);
+    let digest_with_targets = |targets: &[ExecutionTargetRecord],
+                               access: &[ExecutionTargetAccessView]| {
+        session_delta_contract_digest(&SessionDeltaContractInputs {
+            legacy_contract_digest: "sha256:legacy",
+            agent_id: "agent-a",
+            context_id: "ctx",
+            session_id: "sess",
+            initiating_principal_id: Some("alice"),
+            posture: SessionPosture::Chat,
+            omit_language_card: false,
+            response_annotations: ResponseAnnotationProtocol::Off,
+            harness_profile: Some("profile-b"),
+            harness_binding: Some("binding-a"),
+            runtime_directive: Some(("work", "directive-a")),
+            return_binding: &binding_a,
+            capability_bindings: std::slice::from_ref(&cap_record),
+            execution_targets: targets,
+            execution_target_access: access,
+            evaluation_model_policy: &policy,
+        })
+    };
+    let access = std::slice::from_ref(&access_view);
+    let digest =
+        |target: &ExecutionTargetRecord| digest_with_targets(std::slice::from_ref(target), access);
+    let mut target = target_record;
+    let unseen = digest(&target);
+    assert_ne!(baseline, unseen);
+    let now = Utc::now();
+    target.last_seen_at = Some(now);
+    let ready = digest(&target);
+    assert_ne!(unseen, ready);
+    target.last_seen_at = Some(now + chrono::Duration::minutes(10));
+    assert_eq!(
+        digest(&target),
+        ready,
+        "a heartbeat alone must preserve the key"
+    );
+    assert_ne!(digest_with_targets(&[], access), ready);
+    assert_ne!(
+        digest_with_targets(std::slice::from_ref(&target), &[]),
+        ready
+    );
+    let mut scoped = access_view.clone();
+    scoped
+        .matching_scopes
+        .push(crate::memory::ExecutionTargetAuthorizationScope::Thread);
+    assert_ne!(
+        digest_with_targets(std::slice::from_ref(&target), &[scoped]),
+        ready
+    );
+    for change in [
+        (|t: &mut ExecutionTargetRecord| t.revision += 1) as fn(&mut ExecutionTargetRecord),
+        |t| t.status = ExecutionTargetStatus::Offline,
+        |t| t.owner_principal_id = Some("other".into()),
+        |t| t.policy_digest = "changed".into(),
+        |t| t.capabilities.push("new".into()),
+        |t| t.metadata = json!({"last_seen_at": "nested metadata stays significant"}),
+        |t| t.workspace_root = Some("/different".into()),
+    ] {
+        let mut different = target.clone();
+        change(&mut different);
+        assert_ne!(digest(&different), ready);
+    }
 }
 
 #[test]

@@ -900,7 +900,7 @@ pub(in crate::orchestrator::orchestrator) struct SessionDeltaContractInputs<'a> 
 pub(in crate::orchestrator::orchestrator) fn session_delta_contract_digest(
     inputs: &SessionDeltaContractInputs<'_>,
 ) -> String {
-    let encoded = serde_json::to_vec(&json!({
+    let mut contract = json!({
         "version": PROMPT_CACHE_TRANSPORT_SEED_VERSION,
         "legacy": inputs.legacy_contract_digest,
         "agent_id": inputs.agent_id,
@@ -924,8 +924,19 @@ pub(in crate::orchestrator::orchestrator) fn session_delta_contract_digest(
         "execution_targets": inputs.execution_targets,
         "execution_target_access": inputs.execution_target_access,
         "evaluation_model_policy": inputs.evaluation_model_policy,
-    }))
-    .expect("Session delta cache contract serializes");
+    });
+    // Context projection has already applied freshness, visibility and target
+    // grants. A new heartbeat alone changes neither the projected target nor
+    // its revision. Retain heartbeat presence and every other descriptor field,
+    // including new fields, without changing the source records or their TTL.
+    if let Some(targets) = contract["execution_targets"].as_array_mut() {
+        for target in targets {
+            if target["last_seen_at"].is_string() {
+                target["last_seen_at"] = serde_json::Value::Bool(true);
+            }
+        }
+    }
+    let encoded = serde_json::to_vec(&contract).expect("Session delta cache contract serializes");
     format!("sha256:{:x}", Sha256::digest(encoded))
 }
 

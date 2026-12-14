@@ -1,8 +1,10 @@
 """Measure a fixed interval of real Runtime usage without reading conversations.
 
-One record per persisted usage event, including cold requests and billed retries.
-No task success, cache hit, or Delta-mode filter. Use a fresh lower bound when
-changing binaries. This tool never sends a request or obtains a model credential.
+Account for each physical attempt, including cold requests and billed retries.
+Reconcile Runtime streaming starts with later usage. Retain metered totals as
+a diagnostic when an interrupted or in-flight attempt has no usage, but withhold
+the complete rate. Use a fresh lower bound when changing binaries. This tool
+never sends a request or obtains a model credential.
 """
 from __future__ import annotations
 
@@ -14,19 +16,33 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 # The rowid seek bounds SQLite work even if there is no usage in the interval.
+# Force a primary-key seek: with a topic index SQLite may otherwise fetch
+# *all* rows for both topics and sort them before applying the page limit.
 # Project only short identifiers and counters. Never export the raw provider log.
 PAGE = 512
 QUERY = """
-SELECT substr(coalesce(payload->>'$.model_binding.physical_model',
+SELECT topic,
+       CASE WHEN json_type(payload, '$.attempt_id') = 'text'
+                  AND length(payload->>'$.attempt_id') BETWEEN 1 AND 512
+            THEN payload->>'$.attempt_id' END,
+       substr(coalesce(payload->>'$.model_binding.physical_model',
                        payload->>'$.model', 'unknown'), 1, 256),
+       CASE WHEN payload->>'$.context_shadow.view.new_seed' = 1 THEN 'new_seed'
+            WHEN payload->>'$.context_shadow.view.delta' = 1 THEN 'continued'
+            WHEN payload->>'$.context_shadow.view.delta' = 0 THEN 'full'
+            ELSE 'unknown' END,
+       payload->>'$.context_shadow.view.retry',
+       json_type(payload, '$.charge') = 'object',
        payload->>'$.usage.input_tokens',
        payload->>'$.usage.cached_input_tokens',
        payload->>'$.usage.uncached_input_tokens',
        payload->>'$.usage.cache_write_input_tokens',
        payload->>'$.usage.output_tokens',
        payload->>'$.usage.total_tokens'
-FROM events
-WHERE rowid > ? AND rowid <= ? AND topic = 'runtime/model_usage'
+FROM events NOT INDEXED
+WHERE rowid > ? AND rowid <= ?
+  AND (topic = 'runtime/model_usage' OR
+       (topic = 'runtime/model_attempt_state' AND payload->>'$.state' = 'streaming'))
 ORDER BY rowid LIMIT ?
 """
 
@@ -86,17 +102,65 @@ def measure(path: Path, after: int, through: int | None = None):
         through = latest if through is None else through
         if not 0 <= after <= through <= latest:
             raise ValueError("require 0 <= after <= through <= latest event")
-        overall = Usage()
-        models = defaultdict(Usage)
+        # Match across page boundaries. A usage at the start of the interval
+        # may belong to an earlier start. The charge still counts here.
+        starts = {}
+        records = {}
+        duplicates = 0
         for start in range(after, through, PAGE):
-            for model, *counts in conn.execute(QUERY, (start, min(through, start + PAGE), PAGE)):
-                models[model].record(*counts)
-                overall.record(*counts)
+            page = conn.execute(QUERY, (start, min(through, start + PAGE), PAGE))
+            for topic, attempt, model, layout, retry, priced, *counts in page:
+                if not attempt:
+                    raise ValueError("cannot reconcile missing or invalid attempt ID")
+                identity = (model, layout, retry)
+                if topic == "runtime/model_attempt_state":
+                    if starts.setdefault(attempt, identity) != identity:
+                        raise ValueError("inconsistent attempt start")
+                    continue
+                record = (identity, priced, tuple(counts))
+                if attempt in records:
+                    if records[attempt] != record:
+                        raise ValueError("conflicting usage for the same attempt")
+                    duplicates += 1
+                else:
+                    records[attempt] = record
+
+        overall, metered, retries = Usage(), Usage(), Usage()
+        models, layouts = defaultdict(Usage), defaultdict(Usage)
+        without_charge = 0
+
+        def add(identity, counts):
+            model, layout, retry = identity
+            overall.record(*counts)
+            models[model].record(*counts)
+            layouts[layout].record(*counts)
+            if retry:
+                retries.record(*counts)
+
+        for attempt, (identity, priced, counts) in records.items():
+            if attempt in starts and starts[attempt][0] != identity[0]:
+                raise ValueError("model changed within a single physical attempt")
+            metered.record(*counts)
+            without_charge += int(not priced)
+            add(identity, counts)
+        missing = starts.keys() - records.keys()
+        for attempt in missing:
+            add(starts[attempt], (None,) * 6)
+
         return {
             "after": after,
             "through": through,
             "overall": overall.report(),
+            "metered_only": metered.report(),
+            "coverage": {
+                "starts_without_usage": len(missing),
+                "usage_without_start": len(records.keys() - starts.keys()),
+                "duplicate_usage": duplicates,
+                "usage_without_charge": without_charge,
+            },
             "models": {model: row.report() for model, row in sorted(models.items())},
+            "layouts": {layout: row.report() for layout, row in sorted(layouts.items())},
+            "retries": retries.report(),
         }
     finally:
         conn.close()
