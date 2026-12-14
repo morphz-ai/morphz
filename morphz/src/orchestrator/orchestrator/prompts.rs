@@ -1128,7 +1128,8 @@ pub(in crate::orchestrator::orchestrator) fn compose_segmented_context_message(
     base: &str,
     overlay: EvaluationContextOverlay<'_>,
 ) -> Result<Message, DynError> {
-    let composed = compose_context_sexpr(base, overlay)?;
+    let mut composed = compose_context_sexpr(base, overlay)?;
+    super::projection::ObservationFields::default().compact(&mut composed,"inbox");
     let canonical = format!("{prefix}\n{composed}");
     let SExpr::List(context) = &composed else {
         return Err("Composed Context Encoding is not a context List".into());

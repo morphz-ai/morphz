@@ -1783,9 +1783,11 @@ fn encode_delta_message<'a>(
         parts.push(fixed(context.visible_text()));
     }
     let mut thread_rows = WireThreadRows::default();
+    let mut observation_fields = super::projection::ObservationFields::default();
     let mut explained_mind = false;
     for (index, delta) in deltas.enumerate() {
         let encoded = match delta.kind {
+            PromptCacheDeltaKind::Observation | PromptCacheDeltaKind::ToolOutput => observation_fields.append(&delta.text),
             PromptCacheDeltaKind::TurnEntry => thread_rows.encode(&delta.text),
             PromptCacheDeltaKind::MindAppend if !explained_mind => {
                 explained_mind = true;
