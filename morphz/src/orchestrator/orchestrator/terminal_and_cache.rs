@@ -1793,6 +1793,28 @@ fn encode_delta_message<'a>(
     Ok(message)
 }
 
+pub(super) fn retired_by_trigger(event: &Event, version: u64, retired: &BTreeSet<String>) -> bool {
+    if event.event_type != TYPE_TOOL_OUTPUT
+        || retired.is_empty()
+        || !context_tx_output_succeeded(event)
+    {
+        return false;
+    }
+    event
+        .payload
+        .get("text")
+        .and_then(|v| v.as_str())
+        .and_then(|s| serde_json::from_str::<crate::orchestrator::context::ContextCommit>(s).ok())
+        .is_some_and(|tx| {
+            tx.after_version == version
+                && tx.before_version.checked_add(1) == Some(version)
+                && tx
+                    .changes
+                    .iter()
+                    .any(|c| c.operation == "retire" && retired.contains(&c.target))
+        })
+}
+
 pub(in crate::orchestrator::orchestrator) fn prompt_cache_seed_requires_rebase(
     seed: &PromptCacheTransportSeed,
     retired_observation_ids: &BTreeSet<String>,

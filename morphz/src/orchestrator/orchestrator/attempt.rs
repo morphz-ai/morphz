@@ -2202,9 +2202,25 @@ impl Orchestrator {
             // A rejected long segment must not pin the following steps to it.
             // Try the current snapshot once under the same admission gate.
             if full_fallback.is_none() {
+                let mut snapshot = encode(&current_context_message, &continuation.structured_deltas)?;
+                // An appended observation can be retired without belonging to
+                // the old seed. Its verified commit describes the rebase more
+                // precisely than a general projection/receipt mismatch.
+                if matches!(
+                    delta_reason,
+                    DeltaReason::Retired | DeltaReason::MindProjectionChanged
+                        | DeltaReason::MindReceiptMismatch | DeltaReason::SourceUnavailable
+                ) && trigger_event.as_ref().is_some_and(|e| {
+                    retired_by_trigger(e, context.state.version, &context.state.retired)
+                }) {
+                    delta_reason = DeltaReason::Retired;
+                    if split_state && receipt_tail.is_some() && continuation.structured_deltas.is_empty() {
+                        snapshot.name = Some(crate::llm::MODEL_RETIRED_SEED_NAME.into());
+                    }
+                }
                 let candidate_messages = continuation.delta_request(
                     &messages[0],
-                    encode(&current_context_message, &continuation.structured_deltas)?,
+                    snapshot,
                     &continuation.structured_deltas,
                 );
                 if let Some(measured) = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,

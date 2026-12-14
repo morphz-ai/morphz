@@ -482,6 +482,15 @@ pub const MODEL_SEGMENTED_TEXT_MESSAGE_NAME: &str = "__morphz_segmented_text__";
 /// A segmented Context with a separately replaceable request tail. Only
 /// the closed prefix participates in the cohort, not the current evaluation.
 pub(crate) const MODEL_DELTA_TAIL_NAME: &str = "__morphz_delta_tail__";
+/// An ephemeral layout hint on a freshly measured snapshot following an
+/// Observation retirement. Never a durable seed, role, tool or permission.
+pub(crate) const MODEL_RETIRED_SEED_NAME: &str = "__morphz_retired_seed__";
+pub(crate) fn is_delta_envelope(message: &Message) -> bool {
+    matches!(
+        message.name.as_deref(),
+        Some(MODEL_DELTA_TAIL_NAME | MODEL_RETIRED_SEED_NAME)
+    )
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelTextPart {
@@ -533,7 +542,7 @@ pub fn segmented_text_message(
 pub fn segmented_model_text(message: &Message) -> Option<SegmentedModelText> {
     matches!(
         message.name.as_deref(),
-        Some(MODEL_SEGMENTED_TEXT_MESSAGE_NAME | MODEL_DELTA_TAIL_NAME)
+        Some(MODEL_SEGMENTED_TEXT_MESSAGE_NAME | MODEL_DELTA_TAIL_NAME | MODEL_RETIRED_SEED_NAME)
     )
     .then(|| serde_json::from_str(&message.content).ok())
     .flatten()

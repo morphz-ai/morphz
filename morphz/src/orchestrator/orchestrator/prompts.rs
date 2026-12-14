@@ -1034,8 +1034,7 @@ pub(in crate::orchestrator::orchestrator) fn replace_context_return_binding(
         .ok_or("Return binding requires the actual segmented Runtime Context")?;
     // A long Delta seed can cross a physical message boundary. Rebind the
     // entire logical tree, then restore the exact original prefix and cut.
-    let split = message.name.as_deref() == Some(crate::llm::MODEL_DELTA_TAIL_NAME)
-        && segmented.has_split_seed();
+    let split = crate::llm::is_delta_envelope(message) && segmented.has_split_seed();
     let head = split.then(|| {
         let rest = segmented.parts.remove(1);
         let head = segmented.parts[0].text.clone();
