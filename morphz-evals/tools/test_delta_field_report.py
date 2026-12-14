@@ -39,6 +39,10 @@ class FieldReportTest(unittest.TestCase):
             self.assertEqual(data["overall"]["zero_hits"], 1)
             self.assertEqual(data["overall"]["uncached"], 300)
             self.assertEqual(data["overall"]["output"], 15)
+            self.assertEqual(data["reference_cost"]["unit"], "input-token-equivalent")
+            self.assertEqual(data["overall"]["equivalent_input_tokens"], 530)
+            self.assertIsNone(data["overall"]["reasoning"])
+            self.assertIsNone(measure(path, PAGE + 3)["overall"]["equivalent_input_tokens"])
             self.assertIsNone(measure(path, PAGE + 3)["overall"]["hit_rate"])
             with self.assertRaises(ValueError):
                 measure(path, 0, PAGE + 4)
@@ -77,6 +81,10 @@ class FieldReportTest(unittest.TestCase):
 
             partial = measure(path, 0, PAGE + 7)
             self.assertIsNone(partial["overall"]["hit_rate"])
+            self.assertIsNone(partial["overall"]["equivalent_input_tokens"])
+            self.assertEqual(partial["metered_only"]["equivalent_input_tokens"], 136)
+            self.assertEqual(partial["retries"]["equivalent_input_tokens"], 32)
+            self.assertEqual(measure(path, 0, PAGE + 8)["overall"]["equivalent_input_tokens"], 150)
             self.assertEqual(partial["overall"]["requests"], 3)
             self.assertEqual(partial["metered_only"]["hit_rate"], .4)
             self.assertEqual(partial["coverage"]["starts_without_usage"], 1)
@@ -110,6 +118,50 @@ class FieldReportTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid attempt ID"):
                 measure(path, 3, 4)
             self.assertEqual(measure(path, 1, 3)["overall"]["hit_rate"], 1)
+
+    def test_cost_includes_cache_writes_and_counts_reasoning_only_within_output(self):
+        usage = Usage()
+        usage.record(100, None, 30, 20, 10, 110, 7)
+        report = usage.report()
+        self.assertEqual(report["reasoning"], 7)
+        self.assertEqual(report["equivalent_input_tokens"], 95)
+        with self.assertRaisesRegex(ValueError, "reasoning exceeds output"):
+            usage.record(100, 50, 50, 0, 10, 110, 11)
+        usage.record(100, None, None, None, 10, 110)
+        self.assertIsNone(usage.report()["equivalent_input_tokens"])
+
+    def test_cost_matches_frozen_me08_including_unsuccessful_tasks(self):
+        root = Path(__file__).resolve().parents[2] / "docs/research/paper_evaluation/artifacts"
+        fixture = root / "me08_prefix_cache_ab_89adf73_all89_20260830"
+        audit = json.loads((fixture / "CACHE_AUDIT.json").read_text())
+        scores = json.loads((fixture / "all_89_cache_ab_summary.json").read_text())["per_task"]
+        passed = {s["task"] for s in scores if s["control"] and s["structured_deltas"]}
+        paired = {}
+        for arm, expected in [("control", 53779840.6), ("structured-deltas", 21443523.6)]:
+            total = Usage()
+            paired[arm] = {}
+            for row in audit[arm]["per_task"]:
+                if not row["requests"]:
+                    continue
+                # Linear reference weights also apply to per-task token sums.
+                counters = [row[k + "_tokens"] for k in (
+                    "input", "cached_input", "uncached_input", "cache_write_input",
+                    "output", "total", "reasoning",
+                )]
+                total.record(*counters)
+                task = Usage()
+                task.record(*counters)
+                paired[arm][row["task"]] = task.report()
+            self.assertEqual(total.report()["equivalent_input_tokens"], expected)
+        self.assertEqual(len(passed), 66)
+        more_expensive = set()
+        for name in passed:
+            a, b = paired["control"][name], paired["structured-deltas"][name]
+            if (b["hit_rate"] > a["hit_rate"]
+                    and b["equivalent_input_tokens"] > a["equivalent_input_tokens"]):
+                more_expensive.add(name)
+        self.assertEqual(len(more_expensive), 6)
+        self.assertIn("extract-elf", more_expensive)
 
     def test_attribution_distinguishes_writes_and_missing_reports(self):
         usage = Usage()

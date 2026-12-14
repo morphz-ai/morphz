@@ -4,7 +4,9 @@ Account for each physical attempt, including cold requests and billed retries.
 Reconcile Runtime streaming starts with later usage. Retain metered totals as
 a diagnostic when an interrupted or in-flight attempt has no usage, but withhold
 the complete rate. Use a fresh lower bound when changing binaries. This tool
-never sends a request or obtains a model credential.
+never sends a request or obtains a model credential. The comparison unit uses
+the frozen prefix-cache evaluation weights, not money or subscription usage.
+Use the Runtime's verified task ledger for provider-specific billing.
 """
 from __future__ import annotations
 
@@ -14,6 +16,10 @@ import sqlite3
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+# Same linear reference as context_maintenance_eval::weights. Keep tenths
+# integral across the entire interval. Never round individual request costs.
+REFERENCE_TENTHS = {"uncached": 10, "cached": 1, "cache_write": 10, "output": 40}
 
 # The rowid seek bounds SQLite work even if there is no usage in the interval.
 # Force a primary-key seek: with a topic index SQLite may otherwise fetch
@@ -38,7 +44,8 @@ SELECT topic,
        payload->>'$.usage.uncached_input_tokens',
        payload->>'$.usage.cache_write_input_tokens',
        payload->>'$.usage.output_tokens',
-       payload->>'$.usage.total_tokens'
+       payload->>'$.usage.total_tokens',
+       payload->>'$.usage.reasoning_tokens'
 FROM events NOT INDEXED
 WHERE rowid > ? AND rowid <= ?
   AND (topic = 'runtime/model_usage' OR
@@ -56,19 +63,28 @@ class Usage:
     uncached: int = 0
     cache_write: int = 0
     output: int = 0
+    reasoning: int | None = 0
     incomplete: int = 0
 
-    def record(self, tokens, read, ordinary, write, output, total):
+    def record(self, tokens, read, ordinary, write, output, total, reasoning=None):
         self.requests += 1
         write = 0 if write is None else write
         if any(n is not None and (type(n) is not int or n < 0)
-               for n in (tokens, read, ordinary, write, output, total)):
+               for n in (tokens, read, ordinary, write, output, total, reasoning)):
             raise ValueError("invalid usage counter")
         if tokens is None or output is None:
             self.incomplete += 1
             return
         if total is not None and total != tokens + output:
             raise ValueError("inconsistent input and output")
+        # Normalized Runtime output already includes reasoning. If the split
+        # was not reported we can still price the complete output once.
+        if reasoning is not None and reasoning > output:
+            raise ValueError("reasoning exceeds output")
+        if reasoning is None:
+            self.reasoning = None
+        elif self.reasoning is not None:
+            self.reasoning += reasoning
         self.input += tokens
         self.output += output
         if read is None:
@@ -88,6 +104,13 @@ class Usage:
     def report(self):
         result = asdict(self)
         result["hit_rate"] = self.cached / self.input if self.input and not self.incomplete else None
+        result["equivalent_input_tokens"] = None
+        if self.requests and not self.incomplete:
+            result["equivalent_input_tokens"] = sum(
+                result[k] * tenths for k, tenths in REFERENCE_TENTHS.items()
+            ) / 10
+        if self.incomplete or not self.requests:
+            result["reasoning"] = None
         if self.incomplete:
             for key in ("input", "cached", "uncached", "cache_write", "output", "zero_hits"):
                 result[key] = None
@@ -145,11 +168,16 @@ def measure(path: Path, after: int, through: int | None = None):
             add(identity, counts)
         missing = starts.keys() - records.keys()
         for attempt in missing:
-            add(starts[attempt], (None,) * 6)
+            add(starts[attempt], (None,) * 7)
 
         return {
             "after": after,
             "through": through,
+            "reference_cost": {
+                "unit": "input-token-equivalent",
+                "version": "prefix-cache-equivalent-v1",
+                "weights": {k: v / 10 for k, v in REFERENCE_TENTHS.items()},
+            },
             "overall": overall.report(),
             "metered_only": metered.report(),
             "coverage": {
