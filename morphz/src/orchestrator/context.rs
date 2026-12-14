@@ -59,11 +59,11 @@ pub(in crate::orchestrator::context) type DynError = Box<dyn std::error::Error +
 mod attribution;
 mod encoding;
 mod engine_core;
+mod exec_receipt;
 mod hash_and_recall;
 mod recall_service;
 mod render;
 mod replay_and_focus;
-mod exec_receipt;
 mod table;
 mod transaction;
 mod types;

@@ -1589,7 +1589,9 @@ impl ContextEngine {
             {
                 Ok(names) => references.mind_source_names = names,
                 #[cfg(feature = "remote-store")]
-                Err(err) if err.is::<crate::memory::remote::ReadScopeAdvanced>() => return Err(err),
+                Err(err) if err.is::<crate::memory::remote::ReadScopeAdvanced>() => {
+                    return Err(err)
+                }
                 Err(_) => tracing::warn!(
                     event_code = "context.mind_alias_unavailable",
                     "Using full source IDs for this projection"

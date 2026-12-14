@@ -130,8 +130,8 @@ mod model_request;
 mod model_types;
 mod outcomes_and_delivery;
 mod plan_and_tools;
-mod prompts;
 mod projection;
+mod prompts;
 mod recovery_and_delegation;
 mod terminal_and_cache;
 
