@@ -1942,13 +1942,8 @@ impl Client for ObjectiveScopedCancellationClient {
         messages: Vec<Message>,
         _tools: Vec<ToolDefinition>,
     ) -> Result<Response, RuntimeError> {
-        let context = messages
-            .iter()
-            .map(|message| message.content.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let current_evaluation = context.rsplit("(evaluate ").next().unwrap_or(&context);
-        if current_evaluation.contains("(objective-binding objective-scoped-b)") {
+        let binding = current_objective_binding_from_messages(&messages);
+        if binding.as_deref() == Some("objective-scoped-b") {
             self.objective_b_calls.fetch_add(1, Ordering::SeqCst);
             self.objective_b_started.notify_one();
             let _drop_signal = NotifyIfDropped {
@@ -1958,7 +1953,7 @@ impl Client for ObjectiveScopedCancellationClient {
             std::future::pending::<()>().await;
             unreachable!("blocked Objective Evaluation must be cancelled by Runtime")
         }
-        if current_evaluation.contains("(objective-binding objective-scoped-a)") {
+        if binding.as_deref() == Some("objective-scoped-a") {
             self.objective_a_started.notify_one();
             let _drop_signal = NotifyIfDropped {
                 notify: &self.objective_a_cancelled,
@@ -1967,7 +1962,34 @@ impl Client for ObjectiveScopedCancellationClient {
             std::future::pending::<()>().await;
             unreachable!("blocked Objective Evaluation must be cancelled by Runtime")
         }
-        if current_evaluation.contains("dialogue survives scoped objective cancellation") {
+        // A complete user message lives once in Inbox. Resolve the current
+        // root rather than matching a copy in evaluate or an unrelated turn.
+        let dialogue = messages.iter().any(|message| {
+            use crate::sexpr::{parse, SExpr};
+            let text = crate::llm::model_visible_message_text(message);
+            let Some(start) = text.find("\n(context ") else {
+                return false;
+            };
+            let Ok(context) = parse(&text[start + 1..]) else {
+                return false;
+            };
+            let Some(root) = context.get_path(&["evaluate", "root-input", "observation-ref"])
+            else {
+                return false;
+            };
+            let Some(SExpr::List(inbox)) = context.get_path(&["inbox"]) else {
+                return false;
+            };
+            inbox.iter().skip(1).any(|item| {
+                item.get_path(&["ref"]) == Some(root)
+                    && item.get_path(&["content"]).is_some_and(|content| {
+                        content
+                            .to_string()
+                            .contains("dialogue survives scoped objective cancellation")
+                    })
+            })
+        });
+        if binding.is_none() && dialogue {
             self.dialogue_started.notify_one();
             self.release_dialogue.notified().await;
             return Ok(text_response("dialogue-still-alive"));
