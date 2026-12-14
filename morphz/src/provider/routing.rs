@@ -2196,6 +2196,22 @@ impl Client for RoutedClient {
         catalog.route_prefers_delta(route)
     }
 
+    fn separates_delta_state(&self, requested_model: &str) -> bool {
+        let Ok(catalog) = self.catalog.read() else {
+            return false;
+        };
+        let Ok((_, route)) = catalog.resolve_route(requested_model) else {
+            return false;
+        };
+        catalog.route_prefers_delta(route)
+            && route.candidates.iter().all(|candidate| {
+                catalog
+                    .provider_instances
+                    .get(&candidate.provider)
+                    .is_some_and(|provider| provider.protocol == ModelProtocol::OpenaiResponses)
+            })
+    }
+
     fn supports_async_cancellation(&self) -> bool {
         true
     }

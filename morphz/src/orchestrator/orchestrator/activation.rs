@@ -1822,6 +1822,10 @@ impl Orchestrator {
                     )
                     .await?
                     {
+                        continuation.media.insert(
+                            output.id.clone(),
+                            (continuation.messages.len(), items.len()),
+                        );
                         continuation.messages.push(message);
                     }
                 }
@@ -2217,11 +2221,20 @@ impl Orchestrator {
                 let Some(output) = outputs.get(&(attempt_id.to_string(), call.id.clone())) else {
                     continue;
                 };
-                if output
+                // A new media-bearing result must be backed by the current
+                // authorized, digest-checked native batch. Historical results
+                // already represented by a typed tool delta are text only.
+                let attachments = output
                     .payload
                     .get("has_attachments")
                     .and_then(serde_json::Value::as_u64)
-                    .is_some_and(|n| n > 0)
+                    .unwrap_or_default();
+                if attachments > 0
+                    && !delivered_output_ids.contains(&output.id)
+                    && req
+                        .media
+                        .get(&output.id)
+                        .is_none_or(|&(_, count)| count as u64 != attachments)
                 {
                     return Ok(None);
                 }
@@ -2355,6 +2368,7 @@ impl Orchestrator {
         ));
         Ok(Some(ToolContinuationEnvelope {
             messages: Vec::new(),
+            media: HashMap::new(),
             delivered_output_ids,
             delivered_output_sequence_upper_bound,
             structured_deltas: deltas,

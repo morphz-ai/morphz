@@ -7,6 +7,7 @@ struct DeltaFallback {
     model: String,
     effort: String,
     full_tail: Vec<Message>,
+    encoded_len: usize,
     replay_only_ids: HashSet<String>,
     full_upper_bound: u64,
     delta_upper_bound: u64,
@@ -21,12 +22,14 @@ impl DeltaFallback {
         full_upper_bound: u64,
         delta_upper_bound: u64,
     ) -> Self {
+        let encoded_len = encoded.len();
         let mut full = std::mem::replace(messages, encoded);
         full.remove(0);
         Self {
             model: policy.model_alias.clone(),
             effort: policy.reasoning_effort.clone(),
             full_tail: full,
+            encoded_len,
             replay_only_ids,
             full_upper_bound,
             delta_upper_bound,
@@ -36,7 +39,7 @@ impl DeltaFallback {
     fn full_request(&self, encoded: &[Message]) -> Vec<Message> {
         std::iter::once(&encoded[0])
             .chain(&self.full_tail)
-            .chain(&encoded[2..])
+            .chain(&encoded[self.encoded_len..])
             .cloned()
             .collect()
     }
@@ -50,12 +53,66 @@ impl DeltaFallback {
     ) {
         // A correction or a post-morph exchange can already follow the User
         // item. Preserve it in both the retry base and the outgoing request.
-        base.splice(1..2, self.full_tail.iter().cloned());
-        request.splice(1..2, self.full_tail);
+        // Native media belongs to the replaced request as well. Full already
+        // contains it in its original batch, before any retry suffix.
+        base.splice(1..self.encoded_len, self.full_tail.iter().cloned());
+        request.splice(1..self.encoded_len, self.full_tail);
         routed_ids.retain(|id| !self.replay_only_ids.contains(id));
         if *upper_bound <= self.delta_upper_bound {
             *upper_bound = self.full_upper_bound;
         }
+    }
+}
+
+#[cfg(test)]
+mod delta_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn delta_image_retry_restores_one_native_batch_and_preserves_suffix() {
+        let msg = |role: &str, content: &str| Message {
+            role: role.into(),
+            content: content.into(),
+            name: None,
+            tool_calls: None,
+            tool_call_id: None,
+        };
+        let image = attachment_message(vec![crate::llm::ModelAttachment {
+            name: "red.png".into(),
+            media_type: "image/png".into(),
+            data_base64: "AA==".into(),
+        }])
+        .unwrap();
+        let system = msg("system", "stable");
+        let mut base = vec![system.clone(), msg("user", "delta"), image.clone()];
+        let correction = msg("user", "correction");
+        let mut request = base.clone();
+        request.push(correction.clone());
+        let mut expected = vec![
+            system,
+            msg("user", "canonical"),
+            msg("assistant", "call"),
+            msg("tool", "result"),
+            image,
+        ];
+        let fallback = DeltaFallback {
+            model: "fixture".into(),
+            effort: "high".into(),
+            full_tail: expected[1..].to_vec(),
+            encoded_len: base.len(),
+            replay_only_ids: HashSet::from(["past".into()]),
+            full_upper_bound: 4,
+            delta_upper_bound: 6,
+        };
+        expected.push(correction);
+        assert_eq!(fallback.full_request(&request), expected);
+        let mut routed = HashSet::from(["now".into(), "past".into()]);
+        let mut bound = 6;
+        fallback.restore(&mut base, &mut request, &mut routed, &mut bound);
+        assert_eq!(request, expected);
+        assert_eq!(base, expected[..5]);
+        assert_eq!(routed, HashSet::from(["now".into()]));
+        assert_eq!(bound, 4);
     }
 }
 
@@ -1836,6 +1893,10 @@ impl Orchestrator {
         let mut prompt_cache_transport_seed_to_persist = None;
         let mut prompt_cache_lineage_step_to_persist: Option<PromptCacheLineageStep> = None;
         let mut full_fallback = None;
+        let separate_items = delta_requested && self.client.separates_delta_state(&activation_model_alias);
+        // In ordinary chat the next message already appends to the entire
+        // previous request. Preserve that layout and its existing key.
+        let split_state = separate_items && active_posture == SessionPosture::Work;
         let transport_shape_is_safe = delta_requested
             && initial_request_policy.model_alias == activation_model_alias
             && request_prompt_measurement.is_some()
@@ -1845,9 +1906,7 @@ impl Orchestrator {
             && messages.len() >= 2
             && messages.len() == 2 + continuation_messages.len()
             && segmented_model_text(&messages[1]).is_some()
-            && !messages
-                .iter()
-                .any(|message| model_attachments(message).is_some())
+            && (split_state || continuation.media.is_empty())
             && continuation.fits_delta_seed();
         if transport_shape_is_safe {
             let legacy_contract_digest = prompt_cache_transport_contract_digest_with_custom(
@@ -1958,11 +2017,27 @@ impl Orchestrator {
                     pressure_level: &context.pressure.level,
                     retired_observation_ids: &context.state.retired,
                     context_observations: &prompt_cache_context_observations,
+                    media: &continuation.media,
                     protocol: response_annotations,
                     current_context_message: &current_context_message,
                     context_message_prefix,
                 })
                 .await?;
+            // Chat-only cognitive tools can still have a temporary receipt.
+            // Isolate it without changing the chat cohort or its prior blocks.
+            let mark_receipt = |mut message: Message| {
+                if separate_items && receipt_tail.is_some() {
+                    message.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.into());
+                }
+                message
+            };
+            let encode = |base: &Message, blocks: &[PromptCacheStructuredDelta]| {
+                if split_state {
+                    split_state_delta_message(base, blocks, receipt_tail.as_ref(), &session_contract_digest)
+                } else {
+                    structured_context_delta_message(base, blocks, receipt_tail.as_ref()).map(mark_receipt)
+                }
+            };
             if let Some(structured) = structured.filter(|candidate| {
                 prior_output_ids
                     .iter()
@@ -1972,14 +2047,11 @@ impl Orchestrator {
                     .prompt_cache_transport_seed
                     .as_ref()
                     .expect("Structured ContextDelta transport must carry its Context seed");
-                let mut candidate_messages = vec![
-                    messages[0].clone(),
-                    structured_context_delta_message(
-                        &seed.context_message,
-                        &structured.structured_deltas,
-                        receipt_tail.as_ref(),
-                    )?,
-                ];
+                let mut candidate_messages = continuation.delta_request(
+                    &messages[0],
+                    encode(&seed.context_message, &structured.structured_deltas)?,
+                    &structured.structured_deltas,
+                );
                 let baseline = request_prompt_measurement.as_ref();
                 let count = self.count_encoding_tokens(&context, &candidate_messages, &tools,
                     &initial_request_policy.model_alias).await;
@@ -1988,9 +2060,9 @@ impl Orchestrator {
                 });
                 let mut measured = count.and_then(|value|
                     receipt_delta_candidate_measurement(baseline, value, &context.pressure));
-                if measured.is_none() && oversized {
+                if !split_state && measured.is_none() && oversized {
                     if let Some(compact) = compact_delta_message(&seed.context_message, &structured.structured_deltas, receipt_tail.as_ref())? {
-                        candidate_messages[1] = compact;
+                        candidate_messages[1] = mark_receipt(compact);
                         measured = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
                             &initial_request_policy.model_alias, baseline).await;
                     }
@@ -2040,14 +2112,11 @@ impl Orchestrator {
             // A rejected long segment must not pin the following steps to it.
             // Try the current snapshot once under the same admission gate.
             if full_fallback.is_none() {
-                let candidate_messages = vec![
-                    messages[0].clone(),
-                    structured_context_delta_message(
-                        &current_context_message,
-                        &continuation.structured_deltas,
-                        receipt_tail.as_ref(),
-                    )?,
-                ];
+                let candidate_messages = continuation.delta_request(
+                    &messages[0],
+                    encode(&current_context_message, &continuation.structured_deltas)?,
+                    &continuation.structured_deltas,
+                );
                 if let Some(measured) = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
                     &initial_request_policy.model_alias, request_prompt_measurement.as_ref()).await {
                     full_fallback = Some(DeltaFallback::capture(
@@ -2244,6 +2313,7 @@ impl Orchestrator {
                 if model_choices_changed || fallback.model != request_policy.model_alias
                     || fallback.effort != request_policy.reasoning_effort
                     || !self.client.prefers_structured_delta_cache_transport(Some(&request_policy.model_alias))
+                    || self.client.separates_delta_state(&request_policy.model_alias) != separate_items
                 {
                     fallback.restore(
                         &mut base_protocol_messages,
@@ -2391,7 +2461,7 @@ impl Orchestrator {
             // change admission *after* the original Context was measured.
             // Compare both encodings with the very same physical suffix.
             if let Some(fallback) = full_fallback.as_ref()
-                .filter(|_| binding_changed || protocol_messages.len() != 2)
+                .filter(|full| binding_changed || protocol_messages.len() != full.encoded_len)
             {
                 let canonical = fallback.full_request(&protocol_messages);
                 let full_count = self.count_encoding_tokens(
@@ -3370,7 +3440,11 @@ impl Orchestrator {
                             "observation-state",
                         )?;
                         let (work_base, work_receipts) = delta_context_projection(&work_seed_msg)?;
-                        let work_delta_msg = structured_context_delta_message(&work_base, &[], work_receipts.as_ref())?;
+                        let work_delta_msg = if separate_items {
+                            split_state_delta_message(&work_base, &[], work_receipts.as_ref(), &work_session_digest)?
+                        } else {
+                            structured_context_delta_message(&work_base, &[], work_receipts.as_ref())?
+                        };
                         let can_adopt_work_seed = {
                             let work_baseline = self
                                 .count_encoding_tokens(

@@ -230,6 +230,10 @@ impl Client for ObservedClient {
     fn provider_resource_key_for_binding(&self, binding: &ModelAttemptBinding) -> String {
         self.inner.provider_resource_key_for_binding(binding)
     }
+    fn separates_delta_state(&self, model: &str) -> bool {
+        self.inner.separates_delta_state(model)
+    }
+
     fn prefers_structured_delta_cache_transport(&self, model: Option<&str>) -> bool {
         self.inner.prefers_structured_delta_cache_transport(model)
     }

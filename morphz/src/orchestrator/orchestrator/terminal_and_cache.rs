@@ -639,6 +639,9 @@ pub(in crate::orchestrator::orchestrator) struct PromptCacheLineageStep {
 #[derive(Debug, Default)]
 pub(in crate::orchestrator::orchestrator) struct ToolContinuationEnvelope {
     pub(in crate::orchestrator::orchestrator) messages: Vec<Message>,
+    /// Output ID -> (native message index, validated attachment count).
+    /// Request-local only. Never load media from the cache lineage.
+    pub(super) media: HashMap<String, (usize, usize)>,
     pub(in crate::orchestrator::orchestrator) delivered_output_ids: HashSet<String>,
     pub(in crate::orchestrator::orchestrator) delivered_output_sequence_upper_bound: u64,
     pub(in crate::orchestrator::orchestrator) structured_deltas: Vec<PromptCacheStructuredDelta>,
@@ -650,10 +653,43 @@ pub(in crate::orchestrator::orchestrator) struct ToolContinuationEnvelope {
 }
 
 impl ToolContinuationEnvelope {
+    /// Keep images/files in the current request in the order of their
+    /// corresponding outputs. Only the text projection enters the lineage.
+    pub(super) fn delta_request(
+        &self,
+        system: &Message,
+        context: Message,
+        deltas: &[PromptCacheStructuredDelta],
+    ) -> Vec<Message> {
+        let mut request = vec![system.clone(), context];
+        if !self.media.is_empty() {
+            request.extend(deltas.iter().filter_map(|delta| {
+                let &(index, _) = self.media.get(&delta.observation_id)?;
+                Some(self.messages[index].clone())
+            }));
+        }
+        request
+    }
+
     /// Never replace a native tool batch with a partial or oversized seed.
     pub(super) fn fits_delta_seed(&self) -> bool {
         if self.structured_deltas.len() > MAX_DELTA_BLOCKS
             || self.structured_deltas.len() != self.delivered_output_ids.len()
+        {
+            return false;
+        }
+        if self
+            .messages
+            .iter()
+            .filter(|m| m.name.as_deref() == Some(crate::llm::MODEL_ATTACHMENT_MESSAGE_NAME))
+            .count()
+            != self.media.len()
+            || self.media.iter().any(|(id, &(index, count))| {
+                !self.delivered_output_ids.contains(id)
+                    || count == 0
+                    || self.messages.get(index).and_then(|m| m.name.as_deref())
+                        != Some(crate::llm::MODEL_ATTACHMENT_MESSAGE_NAME)
+            })
         {
             return false;
         }
@@ -693,6 +729,7 @@ pub(in crate::orchestrator::orchestrator) struct SessionDeltaCacheRequest<'a> {
     pub(in crate::orchestrator::orchestrator) pressure_level: &'a str,
     pub(in crate::orchestrator::orchestrator) retired_observation_ids: &'a BTreeSet<String>,
     pub(in crate::orchestrator::orchestrator) context_observations: &'a [ContextObservation],
+    pub(super) media: &'a HashMap<String, (usize, usize)>,
     pub(in crate::orchestrator::orchestrator) protocol: ResponseAnnotationProtocol,
     pub(in crate::orchestrator::orchestrator) current_context_message: &'a Message,
     pub(in crate::orchestrator::orchestrator) context_message_prefix: &'a str,
@@ -1292,7 +1329,23 @@ pub(in crate::orchestrator::orchestrator) fn structured_context_delta_message(
     deltas: &[PromptCacheStructuredDelta],
     receipt_tail: Option<&ModelTextPart>,
 ) -> Result<Message, DynError> {
-    encode_delta_message(context_message, deltas.iter(), receipt_tail)
+    encode_delta_message(context_message, deltas.iter(), receipt_tail, None)
+}
+
+/// Keep the append-only facts in one item for the entire life of the seed.
+/// The current evaluation replaces sections of the seed, never the previous
+/// evaluation. Remove superseded states *before* resolving thread references.
+/// Doing this from step one avoids changing the prefix at a pressure threshold.
+pub(super) fn split_state_delta_message(
+    context_message: &Message,
+    deltas: &[PromptCacheStructuredDelta],
+    receipt_tail: Option<&ModelTextPart>,
+    contract: &str,
+) -> Result<Message, DynError> {
+    let current = deltas.iter().enumerate().filter_map(|(i, delta)| {
+        (delta.kind != PromptCacheDeltaKind::TurnEntry || i + 1 == deltas.len()).then_some(delta)
+    });
+    encode_delta_message(context_message, current, receipt_tail, Some(contract))
 }
 
 /// Only the last set-active-evaluation applies, relative to the original
@@ -1321,6 +1374,7 @@ pub(super) fn compact_delta_message(
         context_message,
         kept.chain(std::iter::once(current)),
         receipt_tail,
+        None,
     )
     .map(Some)
 }
@@ -1383,6 +1437,7 @@ fn encode_delta_message<'a>(
     context_message: &Message,
     deltas: impl Iterator<Item = &'a PromptCacheStructuredDelta>,
     receipt_tail: Option<&ModelTextPart>,
+    split_contract: Option<&str>,
 ) -> Result<Message, DynError> {
     let context = segmented_model_text(context_message)
         .ok_or("Structured ContextDelta transport requires a segmented Context message")?;
@@ -1415,20 +1470,35 @@ fn encode_delta_message<'a>(
         } else {
             format!("\n{body}")
         };
+        let stable = split_contract.is_none() || delta.kind != PromptCacheDeltaKind::TurnEntry;
         parts.push(ModelTextPart {
             text,
-            cache_boundary_after: true,
-            cache_boundary_candidate_after: true,
+            cache_boundary_after: stable,
+            cache_boundary_candidate_after: stable,
         });
     }
     parts.extend(receipt_tail.cloned());
-    Ok(segmented_text_message(
+    // Replacing a seed changes its Inbox, not its routing cohort. Bind the
+    // hint to the verified Session/Principal contract and the canonical
+    // protocol prefix. This hint is never consulted for lineage admission.
+    let prompt_cache_key = match split_contract {
+        Some(contract) => {
+            let scope = serde_json::to_vec(&(contract, context.prompt_cache_key))?;
+            Some(format!("morphz-delta-v1-{:x}", Sha256::digest(scope)))
+        }
+        None => context.prompt_cache_key,
+    };
+    let mut message = segmented_text_message(
         "user",
         SegmentedModelText {
             parts,
-            prompt_cache_key: context.prompt_cache_key,
+            prompt_cache_key,
         },
-    )?)
+    )?;
+    if split_contract.is_some() {
+        message.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.into());
+    }
+    Ok(message)
 }
 
 pub(in crate::orchestrator::orchestrator) fn prompt_cache_seed_requires_rebase(

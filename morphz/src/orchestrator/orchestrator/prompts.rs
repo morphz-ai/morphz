@@ -1088,7 +1088,9 @@ pub(in crate::orchestrator::orchestrator) fn replace_context_return_binding(
             .ok_or("ContextDelta seed has no return slot")? = binding.expression();
         first.text = format!("{prefix}\n{tree}");
     }
-    Ok(segmented_text_message("user", segmented)?)
+    let mut rebound = segmented_text_message("user", segmented)?;
+    rebound.name.clone_from(&message.name);
+    Ok(rebound)
 }
 
 pub(in crate::orchestrator::orchestrator) fn compose_segmented_context_message(

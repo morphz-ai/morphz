@@ -479,6 +479,9 @@ pub struct Message {
 /// conversational text. Providers without explicit content-boundary support
 /// concatenate the parts and observe exactly the original message.
 pub const MODEL_SEGMENTED_TEXT_MESSAGE_NAME: &str = "__morphz_segmented_text__";
+/// A segmented Context with a separately replaceable request tail. Only
+/// the closed prefix participates in the cohort, not the current evaluation.
+pub(crate) const MODEL_DELTA_TAIL_NAME: &str = "__morphz_delta_tail__";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelTextPart {
@@ -519,9 +522,12 @@ pub fn segmented_text_message(
 }
 
 pub fn segmented_model_text(message: &Message) -> Option<SegmentedModelText> {
-    (message.name.as_deref() == Some(MODEL_SEGMENTED_TEXT_MESSAGE_NAME))
-        .then(|| serde_json::from_str(&message.content).ok())
-        .flatten()
+    matches!(
+        message.name.as_deref(),
+        Some(MODEL_SEGMENTED_TEXT_MESSAGE_NAME | MODEL_DELTA_TAIL_NAME)
+    )
+    .then(|| serde_json::from_str(&message.content).ok())
+    .flatten()
 }
 
 pub fn model_visible_message_text(message: &Message) -> String {
@@ -1142,6 +1148,12 @@ pub trait Client: Send + Sync {
     /// User message; no ordinary assistant/tool transcript is substituted for
     /// Morphz's Context semantics.
     fn prefers_structured_delta_cache_transport(&self, _requested_model: Option<&str>) -> bool {
+        false
+    }
+
+    /// True only when all candidates can put the replaceable Delta state
+    /// in its own physical item. Other routes retain the ordinary block chain.
+    fn separates_delta_state(&self, _requested_model: &str) -> bool {
         false
     }
 

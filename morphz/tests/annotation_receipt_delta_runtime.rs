@@ -47,6 +47,7 @@ struct CapturedRequest {
 
 #[derive(Default)]
 struct DeltaClient {
+    separate_items: bool,
     calls: AtomicUsize,
     captured: Mutex<Vec<CapturedRequest>>,
 }
@@ -76,6 +77,11 @@ impl Client for DeltaClient {
     fn prefers_structured_delta_cache_transport(&self, requested_model: Option<&str>) -> bool {
         assert_eq!(requested_model, Some(MODEL));
         true
+    }
+
+    fn separates_delta_state(&self, requested_model: &str) -> bool {
+        assert_eq!(requested_model, MODEL);
+        self.separate_items
     }
 
     async fn count_prompt_tokens(
@@ -178,7 +184,7 @@ fn nodes_named<'a>(node: &'a SExpr, name: &str) -> Vec<&'a SExpr> {
     nodes
 }
 
-fn actual_deltas(request: &CapturedRequest) -> (Vec<SExpr>, SExpr) {
+fn actual_deltas(request: &CapturedRequest, split_state: bool) -> (Vec<SExpr>, SExpr) {
     // A Full/FC fallback is deliberately a failure, even if a Full Inbox
     // happens to carry the same acceptance metadata.
     assert_eq!(request.messages.len(), 2, "Delta must be system + one user");
@@ -190,19 +196,21 @@ fn actual_deltas(request: &CapturedRequest) -> (Vec<SExpr>, SExpr) {
         .all(|message| message.tool_calls.is_none()));
     let segmented = segmented_model_text(&request.messages[1])
         .expect("actual Delta user request must carry segmented model text");
-    let (tail, stable) = segmented.parts.split_last().unwrap();
+    let (tail, blocks) = segmented.parts.split_last().unwrap();
     assert!(!tail.cache_boundary_after && !tail.cache_boundary_candidate_after);
     let receipts = parse(tail.text.trim()).unwrap();
     assert!(tail.text.starts_with("\n(current-response-annotations "));
-    assert!(stable
+    assert!(blocks
         .iter()
         .all(|part| !part.text.contains("(response-annotation-receipt ")));
-    let deltas = stable
+    let deltas = blocks
         .iter()
         .skip(1)
         .map(|part| {
-            assert!(part.cache_boundary_after && part.cache_boundary_candidate_after);
             let node = parse(part.text.trim()).expect("actual Delta block is canonical SExpr");
+            let stable = !split_state || atom(&node, "operation") != "set-active-evaluation";
+            assert_eq!(part.cache_boundary_after, stable);
+            assert_eq!(part.cache_boundary_candidate_after, stable);
             assert!(matches!(&node, SExpr::List(items)
             if matches!(items.first(), Some(SExpr::Atom(head)) if head == "context-delta")));
             node
@@ -234,6 +242,21 @@ fn source_for_call<'a>(events: &'a [Event], call_id: &str) -> &'a Event {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_requests() {
+    check_receipt_continuation(false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn responses_retains_the_entire_fact_prefix_as_visible_receipts_change() {
+    check_receipt_continuation(true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn responses_chat_appends_previous_turns_but_isolates_the_cognitive_receipt() {
+    check_receipt_continuation(true, true).await;
+}
+
+async fn check_receipt_continuation(separate_items: bool, chat: bool) {
+    let split_state = separate_items && !chat;
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
         SqliteStore::new(
@@ -246,7 +269,10 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
         .await
         .unwrap(),
     );
-    let client = Arc::new(DeltaClient::default());
+    let client = Arc::new(DeltaClient {
+        separate_items,
+        ..Default::default()
+    });
     let mut config = AppConfig::default();
     config.llm.model = MODEL.into();
     config.permissions.workspace_root = directory.path().to_string_lossy().into_owned();
@@ -299,18 +325,38 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
         )
         .await
         .unwrap();
-    let mut input = Request::parse(json!({"io_version":"1","client_message_id":"delta-receipt-task",
-        "message":{"format":{"id":"morphz.chat","version":"1"},"content":{"encoding":"json","value":{
-            "text":"DELTA_RECEIPT_TASK: inspect this synthetic persisted task twice using readonly Recall, then report the result."
-        }}}
-    }).to_string().as_bytes(), &Limits::default()).unwrap();
-    input.activation.model_alias = Some(MODEL.into());
-    input.activation.reasoning_effort = Some("low".into());
-    input.activation.response_annotations = Some(Protocol::On);
-    session
-        .send_io_as_principal(input, &identity.principal_id)
-        .await
-        .unwrap();
+    let prompt = "DELTA_RECEIPT_TASK: inspect this synthetic persisted task twice using readonly Recall, then report the result.";
+    if chat {
+        // Match plain composer ingress. The typed IO envelope exercises Work.
+        session
+            .send_as_principal_with_options(
+                prompt,
+                "Test",
+                &identity.principal_id,
+                Some("delta-receipt-task".into()),
+                morphz::runtime::SessionMessageOptions {
+                    model_alias: Some(MODEL.into()),
+                    reasoning_effort: Some("low".into()),
+                    response_annotations: Some(Protocol::On),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    } else {
+        let mut input = Request::parse(json!({"io_version":"1","client_message_id":"delta-receipt-task",
+            "message":{"format":{"id":"morphz.chat","version":"1"},"content":{"encoding":"json","value":{
+                "text":prompt
+            }}}
+        }).to_string().as_bytes(), &Limits::default()).unwrap();
+        input.activation.model_alias = Some(MODEL.into());
+        input.activation.reasoning_effort = Some("low".into());
+        input.activation.response_annotations = Some(Protocol::On);
+        session
+            .send_io_as_principal(input, &identity.principal_id)
+            .await
+            .unwrap();
+    }
 
     let thread = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -412,6 +458,7 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
     assert_eq!(custom.entries.len(), 1);
     assert_eq!(custom.entries[0].revision, 1);
     for request in &requests {
+        assert_eq!(request.tools.iter().any(|tool| tool.name == "morph"), chat);
         let text = request
             .messages
             .iter()
@@ -501,7 +548,36 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
                 .text,
             "ContextDelta reuse must keep the canonical seed prefix byte-identical"
         );
-        let (deltas, receipt_tail) = actual_deltas(request);
+        if split_state {
+            let prev = segmented_model_text(&requests[index - 1].messages[1]).unwrap();
+            let next = segmented_model_text(&request.messages[1]).unwrap();
+            assert_eq!(prev.prompt_cache_key, next.prompt_cache_key);
+            // The seed and each previous result survive byte for byte.
+            assert_eq!(prev.parts[..index], next.parts[..index]);
+            assert_eq!(next.parts.len(), index + 3);
+            assert!(next.parts[..=index].iter().all(|p| p.cache_boundary_after));
+            assert!(next.parts[index + 1..]
+                .iter()
+                .all(|p| !p.cache_boundary_after));
+        }
+        if separate_items && chat {
+            let prev = segmented_model_text(&requests[index - 1].messages[1]).unwrap();
+            let next = segmented_model_text(&request.messages[1]).unwrap();
+            assert_eq!(prev.prompt_cache_key, next.prompt_cache_key);
+            assert_eq!(
+                requests[0].messages[1].name.as_deref(),
+                Some(morphz::llm::MODEL_SEGMENTED_TEXT_MESSAGE_NAME)
+            );
+            assert_ne!(request.messages[1].name, requests[0].messages[1].name);
+            let keep = prev
+                .parts
+                .iter()
+                .take_while(|p| p.cache_boundary_after)
+                .count();
+            assert_eq!(keep, 1 + (index - 1) * 2);
+            assert_eq!(prev.parts[..keep], next.parts[..keep]);
+        }
+        let (deltas, receipt_tail) = actual_deltas(request, split_state);
         assert_eq!(
             nodes_named(&receipt_tail, "response-annotation-receipt").len(),
             index
@@ -526,8 +602,8 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
         );
         assert_eq!(
             return_binding_deltas.len(),
-            index,
-            "each prior step appends one cache-preserving current evaluation instead of mutating the seed"
+            if split_state { 1 } else { index },
+            "Responses work requests keep only the current evaluation, chat retains each step"
         );
         assert_eq!(
             deltas.len(),

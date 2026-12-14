@@ -829,8 +829,18 @@ pub(in crate::provider) fn prompt_cache_cohort_key(
     for (index, message) in messages.iter().enumerate().take(segmented_index + 1) {
         hash_prompt_cache_field(&mut hasher, message.role.as_bytes());
         if index == segmented_index {
-            for part in segmented.parts.iter().take(stable_end + 1) {
-                hash_prompt_cache_field(&mut hasher, part.text.as_bytes());
+            // A closed Delta seed includes mutable Inbox and Mind content.
+            // Hash its Runtime-provided scope, not that entire snapshot.
+            // Full and unmarked segmented messages keep their original key.
+            if let Some(scope) = segmented.prompt_cache_key.as_deref().filter(|key| {
+                message.name.as_deref() == Some(crate::llm::MODEL_DELTA_TAIL_NAME)
+                    && key.starts_with("morphz-delta-v1-")
+            }) {
+                hash_prompt_cache_field(&mut hasher, scope.as_bytes());
+            } else {
+                for part in segmented.parts.iter().take(stable_end + 1) {
+                    hash_prompt_cache_field(&mut hasher, part.text.as_bytes());
+                }
             }
         } else {
             hash_prompt_cache_field(&mut hasher, model_visible_message_text(message).as_bytes());

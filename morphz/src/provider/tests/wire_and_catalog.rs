@@ -719,7 +719,50 @@ fn structured_delta_cache_opt_in_emits_one_user_item_with_multiple_text_blocks()
             client.request_for_model("proxied-chatgpt", &prepared, &[])
         };
         let first = send(snapshot);
+        let mut marked = message.clone();
+        marked.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.to_owned());
+        let mut marked_parts = segmented_model_text(&marked).unwrap();
         let request = send(message);
+        assert!(client.separates_delta_state("proxied-chatgpt"));
+        for text in ["current evaluation", "temporary receipt"] {
+            marked_parts.parts.push(ModelTextPart {
+                text: text.into(),
+                cache_boundary_after: false,
+                cache_boundary_candidate_after: false,
+            });
+        }
+        marked.content = serde_json::to_string(&marked_parts).unwrap();
+        let with_receipt = send(marked.clone());
+        assert_eq!(with_receipt["input"].as_array().unwrap().len(), 2);
+        assert_eq!(with_receipt["input"][0], request["input"][0]);
+        assert_eq!(with_receipt["input"][1]["role"], "user");
+        assert_eq!(
+            with_receipt["input"][1]["content"][1]["text"],
+            "temporary receipt"
+        );
+        assert_eq!(
+            request["prompt_cache_key"],
+            with_receipt["prompt_cache_key"]
+        );
+        marked_parts.parts.pop();
+        marked_parts.parts[2].text = "next evaluation".into();
+        marked.content = serde_json::to_string(&marked_parts).unwrap();
+        let next = send(marked.clone());
+        marked_parts.prompt_cache_key = Some("morphz-delta-v1-scope-a".into());
+        marked.content = serde_json::to_string(&marked_parts).unwrap();
+        let before = send(marked.clone());
+        marked_parts.parts[0].text = "(context (inbox after-rebase))".into();
+        marked.content = serde_json::to_string(&marked_parts).unwrap();
+        let rebase = send(marked.clone());
+        assert_ne!(before["input"], rebase["input"]);
+        assert_eq!(before["prompt_cache_key"], rebase["prompt_cache_key"]);
+        marked_parts.prompt_cache_key = Some("morphz-delta-v1-scope-b".into());
+        marked.content = serde_json::to_string(&marked_parts).unwrap();
+        assert_ne!(send(marked)["prompt_cache_key"], rebase["prompt_cache_key"]);
+        assert_eq!(next["input"][0], with_receipt["input"][0]);
+        assert_eq!(next["input"][1]["content"].as_array().unwrap().len(), 1);
+        assert_eq!(next["input"][1]["content"][0]["text"], "next evaluation");
+        assert_eq!(next["prompt_cache_key"], with_receipt["prompt_cache_key"]);
         assert!(first["prompt_cache_key"]
             .as_str()
             .is_some_and(|key| key.starts_with("morphz-v3-")));
@@ -2031,6 +2074,68 @@ fn codex_request_matches_subscription_backend_contract() {
     ] {
         assert!(adapted.get(rejected).is_none(), "field={rejected}");
     }
+}
+
+#[test]
+fn codex_subscription_uses_the_final_cache_key_for_session_affinity_only() {
+    let endpoint = crate::provider::auth::CODEX_SUBSCRIPTION_ENDPOINT;
+    let build = |base: &str, adapter: &str, key: Option<&str>, configured: Option<&str>| {
+        let mut config = ProviderConfig {
+            protocol: ModelProtocol::OpenaiResponses,
+            base_url: base.to_owned(),
+            ..ProviderConfig::default()
+        };
+        if let Some(value) = configured {
+            config.headers.insert("session-id".into(), value.to_owned());
+        }
+        let client = ProtocolClient::new_with_adapter(
+            &config,
+            adapter,
+            "model".into(),
+            None,
+            &LlmConfig::default(),
+        )
+        .unwrap();
+        let mut body = json!({"model":"model", "input":[]});
+        if let Some(value) = key {
+            body["prompt_cache_key"] = json!(value);
+        }
+        let body = client.adapt_request("model", body, &[]);
+        let request = client
+            .authorize_request(
+                ModelProtocol::OpenaiResponses,
+                client.http.post(format!("{base}/responses")),
+                &body,
+            )
+            .build()
+            .unwrap();
+        request
+            .headers()
+            .get_all("session-id")
+            .iter()
+            .map(|value| value.to_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let codex = "openai-codex";
+    let key = Some("morphz-v3-first");
+    assert_eq!(build(endpoint, codex, key, None), ["morphz-v3-first"]);
+    assert_eq!(
+        build(
+            &format!("{endpoint}/"),
+            codex,
+            Some("morphz-v3-other"),
+            None
+        ),
+        ["morphz-v3-other"]
+    );
+    assert_eq!(
+        build(endpoint, codex, key, Some("configured")),
+        ["configured"]
+    );
+    assert!(build(endpoint, codex, None, None).is_empty());
+    assert!(build(endpoint, codex, Some("bad\r\nkey"), None).is_empty());
+    assert!(build(endpoint, "openai-compatible", key, None).is_empty());
+    assert!(build("https://proxy.invalid/v1", codex, key, None).is_empty());
 }
 
 #[test]

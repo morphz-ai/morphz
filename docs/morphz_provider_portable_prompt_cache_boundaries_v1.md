@@ -1,7 +1,7 @@
 # Morphz Provider 可移植 Prompt Cache 边界设计 v1
 
 > 状态：[Full 和 Delta](morphz_context_continuation_v1.md) 已纳入普通构建。Runtime 默认 Auto，直连 Codex OAuth 优先 Delta，其余默认 Full。下文历史实验不能代替当前版本的配对验收。
-> 初版：2026-08-30；编码策略更新：2026-12-12
+> 初版：2026-08-30；编码策略更新：2026-12-14
 > 适用范围：Context Encoding、模型请求封装、Provider Adapter、缓存用量与成本观测
 > 前置设计：[Prefix Cache 友好的 Context Encoding 正式布局 v1](morphz_prefix_cache_context_encoding_layout_v1.md)
 
@@ -296,12 +296,15 @@ assistant/tool transcript，形成了第二套模型可见上下文结构。该�
 ### 2.4 当前设计：Full 与结构化 Delta
 
 [一个视图，两种编码](morphz_context_continuation_v1.md) 是当前决策。Delta 不需要特殊构建；
-由具体 Provider/物理模型声明。完整 Context 仍是唯一基准。可复用时发送一个 User 上下文，
-首块是闭合快照，随后是按序新增的 Observation 和当前求值块。只有首个增量携带简短解释；
+由具体 Provider/物理模型声明。完整 Context 仍是唯一基准。可复用时发送一个逻辑 User 上下文，
+首块是闭合快照，随后按序追加 Observation 和已核实的新增认知。只有首个增量带简短解释。
 最新求值块相对原快照替换动态字段，不依赖模型回放一串状态变更。
 
-事务、授权或契约改变、附件、来源不再可见，或增量超出预算，均应退出旧段。切换到未启用
-增量的模型，从当前完整视图继续。以下结果来自旧编码，不用于决定新版本默认策略。
+当所有候选均为启用 Delta 的 Responses 时，工作模式把当前求值和回执放在单独一项。已核验的本次
+原生附件随对应工具输出交付一次，历史增量只存文字。纯对话沿用原追加顺序，仅临时回执单独成项。见[实测记录](morphz_delta_cache_validation_20261214.md)。
+
+无法核实为纯新增的事务、授权或契约改变、不支持的附件、来源不再可见或增量超出预算，均应退出旧段。
+切换到未启用增量的模型，从当前完整视图继续。以下结果来自旧编码，不用于决定新版本默认策略。
 
 真实 `cancel-async-tasks` 单题使用 feature 构建
 `5fa3d3d378d3-structured-delta-v1`，Terminal-Bench verifier、strict reward 和 integrity gate 均为
@@ -592,6 +595,11 @@ Retire、Restore 或修改较早的活跃历史会从首次变化处产生一次
 
 ## 6. Cache Cohort 与 `prompt_cache_key`
 
+直连官方 Codex 订阅 Responses 时，`openai-codex` 适配器在请求头 `Session-Id` 中复用
+已算好的 `prompt_cache_key`。不单独传本地会话 ID，不覆盖已配置的会话头。没有缓存键时
+不生成临时值。普通 OpenAI API 和自定义代理不加此头。该行为来自
+[同连接、相同请求体交替测试](morphz_delta_cache_validation_20261214.md)，属于该端点的实测优化。
+
 `prompt_cache_key` 和缓存断点解决的是两个问题：
 
 - **缓存断点**声明一条请求内部哪些前缀可以形成复用边界；
@@ -599,8 +607,7 @@ Retire、Restore 或修改较早的活跃历史会从首次变化处产生一次
 
 `prompt_cache_key` 不能替代内容块，也不能让已经变化的字节继续命中。
 
-当前实现以稳定的 **Provider Request Cohort** 为缓存分组，而不是以 Context 或 Session
-身份分组。键由以下信息形成：
+Provider 按稳定请求特征分组。所有路径都把以下内容计入缓存键。
 
 ```text
 Physical Model
@@ -610,9 +617,14 @@ System and preceding Message bytes
 Stable Context protocol / evaluation-profile prefix
 ```
 
-因此相同请求合同下的不同 Context 可以共享公共前缀；模型、实际缓存 wire mode、推理档位、
-工具顺序或 schema、System Prompt、Context Protocol 或 Evaluation Profile 任一变化都会进入
-新 Cohort。Provider 账户和端点仍由独立的 `ProtocolClient` 实例自然隔离。
+模型、实际缓存传输模式、推理档位、工具顺序或 schema、System Prompt、Context Protocol 或
+Evaluation Profile 改变时会重新分组。Provider 账户和端点仍由各自的 `ProtocolClient` 隔离。
+
+自 2026-12-14 起，全候选均为 Responses 的 Delta 工作请求在上述特征之外，还将已验证的会话合同摘要
+计入分组，涵盖 Agent、Context、Session、发起主体、可用能力和执行节点授权。段首快照会把协议和
+动态内容合成一个闭合块，因此这里使用合并前的协议前缀摘要。重建快照时只要合同不变，工具与系统提示
+仍有复用机会。实际模型、档位、工具和系统提示在最终组装时再次参与散列。具体规则见
+[上下文续接](morphz_context_continuation_v1.md)。对话模式、Full 及其他协议沿用原分组策略。
 
 不能把 Turn ID、Activation ID、随机请求 ID 或当前时间放进 Cohort Key。任何会改变模型可见
 固定前缀的配置都必须形成新的 Cohort。
@@ -640,7 +652,7 @@ prompt_cache_strategy = "delta"
 `implicit-content-boundaries` 在同一条 User Message 内保留多个 `input_text` 块，但不发送
 任何显式缓存字段；`implicit-message-boundaries` 保留相同文本和 User 角色，将段落映射为
 连续的 User message items。`openai-codex` 的 `full`、`disabled` 和 `implicit-prefix` 均
-发送单个规范文本；Delta 使用一条 User 消息内的多个内容块。确认性实验必须对精确端点、模型和 revision
+发送单个规范文本。Delta 可将稳定内容块与当前求值分成两个 User 项。确认实验须对精确端点、模型和 revision
 冻结策略。`openai-codex` Adapter 即使配置为 explicit 也拒绝输出显式字段，因为该后端已直接
 验证为 HTTP 400。其他协议不会收到 OpenAI Provider-specific 字段。
 
@@ -695,7 +707,7 @@ Gemini 的零值尤其不能按 Morphz 配置名推导上游协议。已知事�
 | Provider / 协议 | 第一阶段行为 | 说明 |
 | --- | --- | --- |
 | OpenAI Platform / 已验证 API Responses | 所有模型发送 `prompt_cache_key`；GPT-5.6 及后续模型再发送内容块断点和 cache options | 官方契约明确支持；当前 Cloudflare API 路线已验证 7,819 cached / 7,833 input |
-| ChatGPT Codex OAuth Responses | 直连默认优先 Delta，保留 `prompt_cache_key`，不发送显式断点 | 可按模型显式选择 `full` |
+| ChatGPT Codex OAuth Responses | 直连默认优先 Delta，`Session-Id` 沿用 `prompt_cache_key`，不发送显式断点 | 可按模型显式选择 `full` |
 | CLIProxyAPI 7.2.140 → Codex OAuth | 不按 Proxy 名字猜测；Dashboard 显式配置 | 该 revision 对显式字段的处理已有配对请求与源码证据；实验 delta 路径已由真实单题验证 |
 | OpenAI Chat Compatible | 默认不启用；只有精确端点声明且探测通过后才映射 | 不能因“OpenAI compatible”就假定支持 Responses 字段 |
 | Anthropic Messages | 把内部边界映射为内容块 `cache_control` | 字段、TTL 和计费方式与 OpenAI 不同 |
@@ -751,7 +763,7 @@ Inbox 增量边界、历史谱系匹配、四断点上限、早期历史变化�
 content-block 的变化仍发生在同一消息 item 内，也不会凭空产生隐式消息断点。最终出站 JSON
 现已同时记录逐 item 和逐 content-block SHA-256、两层最长公共前缀及严格追加状态。这样可以
 直接证明“整个 User item 已变化，但前 N 个 input_text blocks 仍是严格旧前缀”。Structured
-ContextDelta 的确定性测试覆盖单 User 物理形状、连续 block 严格追加、做题循环、seed/delta
+ContextDelta 的测试覆盖单消息和分离当前状态两种请求、稳定块严格追加、做题循环、seed/delta
 可见性检查、Context transaction rebase、跨轮聊天、超预算回退和模型切换。
 
 ### 9.2 Adapter 合同测试
@@ -766,7 +778,7 @@ ContextDelta 的确定性测试覆盖单 User 物理形状、连续 block 严格
   拼接文本，剥离显式 options/breakpoint；普通 Platform Responses Adapter 在 GPT-5.6+
   输出相同块边界和显式断点字段；
 - `disabled` 和普通 implicit Provider 仍发送原单字符串。
-- 自动或显式选择 `delta` 且满足续接条件时，各 Adapter 保留一个 User 上下文及有序内容块；
+- 自动或显式选择 `delta` 且满足续接条件时，各适配器保留一个逻辑 User 上下文及有序内容块。Responses 的可变状态可独立成项；
   块 0 是完整闭合的 Context，后续块为结构化增量。
 
 不支持字段的 4xx 受控降级尚未实现。
@@ -891,7 +903,7 @@ ME-08 已报告的 Token 和缓存数据是当时完整系统与当时请求封�
 - 当前只对支持显式字段的 OpenAI Platform Responses GPT-5.6+ 能力边界启用显式断点；
 - ChatGPT Codex OAuth 与 Platform API 是独立能力边界，不能只按模型名合并判断。
 - Runtime 的 Auto 对直连 Codex OAuth 优先使用 Delta，不要求上层应用额外设置；
-- 模型配置可显式覆盖 Auto。Delta 使用一个 User 上下文、闭合快照和有序增量块；
+- 模型配置可显式覆盖 Auto。Delta 使用一个逻辑 User 上下文、闭合快照和有序增量块。
 - 普通 work/soft-checkpoint 内 Provider 可见的 tools 集合、schema 和顺序必须稳定，动态权限由
   Runtime admission 拒绝；critical-maintenance、final-reply 等真实协议边界继续物理裁剪 tools；
 - Delta 不重复携带同一工具的原生回执；快照或增量的来源退休时重建，不追加 tombstone。

@@ -52,6 +52,7 @@ fn tool_receipt(messages: &[Message], id: &str) -> Value {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AttachmentCase {
     Image,
+    DeltaImage,
     LargeText,
     QueryText,
 }
@@ -71,6 +72,41 @@ impl Client for AttachmentClient {
     fn model(&self) -> Option<String> {
         Some("progressive-fixture".into())
     }
+    fn prefers_structured_delta_cache_transport(&self, _: Option<&str>) -> bool {
+        self.case == AttachmentCase::DeltaImage
+    }
+
+    fn separates_delta_state(&self, _: &str) -> bool {
+        self.case == AttachmentCase::DeltaImage
+    }
+
+    async fn count_prompt_tokens(
+        &self,
+        _: &str,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+    ) -> Result<Option<morphz::llm::PromptTokenCount>, DynError> {
+        if self.case != AttachmentCase::DeltaImage {
+            return Ok(None);
+        }
+        let tokens = serde_json::to_vec(&(messages, tools))?.len().div_ceil(4);
+        Ok(Some(morphz::llm::PromptTokenCount {
+            tokens,
+            base_estimate_tokens: tokens,
+            source: "test-utf8".into(),
+            model: "progressive-fixture".into(),
+            accuracy: morphz::llm::PromptTokenAccuracy::HeuristicEstimate,
+            calibration_key: None,
+            calibration_shape: Some(
+                messages
+                    .iter()
+                    .filter_map(model_attachments)
+                    .flatten()
+                    .count() as u64,
+            ),
+        }))
+    }
+
     async fn create_completion(
         &self,
         messages: Vec<Message>,
@@ -87,7 +123,10 @@ impl Client for AttachmentClient {
             tools.iter().any(|tool| tool.name == "read"),
             "file size alone must not strand work in maintenance"
         );
-        let name = if self.case == AttachmentCase::Image {
+        let name = if matches!(
+            self.case,
+            AttachmentCase::Image | AttachmentCase::DeltaImage
+        ) {
             "pixel.png"
         } else {
             "long.txt"
@@ -113,7 +152,11 @@ impl Client for AttachmentClient {
                 );
                 Ok(call("read-first", "read", json!({"path":path})))
             }
-            1 if self.case == AttachmentCase::Image => {
+            1 if matches!(
+                self.case,
+                AttachmentCase::Image | AttachmentCase::DeltaImage
+            ) =>
+            {
                 let actual = messages
                     .iter()
                     .filter_map(model_attachments)
@@ -128,7 +171,15 @@ impl Client for AttachmentClient {
                 let bytes =
                     base64::engine::general_purpose::STANDARD.decode(&actual[0].data_base64)?;
                 assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
-                assert_eq!(tool_receipt(&messages, "read-first")["status"], "success");
+                if self.case == AttachmentCase::DeltaImage {
+                    assert_eq!(messages.len(), 3);
+                    let encoded = morphz::llm::segmented_model_text(&messages[1]).unwrap();
+                    assert!(encoded.visible_text().contains("read-first"));
+                    assert!(!encoded.visible_text().contains(&actual[0].data_base64));
+                    assert!(!encoded.parts.last().unwrap().cache_boundary_after);
+                } else {
+                    assert_eq!(tool_receipt(&messages, "read-first")["status"], "success");
+                }
                 Ok(Response {
                     content: "Explicit image read verified.".into(),
                     tool_calls: vec![],
@@ -165,6 +216,32 @@ impl Client for AttachmentClient {
                     "read",
                     json!({"path":path, "query":"TAIL_CONTENT_NOT_METADATA", "context_lines":0}),
                 ))
+            }
+            2 if self.case == AttachmentCase::DeltaImage => {
+                assert_eq!(messages.len(), 2);
+                assert!(messages.iter().all(|m| model_attachments(m).is_none()));
+                let requests = self.requests.lock().unwrap();
+                let parts = |idx: usize| {
+                    morphz::llm::segmented_model_text(&requests[idx][1])
+                        .unwrap()
+                        .parts
+                };
+                let seed = parts(0);
+                let read = parts(1);
+                let follow = parts(2);
+                assert_eq!(seed[0], read[0]);
+                let stable = read.iter().take_while(|b| b.cache_boundary_after).count();
+                assert!(stable >= 2);
+                assert_eq!(follow[..stable], read[..stable]);
+                assert_eq!(
+                    prompt.matches("(operation set-active-evaluation)").count(),
+                    1
+                );
+                assert!(!prompt.contains("iVBORw0KGgo"));
+                Ok(Response {
+                    content: "No replay.".into(),
+                    tool_calls: vec![],
+                })
             }
             2 if self.case == AttachmentCase::LargeText => {
                 assert!(messages
@@ -224,7 +301,7 @@ impl Client for AttachmentClient {
 }
 
 async fn assert_attachment_is_read_only_on_request(case: AttachmentCase, typed: bool) {
-    let image = case == AttachmentCase::Image;
+    let image = matches!(case, AttachmentCase::Image | AttachmentCase::DeltaImage);
     let temp = TempDir::new().unwrap();
     let workspace = temp.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
@@ -250,6 +327,10 @@ async fn assert_attachment_is_read_only_on_request(case: AttachmentCase, typed: 
     let original = bytes.clone();
     let mut config = AppConfig::default();
     config.llm.model = "progressive-fixture".into();
+    if case == AttachmentCase::DeltaImage {
+        config.orchestrator.session_posture.enabled = false;
+        config.orchestrator.response_annotations = morphz::response_annotations::Protocol::On;
+    }
     config.permissions.mode = PermissionMode::FullAccess;
     config.permissions.workspace_root = workspace.to_string_lossy().into_owned();
     config.background_task.artifact_dir =
@@ -367,9 +448,44 @@ async fn assert_attachment_is_read_only_on_request(case: AttachmentCase, typed: 
             "Explicit bounded text reads verified."
         }
     );
+    if case == AttachmentCase::DeltaImage {
+        session
+            .send("What did you just inspect?", "Test", Some("follow".into()))
+            .await
+            .unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(20), replies.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.payload["text"], "No replay.");
+        let calls = runtime
+            .query_events(QueryFilter {
+                session_id: Some(session.id().to_owned()),
+                topics: vec!["chat/assistant_call".into()],
+                top_k: Some(4),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(calls.len(), 3);
+        let seed = calls
+            .iter()
+            .find(|event| event.payload.contains_key("prompt_cache_transport_seed"))
+            .expect("initial seed");
+        let steps = calls
+            .iter()
+            .filter_map(|event| event.payload.get("prompt_cache_lineage_step"))
+            .collect::<Vec<_>>();
+        assert_eq!(steps.len(), 2);
+        assert!(steps.iter().all(|step| step["seed_event_id"] == seed.id));
+        assert!(calls.iter().all(|v| !serde_json::to_string(&v.payload)
+            .unwrap()
+            .contains("iVBORw0KGgo")));
+    }
     assert_eq!(
         client.calls.load(Ordering::SeqCst),
         match case {
+            AttachmentCase::DeltaImage => 3,
             AttachmentCase::Image => 2,
             AttachmentCase::LargeText => 4,
             AttachmentCase::QueryText => 3,
@@ -430,6 +546,11 @@ async fn image_attachment_is_metadata_until_agent_explicitly_reads_image() {
 #[tokio::test]
 async fn typed_chat_text_stage_is_metadata_until_agent_reads_bounded_pages() {
     assert_attachment_is_read_only_on_request(AttachmentCase::LargeText, true).await;
+}
+
+#[tokio::test]
+async fn delta_image_keeps_the_prefix_during_read_and_after_the_native_bytes_expire() {
+    assert_attachment_is_read_only_on_request(AttachmentCase::DeltaImage, true).await;
 }
 
 #[tokio::test]

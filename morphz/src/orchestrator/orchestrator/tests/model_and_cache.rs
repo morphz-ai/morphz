@@ -1528,6 +1528,26 @@ fn prompt_cache_transport_seed_round_trip_is_one_user_message_with_structured_bl
     observation.kind = PromptCacheDeltaKind::Observation;
     observation.text = observation.text.replace("@e9", "@e11");
     let history = [delta, entry(10), observation, entry(12)];
+    // Responses must have the same append-only prefix both before and
+    // after a second evaluation, even with a different receipt each time.
+    let first = split_state_delta_message(&context, &history[..2], None, "session-a").unwrap();
+    let next = split_state_delta_message(&context, &history, None, "session-a").unwrap();
+    let first = segmented_model_text(&first).unwrap();
+    let next = segmented_model_text(&next).unwrap();
+    assert_eq!(first.parts[..2], next.parts[..2]);
+    assert_eq!(first.prompt_cache_key, next.prompt_cache_key);
+    let other = split_state_delta_message(&context, &history, None, "session-b").unwrap();
+    assert_ne!(
+        next.prompt_cache_key,
+        segmented_model_text(&other).unwrap().prompt_cache_key
+    );
+    assert_eq!(first.parts.len(), 3);
+    assert_eq!(next.parts.len(), 4);
+    assert!(!first.parts[2].cache_boundary_after);
+    assert!(next.parts[2].cache_boundary_after);
+    assert!(!next.parts[3].cache_boundary_after);
+    assert_eq!(next.parts[3].text.trim(), history[3].text);
+    assert!(!next.visible_text().contains("(tick 10)"));
     let compact = compact_delta_message(&context, &history, None)
         .unwrap()
         .unwrap();
@@ -3415,6 +3435,7 @@ fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
             pressure_level: "normal",
             retired_observation_ids: retired,
             context_observations: &observations,
+            media: &HashMap::new(),
             protocol: ResponseAnnotationProtocol::On,
             current_context_message: current,
             context_message_prefix: prefix,
@@ -3586,6 +3607,11 @@ fn delta_scheduler_wire_reuses_only_rows_available_in_the_request() {
         .text
         .contains("(prior-thread a) (prior-thread b) (thread (id c) (phase cancelled))"));
     assert!(entries[2].text.contains(third));
+    let current = split_state_delta_message(&seed, &entries, None, "session-a").unwrap();
+    let current = segmented_model_text(&current).unwrap();
+    assert_eq!(current.parts.len(), 2);
+    assert!(!current.parts[1].text.contains("(prior-thread "));
+    assert!(current.parts[1].text.contains(third));
     let compact = compact_delta_message(&seed, &entries, None)
         .unwrap()
         .unwrap();
@@ -3713,6 +3739,13 @@ fn replace_context_return_binding_updates_turn_entry_delta_and_preserves_block_z
         text:"\n(current-response-annotations (source (ref @e1) (response-annotation-receipt (state accepted))))".into(),
         cache_boundary_after:false,cache_boundary_candidate_after:false,
     };
+    let split = split_state_delta_message(
+        &seed,
+        std::slice::from_ref(&turn_entry),
+        Some(&tail),
+        "session-a",
+    )
+    .unwrap();
     let combined = structured_context_delta_message(&seed, &[turn_entry], Some(&tail)).unwrap();
     let before = segmented_model_text(&combined).unwrap();
 
@@ -3735,6 +3768,16 @@ fn replace_context_return_binding_updates_turn_entry_delta_and_preserves_block_z
     assert_eq!(retry_parts.parts[2], tail);
     assert_eq!(retry_parts.parts[0], before.parts[0]);
     assert!(retry_parts.parts[1].text.contains("@e12"));
+    let rebound = replace_context_return_binding(&split, prefix, &binding).unwrap();
+    assert_eq!(
+        rebound.name.as_deref(),
+        Some(crate::llm::MODEL_DELTA_TAIL_NAME)
+    );
+    let rebound = segmented_model_text(&rebound).unwrap();
+    assert_eq!(rebound.parts[0], before.parts[0]);
+    assert_eq!(rebound.parts[1].text, retry_parts.parts[1].text);
+    assert!(!rebound.parts[1].cache_boundary_after);
+    assert_eq!(rebound.parts[2], tail);
 }
 
 #[test]

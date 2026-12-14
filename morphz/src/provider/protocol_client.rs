@@ -700,6 +700,21 @@ impl ProtocolClient {
             }
         }
         if self.adapter == "openai-codex" && protocol == ModelProtocol::OpenaiResponses {
+            // The subscription endpoint uses a separate session hint. Reuse
+            // the opaque, finalized cache key without sending a local ID.
+            if self.base_url == auth::CODEX_SUBSCRIPTION_ENDPOINT
+                && !self.headers.contains_key("session-id")
+                && !self.headers.contains_key("session_id")
+            {
+                if let Some(session) = body
+                    .get("prompt_cache_key")
+                    .and_then(Value::as_str)
+                    .filter(|key| !key.trim().is_empty())
+                    .and_then(|key| HeaderValue::from_str(key).ok())
+                {
+                    request = request.header("Session-Id", session);
+                }
+            }
             if let Some(model) = body
                 .get("model")
                 .and_then(Value::as_str)
@@ -1640,6 +1655,11 @@ impl Client for ProtocolClient {
             .map(|profile| profile.prompt_cache_strategy)
             .unwrap_or_default();
         strategy == PromptCacheStrategy::Delta
+    }
+
+    fn separates_delta_state(&self, requested_model: &str) -> bool {
+        self.protocol_for_model(requested_model) == ModelProtocol::OpenaiResponses
+            && self.prefers_structured_delta_cache_transport(Some(requested_model))
     }
 
     fn supports_async_cancellation(&self) -> bool {

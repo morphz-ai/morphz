@@ -375,21 +375,29 @@ pub(in crate::provider) fn build_openai_responses_request(
                         }),
                 );
             } else if prompt_cache_wire_mode == PromptCacheWireMode::ImplicitContentBoundaries {
-                // The implicit endpoint has no four-breakpoint limit. Keep
-                // every structural block stable so extending the Inbox only
-                // inserts a new block after the previously cached prefix.
-                let content = segmented
+                // A mutable last block in a growing User item can prevent
+                // reuse of the entire item. Keep the closed, append-only
+                // blocks together and replace only the separate current item.
+                let split_tail = message.name.as_deref() == Some(crate::llm::MODEL_DELTA_TAIL_NAME);
+                let mut content = Vec::new();
+                let mut tail = false;
+                for part in segmented
                     .parts
                     .into_iter()
                     .filter(|part| !part.text.is_empty())
-                    .map(|part| {
-                        json!({
-                            "type": "input_text",
-                            "text": part.text,
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                input.push(json!({"role": message.role, "content": content}));
+                {
+                    if split_tail && !tail && !part.cache_boundary_after {
+                        if !content.is_empty() {
+                            input.push(json!({"role": message.role, "content": content}));
+                            content.clear();
+                        }
+                        tail = true;
+                    }
+                    content.push(json!({"type": "input_text", "text": part.text}));
+                }
+                if !content.is_empty() {
+                    input.push(json!({"role": message.role, "content": content}));
+                }
             } else {
                 let selected_parts = coalesce_selected_cache_parts(&segmented.parts);
                 if prompt_cache_wire_mode.emits_content_blocks() {
