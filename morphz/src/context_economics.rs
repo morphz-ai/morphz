@@ -8,7 +8,7 @@ mod shadow;
 #[cfg(test)]
 mod tests;
 pub use ledger::{CostReport, Phase, ShadowCounts, Subtotal, TaskCosts};
-pub use shadow::{Advice, Calibration, Decision, Estimate, History, Segment, View};
+pub use shadow::{Advice, Calibration, Decision, DeltaReason, Estimate, History, Segment, View};
 pub(crate) use shadow::{Monitor, Ticket};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

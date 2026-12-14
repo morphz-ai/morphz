@@ -3578,7 +3578,7 @@ fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
         "chat/assistant_call".into(),
         Default::default(),
     );
-    let compatible =
+    let reason =
         |current: &Message, obs: &ContextObservation, retired: &BTreeSet<String>, level: &str| {
             let observations = [obs.clone(), receipt_delta_test_observation("next", 2)];
             let req = SessionDeltaCacheRequest {
@@ -3603,8 +3603,20 @@ fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
                 current_context_message: current,
                 context_message_prefix: prefix,
             };
-            Orchestrator::compatible_seed_evaluation(&req, &event, &seed).is_some()
+            Orchestrator::compatible_seed_evaluation(&req, &event, &seed).err()
         };
+    let compatible =
+        |current: &Message, obs: &ContextObservation, retired: &BTreeSet<String>, level: &str| {
+            reason(current, obs, retired, level).is_none()
+        };
+    assert_eq!(
+        reason(&next, &observed, &seed.context_observation_ids, "normal"),
+        Some(DeltaReason::Retired)
+    );
+    assert_eq!(
+        reason(&next, &observed, &BTreeSet::new(), "critical"),
+        Some(DeltaReason::CriticalProjection)
+    );
     let check = |current: &Message, obs: &ContextObservation, retired: &BTreeSet<String>| {
         compatible(current, obs, retired, "normal")
     };

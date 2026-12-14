@@ -1955,6 +1955,19 @@ impl Orchestrator {
             && segmented_model_text(&messages[1]).is_some()
             && (split_state || continuation.media.is_empty())
             && continuation.fits_delta_seed();
+        let mut delta_reason = if !delta_requested {
+            DeltaReason::Disabled
+        } else if initial_request_policy.model_alias != activation_model_alias {
+            DeltaReason::PolicyChanged
+        } else if bounded_critical_projection {
+            DeltaReason::CriticalProjection
+        } else if recovering_completion_intent || safety_refusal_recovery_active {
+            DeltaReason::Recovery
+        } else if request_prompt_measurement.is_none() {
+            DeltaReason::MissingMeasurement
+        } else {
+            DeltaReason::UnsupportedShape
+        };
         if transport_shape_is_safe {
             let legacy_contract_digest = prompt_cache_transport_contract_digest_with_custom(
                 &initial_request_policy.model_alias,
@@ -2088,11 +2101,18 @@ impl Orchestrator {
                     structured_context_delta_message(base, blocks, receipt_tail.as_ref()).map(mark_receipt)
                 }
             };
-            if let Some(structured) = structured.filter(|candidate| {
-                prior_output_ids
-                    .iter()
-                    .all(|id| candidate.delivered_output_ids.contains(id))
-            }) {
+            let candidate = match structured {
+                DeltaLookup::Start(reason) => {
+                    delta_reason = reason;
+                    None
+                }
+                DeltaLookup::Reuse(candidate) if prior_output_ids.is_subset(&candidate.delivered_output_ids) => Some(*candidate),
+                DeltaLookup::Reuse(_) => {
+                    delta_reason = DeltaReason::MissingOutput;
+                    None
+                }
+            };
+            if let Some(structured) = candidate {
                 let seed = structured
                     .prompt_cache_transport_seed
                     .as_ref()
@@ -2108,6 +2128,7 @@ impl Orchestrator {
                 let oversized = count.as_ref().zip(baseline).is_some_and(|(new, full)| {
                     new.tokens > full.tokens || new.base_estimate_tokens > full.base_estimate_tokens
                 });
+                delta_reason = if count.is_none() { DeltaReason::MissingMeasurement } else { DeltaReason::Budget };
                 let mut measured = count.and_then(|value|
                     receipt_delta_candidate_measurement(baseline, value, &context.pressure));
                 let mut evaluation_patch = false;
@@ -2127,6 +2148,13 @@ impl Orchestrator {
                     }
                 }
                 if let Some(measured) = measured {
+                    delta_reason = if structured.structured_deltas.iter()
+                        .skip(structured.prompt_cache_persisted_delta_count)
+                        .any(|d| d.kind == PromptCacheDeltaKind::MindAppend) {
+                        DeltaReason::AppendMind
+                    } else {
+                        DeltaReason::Reuse
+                    };
                     full_fallback = Some(DeltaFallback::capture(
                         &initial_request_policy, &mut messages, candidate_messages, evaluation_patch,
                         structured.delivered_output_ids.difference(&prior_output_ids).cloned().collect(),
@@ -2382,6 +2410,7 @@ impl Orchestrator {
                     );
                     prompt_cache_transport_seed_to_persist = None;
                     prompt_cache_lineage_step_to_persist = None;
+                    delta_reason = DeltaReason::PolicyChanged;
                     restored_full = true;
                 } else {
                     full_fallback = Some(fallback);
@@ -2541,6 +2570,7 @@ impl Orchestrator {
                     }
                     prompt_cache_transport_seed_to_persist = None;
                     prompt_cache_lineage_step_to_persist = None;
+                    delta_reason = DeltaReason::LateBudget;
                     request_prompt_measurement = full_count;
                 }
             } else if restored_full || binding_changed {
@@ -2623,6 +2653,7 @@ impl Orchestrator {
                             after_commit: request_index == 0 && (context_tx_receipt == ContextTxReceipt::Committed
                                 || trigger_event.as_ref().is_some_and(context_tx_output_succeeded)),
                             new_seed: prompt_cache_transport_seed_to_persist.is_some() && request_index == 0,
+                            delta_reason: Some(delta_reason),
                             critical_at: context.pressure.hard_limit.saturating_sub(context.pressure.maintenance_reserve) as u64,
                             // Reclaiming a frozen Activation starts a new physical
                             // attempt even when the local loop restarts at zero.
@@ -2903,6 +2934,7 @@ impl Orchestrator {
                         posture: active_posture,
                     };
                     full_fallback = None;
+                    delta_reason = DeltaReason::Recovery;
                     prompt_cache_transport_seed_to_persist = None;
                     prompt_cache_lineage_step_to_persist = None;
                     base_protocol_messages = vec![
@@ -3165,6 +3197,7 @@ impl Orchestrator {
                         posture: active_posture,
                     };
                     full_fallback = None;
+                    delta_reason = DeltaReason::Recovery;
                     prompt_cache_transport_seed_to_persist = None;
                     prompt_cache_lineage_step_to_persist = None;
                     base_protocol_messages[1] = compose_segmented_context_message(
@@ -3301,6 +3334,7 @@ impl Orchestrator {
                 None
             };
             if let Some((is_explicit, execute_directly, detail)) = chat_escalation {
+                delta_reason = DeltaReason::WorkEscalation;
                 prompt_cache_transport_seed_to_persist = None;
                 prompt_cache_lineage_step_to_persist = None;
                 if let Some(fallback) = full_fallback.take() {

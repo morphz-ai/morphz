@@ -289,6 +289,17 @@ impl MindAdditions {
                 }
     }
 
+    pub(in crate::orchestrator::orchestrator) fn has_missing_receipts(
+        &self,
+        events: &[Event],
+    ) -> bool {
+        events
+            .iter()
+            .filter(|e| e.event_type == TYPE_TOOL_OUTPUT && context_tx_output_succeeded(e))
+            .count()
+            < self.versions.len()
+    }
+
     pub(in crate::orchestrator::orchestrator) fn verify(
         &self,
         events: &[Event],

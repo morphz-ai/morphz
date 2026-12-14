@@ -1,5 +1,10 @@
 use super::*;
 
+pub(super) enum DeltaLookup {
+    Reuse(Box<ToolContinuationEnvelope>),
+    Start(DeltaReason),
+}
+
 impl Orchestrator {
     pub(in crate::orchestrator::orchestrator) async fn process_routed_event(
         &self,
@@ -1897,24 +1902,29 @@ impl Orchestrator {
         req: &SessionDeltaCacheRequest<'_>,
         seed_event: &Event,
         seed: &PromptCacheTransportSeed,
-    ) -> Option<(bool, DeltaEvaluation)> {
-        let version = seed.context_version?;
+    ) -> Result<(bool, DeltaEvaluation), DeltaReason> {
+        let version = seed.context_version.ok_or(DeltaReason::SeedUnavailable)?;
         let advance = (version < req.context_version).then_some((version, req.context_version));
-        // Pressure belongs to the current evaluation. Moving between ordinary
-        // levels does not change the seed facts. Critical projections can omit
-        // history and change the allowed tools, so they never cross this gate.
-        let prior_pressure = seed.pressure_level.as_deref()?;
+        let prior_pressure = seed
+            .pressure_level
+            .as_deref()
+            .ok_or(DeltaReason::SeedUnavailable)?;
         let ordinary = |level: &str| matches!(level, "normal" | "notice" | "warning");
         let pressure_changed = prior_pressure != req.pressure_level;
         if seed.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION
             || seed.session_contract_digest.as_deref() != Some(req.session_contract_digest)
             || version > req.context_version
-            || !ordinary(prior_pressure)
-            || !ordinary(req.pressure_level)
-            || !receipt_cache_seed_sources_visible(seed, req.context_observations)
-            || prompt_cache_seed_requires_rebase(seed, req.retired_observation_ids)
         {
-            return None;
+            return Err(DeltaReason::ContractChanged);
+        }
+        if !ordinary(prior_pressure) || !ordinary(req.pressure_level) {
+            return Err(DeltaReason::CriticalProjection);
+        }
+        if prompt_cache_seed_requires_rebase(seed, req.retired_observation_ids) {
+            return Err(DeltaReason::Retired);
+        }
+        if !receipt_cache_seed_sources_visible(seed, req.context_observations) {
+            return Err(DeltaReason::SourceUnavailable);
         }
         let seed_root = seed.root_turn_id.as_deref().or_else(|| {
             seed_event
@@ -1925,20 +1935,27 @@ impl Orchestrator {
         let is_same_root = seed_root == Some(req.root_turn_id);
         if is_same_root {
             if seed.contract_digest != req.legacy_contract_digest {
-                return None;
+                return Err(DeltaReason::ContractChanged);
             }
-        } else if !req.allow_cross_turn
-            || seed.session_directory_fingerprint.as_deref()
+        } else {
+            if !req.allow_cross_turn {
+                return Err(DeltaReason::CrossTurnBlocked);
+            }
+            if seed.session_directory_fingerprint.as_deref()
                 != Some(req.session_directory_fingerprint)
-            || (advance.is_none()
+            {
+                return Err(DeltaReason::DirectoryChanged);
+            }
+            if (advance.is_none()
                 && seed.observation_state_fingerprint.as_deref()
                     != Some(req.observation_state_fingerprint))
-            || req.context_observations.iter().any(|obs| {
-                seed.context_observation_ids.contains(&obs.id)
-                    && !context_observation_is_reusable(obs)
-            })
-        {
-            return None;
+                || req.context_observations.iter().any(|obs| {
+                    seed.context_observation_ids.contains(&obs.id)
+                        && !context_observation_is_reusable(obs)
+                })
+            {
+                return Err(DeltaReason::ObservationChanged);
+            }
         }
         // Check the rendered seed prefix while parsing both views for this
         // evaluation. A matching usage counter alone cannot prove visibility.
@@ -1949,13 +1966,18 @@ impl Orchestrator {
             (!is_same_root || advance.is_some() || pressure_changed)
                 .then_some(seed.context_observation_ids.len()),
             advance,
-        )?;
+        )
+        .ok_or(if advance.is_some() {
+            DeltaReason::MindProjectionChanged
+        } else {
+            DeltaReason::ProjectionChanged
+        })?;
         // On a transition require a verified replacement in the actual tail.
         // The subsequent Full vs Delta measurement gate still applies.
         if pressure_changed && !forms.reports_pressure(req.pressure_level) {
-            return None;
+            return Err(DeltaReason::PressureChanged);
         }
-        Some((is_same_root, forms))
+        Ok((is_same_root, forms))
     }
 
     /// Bounded, indexed reconstruction of an immutable Context seed plus ordered
@@ -1963,7 +1985,7 @@ impl Orchestrator {
     pub(in crate::orchestrator::orchestrator) async fn structured_delta_cache_transport_for_session(
         &self,
         req: SessionDeltaCacheRequest<'_>,
-    ) -> Result<Option<ToolContinuationEnvelope>, DynError> {
+    ) -> Result<DeltaLookup, DynError> {
         use crate::memory::prompt_cache_page::PromptCacheWindow;
 
         let Some(recent_calls) = self
@@ -1971,14 +1993,15 @@ impl Orchestrator {
             .read_prompt_cache_events(req.cache_read(PromptCacheWindow::RecentCalls))
             .await?
         else {
-            return Ok(None);
+            return Ok(DeltaLookup::Start(DeltaReason::DirectoryUnavailable));
         };
         // The directory contains pointers only. Try the latest call and, if
         // needed, the newest cache-bearing call of this root. Never chase a
         // different Session or read an older sequence of full Contexts.
         let mut candidate = None;
+        let mut reason = DeltaReason::SeedUnavailable;
         let Some((latest, earlier)) = recent_calls.split_last() else {
-            return Ok(None);
+            return Ok(DeltaLookup::Start(DeltaReason::Initial));
         };
         let same_root = earlier.iter().rev().find(|call| {
             call.payload.get("root_turn_id").and_then(|v| v.as_str()) == Some(req.root_turn_id)
@@ -1991,19 +2014,21 @@ impl Orchestrator {
             std::iter::once((latest, true)).chain(same_root.map(|call| (call, false)))
         {
             if let Some((event, seed)) = self.resolve_session_seed_from_call(&req, call).await? {
-                if let Some((same, forms)) = Self::compatible_seed_evaluation(&req, &event, &seed) {
-                    if same || allow_cross_turn {
+                match Self::compatible_seed_evaluation(&req, &event, &seed) {
+                    Ok((same, forms)) if same || allow_cross_turn => {
                         candidate = Some((event, seed, same, forms));
                         break;
                     }
+                    Ok(_) => reason = DeltaReason::CrossTurnBlocked,
+                    Err(rejected) => reason = rejected,
                 }
             }
         }
         let Some((seed_event, seed, is_same_root, evaluation)) = candidate else {
-            return Ok(None);
+            return Ok(DeltaLookup::Start(reason));
         };
         let Some(seed_sequence) = seed_event.sequence else {
-            return Ok(None);
+            return Ok(DeltaLookup::Start(DeltaReason::SeedUnavailable));
         };
         let Some(events) = self
             .store
@@ -2013,17 +2038,22 @@ impl Orchestrator {
             }))
             .await?
         else {
-            return Ok(None);
+            return Ok(DeltaLookup::Start(DeltaReason::LineageUnavailable));
         };
         // A filtered, unavailable, or over-budget page is not valid lineage.
         if events.first().map(|event| event.id.as_str()) != Some(seed_event.id.as_str()) {
-            return Ok(None);
+            return Ok(DeltaLookup::Start(DeltaReason::LineageUnavailable));
         }
         // Require a contiguous, typed Runtime receipt for every version.
         // No additional reads, even when multiple commits share this seed.
         let DeltaEvaluation { forms, mind } = evaluation;
         let Some(mut verified) = mind.verify(&events, req.context_observations) else {
-            return Ok(None);
+            let reason = if mind.has_missing_receipts(&events) {
+                DeltaReason::MindReceiptMissing
+            } else {
+                DeltaReason::MindReceiptMismatch
+            };
+            return Ok(DeltaLookup::Start(reason));
         };
         let mut represented_versions = 0;
         let mut commit_sources = HashSet::new();
@@ -2041,7 +2071,7 @@ impl Orchestrator {
                     || req.retired_observation_ids.contains(&delta.observation_id)
             })
         {
-            return Ok(None);
+            return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
         }
         let mut deltas = active_prompt_cache_seed_deltas(&seed, req.retired_observation_ids);
         let mut emitted_obs_ids = deltas
@@ -2081,37 +2111,38 @@ impl Orchestrator {
             if step.seed_event_id != seed_event.id || step.seed_event_sequence != seed_sequence {
                 continue;
             }
-            if step.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION
-                || deltas.len().saturating_add(step.appended_deltas.len()) >= MAX_DELTA_BLOCKS
-            {
-                return Ok(None);
+            if step.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION {
+                return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
+            }
+            if deltas.len().saturating_add(step.appended_deltas.len()) >= MAX_DELTA_BLOCKS {
+                return Ok(DeltaLookup::Start(DeltaReason::BlockLimit));
             }
             for delta in step.appended_deltas {
                 if delta.kind == PromptCacheDeltaKind::MindAppend {
                     // Re-prove saved additions using this view. Missing, duplicated
                     // or altered historical patches cannot grant visibility.
                     if verified.blocks.get(represented_versions) != Some(&delta) {
-                        return Ok(None);
+                        return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
                     }
                     represented_versions += 1;
                     deltas.push(delta);
                     continue;
                 }
                 if !delta.is_valid_cached_form() {
-                    return Ok(None);
+                    return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
                 }
                 if matches!(
                     delta.kind,
                     PromptCacheDeltaKind::ToolOutput | PromptCacheDeltaKind::Observation
                 ) {
                     if req.retired_observation_ids.contains(&delta.observation_id) {
-                        return Ok(None);
+                        return Ok(DeltaLookup::Start(DeltaReason::Retired));
                     }
                     let Some(obs) = observations.get(delta.observation_id.as_str()) else {
-                        return Ok(None);
+                        return Ok(DeltaLookup::Start(DeltaReason::SourceUnavailable));
                     };
                     if !mind.supports(obs) {
-                        return Ok(None);
+                        return Ok(DeltaLookup::Start(DeltaReason::ObservationChanged));
                     }
                     if !req.protocol.is_off()
                         && delta.source_observation_id.as_deref().is_some_and(|src| {
@@ -2119,7 +2150,7 @@ impl Orchestrator {
                                 || !observations.contains_key(src)
                         })
                     {
-                        return Ok(None);
+                        return Ok(DeltaLookup::Start(DeltaReason::SourceUnavailable));
                     }
                 }
                 if !emitted_obs_ids.insert(delta.observation_id.clone()) {
@@ -2219,7 +2250,7 @@ impl Orchestrator {
                     if !observations.contains_key(event.id.as_str())
                         || req.retired_observation_ids.contains(&event.id)
                     {
-                        return Ok(None);
+                        return Ok(DeltaLookup::Start(DeltaReason::MissingCommitSource));
                     }
                     commit_sources.insert(event.id.as_str());
                 }
@@ -2249,7 +2280,7 @@ impl Orchestrator {
                         .get(&output.id)
                         .is_none_or(|&(_, count)| count as u64 != attachments)
                 {
-                    return Ok(None);
+                    return Ok(DeltaLookup::Start(DeltaReason::MissingMedia));
                 }
                 if crate::session_io::response::is_annotations_event(output) {
                     delivered_output_ids.insert(output.id.clone());
@@ -2263,13 +2294,13 @@ impl Orchestrator {
                     continue;
                 }
                 let Some(observation) = observations.get(output.id.as_str()).copied() else {
-                    return Ok(None);
+                    return Ok(DeltaLookup::Start(DeltaReason::SourceUnavailable));
                 };
                 let source_observation = observations.get(event.id.as_str()).copied();
                 if !context_observation_supports_delta(observation)
                     || (!req.protocol.is_off() && source_observation.is_none())
                 {
-                    return Ok(None);
+                    return Ok(DeltaLookup::Start(DeltaReason::ObservationChanged));
                 }
                 covered_assistant_call_ids.insert(event.id.clone());
                 delivered_output_ids.insert(output.id.clone());
@@ -2284,7 +2315,7 @@ impl Orchestrator {
             }
         }
         if !verified.calls.is_empty() {
-            return Ok(None);
+            return Ok(DeltaLookup::Start(DeltaReason::MissingCommitSource));
         }
         if !is_same_root || seed.seed_max_observation_sequence.is_some() {
             let seed_max_obs_seq = seed.seed_max_observation_sequence.unwrap_or(0);
@@ -2297,7 +2328,7 @@ impl Orchestrator {
                     continue;
                 }
                 if obs.sequence <= seed_max_obs_seq {
-                    return Ok(None);
+                    return Ok(DeltaLookup::Start(DeltaReason::ObservationChanged));
                 }
                 if obs.topic == "chat/assistant_call"
                     && obs.response_disposition.as_deref().is_none()
@@ -2310,10 +2341,10 @@ impl Orchestrator {
                 {
                     // An uncovered intermediate tool-calling call (for example due
                     // to partial output retirement) rebases cleanly.
-                    return Ok(None);
+                    return Ok(DeltaLookup::Start(DeltaReason::MissingOutput));
                 }
                 if !mind.supports(obs) {
-                    return Ok(None);
+                    return Ok(DeltaLookup::Start(DeltaReason::ObservationChanged));
                 }
                 emitted_obs_ids.insert(obs.id.clone());
                 pending.push(PendingNewDelta::Observation { observation: obs });
@@ -2328,7 +2359,7 @@ impl Orchestrator {
             .saturating_add(verified.blocks.len() - represented_versions)
             >= MAX_DELTA_BLOCKS
         {
-            return Ok(None);
+            return Ok(DeltaLookup::Start(DeltaReason::BlockLimit));
         }
         let mut new_deltas = Vec::with_capacity(pending.len());
         for item in pending {
@@ -2355,7 +2386,7 @@ impl Orchestrator {
                 ),
             };
             let Some(delta) = delta else {
-                return Ok(None);
+                return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
             };
             new_deltas.push(delta);
         }
@@ -2379,7 +2410,7 @@ impl Orchestrator {
             anchor_sequence,
             forms,
         ));
-        Ok(Some(ToolContinuationEnvelope {
+        Ok(DeltaLookup::Reuse(Box::new(ToolContinuationEnvelope {
             messages: Vec::new(),
             media: HashMap::new(),
             delivered_output_ids,
@@ -2389,7 +2420,7 @@ impl Orchestrator {
             prompt_cache_seed_event_id: Some(seed_event.id),
             prompt_cache_seed_event_sequence: Some(seed_sequence),
             prompt_cache_persisted_delta_count: persisted_delta_count,
-        }))
+        })))
     }
 
     pub(in crate::orchestrator::orchestrator) fn standard_tool_result_message(
