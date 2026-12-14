@@ -723,15 +723,32 @@ test("main.cjs switches to the newly logged-in or invite-activated cloud account
   );
 });
 
-test("Desktop cloud navigation does not stop the owned local Runtime; quit still drains the Host before stopping it", () => {
+test("Desktop cloud navigation keeps local Host, channels, relay, and Runtime running in background; quit drains all", () => {
   const source = readFileSync(resolve("apps/desktop/main.cjs"), "utf8");
   const activate = source.slice(
     source.indexOf("const activateMode ="),
     source.indexOf("cloudSession.onLoginCompleted ="),
   );
   assert.match(activate, /application\.replace\(nextRemote\)/);
+  assert.doesNotMatch(activate, /previousHost\.close\s*\(/);
+  assert.doesNotMatch(activate, /host\s*=\s*null/);
+  assert.doesNotMatch(activate, /localEdgeRelay\??\.stop\s*\(/);
   assert.doesNotMatch(activate, /managedRuntime[?.]+(?:stop|shutdown)\s*\(/);
-  assert.match(source, /await host\.close\(\);\s*else await application\?\.close\(\);\s*await managedRuntime\?\.shutdown\(\);/);
+  const cloudBoot = source.slice(
+    source.indexOf("else if (cloudSession.shouldBootCloud())"),
+    source.indexOf("application = createSwitchableConnection(initialTarget);"),
+  );
+  assert.match(cloudBoot, /existsSync\(join\(localDirectory,\s*"platform\.sqlite"\)\)/);
+  assert.match(cloudBoot, /ensureLocalHost\(\{\s*waitForRuntime:\s*false\s*\}\)/);
+  assert.match(source, /if\s*\(connection\?\.mode\s*===\s*"local"\)\s*host\?\.persistAuthentication\(\)/);
+  assert.match(source, /\(\)\s*=>\s*\(connection\?\.mode\s*===\s*"local"\s*\?\s*host\s*:\s*null\)/);
+  assert.match(source, /ipcMain\.handle\(\s*"directories:choose"[\s\S]*connection\?\.mode\s*!==\s*"local"\s*\|\|\s*!host/);
+  assert.match(source, /ipcMain\.handle\("files:choose"[\s\S]*connection\?\.mode\s*!==\s*"local"\s*\|\|\s*!host/);
+  assert.match(source, /ipcMain\.handle\("files:"\s*\+\s*action[\s\S]*connection\?\.mode\s*!==\s*"local"\s*\|\|\s*!host/);
+  assert.match(
+    source,
+    /await\s+pendingLocalHost\?\.catch[\s\S]*activeTarget\s*!==\s*host\?\.connection[\s\S]*if\s*\(host\)\s*await\s+host\.close\(\);\s*await\s+managedRuntime\?\.shutdown\(\);/,
+  );
 });
 
 test("CloudSessionManager 支持多 Agent 切换、持久化与 x-morphz-agent-id 请求头注入", async () => {

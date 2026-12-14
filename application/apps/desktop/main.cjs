@@ -26,7 +26,7 @@ const {
 } = require("electron");
 const { dirname, join, isAbsolute, resolve } = require("node:path");
 const { tmpdir } = require("node:os");
-const { lstatSync, writeFileSync } = require("node:fs");
+const { existsSync, lstatSync, writeFileSync } = require("node:fs");
 const {
   trustedMainURL,
   webPreferences,
@@ -129,6 +129,7 @@ else {
   let browser;
   let appearance;
   let host;
+  let pendingLocalHost = null;
   let application;
   let connection;
   let cloudSession;
@@ -517,10 +518,7 @@ else {
         !lockedToRemoteCenter && localDirectory
           ? new LocalEdgeRelayManager({
               directory: localDirectory,
-              getRuntimeUrl: () =>
-                connection?.mode === "local"
-                  ? (host?.localRuntimeUrl?.() ?? null)
-                  : null,
+              getRuntimeUrl: () => host?.localRuntimeUrl?.() ?? null,
               onStateChanged: (snapshot) => pushLocalEdgeState(snapshot),
             })
           : null;
@@ -620,6 +618,21 @@ else {
         }
         return opened;
       };
+      const ensureLocalHost = ({ waitForRuntime = true } = {}) => {
+        if (host) return Promise.resolve(host);
+        if (pendingLocalHost) return pendingLocalHost;
+        pendingLocalHost = openLocalRuntimeHost(localDirectory, {
+          waitForRuntime,
+        })
+          .then((opened) => {
+            host = opened;
+            return opened;
+          })
+          .finally(() => {
+            pendingLocalHost = null;
+          });
+        return pendingLocalHost;
+      };
 
       const createRemoteConnection = async (origin, requestFetch) => {
         const { RemoteApplicationConnection } =
@@ -687,13 +700,25 @@ else {
           cloudSession.workspaceOrigin,
           cloudSession.createAuthedFetch(cloudFetch, activeCloudAccountId),
         );
+        if (
+          localDirectory &&
+          existsSync(join(localDirectory, "platform.sqlite"))
+        ) {
+          void ensureLocalHost({ waitForRuntime: false })
+            .then(() => localEdgeRelay?.reconcile().catch(() => {}))
+            .catch((error) => {
+              console.warn(
+                `本机后台工作区服务启动失败：${error instanceof Error ? error.message : String(error)}`,
+              );
+            });
+        }
       } else {
         connection = { mode: "local", directory: localDirectory };
-        host = await openLocalRuntimeHost(localDirectory, {
+        const openedHost = await ensureLocalHost({
           waitForRuntime: !cloudSession.isWelcomePending(),
         });
         await localEdgeRelay?.reconcile().catch(() => {});
-        initialTarget = host.connection;
+        initialTarget = openedHost.connection;
       }
 
       // A new managed Runtime receives its default in its own fresh config.
@@ -739,23 +764,25 @@ else {
           messageImages?.invalidate();
           application.invalidate();
 
-          const previousHost = host;
           const previousTarget = application.current();
 
           if (targetMode === "cloud") {
             await cloudEdgeManager.stopForAccountSwitch();
-            await localEdgeRelay?.stop().catch(() => {});
             const nextRemote = await createRemoteConnection(
               cloudSession.workspaceOrigin,
               cloudSession.createAuthedFetch(cloudFetch, targetAccountId),
             );
-            if (previousHost) {
-              await previousHost.close();
-            } else if (previousTarget && previousTarget !== nextRemote) {
+            if (
+              previousTarget &&
+              previousTarget !== nextRemote &&
+              previousTarget !== host?.connection
+            ) {
               await previousTarget.close();
             }
-            // Changing the visible workspace does not cancel the local
-            // agent's work. Only the Desktop quit barrier owns this child.
+            // Changing the visible workspace keeps the local Host, channel gateway
+            // (morphlink), local edge relay, and local Runtime running in the
+            // background so IM channels remain reachable. Only the Desktop quit
+            // barrier closes them.
             await cloudNetworkSession.closeAllConnections?.().catch(() => {});
             await clearWorkspaceOriginCookies(cloudSession.workspaceOrigin);
             cloudSession.setMode(
@@ -765,7 +792,6 @@ else {
             );
             activeCloudAccountId = targetAccountId;
             application.replace(nextRemote);
-            host = null;
             connection = { mode: "cloud", url: cloudSession.workspaceOrigin };
             if (reload && window && !window.isDestroyed()) {
               await window.loadURL(uiURL + "/");
@@ -786,12 +812,10 @@ else {
               .catch(() => {});
           } else {
             await cloudEdgeManager.stopForAccountSwitch();
-            const nextHost =
-              previousHost ??
-              (await openLocalRuntimeHost(localDirectory, {
-                waitForRuntime: true,
-              }));
-            if (!previousHost && previousTarget && previousTarget !== nextHost.connection) {
+            const nextHost = await ensureLocalHost({
+              waitForRuntime: true,
+            });
+            if (previousTarget && previousTarget !== nextHost.connection) {
               await previousTarget.close();
             }
             await cloudNetworkSession.closeAllConnections?.().catch(() => {});
@@ -944,7 +968,7 @@ else {
           // an identity transition must never retain another Principal's page.
           browser?.close();
           messageImages?.invalidate();
-          host?.persistAuthentication();
+          if (connection?.mode === "local") host?.persistAuthentication();
         },
         createSessionFileOpener({
           shell,
@@ -986,7 +1010,7 @@ else {
         registerWritingBridge(
           ipcMain,
           requireMain,
-          () => host,
+          () => (connection?.mode === "local" ? host : null),
           () => connection.directory ?? localDirectory,
         );
       const { buildScriptDocx } =
@@ -1508,6 +1532,7 @@ else {
         async (event, projectId, conversationId) => {
           requireMain(event);
           if (
+            connection?.mode !== "local" ||
             !host ||
             typeof projectId !== "string" ||
             !/^[a-zA-Z0-9_-]{1,100}$/.test(projectId) ||
@@ -1558,6 +1583,7 @@ else {
       ipcMain.handle("files:choose", async (event, projectId, kind) => {
         requireMain(event);
         if (
+          connection?.mode !== "local" ||
           !host ||
           typeof projectId !== "string" ||
           !/^[a-zA-Z0-9_-]{1,100}$/.test(projectId) ||
@@ -1602,7 +1628,8 @@ else {
       for (const action of ["read", "revoke"])
         ipcMain.handle("files:" + action, async (event, request) => {
           requireMain(event);
-          if (!host) throw new Error("本机文件访问仅在本机桌面应用可用。");
+          if (connection?.mode !== "local" || !host)
+            throw new Error("本机文件访问仅在本机桌面应用可用。");
           const boot = await application.call("platform.bootstrap");
           return application.call("local-files." + action, request, {
             identityGeneration: boot.csrfToken,
@@ -1622,8 +1649,12 @@ else {
       await localEdgeRelay?.shutdown().catch(() => {});
       await managedRuntime?.shutdown().catch(() => {});
       await cloudEdgeManager?.shutdown().catch(() => {});
+      await pendingLocalHost?.catch(() => {});
+      const activeTarget = application?.current?.();
+      if (activeTarget && activeTarget !== host?.connection) {
+        await activeTarget.close();
+      }
       if (host) await host.close();
-      else application?.close();
       dialog.showErrorBox(
         "Morphz 启动失败",
         errorSummary(error) + "\n既有数据和配置未重置。",
@@ -1656,8 +1687,12 @@ else {
     close: async () => {
       await localEdgeRelay?.shutdown().catch(() => {});
       await cloudEdgeManager?.shutdown();
+      await pendingLocalHost?.catch(() => {});
+      const activeTarget = application?.current?.();
+      if (activeTarget && activeTarget !== host?.connection) {
+        await activeTarget.close();
+      }
       if (host) await host.close();
-      else await application?.close();
       await managedRuntime?.shutdown();
     },
     flush: async () => {
