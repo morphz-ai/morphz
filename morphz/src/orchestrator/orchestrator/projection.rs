@@ -30,12 +30,23 @@ impl ObservationFields {
             if !matches!(fields.first(), Some(SExpr::Atom(name)) if name=="observation") {
                 continue;
             }
+            // @eN already carries this exact append sequence. Control
+            // signals and any noncanonical references are left alone.
+            let size = fields.len();
+            fields.retain(|f| {
+                !matches!(f,SExpr::List(parts) if matches!(parts.as_slice(),
+                [SExpr::Atom(tag),SExpr::Atom(seq)] if tag=="seq" && seq == &reference[2..]))
+            });
+            changed |= fields.len() != size;
             for field in fields.iter_mut().skip(1) {
                 let SExpr::List(parts) = field else { continue };
                 let Some(SExpr::Atom(name)) = parts.first() else {
                     continue;
                 };
-                if !matches!(name.as_str(), "format-binding" | "delivery") {
+                if !matches!(
+                    name.as_str(),
+                    "format-binding" | "delivery" | "session" | "principal"
+                ) {
                     continue;
                 }
                 let name = name.clone();
@@ -62,7 +73,7 @@ impl ObservationFields {
 
     pub(super) fn append(&mut self, text: &str) -> Option<String> {
         // Do not reparse tool output bodies that have no shared fields.
-        if !text.contains("(format-binding ") && !text.contains("(delivery ") {
+        if !text.contains("(inbox-append ") {
             return None;
         }
         let mut delta = parse(text).ok()?;
@@ -74,6 +85,24 @@ impl ObservationFields {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn same_identity_always_points_to_a_literal_even_across_another_user() {
+        let mut fields = ObservationFields::default();
+        let message = |seq, owner: &str| {
+            format!("(context-delta (inbox-append (observation (ref @e{seq}) (seq {seq}) (session fixed-long-session-id-on-this-machine) (principal {owner}) (timestamp 10:10) (caused-by @e9) (turn 3))))")
+        };
+        let alice = "alice-in-the-current-organization";
+        let bob = "bob-in-a-different-organization";
+        let first = fields.append(&message(10, alice)).unwrap();
+        assert!(first.contains(alice) && !first.contains("(seq "));
+        let second = fields.append(&message(11, bob)).unwrap();
+        assert!(second.contains(bob) && second.contains("(session (same-as @e10))"));
+        let third = fields
+            .append(&message(12, alice).replace("(seq 12)", "(seq 100)"))
+            .unwrap();
+        assert!(third.contains("(principal (same-as @e10))") && third.contains("(seq 100)"));
+        assert!(third.contains("(timestamp 10:10) (caused-by @e9) (turn 3)"));
+    }
     #[test]
     fn binding_aliases_preserve_format_variants_and_do_not_rewrite_content() {
         let row = |id, hash: &str| {
