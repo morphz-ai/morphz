@@ -963,6 +963,11 @@ pub(in crate::orchestrator::orchestrator) fn compose_context_sexpr(
     if let Some(binding) = overlay.return_binding {
         environment.push(binding.expression());
     }
+    // The inspector and the transport must describe the same model view.
+    // Keep canonical ContextView intact, then segment only this projection.
+    super::projection::ObservationFields::default().compact(&mut composed, "inbox");
+    super::projection::omit_frame_counts(&mut composed);
+    super::projection::omit_diagnostics(&mut composed);
     Ok(composed)
 }
 
@@ -1128,10 +1133,7 @@ pub(in crate::orchestrator::orchestrator) fn compose_segmented_context_message(
     base: &str,
     overlay: EvaluationContextOverlay<'_>,
 ) -> Result<Message, DynError> {
-    let mut composed = compose_context_sexpr(base, overlay)?;
-    super::projection::ObservationFields::default().compact(&mut composed, "inbox");
-    super::projection::omit_frame_counts(&mut composed);
-    super::projection::omit_diagnostics(&mut composed);
+    let composed = compose_context_sexpr(base, overlay)?;
     let canonical = format!("{prefix}\n{composed}");
     let SExpr::List(context) = &composed else {
         return Err("Composed Context Encoding is not a context List".into());

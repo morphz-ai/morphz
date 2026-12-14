@@ -342,6 +342,8 @@ fn segmented_context_message_is_byte_identical_and_marks_only_structural_boundar
     let segmented = segmented_model_text(&message).expect("segmented Context envelope");
 
     assert_eq!(model_visible_message_text(&message), canonical);
+    assert!(canonical.contains("(observation (ref @e1)) (observation (ref @e2))"));
+    assert!(!canonical.contains("(seq "));
     assert_eq!(segmented.parts.len(), 5);
     assert!(segmented.parts[0].cache_boundary_after);
     assert!(!segmented.parts[0].cache_boundary_candidate_after);

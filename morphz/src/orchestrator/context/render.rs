@@ -1963,8 +1963,8 @@ pub(in crate::orchestrator::context) fn render_inbox_observation(
             "total-chars",
             atom(observation.total_chars.to_string()),
         ));
-        // Keep offsets and the original event intact. Only the model's
-        // representation of an already visible table page can change.
+        // Keep offsets and the original event intact. Compact only known
+        // visible table pages or complete foreground execution receipts.
         let compact = super::table::read_page(observation)
             .or_else(|| super::exec_receipt::completed_exec(observation));
         fields.push(pair(

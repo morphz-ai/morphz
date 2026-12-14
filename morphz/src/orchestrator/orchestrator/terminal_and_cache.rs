@@ -1613,8 +1613,8 @@ fn seed_field_patch(seed: &SExpr, current: &SExpr, tag: &str, keys: &[&str]) -> 
 }
 
 /// Only the last set-active-evaluation applies, relative to the original
-/// seed. When strict append exceeds admission, discard *only* superseded
-/// evaluations on the wire. Never drop a receipt, change the durable lineage
+/// seed. In Chat or when strict append exceeds admission, discard only
+/// superseded evaluations. Never drop a receipt, change the durable lineage
 /// or remove the current evaluation (including its physical return binding).
 pub(super) fn compact_delta_message(
     context_message: &Message,
@@ -1774,8 +1774,8 @@ fn encode_delta_message<'a>(
         cache_boundary_after: true,
         cache_boundary_candidate_after: false,
     };
-    // The seed is always one closed logical Context. Only Responses Work
-    // can emit a second mandatory part. Persist the original canonical view.
+    // The seed is one closed logical Context. Responses can emit a second
+    // mandatory part. Persist the original canonical view.
     if let Some((head, rest)) = split_contract.and_then(|_| long_mind_seed(&context)) {
         parts.push(fixed(head));
         parts.push(fixed(rest));

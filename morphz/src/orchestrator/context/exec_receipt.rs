@@ -1,5 +1,5 @@
-//! Compact only known, complete foreground receipts. The immutable event
-//! remains readable via recall; partial output must keep its direct read path.
+//! Compact known successful foreground receipts without making the model
+//! call recall just to get a log path or inspect an execution boundary.
 use super::ContextObservation;
 use serde_json::Value;
 
@@ -12,14 +12,13 @@ pub(super) fn completed_exec(row: &ContextObservation) -> Option<String> {
         || row.representation != "full"
         || row.visible_chars != row.total_chars
         || row.preview.len() > crate::tool::resource_read::PAGE_BUDGET * 2
-        || row.reference.strip_prefix("@e")?.parse::<u64>().is_err()
     {
         return None;
     }
-    reduced(&row.preview, &row.reference)
+    reduced(&row.preview, row.output_empty?)
 }
 
-fn reduced(raw: &str, reference: &str) -> Option<String> {
+fn reduced(raw: &str, outer_empty: bool) -> Option<String> {
     let mut value: Value = serde_json::from_str(raw).ok()?;
     if serde_json::to_string(&value).ok()? != raw {
         return None;
@@ -36,15 +35,10 @@ fn reduced(raw: &str, reference: &str) -> Option<String> {
     }
     let text = receipt.get("output")?.as_str()?;
     if text.starts_with("[Context preview was truncated")
-        || receipt.get("output_empty")?.as_bool()? != text.is_empty()
+        || outer_empty != text.is_empty()
+        || receipt.get("output_empty")?.as_bool()? != outer_empty
+        || receipt.get("artifact_path")?.as_str()?.is_empty()
     {
-        return None;
-    }
-    let file = std::path::Path::new(receipt.get("artifact_path")?.as_str()?)
-        .file_name()?
-        .to_str()?;
-    let job = file.strip_prefix("job_")?.strip_suffix(".log")?;
-    if job.len() != 64 || !job.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let boundary = receipt.get_mut("effective_boundary")?.as_object_mut()?;
@@ -53,26 +47,20 @@ fn reduced(raw: &str, reference: &str) -> Option<String> {
         || !boundary.get("network_enabled")?.is_boolean()
         || !boundary.get("permission_request_available")?.is_boolean()
         || !boundary.get("sandbox_backend")?.is_string()
-        || !boundary.get("sandbox_status")?.is_string()
+        || boundary.get("sandbox_status")? != "enforced"
     {
         return None;
     }
-    if boundary.get("sandbox_status")? == "enforced" {
-        boundary.remove("sandbox_backend");
-        boundary.remove("secret_env");
-    }
+    // The Observation already renders this same output-empty flag.
+    boundary.remove("secret_env");
     receipt.remove("boundary_remediation");
-    receipt.remove("artifact_path");
-    receipt.insert(
-        "full_receipt_via_recall".into(),
-        Value::String(reference.into()),
-    );
+    receipt.remove("output_empty");
     let encoded = serde_json::to_string(&value).ok()?;
     (encoded.len() < raw.len()).then_some(encoded)
 }
 
 #[test]
-fn only_successful_untruncated_foreground_logs_are_indirect() {
+fn only_successful_untruncated_foreground_logs_drop_empty_metadata() {
     let source = serde_json::json!({
         "kind":"exec_result","execution":"completed","process_status":"succeeded","exit_code":0,
         "output":"line 1\nline 2\n","output_empty":false,"boundary_remediation":null,
@@ -80,14 +68,24 @@ fn only_successful_untruncated_foreground_logs_are_indirect() {
         "effective_boundary":{"sandbox_status":"enforced","sandbox_backend":"seatbelt",
             "permission_request_available":false,"network_enabled":false,"secret_env":[]}
     });
-    let small: Value = serde_json::from_str(&reduced(&source.to_string(), "@e7").unwrap()).unwrap();
-    assert_eq!(small["output"], source["output"]);
-    assert_eq!(small["full_receipt_via_recall"], "@e7");
-    assert_eq!(small["effective_boundary"]["network_enabled"], false);
-    assert_eq!(
-        small["effective_boundary"]["permission_request_available"],
-        false
-    );
+    let mut small: Value =
+        serde_json::from_str(&reduced(&source.to_string(), false).unwrap()).unwrap();
+    assert!(small.get("output_empty").is_none());
+    assert!(small.get("boundary_remediation").is_none());
+    assert!(small["effective_boundary"].get("secret_env").is_none());
+    small["output_empty"] = serde_json::json!(false);
+    small["boundary_remediation"] = Value::Null;
+    small["effective_boundary"]["secret_env"] = serde_json::json!([]);
+    assert_eq!(small, source);
+    assert!(reduced(&source.to_string(), true).is_none());
+    for (key, val) in [
+        ("secret_env", serde_json::json!(["TEST"])),
+        ("sandbox_status", serde_json::json!("disabled")),
+    ] {
+        let mut changed = source.clone();
+        changed["effective_boundary"][key] = val;
+        assert!(reduced(&changed.to_string(), false).is_none());
+    }
     for (key, val) in [
         ("exit_code", serde_json::json!(1)),
         ("execution", serde_json::json!("background")),
@@ -102,6 +100,6 @@ fn only_successful_untruncated_foreground_logs_are_indirect() {
     ] {
         let mut changed = source.clone();
         changed[key] = val;
-        assert!(reduced(&changed.to_string(), "@e7").is_none());
+        assert!(reduced(&changed.to_string(), false).is_none());
     }
 }
