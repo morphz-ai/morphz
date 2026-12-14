@@ -143,6 +143,8 @@ import { exchangeDraftLengthError } from "./host/exchange-draft-validation.js";
 import {
   ConversationHistoryNotice,
   WorkspaceNotice,
+  WorkspaceToast,
+  isTransientConfirmationNotice,
 } from "./WorkspaceNotice.js";
 import { ComposerSendButton } from "./ComposerSendButton.js";
 import { CollapsedComposerEntry } from "./features/exchange/CollapsedComposerEntry.js";
@@ -1476,6 +1478,12 @@ function WorkspaceApp({
     host.dismissPersistenceNotice();
     setPrivateNotice(message);
   }
+  const transientNotice =
+    !host.persistenceNotice && isTransientConfirmationNotice(privateNotice)
+      ? privateNotice
+      : "";
+  const persistentNotice =
+    host.persistenceNotice || (transientNotice ? "" : privateNotice);
   const inputDraftState = useExchangeInputDraftState({ readLocal, writeLocal });
   const drafts = inputDraftState.value;
   const conversationDraftState = useExchangeConversationDraftState({
@@ -6602,9 +6610,9 @@ function WorkspaceApp({
                           conversationId={conversationId}
                           onRetry={() => void client.refresh()}
                         />
-                      ) : notice ? (
+                      ) : persistentNotice ? (
                         <WorkspaceNotice
-                          message={notice}
+                          message={persistentNotice}
                           scrollable
                           onDismiss={() => {
                             // Removing the focused close button must not look
@@ -7789,10 +7797,19 @@ function WorkspaceApp({
               </ExchangePanel>
             </div>
           </div>
-          {notice && !conversationVisible && (
-            <WorkspaceNotice message={notice} onDismiss={() => setNotice("")} />
+          {persistentNotice && !conversationVisible && (
+            <WorkspaceNotice
+              message={persistentNotice}
+              onDismiss={() => setNotice("")}
+            />
           )}
           </div>
+          {transientNotice && (
+            <WorkspaceToast
+              message={transientNotice}
+              onDismiss={() => setNotice("")}
+            />
+          )}
         </div>
         {inspectorControls}
         {(executions || subjectView || collaborationVisible) &&
