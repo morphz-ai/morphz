@@ -938,6 +938,57 @@ async fn typed_observation_delta_replay_and_full_recall_preserve_one_data_tree()
         &MindState::default(),
         ObservationMetadata::default(),
     );
+    {
+        let mut row = observation.clone();
+        row.reference = "@e11".into();
+        row.sequence = 11;
+        let mut references = ContextReferences::default();
+        references
+            .id_to_alias
+            .insert(row.id.clone(), row.reference.clone());
+        let focus:ActivationFocus=serde_json::from_value(json!({
+            "activation_id":"a","session_id":"s","principal_id":"principal","root_turn_id":row.id,"root_event_id":row.id,
+            "thread_kind":"dialogue_turn","root_kind":"chat/user_message","root_preview":"",
+            "root_input_format":row.session_io.as_ref().unwrap().request.message.format,
+            "trigger_event_id":row.id,"trigger_kind":"chat/user_message","trigger_preview":event_text(&event),
+            "signal_batch":[{"event_id":row.id,"kind":"chat/user_message","sequence":11}],
+            "supervisor_kind":"runtime"
+        })).unwrap();
+        let project = |focus: &ActivationFocus, row: &ContextObservation| {
+            crate::orchestrator::context::render::projected_chat_focus(
+                focus,
+                std::slice::from_ref(row),
+                &[render_inbox_observation(row)],
+                &references,
+            )
+        };
+        let projected = project(&focus, &row).unwrap();
+        assert_eq!(projected.trigger_preview, "@e11");
+        assert_eq!(projected.root_input_format, focus.root_input_format);
+        assert!(projected.root_preview.is_empty());
+        let mut other = focus.clone();
+        other.trigger_preview = "other".into();
+        assert!(project(&other, &row).is_none());
+        let mut changed = row.clone();
+        changed.principal_id = Some("peer".into());
+        assert!(project(&focus, &changed).is_none());
+        let mut other = focus.clone();
+        other.trigger_event_id = "other".into();
+        assert!(project(&other, &row).is_none());
+        let mut other = focus.clone();
+        other.signal_batch.push(ActivationSignalFocus {
+            event_id: "other".into(),
+            kind: "chat/user_message".into(),
+            sequence: 12,
+        });
+        assert!(project(&other, &row).is_none());
+        let mut changed = row.clone();
+        changed.truncated = true;
+        assert!(project(&focus, &changed).is_none());
+        let io = row.session_io.as_mut().unwrap();
+        io.binding.limits.max_projection_bytes = 1;
+        assert!(project(&focus, &row).is_none());
+    }
     let full = render_inbox_observation(&observation);
     assert_eq!(
         observation.dispatch_mode,

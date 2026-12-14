@@ -1372,11 +1372,60 @@ pub(super) fn delta_context_projection(
         return Ok((full.clone(), None));
     }
     let tail = ModelTextPart {
-        text: format!("\n{}", delta_list("current-response-annotations", sources)),
+        text: format!("\n{}", annotation_tail(sources)),
         cache_boundary_after: false,
         cache_boundary_candidate_after: false,
     };
     Ok((segmented_text_message("user", context)?, Some(tail)))
+}
+
+/// Share only identical, verified scope and zero diagnostics within THIS
+/// request. Keep all source IDs, sequences, dispositions and accepted records
+/// beside their own reference. The Full projection and ledger are unchanged.
+pub(super) fn annotation_tail(mut sources: Vec<SExpr>) -> SExpr {
+    const COMMON: [&str; 7] = [
+        "version",
+        "protocol",
+        "execution",
+        "generation",
+        "diagnostic-count",
+        "omitted-diagnostics",
+        "truncated",
+    ];
+    let common = |source: &SExpr| -> Option<Vec<SExpr>> {
+        let receipt = named_form(source, "response-annotation-receipt")?;
+        if !matches!(receipt.get_path(&["state"])?, SExpr::Atom(value) if value=="accepted" || value=="none_accepted")
+            || receipt.get_path(&["truncated"])? != &delta_atom("false")
+            || receipt.get_path(&["diagnostic-count"])? != &delta_atom("0")
+            || receipt.get_path(&["omitted-diagnostics"])? != &delta_atom("0")
+            || receipt.get_path(&["protocol"])? != &delta_atom("on")
+        {
+            return None;
+        }
+        COMMON
+            .iter()
+            .map(|name| named_form(receipt, name).cloned())
+            .collect()
+    };
+    if sources.len() > 1 {
+        if let Some(shared) = common(&sources[0]).filter(|first| {
+            sources[1..]
+                .iter()
+                .all(|row| common(row).as_ref() == Some(first))
+        }) {
+            for source in &mut sources {
+                if let Some(SExpr::List(fields)) =
+                    source.get_path_mut(&["response-annotation-receipt"])
+                {
+                    fields.retain(|field| {
+                        form_name(field).is_none_or(|name| !COMMON.contains(&name))
+                    });
+                }
+            }
+            sources.insert(0, delta_list("fields-shared-by-each-receipt", shared));
+        }
+    }
+    delta_list("current-response-annotations", sources)
 }
 
 fn take_annotation_receipt(row: &mut SExpr) -> Option<SExpr> {

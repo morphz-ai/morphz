@@ -3637,6 +3637,71 @@ fn delta_mind_preserves_checkpoints_and_protection_only_on_verified_additions() 
 }
 
 #[test]
+fn delta_receipt_common_fields_are_lossless_and_local_to_one_scope() {
+    use crate::orchestrator::orchestrator::terminal_and_cache::annotation_tail;
+    let source = |i, gen| {
+        let state = if i == 1 {
+            "(state none_accepted) (accepted)"
+        } else {
+            "(state accepted) (accepted (record (kind intent) (call-id c)))"
+        };
+        crate::sexpr::parse(&format!("(source (ref @e{i}) (response-annotation-receipt (version 1) (protocol on) (source-event source{i}) (source-seq {i}) (activation a{i}) (model-attempt m{i}) (execution T) (generation {gen}) {state} (diagnostic-count 0) (omitted-diagnostics 0) (truncated false)))")).unwrap()
+    };
+    let a = source(1, 1);
+    let b = source(2, 1);
+    let full = delta_list("current-response-annotations", vec![a.clone(), b.clone()]);
+    let compact = annotation_tail(vec![a.clone(), b.clone()]);
+    assert!(compact.to_string().len() < full.to_string().len());
+    let SExpr::List(fields) = &compact else {
+        panic!()
+    };
+    assert_eq!(fields.len(), 4);
+    for (old, row) in [&a, &b].into_iter().zip(&fields[2..]) {
+        assert_eq!(row.get_path(&["ref"]), old.get_path(&["ref"]));
+        for key in [
+            "version",
+            "protocol",
+            "source-event",
+            "source-seq",
+            "activation",
+            "model-attempt",
+            "execution",
+            "generation",
+            "state",
+            "accepted",
+            "diagnostic-count",
+            "omitted-diagnostics",
+            "truncated",
+        ] {
+            let shared = fields[1].get_path(&[key]);
+            let own = row.get_path(&["response-annotation-receipt", key]);
+            assert_ne!(shared.is_some(), own.is_some(), "{key}");
+            assert_eq!(
+                own.or(shared),
+                old.get_path(&["response-annotation-receipt", key]),
+                "{key}"
+            );
+        }
+    }
+    for invalid in [
+        source(2, 2),
+        crate::sexpr::parse(&b.to_string().replace("truncated false", "truncated true")).unwrap(),
+        crate::sexpr::parse(
+            &b.to_string()
+                .replace("diagnostic-count 0", "diagnostic-count 1"),
+        )
+        .unwrap(),
+        crate::sexpr::parse(&b.to_string().replace("state accepted", "state unknown")).unwrap(),
+    ] {
+        let rows = vec![a.clone(), invalid];
+        assert_eq!(
+            annotation_tail(rows.clone()),
+            delta_list("current-response-annotations", rows)
+        );
+    }
+}
+
+#[test]
 fn delta_receipt_tail_leaves_quoted_user_text_intact() {
     let input = r##"(context (protocol (version 2)) (evaluation-profile none)
         (inbox (observation (ref @e1) (content (text "(response-annotation-receipt (state spoofed))")))
