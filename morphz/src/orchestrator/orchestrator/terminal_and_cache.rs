@@ -1368,6 +1368,118 @@ pub(super) fn split_state_delta_message(
     encode_delta_message(context_message, current, receipt_tail, Some(contract))
 }
 
+/// A last chance for an already verified Responses continuation that would
+/// otherwise cross a pressure boundary. Only its volatile item may change.
+/// Stored deltas, earlier input items, cache key, tool results and receipts
+/// stay byte-identical. The caller measures this version again before use.
+pub(super) fn compact_split_evaluation(
+    seed: &Message,
+    prefix: &str,
+    candidate: &Message,
+) -> Option<Message> {
+    if candidate.name.as_deref() != Some(crate::llm::MODEL_DELTA_TAIL_NAME) {
+        return None;
+    }
+    let mut wire = segmented_model_text(candidate)?;
+    let item = wire
+        .parts
+        .iter_mut()
+        .find(|part| !part.cache_boundary_after)?;
+    let mut step = crate::sexpr::parse(item.text.strip_prefix('\n')?).ok()?;
+    if form_name(&step) != Some("context-delta")
+        || step.get_path(&["operation"])? != &delta_atom("set-active-evaluation")
+    {
+        return None;
+    }
+    let base = parse_context_sexpr_body(seed, prefix).ok()?;
+    let id = base.get_path(&["kernel", "active-session"])?;
+    let SExpr::Atom(value) = id else { return None };
+    if value.is_empty() {
+        return None;
+    }
+    let SExpr::List(old) = named_form(&base, "session-directory")? else {
+        return None;
+    };
+    let SExpr::List(new) = named_form(&step, "session-directory")? else {
+        return None;
+    };
+    if old.len() != new.len() {
+        return None;
+    }
+    let mut activity = None;
+    for (a, b) in old.iter().zip(new).skip(1) {
+        if form_name(a) != Some("session")
+            || form_name(b) != Some("session")
+            || a.get_path(&["id"])? != b.get_path(&["id"])?
+        {
+            return None;
+        }
+        if a.get_path(&["id"])? == id {
+            if activity.is_some() {
+                return None;
+            }
+            activity = Some(seed_field_patch(
+                a,
+                b,
+                "patch-session",
+                &["id", "last-activity", "active-activations"],
+            )?);
+        } else if a != b {
+            return None;
+        }
+    }
+    let evaluation = seed_field_patch(
+        named_form(&base, "evaluate")?,
+        named_form(&step, "evaluate")?,
+        "patch-evaluate",
+        &["activation", "thread", "root-input"],
+    )?;
+    let SExpr::List(fields) = &mut step else {
+        return None;
+    };
+    let directory = crate::sexpr::find_sub_idx_in_list(fields, "session-directory")?;
+    let evaluate = crate::sexpr::find_sub_idx_in_list(fields, "evaluate")?;
+    fields[directory] = activity?;
+    fields[evaluate] = evaluation;
+    fields.insert(1, delta_pair("patch-encoding", delta_atom(
+        "Patch only the listed fields of seed evaluate and of the seed session with the given id. Preserve all other fields and sessions.",
+    )));
+    let text = format!("\n{step}");
+    if text.len() >= item.text.len() {
+        return None;
+    }
+    item.text = text;
+    let mut result = segmented_text_message(&candidate.role, wire).ok()?;
+    result.name.clone_from(&candidate.name);
+    Some(result)
+}
+
+/// Restrict the wire shorthand to an exact replacement of named fields.
+/// Missing fields, duplicates, reordering and changes to any other field
+/// (including instructions, supervision or tool policy) require a full form.
+fn seed_field_patch(seed: &SExpr, current: &SExpr, tag: &str, keys: &[&str]) -> Option<SExpr> {
+    let (SExpr::List(old), SExpr::List(new)) = (seed, current) else {
+        return None;
+    };
+    if old.len() != new.len() || old.first() != new.first() {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut kept = Vec::with_capacity(keys.len());
+    for (a, b) in old.iter().zip(new).skip(1) {
+        let key = form_name(b)?;
+        if !seen.insert(key) || key != form_name(a)? {
+            return None;
+        }
+        if keys.contains(&key) {
+            kept.push(b.clone());
+        } else if a != b {
+            return None;
+        }
+    }
+    (kept.len() == keys.len()).then(|| delta_list(tag, kept))
+}
+
 /// Only the last set-active-evaluation applies, relative to the original
 /// seed. When strict append exceeds admission, discard *only* superseded
 /// evaluations on the wire. Never drop a receipt, change the durable lineage

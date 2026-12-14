@@ -8,6 +8,7 @@ struct DeltaFallback {
     effort: String,
     full_tail: Vec<Message>,
     encoded_len: usize,
+    evaluation_patch: bool,
     replay_only_ids: HashSet<String>,
     full_upper_bound: u64,
     delta_upper_bound: u64,
@@ -18,6 +19,7 @@ impl DeltaFallback {
         policy: &EffectiveModelRequestPolicy,
         messages: &mut Vec<Message>,
         encoded: Vec<Message>,
+        evaluation_patch: bool,
         replay_only_ids: HashSet<String>,
         full_upper_bound: u64,
         delta_upper_bound: u64,
@@ -30,10 +32,21 @@ impl DeltaFallback {
             effort: policy.reasoning_effort.clone(),
             full_tail: full,
             encoded_len,
+            evaluation_patch,
             replay_only_ids,
             full_upper_bound,
             delta_upper_bound,
         }
+    }
+
+    // A patch that still grows beyond the measured full view can merely
+    // postpone the same rebase. Use the same check after late receipt binding.
+    fn fits_patch_budget(
+        patched: bool,
+        full: Option<&PromptTokenCount>,
+        measured: &PromptTokenCount,
+    ) -> bool {
+        !patched || full.is_some_and(|count| measured.tokens <= count.tokens)
     }
 
     fn full_request(&self, encoded: &[Message]) -> Vec<Message> {
@@ -69,6 +82,28 @@ mod delta_fallback_tests {
     use super::*;
 
     #[test]
+    fn delta_patch_cannot_increase_the_calibrated_full_request() {
+        let count = |tokens| PromptTokenCount {
+            tokens,
+            model: "fixture".into(),
+            accuracy: PromptTokenAccuracy::UsageCalibratedEstimate,
+            source: "fixture+durable-usage-anchor".into(),
+            base_estimate_tokens: 100,
+            calibration_key: None,
+            calibration_shape: None,
+        };
+        let full = count(1000);
+        let fits = |patched, tokens| {
+            DeltaFallback::fits_patch_budget(patched, Some(&full), &count(tokens))
+        };
+        assert!(fits(true, 999));
+        assert!(fits(true, 1000));
+        assert!(!fits(true, 1001));
+        assert!(fits(false, 1001));
+        assert!(!DeltaFallback::fits_patch_budget(true, None, &full));
+    }
+
+    #[test]
     fn delta_image_retry_restores_one_native_batch_and_preserves_suffix() {
         let msg = |role: &str, content: &str| Message {
             role: role.into(),
@@ -100,6 +135,7 @@ mod delta_fallback_tests {
             effort: "high".into(),
             full_tail: expected[1..].to_vec(),
             encoded_len: base.len(),
+            evaluation_patch: false,
             replay_only_ids: HashSet::from(["past".into()]),
             full_upper_bound: 4,
             delta_upper_bound: 6,
@@ -2060,16 +2096,25 @@ impl Orchestrator {
                 });
                 let mut measured = count.and_then(|value|
                     receipt_delta_candidate_measurement(baseline, value, &context.pressure));
-                if !split_state && measured.is_none() && oversized {
-                    if let Some(compact) = compact_delta_message(&seed.context_message, &structured.structured_deltas, receipt_tail.as_ref())? {
-                        candidate_messages[1] = mark_receipt(compact);
+                let mut evaluation_patch = false;
+                if measured.is_none() && oversized {
+                    let compact = if split_state {
+                        compact_split_evaluation(&seed.context_message, context_message_prefix, &candidate_messages[1])
+                    } else {
+                        compact_delta_message(&seed.context_message, &structured.structured_deltas, receipt_tail.as_ref())?
+                            .map(mark_receipt)
+                    };
+                    if let Some(compact) = compact {
+                        candidate_messages[1] = compact;
+                        evaluation_patch = split_state;
                         measured = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
-                            &initial_request_policy.model_alias, baseline).await;
+                            &initial_request_policy.model_alias, baseline).await
+                            .filter(|m| DeltaFallback::fits_patch_budget(evaluation_patch, baseline, m));
                     }
                 }
                 if let Some(measured) = measured {
                     full_fallback = Some(DeltaFallback::capture(
-                        &initial_request_policy, &mut messages, candidate_messages,
+                        &initial_request_policy, &mut messages, candidate_messages, evaluation_patch,
                         structured.delivered_output_ids.difference(&prior_output_ids).cloned().collect(),
                         context.event_sequence_upper_bound.max(continuation.delivered_output_sequence_upper_bound),
                         context.event_sequence_upper_bound.max(structured.delivered_output_sequence_upper_bound),
@@ -2120,7 +2165,7 @@ impl Orchestrator {
                 if let Some(measured) = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
                     &initial_request_policy.model_alias, request_prompt_measurement.as_ref()).await {
                     full_fallback = Some(DeltaFallback::capture(
-                        &initial_request_policy, &mut messages, candidate_messages,
+                        &initial_request_policy, &mut messages, candidate_messages, false,
                         HashSet::new(),
                         context.event_sequence_upper_bound.max(continuation.delivered_output_sequence_upper_bound),
                         context.event_sequence_upper_bound.max(continuation.delivered_output_sequence_upper_bound),
@@ -2469,7 +2514,7 @@ impl Orchestrator {
                 ).await;
                 let candidate = self.measure_receipt_delta_candidate(
                     &context, &protocol_messages, &tools, &request_policy.model_alias, full_count.as_ref(),
-                ).await;
+                ).await.filter(|m| DeltaFallback::fits_patch_budget(fallback.evaluation_patch, full_count.as_ref(), m));
                 if candidate.is_some() {
                     full_tokens = full_count.as_ref().map(|c|c.tokens as u64);
                     request_prompt_measurement = candidate;
@@ -3492,7 +3537,7 @@ impl Orchestrator {
                             let mut canonical = vec![base_protocol_messages[0].clone(), work_seed_msg];
                             let encoded = vec![base_protocol_messages[0].clone(), work_delta_msg.clone()];
                             full_fallback = Some(DeltaFallback::capture(
-                                &request_policy, &mut canonical, encoded, HashSet::new(),
+                                &request_policy, &mut canonical, encoded, false, HashSet::new(),
                                 visible_routed_input_sequence_upper_bound, visible_routed_input_sequence_upper_bound,
                             ));
                             work_seed_msg = work_delta_msg;

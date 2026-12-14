@@ -3889,6 +3889,129 @@ fn delta_state_always_targets_the_seed_and_keeps_whole_single_child_sections() {
 }
 
 #[test]
+fn delta_pressure_patch_reconstructs_current_fields_and_keeps_wire_boundaries() {
+    use crate::session_io::response::ReturnBinding;
+    let prefix = "Runtime Context";
+    let body = format!(
+        r#"(context (protocol (version 2)) (evaluation-profile none)
+         (inbox (observation (ref @e1) (text "(evaluate (thread quoted))")))
+         (observation-state) (mind (frame (id a) (body "{}")))
+         (session-directory (session (id other) (title peer))
+           (session (id s) (status live) (last-activity old) (active-activations a b)))
+         (kernel (active-session s) (active-principal (id p)) (context-pressure (level notice)))
+         (evaluation-environment (local-time (current old)))
+         (evaluate (activation a) (thread t) (mode work) (root-input @e1)
+           (identity-boundary p) (tool-gate unchanged) (instruction "{}")))"#,
+        "记忆".repeat(5600),
+        "rule ".repeat(64),
+    );
+    let binding = ReturnBinding::new("t", 1, "call", true);
+    let build = |source: &str| {
+        compose_segmented_context_message(
+            prefix,
+            source,
+            EvaluationContextOverlay {
+                return_binding: Some(&binding),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let seed = build(&body);
+    let current = body
+        .replace("old", "now")
+        .replace("(thread t)", "(thread t2)")
+        .replace("(activation a)", "(activation c)")
+        .replace("active-activations a b", "active-activations c")
+        .replace("(root-input @e1)", "(root-input @e2)");
+    let receipt = ModelTextPart {
+        text: "\n(current-response-annotations (source (ref @e1)))".into(),
+        cache_boundary_after: false,
+        cache_boundary_candidate_after: false,
+    };
+    let encode = |view: &str| {
+        let forms = current_evaluation_forms(&seed, &build(view), prefix, Some(1), None)
+            .unwrap()
+            .forms;
+        let step = prompt_cache_turn_entry_delta("r", "c", 2, forms);
+        let mut added = step.clone();
+        added.kind = PromptCacheDeltaKind::Observation;
+        added.text = "(context-delta (operation append-inbox-observation) (inbox-append (observation (ref @e2))))".into();
+        let wire =
+            split_state_delta_message(&seed, &[added, step.clone()], Some(&receipt), "scope")
+                .unwrap();
+        let compact = compact_split_evaluation(&seed, prefix, &wire);
+        assert!(step.is_valid_cached_form());
+        (wire, compact)
+    };
+    let (wire, patched) = encode(&current);
+    let compact = patched.unwrap();
+    let before = segmented_model_text(&wire).unwrap();
+    let after = segmented_model_text(&compact).unwrap();
+    assert!(before.has_split_seed() && after.has_split_seed());
+    assert_eq!(after.prompt_cache_key, before.prompt_cache_key);
+    assert_eq!(before.parts.len(), 5);
+    assert_eq!(&before.parts[..3], &after.parts[..3]);
+    assert_eq!(after.parts[4], receipt);
+    let mut base = crate::sexpr::parse(&body).unwrap();
+    let expected = crate::sexpr::parse(&current).unwrap();
+    let step = crate::sexpr::parse(after.parts[3].text.trim()).unwrap();
+    // Independently reconstruct the original Session row and Evaluate form.
+    let SExpr::List(ref mut entries) = base.get_path_mut(&["session-directory"]).unwrap() else {
+        panic!()
+    };
+    for k in ["id", "last-activity", "active-activations"] {
+        entries[2]
+            .set_path(&[k], step.get_path(&["patch-session", k]).unwrap().clone())
+            .unwrap();
+    }
+    for k in ["activation", "thread", "root-input"] {
+        base.set_path(
+            &["evaluate", k],
+            step.get_path(&["patch-evaluate", k]).unwrap().clone(),
+        )
+        .unwrap();
+    }
+    for k in ["evaluate", "session-directory"] {
+        assert_eq!(base.get_path(&[k]), expected.get_path(&[k]));
+    }
+    assert!(after.parts[3]
+        .text
+        .contains("(context-pressure (level notice))"));
+    assert!(after.parts[3].text.contains("(current now)"));
+    let mut next = binding.clone();
+    next.annotation_observation_refs = vec!["@e2".into()];
+    let rebound = replace_context_return_binding(&compact, prefix, &next).unwrap();
+    let retry = segmented_model_text(&rebound).unwrap();
+    assert_eq!(&retry.parts[..3], &before.parts[..3]);
+    assert!(retry.parts[3]
+        .text
+        .contains("(annotation_observation_refs @e2)"));
+    assert!(retry.parts[3].text.contains("(patch-evaluate "));
+    assert_eq!(retry.parts[4], receipt);
+    for (from, to) in [
+        ("(title peer)", "(title changed)"),
+        ("(id other)", "(id s)"),
+        ("(id s)", "(id different)"),
+        ("(status live)", "(status closed)"),
+        ("(last-activity now)", ""),
+        ("(active-activations c)", ""),
+        ("(mode work)", "(mode chat)"),
+        ("(identity-boundary p)", "(identity-boundary q)"),
+        ("(tool-gate unchanged)", "(tool-gate changed)"),
+        ("(thread t2)", "(thread t2) (thread dup)"),
+        ("(root-input @e2)", ""),
+        ("(activation c) (thread t2)", "(thread t2) (activation c)"),
+    ] {
+        assert!(
+            encode(&current.replace(from, to)).1.is_none(),
+            "unexpected patch for {from}"
+        );
+    }
+    assert!(compact_split_evaluation(&seed, prefix, &seed).is_none());
+}
+
+#[test]
 fn delta_long_mind_reuses_whole_frames_and_rebinds_only_the_current_return() {
     use crate::session_io::response::ReturnBinding;
     let prefix = "Runtime Context";

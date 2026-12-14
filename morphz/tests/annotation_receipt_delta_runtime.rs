@@ -48,6 +48,7 @@ struct CapturedRequest {
 #[derive(Default)]
 struct DeltaClient {
     separate_items: bool,
+    pressure_on_second: bool,
     calls: AtomicUsize,
     captured: Mutex<Vec<CapturedRequest>>,
 }
@@ -94,7 +95,21 @@ impl Client for DeltaClient {
         // source receipts and raw tool arguments) and the complete tool
         // definitions. This deterministic test estimate is never marked Exact.
         let bytes = serde_json::to_vec(&json!({"messages":messages,"tools":tools}))?;
-        let tokens = bytes.len().div_ceil(4).max(1);
+        let tokens = if self.pressure_on_second && self.calls.load(Ordering::SeqCst) == 1 {
+            // Force a pressure boundary only for the ordinary second-step
+            // continuation. The smaller representation must be remeasured,
+            // including when its current return binding is updated.
+            let text = model_visible_message_text(&messages[1]);
+            if text.contains("(patch-evaluate ") {
+                49_900
+            } else if text.contains("(operation set-active-evaluation)") {
+                500_000
+            } else {
+                50_000
+            }
+        } else {
+            bytes.len().div_ceil(4).max(1)
+        };
         let shape = serde_json::to_vec(&json!({
             "protocol":"scripted-utf8-byte-counter/v1","model":MODEL,"tools":tools,
         }))?;
@@ -242,20 +257,25 @@ fn source_for_call<'a>(events: &'a [Event], call_id: &str) -> &'a Event {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_requests() {
-    check_receipt_continuation(false, false).await;
+    check_receipt_continuation(false, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn responses_retains_the_entire_fact_prefix_as_visible_receipts_change() {
-    check_receipt_continuation(true, false).await;
+    check_receipt_continuation(true, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn responses_chat_appends_previous_turns_but_isolates_the_cognitive_receipt() {
-    check_receipt_continuation(true, true).await;
+    check_receipt_continuation(true, true, false).await;
 }
 
-async fn check_receipt_continuation(separate_items: bool, chat: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn responses_pressure_patch_keeps_receipts_and_resumes_the_original_lineage() {
+    check_receipt_continuation(true, false, true).await;
+}
+
+async fn check_receipt_continuation(separate_items: bool, chat: bool, pressure_on_second: bool) {
     let split_state = separate_items && !chat;
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
@@ -271,6 +291,7 @@ async fn check_receipt_continuation(separate_items: bool, chat: bool) {
     );
     let client = Arc::new(DeltaClient {
         separate_items,
+        pressure_on_second,
         ..Default::default()
     });
     let mut config = AppConfig::default();
@@ -535,6 +556,7 @@ async fn check_receipt_continuation(separate_items: bool, chat: bool) {
             "prompt_cache_lineage_step"
         };
         let durable = event.payload.get(key).expect("missing Delta record");
+        assert!(!durable.to_string().contains("(patch-encoding "));
         assert!(!durable
             .to_string()
             .contains("(response-annotation-receipt "));
@@ -578,6 +600,12 @@ async fn check_receipt_continuation(separate_items: bool, chat: bool) {
             assert_eq!(prev.parts[..keep], next.parts[..keep]);
         }
         let (deltas, receipt_tail) = actual_deltas(request, split_state);
+        assert_eq!(
+            deltas
+                .iter()
+                .any(|node| node.get_path(&["patch-evaluate"]).is_some()),
+            pressure_on_second && index == 1
+        );
         assert_eq!(
             nodes_named(&receipt_tail, "response-annotation-receipt").len(),
             index
