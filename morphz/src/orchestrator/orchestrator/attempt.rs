@@ -2064,6 +2064,8 @@ impl Orchestrator {
                 .structured_delta_cache_transport_for_session(SessionDeltaCacheRequest {
                     // Bound stored JSON by the active text window, not by
                     // attachment limits or by the size of an I/O fragment.
+                    context_id: &context_id,
+                    principal_id: thread.initiating_principal_id.as_deref(),
                     max_bytes: cache_projection_budget(context.pressure.hard_limit, &current_context_message),
                     session_id,
                     root_turn_id: &activation.root_turn_id,

@@ -713,6 +713,8 @@ pub(super) fn cache_projection_budget(hard_limit: usize, context: &Message) -> u
 }
 
 pub(in crate::orchestrator::orchestrator) struct SessionDeltaCacheRequest<'a> {
+    pub(super) context_id: &'a str,
+    pub(super) principal_id: Option<&'a str>,
     pub(in crate::orchestrator::orchestrator) max_bytes: usize,
     pub(in crate::orchestrator::orchestrator) session_id: &'a str,
     pub(in crate::orchestrator::orchestrator) root_turn_id: &'a str,

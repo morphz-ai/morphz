@@ -3350,6 +3350,126 @@ fn delta_mind_requires_an_exact_projection_and_contiguous_additive_receipts() {
     assert_eq!(verified.blocks.len(), 2);
     assert!(verified.blocks[0].text.contains(added));
     assert!(verified.blocks[1].text.contains(edge));
+    // A missing third version must be proven by its own call, commit
+    // and receipt. Neither the peer transcript nor an unbound receipt is
+    // authorized by the current Mind projection alone.
+    {
+        use sha2::{Digest, Sha256};
+        let evidence = |source: &Event, index: u64| {
+            let model = format!("model-{index}");
+            let tx_id = format!("ctx_tx_model_{:x}", Sha256::digest(model.as_bytes()));
+            let mut body: serde_json::Value =
+                serde_json::from_str(source.payload["text"].as_str().unwrap()).unwrap();
+            body["transaction_id"] = json!(tx_id);
+            let mut output = source.clone();
+            let make = |id: String, kind: &str, topic: &str| {
+                Event::new(
+                    id,
+                    "Agent-Context".into(),
+                    kind.into(),
+                    topic.into(),
+                    Default::default(),
+                )
+            };
+            let mut call = make(
+                format!("call-{index}"),
+                TYPE_AGENT_CALL,
+                "chat/assistant_call",
+            );
+            let mut tx = make(
+                tx_id,
+                crate::event::TYPE_CONTEXT_TRANSACTION,
+                "chat/context_tx_committed",
+            );
+            call.payload
+                .insert("attempt_id".into(), source.payload["attempt_id"].clone());
+            call.payload
+                .insert("call_id".into(), source.payload["tool_call_id"].clone());
+            for key in ["before_version", "after_version", "changes"] {
+                tx.payload.insert(key.into(), body[key].clone());
+            }
+            tx.payload.insert(
+                "scope_hash".into(),
+                json!(format!("sha256:{:x}", Sha256::digest(b"scope"))),
+            );
+            output
+                .payload
+                .insert("assistant_call_event_id".into(), json!(call.id));
+            output
+                .payload
+                .insert("text".into(), json!(body.to_string()));
+            for (pos, row) in [&mut call, &mut tx, &mut output].into_iter().enumerate() {
+                row.sequence = Some(index * 3 + pos as u64);
+                for key in [
+                    "root_turn_id",
+                    "thread_id",
+                    "activation_id",
+                    "session_id",
+                    "model_attempt_id",
+                ] {
+                    row.payload.insert(key.into(), json!(model));
+                }
+            }
+            [call, tx, output]
+        };
+        let proof = [evidence(&a, 2), evidence(&b, 3)].concat();
+        let local = &proof[..3];
+        let empty = BTreeSet::new();
+        let mut req = SessionDeltaCacheRequest {
+            context_id: "ctx",
+            principal_id: Some("same"),
+            max_bytes: 65536,
+            session_id: "model-2",
+            root_turn_id: "model-2",
+            activation_id: "a",
+            event_sequence_upper_bound: 11,
+            event_visibility_snapshot: None,
+            legacy_contract_digest: "l",
+            session_contract_digest: "s",
+            posture: SessionPosture::Chat,
+            allow_cross_turn: false,
+            context_version: 3,
+            session_directory_fingerprint: "",
+            observation_state_fingerprint: "",
+            pressure_level: "normal",
+            retired_observation_ids: &empty,
+            context_observations: observations,
+            media: &HashMap::new(),
+            protocol: ResponseAnnotationProtocol::On,
+            current_context_message: &current,
+            context_message_prefix: "Context:",
+        };
+        let shared = plan.verify_shared(&proof, local, &req).unwrap();
+        assert_eq!(shared.calls.len(), 1);
+        assert_eq!(shared.blocks[1].text, verified.blocks[1].text);
+        assert!(plan.verify_shared(&proof, &[], &req).is_none());
+        for missing in 3..6 {
+            let mut bad = proof.clone();
+            bad.remove(missing);
+            assert!(plan.verify_shared(&bad, local, &req).is_none());
+        }
+        for (row, key) in [
+            (3, "activation_id"),
+            (3, "call_id"),
+            (4, "root_turn_id"),
+            (4, "changes"),
+            (4, "scope_hash"),
+            (5, "model_attempt_id"),
+            (5, "session_id"),
+            (5, "thread_id"),
+            (5, "assistant_call_event_id"),
+        ] {
+            let mut bad = proof.clone();
+            bad[row].payload.insert(key.into(), json!("wrong"));
+            assert!(plan.verify_shared(&bad, local, &req).is_none(), "{key}");
+        }
+        req.event_sequence_upper_bound = 10;
+        assert!(plan.verify_shared(&proof, local, &req).is_none());
+        req.event_sequence_upper_bound = 11;
+        let retired = BTreeSet::from([proof[5].id.clone()]);
+        req.retired_observation_ids = &retired;
+        assert!(plan.verify_shared(&proof, local, &req).is_none());
+    }
     let history = [
         verified.blocks[0].clone(),
         prompt_cache_turn_entry_delta("r", "old", 3, vec![delta_atom("old-evaluation")]),
@@ -3582,6 +3702,8 @@ fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
         |current: &Message, obs: &ContextObservation, retired: &BTreeSet<String>, level: &str| {
             let observations = [obs.clone(), receipt_delta_test_observation("next", 2)];
             let req = SessionDeltaCacheRequest {
+                context_id: "c",
+                principal_id: Some("test"),
                 max_bytes: 65536,
                 session_id: "s",
                 root_turn_id: "second",

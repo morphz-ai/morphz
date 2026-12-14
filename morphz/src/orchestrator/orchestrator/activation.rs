@@ -2044,16 +2044,33 @@ impl Orchestrator {
         if events.first().map(|event| event.id.as_str()) != Some(seed_event.id.as_str()) {
             return Ok(DeltaLookup::Start(DeltaReason::LineageUnavailable));
         }
-        // Require a contiguous, typed Runtime receipt for every version.
-        // No additional reads, even when multiple commits share this seed.
+        // The Session lineage is the only source for executable tool history.
+        // Read a bounded Context proof only when a version would otherwise
+        // be missing. The same owner and database snapshot must see it.
         let DeltaEvaluation { forms, mind } = evaluation;
-        let Some(mut verified) = mind.verify(&events, req.context_observations) else {
-            let reason = if mind.has_missing_receipts(&events) {
-                DeltaReason::MindReceiptMissing
-            } else {
-                DeltaReason::MindReceiptMismatch
+        let mut verified = if let Some(v) = mind.verify(&events, req.context_observations) {
+            v
+        } else if mind.has_missing_receipts(&events) {
+            let Some(principal_id) = req.principal_id.filter(|s| !s.is_empty()) else {
+                return Ok(DeltaLookup::Start(DeltaReason::MindReceiptMissing));
             };
-            return Ok(DeltaLookup::Start(reason));
+            let proof = self
+                .store
+                .read_prompt_cache_events(req.cache_read(PromptCacheWindow::MindEvidence {
+                    from: seed_sequence,
+                    context_id: req.context_id,
+                    principal_id,
+                }))
+                .await?;
+            let Some(proof) = proof else {
+                return Ok(DeltaLookup::Start(DeltaReason::LineageUnavailable));
+            };
+            let Some(v) = mind.verify_shared(&proof, &events, &req) else {
+                return Ok(DeltaLookup::Start(DeltaReason::MindReceiptMissing));
+            };
+            v
+        } else {
+            return Ok(DeltaLookup::Start(DeltaReason::MindReceiptMismatch));
         };
         let mut represented_versions = 0;
         let mut commit_sources = HashSet::new();
