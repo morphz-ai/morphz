@@ -74,20 +74,20 @@ fn projection(window: PromptCacheWindow<'_>, pg: bool) -> &'static str {
         // Text for tool outputs comes from the current authorized Observation.
         // Only context_tx needs the original receipt to fence a committed write.
         (PromptCacheWindow::Lineage { .. }, false) => "CASE WHEN type='agent_call' THEN json_object(
-            'attempt_id',payload->'attempt_id','text',payload->'text',
+            'root_turn_id',root_turn_id,'attempt_id',payload->'attempt_id','text',payload->'text',
             'terminal_outcome',payload->'terminal_outcome',
             'tool_calls',json(coalesce(payload->'continuation_tool_calls',payload->'transcript_tool_calls',payload->'tool_calls','[]')),
             'prompt_cache_lineage_step',payload->'prompt_cache_lineage_step')
-            ELSE json_object('attempt_id',payload->'attempt_id','tool_call_id',payload->'tool_call_id',
+            ELSE json_object('root_turn_id',root_turn_id,'attempt_id',payload->'attempt_id','tool_call_id',payload->'tool_call_id',
             'tool_name',payload->'tool_name','text',CASE WHEN payload->>'tool_name'='context_tx' THEN payload->>'text' END,
             'io_message',json_object('format',json_object('id',payload->'$.io_message.format.id')),
             'has_attachments',json_array_length(payload,'$.model_attachments')) END",
         (PromptCacheWindow::Lineage { .. }, true) => "(CASE WHEN type='agent_call' THEN jsonb_build_object(
-            'attempt_id',payload->'attempt_id','text',payload->'text',
+            'root_turn_id',root_turn_id,'attempt_id',payload->'attempt_id','text',payload->'text',
             'terminal_outcome',payload->'terminal_outcome',
             'tool_calls',coalesce(payload->'continuation_tool_calls',payload->'transcript_tool_calls',payload->'tool_calls','[]'::jsonb),
             'prompt_cache_lineage_step',payload->'prompt_cache_lineage_step')
-            ELSE jsonb_build_object('attempt_id',payload->'attempt_id','tool_call_id',payload->'tool_call_id',
+            ELSE jsonb_build_object('root_turn_id',root_turn_id,'attempt_id',payload->'attempt_id','tool_call_id',payload->'tool_call_id',
             'tool_name',payload->'tool_name','text',CASE WHEN payload->>'tool_name'='context_tx' THEN payload->>'text' END,
             'io_message',jsonb_build_object('format',jsonb_build_object('id',payload#>'{io_message,format,id}')),
             'has_attachments',CASE WHEN jsonb_typeof(payload->'model_attachments')='array'

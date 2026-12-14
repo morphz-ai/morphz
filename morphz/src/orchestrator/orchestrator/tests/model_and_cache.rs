@@ -3428,6 +3428,7 @@ fn delta_mind_requires_an_exact_projection_and_contiguous_additive_receipts() {
             session_contract_digest: "s",
             posture: SessionPosture::Chat,
             allow_cross_turn: false,
+            allow_bound_turn: false,
             context_version: 3,
             session_directory_fingerprint: "",
             observation_state_fingerprint: "",
@@ -3656,6 +3657,69 @@ fn delta_receipt_tail_leaves_quoted_user_text_intact() {
 }
 
 #[test]
+fn delta_existing_branch_ignores_only_fully_hidden_later_peer_roots() {
+    use crate::orchestrator::orchestrator::activation::isolate_bound_lineage;
+    let row = |n: u64, root: &str, linked: bool| {
+        let mut e = Event::new(
+            format!("e{n}"),
+            "runtime".into(),
+            TYPE_AGENT_CALL.into(),
+            "chat/assistant_call".into(),
+            Default::default(),
+        );
+        e.sequence = Some(n);
+        e.payload.insert("root_turn_id".into(), json!(root));
+        if linked {
+            e.payload.insert("prompt_cache_lineage_step".into(),json!({"version":PROMPT_CACHE_TRANSPORT_SEED_VERSION,"seed_event_id":"e1","seed_event_sequence":1}));
+        }
+        e
+    };
+    let seed = row(1, "x", false);
+    let events = vec![
+        seed.clone(),
+        row(2, "prior", false),
+        row(3, "a", true),
+        row(4, "b", false),
+        row(5, "b", false),
+        row(6, "a", true),
+        row(7, "c", true),
+    ];
+    let branch = |source: &[Event],
+                  root: &str,
+                  bound: &str,
+                  obs: &[ContextObservation],
+                  retired: &BTreeSet<String>| {
+        let mut list = source.to_vec();
+        isolate_bound_lineage(&mut list, root, obs, retired, &seed, bound).then(|| {
+            list.into_iter()
+                .map(|e| e.sequence.unwrap())
+                .collect::<Vec<_>>()
+        })
+    };
+    let empty = BTreeSet::new();
+    assert_eq!(
+        branch(&events, "a", "e6", &[], &empty).unwrap(),
+        [1, 2, 3, 6, 7]
+    );
+    assert!(branch(&events, "a", "e7", &[], &empty).is_none());
+    assert!(branch(&events, "b", "e5", &[], &empty).is_none());
+    let visible = [receipt_delta_test_observation("e5", 5)];
+    assert_eq!(
+        branch(&events, "a", "e6", &visible, &empty).unwrap().len(),
+        events.len()
+    );
+    assert_eq!(
+        branch(&events, "a", "e6", &[], &BTreeSet::from(["e4".into()]))
+            .unwrap()
+            .len(),
+        events.len()
+    );
+    let mut corrupt = events;
+    corrupt[3].payload.remove("root_turn_id");
+    assert!(branch(&corrupt, "a", "e6", &[], &empty).is_none());
+}
+
+#[test]
 fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
     let prefix = "Context:";
     let mut observed = receipt_delta_test_observation("observed", 1);
@@ -3714,6 +3778,7 @@ fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
                 session_contract_digest: "contract",
                 posture: SessionPosture::Chat,
                 allow_cross_turn: true,
+                allow_bound_turn: true,
                 context_version: 1,
                 session_directory_fingerprint: "directory",
                 observation_state_fingerprint: &state(current),
@@ -3725,7 +3790,7 @@ fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
                 current_context_message: current,
                 context_message_prefix: prefix,
             };
-            Orchestrator::compatible_seed_evaluation(&req, &event, &seed).err()
+            Orchestrator::compatible_seed_evaluation(&req, &event, &seed, false).err()
         };
     let compatible =
         |current: &Message, obs: &ContextObservation, retired: &BTreeSet<String>, level: &str| {

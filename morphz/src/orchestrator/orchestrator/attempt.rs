@@ -2016,14 +2016,14 @@ impl Orchestrator {
                 context_message_prefix,
                 "observation-state",
             )?;
-            let allow_cross_turn = thread.executor_kind == "self"
+            let allow_bound_turn = thread.executor_kind == "self"
                 && thread.kind != ThreadKind::Delivery
                 && context.objectives.is_empty()
                 && context.background_tasks.is_empty()
                 && context.schedules.is_empty()
                 && context.thread_groups.is_empty()
-                && context.work_assignments.is_empty()
-                && context.concurrent_activations.is_empty();
+                && context.work_assignments.is_empty();
+            let allow_cross_turn = allow_bound_turn && context.concurrent_activations.is_empty();
             if !continuation.structured_deltas.is_empty() {
                 let mut seed_known_refs = extract_known_format_definition_refs(
                     &current_context_message,
@@ -2076,6 +2076,7 @@ impl Orchestrator {
                     session_contract_digest: &session_contract_digest,
                     posture: active_posture,
                     allow_cross_turn,
+                    allow_bound_turn,
                     context_version: context.state.version,
                     session_directory_fingerprint: &session_directory_fingerprint,
                     observation_state_fingerprint: &observation_state_fingerprint,

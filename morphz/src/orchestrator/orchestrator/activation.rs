@@ -5,6 +5,71 @@ pub(super) enum DeltaLookup {
     Start(DeltaReason),
 }
 
+// Only after this root adopted the seed may it ignore later independent
+// turns, and only when their *entire* exchange is absent from the active
+// projection. Incomplete or retired input still goes through the normal
+// visibility checks. The Context receipt proof is independent of this list.
+pub(super) fn isolate_bound_lineage(
+    events: &mut Vec<Event>,
+    root_id: &str,
+    current: &[ContextObservation],
+    retired: &BTreeSet<String>,
+    seed: &Event,
+    bound: &str,
+) -> bool {
+    fn root(event: &Event) -> Option<&str> {
+        event
+            .payload
+            .get("root_turn_id")?
+            .as_str()
+            .filter(|s| !s.is_empty())
+    }
+    let Some(origin) = root(seed) else {
+        return false;
+    };
+    let references_seed = |e: &Event| {
+        e.payload
+            .get("prompt_cache_lineage_step")
+            .is_some_and(|step| {
+                step.get("version").and_then(|v| v.as_u64())
+                    == Some(u64::from(PROMPT_CACHE_TRANSPORT_SEED_VERSION))
+                    && step.get("seed_event_id").and_then(|v| v.as_str()) == Some(seed.id.as_str())
+                    && step.get("seed_event_sequence").and_then(|v| v.as_u64()) == seed.sequence
+            })
+    };
+    let mut branch = events.iter().filter(|e| {
+        root(e) == Some(root_id) && e.event_type == TYPE_AGENT_CALL && references_seed(e)
+    });
+    let Some(first) = branch.next() else {
+        return false;
+    };
+    if first.id != bound && !branch.any(|e| e.id == bound) {
+        return false;
+    }
+    let Some(start) = first.sequence else {
+        return false;
+    };
+    let visible = current
+        .iter()
+        .map(|o| o.id.as_str())
+        .collect::<HashSet<_>>();
+    let mut keep = HashSet::from([origin.to_owned(), root_id.to_owned()]);
+    for e in events.iter() {
+        let Some(owner) = root(e) else {
+            return false;
+        };
+        if e.sequence.is_none_or(|n| n <= start)
+            || visible.contains(e.id.as_str())
+            || retired.contains(&e.id)
+            || references_seed(e)
+        {
+            keep.insert(owner.to_owned());
+        }
+    }
+    events.retain(|e| root(e).is_some_and(|owner| keep.contains(owner)));
+    true
+}
+
 impl Orchestrator {
     pub(in crate::orchestrator::orchestrator) async fn process_routed_event(
         &self,
@@ -1902,6 +1967,7 @@ impl Orchestrator {
         req: &SessionDeltaCacheRequest<'_>,
         seed_event: &Event,
         seed: &PromptCacheTransportSeed,
+        bound: bool,
     ) -> Result<(bool, DeltaEvaluation), DeltaReason> {
         let version = seed.context_version.ok_or(DeltaReason::SeedUnavailable)?;
         let advance = (version < req.context_version).then_some((version, req.context_version));
@@ -1938,7 +2004,7 @@ impl Orchestrator {
                 return Err(DeltaReason::ContractChanged);
             }
         } else {
-            if !req.allow_cross_turn {
+            if !(req.allow_cross_turn || (bound && req.allow_bound_turn)) {
                 return Err(DeltaReason::CrossTurnBlocked);
             }
             if seed.session_directory_fingerprint.as_deref()
@@ -2014,9 +2080,24 @@ impl Orchestrator {
             std::iter::once((latest, true)).chain(same_root.map(|call| (call, false)))
         {
             if let Some((event, seed)) = self.resolve_session_seed_from_call(&req, call).await? {
-                match Self::compatible_seed_evaluation(&req, &event, &seed) {
-                    Ok((same, forms)) if same || allow_cross_turn => {
-                        candidate = Some((event, seed, same, forms));
+                // A current-root step already referencing this exact seed
+                // continues its own branch. Never adopt a peer's branch to
+                // work around the first-use cross-turn check.
+                let bound = (call.payload.get("root_turn_id").and_then(|v| v.as_str())
+                    == Some(req.root_turn_id)
+                    && call.payload.get("step_version").and_then(|v| v.as_u64())
+                        == Some(u64::from(PROMPT_CACHE_TRANSPORT_SEED_VERSION))
+                    && call.payload.get("seed_event_id").and_then(|v| v.as_str())
+                        == Some(event.id.as_str())
+                    && call
+                        .payload
+                        .get("seed_event_sequence")
+                        .and_then(|v| v.as_u64())
+                        == event.sequence)
+                    .then_some(call.id.as_str());
+                match Self::compatible_seed_evaluation(&req, &event, &seed, bound.is_some()) {
+                    Ok((same, forms)) if same || allow_cross_turn || bound.is_some() => {
+                        candidate = Some((event, seed, same, forms, bound));
                         break;
                     }
                     Ok(_) => reason = DeltaReason::CrossTurnBlocked,
@@ -2024,13 +2105,13 @@ impl Orchestrator {
                 }
             }
         }
-        let Some((seed_event, seed, is_same_root, evaluation)) = candidate else {
+        let Some((seed_event, seed, is_same_root, evaluation, bound)) = candidate else {
             return Ok(DeltaLookup::Start(reason));
         };
         let Some(seed_sequence) = seed_event.sequence else {
             return Ok(DeltaLookup::Start(DeltaReason::SeedUnavailable));
         };
-        let Some(events) = self
+        let Some(mut events) = self
             .store
             .read_prompt_cache_events(req.cache_read(PromptCacheWindow::Lineage {
                 from: seed_sequence,
@@ -2043,6 +2124,20 @@ impl Orchestrator {
         // A filtered, unavailable, or over-budget page is not valid lineage.
         if events.first().map(|event| event.id.as_str()) != Some(seed_event.id.as_str()) {
             return Ok(DeltaLookup::Start(DeltaReason::LineageUnavailable));
+        }
+        if !is_same_root {
+            if let Some(bound) = bound {
+                if !isolate_bound_lineage(
+                    &mut events,
+                    req.root_turn_id,
+                    req.context_observations,
+                    req.retired_observation_ids,
+                    &seed_event,
+                    bound,
+                ) {
+                    return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
+                }
+            }
         }
         // The Session lineage is the only source for executable tool history.
         // Read a bounded Context proof only when a version would otherwise

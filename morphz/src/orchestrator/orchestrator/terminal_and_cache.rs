@@ -725,6 +725,7 @@ pub(in crate::orchestrator::orchestrator) struct SessionDeltaCacheRequest<'a> {
     pub(in crate::orchestrator::orchestrator) session_contract_digest: &'a str,
     pub(in crate::orchestrator::orchestrator) posture: SessionPosture,
     pub(in crate::orchestrator::orchestrator) allow_cross_turn: bool,
+    pub(super) allow_bound_turn: bool,
     pub(in crate::orchestrator::orchestrator) context_version: u64,
     pub(in crate::orchestrator::orchestrator) session_directory_fingerprint: &'a str,
     pub(in crate::orchestrator::orchestrator) observation_state_fingerprint: &'a str,
