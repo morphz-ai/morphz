@@ -174,7 +174,7 @@ pub(in crate::orchestrator::context) const CONTEXT_OPERATIONS: &[ContextOperatio
 ];
 
 pub fn context_tx_tool_description() -> String {
-    "Atomically commit Mind Context and Session-attention ops via (context-tx (base-version N) (reason \"...\") OP...). Non-rollback/non-session-attention ops auto-rebase when touched conflict boundaries are unchanged; otherwise reread Context and merge. Pass @eN observation refs unchanged; Runtime resolves full Event IDs before commit. Session ops use original Session IDs. create forbids from; derive/revise put (from ...) right after ID; revise replaces the whole body. Transaction-level reason is required for retire/retire-session/unprotect/unrelate/rollback/drop-checkpoint. Never issue parallel context_tx calls. See protocol.context-tx-contract and system-prompt.runtime-contracts.".to_string()
+    "For durable Mind updates, Session attention or pressure relief. Skip this for task-local continuity already provided by the Inbox. Commit atomically via (context-tx (base-version N) (reason \"...\") OP...). Non-rollback/non-session-attention ops auto-rebase when touched conflict boundaries are unchanged; otherwise reread Context and merge. Pass @eN observation refs unchanged; Runtime resolves full Event IDs before commit. Session ops use original Session IDs. create forbids from; derive/revise put (from ...) right after ID; revise replaces the whole body. Transaction-level reason is required for retire/retire-session/unprotect/unrelate/rollback/drop-checkpoint. Never issue parallel context_tx calls. See protocol.context-tx-contract and system-prompt.runtime-contracts.".to_string()
 }
 
 pub fn context_tx_parameter_description() -> &'static str {
@@ -478,6 +478,21 @@ pub struct ContextObservation {
     pub resource: Option<ContextResource>,
     pub freshness: ContextFreshness,
     pub usage: ContextUsage,
+}
+
+impl ContextObservation {
+    /// Only ordinary chat Events adapted at read time. Typed ingress, tool
+    /// receipts and recalled pages always keep their own projection limits.
+    pub(crate) fn budgeted_user_text(&self) -> bool {
+        self.kind == TYPE_USER_MESSAGE
+            && self.session_io.is_none()
+            && self.io_limits.is_none()
+            && self.io_page.is_none()
+            && self
+                .io_message
+                .as_ref()
+                .is_some_and(|m| m.format.id == "morphz.chat")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -1262,11 +1262,13 @@ impl ContextEngine {
                 .resolve(&message.format, message.content.encoding(), "registered")
                 .ok()
         });
-        let (preview, truncated) = if event.event_type != TYPE_TOOL_OUTPUT
-            && crate::session_io::event_message(event).is_some()
+        let plain_input = event.event_type == TYPE_USER_MESSAGE && standard_chat.is_some();
+        let (preview, truncated) = if plain_input
+            || (event.event_type != TYPE_TOOL_OUTPUT
+                && crate::session_io::event_message(event).is_some())
         {
-            // Typed input/delivery content has its own structural projection
-            // and paging contract; never turn its value into sliced JSON.
+            // The Context packs ordinary user text against the work budget.
+            // Persisted typed content has a separate projection contract.
             (text.clone(), false)
         } else {
             self.tool_result_preview(event, &text)
@@ -1296,7 +1298,14 @@ impl ContextEngine {
                 .payload
                 .get("io_limits")
                 .cloned()
-                .and_then(|value| serde_json::from_value(value).ok()),
+                .and_then(|value| serde_json::from_value(value).ok())
+                // Only the read adapter for ordinary text has no IO contract.
+                .or_else(|| {
+                    (event.event_type == TYPE_USER_MESSAGE
+                        && !plain_input
+                        && event.payload.contains_key("io_message"))
+                    .then(Default::default)
+                }),
             io_message: event
                 .payload
                 .get("io_message")

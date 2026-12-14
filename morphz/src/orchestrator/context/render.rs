@@ -1040,6 +1040,55 @@ pub(in crate::orchestrator::context) fn render_execution_targets(
     list("execution-targets", fields)
 }
 
+/// Point the kernel at the Event. Only use this reference as the final
+/// root-input when the body is present. A paged Event still needs its
+/// actionable head/tail preview in evaluate.
+fn projected_chat_focus(
+    focus: &ActivationFocus,
+    observations: &[ContextObservation],
+    references: &ContextReferences,
+) -> Option<ActivationFocus> {
+    if focus.root_kind != "chat/user_message"
+        || focus.root_input_format.is_some()
+        || focus
+            .signal_batch
+            .iter()
+            .any(|s| s.kind == "chat/user_message" && s.event_id != focus.root_event_id)
+    {
+        return None;
+    }
+    let row = observations
+        .iter()
+        .find(|row| row.id == focus.root_event_id)?;
+    if !row.budgeted_user_text() || references.observation_reference(&row.id)? != row.reference {
+        return None;
+    }
+    let message = row.io_message.as_ref()?;
+    let crate::session_io::Content::Json {
+        value: crate::session_io::Data::Object(fields),
+    } = &message.content
+    else {
+        return None;
+    };
+    let crate::session_io::Data::String(text) = fields.get("text")? else {
+        return None;
+    };
+    if (!row.truncated && *text != row.preview)
+        || (row.truncated && row.total_chars != text.chars().count())
+    {
+        return None;
+    }
+    let mut projected = focus.clone();
+    if !row.truncated {
+        projected.root_input_format = Some(message.format.clone());
+    }
+    projected.root_preview.clone_from(&row.reference);
+    if focus.trigger_event_id == row.id {
+        projected.trigger_preview.clone_from(&row.reference);
+    }
+    Some(projected)
+}
+
 pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput<'_>) -> String {
     let ContextRenderInput {
         local_clock,
@@ -1075,6 +1124,8 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
         wake,
         references,
     } = input;
+    let projected =
+        activation.and_then(|focus| projected_chat_focus(focus, observations, references));
     let mut kernel = vec![atom("kernel"), pair("context", atom(context_id))];
     kernel.push(pair("active-session", atom(active_session_id)));
     kernel.push(list(
@@ -1127,7 +1178,7 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
             ),
         ],
     ));
-    if let Some(evaluation) = activation {
+    if let Some(evaluation) = projected.as_ref().or(activation) {
         kernel.push(render_current_activation(evaluation, references));
     }
     kernel.push(pair(
@@ -1622,7 +1673,11 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
             ),
         ],
     ));
-    if let Some(evaluation) = activation {
+    if let Some(evaluation) = projected
+        .as_ref()
+        .filter(|f| f.root_input_format.is_some())
+        .or(activation)
+    {
         context.push(render_evaluation_directive(
             evaluation, objectives, references,
         ));
@@ -1748,23 +1803,29 @@ pub(in crate::orchestrator::context) fn render_inbox_observation(
             projection_limit(io.binding.limits.max_projection_bytes).saturating_sub(definitions),
         )
     } else if let Some(message) = &observation.io_message {
-        let limits = observation.io_limits.clone().unwrap_or_default();
-        crate::session_io::projection::render(
-            message,
-            &observation.reference,
-            observation.io_format_binding.as_ref(),
-            projection_limit(limits.max_projection_bytes)
-                .saturating_sub(crate::session_io::projection::resource_bytes(
-                    &observation.io_resources,
-                ))
-                .saturating_sub(
-                    observation
-                        .io_format_binding
-                        .as_ref()
-                        .map(crate::session_io::projection::definition_bytes)
-                        .unwrap_or_default(),
-                ),
-        )
+        if observation.budgeted_user_text() && !observation.truncated {
+            // Ordinary chat has no negotiated Session IO byte limit. The
+            // enclosing prompt's token budget owns this decision.
+            crate::session_io::projection::complete_content(message.content.expression())
+        } else {
+            let limits = observation.io_limits.clone().unwrap_or_default();
+            crate::session_io::projection::render(
+                message,
+                &observation.reference,
+                observation.io_format_binding.as_ref(),
+                projection_limit(limits.max_projection_bytes)
+                    .saturating_sub(crate::session_io::projection::resource_bytes(
+                        &observation.io_resources,
+                    ))
+                    .saturating_sub(
+                        observation
+                            .io_format_binding
+                            .as_ref()
+                            .map(crate::session_io::projection::definition_bytes)
+                            .unwrap_or_default(),
+                    ),
+            )
+        }
     } else {
         let mut fields = vec![pair("representation", atom(&observation.representation))];
         if !(observation.representation == "full"

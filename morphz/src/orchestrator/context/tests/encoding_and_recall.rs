@@ -663,6 +663,148 @@ fn attribution_weight_is_additive_across_ascii_and_non_ascii_text() {
 }
 
 #[tokio::test]
+async fn ordinary_user_text_uses_model_budget_and_preserves_recall_across_repacking() {
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("ordinary.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let body = format!(
+        "BEGIN{}MIDDLE-MARKER{}END",
+        "甲".repeat(12000),
+        "乙".repeat(12000)
+    );
+    assert!(body.len() > crate::session_io::Limits::default().max_projection_bytes);
+    store
+        .append(Event::new(
+            "source".into(),
+            "User".into(),
+            TYPE_USER_MESSAGE.into(),
+            "chat/user_message".into(),
+            serde_json::from_value(json!({"text":body,"session_id":"s"})).unwrap(),
+        ))
+        .await
+        .unwrap();
+    let build = |limit| {
+        ContextEngine::new(
+            store.clone(),
+            OrchestratorConfig {
+                context_hard_token_limit: limit,
+                observation_preview_chars: 32,
+                ..Default::default()
+            },
+        )
+        .with_typed_chat(true)
+    };
+    let engine = build(96_000);
+    let full = engine
+        .build_context_encoding("s", "s", &HashSet::new())
+        .await
+        .unwrap();
+    assert_eq!(full.observations[0].preview, body);
+    assert_eq!(full.sexpr.matches("MIDDLE-MARKER").count(), 1);
+    assert_eq!(
+        ContextViewManifest::from_view(&full, []).resident_event_ids,
+        ["source"]
+    );
+    let small = build(8_000)
+        .build_context_encoding("s", "s", &HashSet::new())
+        .await
+        .unwrap();
+    let mut with_tools = full.clone();
+    with_tools.pressure.estimated_tokens =
+        with_tools.pressure.hard_limit - with_tools.pressure.maintenance_reserve;
+    assert!(engine.fit_measured_user_text(&mut with_tools));
+    for reduced in [small, with_tools] {
+        assert!(!reduced.sexpr.contains("MIDDLE-MARKER"));
+        assert!(reduced.observations[0].truncated);
+        let delta = render_context_delta_observation(&reduced.observations[0]).to_string();
+        assert!(delta.contains("(complete false)") && delta.contains("recall"));
+        assert!(reduced.sexpr.contains(&delta));
+        assert!(ContextViewManifest::from_view(&reduced, [])
+            .resident_event_ids
+            .is_empty());
+    }
+    assert_eq!(
+        engine
+            .build_context_encoding("s", "s", &HashSet::new())
+            .await
+            .unwrap()
+            .observations[0]
+            .preview,
+        body
+    );
+}
+
+#[tokio::test]
+async fn chat_reuses_only_an_exact_resident_root_and_keeps_the_batch_and_tool_boundaries() {
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("focus.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let body = format!("ONCE-ROOT{}TAIL", "x".repeat(18000));
+    for (id, text) in [("old", "a".repeat(20000)), ("root", body.clone())] {
+        store
+            .append(Event::new(
+                id.into(),
+                "User".into(),
+                TYPE_USER_MESSAGE.into(),
+                "chat/user_message".into(),
+                serde_json::from_value(json!({"text":text,"session_id":"s"})).unwrap(),
+            ))
+            .await
+            .unwrap();
+    }
+    let engine = ContextEngine::new(store, OrchestratorConfig::default()).with_typed_chat(true);
+    let mut view = engine
+        .build_context_encoding("s", "s", &HashSet::new())
+        .await
+        .unwrap();
+    let root = &view.observations[1];
+    let reference = root.reference.clone();
+    view.activation=Some(serde_json::from_value(json!({
+        "activation_id":"a","session_id":"s","root_turn_id":"root","root_event_id":"root",
+        "thread_kind":"dialogue_turn","root_kind":"chat/user_message","root_preview":preview_text(&body,1200).0,
+        "trigger_event_id":"root","trigger_kind":"chat/user_message","trigger_preview":preview_text(&body,800).0,
+        "signal_batch":[{"event_id":"root","kind":"chat/user_message","sequence":root.sequence}],
+        "supervisor_kind":"runtime"
+    })).unwrap());
+    engine.rerender_context_view(&mut view);
+    assert_eq!(view.sexpr.matches("ONCE-ROOT").count(), 1);
+    assert!(view.sexpr.contains(&format!(
+        "(root-input (observation-ref {reference}) (format morphz.chat 1))"
+    )));
+    let mut batch = view.clone();
+    let focus = batch.activation.as_mut().unwrap();
+    focus.signal_batch.push(ActivationSignalFocus {
+        event_id: "other".into(),
+        kind: "chat/user_message".into(),
+        sequence: 3,
+    });
+    focus.root_preview.push_str(" BATCH-CORRECTION");
+    engine.rerender_context_view(&mut batch);
+    assert!(batch.sexpr.contains("BATCH-CORRECTION"));
+    let mut tool = view.clone();
+    let focus = tool.activation.as_mut().unwrap();
+    focus.trigger_event_id = "tool".into();
+    focus.trigger_preview = "TOOL-RECEIPT".into();
+    engine.rerender_context_view(&mut tool);
+    assert!(tool.sexpr.contains("TOOL-RECEIPT"));
+    view.pressure.estimated_tokens = view.pressure.hard_limit - view.pressure.maintenance_reserve;
+    assert!(engine.fit_measured_user_text(&mut view));
+    assert!(view.observations[0].truncated && !view.observations[1].truncated);
+    assert!(engine.fit_measured_user_text(&mut view));
+    assert!(!view
+        .sexpr
+        .contains(&format!("(root-input (observation-ref {reference})")));
+    assert_eq!(view.sexpr.matches("ONCE-ROOT").count(), 1);
+    assert!(view.sexpr.contains("TAIL"));
+}
+
+#[tokio::test]
 async fn typed_preview_projection_does_not_reinsert_the_full_body_in_context_or_delta() {
     let tmp = TempDir::new().unwrap();
     let store = Arc::new(

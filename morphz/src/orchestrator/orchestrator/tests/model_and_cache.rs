@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn delta_projection_tracks_reference_only_user_rows_even_with_tool_continuations() {
+    let mut full = receipt_delta_test_observation("u", 2);
+    full.kind = crate::event::TYPE_USER_MESSAGE.into();
+    full.topic = "chat/user_message".into();
+    full.io_message = Some(crate::session_io::Message::chat("visible".into()));
+    let mut preview = full.clone();
+    preview.truncated = true;
+    preview.representation = "preview".into();
+    let mut delta = vec![full.clone(), receipt_delta_test_observation("tool", 3)];
+    let key = bind_user_text_projection("base".into(), std::slice::from_ref(&preview), &mut delta);
+    assert_ne!(key, "base");
+    assert!(delta[0].truncated);
+    assert_eq!(delta[1].id, "tool");
+    assert_eq!(
+        key,
+        bind_user_text_projection("base".into(), &[preview], &mut delta)
+    );
+    assert_eq!(
+        bind_user_text_projection("base".into(), &[full], &mut delta),
+        "base"
+    );
+    assert!(!delta[0].truncated);
+}
+
+#[test]
 fn delegate_dedup_preserves_separate_model_and_effort_experiments() {
     let key =
         |value: serde_json::Value| super::normalized_delegate_key(&value.to_string()).unwrap();

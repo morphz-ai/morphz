@@ -1054,7 +1054,7 @@ impl Orchestrator {
         // excludes the same outputs from the canonical Context message.
         let delta_requested = self.client
             .prefers_structured_delta_cache_transport(Some(&activation_model_alias));
-        let prompt_cache_context_observations = if delta_requested {
+        let mut prompt_cache_context_observations = if delta_requested {
             context.observations.clone()
         } else {
             Vec::new()
@@ -1409,7 +1409,7 @@ impl Orchestrator {
         } else {
             stable_work_tools.clone()
         };
-        let prompt_measurement = self
+        let mut prompt_measurement = self
             .refresh_context_pressure(
                 &mut context,
                 &mut measurement_messages,
@@ -1419,6 +1419,17 @@ impl Orchestrator {
                 measurement_overlay,
             )
             .await?;
+        if prompt_measurement.is_some() && !safety_refusal_recovery_active
+            && self.context_engine.fit_measured_user_text(&mut context)
+        {
+            measurement_messages[1] = compose_segmented_context_message(
+                context_message_prefix, &context.sexpr, measurement_overlay,
+            )?;
+            prompt_measurement = self.refresh_context_pressure(
+                &mut context, &mut measurement_messages, &measurement_tools,
+                Some(&activation_model_alias), context_message_prefix, measurement_overlay,
+            ).await?;
+        }
         let critical_context_tx_available = critical_maintenance_transaction_available(
             context.turn_budget.context_transactions_used,
         );
@@ -1982,6 +1993,9 @@ impl Orchestrator {
                 execution_target_access: &context.execution_target_access,
                 evaluation_model_policy: &context.evaluation_model_policy,
             });
+            let session_contract_digest = bind_user_text_projection(
+                session_contract_digest, &context.observations, &mut prompt_cache_context_observations,
+            );
             let session_directory_fingerprint =
                 session_directory_structural_fingerprint(&context.sessions, session_id);
             let observation_state_fingerprint = context_section_fingerprint(
