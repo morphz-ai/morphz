@@ -477,7 +477,6 @@ impl crate::sexpr_eval::RuntimeInference for OrchestratorInference {
             .orchestrator
             .upgrade()
             .ok_or("The Runtime has shut down and cannot complete infer")?;
-        crate::memory::cognitive_branch::reject_external(&[&self.session_id])?;
         let mut evidence = serde_json::Map::new();
         for (key, value) in request {
             if key != "program" {

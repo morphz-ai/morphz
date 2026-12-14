@@ -617,106 +617,6 @@ pub struct ContextStateSummary {
 /// and frozen A/B test boundaries.
 #[async_trait::async_trait]
 pub trait ContextStore: Send + Sync {
-    async fn cognitive_capture_head(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-    ) -> Result<crate::context_store::ContextStateHead, Box<dyn std::error::Error + Send + Sync>>;
-    async fn commit_cognitive_snapshot(
-        &self,
-        prepared: &crate::memory::cognitive_snapshot::Prepared,
-    ) -> Result<crate::memory::cognitive_snapshot::Snapshot, Box<dyn std::error::Error + Send + Sync>>;
-    async fn read_cognitive_snapshot(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        id: &str,
-    ) -> Result<crate::memory::cognitive_snapshot::Snapshot, Box<dyn std::error::Error + Send + Sync>>;
-    async fn list_cognitive_snapshot(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        page: &crate::memory::cognitive_snapshot::Directory,
-    ) -> Result<crate::memory::cognitive_snapshot::Page, Box<dyn std::error::Error + Send + Sync>>;
-    async fn release_cognitive_snapshot(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        id: &str,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
-
-    async fn existing_cognitive_capture(
-        &self,
-        capture: &crate::memory::cognitive_snapshot::Capture,
-    ) -> Result<
-        Option<crate::memory::cognitive_snapshot::Receipt>,
-        Box<dyn std::error::Error + Send + Sync>,
-    >;
-
-    async fn commission_cognitive_branch(
-        &self,
-        request: &crate::memory::cognitive_branch::Commission,
-    ) -> Result<crate::memory::cognitive_branch::Handoff, Box<dyn std::error::Error + Send + Sync>>;
-    async fn cognitive_branch_policy(
-        &self,
-        context_id: &str,
-    ) -> Result<
-        Option<crate::memory::cognitive_branch::BranchPolicy>,
-        Box<dyn std::error::Error + Send + Sync>,
-    >;
-
-    async fn cognitive_branch_materials(
-        &self,
-        context_id: &str,
-        ids: &[String],
-    ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error + Send + Sync>>;
-
-    async fn register_fork_project(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        project: &crate::memory::fork_workspace::YaoProject,
-    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>>;
-    async fn revoke_fork_project(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        handle: &str,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
-    async fn operate_fork_workspace(
-        &self,
-        call: &crate::memory::fork_workspace::WorkspaceCall,
-    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>>;
-
-    async fn seed_delegated_context(
-        &self,
-        request: &crate::memory::cognitive_branch::DelegationSeed,
-    ) -> Result<crate::context_store::ContextStateHead, Box<dyn std::error::Error + Send + Sync>>;
-
-    async fn audit_cognitive_branch(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        request: &crate::memory::cognitive_branch::AuditRequest,
-    ) -> Result<crate::memory::cognitive_branch::AuditPage, Box<dyn std::error::Error + Send + Sync>>;
-
-    async fn end_branch_retention(
-        &self,
-        request: &crate::memory::cognitive_branch::EndRetention,
-    ) -> Result<
-        crate::memory::cognitive_branch::RetentionReceipt,
-        Box<dyn std::error::Error + Send + Sync>,
-    >;
-
-    async fn page_branch_recall(
-        &self,
-        request: &crate::memory::RecallDocumentSearchRequest,
-        seek: Option<&crate::memory::cognitive_branch::BranchSeek>,
-    ) -> Result<
-        crate::memory::cognitive_branch::BranchMatches,
-        Box<dyn std::error::Error + Send + Sync>,
-    >;
-
-    async fn cognitive_dispatch_pending(
-        &self,
-        ctx: &str,
-        session: &str,
-        activation: &str,
-    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
-
     async fn get_context_state(
         &self,
         context_id: &str,
@@ -749,30 +649,7 @@ pub trait ContextStore: Send + Sync {
     async fn get_latest_context_snapshot(
         &self,
         context_id: &str,
-    ) -> Result<Option<MindSnapshotRecord>, Box<dyn std::error::Error + Send + Sync>> {
-        self.get_context_snapshot_at_or_before(context_id, i64::MAX as u64)
-            .await
-    }
-
-    /// Resolve a recovery anchor at the captured Mind frontier, never at
-    /// today's head. The caller must verify the anchor and the replay tail.
-    async fn get_context_snapshot_at_or_before(
-        &self,
-        context_id: &str,
-        revision: u64,
     ) -> Result<Option<MindSnapshotRecord>, Box<dyn std::error::Error + Send + Sync>>;
-
-    /// One bounded, ordered replay step. An oversized entry is an error,
-    /// never end-of-stream. The captured head sequence is inclusive.
-    async fn next_mind_transaction(
-        &self,
-        context_id: &str,
-        after: u64,
-        through: u64,
-    ) -> Result<Option<crate::event::Event>, Box<dyn std::error::Error + Send + Sync>> {
-        let _ = (context_id, after, through);
-        Err("Store does not support bounded Mind recovery".into())
-    }
 
     #[allow(clippy::too_many_arguments)]
     async fn initialize_context_state(

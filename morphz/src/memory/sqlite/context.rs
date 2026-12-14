@@ -2,150 +2,6 @@ use super::*;
 
 #[async_trait::async_trait]
 impl ContextStore for SqliteStore {
-    async fn cognitive_capture_head(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-    ) -> Result<crate::context_store::ContextStateHead, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_snapshot::sqlite::head(&self.pool, scope).await
-    }
-    async fn commit_cognitive_snapshot(
-        &self,
-        prepared: &crate::memory::cognitive_snapshot::Prepared,
-    ) -> Result<crate::memory::cognitive_snapshot::Snapshot, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_snapshot::sqlite::capture(&self.pool, prepared).await
-    }
-    async fn read_cognitive_snapshot(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        id: &str,
-    ) -> Result<crate::memory::cognitive_snapshot::Snapshot, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_snapshot::sqlite::get(&self.pool, scope, id).await
-    }
-    async fn list_cognitive_snapshot(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        page: &crate::memory::cognitive_snapshot::Directory,
-    ) -> Result<crate::memory::cognitive_snapshot::Page, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_snapshot::sqlite::list(&self.pool, scope, page).await
-    }
-    async fn release_cognitive_snapshot(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        id: &str,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::cognitive_snapshot::sqlite::release(&self.pool, scope, id).await
-    }
-
-    async fn existing_cognitive_capture(
-        &self,
-        capture: &crate::memory::cognitive_snapshot::Capture,
-    ) -> Result<
-        Option<crate::memory::cognitive_snapshot::Receipt>,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        crate::memory::cognitive_snapshot::sqlite::existing(&self.pool, capture).await
-    }
-
-    async fn commission_cognitive_branch(
-        &self,
-        request: &crate::memory::cognitive_branch::Commission,
-    ) -> Result<crate::memory::cognitive_branch::Handoff, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_branch::sqlite::commission(&self.pool, request).await
-    }
-    async fn cognitive_branch_policy(
-        &self,
-        context_id: &str,
-    ) -> Result<
-        Option<crate::memory::cognitive_branch::BranchPolicy>,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        crate::memory::cognitive_branch::sqlite::policy(&self.pool, context_id).await
-    }
-
-    async fn cognitive_branch_materials(
-        &self,
-        context_id: &str,
-        ids: &[String],
-    ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::cognitive_branch::sqlite::materials(&self.pool, context_id, ids).await
-    }
-
-    async fn register_fork_project(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        project: &crate::memory::fork_workspace::YaoProject,
-    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::fork_workspace::sqlite::register(&self.pool, scope, project).await
-    }
-    async fn revoke_fork_project(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        handle: &str,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::fork_workspace::sqlite::revoke(&self.pool, scope, handle).await
-    }
-    async fn operate_fork_workspace(
-        &self,
-        call: &crate::memory::fork_workspace::WorkspaceCall,
-    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::fork_workspace::sqlite::operate(&self.pool, call).await
-    }
-
-    async fn seed_delegated_context(
-        &self,
-        request: &crate::memory::cognitive_branch::DelegationSeed,
-    ) -> Result<crate::context_store::ContextStateHead, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_branch::sqlite::seed(&self.pool, request).await
-    }
-
-    async fn audit_cognitive_branch(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        request: &crate::memory::cognitive_branch::AuditRequest,
-    ) -> Result<crate::memory::cognitive_branch::AuditPage, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_branch::sqlite::audit(&self.pool, scope, request).await
-    }
-
-    async fn end_branch_retention(
-        &self,
-        request: &crate::memory::cognitive_branch::EndRetention,
-    ) -> Result<
-        crate::memory::cognitive_branch::RetentionReceipt,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        crate::memory::cognitive_branch::sqlite::collect_branch(&self.pool, request).await
-    }
-
-    async fn page_branch_recall(
-        &self,
-        request: &crate::memory::RecallDocumentSearchRequest,
-        seek: Option<&crate::memory::cognitive_branch::BranchSeek>,
-    ) -> Result<
-        crate::memory::cognitive_branch::BranchMatches,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        crate::memory::fork_recall::sqlite::branch_page(&self.pool, request, seek).await
-    }
-
-    async fn cognitive_dispatch_pending(
-        &self,
-        ctx: &str,
-        session: &str,
-        activation: &str,
-    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::cognitive_branch::sqlite::pending_dispatch(
-            &self.pool, ctx, session, activation,
-        )
-        .await
-    }
-
     async fn get_context_state(
         &self,
         context_id: &str,
@@ -208,36 +64,24 @@ impl ContextStore for SqliteStore {
             .collect())
     }
 
-    async fn next_mind_transaction(
+    async fn get_latest_context_snapshot(
         &self,
         context_id: &str,
-        after: u64,
-        through: u64,
-    ) -> Result<Option<crate::event::Event>, Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::mind_replay::sqlite_step(&self.pool, context_id, after, through).await
-    }
-
-    async fn get_context_snapshot_at_or_before(
-        &self,
-        context_id: &str,
-        revision: u64,
     ) -> Result<Option<MindSnapshotRecord>, Box<dyn std::error::Error + Send + Sync>> {
-        let record = sqlx::query(
+        sqlx::query(
             r#"SELECT id, context_id, revision, state_json, state_hash,
                       head_event_id, created_at
                FROM mind_snapshots
-               WHERE context_id = ? AND revision <= ?
+               WHERE context_id = ?
                ORDER BY revision DESC
                LIMIT 1"#,
         )
         .bind(context_id)
-        .bind(i64::try_from(revision)?)
         .fetch_optional(&self.pool)
         .await?
         .as_ref()
         .map(mind_snapshot_from_row)
-        .transpose()?;
-        Ok(crate::context_db_fork::sqlite::expand(&self.pool, record).await?)
+        .transpose()
     }
 
     async fn initialize_context_state(
@@ -392,11 +236,6 @@ impl SqliteStore {
         let now_instant = Utc::now();
         let now = now_instant.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let mut tx = self.begin_context_write_transaction().await?;
-        if mutation_plan.context_id.starts_with("fork-ctx-") {
-            crate::memory::cognitive_branch::sqlite::authorized(&mut tx, &mutation_plan.context_id)
-                .await?
-                .ok_or("Branch unavailable")?;
-        }
         let committed_head = match self
             .context_db
             .apply_mutation_plan_in_transaction(
@@ -428,29 +267,11 @@ impl SqliteStore {
             session_projection,
         )
         .await?;
-        if !recall_documents.is_empty()
-            && crate::context_db_fork::sqlite::is_fork(&mut tx, &mutation_plan.context_id).await?
-        {
-            crate::memory::fork_recall::sqlite::detach(
-                &mut tx,
-                &mutation_plan.context_id,
-                recall_documents,
-            )
-            .await?;
-        } else {
-            for document in recall_documents {
-                enqueue_recall_document_in_transaction(&mut tx, document).await?;
-            }
+        for document in recall_documents {
+            enqueue_recall_document_in_transaction(&mut tx, document).await?;
         }
         if context_transaction_requires_snapshot(event, mutation_plan.next_revision) {
-            let state_json = serde_json::to_string(
-                &crate::context_db_fork::sqlite::checkpoint(
-                    &mut tx,
-                    &mutation_plan.context_id,
-                    next_state,
-                )
-                .await?,
-            )?;
+            let state_json = serde_json::to_string(next_state)?;
             insert_mind_snapshot_in_transaction(
                 &mut tx,
                 &mutation_plan.context_id,

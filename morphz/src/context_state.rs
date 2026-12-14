@@ -34,8 +34,6 @@ pub enum FrameProvenanceState {
     Unknown,
     /// The Frame was formed directly, without declared source evidence.
     Unattributed,
-    /// Synthetic material supplied while constructing a delegated Context.
-    ParentConstructed,
     /// At least one declared source has Runtime-verifiable origin metadata.
     Attributed,
 }

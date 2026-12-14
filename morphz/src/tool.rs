@@ -161,8 +161,6 @@ tokio::task_local! {
     pub static CURRENT_OBJECTIVE_ID: Option<String>;
     pub static CURRENT_PRINCIPAL_ID: Option<String>;
     pub static CURRENT_ATTEMPT_ID: String;
-    /// Stable identity of the selected, persisted call within one model attempt.
-    pub(crate) static CURRENT_LOGICAL_CALL_ID: String;
     pub static CURRENT_CAUSAL_ROUTE: Option<ToolCausalRoute>;
     /// Runtime-owned request route. Never sourced from tool arguments.
     pub(crate) static CURRENT_CALLING_MODEL: Option<String>;

@@ -1951,36 +1951,6 @@ async fn context_db_periodic_snapshot_boundary_is_atomic_sparse_and_restartable(
         1,
         "the ordinary revision after a periodic boundary must not rewrite a full snapshot",
     );
-    assert!(store
-        .get_context_snapshot_at_or_before(context_id, 63)
-        .await
-        .unwrap()
-        .is_none());
-    assert_eq!(
-        store
-            .get_context_snapshot_at_or_before(context_id, 64)
-            .await
-            .unwrap(),
-        Some(snapshot_64.clone())
-    );
-    let step = store
-        .next_mind_transaction(context_id, 0, i64::MAX as u64)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(step.id, event_64.id);
-    let seq = step.sequence.unwrap();
-    assert!(store
-        .next_mind_transaction(context_id, seq, seq)
-        .await
-        .unwrap()
-        .is_none());
-    let step = store
-        .next_mind_transaction(context_id, seq, i64::MAX as u64)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(step.id, event_65.id);
 
     store.pool.close().await;
     drop(store);

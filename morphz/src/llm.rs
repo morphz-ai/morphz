@@ -3,54 +3,6 @@ use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// Narrowly scoped to physical fork requests. Keeping this out of model
-/// options prevents a caller from supplying an audit route in arguments.
-pub(crate) struct ForkRequestAudit {
-    pub(crate) engine: Arc<crate::orchestrator::context::ContextEngine>,
-    pub(crate) bus: Arc<crate::event::InMemoryEventBus>,
-    pub(crate) session: String,
-    pub(crate) context: String,
-    pub(crate) attempt: String,
-    pub(crate) root: Option<String>,
-    pub(crate) physical_model: String,
-    pub(crate) next: std::sync::atomic::AtomicUsize,
-}
-tokio::task_local! {
-    pub(crate) static FORK_REQUEST:Option<Arc<ForkRequestAudit>>;
-}
-
-pub(crate) fn is_fork_request() -> bool {
-    FORK_REQUEST.try_with(Option::is_some).unwrap_or(false)
-}
-
-/// A send intent is evidence of the adapter payload, not of provider receipt.
-/// Only the digest, model and causal identifiers leave this operation.
-pub(crate) async fn audit_fork_send(
-    model: &str,
-    body: &JsonValue,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let Some(audit) = FORK_REQUEST.try_with(Clone::clone).ok().flatten() else {
-        return Ok(());
-    };
-    if model != audit.physical_model {
-        return Err("INPUT_CHANGED: branch physical model changed".into());
-    }
-    let ordinal = audit.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let hash = crate::memory::cognitive_snapshot::hash(b"provider-payload-v1", body)?;
-    audit
-        .engine
-        .branch_policy(&audit.context, &audit.session)
-        .await?
-        .ok_or("Branch unavailable")?;
-    audit.bus.publish(crate::event::Event::new(
-        format!("fork_send_{}_{ordinal}",audit.attempt),"Model-Provider".into(),"runtime_control".into(),
-        "runtime/cognitive_send_intent".into(),
-        serde_json::json!({"context_id":audit.context,"session_id":audit.session,"root_turn_id":audit.root,
-            "model_attempt_id":audit.attempt,"ordinal":ordinal,"model":model,
-            "payload_digest":hash}).as_object().unwrap().clone()
-    )).await
-}
-
 /// Runtime-facing classification of a failed physical model request.
 ///
 /// Protocol adapters must preserve this distinction instead of flattening all

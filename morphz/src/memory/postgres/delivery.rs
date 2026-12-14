@@ -38,7 +38,7 @@ pub(super) async fn migrate(pool: &PgPool) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub(super) async fn append_dialogue_signal_in_tx(
+async fn append_dialogue_signal_in_tx(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     agent_id: &str,
     context_id: &str,
@@ -1760,9 +1760,6 @@ impl DeliveryIngressStore for PostgresStore {
         event: &Event,
         dispatch_mode: MessageDispatchMode,
     ) -> Result<MessageClaim, StoreError> {
-        if crate::memory::cognitive_branch::restricted(session_id) {
-            return Err("Branch does not accept direct input".into());
-        }
         let mut routed_event = event.clone();
         routed_event
             .payload
@@ -2398,22 +2395,6 @@ impl DeliveryIngressStore for PostgresStore {
     }
 
     async fn claim_session_signal(&self, event: &Event) -> Result<SessionSignalClaim, StoreError> {
-        if [
-            "session_id",
-            "source_session_id",
-            "context_id",
-            "source_context_id",
-        ]
-        .iter()
-        .any(|key| {
-            event
-                .payload
-                .get(*key)
-                .and_then(|v| v.as_str())
-                .is_some_and(crate::memory::cognitive_branch::restricted)
-        }) {
-            return Err("Branch does not accept Session Signals".into());
-        }
         if event.event_type != TYPE_SESSION_SIGNAL || event.topic != "chat/session_signal" {
             return Err("Session Signal Event 类型或 topic 不正确".into());
         }

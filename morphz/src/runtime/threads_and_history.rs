@@ -665,7 +665,6 @@ impl MorphzRuntime {
         expected_revision: u64,
         selection: crate::model_selection::ModelSelection,
     ) -> Result<ThreadMutation, RuntimeError> {
-        crate::memory::cognitive_branch::reject_external(&[context_id])?;
         let Some(previous) = self.inner.store.get_thread(thread_id).await? else {
             return Ok(ThreadMutation::NotFound);
         };
@@ -1090,7 +1089,6 @@ impl MorphzRuntime {
         source_version: Option<u64>,
         target_context_id: &str,
     ) -> Result<crate::orchestrator::context::MindSeedReceipt, RuntimeError> {
-        crate::memory::cognitive_branch::reject_external(&[source_context_id, target_context_id])?;
         self.inner
             .orchestrator
             .seed_context_from_mind(source_context_id, source_version, target_context_id)
@@ -1167,7 +1165,6 @@ impl MorphzRuntime {
         acting_session_id: &str,
         transaction: &str,
     ) -> Result<crate::orchestrator::context::ContextCommit, RuntimeError> {
-        crate::memory::cognitive_branch::reject_external(&[context_id, acting_session_id])?;
         self.inner
             .context_engine
             .apply_context_transaction(context_id, acting_session_id, transaction)
@@ -1180,7 +1177,6 @@ impl MorphzRuntime {
         acting_session_id: &str,
         transaction: &str,
     ) -> Result<crate::orchestrator::context::ContextCommit, RuntimeError> {
-        crate::memory::cognitive_branch::reject_external(&[context_id, acting_session_id])?;
         self.inner
             .context_engine
             .apply_context_transaction_strict(context_id, acting_session_id, transaction)
@@ -1194,7 +1190,6 @@ impl MorphzRuntime {
         transaction: &str,
         transaction_id: &str,
     ) -> Result<crate::orchestrator::context::ContextCommit, RuntimeError> {
-        crate::memory::cognitive_branch::reject_external(&[context_id, acting_session_id])?;
         self.inner
             .context_engine
             .apply_context_transaction_strict_with_id(

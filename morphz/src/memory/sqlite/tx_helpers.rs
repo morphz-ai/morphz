@@ -270,7 +270,6 @@ pub(super) async fn append_event_in_transaction(
     .execute(&mut **tx)
     .await?;
     let sequence = inserted.last_insert_rowid();
-    crate::memory::cognitive_branch::sqlite::execution_fact(tx, event).await?;
     project_session_timeline_in_transaction(tx, event, sequence).await?;
     if let Some(context_id) = context_id {
         project_attention_acknowledgement_in_transaction(
@@ -978,7 +977,7 @@ pub(super) async fn interrupt_dialogue_turn_in_transaction(
     Ok(Some(interrupted))
 }
 
-pub(crate) async fn upsert_recall_document_in_transaction(
+pub(super) async fn upsert_recall_document_in_transaction(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     document: &RecallDocument,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -1175,7 +1174,6 @@ pub(super) async fn append_event_idempotent_in_transaction(
     .await?;
     if inserted.rows_affected() == 1 {
         let sequence = inserted.last_insert_rowid();
-        crate::memory::cognitive_branch::sqlite::execution_fact(tx, event).await?;
         project_session_timeline_in_transaction(tx, event, sequence).await?;
         if let Some(context_id) = context_id {
             let sequence = u64::try_from(sequence).map_err(|_| "Event sequence 不能为负数")?;
@@ -1289,10 +1287,6 @@ pub(super) async fn mutate_session_projection_in_transaction(
     mutation: &SessionProjectionMutation,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for event_id in &mutation.retired_event_ids {
-        let physical = crate::orchestrator::context::ContextEngine::physical_branch_reference(
-            context_id, event_id,
-        )?;
-        let event_id = physical.as_str();
         sqlx::query("DELETE FROM session_projections WHERE event_id = ? AND context_id = ?")
             .bind(event_id)
             .bind(context_id)
@@ -1303,10 +1297,6 @@ pub(super) async fn mutate_session_projection_in_transaction(
         }
     }
     for event_id in &mutation.restored_event_ids {
-        let physical = crate::orchestrator::context::ContextEngine::physical_branch_reference(
-            context_id, event_id,
-        )?;
-        let event_id = physical.as_str();
         if let Some(event) = stored_event_in_transaction(tx, event_id, context_id).await? {
             project_observation_in_transaction(tx, &event).await?;
             enqueue_event_recall_in_transaction(tx, &event, context_id, false).await?;

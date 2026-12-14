@@ -15,9 +15,6 @@ use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-mod snapshot;
-pub(crate) use snapshot::{ContextSnapshotTool, WorkspaceTool};
-
 pub struct ContextTxTool {
     context_engine: Arc<ContextEngine>,
 }

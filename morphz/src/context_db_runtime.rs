@@ -218,7 +218,6 @@ async fn initialize_runtime_heads_in_transaction(
     )
     .execute(&mut **transaction)
     .await?;
-    crate::context_db_fork::sqlite::schema(transaction).await?;
     // Materialize bounded key pages and one metadata body only when backfill
     // is necessary. The table-coverage predicate does not read any bodies.
     let needs_backfill: bool = sqlx::query_scalar(NEEDS_RUNTIME_HEAD_BACKFILL)
@@ -401,44 +400,6 @@ impl ContextDbRuntimeAdapter {
                 .ok_or_else(|| {
                     ContextDbError::NotFound(format!("Context '{}'", plan.context_id))
                 })?;
-            if crate::context_db_fork::sqlite::is_fork(transaction, &plan.context_id).await? {
-                let next = crate::context_db_runtime::materialize_context_state_snapshot(
-                    &plan.context_id,
-                    next_state,
-                    next_commitment,
-                    Some(head_event_id),
-                    updated_at,
-                )?;
-                let diff = crate::context_db_fork::replacement_patch(
-                    &snapshot,
-                    next,
-                    plan,
-                    &expected_root_hash,
-                )?;
-                crate::context_db_fork::sqlite::apply(
-                    transaction,
-                    &plan.context_id,
-                    &diff,
-                    &updated_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
-                )
-                .await?;
-                persist_runtime_head(
-                    transaction,
-                    &plan.context_id,
-                    plan.next_revision,
-                    &plan.next_state_hash,
-                    Some(head_event_id),
-                    updated_at,
-                )
-                .await?;
-                return Ok(ContextStateHead {
-                    context_id: plan.context_id.clone(),
-                    revision: plan.next_revision,
-                    state_hash: plan.next_state_hash.clone(),
-                    head_event_id: Some(head_event_id.into()),
-                    updated_at,
-                });
-            }
             let committed = self
                 .sync_context_state_against_snapshot(
                     transaction,
@@ -488,35 +449,25 @@ impl ContextDbRuntimeAdapter {
                 expected_patch.root_hash, expected_root_hash
             )));
         }
-        if crate::context_db_fork::sqlite::is_fork(transaction, &plan.context_id).await? {
-            crate::context_db_fork::sqlite::apply(
+        let receipt = self
+            .db
+            .apply_transaction_in_transaction(
                 transaction,
-                &plan.context_id,
-                &expected_patch,
-                &updated_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+                ContextTransaction {
+                    transaction_id: format!("runtime-context-{head_event_id}"),
+                    idempotency_key: format!("runtime-context-{head_event_id}"),
+                    context_id: plan.context_id.clone(),
+                    base_revision: basis.context_revision,
+                    authority: runtime_authority(),
+                    operations,
+                },
             )
             .await?;
-        } else {
-            let receipt = self
-                .db
-                .apply_transaction_in_transaction(
-                    transaction,
-                    ContextTransaction {
-                        transaction_id: format!("runtime-context-{head_event_id}"),
-                        idempotency_key: format!("runtime-context-{head_event_id}"),
-                        context_id: plan.context_id.clone(),
-                        base_revision: basis.context_revision,
-                        authority: runtime_authority(),
-                        operations,
-                    },
-                )
-                .await?;
-            if receipt.root_hash != expected_patch.root_hash {
-                return Err(ContextDbError::Precondition(format!(
-                    "Context Mutation produced root '{}' but its fenced projection requires '{}'",
-                    receipt.root_hash, expected_patch.root_hash
-                )));
-            }
+        if receipt.root_hash != expected_patch.root_hash {
+            return Err(ContextDbError::Precondition(format!(
+                "Context Mutation produced root '{}' but its fenced projection requires '{}'",
+                receipt.root_hash, expected_patch.root_hash
+            )));
         }
         persist_runtime_head(
             transaction,
@@ -727,7 +678,7 @@ impl ContextDbRuntimeAdapter {
 
         let collection_rows = sqlx::query_as::<_, (String, String, String, String)>(
             r#"SELECT node_id, parent_id, body_sexpr, content_hash
-               FROM contextdb_resolved_nodes
+               FROM contextdb_nodes
                WHERE context_id = ? AND parent_id IN (?, ?, ?)
                ORDER BY parent_id, order_key, node_id"#,
         )
@@ -749,7 +700,7 @@ impl ContextDbRuntimeAdapter {
             for chunk in retired_node_ids.chunks(500) {
                 let retired_rows = sqlx::query_as::<_, (String, String, String)>(
                     r#"SELECT node_id, body_sexpr, content_hash
-                       FROM contextdb_resolved_nodes
+                       FROM contextdb_nodes
                        WHERE context_id = ? AND parent_id = ?
                          AND node_id IN (SELECT value FROM json_each(?))"#,
                 )
@@ -853,7 +804,7 @@ impl ContextDbRuntimeAdapter {
         let rows = if let Some((after_order_key, after_node_id)) = after_cursor {
             sqlx::query_as::<_, (i64, String, String)>(
                 r#"SELECT order_key, node_id, body_sexpr
-                   FROM contextdb_resolved_nodes
+                   FROM contextdb_nodes
                    WHERE context_id = ? AND parent_id = ?
                      AND (order_key, node_id) > (?, ?)
                    ORDER BY order_key ASC, node_id ASC
@@ -869,7 +820,7 @@ impl ContextDbRuntimeAdapter {
         } else {
             sqlx::query_as::<_, (i64, String, String)>(
                 r#"SELECT order_key, node_id, body_sexpr
-                   FROM contextdb_resolved_nodes
+                   FROM contextdb_nodes
                    WHERE context_id = ? AND parent_id = ?
                    ORDER BY order_key ASC, node_id ASC
                    LIMIT ?"#,
@@ -895,7 +846,7 @@ impl ContextDbRuntimeAdapter {
     ) -> ContextDbResult<bool> {
         let node_id = runtime_node_id(ContextCollection::Retired, event_id)?;
         let exists = sqlx::query_scalar::<_, i64>(
-            "SELECT EXISTS(SELECT 1 FROM contextdb_resolved_nodes WHERE context_id = ? AND node_id = ? AND parent_id = ?)",
+            "SELECT EXISTS(SELECT 1 FROM contextdb_nodes WHERE context_id = ? AND node_id = ? AND parent_id = ?)",
         )
         .bind(context_id)
         .bind(&node_id)
@@ -913,7 +864,7 @@ impl ContextDbRuntimeAdapter {
     ) -> ContextDbResult<Option<crate::context_state::FrameRetirement>> {
         let node_id = runtime_node_id(ContextCollection::Retiring, frame_id)?;
         let body_sexpr: Option<String> = sqlx::query_scalar(
-            "SELECT body_sexpr FROM contextdb_resolved_nodes WHERE context_id = ? AND node_id = ? AND parent_id = ?",
+            "SELECT body_sexpr FROM contextdb_nodes WHERE context_id = ? AND node_id = ? AND parent_id = ?",
         )
         .bind(context_id)
         .bind(&node_id)
@@ -951,7 +902,7 @@ impl ContextDbRuntimeAdapter {
         let sizes = if let Some((after_order_key, after_node_id)) = after_cursor {
             sqlx::query_as::<_, (i64, String, i64)>(
                 r#"SELECT order_key, node_id, COALESCE(octet_length(body_sexpr), 0)
-                   FROM contextdb_resolved_nodes
+                   FROM contextdb_nodes
                    WHERE context_id = ? AND parent_id = ?
                      AND (order_key, node_id) > (?, ?)
                    ORDER BY order_key ASC, node_id ASC
@@ -967,7 +918,7 @@ impl ContextDbRuntimeAdapter {
         } else {
             sqlx::query_as::<_, (i64, String, i64)>(
                 r#"SELECT order_key, node_id, COALESCE(octet_length(body_sexpr), 0)
-                   FROM contextdb_resolved_nodes
+                   FROM contextdb_nodes
                    WHERE context_id = ? AND parent_id = ?
                    ORDER BY order_key ASC, node_id ASC
                    LIMIT ?"#,
@@ -1000,7 +951,7 @@ impl ContextDbRuntimeAdapter {
         let rows = if let Some((after_order_key, after_node_id)) = after_cursor {
             sqlx::query_as::<_, (i64, String, String)>(
                 r#"SELECT order_key, node_id, body_sexpr
-                   FROM contextdb_resolved_nodes
+                   FROM contextdb_nodes
                    WHERE context_id = ? AND parent_id = ?
                      AND (order_key, node_id) > (?, ?)
                      AND (order_key, node_id) <= (?, ?)
@@ -1017,7 +968,7 @@ impl ContextDbRuntimeAdapter {
         } else {
             sqlx::query_as::<_, (i64, String, String)>(
                 r#"SELECT order_key, node_id, body_sexpr
-                   FROM contextdb_resolved_nodes
+                   FROM contextdb_nodes
                    WHERE context_id = ? AND parent_id = ?
                      AND (order_key, node_id) <= (?, ?)
                    ORDER BY order_key ASC, node_id ASC"#,
@@ -1188,7 +1139,7 @@ impl ContextDbRuntimeAdapter {
                                   OR parent_id IN (SELECT value FROM json_each(?))
                            THEN content_hash ELSE NULL END AS content_hash,
                       subtree_hash
-               FROM contextdb_resolved_nodes
+               FROM contextdb_nodes
                WHERE context_id = ?
                  AND (node_id IN (SELECT value FROM json_each(?))
                       OR parent_id = ?
@@ -2827,9 +2778,13 @@ pub(crate) fn decode_retired_event_id(body_sexpr: &str) -> ContextDbResult<Strin
     Ok(event_id)
 }
 
-pub(crate) fn runtime_snapshot_sql(table_prefix: &str) -> ContextDbResult<String> {
+async fn load_runtime_snapshot_from_tables_in_transaction(
+    transaction: &mut sqlx::Transaction<'_, Sqlite>,
+    table_prefix: &str,
+    context_id: &str,
+) -> ContextDbResult<Option<RuntimeContextSnapshot>> {
     let (contexts_table, nodes_table) = match table_prefix {
-        "contextdb_" => ("contextdb_contexts", "contextdb_resolved_nodes"),
+        "contextdb_" => ("contextdb_contexts", "contextdb_nodes"),
         "experimental_contextdb_" => (
             "experimental_contextdb_contexts",
             "experimental_contextdb_nodes",
@@ -2840,29 +2795,21 @@ pub(crate) fn runtime_snapshot_sql(table_prefix: &str) -> ContextDbResult<String
             )));
         }
     };
-    Ok(format!(
+    let rows = sqlx::query(&format!(
         r#"SELECT context.context_id, context.revision AS context_revision,
                   context.root_node_id, context.root_hash,
                   node.node_id, node.parent_id, node.order_key,
                   node.owner_domain, node.node_revision, node.body_sexpr,
                   node.content_hash, node.subtree_hash
            FROM {contexts_table} context
-           LEFT JOIN (SELECT * FROM {nodes_table} WHERE context_id=?1) node
+           LEFT JOIN {nodes_table} node
              ON node.context_id = context.context_id
-           WHERE context.context_id = ?1
+           WHERE context.context_id = ?
            ORDER BY node.parent_id, node.order_key, node.node_id"#
     ))
-}
-
-async fn load_runtime_snapshot_from_tables_in_transaction(
-    transaction: &mut sqlx::Transaction<'_, Sqlite>,
-    table_prefix: &str,
-    context_id: &str,
-) -> ContextDbResult<Option<RuntimeContextSnapshot>> {
-    let rows = sqlx::query(&runtime_snapshot_sql(table_prefix)?)
-        .bind(context_id)
-        .fetch_all(&mut **transaction)
-        .await?;
+    .bind(context_id)
+    .fetch_all(&mut **transaction)
+    .await?;
     let Some(first) = rows.first() else {
         return Ok(None);
     };

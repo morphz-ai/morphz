@@ -9,11 +9,6 @@ pub mod protocol;
 mod quiescence;
 mod read_barrier;
 pub mod recovery;
-const FORK_MIGRATIONS: [&str; 2] = [
-    "20261214_01_cognitive_snapshots",
-    "20261214_02_cognitive_branches",
-];
-
 mod replica;
 mod timing;
 pub(crate) use timing::{observe_attempt, Record as OperationTimingRecord};
@@ -450,10 +445,7 @@ impl RemoteRuntimeStore {
             let has_batch2 = replica
                 .has_migration(crate::memory::sqlite::BATCH2_CONTEXTDB_MIGRATION)
                 .await?;
-            let fork_upgrade = remote_schema == replica.before_fork_schema
-                && !replica.has_migration(FORK_MIGRATIONS[0]).await?
-                && !replica.has_migration(FORK_MIGRATIONS[1]).await?;
-            if has_lanes && has_custom && has_batch2 && !fork_upgrade {
+            if has_lanes && has_custom && has_batch2 {
                 return Err(
                     "remote RuntimeStore schema mismatch; explicit migration required".into(),
                 );
@@ -466,11 +458,6 @@ impl RemoteRuntimeStore {
                 return Err("remote RuntimeStore ownership or revision changed".into());
             }
             replica.install_journal().await?;
-            for version in FORK_MIGRATIONS {
-                if !replica.has_migration(version).await? {
-                    replica.record_migration(version).await?;
-                }
-            }
             if !has_lanes {
                 crate::memory::lanes::migrate_session_lane_payloads_sqlite(replica.pool()).await?;
             }

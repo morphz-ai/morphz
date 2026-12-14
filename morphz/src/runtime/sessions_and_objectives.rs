@@ -129,17 +129,6 @@ impl MorphzRuntime {
         id: &str,
         mut update: SessionUpdate,
     ) -> Result<Option<SessionRecord>, RuntimeError> {
-        if update.title.is_some()
-            || update.model_alias.is_some()
-            || update.reasoning_effort.is_some()
-            || update.permission_mode.is_some()
-            || update.sandbox_mode.is_some()
-            || update.context_sharing.is_some()
-            || update.default_target_id.is_some()
-            || update.status == Some(crate::memory::SessionStatus::Active)
-        {
-            crate::memory::cognitive_branch::reject_external(&[id])?;
-        }
         if matches!(
             update.permission_mode,
             Some(Some(crate::permission::PermissionMode::Custom))
@@ -190,7 +179,6 @@ impl MorphzRuntime {
         id: &str,
         sharing: SessionContextSharing,
     ) -> Result<Option<SessionRecord>, RuntimeError> {
-        crate::memory::cognitive_branch::reject_external(&[id])?;
         self.inner
             .store
             .set_session_context_sharing(id, sharing)
@@ -209,12 +197,6 @@ impl MorphzRuntime {
         &self,
         delegation: NewDelegation,
     ) -> Result<DelegationRecord, RuntimeError> {
-        crate::memory::cognitive_branch::reject_external(&[
-            &delegation.parent_context_id,
-            &delegation.parent_session_id,
-            &delegation.child_context_id,
-            &delegation.child_session_id,
-        ])?;
         self.inner.store.create_delegation(delegation).await
     }
 
@@ -272,11 +254,6 @@ impl MorphzRuntime {
         mut objective: NewObjective,
         events: Vec<Event>,
     ) -> Result<ObjectiveRecord, RuntimeError> {
-        crate::memory::cognitive_branch::reject_external(&[
-            &objective.context_id,
-            &objective.delivery_session_id,
-            &objective.coordinator_session_id,
-        ])?;
         let session = self.get_session(&objective.coordinator_session_id).await?;
         let selection = self
             .validate_task_model_selection(
@@ -1291,20 +1268,6 @@ impl MorphzRuntime {
     }
 
     pub async fn publish(&self, event: Event) -> Result<(), RuntimeError> {
-        for key in [
-            "context_id",
-            "session_id",
-            "target_session_id",
-            "parent_session_id",
-            "source_session_id",
-            "parent_context_id",
-            "child_context_id",
-            "child_session_id",
-        ] {
-            if let Some(id) = event.payload.get(key).and_then(|v| v.as_str()) {
-                crate::memory::cognitive_branch::reject_external(&[id])?;
-            }
-        }
         self.inner.bus.publish(event).await
     }
 

@@ -760,7 +760,6 @@ impl ProtocolClient {
             attempt += 1;
             let mut retry_after = None;
             let request = self.authorize_request(protocol, self.http.post(&endpoint), &body);
-            crate::llm::audit_fork_send(model, &body).await?;
             let send_result =
                 match tokio::time::timeout(self.stream_idle_timeout, request.json(&body).send())
                     .await
@@ -836,9 +835,7 @@ impl ProtocolClient {
                     delay
                 }
                 Err(failure)
-                    if failure.kind.is_provider_transient()
-                        && attempt < self.max_retries
-                        && !crate::llm::is_fork_request() =>
+                    if failure.kind.is_provider_transient() && attempt < self.max_retries =>
                 {
                     tracing::warn!(
                         protocol = protocol.as_str(),
@@ -915,7 +912,6 @@ impl ProtocolClient {
             let mut retry_after = None;
             let request =
                 self.authorize_request(protocol, self.http.post(&endpoint), &streaming_body);
-            crate::llm::audit_fork_send(model, &streaming_body).await?;
             let send_result = match tokio::time::timeout(
                 self.first_byte_timeout,
                 request.json(&streaming_body).send(),
@@ -980,9 +976,7 @@ impl ProtocolClient {
                     delay
                 }
                 Err(failure)
-                    if failure.kind.is_provider_transient()
-                        && attempt < self.max_retries
-                        && !crate::llm::is_fork_request() =>
+                    if failure.kind.is_provider_transient() && attempt < self.max_retries =>
                 {
                     tracing::warn!(
                         protocol = protocol.as_str(),

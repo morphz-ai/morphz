@@ -67,7 +67,6 @@ impl SessionHandle {
             Box::pin(async { Ok(()) })
         });
         let subscriptions = [
-            "runtime/cognitive_branch_committed",
             "runtime/model_attempt_state",
             "runtime/model_usage",
             "chat/user_message",

@@ -21,7 +21,6 @@ pub(super) async fn execution_job_mutation_failure(
 pub(super) fn validate_new_execution_job(
     job: &NewExecutionJob,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    crate::memory::cognitive_branch::reject_external(&[&job.context_id, &job.session_id])?;
     for (field, value) in [
         ("id", job.id.as_str()),
         ("activation_id", job.activation_id.as_str()),
@@ -821,10 +820,6 @@ impl ExecutionJobStore for SqliteStore {
         let Some(current) = self.get_execution_job(id).await? else {
             return Ok(ExecutionJobMutation::NotFound);
         };
-        crate::memory::cognitive_branch::reject_external(&[
-            &current.context_id,
-            &current.session_id,
-        ])?;
         if current.revision != expected_revision {
             return Ok(ExecutionJobMutation::Conflict { current });
         }

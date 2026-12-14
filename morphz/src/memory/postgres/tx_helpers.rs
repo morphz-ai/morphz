@@ -409,7 +409,6 @@ pub(in crate::memory::postgres) async fn append_event_with_sequence_in_tx(
     .fetch_optional(&mut **tx)
     .await?;
     if let Some(sequence) = inserted_sequence {
-        crate::memory::cognitive_branch::postgres::execution_fact(tx, event).await?;
         project_session_timeline_in_tx(tx, event, sequence).await?;
         if let Some(context_id) = context_id {
             project_attention_acknowledgement_in_tx(
@@ -461,7 +460,7 @@ pub(in crate::memory::postgres) async fn append_event_in_tx(
     Ok(append_event_with_sequence_in_tx(tx, event).await?.inserted)
 }
 
-pub(crate) async fn upsert_recall_document_in_tx(
+pub(in crate::memory::postgres) async fn upsert_recall_document_in_tx(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     document: &RecallDocument,
 ) -> Result<(), StoreError> {
@@ -579,10 +578,6 @@ pub(in crate::memory::postgres) async fn mutate_session_projection_in_tx(
     mutation: &SessionProjectionMutation,
 ) -> Result<(), StoreError> {
     for event_id in &mutation.retired_event_ids {
-        let physical = crate::orchestrator::context::ContextEngine::physical_branch_reference(
-            context_id, event_id,
-        )?;
-        let event_id = physical.as_str();
         sqlx::query("DELETE FROM session_projections WHERE event_id = $1 AND context_id = $2")
             .bind(event_id)
             .bind(context_id)
@@ -593,10 +588,6 @@ pub(in crate::memory::postgres) async fn mutate_session_projection_in_tx(
         }
     }
     for event_id in &mutation.restored_event_ids {
-        let physical = crate::orchestrator::context::ContextEngine::physical_branch_reference(
-            context_id, event_id,
-        )?;
-        let event_id = physical.as_str();
         if let Some(event) = stored_event_in_tx(tx, event_id, context_id).await? {
             project_observation_in_tx(tx, &event).await?;
             enqueue_event_recall_in_tx(tx, &event, context_id, false).await?;

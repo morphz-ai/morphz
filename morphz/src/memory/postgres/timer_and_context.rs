@@ -216,150 +216,6 @@ impl TimerStore for PostgresStore {
 
 #[async_trait::async_trait]
 impl ContextStore for PostgresStore {
-    async fn cognitive_capture_head(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-    ) -> Result<crate::context_store::ContextStateHead, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_snapshot::postgres::head(&self.pool, scope).await
-    }
-    async fn commit_cognitive_snapshot(
-        &self,
-        prepared: &crate::memory::cognitive_snapshot::Prepared,
-    ) -> Result<crate::memory::cognitive_snapshot::Snapshot, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_snapshot::postgres::capture(&self.pool, prepared).await
-    }
-    async fn read_cognitive_snapshot(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        id: &str,
-    ) -> Result<crate::memory::cognitive_snapshot::Snapshot, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_snapshot::postgres::get(&self.pool, scope, id).await
-    }
-    async fn list_cognitive_snapshot(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        page: &crate::memory::cognitive_snapshot::Directory,
-    ) -> Result<crate::memory::cognitive_snapshot::Page, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_snapshot::postgres::list(&self.pool, scope, page).await
-    }
-    async fn release_cognitive_snapshot(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        id: &str,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::cognitive_snapshot::postgres::release(&self.pool, scope, id).await
-    }
-
-    async fn existing_cognitive_capture(
-        &self,
-        capture: &crate::memory::cognitive_snapshot::Capture,
-    ) -> Result<
-        Option<crate::memory::cognitive_snapshot::Receipt>,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        crate::memory::cognitive_snapshot::postgres::existing(&self.pool, capture).await
-    }
-
-    async fn commission_cognitive_branch(
-        &self,
-        request: &crate::memory::cognitive_branch::Commission,
-    ) -> Result<crate::memory::cognitive_branch::Handoff, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_branch::postgres::commission(&self.pool, request).await
-    }
-    async fn cognitive_branch_policy(
-        &self,
-        context_id: &str,
-    ) -> Result<
-        Option<crate::memory::cognitive_branch::BranchPolicy>,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        crate::memory::cognitive_branch::postgres::policy(&self.pool, context_id).await
-    }
-
-    async fn cognitive_branch_materials(
-        &self,
-        context_id: &str,
-        ids: &[String],
-    ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::cognitive_branch::postgres::materials(&self.pool, context_id, ids).await
-    }
-
-    async fn register_fork_project(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        project: &crate::memory::fork_workspace::YaoProject,
-    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::fork_workspace::postgres::register(&self.pool, scope, project).await
-    }
-    async fn revoke_fork_project(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        handle: &str,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::fork_workspace::postgres::revoke(&self.pool, scope, handle).await
-    }
-    async fn operate_fork_workspace(
-        &self,
-        call: &crate::memory::fork_workspace::WorkspaceCall,
-    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::fork_workspace::postgres::operate(&self.pool, call).await
-    }
-
-    async fn seed_delegated_context(
-        &self,
-        request: &crate::memory::cognitive_branch::DelegationSeed,
-    ) -> Result<crate::context_store::ContextStateHead, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_branch::postgres::seed(&self.pool, request).await
-    }
-
-    async fn audit_cognitive_branch(
-        &self,
-        scope: &crate::memory::cognitive_snapshot::Scope,
-        request: &crate::memory::cognitive_branch::AuditRequest,
-    ) -> Result<crate::memory::cognitive_branch::AuditPage, Box<dyn std::error::Error + Send + Sync>>
-    {
-        crate::memory::cognitive_branch::postgres::audit(&self.pool, scope, request).await
-    }
-
-    async fn end_branch_retention(
-        &self,
-        request: &crate::memory::cognitive_branch::EndRetention,
-    ) -> Result<
-        crate::memory::cognitive_branch::RetentionReceipt,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        crate::memory::cognitive_branch::postgres::collect_branch(&self.pool, request).await
-    }
-
-    async fn page_branch_recall(
-        &self,
-        request: &crate::memory::RecallDocumentSearchRequest,
-        seek: Option<&crate::memory::cognitive_branch::BranchSeek>,
-    ) -> Result<
-        crate::memory::cognitive_branch::BranchMatches,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        crate::memory::fork_recall::postgres::branch_page(&self.pool, request, seek).await
-    }
-
-    async fn cognitive_dispatch_pending(
-        &self,
-        ctx: &str,
-        session: &str,
-        activation: &str,
-    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::cognitive_branch::postgres::pending_dispatch(
-            &self.pool, ctx, session, activation,
-        )
-        .await
-    }
-
     async fn get_context_state(
         &self,
         context_id: &str,
@@ -404,45 +260,32 @@ impl ContextStore for PostgresStore {
             .collect())
     }
 
-    async fn next_mind_transaction(
+    async fn get_latest_context_snapshot(
         &self,
         context_id: &str,
-        after: u64,
-        through: u64,
-    ) -> Result<Option<crate::event::Event>, Box<dyn std::error::Error + Send + Sync>> {
-        crate::memory::mind_replay::postgres_step(&self.pool, context_id, after, through).await
-    }
-
-    async fn get_context_snapshot_at_or_before(
-        &self,
-        context_id: &str,
-        revision: u64,
     ) -> Result<Option<MindSnapshotRecord>, StoreError> {
         let row = sqlx::query(
             r#"SELECT id, context_id, revision, state_json, state_hash,
                       head_event_id, created_at
-               FROM mind_snapshots WHERE context_id = $1 AND revision <= $2
+               FROM mind_snapshots WHERE context_id = $1
                ORDER BY revision DESC LIMIT 1"#,
         )
         .bind(context_id)
-        .bind(i64::try_from(revision)?)
         .fetch_optional(&self.pool)
         .await?;
-        let record = row
-            .map(|row| -> Result<MindSnapshotRecord, StoreError> {
-                Ok(MindSnapshotRecord {
-                    id: row.get("id"),
-                    context_id: row.get("context_id"),
-                    revision: u64::try_from(row.get::<i64, _>("revision"))
-                        .map_err(|_| "Context Snapshot revision 不能为负数")?,
-                    state: row.get("state_json"),
-                    state_hash: row.get("state_hash"),
-                    head_event_id: row.get("head_event_id"),
-                    created_at: parse_time(&row.get::<String, _>("created_at"))?,
-                })
+        row.map(|row| {
+            Ok(MindSnapshotRecord {
+                id: row.get("id"),
+                context_id: row.get("context_id"),
+                revision: u64::try_from(row.get::<i64, _>("revision"))
+                    .map_err(|_| "Context Snapshot revision 不能为负数")?,
+                state: row.get("state_json"),
+                state_hash: row.get("state_hash"),
+                head_event_id: row.get("head_event_id"),
+                created_at: parse_time(&row.get::<String, _>("created_at"))?,
             })
-            .transpose()?;
-        Ok(crate::context_db_fork::postgres::expand(&self.pool, record).await?)
+        })
+        .transpose()
     }
 
     async fn initialize_context_state(
@@ -591,14 +434,6 @@ impl PostgresStore {
         let now = now_text();
         let now_instant = parse_time(&now)?;
         let mut tx = self.pool.begin().await?;
-        if mutation_plan.context_id.starts_with("fork-ctx-") {
-            crate::memory::cognitive_branch::postgres::authorized(
-                &mut tx,
-                &mutation_plan.context_id,
-            )
-            .await?
-            .ok_or("Branch unavailable")?;
-        }
         let committed_head = match self
             .context_db
             .apply_mutation_plan_in_transaction(
@@ -652,27 +487,11 @@ impl PostgresStore {
         append_event_in_tx(&mut tx, event).await?;
         mutate_session_projection_in_tx(&mut tx, &mutation_plan.context_id, session_projection)
             .await?;
-        if !recall_documents.is_empty()
-            && crate::context_db_fork::postgres::is_fork(&mut tx, &mutation_plan.context_id).await?
-        {
-            crate::memory::fork_recall::postgres::detach(
-                &mut tx,
-                &mutation_plan.context_id,
-                recall_documents,
-            )
-            .await?;
-        } else {
-            for document in recall_documents {
-                enqueue_recall_document_in_tx(&mut tx, document).await?;
-            }
+        for document in recall_documents {
+            enqueue_recall_document_in_tx(&mut tx, document).await?;
         }
         if requires_snapshot(event, mutation_plan.next_revision) {
-            let state_json = crate::context_db_fork::postgres::checkpoint(
-                &mut tx,
-                &mutation_plan.context_id,
-                next_state,
-            )
-            .await?;
+            let state_json = serde_json::to_value(next_state)?;
             insert_snapshot_in_tx(
                 &mut tx,
                 &mutation_plan.context_id,

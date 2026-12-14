@@ -1481,7 +1481,6 @@ impl ExecutionApprovalStore for PostgresStore {
             return Ok(ExecutionApprovalMutation::NotFound);
         };
         let job = execution_job_from_row(&job_row)?;
-        crate::memory::cognitive_branch::reject_external(&[&job.context_id, &job.session_id])?;
         let approval = approval_from_row(&approval_row)?;
         validate_persisted_authority(&approval)?;
         let grant_id = approval.grant_id.clone();

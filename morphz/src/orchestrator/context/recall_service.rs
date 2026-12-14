@@ -142,7 +142,7 @@ impl ContextEngine {
                 ..Default::default()
             },
             None => QueryFilter {
-                event_id: Some(Self::physical_branch_reference(context_id, event_id)?),
+                event_id: Some(event_id.to_string()),
                 context_id: Some(context_id.to_string()),
                 through_sequence,
                 event_visibility_snapshot,
@@ -150,9 +150,7 @@ impl ContextEngine {
                 ..Default::default()
             },
         };
-        let mut events = self.store.query(filter).await?;
-        self.hydrate_branch_events(context_id, &mut events).await?;
-        let event = events.into_iter().next();
+        let event = self.store.query(filter).await?.into_iter().next();
         if by_reference.is_some() && event.as_ref().is_some_and(|event| !is_observation(event)) {
             return Err(format!(
                 "Context short reference '{event_id}' does not identify a visible observation; control-plane Events must not be guessed"
@@ -163,7 +161,7 @@ impl ContextEngine {
     }
 
     pub fn event_reference(&self, event: &Event) -> String {
-        if !is_observation(event) || event.topic == "context/fork_observation" {
+        if !is_observation(event) {
             return event.id.clone();
         }
         event
@@ -189,7 +187,6 @@ impl ContextEngine {
         &self,
         context_id: &str,
     ) -> Result<FrameRecallGraphSource, DynError> {
-        self.authorize_branch(context_id).await?;
         let Some(store) = &self.context_store else {
             return Ok(FrameRecallGraphSource::Mind(
                 self.load_current_mind_arc(context_id, None).await?,
@@ -240,21 +237,17 @@ impl ContextEngine {
         physical_ids.sort();
         physical_ids.dedup();
         if !physical_ids.is_empty() {
-            let mut events = self
+            let events = self
                 .store
                 .query(QueryFilter {
                     context_id: Some(context_id.to_string()),
-                    event_ids: physical_ids
-                        .iter()
-                        .map(|id| Self::physical_branch_reference(context_id, id))
-                        .collect::<Result<Vec<_>, _>>()?,
+                    event_ids: physical_ids.clone(),
                     through_sequence,
                     event_visibility_snapshot: event_visibility_snapshot.map(str::to_string),
                     top_k: Some(physical_ids.len()),
                     ..Default::default()
                 })
                 .await?;
-            self.hydrate_branch_events(context_id, &mut events).await?;
             for event in events {
                 resolved.insert(event.id.clone(), event);
             }
@@ -677,29 +670,7 @@ impl ContextEngine {
             // corrupt row.
             let _ = self.load_current_mind(context_id, Some(&events)).await?;
             let full_replay_started = std::time::Instant::now();
-            let genesis = if let Some(seed) = events.iter().find(|event| {
-                event.event_type == TYPE_CONTEXT_SEED
-                    && event.topic == "runtime/context_seeded"
-                    && event.actor == "System-ContextSeed"
-                    && (event.payload.contains_key("shared_base")
-                        || event.payload.get("projection").and_then(|v| v.as_str())
-                            == Some("cognitive_fork"))
-            }) {
-                let record = projection_store
-                    .get_context_snapshot_at_or_before(context_id, 0)
-                    .await?
-                    .ok_or("Shared seed checkpoint unavailable")?;
-                if record.revision != 0
-                    || record.context_id != context_id
-                    || record.head_event_id != seed.id
-                {
-                    return Err("Shared seed identity mismatch".into());
-                }
-                Some((seed.id.clone(), serde_json::from_value(record.state)?))
-            } else {
-                None
-            };
-            let replayed_state = super::replay_and_focus::replay_with_genesis(&events, genesis)?;
+            let replayed_state = load_mind_from_events(&events)?;
             let full_replay_micros = full_replay_started.elapsed().as_micros() as u64;
             let replayed_state_hash = mind_state_hash(&replayed_state)?;
             let projection_validation_started = std::time::Instant::now();
@@ -1065,7 +1036,6 @@ impl ContextEngine {
                     context_id: Some(context_id.to_string()),
                     topics: vec![
                         "context/projected_observation".into(),
-                        "context/fork_observation".into(),
                         "session/io_output".into(),
                         "session/io_state".into(),
                     ],
@@ -1073,7 +1043,6 @@ impl ContextEngine {
                 })
                 .await?,
         );
-        self.hydrate_branch_events(context_id, &mut events).await?;
         events.sort_by_key(|event| event.sequence);
         Ok(events)
     }
@@ -1293,9 +1262,8 @@ impl ContextEngine {
                 .resolve(&message.format, message.content.encoding(), "registered")
                 .ok()
         });
-        let (preview, truncated) = if event.topic == "context/fork_observation"
-            || (event.event_type != TYPE_TOOL_OUTPUT
-                && crate::session_io::event_message(event).is_some())
+        let (preview, truncated) = if event.event_type != TYPE_TOOL_OUTPUT
+            && crate::session_io::event_message(event).is_some()
         {
             // Typed input/delivery content has its own structural projection
             // and paging contract; never turn its value into sliced JSON.
@@ -1427,7 +1395,6 @@ impl ContextRecallService for ContextEngine {
         &self,
         request: RecallSearchRequest,
     ) -> Result<RecallSearchPage, DynError> {
-        self.authorize_branch(&request.context_id).await?;
         let query = request.query.trim().to_string();
         if query.is_empty() && request.start_time.is_none() && request.end_time.is_none() {
             return Err("Recall search requires a query or time range".into());
@@ -1479,15 +1446,7 @@ impl ContextRecallService for ContextEngine {
             .map(String::as_str)
             .collect::<HashSet<_>>();
         let mut before_sequence = None;
-        let branch_lexical = request.context_id.starts_with("fork-ctx-")
-            && !normalized_query.is_empty()
-            && request.start_time.is_none()
-            && request.end_time.is_none();
-        let mut branch_cursor = None;
-        if branch_lexical && through_sequence.is_none() {
-            through_sequence = Some(self.store.event_tail_checkpoint().await?.sequence);
-        }
-        if let Some(cursor) = request.cursor.as_deref().filter(|_| !branch_lexical) {
+        if let Some(cursor) = request.cursor.as_deref() {
             let cursor = self.decode_recall_search_cursor(cursor)?;
             if cursor.context_id != request.context_id
                 || cursor.normalized_query != normalized_query
@@ -1538,7 +1497,7 @@ impl ContextRecallService for ContextEngine {
             || request.cursor.is_some()
             || normalized_query.is_empty();
         let matches = if normalized_query.is_empty() {
-            let mut events = self
+            let events = self
                 .store
                 .query(QueryFilter {
                     context_id: Some(request.context_id.clone()),
@@ -1547,12 +1506,8 @@ impl ContextRecallService for ContextEngine {
                     before_sequence,
                     through_sequence,
                     event_visibility_snapshot: event_visibility_snapshot.clone(),
-                    excluded_event_ids: excluded_event_ids
-                        .iter()
-                        .map(|id| Self::physical_branch_reference(&request.context_id, id))
-                        .collect::<Result<Vec<_>, _>>()?,
+                    excluded_event_ids: excluded_event_ids.clone(),
                     topics: vec![
-                        "context/fork_observation".to_string(),
                         "chat/user_message".to_string(),
                         "chat/reply".to_string(),
                         "chat/tool_output".to_string(),
@@ -1566,8 +1521,6 @@ impl ContextRecallService for ContextEngine {
                     latest_k: Some(limit),
                     ..Default::default()
                 })
-                .await?;
-            self.hydrate_branch_events(&request.context_id, &mut events)
                 .await?;
             events
                 .into_iter()
@@ -1588,55 +1541,6 @@ impl ContextRecallService for ContextEngine {
                     }
                 })
                 .collect()
-        } else if branch_lexical {
-            use crate::memory::cognitive_branch::BranchSeek;
-            const DOMAIN: &[u8] = b"morphz/recall-cursor/branch/v1";
-            let seek = request
-                .cursor
-                .as_deref()
-                .map(|token| -> Result<BranchSeek, DynError> {
-                    if token.len() > 16384 {
-                        return Err("Branch cursor too long".into());
-                    }
-                    let (payload, signature) =
-                        token.split_once('.').ok_or("Invalid branch cursor")?;
-                    let payload = hex_decode(payload)?;
-                    if hex_decode(signature)?.as_slice()
-                        != recall_cursor_integrity(DOMAIN, &payload).as_slice()
-                    {
-                        return Err("Invalid branch cursor".into());
-                    }
-                    Ok(serde_json::from_slice(&payload)?)
-                })
-                .transpose()?;
-            let page = self
-                .snapshot_store()?
-                .page_branch_recall(
-                    &RecallDocumentSearchRequest {
-                        context_id: request.context_id.clone(),
-                        normalized_query: Some(normalized_query.clone()),
-                        start_time: None,
-                        end_time: None,
-                        through_sequence,
-                        through_mind_version,
-                        before_sequence: None,
-                        event_visibility_snapshot: event_visibility_snapshot.clone(),
-                        excluded_event_ids: excluded_event_ids.clone(),
-                        excluded_frame_ids: excluded_frame_ids.clone(),
-                        limit,
-                    },
-                    seek.as_ref(),
-                )
-                .await?;
-            if let Some(next) = page.next {
-                let payload = serde_json::to_vec(&next)?;
-                branch_cursor = Some(format!(
-                    "{}.{}",
-                    hex_encode(&payload),
-                    hex_encode(&recall_cursor_integrity(DOMAIN, &payload))
-                ));
-            }
-            page.hits
         } else if let Some(store) = &self.recall_projection_store {
             store
                 .query_recall_documents(RecallDocumentSearchRequest {
@@ -1697,9 +1601,7 @@ impl ContextRecallService for ContextEngine {
             matches.sort_by_key(|hit| std::cmp::Reverse(hit.updated_sequence));
             matches
         };
-        let next_cursor = if branch_lexical {
-            branch_cursor
-        } else if chronological && matches.len() == limit {
+        let next_cursor = if chronological && matches.len() == limit {
             matches
                 .last()
                 .map(|hit| hit.updated_sequence)
@@ -1729,22 +1631,20 @@ impl ContextRecallService for ContextEngine {
         let event_references = if event_ids.is_empty() {
             BTreeMap::new()
         } else {
-            self.resolve_recall_events_batch(
-                &request.context_id,
-                &event_ids,
-                through_sequence,
-                request
-                    .view_manifest
-                    .as_ref()
-                    .and_then(|v| v.event_visibility_snapshot.as_deref()),
-            )
-            .await?
-            .into_values()
-            .map(|event| {
-                let reference = self.event_reference(&event);
-                (event.id, reference)
-            })
-            .collect()
+            self.store
+                .query(QueryFilter {
+                    context_id: Some(request.context_id.clone()),
+                    event_ids: event_ids.clone(),
+                    top_k: Some(event_ids.len()),
+                    ..Default::default()
+                })
+                .await?
+                .into_iter()
+                .map(|event| {
+                    let reference = self.event_reference(&event);
+                    (event.id, reference)
+                })
+                .collect()
         };
         Ok(RecallSearchPage {
             context_id: request.context_id,

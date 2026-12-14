@@ -358,7 +358,7 @@ impl SessionProjectionStore for PostgresStore {
             builder.push("FALSE");
         }
         builder.push(") ORDER BY projection.event_sequence ASC");
-        let mut events = builder
+        builder
             .build()
             .fetch_all(&self.pool)
             .await?
@@ -375,10 +375,7 @@ impl SessionProjectionStore for PostgresStore {
                     payload: serde_json::from_value(payload)?,
                 })
             })
-            .collect::<Result<Vec<_>, Box<dyn std::error::Error + Send + Sync>>>()?;
-        crate::memory::cognitive_branch::postgres::expand_projections(&self.pool, &mut events)
-            .await?;
-        Ok(events)
+            .collect()
     }
 
     async fn read_context_encoding_state_snapshot(
@@ -432,7 +429,7 @@ impl SessionProjectionStore for PostgresStore {
                                  'subtree_hash', node.subtree_hash
                                ) ORDER BY node.parent_id, node.order_key, node.node_id
                              )
-                             FROM contextdb_resolved_nodes node
+                             FROM contextdb_nodes node
                              WHERE node.context_id = context_db.context_id),
                             '[]'::jsonb
                           )
@@ -591,8 +588,6 @@ impl SessionProjectionStore for PostgresStore {
                 "ContextStore encoding state snapshot omitted a non-matching state payload".into(),
             );
         }
-        crate::memory::cognitive_branch::postgres::expand_projections(&self.pool, &mut events)
-            .await?;
         Ok(ContextEncodingStateSnapshot {
             context_state_head,
             context_state,

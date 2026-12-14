@@ -652,23 +652,6 @@ impl MorphzRuntimeBuilder {
         ));
         for tool in self.extra_tools {
             let tool = tool.bind_runtime_permissions(&permissions).unwrap_or(tool);
-            // These names carry authority in the isolated execution allowlist,
-            // or create that authority. Never let an extension supply their
-            // implementation or advertise a different tool under a trusted ID.
-            let reserved = |name: &str| {
-                matches!(
-                    name,
-                    "recall"
-                        | "context_tx"
-                        | "context_snapshot"
-                        | "delegate"
-                        | "fork_workspace"
-                        | "no_reply"
-                )
-            };
-            if reserved(tool.name()) || reserved(&tool.definition().name) {
-                return Err("Host tool conflicts with a Runtime cognition capability".into());
-            }
             registry.register(tool);
         }
         // Register eval only after the complete default and extension Registry
@@ -1168,12 +1151,6 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
     } = dependencies;
     if config.orchestrator.context_transactions_enabled {
         registry.register(Arc::new(ContextTxTool::new(Arc::clone(context_engine))));
-        registry.register(Arc::new(crate::context_tools::ContextSnapshotTool(
-            Arc::clone(context_engine),
-        )));
-        registry.register(Arc::new(crate::context_tools::WorkspaceTool(Arc::clone(
-            context_engine,
-        ))));
     }
     registry.register(Arc::new(crate::steering::SteerTool {
         context: Arc::clone(context_engine),

@@ -212,10 +212,7 @@ impl TaskCosts {
         };
         if !matches!(
             e.topic.as_str(),
-            "chat/user_message"
-                | "runtime/model_usage"
-                | "runtime/model_attempt_state"
-                | "runtime/cognitive_branch_committed"
+            "chat/user_message" | "runtime/model_usage" | "runtime/model_attempt_state"
         ) {
             return;
         }
@@ -225,20 +222,6 @@ impl TaskCosts {
         };
         let ctx = field("context_id");
         let session = field("session_id");
-        if e.topic == "runtime/cognitive_branch_committed" {
-            if e.actor == "System-Delegation"
-                && in_scope(ctx, session, field("root_turn_id"))
-                && !field("delegation_id").is_empty()
-                && !field("child_root").is_empty()
-            {
-                self.include_root(
-                    field("child_context_id"),
-                    field("child_session_id"),
-                    field("child_root"),
-                );
-            }
-            return;
-        }
         if e.topic == "chat/user_message" {
             if e.actor == "System-Delegation"
                 && !field("delegation_id").is_empty()

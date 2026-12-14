@@ -677,7 +677,6 @@ impl ContextEngine {
                 ids
             })
             .unwrap_or_default();
-        self.hydrate_branch_events(context_id, &mut events).await?;
         let references = ContextReferences::from_events(&events);
         let metadata = observation_metadata(&events, &state);
         let active_principal_id = match activation_record {

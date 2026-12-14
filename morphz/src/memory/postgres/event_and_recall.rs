@@ -223,9 +223,7 @@ impl EventStore for PostgresStore {
             return Ok(());
         }
         let mut tx = self.pool.begin().await?;
-        for mut entry in entries {
-            crate::memory::cognitive_branch::postgres::pack_projection(&mut tx, &mut entry.event)
-                .await?;
+        for entry in &entries {
             append_event_in_tx(&mut tx, &entry.event).await?;
         }
         tx.commit().await?;
@@ -462,8 +460,6 @@ impl EventStore for PostgresStore {
         if latest_k.is_some() {
             events.reverse();
         }
-        crate::memory::cognitive_branch::postgres::expand_projections(&self.pool, &mut events)
-            .await?;
         Ok(events)
     }
 
@@ -1251,7 +1247,7 @@ impl RecallProjectionStore for PostgresStore {
             query.push_bind(i64::try_from(limit)?);
             query.build().fetch_all(&self.pool).await?
         };
-        let mut candidates = rows
+        let candidates = rows
             .into_iter()
             .map(|row| {
                 let searchable_text = row.get::<String, _>("searchable_text");
@@ -1281,22 +1277,6 @@ impl RecallProjectionStore for PostgresStore {
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
-        candidates.extend(
-            crate::memory::fork_recall::postgres::observations(
-                &self.pool, &request, &terms, phrase,
-            )
-            .await?,
-        );
-        candidates.extend(
-            crate::memory::fork_recall::postgres::search(
-                &self.pool,
-                &request,
-                &terms,
-                phrase,
-                normalized_query.unwrap_or_default(),
-            )
-            .await?,
-        );
         let mut matches = crate::memory::rank_recall_candidates(
             candidates,
             &terms,
@@ -1341,14 +1321,7 @@ impl RecallProjectionStore for PostgresStore {
             .bind(context_id)
             .execute(&mut *tx)
             .await?;
-        let fork = crate::context_db_fork::postgres::is_fork(&mut tx, context_id).await?;
         for document in documents {
-            if fork
-                && document.document_kind == RecallDocumentKind::Frame
-                && crate::memory::fork_recall::postgres::inherited(&mut tx, document).await?
-            {
-                continue;
-            }
             upsert_recall_document_in_tx(&mut tx, document).await?;
         }
         tx.commit().await?;
@@ -1376,8 +1349,7 @@ impl RecallProjectionStore for PostgresStore {
             context_id: context_id.to_string(),
             capability: postgres_recall_capability(&self.pool).await?,
             event_documents,
-            frame_documents: frame_documents
-                + crate::memory::fork_recall::postgres::count(&self.pool, context_id).await?,
+            frame_documents,
         })
     }
 

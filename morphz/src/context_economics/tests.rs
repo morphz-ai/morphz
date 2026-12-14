@@ -86,17 +86,6 @@ fn event(topic: &str, payload: serde_json::Value) -> Event {
     )
 }
 #[test]
-fn cognitive_fork_costs_accept_only_bound_child_root() {
-    let mut costs = TaskCosts::new("p", "s", "root");
-    costs.observe(&event("runtime/cognitive_branch_committed",json!({"context_id":"p","session_id":"s","root_turn_id":"root",
-        "child_context_id":"child","child_session_id":"trial","child_root":"task","delegation_id":"branch"})));
-    for root in ["task", "unrelated"] {
-        costs.observe(&event("runtime/model_usage",json!({"context_id":"child","session_id":"trial","root_turn_id":root,"attempt_id":root,"usage":usage(1200)})));
-    }
-    assert_eq!(costs.report().input, 1200);
-}
-
-#[test]
 fn exact_delegation_roots_retries_gaps_and_duplicate_usage() {
     let p = rates();
     let u = usage(1000);
