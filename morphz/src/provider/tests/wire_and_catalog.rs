@@ -756,6 +756,38 @@ fn structured_delta_cache_opt_in_emits_one_user_item_with_multiple_text_blocks()
         let rebase = send(marked.clone());
         assert_ne!(before["input"], rebase["input"]);
         assert_eq!(before["prompt_cache_key"], rebase["prompt_cache_key"]);
+        // A second mandatory seed part starts an independent user item.
+        // Growing observations stay with that part, evaluation stays last.
+        let mut long_seed = marked_parts.clone();
+        long_seed.parts[0].text = "(context (mind (frame (id old))".into();
+        long_seed.parts.insert(
+            1,
+            ModelTextPart {
+                text: ") (inbox))".into(),
+                cache_boundary_after: true,
+                cache_boundary_candidate_after: false,
+            },
+        );
+        let mut long = marked.clone();
+        long.content = serde_json::to_string(&long_seed).unwrap();
+        let continued = send(long.clone());
+        assert_eq!(continued["input"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            continued["input"][1]["content"].as_array().unwrap().len(),
+            2
+        );
+        assert_eq!(
+            continued["input"][2]["content"][0]["text"],
+            "next evaluation"
+        );
+        long_seed.parts.truncate(2);
+        long_seed.parts[1].text = ") (inbox new))".into();
+        long.content = serde_json::to_string(&long_seed).unwrap();
+        let fresh = send(long);
+        assert_eq!(fresh["input"].as_array().unwrap().len(), 2);
+        assert_eq!(fresh["input"][0], continued["input"][0]);
+        assert_ne!(fresh["input"][1], continued["input"][1]);
+        assert_eq!(fresh["prompt_cache_key"], continued["prompt_cache_key"]);
         marked_parts.prompt_cache_key = Some("morphz-delta-v1-scope-b".into());
         marked.content = serde_json::to_string(&marked_parts).unwrap();
         assert_ne!(send(marked)["prompt_cache_key"], rebase["prompt_cache_key"]);

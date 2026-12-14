@@ -1177,6 +1177,15 @@ pub(super) struct DeltaEvaluation {
     pub(super) mind: MindAdditions,
 }
 
+impl DeltaEvaluation {
+    pub(super) fn reports_pressure(&self, current: &str) -> bool {
+        self.forms.iter().any(|form| {
+            form_name(form) == Some("kernel")
+                && matches!(form.get_path(&["context-pressure", "level"]), Some(SExpr::Atom(level)) if level == current)
+        })
+    }
+}
+
 pub(super) fn current_evaluation_forms(
     seed: &Message,
     current: &Message,
@@ -1433,6 +1442,69 @@ impl WireThreadRows {
     }
 }
 
+// A rebase often retires early Inbox rows and appends just a few Mind
+// frames. Keep a complete run of older frames in its own Responses item.
+// Round the cut to a *frame* at a repeatable byte boundary: unlike cutting
+// at the last frame, the first item need not move on every write. This is
+// a transport hint only. Every remaining byte still goes in the second item.
+fn long_mind_seed(context: &SegmentedModelText) -> Option<(String, String)> {
+    const STRIDE: usize = 32 * 1024;
+    let [protocol, inbox, observations @ .., state_and_mind, tail] = context.parts.as_slice()
+    else {
+        return None;
+    };
+    if state_and_mind.text.len() < STRIDE
+        || !state_and_mind.cache_boundary_candidate_after
+        || state_and_mind.cache_boundary_after
+        || inbox.text != " (inbox"
+    {
+        return None;
+    }
+    // Parse only the serializer-owned section between Inbox and the dynamic
+    // tail. Never locate a section by matching text in a document or a tool result.
+    let middle = state_and_mind.text.strip_prefix(')')?;
+    let sections = crate::sexpr::parse(&format!("(sections{middle})")).ok()?;
+    let SExpr::List(ref fields) = sections else {
+        return None;
+    };
+    let [_, state, mind] = fields.as_slice() else {
+        return None;
+    };
+    if form_name(state) != Some("observation-state") || form_name(mind) != Some("mind") {
+        return None;
+    }
+    let SExpr::List(rows) = mind else { return None };
+    let rendered = format!(" {mind}");
+    let state_text = middle.strip_suffix(&rendered)?;
+    let mut end = " (mind".len();
+    let mut cut = 0;
+    for frame in rows
+        .iter()
+        .skip(1)
+        .take_while(|r| form_name(r) == Some("frame"))
+    {
+        let next = end + 1 + frame.to_string().len();
+        if next / STRIDE > end / STRIDE {
+            cut = next;
+        }
+        end = next;
+    }
+    if cut == 0 {
+        return None;
+    }
+    let mut first = protocol.text.clone();
+    first.push_str(&rendered[..cut]);
+    let mut second = rendered[cut..].to_owned();
+    second.push_str(&inbox.text);
+    for observation in observations {
+        second.push_str(&observation.text);
+    }
+    second.push(')');
+    second.push_str(state_text);
+    second.push_str(&tail.text);
+    Some((first, second))
+}
+
 fn encode_delta_message<'a>(
     context_message: &Message,
     deltas: impl Iterator<Item = &'a PromptCacheStructuredDelta>,
@@ -1441,15 +1513,20 @@ fn encode_delta_message<'a>(
 ) -> Result<Message, DynError> {
     let context = segmented_model_text(context_message)
         .ok_or("Structured ContextDelta transport requires a segmented Context message")?;
-    let mut parts = Vec::with_capacity(1 + deltas.size_hint().0);
-    parts.push(ModelTextPart {
-        // The seed is one complete, closed Context block. Internal Context
-        // segmentation belongs to the canonical/default transport and must
-        // not leak into this append-only encoding.
-        text: context.visible_text(),
+    let mut parts = Vec::with_capacity(2 + deltas.size_hint().0);
+    let fixed = |text| ModelTextPart {
+        text,
         cache_boundary_after: true,
         cache_boundary_candidate_after: false,
-    });
+    };
+    // The seed is always one closed logical Context. Only Responses Work
+    // can emit a second mandatory part. Persist the original canonical view.
+    if let Some((head, rest)) = split_contract.and_then(|_| long_mind_seed(&context)) {
+        parts.push(fixed(head));
+        parts.push(fixed(rest));
+    } else {
+        parts.push(fixed(context.visible_text()));
+    }
     let mut thread_rows = WireThreadRows::default();
     let mut explained_mind = false;
     for (index, delta) in deltas.enumerate() {

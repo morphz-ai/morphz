@@ -3689,21 +3689,37 @@ async fn structured_context_delta_preserves_block_zero_with_response_annotations
 
 #[tokio::test]
 async fn structured_context_delta_rebases_on_mixed_commit() {
-    check_delta_commit(false, DeltaCounter::Normal).await;
+    check_delta_commit(
+        "(revise note (summary corrected-fact)) (checkpoint saved)",
+        false,
+        DeltaCounter::Normal,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn structured_context_delta_appends_checkpoint_and_new_frame_protection() {
+    check_delta_commit("(checkpoint saved)", true, DeltaCounter::Normal).await;
+    check_delta_commit(
+        "(protect fact) (checkpoint saved)",
+        true,
+        DeltaCounter::Normal,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn structured_context_delta_appends_mind_and_expires_only_the_receipt() {
-    check_delta_commit(true, DeltaCounter::Normal).await;
+    check_delta_commit("", true, DeltaCounter::Normal).await;
 }
 
 #[tokio::test]
 async fn structured_context_delta_keeps_canonical_receipts_and_mind_in_full() {
-    check_delta_commit(true, DeltaCounter::Full).await;
-    check_delta_commit(true, DeltaCounter::Unavailable).await;
+    check_delta_commit("", true, DeltaCounter::Full).await;
+    check_delta_commit("", true, DeltaCounter::Unavailable).await;
 }
 
-async fn check_delta_commit(add_only: bool, counter: DeltaCounter) {
+async fn check_delta_commit(extra: &'static str, add_only: bool, counter: DeltaCounter) {
     let database = TempSqliteDb::new().unwrap();
     let (runtime, requests) = build_delta_counter_runtime(
         &database,
@@ -3723,7 +3739,6 @@ async fn check_delta_commit(add_only: bool, counter: DeltaCounter) {
                 1 => {
                     let text = crate::llm::model_visible_message_text(&messages[1]);
                     let source = text.split("(observation (ref ").nth(1).unwrap().split(')').next().unwrap();
-                    let extra = if add_only { "" } else { "(checkpoint saved)" };
                     tx(format!(
                         "(context-tx (base-version 0) (create note (summary committed-fact)) \
                          (derive fact (from {source}) (fact derived)) (relate fact supports note) {extra})"
@@ -3787,6 +3802,14 @@ async fn check_delta_commit(add_only: bool, counter: DeltaCounter) {
     assert!(after_first.contains("(relation (subject fact) (type supports) (object note)"));
     assert!(after_first.contains("(referenced-by-active-frames 1)"));
     let followup = wire.last().unwrap().visible_text();
+    if extra.contains("(checkpoint ") {
+        for text in [&after_first, &followup] {
+            assert_eq!(text.matches("(checkpoint (id saved)").count(), 1);
+            if extra.contains("(protect ") {
+                assert_eq!(text.matches("(protected true)").count(), 1);
+            }
+        }
+    }
     assert!(!followup.contains("(response-annotation-receipt "));
     if !matches!(counter, DeltaCounter::Normal) {
         for msg in &wire {
@@ -3832,7 +3855,13 @@ async fn check_delta_commit(add_only: bool, counter: DeltaCounter) {
             Some(&crate::sexpr::SExpr::Atom("3".into()))
         );
     } else {
-        assert!(wire[2].parts[0].text.contains("committed-fact"));
+        // The call observation can quote the original transaction. Inspect the
+        // actual Mind, not a substring of the request or of its evidence.
+        let block = &wire[2].parts[0].text;
+        let context = crate::sexpr::parse(&block[block.find("\n(context ").unwrap()..]).unwrap();
+        let mind = context.get_path(&["mind"]).unwrap().to_string();
+        assert!(mind.contains("(summary corrected-fact)"));
+        assert!(!mind.contains("(summary committed-fact)"));
         assert!(!after_first.contains("(operation append-mind)"));
     }
     for pair in wire[2..].windows(2) {

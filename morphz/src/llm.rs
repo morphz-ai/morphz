@@ -503,6 +503,15 @@ pub struct SegmentedModelText {
 }
 
 impl SegmentedModelText {
+    /// Only for a marked Delta envelope. Two mandatory parts encode one
+    /// logical seed. Appendable observations are optional cache candidates.
+    pub(crate) fn has_split_seed(&self) -> bool {
+        self.parts.len() >= 2
+            && self.parts[..2]
+                .iter()
+                .all(|part| part.cache_boundary_after && !part.cache_boundary_candidate_after)
+    }
+
     pub fn visible_text(&self) -> String {
         self.parts.iter().map(|part| part.text.as_str()).collect()
     }

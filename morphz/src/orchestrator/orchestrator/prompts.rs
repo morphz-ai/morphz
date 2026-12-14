@@ -1028,6 +1028,16 @@ pub(in crate::orchestrator::orchestrator) fn replace_context_return_binding(
 ) -> Result<Message, DynError> {
     let mut segmented = segmented_model_text(message)
         .ok_or("Return binding requires the actual segmented Runtime Context")?;
+    // A long Delta seed can cross a physical message boundary. Rebind the
+    // entire logical tree, then restore the exact original prefix and cut.
+    let split = message.name.as_deref() == Some(crate::llm::MODEL_DELTA_TAIL_NAME)
+        && segmented.has_split_seed();
+    let head = split.then(|| {
+        let rest = segmented.parts.remove(1);
+        let head = segmented.parts[0].text.clone();
+        segmented.parts[0].text.push_str(&rest.text);
+        head
+    });
     // A request-only receipt tail follows the active evaluation in Delta.
     // Rebinding a retry must not rewrite its seed or its receipt evidence.
     let last = segmented
@@ -1087,6 +1097,20 @@ pub(in crate::orchestrator::orchestrator) fn replace_context_return_binding(
             .get_path_mut(&["evaluation-environment", "session-io-return"])
             .ok_or("ContextDelta seed has no return slot")? = binding.expression();
         first.text = format!("{prefix}\n{tree}");
+    }
+    if let Some(head) = head {
+        if !segmented.parts[0].text.starts_with(&head) {
+            return Err("Return binding changed the stable Mind prefix".into());
+        }
+        let rest = segmented.parts[0].text.split_off(head.len());
+        segmented.parts.insert(
+            1,
+            ModelTextPart {
+                text: rest,
+                cache_boundary_after: true,
+                cache_boundary_candidate_after: false,
+            },
+        );
     }
     let mut rebound = segmented_text_message("user", segmented)?;
     rebound.name.clone_from(&message.name);

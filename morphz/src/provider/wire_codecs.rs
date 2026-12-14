@@ -379,20 +379,19 @@ pub(in crate::provider) fn build_openai_responses_request(
                 // reuse of the entire item. Keep the closed, append-only
                 // blocks together and replace only the separate current item.
                 let split_tail = message.name.as_deref() == Some(crate::llm::MODEL_DELTA_TAIL_NAME);
+                let split_seed = split_tail && segmented.has_split_seed();
                 let mut content = Vec::new();
                 let mut tail = false;
-                for part in segmented
-                    .parts
-                    .into_iter()
-                    .filter(|part| !part.text.is_empty())
-                {
-                    if split_tail && !tail && !part.cache_boundary_after {
-                        if !content.is_empty() {
-                            input.push(json!({"role": message.role, "content": content}));
-                            content.clear();
-                        }
-                        tail = true;
+                for (index, part) in segmented.parts.into_iter().enumerate() {
+                    if part.text.is_empty() {
+                        continue;
                     }
+                    let start_tail = split_tail && !tail && !part.cache_boundary_after;
+                    if (split_seed && index == 1 || start_tail) && !content.is_empty() {
+                        input.push(json!({"role": message.role, "content": content}));
+                        content.clear();
+                    }
+                    tail |= start_tail;
                     content.push(json!({"type": "input_text", "text": part.text}));
                 }
                 if !content.is_empty() {

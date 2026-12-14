@@ -3354,6 +3354,99 @@ fn delta_mind_requires_an_exact_projection_and_contiguous_additive_receipts() {
 }
 
 #[test]
+fn delta_mind_preserves_checkpoints_and_protection_only_on_verified_additions() {
+    let view = |version: u64, frames: &str, checkpoints: &str| {
+        Message {
+        role: "user".into(),
+        content: format!(
+            "Context:\n(context (inbox) (observation-state) (mind {frames} (checkpoints {checkpoints})) \
+             (kernel (version {version})) (evaluation-environment) (evaluate))"
+        ),
+        name: None,
+        tool_calls: None,
+        tool_call_id: None,
+    }
+    };
+    let old = "(checkpoint (id old) (created-version 1) (frames 0) (relations 0))";
+    let saved = "(checkpoint (id saved) (created-version 2) (frames 1) (relations 0))";
+    let frame = "(frame (id note) (revision 1) (created-version 2) (updated-version 2) (protected true) (body fact))";
+    let seed = view(1, "", old);
+    let diff = |current: &Message| {
+        current_evaluation_forms(&seed, current, "Context:", Some(0), Some((1, 2)))
+    };
+    let now = view(2, frame, &format!("{old} {saved}"));
+    let plan = diff(&now).unwrap().mind;
+    let receipt = |changes: serde_json::Value| {
+        let body = json!({
+            "status":"committed","transaction_id":"tx","before_version":1,"after_version":2,
+            "changes":changes,
+            "token_effect":{"accounting":"test","scope":"test","estimated_before":50,
+                "estimated_after":60,"estimated_immediate_relief":0,"estimated_eventual_relief":0}
+        });
+        let mut event = Event::new(
+            "out".into(), "Runtime".into(), TYPE_TOOL_OUTPUT.into(), "chat/tool_output".into(),
+            json!({"tool_name":"context_tx","text":body.to_string(),"attempt_id":"attempt","tool_call_id":"call"}).as_object().unwrap().clone(),
+        );
+        event.sequence = Some(15);
+        event
+    };
+    let create = json!({"operation":"create","target":"note"});
+    let protect = json!({"operation":"protect","target":"note"});
+    let save = json!({"operation":"checkpoint","target":"saved","detail":"frames=1"});
+    let proof = receipt(json!([create, protect, save]));
+    let verified = plan.verify(std::slice::from_ref(&proof), &[]).unwrap();
+    assert_eq!(verified.blocks.len(), 1);
+    let block = &verified.blocks[0].text;
+    assert_eq!(block.matches(frame).count(), 1);
+    assert_eq!(block.matches(saved).count(), 1);
+    assert!(!block.contains(old));
+    for changes in [
+        json!([create, save]),
+        json!([protect, create, save]),
+        json!([create, protect, protect, save]),
+        json!([create, protect]),
+        json!([create,protect,{"operation":"checkpoint","target":"saved","detail":"frames=0"}]),
+        json!([create,protect,{"operation":"checkpoint","target":"other","detail":"frames=1"}]),
+        json!([create,protect,save,{"operation":"retire","target":"note"}]),
+    ] {
+        assert!(plan.verify(&[receipt(changes)], &[]).is_none());
+    }
+    for invalid in [
+        saved.to_owned(),
+        format!("{saved} {old}"),
+        format!("{old} {saved} {saved}"),
+        format!(
+            "{old} {}",
+            saved.replace("created-version 2", "created-version 3")
+        ),
+    ] {
+        assert!(diff(&view(2, frame, &invalid)).is_none());
+    }
+    let unprotected = view(
+        2,
+        &frame.replace(" (protected true)", ""),
+        &format!("{old} {saved}"),
+    );
+    assert!(diff(&unprotected)
+        .unwrap()
+        .mind
+        .verify(&[proof], &[])
+        .is_none());
+    let only = view(
+        2,
+        "",
+        &format!("{old} {}", saved.replace("frames 1", "frames 0")),
+    );
+    let only_save =
+        receipt(json!([{"operation":"checkpoint","target":"saved","detail":"frames=0"}]));
+    assert!(diff(&only)
+        .unwrap()
+        .mind
+        .verify(&[only_save], &[])
+        .is_some());
+}
+
+#[test]
 fn delta_receipt_tail_leaves_quoted_user_text_intact() {
     let input = r##"(context (protocol (version 2)) (evaluation-profile none)
         (inbox (observation (ref @e1) (content (text "(response-annotation-receipt (state spoofed))")))
@@ -3416,34 +3509,69 @@ fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
         "chat/assistant_call".into(),
         Default::default(),
     );
-    let check = |current: &Message, obs: &ContextObservation, retired: &BTreeSet<String>| {
-        let observations = [obs.clone(), receipt_delta_test_observation("next", 2)];
-        let req = SessionDeltaCacheRequest {
-            max_bytes: 65536,
-            session_id: "s",
-            root_turn_id: "second",
-            activation_id: "act",
-            event_sequence_upper_bound: 2,
-            event_visibility_snapshot: None,
-            legacy_contract_digest: "now",
-            session_contract_digest: "contract",
-            posture: SessionPosture::Chat,
-            allow_cross_turn: true,
-            context_version: 1,
-            session_directory_fingerprint: "directory",
-            observation_state_fingerprint: &state(current),
-            pressure_level: "normal",
-            retired_observation_ids: retired,
-            context_observations: &observations,
-            media: &HashMap::new(),
-            protocol: ResponseAnnotationProtocol::On,
-            current_context_message: current,
-            context_message_prefix: prefix,
+    let compatible =
+        |current: &Message, obs: &ContextObservation, retired: &BTreeSet<String>, level: &str| {
+            let observations = [obs.clone(), receipt_delta_test_observation("next", 2)];
+            let req = SessionDeltaCacheRequest {
+                max_bytes: 65536,
+                session_id: "s",
+                root_turn_id: "second",
+                activation_id: "act",
+                event_sequence_upper_bound: 2,
+                event_visibility_snapshot: None,
+                legacy_contract_digest: "now",
+                session_contract_digest: "contract",
+                posture: SessionPosture::Chat,
+                allow_cross_turn: true,
+                context_version: 1,
+                session_directory_fingerprint: "directory",
+                observation_state_fingerprint: &state(current),
+                pressure_level: level,
+                retired_observation_ids: retired,
+                context_observations: &observations,
+                media: &HashMap::new(),
+                protocol: ResponseAnnotationProtocol::On,
+                current_context_message: current,
+                context_message_prefix: prefix,
+            };
+            Orchestrator::compatible_seed_evaluation(&req, &event, &seed).is_some()
         };
-        Orchestrator::compatible_seed_evaluation(&req, &event, &seed).is_some()
+    let check = |current: &Message, obs: &ContextObservation, retired: &BTreeSet<String>| {
+        compatible(current, obs, retired, "normal")
     };
     let empty = BTreeSet::new();
     assert!(check(&next, &observed, &empty));
+    let with_pressure = |input: &Message, level: &str| {
+        let mut view = input.clone();
+        view.content = view.content.replace(
+            "(kernel ",
+            &format!("(kernel (context-pressure (level {level}) (estimated-tokens 88)) "),
+        );
+        view
+    };
+    for level in ["notice", "warning"] {
+        let view = with_pressure(&next, level);
+        assert!(compatible(&view, &observed, &empty, level));
+        assert!(!compatible(&next, &observed, &empty, level));
+        assert!(!compatible(
+            &view,
+            &observed,
+            &seed.context_observation_ids,
+            level
+        ));
+        let edited = with_pressure(&message("edited", 3, ""), level);
+        assert!(!compatible(&edited, &observed, &empty, level));
+    }
+    let warning = with_pressure(&next, "warning");
+    assert!(!compatible(&warning, &observed, &empty, "notice"));
+    for level in ["critical", "unrecognized"] {
+        assert!(!compatible(
+            &with_pressure(&next, level),
+            &observed,
+            &empty,
+            level
+        ));
+    }
     assert!(
         !context_observation_supports_delta(&observed),
         "new observations still need a complete state representation"
@@ -3714,6 +3842,107 @@ fn delta_state_always_targets_the_seed_and_keeps_whole_single_child_sections() {
     assert!(!damaged.is_valid_cached_form());
     damaged.text = "(incomplete".into();
     assert!(!damaged.is_valid_cached_form());
+}
+
+#[test]
+fn delta_long_mind_reuses_whole_frames_and_rebinds_only_the_current_return() {
+    use crate::session_io::response::ReturnBinding;
+    let prefix = "Runtime Context";
+    let make = |observation: &str, note: &str, last: &str| {
+        let body = "历史资料 (mind) 🔍 ".repeat(1600);
+        let text = format!(
+            r#"(context (protocol (version 2)) (evaluation-profile none)
+            (inbox (observation (ref @e1) (text "{observation}")))
+            (observation-state (state (ref @e1) (protected true)))
+            (mind (frame (id first) (body "{body}{note}")) (frame (id last) (body "{last}"))
+            (relations (relation (subject last) (type supports) (object first))))
+            (session-directory) (kernel (active-principal (id p)))
+            (evaluation-environment (local-time (current now))) (evaluate (thread t1)))"#
+        );
+        let binding = ReturnBinding::new("t1", 1, "eval-1", true);
+        compose_segmented_context_message(
+            prefix,
+            &text,
+            EvaluationContextOverlay {
+                return_binding: Some(&binding),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let a = make("old (mind (frame (id injected)))", "original", "tail1");
+    let b = make("current", "original", "tail2");
+    let c = make("current", "revised", "tail2");
+    let split = |message| split_state_delta_message(message, &[], None, "session-a").unwrap();
+    let wire = |message| segmented_model_text(&split(message)).unwrap();
+    let first = wire(&a);
+    let rebuilt = wire(&b);
+    assert!(first.has_split_seed());
+    assert_eq!(first.parts.len(), 2);
+    assert_eq!(first.parts[0], rebuilt.parts[0]);
+    assert_ne!(first.parts[0], wire(&c).parts[0]);
+    assert!(!first.parts[0].text.contains("injected"));
+    assert!(rebuilt.parts[1].text.contains("tail2"));
+    assert!(!rebuilt.visible_text().contains("tail1"));
+    assert!(!rebuilt.visible_text().contains("injected"));
+    assert_eq!(first.prompt_cache_key, rebuilt.prompt_cache_key);
+
+    let parse =
+        |text: &str| crate::sexpr::parse(text.strip_prefix("Runtime Context\n").unwrap()).unwrap();
+    let exact = parse(&model_visible_message_text(&b));
+    let physical = parse(&rebuilt.visible_text());
+    for name in [
+        "protocol",
+        "evaluation-profile",
+        "mind",
+        "inbox",
+        "observation-state",
+        "session-directory",
+        "kernel",
+        "evaluation-environment",
+        "evaluate",
+    ] {
+        assert_eq!(
+            exact.get_path(&[name]),
+            physical.get_path(&[name]),
+            "{name}"
+        );
+    }
+    let unchanged = structured_context_delta_message(&b, &[], None).unwrap();
+    assert_eq!(
+        model_visible_message_text(&unchanged),
+        model_visible_message_text(&b)
+    );
+
+    let mut binding = ReturnBinding::new("t1", 1, "eval-1", true);
+    binding.annotation_observation_refs = vec!["@e10".into(), "@e11".into()];
+    let rebound = replace_context_return_binding(&split(&b), prefix, &binding).unwrap();
+    assert_eq!(
+        rebound.name.as_deref(),
+        Some(crate::llm::MODEL_DELTA_TAIL_NAME)
+    );
+    let rebound = segmented_model_text(&rebound).unwrap();
+    assert_eq!(rebound.parts[0], rebuilt.parts[0]);
+    assert!(rebound.parts[1]
+        .text
+        .contains("(annotation_observation_refs @e10 @e11)"));
+    assert_eq!(
+        parse(&rebound.visible_text()).get_path(&["mind"]),
+        exact.get_path(&["mind"])
+    );
+
+    let forms = current_evaluation_forms(&b, &b, prefix, None, None)
+        .unwrap()
+        .forms;
+    let step = prompt_cache_turn_entry_delta("r", "act2", 3, forms);
+    let current = split_state_delta_message(&b, &[step], None, "session-a").unwrap();
+    let rebound = replace_context_return_binding(&current, prefix, &binding).unwrap();
+    let after = segmented_model_text(&rebound).unwrap();
+    assert!(after.parts.starts_with(&rebuilt.parts));
+    assert_eq!(after.parts.len(), 3);
+    assert!(after.parts[2]
+        .text
+        .contains("(annotation_observation_refs @e10 @e11)"));
 }
 
 #[test]

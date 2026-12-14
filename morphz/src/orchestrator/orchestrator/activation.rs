@@ -1900,10 +1900,17 @@ impl Orchestrator {
     ) -> Option<(bool, DeltaEvaluation)> {
         let version = seed.context_version?;
         let advance = (version < req.context_version).then_some((version, req.context_version));
+        // Pressure belongs to the current evaluation. Moving between ordinary
+        // levels does not change the seed facts. Critical projections can omit
+        // history and change the allowed tools, so they never cross this gate.
+        let prior_pressure = seed.pressure_level.as_deref()?;
+        let ordinary = |level: &str| matches!(level, "normal" | "notice" | "warning");
+        let pressure_changed = prior_pressure != req.pressure_level;
         if seed.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION
             || seed.session_contract_digest.as_deref() != Some(req.session_contract_digest)
             || version > req.context_version
-            || seed.pressure_level.as_deref() != Some(req.pressure_level)
+            || !ordinary(prior_pressure)
+            || !ordinary(req.pressure_level)
             || !receipt_cache_seed_sources_visible(seed, req.context_observations)
             || prompt_cache_seed_requires_rebase(seed, req.retired_observation_ids)
         {
@@ -1939,9 +1946,15 @@ impl Orchestrator {
             &seed.context_message,
             req.current_context_message,
             req.context_message_prefix,
-            (!is_same_root || advance.is_some()).then_some(seed.context_observation_ids.len()),
+            (!is_same_root || advance.is_some() || pressure_changed)
+                .then_some(seed.context_observation_ids.len()),
             advance,
         )?;
+        // On a transition require a verified replacement in the actual tail.
+        // The subsequent Full vs Delta measurement gate still applies.
+        if pressure_changed && !forms.reports_pressure(req.pressure_level) {
+            return None;
+        }
         Some((is_same_root, forms))
     }
 

@@ -15,6 +15,7 @@ pub(in crate::orchestrator::orchestrator) struct MindAdditions {
 struct Rows {
     frames: Vec<SExpr>,
     relations: Vec<SExpr>,
+    checkpoints: Vec<SExpr>,
 }
 
 fn children(form: &SExpr) -> Option<&[SExpr]> {
@@ -31,7 +32,13 @@ fn field<'a>(row: &'a SExpr, key: &str) -> Option<&'a str> {
     Some(value)
 }
 
-fn rows(mind: &SExpr) -> Option<(&[SExpr], &[SExpr])> {
+struct MindRows<'a> {
+    frames: &'a [SExpr],
+    relations: &'a [SExpr],
+    checkpoints: &'a [SExpr],
+}
+
+fn rows(mind: &SExpr) -> Option<MindRows<'_>> {
     let items = children(mind)?;
     let n = items
         .iter()
@@ -42,8 +49,15 @@ fn rows(mind: &SExpr) -> Option<(&[SExpr], &[SExpr])> {
         Some(section) => children(section)?,
         None => &[],
     };
-    tail.next_if(|item| form_name(item) == Some("checkpoints"));
-    tail.next().is_none().then_some((&items[..n], relations))
+    let checkpoints = match tail.next_if(|item| form_name(item) == Some("checkpoints")) {
+        Some(section) => children(section)?,
+        None => &[],
+    };
+    tail.next().is_none().then_some(MindRows {
+        frames: &items[..n],
+        relations,
+        checkpoints,
+    })
 }
 
 // Remove only the derived active-reference count. Recall, protection,
@@ -93,23 +107,52 @@ impl MindAdditions {
         }
         let old = named_form(base, "mind")?;
         let now = named_form(view, "mind")?;
-        let (old_frames, old_relations) = rows(old)?;
-        let (frames, relations) = rows(now)?;
-        if named_form(old, "checkpoints") != named_form(now, "checkpoints")
-            || !relations.starts_with(old_relations)
-        {
+        let prior = rows(old)?;
+        let MindRows {
+            frames,
+            relations,
+            checkpoints,
+        } = rows(now)?;
+        if !checkpoints.starts_with(prior.checkpoints) || !relations.starts_with(prior.relations) {
             return None;
         }
         let mut plan = Self::default();
         let mut previous = from;
-        for row in frames.get(old_frames.len()..)? {
+        // Only the visible checkpoint metadata is appendable. Dropping or
+        // rolling back a checkpoint must never replay a previous snapshot.
+        let mut checkpoint_ids = HashSet::new();
+        for row in prior.checkpoints {
+            checkpoint_ids.insert(field(row, "id")?);
+        }
+        for row in &checkpoints[prior.checkpoints.len()..] {
+            let version: u64 = field(row, "created-version")?.parse().ok()?;
+            if version <= from
+                || version > to
+                || version < previous
+                || form_name(row) != Some("checkpoint")
+                || !checkpoint_ids.insert(field(row, "id")?)
+                || field(row, "frames")?.parse::<usize>().is_err()
+                || field(row, "relations")?.parse::<usize>().is_err()
+            {
+                return None;
+            }
+            previous = version;
+            plan.versions
+                .entry(version)
+                .or_default()
+                .checkpoints
+                .push(row.clone());
+        }
+        previous = from;
+        for row in frames.get(prior.frames.len()..)? {
             let version: u64 = field(row, "created-version")?.parse().ok()?;
             if version <= from
                 || version > to
                 || version < previous
                 || field(row, "updated-version")? != version.to_string()
                 || field(row, "revision")? != "1"
-                || ["protected", "lifecycle", "freshness"]
+                || named_form(row, "protected").is_some() && field(row, "protected") != Some("true")
+                || ["lifecycle", "freshness"]
                     .iter()
                     .any(|k| named_form(row, k).is_some())
             {
@@ -133,7 +176,7 @@ impl MindAdditions {
                 .push(without_reference_count(row)?.0);
         }
         previous = from;
-        for row in &relations[old_relations.len()..] {
+        for row in &relations[prior.relations.len()..] {
             let version: u64 = field(row, "created-version")?.parse().ok()?;
             if version <= from
                 || version > to
@@ -158,7 +201,7 @@ impl MindAdditions {
         for (i, row) in frames.iter().enumerate() {
             let id = field(row, "id")?;
             let extra = plan.references.get(id).copied().unwrap_or_default();
-            let before = old_frames.get(i);
+            let before = prior.frames.get(i);
             if extra == 0 {
                 if before.is_some_and(|v| v != row)
                     || (before.is_none() && named_form(row, "usage").is_some())
@@ -293,6 +336,13 @@ impl MindAdditions {
             if !rows.relations.is_empty() {
                 fields.push(delta_list("relations", rows.relations.clone()));
             }
+            if !rows.checkpoints.is_empty() {
+                fields.push(delta_pair(
+                    "checkpoint-encoding",
+                    delta_atom("Append these checkpoint entries to mind.checkpoints in order."),
+                ));
+                fields.push(delta_list("checkpoints", rows.checkpoints.clone()));
+            }
             result.blocks.push(PromptCacheStructuredDelta {
                 kind: PromptCacheDeltaKind::MindAppend,
                 source_sequence: event.sequence?,
@@ -319,12 +369,21 @@ impl Rows {
         }
         let mut frames = self.frames.iter();
         let mut relations = self.relations.iter();
+        let mut checkpoints = self.checkpoints.iter();
+        // A fresh frame may be created and protected atomically. Require
+        // exactly the corresponding protect after creation in this receipt.
+        let mut protections = HashSet::new();
         commit
             .changes
             .iter()
             .all(|change| match change.operation.as_str() {
                 "create" | "derive" => frames.next().is_some_and(|frame| {
                     if field(frame, "id") != Some(change.target.as_str()) {
+                        return false;
+                    }
+                    if field(frame, "protected") == Some("true")
+                        && !protections.insert(change.target.as_str())
+                    {
                         return false;
                     }
                     match (change.operation.as_str(), named_form(frame, "sources")) {
@@ -348,6 +407,13 @@ impl Rows {
                         _ => false,
                     }
                 }),
+                "protect" => protections.remove(change.target.as_str()),
+                "checkpoint" => checkpoints.next().is_some_and(|row| {
+                    field(row, "id") == Some(change.target.as_str())
+                        && field(row, "frames").is_some_and(|count| {
+                            change.detail.as_deref() == Some(format!("frames={count}").as_str())
+                        })
+                }),
                 "relate" => relations.next().is_some_and(|row| {
                     let (Some(subject), Some(kind), Some(object)) = (
                         field(row, "subject"),
@@ -364,5 +430,7 @@ impl Rows {
             })
             && frames.next().is_none()
             && relations.next().is_none()
+            && checkpoints.next().is_none()
+            && protections.is_empty()
     }
 }
