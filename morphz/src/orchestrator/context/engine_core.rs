@@ -557,19 +557,14 @@ impl ContextEngine {
         context_id: &str,
         state: MindState,
     ) {
-        self.cache_context_state_arc(context_id, Arc::new(state), None);
+        self.cache_context_entry(context_id, CachedContextState::unverified(state));
     }
 
-    pub(in crate::orchestrator::context) fn cache_context_state_arc(
-        &self,
-        context_id: &str,
-        state: Arc<MindState>,
-        state_hash: Option<String>,
-    ) {
+    pub(super) fn cache_context_entry(&self, context_id: &str, entry: CachedContextState) {
         self.context_state_cache
             .write()
             .expect("Context state cache lock poisoned")
-            .insert_arc(context_id.to_string(), state, state_hash);
+            .insert_entry(context_id.to_string(), entry);
     }
 
     pub(in crate::orchestrator::context) fn invalidate_cached_context_state(
@@ -589,11 +584,8 @@ impl ContextEngine {
         resident: Option<&CachedContextState>,
     ) -> Result<Option<Arc<MindState>>, DynError> {
         if let Some(record) = snapshot.context_state.clone() {
-            let (state, state_hash) =
-                Self::validate_context_state_record_with_hash(context_id, record)?;
-            let shared = Arc::new(state);
-            self.cache_context_state_arc(context_id, Arc::clone(&shared), Some(state_hash));
-            return Ok(Some(shared));
+            let entry = self.cache_validated_record(context_id, record)?;
+            return Ok(Some(entry.state));
         }
         let Some(head) = &snapshot.context_state_head else {
             return Ok(None);
@@ -658,13 +650,30 @@ impl ContextEngine {
         context_id: &str,
         record: ContextStateRecord,
     ) -> Result<MindState, DynError> {
-        Self::validate_context_state_record_with_hash(context_id, record).map(|(state, _)| state)
+        Self::validate_context_state_record_with_proof(context_id, record).map(|(state, _)| state)
     }
 
-    pub(in crate::orchestrator::context) fn validate_context_state_record_with_hash(
+    pub(super) fn cache_validated_record(
+        &self,
         context_id: &str,
         record: ContextStateRecord,
-    ) -> Result<(MindState, String), DynError> {
+    ) -> Result<CachedContextState, DynError> {
+        let stored_hash = record.state_hash.clone();
+        let (state, proof) = Self::validate_context_state_record_with_proof(context_id, record)?;
+        let entry = CachedContextState {
+            state: Arc::new(state),
+            // The store fence may be a legacy hash. Never use it as a native proof.
+            state_hash: Some(stored_hash),
+            commitment: Some(Arc::new(proof)),
+        };
+        self.cache_context_entry(context_id, entry.clone());
+        Ok(entry)
+    }
+
+    fn validate_context_state_record_with_proof(
+        context_id: &str,
+        record: ContextStateRecord,
+    ) -> Result<(MindState, ContextStateCommitment), DynError> {
         if record.context_id != context_id {
             return Err(format!(
                 "Context state identity is inconsistent: requested='{context_id}', stored='{}'",
@@ -679,7 +688,8 @@ impl ContextEngine {
             )
             .into());
         }
-        let actual_hash = mind_state_hash(&record.state)?;
+        let proof = crate::context_store::context_state_commitment(&record.state)?;
+        let actual_hash = proof.state_hash();
         if actual_hash != record.state_hash
             && !mind_state_hash_matches_legacy(&record.state, &record.state_hash)?
         {
@@ -689,7 +699,7 @@ impl ContextEngine {
             )
             .into());
         }
-        Ok((record.state, record.state_hash))
+        Ok((record.state, proof))
     }
 
     pub(in crate::orchestrator::context) async fn recover_mind_from_latest_snapshot(
@@ -841,50 +851,54 @@ impl ContextEngine {
         context_id: &str,
         known_events: Option<&[Event]>,
     ) -> Result<Arc<MindState>, DynError> {
+        self.load_mind_entry(context_id, known_events)
+            .await
+            .map(|entry| entry.state)
+    }
+
+    async fn load_mind_entry(
+        &self,
+        context_id: &str,
+        known_events: Option<&[Event]>,
+    ) -> Result<CachedContextState, DynError> {
         let started = std::time::Instant::now();
-        let result = self
-            .load_current_mind_arc_inner(context_id, known_events)
-            .await;
+        let result = self.load_mind_entry_inner(context_id, known_events).await;
         self.capacity_metrics
             .record_projection_load(started.elapsed().as_micros() as u64);
         result
     }
 
-    pub(in crate::orchestrator::context) async fn load_current_mind_arc_inner(
+    async fn load_mind_entry_inner(
         &self,
         context_id: &str,
         known_events: Option<&[Event]>,
-    ) -> Result<Arc<MindState>, DynError> {
+    ) -> Result<CachedContextState, DynError> {
         let Some(store) = &self.context_store else {
             let events = match known_events {
                 Some(events) => events.to_vec(),
                 None => self.context_events(context_id).await?,
             };
-            return Ok(Arc::new(load_mind_from_events(&events)?));
+            return Ok(CachedContextState::unverified(load_mind_from_events(
+                &events,
+            )?));
         };
-        if let Some(state) = self.cached_context_state_arc(context_id) {
-            return Ok(state);
-        }
-        if self.worker_coordination_mode != WorkerCoordinationMode::ExclusiveProcess {
-            if let Some(resident) = self.resident_context_state_entry(context_id) {
-                if let Some(resident_hash) = resident.state_hash.as_deref() {
-                    if let Some(head) = store.get_context_state_head(context_id).await? {
-                        if head.context_id == context_id
-                            && head.revision == resident.state.version
-                            && head.state_hash == resident_hash
-                        {
-                            return Ok(resident.state);
-                        }
+        if let Some(resident) = self.resident_context_state_entry(context_id) {
+            if self.worker_coordination_mode == WorkerCoordinationMode::ExclusiveProcess {
+                return Ok(resident);
+            }
+            if let Some(resident_hash) = resident.state_hash.as_deref() {
+                if let Some(head) = store.get_context_state_head(context_id).await? {
+                    if head.context_id == context_id
+                        && head.revision == resident.state.version
+                        && head.state_hash == resident_hash
+                    {
+                        return Ok(resident);
                     }
                 }
             }
         }
         if let Some(record) = store.get_context_state(context_id).await? {
-            let (state, state_hash) =
-                Self::validate_context_state_record_with_hash(context_id, record)?;
-            let shared = Arc::new(state);
-            self.cache_context_state_arc(context_id, Arc::clone(&shared), Some(state_hash));
-            return Ok(shared);
+            return self.cache_validated_record(context_id, record);
         }
 
         if let Some(recovery) = self.recover_mind_from_latest_snapshot(context_id).await? {
@@ -898,11 +912,7 @@ impl ContextEngine {
                     &all_frame_recall_documents(context_id, &recovery.state),
                 )
                 .await?;
-            let (state, state_hash) =
-                Self::validate_context_state_record_with_hash(context_id, installed)?;
-            let shared = Arc::new(state);
-            self.cache_context_state_arc(context_id, Arc::clone(&shared), Some(state_hash));
-            return Ok(shared);
+            return self.cache_validated_record(context_id, installed);
         }
 
         let owned_events;
@@ -936,11 +946,7 @@ impl ContextEngine {
                 &all_frame_recall_documents(context_id, &replayed),
             )
             .await?;
-        let (state, state_hash) =
-            Self::validate_context_state_record_with_hash(context_id, installed)?;
-        let shared = Arc::new(state);
-        self.cache_context_state_arc(context_id, Arc::clone(&shared), Some(state_hash));
-        Ok(shared)
+        self.cache_validated_record(context_id, installed)
     }
 
     pub async fn apply_context_transaction(
@@ -1302,7 +1308,8 @@ impl ContextEngine {
                 &parsed,
             );
         }
-        let current = self.load_current_mind(context_id, None).await?;
+        let entry = self.load_mind_entry(context_id, None).await?;
+        let current = entry.state;
         let requested_base_version = parsed.base_version;
         if authority.require_exact_base_version && current.version != requested_base_version {
             return Err(Box::new(RuntimeContextVersionConflict {
@@ -1392,8 +1399,19 @@ impl ContextEngine {
         let attention_updates = self
             .prepare_session_attention_updates(context_id, acting_session_id, &parsed, &tx_id)
             .await?;
-        let before_hash = mind_state_hash(&current)?;
-        let next_commitment = crate::context_store::context_state_commitment(&next)?;
+        let previous = match entry.commitment {
+            Some(proof) => proof,
+            None => Arc::new(crate::context_store::context_state_commitment(&current)?),
+        };
+        let before_hash = previous.state_hash().to_owned();
+        let next_commitment = if matches!(
+            applied.mutations.as_slice(),
+            [ContextStateMutation::ReplaceMind { .. }]
+        ) {
+            crate::context_store::context_state_commitment(&next)?
+        } else {
+            previous.advance(&current, &next)?
+        };
         let after_hash = next_commitment.state_hash().to_string();
         let mutation_plan = ContextMutationPlan {
             context_id: context_id.to_string(),
@@ -1489,6 +1507,7 @@ impl ContextEngine {
             "chat/context_tx_committed".to_string(),
             payload,
         );
+        let after_version = next.version;
         if let Some(projection_store) = &self.context_store {
             let recall_documents = changed_frame_recall_documents(context_id, &current, &next);
             match projection_store
@@ -1507,10 +1526,9 @@ impl ContextEngine {
                     // The durable transaction is authoritative. Publish the
                     // exact committed state to the process-local working set
                     // before this writer returns to any subsequent caller.
-                    self.cache_context_state_arc(
+                    self.cache_context_entry(
                         context_id,
-                        Arc::new(next.clone()),
-                        Some(next_commitment.state_hash().to_string()),
+                        CachedContextState::committed(next, next_commitment),
                     );
                 }
                 ContextStateCommit::Conflict { current_revision } => {
@@ -1556,7 +1574,7 @@ impl ContextEngine {
                 session_id = acting_session_id,
                 requested_base_version,
                 effective_base_version = current.version,
-                after_version = next.version,
+                after_version,
                 event_code = "context.transaction.rebased",
                 "Context transaction automatically rebased across unchanged semantic boundaries"
             );
@@ -1605,7 +1623,7 @@ impl ContextEngine {
             context_id,
             transaction_id = %tx_id,
             before_version = current.version,
-            after_version = next.version,
+            after_version,
             estimated_before = token_effect.estimated_before,
             estimated_after = token_effect.estimated_after,
             estimated_immediate_relief = token_effect.estimated_immediate_relief,
@@ -1618,7 +1636,7 @@ impl ContextEngine {
         Ok(ContextCommit {
             transaction_id: tx_id,
             before_version: current.version,
-            after_version: next.version,
+            after_version,
             reason: parsed.reason,
             token_effect,
             changes,
@@ -1879,8 +1897,9 @@ impl ContextEngine {
                 .extend(projection.protected_event_id_map.values().cloned());
         }
         let snapshot_hash = mind_state_hash(&source_state)?;
-        let projected_hash = mind_state_hash(&projected)?;
         let projected_commitment = crate::context_store::context_state_commitment(&projected)?;
+        let projected_hash = projected_commitment.state_hash().to_owned();
+        let inherited_frames = projected.frames.len();
         let seed_id = format!(
             "context_seed_{}_{}",
             target_context_id,
@@ -1932,10 +1951,9 @@ impl ContextEngine {
                 .await?
             {
                 ContextStateCommit::Committed { .. } => {
-                    self.cache_context_state_arc(
+                    self.cache_context_entry(
                         target_context_id,
-                        Arc::new(projected.clone()),
-                        Some(projected_commitment.state_hash().to_string()),
+                        CachedContextState::committed(projected, projected_commitment),
                     );
                 }
                 ContextStateCommit::Conflict { current_revision } => {
@@ -1969,7 +1987,7 @@ impl ContextEngine {
             target_context_id: target_context_id.to_string(),
             snapshot_hash,
             projected_hash,
-            inherited_frames: projected.frames.len(),
+            inherited_frames,
         })
     }
 

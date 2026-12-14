@@ -5,7 +5,7 @@ pub use crate::context_state::{
 };
 pub(in crate::orchestrator::context) use crate::context_store::{
     relation_logical_id, ContextCollection, ContextMutationPlan, ContextNodeValue,
-    ContextStateCommit, ContextStateMutation, ContextStateRecord,
+    ContextStateCommit, ContextStateCommitment, ContextStateMutation, ContextStateRecord,
 };
 pub(in crate::orchestrator::context) use crate::event::{
     Event, TYPE_CONTEXT_SEED, TYPE_CONTEXT_TRANSACTION, TYPE_INFER_REQUEST, TYPE_RUNTIME_WAKE,
@@ -198,6 +198,27 @@ pub struct ContextEngine {
 pub(in crate::orchestrator::context) struct CachedContextState {
     pub(in crate::orchestrator::context) state: Arc<MindState>,
     pub(in crate::orchestrator::context) state_hash: Option<String>,
+    // Kept together with the exact immutable Mind that produced these roots.
+    // Never reconstruct an expected hash from a caller-supplied mutation list.
+    commitment: Option<Arc<ContextStateCommitment>>,
+}
+
+impl CachedContextState {
+    fn unverified(state: MindState) -> Self {
+        Self {
+            state: Arc::new(state),
+            state_hash: None,
+            commitment: None,
+        }
+    }
+
+    fn committed(state: MindState, proof: ContextStateCommitment) -> Self {
+        Self {
+            state: Arc::new(state),
+            state_hash: Some(proof.state_hash().to_owned()),
+            commitment: Some(Arc::new(proof)),
+        }
+    }
 }
 
 /// Small in-process working set for already validated authoritative Context
@@ -244,34 +265,28 @@ impl ContextStateCache {
         context_id: String,
         state: MindState,
     ) {
-        self.insert_arc(context_id, Arc::new(state), None);
+        self.insert_entry(context_id, CachedContextState::unverified(state));
     }
 
-    pub(in crate::orchestrator::context) fn insert_arc(
-        &mut self,
-        context_id: String,
-        state: Arc<MindState>,
-        state_hash: Option<String>,
-    ) {
+    fn insert_entry(&mut self, context_id: String, entry: CachedContextState) {
         if self.capacity == 0 {
             return;
         }
         if let Some(current) = self.entries.get(&context_id) {
-            if current.state.version > state.version {
+            if current.state.version > entry.state.version {
                 // A cold Store read may have overlapped a successful local
                 // commit. Never let that older read replace the state installed
                 // by the committing writer.
                 return;
             }
-            if current.state.version == state.version
+            if current.state.version == entry.state.version
                 && current.state_hash.is_some()
-                && state_hash.is_none()
+                && entry.state_hash.is_none()
             {
                 return;
             }
         }
-        self.entries
-            .insert(context_id.clone(), CachedContextState { state, state_hash });
+        self.entries.insert(context_id.clone(), entry);
         self.least_to_most_recent
             .retain(|candidate| candidate != &context_id);
         self.least_to_most_recent.push_back(context_id);
