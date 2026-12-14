@@ -1640,6 +1640,14 @@ fn prompt_cache_transport_seed_round_trip_is_one_user_message_with_structured_bl
     let first = segmented_model_text(&first).unwrap();
     let next = segmented_model_text(&next).unwrap();
     assert_eq!(first.parts[..2], next.parts[..2]);
+    for part in next.parts.iter().skip(1) {
+        let text = part.text.trim();
+        if text.starts_with("(context-delta ") {
+            let parsed = crate::sexpr::parse_all(text).unwrap();
+            assert_eq!(parsed.len(), 1);
+            assert_eq!(parsed[0].to_string(), text);
+        }
+    }
     assert_eq!(first.prompt_cache_key, next.prompt_cache_key);
     let other = split_state_delta_message(&context, &history, None, "session-b", None).unwrap();
     assert_ne!(

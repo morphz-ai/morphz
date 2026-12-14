@@ -1561,6 +1561,18 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
 
     let mut mind = vec![atom("mind")];
     let mut origins = HashMap::new();
+    // Runtime inspection still has exact fan-in. Count each citing frame
+    // once, even if it names the same source more than once.
+    let mut fan_in = HashMap::<&str, usize>::new();
+    for f in state
+        .frames
+        .iter()
+        .filter(|f| !state.retired.contains(&f.id))
+    {
+        for source in f.sources.iter().map(String::as_str).collect::<HashSet<_>>() {
+            *fan_in.entry(source).or_default() += 1;
+        }
+    }
     for frame in state
         .frames
         .iter()
@@ -1617,12 +1629,7 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
         if state.protected.contains(&frame.id) {
             fields.push(pair("protected", atom("true")));
         }
-        let active_references = state
-            .frames
-            .iter()
-            .filter(|candidate| !state.retired.contains(&candidate.id))
-            .filter(|candidate| candidate.sources.contains(&frame.id))
-            .count();
+        let active_references = fan_in.get(frame.id.as_str()).copied().unwrap_or_default();
         if active_references > 0 {
             fields.push(list(
                 "usage",
@@ -1958,10 +1965,11 @@ pub(in crate::orchestrator::context) fn render_inbox_observation(
         ));
         // Keep offsets and the original event intact. Only the model's
         // representation of an already visible table page can change.
-        let table = super::table::read_page(observation);
+        let compact = super::table::read_page(observation)
+            .or_else(|| super::exec_receipt::completed_exec(observation));
         fields.push(pair(
             "text",
-            atom(table.as_ref().unwrap_or(&observation.preview)),
+            atom(compact.as_ref().unwrap_or(&observation.preview)),
         ));
         list("content", fields)
     };

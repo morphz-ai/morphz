@@ -134,3 +134,56 @@ mod tests {
         assert!(next.contains("(format-binding (same-as @e4))"));
     }
 }
+
+/// Only the renderer-derived count is redundant. Keep actual recall history,
+/// protected/retiring state, direct source edges and supersession facts.
+pub(super) fn omit_frame_counts(view: &mut SExpr) {
+    let Some(SExpr::List(rows)) = view.get_path_mut(&["mind"]) else {
+        return;
+    };
+    for item in rows.iter_mut().skip(1) {
+        let SExpr::List(frame) = item else { continue };
+        if !matches!(frame.first(),Some(SExpr::Atom(tag)) if tag=="frame") {
+            continue;
+        }
+        frame.retain(|field| {
+            let SExpr::List(parts)=field else {return true};
+            !matches!(parts.as_slice(),[SExpr::Atom(name),SExpr::List(count)] if name=="usage" &&
+                matches!(count.as_slice(),[SExpr::Atom(field), SExpr::Atom(value)] if field=="referenced-by-active-frames" && value.parse::<usize>().is_ok()))
+        });
+    }
+}
+
+#[test]
+fn strip_only_derived_metadata_not_embedded_data() {
+    let mut view=parse("(context (mind (frame (id x) (usage (referenced-by-active-frames 2)) (body (usage (referenced-by-active-frames 2)))) (frame (id y) (sources x) (protected true))) (observation-state (state (ref @e1) (usage (recall-count-total 3)))))").unwrap();
+    omit_frame_counts(&mut view);
+    let text = view.to_string();
+    assert_eq!(text.matches("referenced-by-active-frames").count(), 1);
+    assert!(text.contains("(body (usage (referenced-by-active-frames 2)))"));
+    assert!(text.contains("(sources x) (protected true)"));
+    assert!(text.contains("(recall-count-total 3)"));
+}
+
+/// Diagnostics stay in ContextView. Preserve dates, signal causality, accuracy,
+/// headroom, authority and deadlines used to decide what to do next.
+pub(super) fn omit_diagnostics(view: &mut SExpr) {
+    for (group, hidden) in [
+        (
+            "context-pressure",
+            &["token-model", "token-source", "token-scope"][..],
+        ),
+        ("cognitive-clock", &["last-advanced-by"][..]),
+    ] {
+        if let Some(SExpr::List(fields)) = view.get_path_mut(&["kernel", group]) {
+            fields.retain(|field| !matches!(field, SExpr::List(v) if matches!(v.first(), Some(SExpr::Atom(k)) if hidden.contains(&k.as_str()))));
+        }
+    }
+}
+
+#[test]
+fn dates_and_pressure_actions_survive_reduction() {
+    let mut view=parse("(context (kernel (context-pressure (token-model m) (token-source s) (token-scope detailed) (token-accuracy exact) (level warning) (hard-limit 24000)) (cognitive-clock (tick 41) (last-advanced-by b)) (wake (due 10:00))) (evaluation-environment (local-time (current today) (time-zone local))))").unwrap();
+    omit_diagnostics(&mut view);
+    assert_eq!(view.to_string(),"(context (kernel (context-pressure (token-accuracy exact) (level warning) (hard-limit 24000)) (cognitive-clock (tick 41)) (wake (due 10:00))) (evaluation-environment (local-time (current today) (time-zone local))))");
+}

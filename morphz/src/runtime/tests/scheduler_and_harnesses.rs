@@ -3838,8 +3838,8 @@ async fn check_delta_commit(extra: &'static str, add_only: bool, counter: DeltaC
             assert_eq!(text.matches("(operation append-mind)").count(), version + 1);
             assert!(text.contains(&format!("(to-version {})", version + 1)));
         }
-        assert!(followup
-            .contains("(frame-usage (frame (id note) (usage (referenced-by-active-frames 1)))"));
+        assert!(!followup.contains("(frame-usage "));
+        assert!(followup.contains("(sources note)"));
         assert_eq!(followup.matches("(frame (id note) (revision ").count(), 1);
         assert_eq!(followup.matches("(frame (id next) (revision ").count(), 1);
         assert_eq!(

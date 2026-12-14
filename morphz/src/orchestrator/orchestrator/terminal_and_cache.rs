@@ -1254,7 +1254,7 @@ pub(super) fn current_evaluation_forms(
         // A seed already carries its own usage metadata. Reuse it only if
         // all old rows (including order, references and previews) are still
         // the exact leading projection. Across versions MindAdditions
-        // separately checks derived reference counts and all other state.
+        // checks prior frames exactly and verifies all new evidence edges.
         let (SExpr::List(before), SExpr::List(now)) =
             (named_form(&base, "inbox")?, named_form(&view, "inbox")?)
         else {
@@ -1299,7 +1299,7 @@ pub(super) fn current_evaluation_forms(
     }
     let mut forms = Vec::new();
     let mind = match advance {
-        Some((from, to)) => MindAdditions::project(&base, &view, from, to, &mut forms)?,
+        Some((from, to)) => MindAdditions::project(&base, &view, from, to)?,
         None => {
             if named_form(&base, "mind") != named_form(&view, "mind")
                 || named_form(old, "version") != named_form(new, "version")
@@ -1787,11 +1787,13 @@ fn encode_delta_message<'a>(
     let mut explained_mind = false;
     for (index, delta) in deltas.enumerate() {
         let encoded = match delta.kind {
-            PromptCacheDeltaKind::Observation | PromptCacheDeltaKind::ToolOutput => observation_fields.append(&delta.text),
+            PromptCacheDeltaKind::Observation | PromptCacheDeltaKind::ToolOutput => {
+                observation_fields.append(&delta.text)
+            }
             PromptCacheDeltaKind::TurnEntry => thread_rows.encode(&delta.text),
             PromptCacheDeltaKind::MindAppend if !explained_mind => {
                 explained_mind = true;
-                Some(delta.text.replacen("(context-delta ", "(context-delta (mind-encoding \"Apply append-mind blocks once in order. Append frames and relations to their respective lists. The last evaluation's frame-usage replaces usage for those IDs; other counts come from original rows.\") ", 1))
+                Some(delta.text.replacen("(context-delta ", "(context-delta (mind-encoding \"Apply append-mind blocks once in order. Append frames and relations to their respective lists. Sources preserve direct evidence and dependencies.\") ", 1))
             }
             _ => None,
         };
@@ -1799,7 +1801,7 @@ fn encode_delta_message<'a>(
         let text = if index == 0 {
             // Exactly one short rule per segment. Bare seeds and Full requests
             // pay nothing. Persist only semantic blocks, never this wire hint.
-            format!("\n(context-delta (encoding {} \"Append inbox entries in order. Only the last set-active-evaluation applies: replace listed seed sections and named kernel fields; inherit omissions from the seed.\") {})",
+            format!("\n(context-delta (encoding {} \"Append inbox entries in order. Only the last set-active-evaluation applies: replace listed seed sections and named kernel fields; inherit omissions from the seed.\") {}",
                 STRUCTURED_CONTEXT_DELTA_VERSION, body.strip_prefix("(context-delta ").ok_or("Invalid ContextDelta block")?)
         } else {
             format!("\n{body}")

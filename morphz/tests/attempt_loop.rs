@@ -5808,13 +5808,9 @@ async fn model_native_prompt_count_drives_pressure_before_completion() {
     assert_eq!(messages.len(), 1);
     assert!(messages[0][1].content.contains("(level critical)"));
     assert!(messages[0][1].content.contains("(estimated-tokens 2900)"));
-    assert!(messages[0][1]
-        .content
-        .contains("(token-source test-native-tokenizer)"));
+    assert!(!messages[0][1].content.contains("(token-source "));
     assert!(messages[0][1].content.contains("(token-accuracy exact)"));
-    assert!(messages[0][1]
-        .content
-        .contains("(token-scope full-work-prompt)"));
+    assert!(!messages[0][1].content.contains("(token-scope "));
     assert_eq!(
         client.tools_seen()[0],
         vec!["context_tx", "eval", "read", "write", "no_reply"]

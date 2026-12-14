@@ -90,13 +90,7 @@ fn without_reference_count(row: &SExpr) -> Option<(SExpr, usize)> {
 }
 
 impl MindAdditions {
-    pub(super) fn project(
-        base: &SExpr,
-        view: &SExpr,
-        from: u64,
-        to: u64,
-        forms: &mut Vec<SExpr>,
-    ) -> Option<Self> {
+    pub(super) fn project(base: &SExpr, view: &SExpr, from: u64, to: u64) -> Option<Self> {
         let distance = to.checked_sub(from)?;
         if distance == 0
             || distance >= MAX_DELTA_BLOCKS as u64
@@ -167,13 +161,16 @@ impl MindAdditions {
                     *plan.references.entry(reference.clone()).or_default() += 1;
                 }
             }
-            // Later derives may change usage. Keep historical additions
-            // immutable and express the current count in the evaluation.
+            // Frame fan-in is implicit in the durable source edges. No
+            // mutable frame state is allowed to enter an append operation.
+            if named_form(row, "usage").is_some() {
+                return None;
+            }
             plan.versions
                 .entry(version)
                 .or_default()
                 .frames
-                .push(without_reference_count(row)?.0);
+                .push(row.clone());
         }
         previous = from;
         for row in &relations[prior.relations.len()..] {
@@ -197,43 +194,11 @@ impl MindAdditions {
             return None;
         }
 
-        let mut usage = Vec::new();
-        for (i, row) in frames.iter().enumerate() {
-            let id = field(row, "id")?;
-            let extra = plan.references.get(id).copied().unwrap_or_default();
-            let before = prior.frames.get(i);
-            if extra == 0 {
-                if before.is_some_and(|v| v != row)
-                    || (before.is_none() && named_form(row, "usage").is_some())
-                {
-                    return None;
-                }
-                continue;
-            }
-            let (plain, count) = without_reference_count(row)?;
-            let initial = match before {
-                Some(original) => {
-                    let (old, initial) = without_reference_count(original)?;
-                    if old != plain {
-                        return None;
-                    }
-                    initial
-                }
-                None => 0,
-            };
-            if count != initial.checked_add(extra)? {
-                return None;
-            }
-            usage.push(delta_list(
-                "frame",
-                vec![
-                    delta_pair("id", delta_atom(id)),
-                    named_form(row, "usage")?.clone(),
-                ],
-            ));
-        }
-        if !usage.is_empty() {
-            forms.push(delta_list("frame-usage", usage));
+        // Compare every earlier field, including all source edges and
+        // attribution. Each newly derived edge is checked against its own
+        // commit in Rows::matches. Observation counters have separate proofs.
+        if !frames.starts_with(prior.frames) {
+            return None;
         }
         if named_form(base, "observation-state") != named_form(view, "observation-state") {
             plan.check_observation_usage(
