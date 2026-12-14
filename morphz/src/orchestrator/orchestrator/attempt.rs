@@ -8,7 +8,7 @@ struct DeltaFallback {
     effort: String,
     full_tail: Vec<Message>,
     encoded_len: usize,
-    evaluation_patch: bool,
+    pressure_rescue: bool,
     replay_only_ids: HashSet<String>,
     full_upper_bound: u64,
     delta_upper_bound: u64,
@@ -19,7 +19,7 @@ impl DeltaFallback {
         policy: &EffectiveModelRequestPolicy,
         messages: &mut Vec<Message>,
         encoded: Vec<Message>,
-        evaluation_patch: bool,
+        pressure_rescue: bool,
         replay_only_ids: HashSet<String>,
         full_upper_bound: u64,
         delta_upper_bound: u64,
@@ -32,21 +32,21 @@ impl DeltaFallback {
             effort: policy.reasoning_effort.clone(),
             full_tail: full,
             encoded_len,
-            evaluation_patch,
+            pressure_rescue,
             replay_only_ids,
             full_upper_bound,
             delta_upper_bound,
         }
     }
 
-    // A patch that still grows beyond the measured full view can merely
-    // postpone the same rebase. Use the same check after late receipt binding.
-    fn fits_patch_budget(
-        patched: bool,
+    // An initial rescue can merely postpone the rebase to the next request.
+    // Keep its stricter guard even after the late receipt binding.
+    fn fits_rescue_budget(
+        rescue: bool,
         full: Option<&PromptTokenCount>,
         measured: &PromptTokenCount,
     ) -> bool {
-        !patched || full.is_some_and(|count| measured.tokens <= count.tokens)
+        !rescue || full.is_some_and(|count| measured.tokens <= count.tokens)
     }
 
     fn full_request(&self, encoded: &[Message]) -> Vec<Message> {
@@ -77,12 +77,24 @@ impl DeltaFallback {
     }
 }
 
+impl ToolContinuationEnvelope {
+    fn has_persisted_evaluation(&self) -> bool {
+        self.structured_deltas
+            .get(..self.prompt_cache_persisted_delta_count)
+            .is_some_and(|history| {
+                history
+                    .iter()
+                    .any(|d| d.kind == PromptCacheDeltaKind::TurnEntry)
+            })
+    }
+}
+
 #[cfg(test)]
 mod delta_fallback_tests {
     use super::*;
 
     #[test]
-    fn delta_patch_cannot_increase_the_calibrated_full_request() {
+    fn delta_first_step_rescue_cannot_increase_the_calibrated_full_request() {
         let count = |tokens| PromptTokenCount {
             tokens,
             model: "fixture".into(),
@@ -94,13 +106,75 @@ mod delta_fallback_tests {
         };
         let full = count(1000);
         let fits = |patched, tokens| {
-            DeltaFallback::fits_patch_budget(patched, Some(&full), &count(tokens))
+            DeltaFallback::fits_rescue_budget(patched, Some(&full), &count(tokens))
         };
         assert!(fits(true, 999));
         assert!(fits(true, 1000));
         assert!(!fits(true, 1001));
         assert!(fits(false, 1001));
-        assert!(!DeltaFallback::fits_patch_budget(true, None, &full));
+        assert!(!DeltaFallback::fits_rescue_budget(true, None, &full));
+    }
+
+    #[test]
+    fn delta_established_lineage_can_keep_a_smaller_tail_below_the_notice_boundary() {
+        let mut segment = ToolContinuationEnvelope::default();
+        for kind in [
+            PromptCacheDeltaKind::ToolOutput,
+            PromptCacheDeltaKind::TurnEntry,
+        ] {
+            segment.structured_deltas.push(PromptCacheStructuredDelta {
+                source_sequence: 1,
+                observation_id: "id".into(),
+                source_observation_id: None,
+                kind,
+                covered_assistant_call_id: None,
+                text: String::new(),
+            });
+        }
+        let count = |tokens| PromptTokenCount {
+            tokens,
+            model: "fixture".into(),
+            accuracy: PromptTokenAccuracy::UsageCalibratedEstimate,
+            source: "fixture+durable-usage-anchor".into(),
+            base_estimate_tokens: tokens,
+            calibration_key: Some(7),
+            calibration_shape: Some(8),
+        };
+        let pressure = ContextPressure {
+            level: "notice".into(),
+            estimated_tokens: 194_689,
+            token_source: "fixture".into(),
+            token_accuracy: "estimate".into(),
+            token_scope: "full-work-prompt".into(),
+            token_model: Some("fixture".into()),
+            soft_limit: 196_608,
+            hard_limit: 262_144,
+            maintenance_reserve: 32_768,
+            active_frames: 0,
+            active_observations: 135,
+        };
+        let full = count(194_689);
+        let accepted = |segment: &ToolContinuationEnvelope, tokens| {
+            receipt_delta_candidate_measurement(Some(&full), count(tokens), &pressure).is_some_and(
+                |m| {
+                    DeltaFallback::fits_rescue_budget(
+                        !segment.has_persisted_evaluation(),
+                        Some(&full),
+                        &m,
+                    )
+                },
+            )
+        };
+        // Initial outputs or the evaluation currently being constructed alone
+        // must not be mistaken for a previous accepted step.
+        segment.prompt_cache_persisted_delta_count = 1;
+        assert!(!accepted(&segment, 196_366));
+        segment.prompt_cache_persisted_delta_count = 2;
+        assert!(accepted(&segment, 196_366));
+        assert!(!accepted(&segment, 196_608));
+        assert!(!accepted(&segment, 196_846));
+        segment.prompt_cache_persisted_delta_count = 3;
+        assert!(!segment.has_persisted_evaluation());
     }
 
     #[test]
@@ -135,7 +209,7 @@ mod delta_fallback_tests {
             effort: "high".into(),
             full_tail: expected[1..].to_vec(),
             encoded_len: base.len(),
-            evaluation_patch: false,
+            pressure_rescue: false,
             replay_only_ids: HashSet::from(["past".into()]),
             full_upper_bound: 4,
             delta_upper_bound: 6,
@@ -2097,9 +2171,9 @@ impl Orchestrator {
                 }
                 message
             };
-            let encode = |base: &Message, blocks: &[PromptCacheStructuredDelta]| {
+            let encode = |base: &Message, blocks: &[PromptCacheStructuredDelta], patch: Option<&PromptCacheStructuredDelta>| {
                 if split_state {
-                    split_state_delta_message(base, blocks, receipt_tail.as_ref(), &session_contract_digest)
+                    split_state_delta_message(base, blocks, receipt_tail.as_ref(), &session_contract_digest, patch)
                 } else {
                     structured_context_delta_message(base, blocks, receipt_tail.as_ref()).map(mark_receipt)
                 }
@@ -2109,20 +2183,27 @@ impl Orchestrator {
                     delta_reason = reason;
                     None
                 }
-                DeltaLookup::Reuse(candidate) if prior_output_ids.is_subset(&candidate.delivered_output_ids) => Some(*candidate),
-                DeltaLookup::Reuse(_) => {
+                DeltaLookup::Reuse(candidate, patch) if prior_output_ids.is_subset(&candidate.delivered_output_ids) => Some((*candidate, patch)),
+                DeltaLookup::Reuse(..) => {
                     delta_reason = DeltaReason::MissingOutput;
                     None
                 }
             };
-            if let Some(structured) = candidate {
+            if let Some((structured, patch)) = candidate {
                 let seed = structured
                     .prompt_cache_transport_seed
                     .as_ref()
                     .expect("Structured ContextDelta transport must carry its Context seed");
+                let patch = patch.filter(|_| split_state).and_then(|p|
+                    compact_split_evaluation(p, structured.structured_deltas.last()?));
+                // After an admitted continuation the compact volatile item
+                // participates in normal admission, just like the larger one.
+                // On a first step keep the stricter pressure-rescue rule.
+                let established = structured.has_persisted_evaluation();
+                let mut pressure_rescue = false;
                 let mut candidate_messages = continuation.delta_request(
                     &messages[0],
-                    encode(&seed.context_message, &structured.structured_deltas)?,
+                    encode(&seed.context_message, &structured.structured_deltas, patch.as_ref().filter(|_| established))?,
                     &structured.structured_deltas,
                 );
                 let baseline = request_prompt_measurement.as_ref();
@@ -2134,20 +2215,23 @@ impl Orchestrator {
                 delta_reason = if count.is_none() { DeltaReason::MissingMeasurement } else { DeltaReason::Budget };
                 let mut measured = count.and_then(|value|
                     receipt_delta_candidate_measurement(baseline, value, &context.pressure));
-                let mut evaluation_patch = false;
                 if measured.is_none() && oversized {
                     let compact = if split_state {
-                        compact_split_evaluation(&seed.context_message, context_message_prefix, &candidate_messages[1])
+                        if let Some(patch) = patch.as_ref().filter(|_| !established) {
+                            pressure_rescue = true;
+                            Some(encode(&seed.context_message, &structured.structured_deltas, Some(patch))?)
+                        } else {
+                            None
+                        }
                     } else {
                         compact_delta_message(&seed.context_message, &structured.structured_deltas, receipt_tail.as_ref())?
                             .map(mark_receipt)
                     };
                     if let Some(compact) = compact {
                         candidate_messages[1] = compact;
-                        evaluation_patch = split_state;
                         measured = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
                             &initial_request_policy.model_alias, baseline).await
-                            .filter(|m| DeltaFallback::fits_patch_budget(evaluation_patch, baseline, m));
+                            .filter(|m| DeltaFallback::fits_rescue_budget(pressure_rescue, baseline, m));
                     }
                 }
                 if let Some(measured) = measured {
@@ -2159,7 +2243,7 @@ impl Orchestrator {
                         DeltaReason::Reuse
                     };
                     full_fallback = Some(DeltaFallback::capture(
-                        &initial_request_policy, &mut messages, candidate_messages, evaluation_patch,
+                        &initial_request_policy, &mut messages, candidate_messages, pressure_rescue,
                         structured.delivered_output_ids.difference(&prior_output_ids).cloned().collect(),
                         context.event_sequence_upper_bound.max(continuation.delivered_output_sequence_upper_bound),
                         context.event_sequence_upper_bound.max(structured.delivered_output_sequence_upper_bound),
@@ -2202,7 +2286,7 @@ impl Orchestrator {
             // A rejected long segment must not pin the following steps to it.
             // Try the current snapshot once under the same admission gate.
             if full_fallback.is_none() {
-                let mut snapshot = encode(&current_context_message, &continuation.structured_deltas)?;
+                let mut snapshot = encode(&current_context_message, &continuation.structured_deltas, None)?;
                 // An appended observation can be retired without belonging to
                 // the old seed. Its verified commit describes the rebase more
                 // precisely than a general projection/receipt mismatch.
@@ -2576,7 +2660,7 @@ impl Orchestrator {
                 ).await;
                 let candidate = self.measure_receipt_delta_candidate(
                     &context, &protocol_messages, &tools, &request_policy.model_alias, full_count.as_ref(),
-                ).await.filter(|m| DeltaFallback::fits_patch_budget(fallback.evaluation_patch, full_count.as_ref(), m));
+                ).await.filter(|m| DeltaFallback::fits_rescue_budget(fallback.pressure_rescue, full_count.as_ref(), m));
                 if candidate.is_some() {
                     full_tokens = full_count.as_ref().map(|c|c.tokens as u64);
                     request_prompt_measurement = candidate;
@@ -3555,7 +3639,7 @@ impl Orchestrator {
                         )?;
                         let (work_base, work_receipts) = delta_context_projection(&work_seed_msg)?;
                         let work_delta_msg = if separate_items {
-                            split_state_delta_message(&work_base, &[], work_receipts.as_ref(), &work_session_digest)?
+                            split_state_delta_message(&work_base, &[], work_receipts.as_ref(), &work_session_digest, None)?
                         } else {
                             structured_context_delta_message(&work_base, &[], work_receipts.as_ref())?
                         };
@@ -3999,13 +4083,7 @@ impl Orchestrator {
                 // Keep the question outcome's state machine off the already
                 // large Evaluation frame on ordinary Tokio worker stacks.
                 Box::pin(self.publish_user_input_request(activation, &thread, &call, request)).await?;
-                self.record_posture_turn_outcome(
-                    session_id,
-                    SessionPosture::Work,
-                    false,
-                    true,
-                    true,
-                );
+                self.record_work_activity(session_id);
                 if let Some(lease) = dialogue_lease.as_mut() { lease.release(); }
                 return Ok(());
             }
@@ -4194,6 +4272,7 @@ impl Orchestrator {
                 thread.kind == ThreadKind::DialogueTurn,
                 morphed_this_activation,
                 has_active_work_state,
+                split_state && prompt_cache_lineage_step_to_persist.is_some(),
             ) {
                 self.record_session_posture_changed(
                     session_id,
@@ -4228,13 +4307,7 @@ impl Orchestrator {
                 .iter()
                 .any(|call| !is_chat_cognitive_tool(&call.func_name));
             if used_work_tools || morphed_this_activation {
-                self.record_posture_turn_outcome(
-                    session_id,
-                    SessionPosture::Work,
-                    false,
-                    true,
-                    true,
-                );
+                self.record_work_activity(session_id);
             }
             if !context_maintenance_only {
                 if dialogue_lease.is_some()
@@ -4490,11 +4563,7 @@ impl Orchestrator {
                 let idle_ttl_secs = self.orchestrator_config.session_posture.idle_ttl_secs;
                 if let Some(mut state) = self.session_postures.get_mut(session_id) {
                     if state.posture == SessionPosture::Work {
-                        let expired = idle_ttl_secs > 0
-                            && state.last_work_activity_at.is_some_and(|ts| {
-                                (Utc::now() - ts).num_seconds() >= idle_ttl_secs as i64
-                            });
-                        if expired {
+                        if state.work_expired(Utc::now(), idle_ttl_secs) {
                             state.posture = SessionPosture::Chat;
                             state.consecutive_pure_chat_turns = 0;
                             tracing::info!(
@@ -4531,34 +4600,38 @@ impl Orchestrator {
         }
     }
 
-    pub(in crate::orchestrator::orchestrator) fn record_posture_turn_outcome(
+    fn record_work_activity(&self, session_id: &str) {
+        if self.orchestrator_config.session_posture.enabled {
+            let mut state = self
+                .session_postures
+                .entry(session_id.to_owned())
+                .or_default();
+            state.posture = SessionPosture::Work;
+            state.last_work_activity_at = Some(Utc::now());
+            state.consecutive_pure_chat_turns = 0;
+        }
+    }
+
+    fn record_posture_turn_outcome(
         &self,
         session_id: &str,
         active_posture: SessionPosture,
         is_dialogue_turn: bool,
         used_work_tools: bool,
         has_active_work_state: bool,
+        continued_work: bool,
     ) -> Option<(u64, u32)> {
         if !self.orchestrator_config.session_posture.enabled {
             return None;
         }
         if used_work_tools || (!is_dialogue_turn && active_posture == SessionPosture::Work) {
-            let mut state = self
-                .session_postures
-                .entry(session_id.to_string())
-                .or_default();
-            state.posture = SessionPosture::Work;
-            state.last_work_activity_at = Some(Utc::now());
-            state.consecutive_pure_chat_turns = 0;
+            self.record_work_activity(session_id);
             return None;
         }
         if active_posture != SessionPosture::Work {
             return None;
         }
-        let settle_after = self
-            .orchestrator_config
-            .session_posture
-            .pure_chat_turns_to_settle;
+        let policy = &self.orchestrator_config.session_posture;
         let mut state = self
             .session_postures
             .entry(session_id.to_string())
@@ -4568,10 +4641,7 @@ impl Orchestrator {
             state.consecutive_pure_chat_turns = 0;
             return None;
         }
-        state.consecutive_pure_chat_turns = state.consecutive_pure_chat_turns.saturating_add(1);
-        if settle_after > 0 && state.consecutive_pure_chat_turns >= settle_after {
-            state.posture = SessionPosture::Chat;
-            state.consecutive_pure_chat_turns = 0;
+        if let Some(settle_after) = state.finish_dialogue(policy, continued_work, Utc::now()) {
             tracing::info!(
                 session_id,
                 settle_after,

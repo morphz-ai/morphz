@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) enum DeltaLookup {
-    Reuse(Box<ToolContinuationEnvelope>),
+    Reuse(Box<ToolContinuationEnvelope>, Option<EvaluationPatch>),
     Start(DeltaReason),
 }
 
@@ -2142,7 +2142,7 @@ impl Orchestrator {
         // The Session lineage is the only source for executable tool history.
         // Read a bounded Context proof only when a version would otherwise
         // be missing. The same owner and database snapshot must see it.
-        let DeltaEvaluation { forms, mind } = evaluation;
+        let DeltaEvaluation { forms, mind, patch } = evaluation;
         let mut verified = if let Some(v) = mind.verify(&events, req.context_observations) {
             v
         } else if mind.has_missing_receipts(&events) {
@@ -2522,17 +2522,20 @@ impl Orchestrator {
             anchor_sequence,
             forms,
         ));
-        Ok(DeltaLookup::Reuse(Box::new(ToolContinuationEnvelope {
-            messages: Vec::new(),
-            media: HashMap::new(),
-            delivered_output_ids,
-            delivered_output_sequence_upper_bound,
-            structured_deltas: deltas,
-            prompt_cache_transport_seed: Some(seed),
-            prompt_cache_seed_event_id: Some(seed_event.id),
-            prompt_cache_seed_event_sequence: Some(seed_sequence),
-            prompt_cache_persisted_delta_count: persisted_delta_count,
-        })))
+        Ok(DeltaLookup::Reuse(
+            Box::new(ToolContinuationEnvelope {
+                messages: Vec::new(),
+                media: HashMap::new(),
+                delivered_output_ids,
+                delivered_output_sequence_upper_bound,
+                structured_deltas: deltas,
+                prompt_cache_transport_seed: Some(seed),
+                prompt_cache_seed_event_id: Some(seed_event.id),
+                prompt_cache_seed_event_sequence: Some(seed_sequence),
+                prompt_cache_persisted_delta_count: persisted_delta_count,
+            }),
+            patch,
+        ))
     }
 
     pub(in crate::orchestrator::orchestrator) fn standard_tool_result_message(

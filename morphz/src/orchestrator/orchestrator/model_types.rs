@@ -66,6 +66,41 @@ impl Default for SessionPostureState {
     }
 }
 
+impl SessionPostureState {
+    pub(super) fn work_expired(&self, now: DateTime<Utc>, ttl: u64) -> bool {
+        ttl > 0
+            && self.last_work_activity_at.is_some_and(|last| {
+                u64::try_from((now - last).num_seconds()).is_ok_and(|elapsed| elapsed >= ttl)
+            })
+    }
+
+    /// Returning to Chat replaces the tool schema. While a recent Work
+    /// segment is actually continuing, let the last real work activity set
+    /// its deadline. A dialogue reply must never extend that deadline.
+    pub(super) fn finish_dialogue(
+        &mut self,
+        config: &crate::config::SessionPostureConfig,
+        continued_work: bool,
+        now: DateTime<Utc>,
+    ) -> Option<u32> {
+        self.consecutive_pure_chat_turns = self.consecutive_pure_chat_turns.saturating_add(1);
+        let threshold = config.pure_chat_turns_to_settle;
+        if threshold == 0 || self.consecutive_pure_chat_turns < threshold {
+            return None;
+        }
+        if continued_work
+            && self.posture == SessionPosture::Work
+            && config.idle_ttl_secs > 0
+            && self.last_work_activity_at.is_some()
+            && !self.work_expired(now, config.idle_ttl_secs)
+        {
+            return None;
+        }
+        self.posture = SessionPosture::Chat;
+        Some(std::mem::take(&mut self.consecutive_pure_chat_turns))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) struct EffectiveModelRequestPolicy {
     pub(in crate::orchestrator::orchestrator) model_alias: String,

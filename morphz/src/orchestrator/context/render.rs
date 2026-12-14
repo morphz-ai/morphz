@@ -1875,7 +1875,13 @@ pub(in crate::orchestrator::context) fn render_inbox_observation(
             "total-chars",
             atom(observation.total_chars.to_string()),
         ));
-        fields.push(pair("text", atom(&observation.preview)));
+        // Keep offsets and the original event intact. Only the model's
+        // representation of an already visible table page can change.
+        let table = super::table::read_page(observation);
+        fields.push(pair(
+            "text",
+            atom(table.as_ref().unwrap_or(&observation.preview)),
+        ));
         list("content", fields)
     };
     let mut fields = vec![

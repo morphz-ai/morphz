@@ -1503,11 +1503,7 @@ impl Orchestrator {
             let idle_ttl_secs = self.orchestrator_config.session_posture.idle_ttl_secs;
             if let Some(state) = self.session_postures.get(active_session_id) {
                 if state.posture == SessionPosture::Work {
-                    let expired = idle_ttl_secs > 0
-                        && state.last_work_activity_at.is_some_and(|ts| {
-                            (Utc::now() - ts).num_seconds() >= idle_ttl_secs as i64
-                        });
-                    if expired {
+                    if state.work_expired(Utc::now(), idle_ttl_secs) {
                         SessionPosture::Chat
                     } else {
                         SessionPosture::Work
