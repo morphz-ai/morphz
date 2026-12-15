@@ -16,6 +16,7 @@ pub(super) fn isolate_bound_lineage(
     retired: &BTreeSet<String>,
     seed: &Event,
     bound: &str,
+    split_state: bool,
 ) -> bool {
     fn root(event: &Event) -> Option<&str> {
         event
@@ -61,7 +62,11 @@ pub(super) fn isolate_bound_lineage(
         if e.sequence.is_none_or(|n| n <= start)
             || visible.contains(e.id.as_str())
             || retired.contains(&e.id)
-            || references_seed(e)
+            // A peer can now independently bind the same seed. Its link
+            // alone does not make its later, entirely hidden branch ours.
+            // Keep ambiguous ownership and partial branches for validation.
+            || (references_seed(e)
+                && !(split_state && e.payload["prompt_cache_lineage_step"]["root_turn_id"].as_str() == Some(owner)))
         {
             keep.insert(owner.to_owned());
         }
@@ -2007,11 +2012,6 @@ impl Orchestrator {
             if !(req.allow_cross_turn || (bound && req.allow_bound_turn)) {
                 return Err(DeltaReason::CrossTurnBlocked);
             }
-            if seed.session_directory_fingerprint.as_deref()
-                != Some(req.session_directory_fingerprint)
-            {
-                return Err(DeltaReason::DirectoryChanged);
-            }
             if (advance.is_none()
                 && seed.observation_state_fingerprint.as_deref()
                     != Some(req.observation_state_fingerprint))
@@ -2032,12 +2032,20 @@ impl Orchestrator {
             (!is_same_root || advance.is_some() || pressure_changed)
                 .then_some(seed.context_observation_ids.len()),
             advance,
+            (req.split_state && !is_same_root && advance.is_none()).then_some((seed, req)),
         )
         .ok_or(if advance.is_some() {
             DeltaReason::MindProjectionChanged
         } else {
             DeltaReason::ProjectionChanged
         })?;
+        if !is_same_root
+            && seed.session_directory_fingerprint.as_deref()
+                != Some(req.session_directory_fingerprint)
+            && !forms.refreshed_directory
+        {
+            return Err(DeltaReason::DirectoryChanged);
+        }
         // On a transition require a verified replacement in the actual tail.
         // The subsequent Full vs Delta measurement gate still applies.
         if pressure_changed && !forms.reports_pressure(req.pressure_level) {
@@ -2083,18 +2091,25 @@ impl Orchestrator {
                 // A current-root step already referencing this exact seed
                 // continues its own branch. Never adopt a peer's branch to
                 // work around the first-use cross-turn check.
-                let bound = (call.payload.get("root_turn_id").and_then(|v| v.as_str())
-                    == Some(req.root_turn_id)
-                    && call.payload.get("step_version").and_then(|v| v.as_u64())
-                        == Some(u64::from(PROMPT_CACHE_TRANSPORT_SEED_VERSION))
-                    && call.payload.get("seed_event_id").and_then(|v| v.as_str())
-                        == Some(event.id.as_str())
-                    && call
-                        .payload
-                        .get("seed_event_sequence")
-                        .and_then(|v| v.as_u64())
-                        == event.sequence)
-                    .then_some(call.id.as_str());
+                // A newer call may be a sibling that adopted this same seed.
+                // The directory already holds our own pointer, so proving the
+                // binding never requires another history read.
+                let bound = std::iter::once(call)
+                    .chain(same_root.filter(|_| req.split_state))
+                    .find(|call| {
+                        call.payload.get("root_turn_id").and_then(|v| v.as_str())
+                            == Some(req.root_turn_id)
+                            && call.payload.get("step_version").and_then(|v| v.as_u64())
+                                == Some(u64::from(PROMPT_CACHE_TRANSPORT_SEED_VERSION))
+                            && call.payload.get("seed_event_id").and_then(|v| v.as_str())
+                                == Some(event.id.as_str())
+                            && call
+                                .payload
+                                .get("seed_event_sequence")
+                                .and_then(|v| v.as_u64())
+                                == event.sequence
+                    })
+                    .map(|call| call.id.as_str());
                 match Self::compatible_seed_evaluation(&req, &event, &seed, bound.is_some()) {
                     Ok((same, forms)) if same || allow_cross_turn || bound.is_some() => {
                         candidate = Some((event, seed, same, forms, bound));
@@ -2134,6 +2149,7 @@ impl Orchestrator {
                     req.retired_observation_ids,
                     &seed_event,
                     bound,
+                    req.split_state,
                 ) {
                     return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
                 }
@@ -2142,7 +2158,13 @@ impl Orchestrator {
         // The Session lineage is the only source for executable tool history.
         // Read a bounded Context proof only when a version would otherwise
         // be missing. The same owner and database snapshot must see it.
-        let DeltaEvaluation { forms, mind, patch } = evaluation;
+        let DeltaEvaluation {
+            mut forms,
+            mind,
+            patch,
+            late,
+            ..
+        } = evaluation;
         let mut verified = if let Some(v) = mind.verify(&events, req.context_observations) {
             v
         } else if mind.has_missing_receipts(&events) {
@@ -2439,7 +2461,7 @@ impl Orchestrator {
                 {
                     continue;
                 }
-                if obs.sequence <= seed_max_obs_seq {
+                if obs.sequence <= seed_max_obs_seq && !late.contains(obs) {
                     return Ok(DeltaLookup::Start(DeltaReason::ObservationChanged));
                 }
                 if obs.topic == "chat/assistant_call"
@@ -2507,6 +2529,9 @@ impl Orchestrator {
             new_deltas.sort_by_key(|d| d.source_sequence);
         }
         deltas.extend(new_deltas);
+        if req.split_state && !is_same_root && !late.finish(&deltas, &observations, &mut forms) {
+            return Ok(DeltaLookup::Start(DeltaReason::ObservationChanged));
+        }
 
         // One final current-state block for *every* continuation, including
         // a tool step under the same root, whether annotations are on or off.

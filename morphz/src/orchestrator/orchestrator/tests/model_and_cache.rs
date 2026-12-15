@@ -3389,8 +3389,9 @@ fn delta_mind_requires_an_exact_projection_and_contiguous_additive_receipts() {
         &format!("{old} {added} (relations {edge})"),
         "(state (ref @e1) (usage (referenced-by-active-frames 1)))",
     );
-    let diff =
-        |now: &Message| current_evaluation_forms(&seed, now, "Context:", Some(1), Some((1, 3)));
+    let diff = |now: &Message| {
+        current_evaluation_forms(&seed, now, "Context:", Some(1), Some((1, 3)), None)
+    };
     let plan = diff(&current).unwrap().mind;
     for (from, to) in [
         ("(body stable)", "(body overwritten)"),
@@ -3517,6 +3518,7 @@ fn delta_mind_requires_an_exact_projection_and_contiguous_additive_receipts() {
             posture: SessionPosture::Chat,
             allow_cross_turn: false,
             allow_bound_turn: false,
+            split_state: true,
             context_version: 3,
             session_directory_fingerprint: "",
             observation_state_fingerprint: "",
@@ -3650,7 +3652,7 @@ fn delta_mind_preserves_checkpoints_and_protection_only_on_verified_additions() 
     let frame = "(frame (id note) (revision 1) (created-version 2) (updated-version 2) (protected true) (body fact))";
     let seed = view(1, "", old);
     let diff = |current: &Message| {
-        current_evaluation_forms(&seed, current, "Context:", Some(0), Some((1, 2)))
+        current_evaluation_forms(&seed, current, "Context:", Some(0), Some((1, 2)), None)
     };
     let now = view(2, frame, &format!("{old} {saved}"));
     let plan = diff(&now).unwrap().mind;
@@ -3883,7 +3885,7 @@ fn delta_existing_branch_ignores_only_fully_hidden_later_peer_roots() {
                   obs: &[ContextObservation],
                   retired: &BTreeSet<String>| {
         let mut list = source.to_vec();
-        isolate_bound_lineage(&mut list, root, obs, retired, &seed, bound).then(|| {
+        isolate_bound_lineage(&mut list, root, obs, retired, &seed, bound, true).then(|| {
             list.into_iter()
                 .map(|e| e.sequence.unwrap())
                 .collect::<Vec<_>>()
@@ -3896,6 +3898,26 @@ fn delta_existing_branch_ignores_only_fully_hidden_later_peer_roots() {
     );
     assert!(branch(&events, "a", "e7", &[], &empty).is_none());
     assert!(branch(&events, "b", "e5", &[], &empty).is_none());
+    let mut sibling = events.clone();
+    sibling[6]
+        .payload
+        .get_mut("prompt_cache_lineage_step")
+        .unwrap()["root_turn_id"] = json!("c");
+    assert_eq!(
+        branch(&sibling, "a", "e6", &[], &empty).unwrap(),
+        [1, 2, 3, 6]
+    );
+    assert_eq!(
+        branch(
+            &sibling,
+            "a",
+            "e6",
+            &[receipt_delta_test_observation("e7", 7)],
+            &empty
+        )
+        .unwrap(),
+        [1, 2, 3, 6, 7]
+    );
     let visible = [receipt_delta_test_observation("e5", 5)];
     assert_eq!(
         branch(&events, "a", "e6", &visible, &empty).unwrap().len(),
@@ -3972,6 +3994,7 @@ fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
                 posture: SessionPosture::Chat,
                 allow_cross_turn: true,
                 allow_bound_turn: true,
+                split_state: true,
                 context_version: 1,
                 session_directory_fingerprint: "directory",
                 observation_state_fingerprint: &state(current),
@@ -4230,7 +4253,7 @@ fn delta_scheduler_reuses_unchanged_threads() {
     let now = mk(&format!(
         "{stable} (thread (id c) (phase idle)) (thread (id d) (phase running))"
     ));
-    let forms = current_evaluation_forms(&seed, &now, "Context:", None, None)
+    let forms = current_evaluation_forms(&seed, &now, "Context:", None, None, None)
         .map(|evaluation| evaluation.forms)
         .unwrap();
     let delta = prompt_cache_turn_entry_delta("r", "act", 8, forms);
@@ -4239,7 +4262,7 @@ fn delta_scheduler_reuses_unchanged_threads() {
     assert!(delta.text.contains("(thread (id c) (phase idle))"));
     assert!(delta.text.contains("(thread (id d) (phase running))"));
     assert!(!delta.text.contains("retired"));
-    let changed = current_evaluation_forms(&seed, &now, "Context:", Some(1), None)
+    let changed = current_evaluation_forms(&seed, &now, "Context:", Some(1), None, None)
         .map(|evaluation| evaluation.forms);
     assert!(
         changed.is_none(),
@@ -4265,7 +4288,7 @@ fn delta_state_always_targets_the_seed_and_keeps_whole_single_child_sections() {
     let seed = make(100, "a", "");
     let step = make(200, "b", "(thread-scheduler (current b))");
     let current = |base: &Message, view: &Message| {
-        current_evaluation_forms(base, view, prefix, None, None)
+        current_evaluation_forms(base, view, prefix, None, None, None)
             .map(|evaluation| evaluation.forms)
             .map(|forms| prompt_cache_turn_entry_delta("root", "act", 1, forms))
     };
@@ -4347,7 +4370,8 @@ fn delta_pressure_patch_reconstructs_current_fields_and_keeps_wire_boundaries() 
         cache_boundary_candidate_after: false,
     };
     let encode = |view: &str| {
-        let view = current_evaluation_forms(&seed, &build(view), prefix, Some(1), None).unwrap();
+        let view =
+            current_evaluation_forms(&seed, &build(view), prefix, Some(1), None, None).unwrap();
         let step = prompt_cache_turn_entry_delta("r", "c", 2, view.forms);
         let mut added = step.clone();
         added.kind = PromptCacheDeltaKind::Observation;
@@ -4518,7 +4542,7 @@ fn delta_long_mind_reuses_whole_frames_and_rebinds_only_the_current_return() {
         exact.get_path(&["mind"])
     );
 
-    let forms = current_evaluation_forms(&b, &b, prefix, None, None)
+    let forms = current_evaluation_forms(&b, &b, prefix, None, None, None)
         .unwrap()
         .forms;
     let step = prompt_cache_turn_entry_delta("r", "act2", 3, forms);
@@ -4547,7 +4571,7 @@ fn replace_context_return_binding_updates_turn_entry_delta_and_preserves_block_z
         },
     )
     .unwrap();
-    let forms = current_evaluation_forms(&seed, &seed, prefix, None, None)
+    let forms = current_evaluation_forms(&seed, &seed, prefix, None, None, None)
         .map(|evaluation| evaluation.forms)
         .unwrap();
     let turn_entry = prompt_cache_turn_entry_delta("root-2", "act-2", 5, forms);
@@ -4721,4 +4745,228 @@ fn structured_delta_deduplicates_format_definitions_across_seed_and_deltas() {
         "custom format emitted in an earlier delta must not repeat: {}",
         delta_custom_second.text
     );
+}
+
+#[test]
+fn delta_refresh_limits_background_continuations_and_first_peer_use() {
+    use crate::orchestrator::context::{BackgroundTaskView, ConcurrentActivationView};
+    let mut job: BackgroundTaskView = serde_json::from_value(json!({
+        "task_id":"task","session_id":"here","root_turn_id":"root","status":"running",
+        "command_preview":"","elapsed_secs":0,"last_output_age_secs":0
+    }))
+    .unwrap();
+    let mut peer: ConcurrentActivationView = serde_json::from_value(json!({
+        "session_id":"here","root_turn_id":"other","thread_id":"other","thread_kind":"execution",
+        "status":"working","activation_id":"peer","root_preview":"","pending_tools":["read"]
+    }))
+    .unwrap();
+    let check =
+        |ordinary, split, jobs: &[BackgroundTaskView], peers: &[ConcurrentActivationView]| {
+            seed_turn_permissions(ordinary, split, "here", "root", jobs, peers)
+        };
+    assert_eq!(
+        check(true, true, &[], std::slice::from_ref(&peer)),
+        (true, true)
+    );
+    assert_eq!(
+        check(false, true, &[], std::slice::from_ref(&peer)),
+        (false, false)
+    );
+    assert_eq!(
+        check(true, false, &[], std::slice::from_ref(&peer)),
+        (false, true)
+    );
+    peer.session_id = "unrelated".into();
+    assert_eq!(
+        check(true, true, &[], std::slice::from_ref(&peer)),
+        (false, true)
+    );
+    peer.session_id = "here".into();
+    peer.thread_kind = "delivery".into();
+    assert_eq!(check(true, true, &[], &[peer]), (false, true));
+    assert_eq!(
+        check(true, true, std::slice::from_ref(&job), &[]),
+        (false, true)
+    );
+    assert_eq!(
+        check(true, false, std::slice::from_ref(&job), &[]),
+        (false, false)
+    );
+    job.root_turn_id = Some("other".into());
+    assert_eq!(
+        check(true, true, std::slice::from_ref(&job), &[]),
+        (false, false)
+    );
+    job.root_turn_id = None;
+    assert_eq!(check(true, true, &[job], &[]), (false, false));
+}
+
+#[test]
+fn delta_refresh_checks_identity_order_authority_and_actual_late_output() {
+    let msg = |rows: &str, dir: &str, jobs: &str| {
+        Message{
+        role:"user".into(),
+        content:format!("Context:\n(context (inbox {rows}) (observation-state) (session-directory {dir}) (kernel (active-session s) {jobs}) (evaluation-environment) (evaluate))"),
+        name:None,tool_calls:None,tool_call_id:None,
+    }
+    };
+    let active = "(session (id s) (principals me) (projection full))";
+    let peer = "(session (id s2) (principals me) (projection full) (last-activity today))";
+    let added = "(session (id s3) (principals me) (projection full))";
+    let new_dir = format!("{added} {peer} {active}").replace("today", "now");
+    let first = "(observation (ref @e1) (text keep))";
+    let last = "(observation (ref @e8))";
+    let chat = "(observation (ref @e5)) (observation (ref @e6))";
+    let rows = format!("{first} (observation (ref @e3)) {chat} {last}");
+    let mut obs = [1, 3, 5, 6, 8].map(|n| receipt_delta_test_observation(&format!("ev{n}"), n));
+    for (i, kind) in [(2, "chat/user_message"), (3, "chat/reply")] {
+        obs[i].topic = kind.into();
+        obs[i].session_id = Some("s2".into());
+    }
+    let output = PromptCacheStructuredDelta {
+        kind: PromptCacheDeltaKind::ToolOutput,
+        observation_id: obs[1].id.clone(),
+        source_sequence: 3,
+        covered_assistant_call_id: None,
+        source_observation_id: None,
+        text: format!(
+            "(context-delta (operation append-inbox-observation) (inbox-append {}))",
+            crate::orchestrator::context::render_context_delta_observation(&obs[1])
+        ),
+    };
+    let base = msg(
+        &format!("{first} {last}"),
+        &format!("{active} {peer}"),
+        "(background-tasks (task old))",
+    );
+    let seed = prompt_cache_transport_seed(
+        "old".into(),
+        &base,
+        BTreeSet::from(["ev1".into(), "ev8".into()]),
+        vec![output.clone()],
+    )
+    .with_session_metadata(PromptCacheSessionSeedMetadata {
+        session_contract_digest: Some("contract".into()),
+        root_turn_id: Some("before".into()),
+        context_version: Some(1),
+        session_directory_fingerprint: Some("old".into()),
+        observation_state_fingerprint: Some("same".into()),
+        pressure_level: Some("normal".into()),
+        seed_max_observation_sequence: Some(8),
+    });
+    let event = Event::new(
+        "seed".into(),
+        "runtime".into(),
+        TYPE_AGENT_CALL.into(),
+        "chat/assistant_call".into(),
+        Default::default(),
+    );
+    let check = |rows: &str, dir: &str, observations: &[ContextObservation], split_state: bool| {
+        let req = SessionDeltaCacheRequest {
+            context_id: "c",
+            principal_id: Some("me"),
+            max_bytes: 65536,
+            session_id: "s",
+            root_turn_id: "after",
+            activation_id: "act",
+            event_sequence_upper_bound: 9,
+            event_visibility_snapshot: None,
+            legacy_contract_digest: "now",
+            session_contract_digest: "contract",
+            posture: SessionPosture::Chat,
+            allow_cross_turn: true,
+            allow_bound_turn: true,
+            split_state,
+            context_version: 1,
+            session_directory_fingerprint: "new",
+            observation_state_fingerprint: "same",
+            pressure_level: "normal",
+            retired_observation_ids: &BTreeSet::new(),
+            context_observations: observations,
+            media: &HashMap::new(),
+            protocol: ResponseAnnotationProtocol::On,
+            current_context_message: &msg(rows, dir, ""),
+            context_message_prefix: "Context:",
+        };
+        Orchestrator::compatible_seed_evaluation(&req, &event, &seed, false).map(|(_, e)| e)
+    };
+    let canonical = format!("{first} {last}");
+    let evaluation = check(&canonical, &new_dir, &obs, true).unwrap();
+    assert!(evaluation.refreshed_directory);
+    assert!(evaluation
+        .forms
+        .iter()
+        .any(|f| f.to_string() == format!("(session-directory {new_dir})")));
+    assert!(evaluation
+        .forms
+        .iter()
+        .any(|f| f.to_string().contains("(background-tasks)")));
+    assert!(check(&canonical, &new_dir, &obs, false).is_err());
+    for dir in [
+        format!("{active} {added}"),
+        new_dir.replace("full", "metadata-only"),
+        new_dir.replace("me)", "other)"),
+        format!("{new_dir} {active}"),
+        new_dir.replace("(id s2)", "(id s2) (future-authority new)"),
+    ] {
+        assert!(matches!(
+            check(&canonical, &dir, &obs, true),
+            Err(DeltaReason::DirectoryChanged)
+        ));
+    }
+    let mut blocks = vec![output];
+    for item in &obs[2..4] {
+        blocks.push(
+            prompt_cache_observation_delta(
+                item,
+                &mut BTreeSet::new(),
+                false,
+                &MindAdditions::default(),
+            )
+            .unwrap(),
+        );
+    }
+    let visible = obs
+        .iter()
+        .map(|o| (o.id.as_str(), o))
+        .collect::<HashMap<_, _>>();
+    let place = |deltas: &[PromptCacheStructuredDelta]| {
+        let mut eval = check(&rows, &new_dir, &obs, true).unwrap();
+        eval.late
+            .finish(deltas, &visible, &mut eval.forms)
+            .then(|| {
+                eval.forms
+                    .into_iter()
+                    .map(|f| f.to_string())
+                    .collect::<String>()
+            })
+    };
+    assert!(place(&blocks).unwrap().contains("(before @e8 @e3 @e5 @e6)"));
+    assert!(place(&blocks[1..]).is_none());
+    let mut suffix = blocks[1..].to_vec();
+    suffix.reverse();
+    let mut order = Vec::new();
+    assert!(LateInbox::default().finish(&suffix, &visible, &mut order));
+    assert!(order[0].to_string().ends_with("@e5 @e6)"));
+    suffix[0].source_sequence = 5;
+    assert!(!LateInbox::default().finish(&suffix, &visible, &mut Vec::new()));
+
+    let mut invalid = blocks.clone();
+    invalid[0].text = invalid[0].text.replace("KEEP_REAL_OUTPUT", "changed");
+    assert!(place(&invalid).is_none());
+    blocks.push(blocks[0].clone());
+    assert!(place(&blocks).is_none());
+    for changed in [
+        rows.replace("keep", "edited"),
+        rows.replace("@e5", "@e4"),
+        rows.replace("@e6", "@e5"),
+        rows.replace(last, ""),
+        format!("{last} {first}"),
+    ] {
+        assert!(check(&changed, &new_dir, &obs, true).is_err());
+    }
+    let mut blocked = obs.clone();
+    blocked[3].protected = true;
+    assert!(check(&rows, &new_dir, &blocked, true).is_err());
+    assert!(check(&rows, &new_dir, &obs[..3], true).is_err());
 }

@@ -4,6 +4,10 @@ use super::*;
 mod delta_mind;
 pub(super) use delta_mind::MindAdditions;
 
+#[path = "delta_refresh.rs"]
+mod delta_refresh;
+pub(super) use delta_refresh::{seed_turn_permissions, LateInbox};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) enum TerminalDecision {
     Deliver(String),
@@ -726,6 +730,7 @@ pub(in crate::orchestrator::orchestrator) struct SessionDeltaCacheRequest<'a> {
     pub(in crate::orchestrator::orchestrator) posture: SessionPosture,
     pub(in crate::orchestrator::orchestrator) allow_cross_turn: bool,
     pub(super) allow_bound_turn: bool,
+    pub(super) split_state: bool,
     pub(in crate::orchestrator::orchestrator) context_version: u64,
     pub(in crate::orchestrator::orchestrator) session_directory_fingerprint: &'a str,
     pub(in crate::orchestrator::orchestrator) observation_state_fingerprint: &'a str,
@@ -1230,6 +1235,8 @@ pub(super) struct DeltaEvaluation {
     pub(super) forms: Vec<SExpr>,
     pub(super) mind: MindAdditions,
     pub(super) patch: Option<EvaluationPatch>,
+    pub(super) late: LateInbox,
+    pub(super) refreshed_directory: bool,
 }
 
 impl DeltaEvaluation {
@@ -1247,26 +1254,29 @@ pub(super) fn current_evaluation_forms(
     prefix: &str,
     expected_inbox_prefix: Option<usize>,
     advance: Option<(u64, u64)>,
+    refresh: Option<(&PromptCacheTransportSeed, &SessionDeltaCacheRequest<'_>)>,
 ) -> Option<DeltaEvaluation> {
     let base = parse_context_sexpr_body(seed, prefix).ok()?;
     let view = parse_context_sexpr_body(current, prefix).ok()?;
+    let mut late = LateInbox::default();
     if let Some(count) = expected_inbox_prefix {
-        // A seed already carries its own usage metadata. Reuse it only if
-        // all old rows (including order, references and previews) are still
-        // the exact leading projection. Across versions MindAdditions
-        // checks prior frames exactly and verifies all new evidence edges.
+        // Every old row, including its order, references and preview, must
+        // survive unchanged. A later causal frontier may fill verified gaps.
         let (SExpr::List(before), SExpr::List(now)) =
             (named_form(&base, "inbox")?, named_form(&view, "inbox")?)
         else {
             return None;
         };
         if before.len() != count + 1
-            || !now.starts_with(before)
             || (advance.is_none()
                 && named_form(&base, "observation-state")?
                     != named_form(&view, "observation-state")?)
         {
             return None;
+        }
+        if !now.starts_with(before) {
+            let (seed, req) = refresh?;
+            late = LateInbox::prove(&before[1..], &now[1..], seed, req)?;
         }
     }
     // Changed non-appendable sections invalidate the seed. In particular,
@@ -1310,13 +1320,13 @@ pub(super) fn current_evaluation_forms(
         }
     };
     let mut changed = Vec::new();
-    // The renderer elides this list exactly when empty. Explicitly replace
-    // the seed's old list so finished peers do not remain visible. Missing
+    // The renderer elides these lists exactly when empty. Explicitly replace
+    // the seed's old lists so finished peers do not remain visible. Missing
     // fields without a defined empty representation still require a rebase.
     for field in old_fields.iter().skip(1) {
         let name = form_name(field)?;
         if named_form(new, name).is_none() {
-            if name != "concurrent-activations" {
+            if !matches!(name, "concurrent-activations" | "background-tasks") {
                 return None;
             }
             changed.push(delta_list(name, Vec::new()));
@@ -1343,7 +1353,19 @@ pub(super) fn current_evaluation_forms(
     forms.push(named_form(&view, "evaluation-environment")?.clone());
     forms.push(named_form(&view, "evaluate")?.clone());
     let patch = evaluation_patch(&base, &view);
-    Some(DeltaEvaluation { forms, mind, patch })
+    let refreshed_directory = refresh.is_some_and(|(seed, req)| {
+        seed.session_directory_fingerprint
+            .as_deref()
+            .is_some_and(|fp| fp != req.session_directory_fingerprint)
+            && delta_refresh::directory_extends(&base, &view, req.session_id)
+    });
+    Some(DeltaEvaluation {
+        forms,
+        mind,
+        patch,
+        late,
+        refreshed_directory,
+    })
 }
 
 // The canonical serializer emits one part per authorized Inbox observation.
