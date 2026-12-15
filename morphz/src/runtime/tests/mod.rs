@@ -220,9 +220,10 @@ async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
         // Register ownership immediately after CREATE succeeds. Everything
         // that follows reports through the same cleanup/redaction boundary.
         owned_schema = Some((admin, schema.clone()));
-        scoped
-            .query_pairs_mut()
-            .append_pair("options", &format!("-csearch_path={schema}"));
+        scoped.query_pairs_mut().append_pair(
+            "options",
+            &format!("-csearch_path={schema} -capplication_name={schema}"),
+        );
         Ok(scoped.to_string())
     }
     .await;
@@ -282,11 +283,27 @@ async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     // Never drop shared public tables, even when an assertion failed.
     let cleanup = if let Some((admin, schema)) = owned_schema {
         let result = if child_exited {
-            sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-                .execute(&admin)
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string())
+            // Process exit can precede rollback on a disconnected server
+            // backend. Do not take DDL locks until our own sessions drain.
+            let drain = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND datname=current_database())"
+                ).bind(&schema).fetch_one(&admin).await? {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Ok::<_,sqlx::Error>(())
+            }).await;
+            match drain {
+                Ok(Ok(())) => sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+                    .execute(&admin)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err(format!(
+                    "retained owned schema {schema}: backend still draining"
+                )),
+            }
         } else {
             Err(format!(
                 "retained owned schema {schema}: child exit is unconfirmed"

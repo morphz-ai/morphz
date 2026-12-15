@@ -1333,6 +1333,18 @@ impl ThreadStore for PostgresStore {
             .ok_or("Delivery Flush Event 缺少 session_id")?;
         let generation = i64::try_from(generation)?;
         let mut tx = self.pool.begin().await?;
+        // Rearming locks the Session before the timer. The reply updates
+        // that Session and thread insertion takes a foreign-key lock on it.
+        // Acquire in the same order, then recheck the claimed generation.
+        if sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
+            .bind(session_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_none()
+        {
+            tx.commit().await?;
+            return Ok(DeliveryFlushCommit::Stale);
+        }
         let timer = sqlx::query(
             r#"SELECT generation, kind, owner_id, status FROM runtime_timers
                WHERE id = $1 FOR UPDATE"#,
@@ -1403,6 +1415,18 @@ impl ThreadStore for PostgresStore {
         }
         let generation = i64::try_from(generation)?;
         let mut tx = self.pool.begin().await?;
+        // Rearming locks the Session before the timer. The reply updates
+        // that Session and thread insertion takes a foreign-key lock on it.
+        // Acquire in the same order, then recheck the claimed generation.
+        if sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
+            .bind(session_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_none()
+        {
+            tx.commit().await?;
+            return Ok(DeliveryFlushCommit::Stale);
+        }
         let timer = sqlx::query(
             r#"SELECT generation, kind, owner_id, status FROM runtime_timers
                WHERE id = $1 FOR UPDATE"#,
