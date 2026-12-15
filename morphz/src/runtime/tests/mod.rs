@@ -48,6 +48,12 @@ async fn runtime_builder_keeps_sqlite_when_only_postgres_url_is_present() {
 async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     const CHILD_ENV: &str = "MORPHZ_STORAGE_BUILDER_TEST_CHILD";
     if std::env::var(CHILD_ENV).as_deref() == Ok(test_name) {
+        if scenario == "fork-scaling" {
+            Box::pin(cognitive_fork::exercise_case(true, true))
+                .await
+                .unwrap();
+            return;
+        }
         if scenario == "fork" {
             Box::pin(cognitive_fork::exercise(true)).await.unwrap();
             return;
@@ -216,8 +222,11 @@ async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     drop(command);
     let (result, child_exited, termination) = match child {
         Ok(mut child) => {
+            // The scale fixture runs 100 complete delegations against
+            // one database. Keep the ordinary single-case guard unchanged.
+            let seconds = if scenario == "fork-scaling" { 300 } else { 90 };
             let execution =
-                tokio::time::timeout(std::time::Duration::from_secs(90), child.wait()).await;
+                tokio::time::timeout(std::time::Duration::from_secs(seconds), child.wait()).await;
             if let Ok(Ok(status)) = execution {
                 (Ok(status), true, Vec::new())
             } else {
@@ -289,6 +298,17 @@ async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
         ));
     }
     let diagnostics = redact_storage_builder_diagnostics(diagnostics, &credential_urls);
+    if scenario == "fork-scaling" {
+        assert!(!diagnostics.contains("evaluation failed:"), "{diagnostics}");
+    }
+    if scenario == "fork-scaling" || scenario == "fork" {
+        for line in diagnostics
+            .lines()
+            .filter(|line| line.contains("fork_scaling pg=") || line.contains("fork plan:"))
+        {
+            eprintln!("{line}");
+        }
+    }
     assert!(
         child_exited
             && result.as_ref().is_ok_and(|status| status.success())

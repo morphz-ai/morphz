@@ -335,6 +335,14 @@ pub trait CognitiveClockStore: Send + Sync {
 /// this Projection contains only observations which have not been retired.
 #[async_trait::async_trait]
 pub trait SessionProjectionStore: Send + Sync {
+    /// Complete ordered current-session projection, or explicit overflow.
+    async fn delegation_projection(
+        &self,
+        _context_id: &str,
+        _session_id: &str,
+    ) -> Result<Vec<crate::event::Event>, Box<dyn std::error::Error + Send + Sync>> {
+        Err("bounded delegation projection unavailable".into())
+    }
     async fn query_session_projections(
         &self,
         context_id: &str,

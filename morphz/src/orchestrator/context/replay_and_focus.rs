@@ -187,9 +187,10 @@ pub(in crate::orchestrator::context) fn load_mind_from_events(
             }
             // A rewind is a new genesis, not a second serialized copy of
             // the original Context. Its local event aliases are already final.
-            if event.payload.get("projection").and_then(|v| v.as_str())
-                == Some(cognitive_version::rewind::PROJECTION)
-            {
+            if matches!(
+                event.payload.get("projection").and_then(|v| v.as_str()),
+                Some(cognitive_version::rewind::PROJECTION | cognitive_version::ordinary::NORMAL)
+            ) {
                 state = cognitive_version::rewind::replay(event)?;
                 seed_seen = true;
                 continue;
@@ -207,26 +208,64 @@ pub(in crate::orchestrator::context) fn load_mind_from_events(
                     event.id
                 )
             })?;
-            let recorded_state: MindState = serde_json::from_value(
-                event
+            let mut projected = project_mind_seed(&source_state);
+            if let Some(recipe) = event.payload.get("projection_recipe") {
+                if recipe != "mind_snapshot/v1"
+                    || event.payload.contains_key("state_after")
+                    || event.payload["projection"] != "mind_snapshot"
+                {
+                    return Err("invalid Mind projection recipe".into());
+                }
+                let target = event
                     .payload
-                    .get("state_after")
-                    .ok_or_else(|| format!("Context Seed '{}' is missing state_after", event.id))?
-                    .clone(),
-            )
-            .map_err(|error| {
-                format!(
-                    "Context Seed '{}' has corrupt projected state: {error}",
-                    event.id
+                    .get("context_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing seed target")?;
+                let prefix = format!("context_projection_{target}_");
+                let aliases = event
+                    .payload
+                    .get("protected_aliases")
+                    .and_then(|v| v.as_object())
+                    .ok_or("missing protected aliases")?;
+                for (source, alias) in aliases {
+                    let id = alias.as_str().ok_or("invalid protected alias")?;
+                    if !source_state.protected.contains(source)
+                        || source_state.retired.contains(source)
+                        || !id
+                            .strip_prefix(&prefix)
+                            .and_then(|s| s.split_once('_'))
+                            .is_some_and(|(n, i)| {
+                                n.parse::<u64>().is_ok() && i.parse::<usize>().is_ok()
+                            })
+                        || !projected.protected.insert(id.to_string())
+                    {
+                        return Err("invalid protected mapping".into());
+                    }
+                }
+            } else {
+                let recorded_state: MindState = serde_json::from_value(
+                    event
+                        .payload
+                        .get("state_after")
+                        .ok_or_else(|| {
+                            format!("Context Seed '{}' is missing state_after", event.id)
+                        })?
+                        .clone(),
                 )
-            })?;
-            let projected = project_mind_seed(&source_state);
-            if recorded_state != projected {
-                return Err(format!(
+                .map_err(|error| {
+                    format!(
+                        "Context Seed '{}' has corrupt projected state: {error}",
+                        event.id
+                    )
+                })?;
+
+                if recorded_state != projected {
+                    return Err(format!(
                     "Context Seed '{}' state_after does not match the mind_snapshot projection: {}",
                     event.id,
                     mind_state_mismatch(&recorded_state, &projected)
                 ));
+                }
             }
             let recorded_snapshot_hash = event
                 .payload

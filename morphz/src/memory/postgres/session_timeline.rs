@@ -326,6 +326,43 @@ impl PostgresStore {
 
 #[async_trait::async_trait]
 impl SessionProjectionStore for PostgresStore {
+    async fn delegation_projection(
+        &self,
+        context_id: &str,
+        session_id: &str,
+    ) -> Result<Vec<Event>, Box<dyn std::error::Error + Send + Sync>> {
+        use futures_util::TryStreamExt;
+        // One complete live projection or explicit refusal. No lifetime
+        // event scan and no success with a partially inherited Inbox.
+        let mut rows=sqlx::query("SELECT p.event_sequence,e.id,e.timestamp,e.actor,e.type,e.topic,
+            CASE WHEN octet_length(e.payload::text)<=8388608 THEN e.payload::text END AS body
+            FROM session_projections p LEFT JOIN events e ON e.id=p.event_id AND e.session_id=p.session_id AND e.context_id=p.context_id
+            WHERE p.context_id=$1 AND p.session_id=$2 ORDER BY p.event_sequence LIMIT 4097")
+            .bind(context_id).bind(session_id).fetch(&self.pool);
+        let mut out = Vec::new();
+        let mut remaining = 16usize * 1024 * 1024;
+        while let Some(row) = rows.try_next().await? {
+            let body = row
+                .try_get::<Option<String>, _>("body")?
+                .ok_or("missing or oversized delegation observation")?;
+            remaining = remaining
+                .checked_sub(body.len())
+                .ok_or("DELEGATION_CONTEXT_LIMIT_EXCEEDED: projection bytes")?;
+            if out.len() == 4096 {
+                return Err("DELEGATION_CONTEXT_LIMIT_EXCEEDED: projection rows".into());
+            }
+            out.push(Event {
+                id: row.try_get("id")?,
+                sequence: Some(row.try_get::<i64, _>("event_sequence")?.try_into()?),
+                timestamp: parse_time(&row.try_get::<String, _>("timestamp")?)?,
+                actor: row.try_get("actor")?,
+                event_type: row.try_get("type")?,
+                topic: row.try_get("topic")?,
+                payload: serde_json::from_str(&body)?,
+            });
+        }
+        Ok(out)
+    }
     async fn query_session_projections(
         &self,
         context_id: &str,

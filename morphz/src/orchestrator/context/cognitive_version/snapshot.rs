@@ -20,9 +20,40 @@ pub(crate) struct Owner {
 pub(super) struct Frozen {
     pub owner: Owner,
     pub binding: String,
+    pub counts: [usize; 4],
     pub info: CognitiveSnapshotRef,
     pub body: String,
     pub sources: BTreeMap<String, String>,
+}
+
+// One bounded immutable baseline per version recorder. Never cache an
+// authorization or an observation. Verify the owner, epochs and sources on
+// hits as well as misses, and preserve the reconstruction budget on a hit.
+pub(super) struct Basis {
+    pub mind: Arc<MindState>,
+    pub inbox: BTreeMap<i64, String>,
+    pub events: Vec<Event>,
+    pub frozen: Frozen,
+}
+type Entry = (String, Arc<MindState>, Budget);
+#[derive(Default)]
+pub(super) struct Cache(std::sync::Mutex<Option<Entry>>);
+impl Cache {
+    pub(super) fn get(&self, key: &str) -> Option<(Arc<MindState>, Budget)> {
+        let g = self.0.lock().ok()?;
+        let (id, m, b) = g.as_ref()?;
+        (id == key).then(|| (Arc::clone(m), b.clone()))
+    }
+    pub(super) fn remember(&self, key: &str, m: Arc<MindState>, b: &Budget) {
+        if let Ok(mut value) = self.0.lock() {
+            *value = Some((key.to_string(), m, b.clone()));
+        }
+    }
+    fn release(&self) {
+        if let Ok(mut value) = self.0.lock() {
+            *value = None;
+        }
+    }
 }
 
 impl Owner {
@@ -61,6 +92,7 @@ pub enum SnapshotCollection {
     Mind,
     Inbox,
     Relations,
+    Sources,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -73,6 +105,13 @@ pub struct SnapshotPage {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Capture,
+    Capabilities,
+    Audit {
+        delegation_id: String,
+        collection: ForkAuditCollection,
+        cursor: Option<String>,
+        limit: Option<usize>,
+    },
     List {
         snapshot_id: String,
         collection: SnapshotCollection,
@@ -82,6 +121,27 @@ enum Action {
     Release {
         snapshot_id: String,
     },
+}
+
+pub(super) const BLOCK: usize = 16;
+impl SnapshotCollection {
+    fn slot(self) -> usize {
+        match self {
+            Self::Mind => 0,
+            Self::Inbox => 1,
+            Self::Relations => 2,
+            Self::Sources => 3,
+        }
+    }
+    pub(super) fn page(self, id: &str, index: usize) -> String {
+        format!("fork_{id}_directory_{}", self.slot() * 4096 + index / BLOCK)
+    }
+}
+pub(super) fn directory(m: &MindState, inbox: &BTreeMap<i64, String>) -> [Vec<Value>; 4] {
+    [m.frames.iter().map(|f|json!({"id":f.id,"revision":f.revision,"retired":m.retired.contains(&f.id),"protected":m.protected.contains(&f.id)})).collect(),
+     inbox.iter().map(|(seq,id)|json!({"id":id,"sequence":seq,"protected":m.protected.contains(id)})).collect(),
+     m.relations.iter().map(|e|json!({"from":e.subject,"type":e.relation,"to":e.object})).collect(),
+     m.frames.iter().enumerate().flat_map(|(i,f)|f.sources.iter().map(move|source|json!({"ordinal":i,"id":f.id,"source":source}))).collect()]
 }
 
 macro_rules! with_native {
@@ -100,6 +160,14 @@ macro_rules! with_native {
 }
 pub(super) use with_native;
 impl Versions {
+    #[cfg(test)]
+    pub(crate) async fn test_bytes(&self) -> ResultOf<(i64, i64, i64)> {
+        with_native!(self, k, db, { k::test_bytes(db).await })
+    }
+    #[cfg(test)]
+    pub(crate) async fn check_private_store(&self) -> ResultOf<()> {
+        with_native!(self, k, db, { k::check_store(db).await })
+    }
     pub(crate) async fn capture_snapshot(
         &self,
         o: &Owner,
@@ -120,10 +188,36 @@ impl Versions {
                     .await?
                     .info);
             }
-            let f = k::capture(&mut tx, o, &id, &self.generation, view).await?;
+            let (f, dir) = k::capture(&mut tx, o, &id, &self.generation, view).await?;
             k::active(&mut tx, o, &self.generation, &f, None).await?;
-            k::append_fact(&mut tx, &o.record(id, &f)?).await?;
+            for collection in [
+                SnapshotCollection::Mind,
+                SnapshotCollection::Inbox,
+                SnapshotCollection::Relations,
+                SnapshotCollection::Sources,
+            ] {
+                for (n, chunk) in dir[collection.slot()].chunks(BLOCK).enumerate() {
+                    k::write_private(
+                        &mut tx,
+                        o,
+                        &collection.page(&id, n * BLOCK),
+                        &json!(chunk),
+                        f.info.expires_at.timestamp_millis(),
+                    )
+                    .await?;
+                }
+            }
+            k::write_private(
+                &mut tx,
+                o,
+                &id,
+                &json!(f),
+                f.info.expires_at.timestamp_millis(),
+            )
+            .await?;
+            k::append_fact(&mut tx, &o.record(id, json!({"snapshot":f.info}))?).await?;
             tx.commit().await?;
+            self.expiry.notify(f.info.expires_at.timestamp_millis());
             Ok(f.info)
         })
     }
@@ -131,13 +225,16 @@ impl Versions {
         validate_key(id)?;
         with_native!(self, k, db, {
             let mut tx = k::enter(db, o).await?;
-            k::snapshot(&mut tx, o, id, &self.generation, true).await?;
             let release = format!("released_{id}");
             if k::fact(&mut tx, o, &release).await?.is_some() {
                 return Ok(false);
             }
+            let f = k::snapshot(&mut tx, o, id, &self.generation, true).await?;
+            k::release_private(&mut tx, o, &f).await?;
             k::append_fact(&mut tx, &o.record(release, true)?).await?;
             tx.commit().await?;
+            self.expiry.notify(Utc::now().timestamp_millis());
+            self.baseline.release();
             Ok(true)
         })
     }
@@ -147,10 +244,19 @@ impl Versions {
         id: &str,
         admitted: bool,
         materialize: Option<&CognitiveSelection>,
-    ) -> ResultOf<Verified> {
+    ) -> ResultOf<Basis> {
         validate_key(id)?;
         with_native!(self, k, db, {
-            k::resolve(db, o, id, &self.generation, admitted, materialize).await
+            k::resolve(
+                db,
+                o,
+                id,
+                &self.generation,
+                admitted,
+                materialize,
+                &self.baseline,
+            )
+            .await
         })
     }
     pub(super) async fn check(&self, f: &Frozen, branch: Option<&str>) -> ResultOf<()> {
@@ -172,65 +278,61 @@ impl Versions {
         if !(1..=50).contains(&limit) {
             return Err("snapshot limit must be 1..50".into());
         }
-        let p = self.frozen(o, id, false, None).await?;
-        let f = p.frozen.as_ref().ok_or("no snapshot")?;
-        let token = |i: usize| -> ResultOf<String> {
-            Ok(format!(
-                "{i}:{}",
-                digest(&(id, &p.checksum, collection, i))?
-            ))
-        };
-        let start = if let Some(c) = cursor {
-            let index: usize = c.split_once(':').ok_or("bad cursor")?.0.parse()?;
-            if token(index)? != c {
-                return Err("wrong snapshot cursor".into());
-            }
-            index
-        } else {
-            0
-        };
-        let mut items = Vec::new();
-        let mind = &p.version.mind;
-        let total = match collection {
-            SnapshotCollection::Mind => mind.frames.len(),
-            SnapshotCollection::Relations => mind.relations.len(),
-            SnapshotCollection::Inbox => p.version.inbox.len(),
-        };
-        if start >= total && cursor.is_some() {
-            return Err("cursor outside snapshot".into());
-        }
-        let mut used = 0;
-        let mut inbox = p.version.inbox.iter().skip(start);
-        for n in start..total.min(start.saturating_add(limit)) {
-            let row = match collection {
-                SnapshotCollection::Mind => {
-                    let a = &mind.frames[n];
-                    json!({"id":a.id,"revision":a.revision,"retired":mind.retired.contains(&a.id),"protected":mind.protected.contains(&a.id)})
+        validate_key(id)?;
+        let (f, items, next, total) = with_native!(self, k, db, {
+            let mut tx = db.begin().await?;
+            let f = k::snapshot(&mut tx, o, id, &self.generation, false).await?;
+            let token = |i: usize| digest(&(id, &f.info.manifest_digest, collection, i));
+            let start = if let Some(c) = cursor {
+                let (n, signature) = c.split_once(':').ok_or("invalid snapshot cursor")?;
+                let index = n.parse::<usize>()?;
+                if token(index)? != signature {
+                    return Err("wrong snapshot cursor".into());
                 }
-                SnapshotCollection::Relations => {
-                    let a = &mind.relations[n];
-                    json!({"from":a.subject,"type":a.relation,"to":a.object})
-                }
-                SnapshotCollection::Inbox => {
-                    let (seq, k) = inbox.next().ok_or("invalid member")?;
-                    json!({"id":k,"sequence":seq,"protected":mind.protected.contains(k)})
-                }
+                index
+            } else {
+                0
             };
-            used += serde_json::to_vec(&row)?.len() + 1;
-            if used > 32 * 1024 {
-                if items.is_empty() {
-                    return Err("snapshot metadata too large".into());
-                }
-                break;
+            let total = f.counts[collection.slot()];
+            if start >= total && cursor.is_some() {
+                return Err("cursor outside snapshot".into());
             }
-            items.push(row);
-        }
-        let next = start + items.len();
-        self.check(f, None).await?;
-        Ok(SnapshotPage {
-            items,
-            next_cursor: (next < total).then(|| token(next)).transpose()?,
-        })
+            let mut next = start;
+            let mut items = Vec::new();
+            let mut used = 0;
+            'pages: while next < total && items.len() < limit {
+                let page = k::private(&mut tx, o, &collection.page(id, next))
+                    .await?
+                    .ok_or("missing snapshot page")?;
+                let rows = page.as_array().ok_or("bad snapshot page")?;
+                if rows.len() != BLOCK.min(total - (next / BLOCK) * BLOCK) {
+                    return Err("incomplete snapshot page".into());
+                }
+                for item in rows.iter().skip(next % BLOCK) {
+                    used += serde_json::to_vec(item)?.len() + 1;
+                    if items.len() == limit || used > 32 * 1024 {
+                        if items.is_empty() {
+                            return Err("snapshot metadata too large".into());
+                        }
+                        break 'pages;
+                    }
+                    items.push(item.clone());
+                    next += 1;
+                }
+            }
+            tx.commit().await?;
+            (f, items, next, total)
+        });
+        self.check(&f, None).await?;
+        let next_cursor = if next < total {
+            Some(format!(
+                "{next}:{}",
+                digest(&(id, &f.info.manifest_digest, collection, next))?
+            ))
+        } else {
+            None
+        };
+        Ok(SnapshotPage { items, next_cursor })
     }
 }
 fn validate_key(id: &str) -> ResultOf<()> {
@@ -250,7 +352,7 @@ impl crate::tool::Tool for SnapshotTool {
         crate::tool::ToolExecutionClass::LogicalInline
     }
     fn definition(&self) -> crate::llm::ToolDefinition {
-        crate::llm::ToolDefinition{name:self.name().into(),description:"Freeze this view for delegate.initial_context. List IDs only; release stops new forks.".into(),parameters:json!({"type":"object","properties":{"op":{"enum":["capture","list","release"],"type":"string"},"snapshot_id":{"type":"string"},"collection":{"type":"string","enum":["mind","inbox","relations"]},"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["op"],"additionalProperties":false})}
+        crate::llm::ToolDefinition{name:self.name().into(),description:"Freeze this view for delegate.initial_context. List IDs only; release stops new forks.".into(),parameters:json!({"type":"object","properties":{"op":{"enum":["capture","list","release","audit","capabilities"],"type":"string"},"delegation_id":{"type":"string"},"snapshot_id":{"type":"string"},"collection":{"type":"string","enum":["mind","inbox","relations","sources","summary","patch","pruned_edges","rounds"]},"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["op"],"additionalProperties":false})}
     }
     async fn execute(&self, args: &str) -> ResultOf<String> {
         use crate::tool::*;
@@ -262,6 +364,25 @@ impl crate::tool::Tool for SnapshotTool {
                 .ok_or("snapshot requires principal")?,
         };
         let result = match serde_json::from_str(args)? {
+            Action::Capabilities => {
+                json!({"profiles":["normal","sealed"],"independent":{"available":false,"workspace":["project_revision","workspace_id"]},"audit":["summary","mind","inbox","patch","pruned_edges","sources","rounds"]})
+            }
+            Action::Audit {
+                delegation_id,
+                collection,
+                cursor,
+                limit,
+            } => json!(
+                self.0
+                    .audit(
+                        &owner,
+                        &delegation_id,
+                        collection,
+                        cursor.as_deref(),
+                        limit.unwrap_or(32)
+                    )
+                    .await?
+            ),
             Action::Capture => {
                 let view = CURRENT_CONTEXT_VIEW_MANIFEST
                     .try_with(Clone::clone)?

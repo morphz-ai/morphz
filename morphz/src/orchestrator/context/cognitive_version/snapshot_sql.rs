@@ -18,6 +18,11 @@ pub(super) async fn fact(
     owner: &Owner,
     id: &str,
 ) -> ResultOf<Option<serde_json::Value>> {
+    if id.starts_with("fork_") || id.starts_with("snap_") {
+        if let Some(record) = private(c, owner, id).await? {
+            return Ok(Some(record));
+        }
+    }
     let q = format!(
         "SELECT CASE WHEN {}<=1048576 THEN CAST(e.payload AS TEXT) END FROM events e
         WHERE e.id=$1 AND e.context_id=$2 AND e.session_id=$3 AND e.actor='System-CognitiveFork'
@@ -39,6 +44,11 @@ pub(super) async fn fact(
     let v: serde_json::Value = serde_json::from_str(&row.ok_or("oversized fork journal")?)?;
     if v["principal_id"].as_str() != Some(&owner.principal) {
         return Err("wrong fork owner".into());
+    }
+    if (id.starts_with("snap_") && v["data"].get("snapshot").is_some())
+        || (id.starts_with("fork_") && v["data"].get("expires_at").is_some())
+    {
+        return Err("fork private record expired or unavailable".into());
     }
     Ok(Some(v.get("data").ok_or("missing fork record")?.clone()))
 }
@@ -105,7 +115,7 @@ pub(super) async fn capture(
     id: &str,
     generation: &str,
     view: Option<&ContextViewManifest>,
-) -> ResultOf<Frozen> {
+) -> ResultOf<(Frozen, [Vec<serde_json::Value>; 4])> {
     if let Some(v) = view {
         v.validate_for_context(&owner.context)?;
     }
@@ -181,14 +191,25 @@ pub(super) async fn capture(
         generation: Some(generation.to_owned()),
         ..Default::default()
     };
-    mind(c, &point.cut, &mut b).await?;
-    Ok(Frozen {
-        owner: owner.clone(),
-        binding: point.cut.binding,
-        info,
-        body,
-        sources: b.sources,
-    })
+    let (state, _) = mind(c, &point.cut, &mut b).await?;
+    if state.frames.len() + state.relations.len() + point.live.len() > 4096 {
+        return Err("snapshot member limit".into());
+    }
+    if state.frames.iter().map(|f| f.sources.len()).sum::<usize>() > 16384 {
+        return Err("snapshot source limit".into());
+    }
+    let dir = snapshot::directory(&state, &point.live);
+    Ok((
+        Frozen {
+            counts: dir.each_ref().map(Vec::len),
+            owner: owner.clone(),
+            binding: point.cut.binding,
+            info,
+            body,
+            sources: b.sources,
+        },
+        dir,
+    ))
 }
 
 pub(super) async fn resolve(
@@ -198,7 +219,8 @@ pub(super) async fn resolve(
     generation: &str,
     attached: bool,
     materialize: Option<&CognitiveSelection>,
-) -> ResultOf<Verified> {
+    cache: &snapshot::Cache,
+) -> ResultOf<snapshot::Basis> {
     let mut tx = begin_read(db).await?;
     let f = snapshot(&mut tx, owner, id, generation, attached).await?;
     let point: Point = serde_json::from_str(&f.body)?;
@@ -219,7 +241,20 @@ pub(super) async fn resolve(
         generation: Some(generation.to_owned()),
         ..Default::default()
     };
-    let (state, _) = mind(&mut tx, cut, &mut b).await?;
+    check_sources(&mut tx, &f.sources, generation).await?;
+    let key = rewind::digest(&(&f.owner, &f.info.manifest_digest, &f.sources, generation))?;
+    let state = if let Some((m, budget)) = cache.get(&key) {
+        b = budget;
+        m
+    } else {
+        let (state, _) = mind(&mut tx, cut, &mut b).await?;
+        if b.sources != f.sources {
+            return Err("historical source authorization changed".into());
+        }
+        let m = Arc::new(state);
+        cache.remember(&key, m.clone(), &b);
+        m
+    };
     let mut events = Vec::new();
     if let Some(selection) = materialize {
         let included = selection.select(point.live.values().map(String::as_str))?;
@@ -244,27 +279,11 @@ pub(super) async fn resolve(
         return Err("historical source authorization changed".into());
     }
     tx.commit().await?;
-    let auth = (
-        cut.context.clone(),
-        cut.agent.clone(),
-        cut.binding.clone(),
-        cut.sharing.clone(),
-        String::new(),
-    );
-    Ok(Verified {
-        checksum: f.info.manifest_digest.clone(),
-        authority: auth,
-        sources: b.sources,
-        version: CognitiveVersion {
-            context_id: owner.context.clone(),
-            session_id: owner.session.clone(),
-            input_event_id: id.into(),
-            mind_hash: mind_state_hash(&state)?,
-            mind: state,
-            inbox: point.live,
-        },
+    Ok(snapshot::Basis {
+        mind: state,
+        inbox: point.live,
         events,
-        frozen: Some(f),
+        frozen: f,
     })
 }
 
@@ -322,10 +341,17 @@ pub(super) async fn install_branch(
             .ok_or("invalid fork route")
     };
     let ctx = id("child_context_id")?;
+    let normal = start.spec.execution.profile == "normal";
+    let scope = if normal {
+        "cognitive_normal"
+    } else {
+        "cognitive_sealed"
+    };
+    let status = if normal { "active" } else { "archived" };
     let session = id("child_session_id")?;
     sqlx::query("INSERT INTO cognitive_contexts(id,agent_id,title,status,created_at,updated_at,seed_projection)
-        SELECT $1,agent_id,'Sealed','archived',$2,$2,'cognitive_sealed' FROM sessions WHERE id=$3")
-        .bind(ctx).bind(now).bind(&o.session).execute(&mut **tx).await?;
+        SELECT $1,agent_id,'Delegation',$4,$2,$2,$5 FROM sessions WHERE id=$3")
+        .bind(ctx).bind(now).bind(&o.session).bind(status).bind(scope).execute(&mut **tx).await?;
     let (columns, values) = if D.sqlite() {
         ("", "")
     } else {
@@ -334,18 +360,22 @@ pub(super) async fn install_branch(
             ",'delegation_projection','active',0",
         )
     };
-    sqlx::query(&format!("INSERT INTO sessions(id,agent_id,context_id,title,status,created_at,updated_at,last_activity_at,context_sharing{columns})
-        SELECT $1,agent_id,$2,'Sealed','archived',$3,$3,$3,'isolated'{values} FROM sessions WHERE id=$4"))
-        .bind(session).bind(ctx).bind(now).bind(&o.session).execute(&mut **tx).await?;
+    sqlx::query(&format!("INSERT INTO sessions(id,agent_id,context_id,title,status,created_at,updated_at,last_activity_at,context_sharing,model_alias,reasoning_effort,permission_mode,sandbox_mode,default_target_id{columns})
+        SELECT $1,agent_id,$2,'Delegation',$5,$3,$3,$3,'isolated',$6,$7,CASE WHEN $8 THEN permission_mode END,CASE WHEN $8 THEN sandbox_mode END,CASE WHEN $8 THEN default_target_id END{values} FROM sessions WHERE id=$4"))
+        .bind(session).bind(ctx).bind(now).bind(&o.session).bind(status).bind(&start.model).bind(&start.effort).bind(normal).execute(&mut **tx).await?;
     if D.sqlite() {
         sqlx::query("INSERT INTO session_mounts(session_id,generation,context_id,mount_kind,mounted_at) VALUES($1,1,$2,'delegation_projection',$3)")
             .bind(session).bind(ctx).bind(now).execute(&mut **tx).await?;
     }
+    if normal {
+        sqlx::query("INSERT INTO session_principal_bindings(session_id,principal_id,bound_at) VALUES($1,$2,$3)")
+        .bind(session).bind(&o.principal).bind(now).execute(&mut **tx).await?;
+    }
     sqlx::query("INSERT INTO delegations(id,agent_id,parent_context_id,parent_session_id,child_context_id,child_session_id,
         initiating_principal_id,task,success_when,context_scope,status,created_at,updated_at)
-        SELECT $1,agent_id,context_id,id,$2,$3,$4,$5,$6,'cognitive_sealed','running',$7,$7 FROM sessions WHERE id=$8")
+        SELECT $1,agent_id,context_id,id,$2,$3,$4,$5,$6,$9,'running',$7,$7 FROM sessions WHERE id=$8")
         .bind(&start.command).bind(ctx).bind(session).bind(&o.principal).bind(&start.task)
-        .bind(req.payload.get("success_when").and_then(|v|v.as_str())).bind(now).bind(&o.session).execute(&mut **tx).await?;
+        .bind(req.payload.get("success_when").and_then(|v|v.as_str())).bind(now).bind(&o.session).bind(scope).execute(&mut **tx).await?;
     append_fact(tx, req).await?;
     Ok(())
 }
@@ -425,4 +455,13 @@ pub(crate) async fn verify_fork_delivery(
         return Err(sealed::DeliveryRevoked.into());
     }
     Ok(())
+}
+
+pub(super) async fn fork_status(
+    c: &mut Conn,
+    o: &Owner,
+    id: &str,
+) -> ResultOf<(String, Option<String>)> {
+    Ok(sqlx::query_as("SELECT status,result_event_id FROM delegations WHERE id=$1 AND parent_context_id=$2 AND parent_session_id=$3 AND initiating_principal_id=$4 AND context_scope IN ('cognitive_sealed','cognitive_normal')")
+        .bind(id).bind(&o.context).bind(&o.session).bind(&o.principal).fetch_one(c).await?)
 }

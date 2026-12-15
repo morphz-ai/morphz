@@ -2252,6 +2252,29 @@ async fn mind_seed_inherits_cognition_without_parent_sessions_or_observations() 
     assert_eq!(target_events.len(), 1);
     let replayed_seed = load_mind_from_events(&target_events).unwrap();
     assert!(replayed_seed.protected.contains("stable-principle"));
+    assert!(!target_events[0].payload.contains_key("state_after"));
+    let mut legacy = target_events.clone();
+    legacy[0].payload.remove("projection_recipe");
+    legacy[0].payload.remove("protected_aliases");
+    legacy[0]
+        .payload
+        .insert("state_after".into(), json!(replayed_seed));
+    assert_eq!(load_mind_from_events(&legacy).unwrap(), replayed_seed);
+    for field in [
+        "source_state",
+        "snapshot_hash",
+        "projected_hash",
+        "protected_aliases",
+        "projection_recipe",
+    ] {
+        let mut invalid = target_events.clone();
+        invalid[0].payload.remove(field);
+        assert!(load_mind_from_events(&invalid).is_err(), "missing {field}");
+    }
+    legacy[0]
+        .payload
+        .insert("state_after".into(), json!(MindState::default()));
+    assert!(load_mind_from_events(&legacy).is_err());
     let child = engine
         .build_context_encoding("seed-target", "seed-session-c", &HashSet::new())
         .await

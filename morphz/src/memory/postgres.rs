@@ -107,6 +107,20 @@ pub(crate) async fn append_cognitive_event(
     Ok(())
 }
 
+pub(crate) async fn install_fork_work(
+    db: &sqlx::Pool<sqlx::Postgres>,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    work: &crate::orchestrator::context::cognitive_version::ordinary::Work,
+    now: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    install_rewind(db, tx, &work.genesis, now).await?;
+    let thread = thread::ensure_thread_in_tx(tx, &work.thread).await?;
+    append_cognitive_event(tx, &work.input).await?;
+    if !append_direct_thread_signal_in_tx(tx, &work.input, &thread.id).await? {
+        return Err("missing fork scheduling signal".into());
+    }
+    Ok(())
+}
 pub(crate) async fn install_rewind(
     db: &PgPool,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,

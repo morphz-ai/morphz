@@ -39,7 +39,7 @@ async fn source_lease(
         .fetch_optional(conn)
         .await?)
 }
-async fn begin_read(db: &Pool) -> ResultOf<LifeTx> {
+pub(super) async fn begin_read(db: &Pool) -> ResultOf<LifeTx> {
     let mut tx = db.begin().await?;
     if !D.sqlite() {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")

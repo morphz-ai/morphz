@@ -1,7 +1,7 @@
 use super::*;
 use crate::memory::{DelegationRecord, SessionRecord};
 use crate::orchestrator::context::cognitive_version::{
-    sealed::{Admission, Spec, Start},
+    sealed::{Admission, Meter, Spec, Start},
     snapshot::Owner,
 };
 use sha2::{Digest, Sha256};
@@ -31,7 +31,8 @@ impl Orchestrator {
             principal: required_payload_str(&request, "principal_id")?.into(),
         };
         let expected = intent(&request, &spec)?;
-        Box::pin(self.start_checked(&request, &mut None, Some(&spec))).await?;
+        let mut created = None;
+        Box::pin(self.start_checked(&request, &mut created, Some(&spec))).await?;
         let admitted = v
             .startup(&owner, id)
             .await?
@@ -42,9 +43,38 @@ impl Orchestrator {
         let record = store.get_delegation(id).await?.ok_or("missing fork")?;
         let receipt = json!({"delegation_id":id,"mode":request.payload["mode"],"status":record.status.as_str(),
             "resolved_model":admitted.model,"child_session_id":record.child_session_id,"child_context_id":record.child_context_id,
-            "snapshot_id":spec.initial_context.snapshot_id,"execution":"sealed","result_event_id":record.result_event_id});
+            "snapshot_id":spec.initial_context.snapshot_id,"execution":spec.execution.profile,"result_event_id":record.result_event_id});
         if record.status == DelegationStatus::Running {
-            self.launch_fork(record)?;
+            if spec.execution.profile == "sealed" {
+                self.launch_fork(record)?;
+            } else if created.is_some() {
+                self.register_session_context(&record.child_session_id, &record.child_context_id);
+                if let Some(services) = &self.durable_approvals {
+                    let child = store
+                        .get_session(&record.child_session_id)
+                        .await?
+                        .ok_or("no child")?;
+                    services
+                        .broker
+                        .set_session_permission_mode(&child.id, child.permission_mode);
+                    services
+                        .broker
+                        .set_session_sandbox_mode(&child.id, child.sandbox_mode);
+                }
+                let root = format!(
+                    "fork_work_{}",
+                    id.strip_prefix("delegation_").ok_or("bad route")?
+                );
+                if let Some(input) = self
+                    .context_engine
+                    .find_event(&record.child_context_id, &root)
+                    .await?
+                {
+                    if let Err(e) = self.bus.dispatch_persisted(input).await {
+                        tracing::warn!(error=%e,"Committed fork signal awaiting scheduler recovery");
+                    }
+                }
+            }
         }
         Ok(receipt.to_string())
     }
@@ -66,7 +96,33 @@ impl Orchestrator {
         if task.trim().is_empty() || task.len() > 128 * 1024 {
             return Err("invalid fork task".into());
         }
+        let mut routing = serde_json::Map::new();
+        if let Some(root) = request.payload.get("root_turn_id") {
+            routing.insert("cost_parent_root".into(), root.clone());
+        }
+        if let Some(id) = request.payload.get("thread_id").and_then(|v| v.as_str()) {
+            if let Some(thread) = self
+                .context_engine
+                .session_store()
+                .ok_or("no store")?
+                .get_thread(id)
+                .await?
+            {
+                if thread.session_id != parent.id || thread.context_id != parent.context_id {
+                    return Err("wrong parent".into());
+                }
+                routing.insert("cost_parent_root".into(), json!(thread.root_turn_id));
+                if !thread.response_annotations.is_off() {
+                    routing.insert(
+                        "response_annotations".into(),
+                        json!(thread.response_annotations),
+                    );
+                }
+            }
+        }
         let start = Start {
+            routing,
+            agent: parent.agent_id.clone(),
             owner: Owner::for_session(parent, required_payload_str(request, "principal_id")?),
             spec: spec.clone(),
             command: required_payload_str(request, "delegation_id")?.into(),
@@ -99,8 +155,15 @@ impl Orchestrator {
             .and_then(|w| w.upgrade())
             .ok_or("missing runtime")?;
         tokio::spawn(async move {
-            if let Err(e) = this.drive_fork(record).await {
-                tracing::warn!(error=%e,event_code="runtime.fork.unsettled","Sealed delegation needs recovery");
+            for delay in [0, 100, 500, 2000, 5000] {
+                if delay > 0 {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
+                if let Err(e) = this.drive_fork(record.clone()).await {
+                    tracing::warn!(error=%e,event_code="runtime.fork.unsettled","Sealed delegation needs recovery");
+                } else {
+                    return;
+                }
             }
         });
         Ok(())
@@ -132,12 +195,22 @@ impl Orchestrator {
             if s.owner != o || s.command != d.id {
                 return Err::<serde_json::Value, DynError>("fork owner mismatch".into());
             }
+            if let Some(result) = v.committed_result(&s).await? {
+                return Ok(result);
+            }
             let ms = s.deadline - Utc::now().timestamp_millis();
             if ms <= 0 {
                 return Err("fork deadline elapsed".into());
             }
-            let pending =
-                v.execute_sealed(&s, &self.context_engine, self.client.as_ref(), |resource| {
+            let pending = v.execute_sealed(
+                &s,
+                &self.context_engine,
+                self.client.as_ref(),
+                Meter {
+                    bus: &self.bus,
+                    monitor: self.economics.get().map(AsRef::as_ref),
+                },
+                |resource| {
                     let context = &o.context;
                     Box::pin(async move {
                         self.admit_provider_circuit(&resource, context, false)
@@ -151,8 +224,15 @@ impl Orchestrator {
                         let permit = self.acquire_model_provider_slot(deadline).await?;
                         Ok(Box::new(permit) as Box<dyn Send>)
                     })
-                });
-            tokio::time::timeout(Duration::from_millis(ms as u64), Box::pin(pending)).await?
+                },
+            );
+            match tokio::time::timeout(Duration::from_millis(ms as u64), Box::pin(pending)).await {
+                Ok(outcome) => outcome,
+                Err(_) => v
+                    .committed_result(&s)
+                    .await?
+                    .ok_or_else(|| "fork deadline elapsed".into()),
+            }
         };
 
         tokio::pin!(run);

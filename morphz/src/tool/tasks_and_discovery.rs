@@ -589,8 +589,8 @@ impl Tool for DelegateTool {
             }
             let ids = serde_json::json!({"type":"array","items":{"type":"string"}});
             let pick = serde_json::json!({"type":"object","properties":{"base":{"type":"string","enum":["all","only"]},"include":ids,"exclude":ids},"required":["base"],"additionalProperties":false});
-            props["initial_context"] = serde_json::json!({"type":"object","description":"Replaces context_scope. context_snapshot ID; all may exclude, only requires include. Use execution.profile=sealed (no external tools).","properties":{"snapshot_id":{"type":"string"},"mind":pick,"inbox":pick,"patch":{"type":"array","items":{"type":"object","description":"op: add_frame, replace_frame (expected_revision), remove_frame, relate, unrelate, append_observation."}}},"required":["snapshot_id","mind","inbox"],"additionalProperties":false});
-            props["execution"] = serde_json::json!({"type":"object","properties":{"profile":{"type":"string","enum":["sealed"]},"max_rounds":{"type":"integer","minimum":1,"maximum":32},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["profile"],"additionalProperties":false});
+            props["initial_context"] = serde_json::json!({"type":"object","description":"Replaces context_scope. context_snapshot ID; all may exclude, only requires include. execution.profile=sealed (private cognition) or normal (shared workspace).","properties":{"snapshot_id":{"type":"string"},"mind":pick,"inbox":pick,"patch":{"type":"array","items":{"type":"object","description":"op: add_frame, replace_frame (expected_revision), remove_frame, relate, unrelate, append_observation."}}},"required":["snapshot_id","mind","inbox"],"additionalProperties":false});
+            props["execution"] = serde_json::json!({"type":"object","properties":{"profile":{"type":"string","enum":["sealed","normal"]},"max_rounds":{"type":"integer","minimum":1,"maximum":32},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["profile"],"additionalProperties":false});
         }
         def
     }
@@ -601,7 +601,7 @@ impl Tool for DelegateTool {
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         use crate::orchestrator::context::cognitive_version::sealed;
         let fork = if sealed::explicit(arguments) {
-            let spec = sealed::Spec::parse(arguments)?;
+            let (spec, implicit) = sealed::Spec::parse(arguments)?;
             let runtime = self
                 .evaluation_model_policy
                 .as_ref()
@@ -611,7 +611,7 @@ impl Tool for DelegateTool {
             let key = CURRENT_FORK_CALL
                 .try_with(Clone::clone)
                 .map_err(|_| "missing durable delegate call identity")?;
-            Some((runtime, spec, key))
+            Some((runtime, spec, key, implicit))
         } else {
             None
         };
@@ -645,7 +645,7 @@ impl Tool for DelegateTool {
         let parent_context_id = CURRENT_CONTEXT_ID
             .try_with(Clone::clone)
             .map_err(|_| "delegate is missing the current Context route")?;
-        let suffix = if let Some((_, _, key)) = &fork {
+        let suffix = if let Some((_, _, key, _)) = &fork {
             sealed::suffix(&parent_context_id, &parent_session_id, key)?
         } else {
             chrono::Utc::now()
@@ -726,10 +726,34 @@ impl Tool for DelegateTool {
             payload.insert("principal_id".to_string(), serde_json::json!(principal_id));
         }
         extend_causal_route(&mut payload, causal_route.as_ref());
-        if let Some((runtime, spec, _)) = fork {
+        if let Some((runtime, mut spec, key, implicit)) = fork {
+            if implicit {
+                let owner = crate::orchestrator::context::cognitive_version::snapshot::Owner {
+                    session: parent_session_id.clone(),
+                    context: parent_context_id.clone(),
+                    principal: CURRENT_PRINCIPAL_ID
+                        .try_with(Clone::clone)?
+                        .ok_or("missing principal")?,
+                };
+                let view = crate::tool::CURRENT_CONTEXT_VIEW_MANIFEST
+                    .try_with(Clone::clone)?
+                    .ok_or("missing request view")?;
+                spec.initial_context.snapshot_id = self
+                    .evaluation_model_policy
+                    .as_ref()
+                    .and_then(|c| c.versions.as_ref())
+                    .ok_or("fork disabled")?
+                    .capture_snapshot(&owner, Some(&view), Some(&format!("delegate:{key}")))
+                    .await?
+                    .snapshot_id;
+            }
             payload.insert(
                 "context_scope".to_owned(),
-                serde_json::json!("cognitive_sealed"),
+                serde_json::json!(if spec.execution.profile == "normal" {
+                    "cognitive_normal"
+                } else {
+                    "cognitive_sealed"
+                }),
             );
             let request = Event::new(
                 format!("delegate_request_{suffix}"),

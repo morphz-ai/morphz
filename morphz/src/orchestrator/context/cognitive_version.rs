@@ -4,7 +4,11 @@ use super::*;
 use crate::memory::MessageClaim;
 use schema::{scope, Dialect};
 use sqlx::Row;
+mod audit;
 mod fork;
+mod local_recall;
+pub use audit::ForkAuditCollection;
+pub(crate) mod ordinary;
 pub(crate) mod rewind;
 pub(crate) mod sealed;
 pub(crate) mod snapshot;
@@ -18,7 +22,6 @@ pub use rewind::CognitiveRewindReceipt;
 // Private: public CognitiveVersion values and caller-supplied projections
 // must never serve as proof of a valid source.
 struct Verified {
-    frozen: Option<snapshot::Frozen>,
     version: CognitiveVersion,
     events: Vec<Event>,
     authority: (String, String, String, String, String),
@@ -26,6 +29,7 @@ struct Verified {
     sources: BTreeMap<String, String>,
 }
 type ResultOf<T> = Result<T, DynError>;
+const PRIVATE_LIFE: i64 = 7 * 86400 * 1000;
 const QUOTA: i64 = 256 * 1024 * 1024;
 const SLOTS: usize = 32;
 const MAX_PACK: usize = 48 * 1024;
@@ -94,7 +98,7 @@ struct Ledger {
     max_batch: usize,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Budget {
     generation: Option<String>,
     count: usize,
@@ -117,7 +121,9 @@ macro_rules! backend {
     ($module:ident,$sql:ty,$dialect:expr,$store:ident) => {
         mod $module {
             use super::*;
-            pub(super) use crate::memory::$store::append_cognitive_event as append_fact;
+            pub(super) use crate::memory::$store::{
+                append_cognitive_event as append_fact, install_fork_work,
+            };
             type Conn = <$sql as sqlx::Database>::Connection;
             type Pool = sqlx::Pool<$sql>;
             type LifeTx = sqlx::Transaction<'static, $sql>;
@@ -128,6 +134,7 @@ macro_rules! backend {
             include!("cognitive_version/migration.rs");
             include!("cognitive_version/claim.rs");
             include!("cognitive_version/snapshot_sql.rs");
+            include!("cognitive_version/records.rs");
         }
     };
 }
@@ -137,6 +144,7 @@ backend!(pg, sqlx::Postgres, Dialect::Postgres, postgres);
 pub(crate) use pg::verify_fork_delivery as verify_pg_fork_delivery;
 pub(crate) use sqlite::verify_fork_delivery as verify_sqlite_fork_delivery;
 
+#[derive(Clone)]
 enum Reader {
     Sqlite {
         ledger: sqlx::SqlitePool,
@@ -157,6 +165,8 @@ struct Producer {
 pub(crate) struct Versions {
     pub(crate) cancels: tokio::sync::broadcast::Sender<String>,
     generation: String,
+    expiry: storage::Expiry,
+    baseline: snapshot::Cache,
     writer: Producer,
     reader: Reader,
 }

@@ -1578,7 +1578,11 @@ impl Orchestrator {
             .map(ToOwned::to_owned);
         let task = required_payload_str(event, "task")?.trim().to_string();
         let context_scope = required_payload_str(event, "context_scope")?.to_string();
-        if (context_scope == "cognitive_sealed") != spec.is_some() {
+        if matches!(
+            context_scope.as_str(),
+            "cognitive_sealed" | "cognitive_normal"
+        ) != spec.is_some()
+        {
             return Err("missing authenticated fork".into());
         }
         let return_route = attached_delegation_return_route(event)?;
@@ -1797,14 +1801,18 @@ impl Orchestrator {
             .into());
         }
         if let Some(a) = admission {
-            return Box::pin(
+            if Box::pin(
                 self.context_engine
                     .versions
                     .as_ref()
                     .ok_or("fork disabled")?
                     .install(&a, event),
             )
-            .await;
+            .await?
+            {
+                *created = session_store.get_delegation(&delegation_id).await?;
+            }
+            return Ok(());
         }
         if !matches!(
             context_scope.as_str(),

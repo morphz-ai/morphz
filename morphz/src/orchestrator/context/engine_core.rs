@@ -1868,6 +1868,38 @@ impl ContextEngine {
         .await
     }
 
+    async fn has_seed_inputs(&self, context: &str) -> Result<bool, DynError> {
+        for filter in [
+            QueryFilter {
+                topic: Some("chat/*".into()),
+                excluded_topics: vec!["chat/context_inspect".into()],
+                ..Default::default()
+            },
+            QueryFilter {
+                topics: vec![
+                    "runtime/context_seeded".into(),
+                    "context/projected_observation".into(),
+                    "session/io_output".into(),
+                    "session/io_state".into(),
+                ],
+                ..Default::default()
+            },
+        ] {
+            if !self
+                .store
+                .query(QueryFilter {
+                    context_id: Some(context.into()),
+                    latest_k: Some(1),
+                    ..filter
+                })
+                .await?
+                .is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     pub(in crate::orchestrator::context) async fn seed_context_from_mind_inner(
         &self,
         source_context_id: &str,
@@ -1879,8 +1911,7 @@ impl ContextEngine {
             return Err("Mind Seed source and target Context must differ".into());
         }
         let _target_guard = self.lock_context(target_context_id).await;
-        let target_events = self.context_events(target_context_id).await?;
-        if !target_events.is_empty() {
+        if self.has_seed_inputs(target_context_id).await? {
             return Err(format!(
                 "target Context '{}' already has persisted Events and cannot be seeded again",
                 target_context_id
@@ -1888,10 +1919,7 @@ impl ContextEngine {
             .into());
         }
 
-        let source_events = self.context_events(source_context_id).await?;
-        let source_state = self
-            .load_current_mind(source_context_id, Some(&source_events))
-            .await?;
+        let source_state = self.load_current_mind_arc(source_context_id, None).await?;
         if let Some(expected) = expected_source_version {
             if source_state.version != expected {
                 return Err(format!(
@@ -1926,8 +1954,16 @@ impl ContextEngine {
                 ("source_context_id".to_string(), json!(source_context_id)),
                 ("source_version".to_string(), json!(source_state.version)),
                 ("projection".to_string(), json!("mind_snapshot")),
-                ("source_state".to_string(), json!(&source_state)),
-                ("state_after".to_string(), json!(&projected)),
+                ("source_state".to_string(), json!(source_state.as_ref())),
+                // The projection is deterministic. Only the protected
+                // observation aliases cannot be derived from the source Mind.
+                ("projection_recipe".into(), json!("mind_snapshot/v1")),
+                (
+                    "protected_aliases".into(),
+                    json!(projection
+                        .map(|p| p.protected_event_id_map.iter().collect::<BTreeMap<_, _>>())
+                        .unwrap_or_default()),
+                ),
                 ("snapshot_hash".to_string(), json!(&snapshot_hash)),
                 ("projected_hash".to_string(), json!(&projected_hash)),
                 (
@@ -2019,9 +2055,9 @@ impl ContextEngine {
         let projection_store = self.session_projection_store.as_ref().ok_or(
             "current_session delegation requires SessionProjectionStore; full Event replay fallback is forbidden",
         )?;
-        let source_state = self.load_current_mind(source_context_id, None).await?;
-        let mut source_events = projection_store
-            .query_session_projections(source_context_id, &[source_session_id.to_string()], false)
+        let source_state = self.load_current_mind_arc(source_context_id, None).await?;
+        let source_events = projection_store
+            .delegation_projection(source_context_id, source_session_id)
             .await?
             .into_iter()
             .filter(|event| event_session(event) == Some(source_session_id))
@@ -2030,7 +2066,7 @@ impl ContextEngine {
             // prevents a stale/corrupt row from resurrecting a retired Event.
             .filter(|event| !source_state.retired.contains(&event.id))
             .collect::<Vec<_>>();
-        source_events.sort_by_key(|event| event.sequence);
+        // Native projection order is (Context, Session, event_sequence).
 
         let projected_mind = project_mind_seed(&source_state);
         let source_observation_tokens = source_events

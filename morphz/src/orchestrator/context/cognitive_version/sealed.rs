@@ -1,6 +1,8 @@
 //! Sealed delegate executor. Only logical Mind edits and branch-scoped Recall
 //! are replayable. No ordinary registry, host credentials, workspace or IO.
+use super::audit;
 use super::fork::{local_observation, Inherited, Projection};
+use super::local_recall;
 use super::rewind::{digest, material};
 use super::snapshot::{with_native, Frozen, Owner};
 use super::*;
@@ -55,17 +57,17 @@ pub(super) fn message(role: &str, content: String) -> Message {
         tool_call_id: None,
     }
 }
-impl Verified {
+impl snapshot::Basis {
     pub(super) fn project(&self, fork: &CognitiveFork) -> ResultOf<Projection> {
         let p = self;
-        let source = &p.version.mind;
+        let source = &p.mind;
         let inbox = p
-            .version
             .inbox
             .values()
             .map(|id| Inherited {
                 id: id.clone(),
                 text: String::new(),
+                timestamp: None,
                 protected: source.protected.contains(id),
             })
             .collect::<Vec<_>>();
@@ -76,7 +78,9 @@ impl Verified {
             .map(|e| (&e.id, e))
             .collect::<HashMap<_, _>>();
         for o in &mut compiled.inbox {
-            o.text = material(events.get(&o.id).ok_or("missing selected observation")?)?;
+            let e = events.get(&o.id).ok_or("missing selected observation")?;
+            o.text = material(e)?;
+            o.timestamp = Some(e.timestamp);
         }
 
         Ok(compiled)
@@ -166,95 +170,11 @@ fn tools() -> Vec<ToolDefinition> {
     vec![
         tool("context_tx","Private Mind only. (context-tx (base-version N) (reason note) (create ID BODY)) or revise, derive, relate, unrelate, retire, restore, protect, unprotect, place.",
             json!({"transaction":string}),&["transaction"]),
-        tool("recall","Private frames and observations. id reads any; query searches nonresident items. Optional cursor from previous result.",
-            json!({"id":string,"query":string,"cursor":string}),&[])
+        tool("recall","Private only: id or event_id (@eN) for chunks (offset/limit) or text query; frame_id for graph; query/time range for observations and retired frames. Keep filters with next_cursor.",local_recall::schema(),&[])
     ]
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Lookup {
-    id: Option<String>,
-    query: Option<String>,
-    cursor: Option<String>,
-}
-
 impl Projection {
-    fn recall(&self, args: &str) -> ResultOf<Value> {
-        let q: Lookup = serde_json::from_str(args)?;
-        if q.id.is_some() == q.query.is_some() || q.id.is_some() && q.cursor.is_some() {
-            return Err("expected id or query".into());
-        }
-        let search = q.query.as_deref().unwrap_or("").trim();
-        if q.id.is_none() && (search.is_empty() || search.len() > 512) {
-            return Err("invalid query".into());
-        }
-        let needle = crate::memory::normalize_recall_text(search);
-        let cursor = |pos: usize| -> ResultOf<String> {
-            Ok(format!(
-                "{pos}:{}",
-                digest(&(self.mind.version, &needle, pos))?
-            ))
-        };
-        let start = if let Some(value) = &q.cursor {
-            let pos = value
-                .split_once(':')
-                .ok_or("invalid cursor")?
-                .0
-                .parse::<usize>()?;
-            if cursor(pos)? != *value
-                || pos >= self.mind.frames.len() + self.inbox.len() + self.simulated.len()
-            {
-                return Err("stale recall cursor".into());
-            }
-            pos
-        } else {
-            0
-        };
-        if q.id.is_none() && needle.is_empty() {
-            return Err("empty normalized search".into());
-        }
-        let mut items = vec![];
-        let mut bytes = 0;
-        let frames = self
-            .mind
-            .frames
-            .iter()
-            .map(|f| (f.id.clone(), f.body.as_str(), Some(f.revision)));
-        let inbox = self
-            .inbox
-            .iter()
-            .map(|o| &o.text)
-            .chain(&self.simulated)
-            .enumerate()
-            .map(|(i, t)| (local_observation(i), t.as_str(), None));
-        for (pos, (id, text, revision)) in frames.chain(inbox).enumerate().skip(start) {
-            if let Some(wanted) = &q.id {
-                if wanted != &id {
-                    continue;
-                }
-            } else if !self.mind.retired.contains(&id)
-                || !crate::memory::normalize_recall_text(text).contains(&needle)
-            {
-                continue;
-            }
-            if items.len() == 8 || bytes + text.len() > 64 * 1024 {
-                if items.is_empty() {
-                    return Err("recall item too large".into());
-                }
-                return Ok(json!({"items":items,"cursor":cursor(pos)?}));
-            }
-            let constructed = if revision.is_some() {
-                self.constructed.contains(&id)
-            } else {
-                pos >= self.mind.frames.len() + self.inbox.len()
-            };
-            items.push(json!({"id":id,"text":text,"revision":revision,"constructed":constructed}));
-            bytes += text.len();
-        }
-        Ok(json!({"items":items,"cursor":null}))
-    }
-
     fn mutate(&mut self, args: &str) -> ResultOf<Value> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -307,6 +227,8 @@ impl Projection {
 
 struct Local {
     projection: Projection,
+    index: Option<local_recall::Index>,
+    scope: String,
     feedback: Vec<Value>,
     count: u32,
 }
@@ -323,8 +245,19 @@ impl Local {
                 return Err("ambiguous tool request".into());
             }
             let result = match c.func_name.as_str() {
-                "context_tx" => self.projection.mutate(&c.arguments),
-                "recall" => self.projection.recall(&c.arguments),
+                "context_tx" => {
+                    self.index = None;
+                    self.projection.mutate(&c.arguments)
+                }
+                "recall" => {
+                    if self.index.is_none() {
+                        self.index = Some(local_recall::Index::build(&self.projection)?);
+                    }
+                    self.index
+                        .as_ref()
+                        .unwrap()
+                        .lookup(&self.projection, &self.scope, &c.arguments)
+                }
                 _ => return Err("tool outside cognitive fork policy".into()),
             };
             let data = match result {
@@ -343,7 +276,7 @@ impl Local {
     fn messages(&self, s: &Start, round: u32) -> ResultOf<Vec<Message>> {
         let state = self.projection.presentation()?;
         let control = serde_json::to_string(
-            &json!({"task":s.task,"success_when":s.success_when,"round":round,"max_rounds":s.spec.execution.max_rounds,
+            &json!({"task":s.task,"round":round,"max_rounds":s.spec.execution.max_rounds,
             "mind_version":self.projection.mind.version,
             "last_results":self.feedback}),
         )?;
@@ -373,7 +306,15 @@ pub(crate) struct Initial {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct IndependentWorkspaceRef {
+    pub project_revision: String,
+    pub workspace_id: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Execution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<IndependentWorkspaceRef>,
     pub profile: String,
     #[serde(default = "rounds")]
     pub max_rounds: u32,
@@ -393,7 +334,7 @@ pub(crate) struct Spec {
     pub execution: Execution,
 }
 impl Spec {
-    pub(crate) fn parse(args: &str) -> ResultOf<Self> {
+    pub(crate) fn parse(args: &str) -> ResultOf<(Self, bool)> {
         if args.len() > 256 * 1024 {
             return Err("oversized delegate".into());
         }
@@ -409,13 +350,40 @@ impl Spec {
         ] {
             m.remove(name);
         }
+        let implicit = !m.contains_key("initial_context");
+        if implicit {
+            let scope = m
+                .remove("context_scope")
+                .unwrap_or_else(|| json!("current_session"));
+            let empty = json!({"base":"only","include":[]});
+            let all = json!({"base":"all"});
+            let (mind, inbox) = match scope.as_str() {
+                Some("current_session") => (all.clone(), all),
+                Some("mind_only") => (all, empty),
+                Some("blank") => (empty.clone(), empty),
+                _ => return Err("invalid fork scope".into()),
+            };
+            m.insert(
+                "initial_context".into(),
+                json!({"snapshot_id":"","mind":mind,"inbox":inbox}),
+            );
+        }
+        if v["execution"].get("workspace").is_some() {
+            return Err("ISOLATION_UNAVAILABLE".into());
+        }
+        if v["execution"]["profile"] == "normal"
+            && (v["execution"].get("timeout_secs").is_some()
+                || v["execution"].get("max_rounds").is_some())
+        {
+            return Err("normal uses native Runtime limits".into());
+        }
         let spec: Self = serde_json::from_value(v)?;
         spec.validate()?;
-        Ok(spec)
+        Ok((spec, implicit))
     }
     pub(crate) fn validate(&self) -> ResultOf<()> {
         let e = &self.execution;
-        if e.profile != "sealed" {
+        if e.workspace.is_some() || !matches!(e.profile.as_str(), "sealed" | "normal") {
             return Err("ISOLATION_UNAVAILABLE".into());
         }
         if !(1..=32).contains(&e.max_rounds) || !(1..=1800).contains(&e.timeout_secs) {
@@ -426,6 +394,10 @@ impl Spec {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Start {
+    #[serde(default)]
+    pub routing: serde_json::Map<String, Value>,
+    #[serde(default)]
+    pub agent: String,
     pub owner: Owner,
     pub spec: Spec,
     pub command: String,
@@ -453,6 +425,8 @@ pub(crate) struct Admission {
     start: Start,
     point: Frozen,
     log: Event,
+    work: Option<ordinary::Work>,
+    manifest: audit::Manifest,
 }
 impl Versions {
     async fn read_fact(&self, o: &Owner, id: &str) -> ResultOf<Option<Value>> {
@@ -465,6 +439,28 @@ impl Versions {
             .await?
             .map(|d| Ok(serde_json::from_value(d["start"].clone())?))
             .transpose()
+    }
+    // Recovery may be delivering a committed result after the execution
+    // deadline. No new provider calls, and no dependency on replaying a
+    // model whose configuration may have changed since completion.
+    pub(crate) async fn committed_result(&self, s: &Start) -> ResultOf<Option<Value>> {
+        let result = self.read_fact(&s.owner, &s.id("result", 0)).await?;
+        if result.is_some() {
+            with_native!(self, k, db, {
+                let mut tx = db.begin().await?;
+                let f = k::snapshot(
+                    &mut tx,
+                    &s.owner,
+                    &s.spec.initial_context.snapshot_id,
+                    &self.generation,
+                    true,
+                )
+                .await?;
+                k::active(&mut tx, &s.owner, &self.generation, &f, Some(&s.command)).await?;
+                tx.commit().await?;
+            });
+        }
+        Ok(result)
     }
     pub(crate) async fn preflight(
         &self,
@@ -481,17 +477,45 @@ impl Versions {
         let log = s.owner.record(
             s.id("start", 0),
             json!({"start":s,"version":b.point.info.manifest_digest,
-            "projection":b.projection,"task_digest":digest(&(&s.task,&s.success_when))?,"selected_frames":b.initial,
-            "selected_observations":projection.inbox.iter().map(|o|&o.id).collect::<Vec<_>>(),
-            "pruned_edges":projection.pruned_edges,"route":fingerprint(&binding)?}),
+            "projection":b.projection,"task_digest":digest(&s.task)?,"route":fingerprint(&binding)?}),
         )?;
+        let work = if s.spec.execution.profile == "normal" {
+            Some(ordinary::Work::prepare(
+                s,
+                projection,
+                &b.point.info.manifest_digest,
+                &s.agent,
+            )?)
+        } else {
+            None
+        };
+        let i = &s.spec.initial_context;
+        let patch = i
+            .patch
+            .iter()
+            .map(audit::redact)
+            .collect::<ResultOf<Vec<_>>>()?;
+        let meta = json!({"delegation_id":s.command,"snapshot_id":i.snapshot_id,"version":b.point.info.manifest_digest,
+            "mind":b.mind,"inbox":b.inbox,"frames":b.mind.matches('1').count(),"observations":projection.inbox.len(),
+            "patch_count":patch.len(),"pruned_count":projection.pruned_edges.len(),
+            "projection_digest":b.projection,"task_digest":digest(&s.task)?,"execution":s.spec.execution.profile,
+            "model":binding.physical_model,"requested_model":s.model,"reasoning_effort":s.effort,
+            "max_rounds":if work.is_some(){0}else{s.spec.execution.max_rounds},
+            "expires_at":s.deadline+super::PRIVATE_LIFE});
+        let manifest = audit::Manifest {
+            meta,
+            patch,
+            pruned: projection.pruned_edges.clone(),
+        };
         Ok(Admission {
+            work,
+            manifest,
             start: s.clone(),
             point: b.point,
             log,
         })
     }
-    pub(crate) async fn install(&self, a: &Admission, request: &Event) -> ResultOf<()> {
+    pub(crate) async fn install(&self, a: &Admission, request: &Event) -> ResultOf<bool> {
         let s = &a.start;
         if s.deadline <= Utc::now().timestamp_millis() {
             return Err("fork deadline elapsed".into());
@@ -504,12 +528,31 @@ impl Versions {
                 if prior["start"]["intent"] != s.intent {
                     return Err("fork command conflict".into());
                 }
-                return Ok(());
+                return Ok(false);
             }
+            let until = s.deadline + super::PRIVATE_LIFE;
+            k::quota(&mut tx, 0, 0).await?;
+            k::retain_snapshot(
+                &mut tx,
+                &s.owner,
+                &s.spec.initial_context.snapshot_id,
+                until,
+            )
+            .await?;
             k::install_branch(&mut tx, s, request, &now).await?;
-            k::append_fact(&mut tx, &a.log).await?;
+            if let Some(work) = &a.work {
+                k::install_fork_work(db, &mut tx, work, &now).await?;
+            }
+            for (key, page) in a.manifest.pages(&s.command) {
+                k::write_private(&mut tx, &s.owner, &key, &page, until).await?;
+            }
+            k::write_private(&mut tx, &s.owner, &a.log.id, &a.log.payload["data"], until).await?;
+            let summary=s.owner.record(a.log.id.clone(),json!({"delegation_id":s.command,"snapshot_id":s.spec.initial_context.snapshot_id,
+                "task_digest":a.log.payload["data"]["task_digest"],"projection":a.log.payload["data"]["projection"],"intent":s.intent,"execution":s.spec.execution.profile,"expires_at":until}))?;
+            k::append_fact(&mut tx, &summary).await?;
             tx.commit().await?;
-            Ok(())
+            self.expiry.notify(until);
+            Ok(true)
         })
     }
     async fn prepare(&self, s: &Start, committed: bool) -> ResultOf<Branch> {
@@ -522,28 +565,36 @@ impl Versions {
                 Some(&s.spec.initial_context.inbox),
             )
             .await?;
-        let initial = s
-            .spec
-            .initial_context
-            .mind
-            .select(p.version.mind.frames.iter().map(|f| f.id.as_str()))?;
-        let initial = p
-            .version
-            .mind
-            .frames
-            .iter()
-            .filter(|f| initial.contains(f.id.as_str()))
-            .map(|f| (&f.id, f.revision))
-            .map(|(id, rev)| (id.clone(), rev))
-            .collect();
+        let mind = audit::bitmap(
+            &s.spec.initial_context.mind,
+            p.mind.frames.iter().map(|f| f.id.as_str()),
+        )?;
+        let inbox = audit::bitmap(
+            &s.spec.initial_context.inbox,
+            p.inbox.values().map(String::as_str),
+        )?;
         let projection = p.project(&s.plan())?;
-        let hash = digest(&projection.presentation()?)?;
+        let hash = digest(&(
+            "fork-projection/v2",
+            mind_state_hash(&projection.mind)?,
+            &projection.constructed,
+            &projection.constructed_edges,
+            projection
+                .inbox
+                .iter()
+                .map(|x| (&x.text, x.protected, x.timestamp))
+                .collect::<Vec<_>>(),
+            &projection.simulated,
+        ))?;
         Ok(Branch {
-            point: p.frozen.ok_or("no snapshot")?,
-            initial,
+            point: p.frozen,
+            mind,
+            inbox,
             projection: hash,
             local: Local {
                 projection,
+                index: None,
+                scope: s.command.clone(),
                 count: 0,
                 feedback: vec![],
             },
@@ -554,7 +605,14 @@ impl Versions {
         with_native!(self, k, db, {
             let mut tx = k::enter(db, &s.owner).await?;
             k::active(&mut tx, &s.owner, &self.generation, f, Some(&s.command)).await?;
-            k::append_fact(&mut tx, &record).await?;
+            k::write_private(
+                &mut tx,
+                &s.owner,
+                &record.id,
+                &record.payload["data"],
+                s.deadline + super::PRIVATE_LIFE,
+            )
+            .await?;
             tx.commit().await?;
             Ok(())
         })
@@ -562,7 +620,8 @@ impl Versions {
 }
 struct Branch {
     point: Frozen,
-    initial: Vec<(String, u64)>,
+    mind: String,
+    inbox: String,
     projection: String,
     local: Local,
 }
@@ -625,6 +684,46 @@ async fn measure(
     Ok(count)
 }
 
+pub(crate) struct Meter<'a> {
+    pub bus: &'a crate::event::InMemoryEventBus,
+    pub monitor: Option<&'a crate::context_economics::Monitor>,
+}
+impl Start {
+    fn attempt(
+        &self,
+        n: u32,
+        b: &ModelAttemptBinding,
+        usage: Option<&ModelUsage>,
+        charge: &Value,
+        state: &str,
+    ) -> Event {
+        let id = self.id("request", n);
+        let (topic, key) = if usage.is_some() {
+            ("runtime/model_usage", format!("model_usage_{id}"))
+        } else {
+            (
+                "runtime/model_attempt_state",
+                format!("fork_state_{state}_{id}"),
+            )
+        };
+        let root = self
+            .routing
+            .get("cost_parent_root")
+            .cloned()
+            .unwrap_or_else(|| json!(self.command));
+        let payload = json!({"context_id":self.owner.context,"session_id":self.owner.session,"root_turn_id":root,
+            "delegation_id":self.command,"attempt_id":id,"state":state,"terminal":state!="streaming",
+            "model":b.physical_model,"requested_model":b.requested_alias,"model_route_id":b.route_id,
+            "usage_schema_version":2,"usage":usage,"charge":charge,"fork_round":n});
+        Event::new(
+            key,
+            "Model-Provider".into(),
+            "runtime_control".into(),
+            topic.into(),
+            payload.as_object().unwrap().clone(),
+        )
+    }
+}
 pub(crate) type SlotFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = ResultOf<Box<dyn Send>>> + Send + 'a>>;
 
@@ -634,6 +733,7 @@ impl Versions {
         s: &Start,
         engine: &ContextEngine,
         client: &dyn Client,
+        meter: Meter<'_>,
         acquire: impl Fn(String) -> SlotFuture<'a> + Send + Sync,
     ) -> ResultOf<Value> {
         let mut b = self.prepare(s, true).await?;
@@ -648,9 +748,6 @@ impl Versions {
             return Err("fork admission mismatch".into());
         }
         self.check(&b.point, Some(&s.command)).await?;
-        if let Some(done) = self.read_fact(&s.owner, &s.id("result", 0)).await? {
-            return Ok(done);
-        }
         let effort = match s.effort.as_deref() {
             None | Some("provider_default") => None,
             Some(v) => Some(ReasoningEffort::parse(v).ok_or("invalid effort")?),
@@ -692,9 +789,57 @@ impl Versions {
             )
             .await?;
             self.check(&b.point, Some(&s.command)).await?;
-            let (response, spent) =
-                complete(client, &binding, messages, tools(), count, effort).await?;
+            meter
+                .bus
+                .publish(s.attempt(n, &binding, None, &Value::Null, "streaming"))
+                .await?;
+            let started = std::time::Instant::now();
+            let response = complete(client, &binding, messages, tools(), count, effort).await;
             drop(_permit);
+            let spent = response
+                .as_ref()
+                .ok()
+                .and_then(|(_, u)| u.as_ref())
+                .filter(|u| u.has_usage())
+                .cloned();
+            let charge = json!(spent.as_ref().and_then(|u| meter.monitor?.pricing.charge(
+                &binding.provider_instance_id,
+                &binding.physical_model,
+                u
+            )));
+            let status = match &response {
+                Err(_) => "failed",
+                Ok((a, _)) if !a.tool_calls.is_empty() => "continued",
+                _ => "completed",
+            };
+            let audit = json!({"round":n,"model":binding.physical_model,"status":status,"elapsed_ms":started.elapsed().as_millis() as u64,"usage":spent,"charge":charge});
+            let mut events = Vec::new();
+            if spent.is_some() {
+                events.push(s.attempt(n, &binding, spent.as_ref(), &charge, status));
+            }
+            events.push(s.attempt(n, &binding, None, &Value::Null, status));
+            with_native!(self, k, db, {
+                let mut tx = k::enter(db, &s.owner).await?;
+                for event in &events {
+                    k::append_fact(&mut tx, event).await?;
+                }
+                k::write_private(
+                    &mut tx,
+                    &s.owner,
+                    &audit::round_id(&s.command, n),
+                    &audit,
+                    s.deadline + super::PRIVATE_LIFE,
+                )
+                .await?;
+                tx.commit().await?;
+            });
+            for event in events {
+                if let Err(e) = meter.bus.dispatch_persisted(event).await {
+                    tracing::warn!(error=%e,"Fork usage delivery deferred");
+                }
+            }
+            let (response, _) = response?;
+
             self.check(&b.point, Some(&s.command)).await?;
             usage.push(spent.clone());
             if response.tool_calls.is_empty() {
@@ -792,6 +937,7 @@ mod tests {
         let inbox = vec![Inherited {
             id: "event".into(),
             text: "secret".into(),
+            timestamp: None,
             protected: true,
         }];
         (
@@ -807,6 +953,82 @@ mod tests {
         )
     }
 
+    #[test]
+    fn cognitive_fork_policy_alone_uses_only_known_legacy_scopes() -> ResultOf<()> {
+        for scope in ["current_session", "mind_only", "blank"] {
+            for profile in ["normal", "sealed"] {
+                let (spec, implicit) = Spec::parse(
+                    &json!({"context_scope":scope,"execution":{"profile":profile}}).to_string(),
+                )?;
+                assert!(implicit);
+                assert_eq!(
+                    matches!(spec.initial_context.mind, CognitiveSelection::All { .. }),
+                    scope != "blank"
+                );
+                assert_eq!(
+                    matches!(spec.initial_context.inbox, CognitiveSelection::All { .. }),
+                    scope == "current_session"
+                );
+            }
+        }
+        for value in [
+            json!({"execution":{"profile":"independent","workspace":{"project_revision":"x","workspace_id":"w"}}}),
+            json!({"execution":null}),
+            json!({"context_scope":null,"execution":{"profile":"normal"}}),
+            json!({"initial_context":null,"execution":{"profile":"sealed"}}),
+            json!({"execution":{"profile":"normal","max_rounds":1}}),
+        ] {
+            assert!(Spec::parse(&value.to_string()).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cognitive_fork_local_graph_chunks_and_cursors() -> ResultOf<()> {
+        let (src, mut events, mut plan) = branch();
+        let p = Projection::compile(&src, &events, &plan)?;
+        let ix = local_recall::Index::build(&p)?;
+        for q in [
+            json!({"frame_id":"base","depth":3,"direction":"both","include_events":true}),
+            json!({"event_id":"event"}),
+            json!({"query":"secret"}),
+        ] {
+            let v = ix.lookup(&p, "a", &q.to_string())?.to_string();
+            assert!(!v.contains("secret") && !v.contains("hidden") && !v.contains("fork_obs"));
+        }
+        plan.inbox = All { exclude: vec![] };
+        events[0].timestamp = Some(Utc::now());
+        events[0].text = "材料 secret".into();
+        let mut p = Projection::compile(&src, &events, &plan)?;
+        let ix = local_recall::Index::build(&p)?;
+        let lookup = |q: Value| ix.lookup(&p, "a", &q.to_string());
+        assert_eq!(
+            lookup(json!({"event_id":"@e1","limit":2}))?["items"][0]["text"],
+            "材料"
+        );
+        assert_eq!(
+            lookup(json!({"event_id":"@e1","offset":3,"json_pointer":"/text"}))?["items"][0]
+                ["text"],
+            "secret"
+        );
+        assert!(lookup(json!({"event_id":"@e1","json_pointer":"/source"})).is_err());
+        assert_eq!(
+            lookup(json!({"query":"SECRET","start_time":"2020-01-01T00:00:00Z"}))?["items"][0]
+                ["text"],
+            "材料 secret"
+        );
+        let mut q = json!({"frame_id":"base","depth":2,"include_events":true,"max_nodes":1});
+        let first = lookup(q.clone())?;
+        q["cursor"] = first["next_cursor"].clone();
+        assert_eq!(lookup(q.clone())?["items"][0]["id"], "fork_obs_1");
+        assert!(ix.lookup(&p, "b", &q.to_string()).is_err());
+
+        p.mind.version += 1;
+        assert!(local_recall::Index::build(&p)?
+            .lookup(&p, "a", &q.to_string())
+            .is_err());
+        Ok(())
+    }
     #[test]
     fn cognitive_versions_fork_excludes_sources_and_preserves_ownership() {
         let (src, inbox, mut plan) = branch();

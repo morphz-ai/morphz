@@ -83,6 +83,16 @@ impl Versions {
             Err(e) => return Err(e.into()),
         };
         sqlite::install_guards(&mut tx, fresh, &id).await?;
+        if sqlite::install_records(&mut tx).await? {
+            crate::session_io::fence::reconcile_sqlite_migration(
+                &mut tx,
+                true,
+                &[],
+                &[],
+                &["mz_fork_records"],
+            )
+            .await?;
+        }
         // A failed first boot after this commit can create the missing ledger
         // next time. Captures never rebuild lost history from current state.
         tx.commit().await?;
@@ -115,6 +125,8 @@ impl Versions {
         Ok(Self {
             generation: id.clone(),
             cancels: tokio::sync::broadcast::channel(32).0,
+            baseline: Default::default(),
+            expiry: Expiry::start(&reader),
             reader,
             writer: sqlite::spawn(worker, sqlite::capture_sql(&id)),
         })
@@ -147,16 +159,84 @@ impl Versions {
                 .await?,
         )?;
         pg::install_guards(&mut tx, fresh, &id).await?;
+        if pg::install_records(&mut tx).await? {
+            crate::session_io::fence::reconcile_postgres_migration(
+                &mut tx,
+                true,
+                &[],
+                &[],
+                &["mz_fork_records"],
+            )
+            .await?;
+        }
         tx.commit().await?;
         let worker = pg_side(db).await?;
+        let reader = Reader::Pg {
+            ledger: pg_side(db).await?,
+            original: db.clone(),
+        };
         Ok(Self {
             generation: id.clone(),
             cancels: tokio::sync::broadcast::channel(32).0,
-            reader: Reader::Pg {
-                ledger: pg_side(db).await?,
-                original: db.clone(),
-            },
+            baseline: Default::default(),
+            expiry: Expiry::start(&reader),
+            reader,
             writer: pg::spawn(worker, pg::capture_sql(&id)),
         })
+    }
+}
+
+// No polling: a write only advances the nearest deadline, and the worker
+// never holds an Arc to Versions or a connection while sleeping.
+pub(super) struct Expiry {
+    wake: tokio::sync::watch::Sender<i64>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for Expiry {
+    fn drop(&mut self) {
+        self.task.abort()
+    }
+}
+impl Expiry {
+    pub(super) fn start(reader: &Reader) -> Self {
+        let (wake, mut rx) = tokio::sync::watch::channel(i64::MAX);
+        let reader = reader.clone();
+        let task = tokio::spawn(async move {
+            let mut errors = 0;
+            loop {
+                let now = Utc::now().timestamp_millis();
+                let next = match &reader {
+                    Reader::Sqlite { original, .. } => sqlite::collect(original, now).await,
+                    Reader::Pg { original, .. } => pg::collect(original, now).await,
+                };
+                let deadline = match next {
+                    Ok(t) => {
+                        errors = 0;
+                        t.unwrap_or(i64::MAX)
+                    }
+                    Err(e) => {
+                        errors += 1;
+                        tracing::warn!(error=%e,"Fork expiry deferred");
+                        if errors > 4 {
+                            i64::MAX
+                        } else {
+                            now + 500 * errors
+                        }
+                    }
+                };
+                if deadline <= now {
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                tokio::select! {
+                    changed=rx.changed()=>if changed.is_err(){return},
+                    _=tokio::time::sleep(std::time::Duration::from_millis(deadline.saturating_sub(now) as u64)),if deadline!=i64::MAX=>{}
+                }
+            }
+        });
+        Self { wake, task }
+    }
+    pub(super) fn notify(&self, at: i64) {
+        self.wake.send_replace(at);
     }
 }

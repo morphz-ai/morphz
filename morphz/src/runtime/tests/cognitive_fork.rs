@@ -6,12 +6,38 @@ use crate::tool::{
 use serde_json::Value;
 #[derive(Default)]
 struct Probe {
+    normal_seen: std::sync::Mutex<Vec<String>>,
     seen: std::sync::Mutex<Vec<Vec<Message>>>,
     paused: tokio::sync::Notify,
     resume: tokio::sync::Notify,
 }
 #[async_trait::async_trait]
 impl Client for Probe {
+    async fn create_completion_bound_stream_with_options(
+        &self,
+        _: &crate::llm::ModelAttemptBinding,
+        messages: Vec<Message>,
+        tools: Vec<ToolDefinition>,
+        _: Option<crate::llm::PromptTokenCount>,
+        stream: crate::llm::ModelStreamSender,
+        _: crate::llm::ModelRequestOptions,
+    ) -> Result<Response, RuntimeError> {
+        if messages
+            .first()
+            .is_some_and(|m| m.content.starts_with("Complete the task autonomously."))
+        {
+            let _ = stream.send(crate::llm::ModelStreamEvent::Usage {
+                usage: crate::llm::ModelUsage {
+                    input_tokens: Some(800),
+                    cached_input_tokens: Some(500),
+                    uncached_input_tokens: Some(300),
+                    output_tokens: Some(25),
+                    ..Default::default()
+                },
+            });
+        }
+        self.create_completion(messages, tools).await
+    }
     async fn count_prompt_tokens_for_requested_model(
         &self,
         _scope: &str,
@@ -44,12 +70,17 @@ impl Client for Probe {
             .first()
             .is_some_and(|m| m.content.starts_with("Complete the task autonomously."))
         {
+            let wire = serde_json::to_string(&messages)?;
+            if wire.contains("normal-work") {
+                self.normal_seen.lock().unwrap().push(wire);
+            }
             return Ok(text_response("parent"));
         }
         assert_eq!(
             tools.iter().map(|t| &*t.name).collect::<Vec<_>>(),
             vec!["context_tx", "recall"]
         );
+        assert!(!serde_json::to_string(&messages)?.contains("SECRET_JUDGE"));
         self.seen.lock().unwrap().push(messages.clone());
         let state: Value = serde_json::from_str(&messages[2].content)?;
         let n = state["round"].as_u64().unwrap();
@@ -105,7 +136,7 @@ async fn send(rt: &MorphzRuntime, call: &str, args: Value) -> Result<String, Run
 }
 
 fn args(s: &str, e: bool, f: bool, task: &str) -> Value {
-    json!({"task":task,"mode":"detached","initial_context":{"snapshot_id":s,
+    json!({"task":task,"success_when":"SECRET_JUDGE","mode":"detached","initial_context":{"snapshot_id":s,
         "mind":if f{json!({"base":"all"})}else{json!({"base":"only","include":[]})},
         "inbox":if e{json!({"base":"all"})}else{json!({"base":"only","include":[]})}},
         "execution":{"profile":"sealed","timeout_secs":30}})
@@ -128,7 +159,25 @@ async fn wait(rt: &MorphzRuntime, id: &str, status: DelegationStatus) -> Result<
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "release scaling benchmark; synthetic fixture"]
+async fn sqlite_fork_scaling() -> Result<(), RuntimeError> {
+    Box::pin(exercise_case(false, true)).await
+}
+
+#[tokio::test]
+#[ignore = "release scaling benchmark; private PostgreSQL schema"]
+async fn postgres_fork_scaling() {
+    isolated_storage_builder_case(
+        "runtime::tests::cognitive_fork::postgres_fork_scaling",
+        "fork-scaling",
+    )
+    .await
+}
 pub(super) async fn exercise(pg: bool) -> Result<(), RuntimeError> {
+    Box::pin(exercise_case(pg, false)).await
+}
+pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeError> {
     let tmp = tempfile::tempdir()?;
     let mut c = AppConfig::default();
     c.permissions.workspace_root = tmp.path().to_string_lossy().into_owned();
@@ -140,6 +189,46 @@ pub(super) async fn exercise(pg: bool) -> Result<(), RuntimeError> {
         c.storage.postgres.url_env = "MORPHZ_TEST_POSTGRES_URL".into();
     }
     let probe = Arc::new(Probe::default());
+    if bench {
+        c.orchestrator.frame_retirement.cooling_ticks = 0;
+    }
+    if !bench {
+        // Fresh databases do not opt in to the Session IO writer fence.
+        // Install it explicitly in this isolated test database before the
+        // version migration. Exercise its native per-engine manifest.
+        let mut cold = c.clone();
+        cold.storage.cognitive_versions = false;
+        let raw = MorphzRuntime::builder(cold, probe.clone())
+            .secret_store(Arc::new(SecretStore::new(
+                tmp.path().join("cold.json"),
+                Arc::new(crate::secret_store::HostEnvFileSecretBackend::new(
+                    tmp.path().join("cold.env"),
+                )),
+            )?))
+            .build()
+            .await?;
+        drop(raw);
+        if pg {
+            let url = std::env::var("MORPHZ_TEST_POSTGRES_URL")?;
+            if !url.contains("search_path%3Dbuilder_") {
+                return Err("expected isolated schema".into());
+            }
+            assert!(
+                !crate::session_io::fence::postgres_status(&url)
+                    .await?
+                    .installed
+            );
+            crate::session_io::fence::install_postgres(&url).await?;
+        } else {
+            let path = tmp.path().join("fork.db");
+            assert!(
+                !crate::session_io::fence::sqlite_status(&path)
+                    .await?
+                    .installed
+            );
+            crate::session_io::fence::install_sqlite(&path).await?;
+        }
+    }
     let rt = MorphzRuntime::builder(c, probe.clone())
         .secret_store(Arc::new(SecretStore::new(
             tmp.path().join("test.json"),
@@ -162,6 +251,10 @@ pub(super) async fn exercise(pg: bool) -> Result<(), RuntimeError> {
             mount_kind: SessionMountKind::ExistingContext,
         })
         .await?;
+    if bench {
+        Box::pin(scaling(&rt, &a, pg, tmp.path())).await?;
+        return Ok(());
+    }
     let old = a
         .send("experience_marker", "User", Some("old".into()))
         .await?;
@@ -194,6 +287,7 @@ pub(super) async fn exercise(pg: bool) -> Result<(), RuntimeError> {
     invalid["initial_context"]["patch"] = json!([{"op":"add_frame","id":"good","body":"(fact ok)"},{"op":"remove_frame","id":"missing"}]);
     assert!(send(&rt, "failed", invalid).await.is_err());
     assert!(probe.seen.lock().unwrap().is_empty());
+    let mut costs = rt.subscribe("runtime/model_usage", 32);
     let mut ids = std::collections::HashSet::new();
     for (i, (e, f)) in [(true, true), (true, false), (false, true), (false, false)]
         .into_iter()
@@ -206,6 +300,61 @@ pub(super) async fn exercise(pg: bool) -> Result<(), RuntimeError> {
         assert!(ids.insert(d.to_owned()));
         wait(&rt, d, DelegationStatus::Completed).await?;
         send(&rt, &key, a1).await?;
+        let usage = tokio::time::timeout(std::time::Duration::from_secs(3), costs.recv())
+            .await?
+            .unwrap();
+        assert_eq!(usage.payload["delegation_id"], d);
+        let mut costs = crate::context_economics::TaskCosts::new(ctx, "fork-parent", d);
+        costs.observe(&usage);
+        let report = costs.report();
+        assert_eq!(
+            (
+                report.attempts,
+                report.input,
+                report.cache_read,
+                report.output
+            ),
+            (1, 800, 500, 25)
+        );
+        let summary = a
+            .fork_audit_as_principal(who, d, ForkAuditCollection::Summary, None, 1)
+            .await?;
+        assert_eq!(summary.items[0]["status"], "completed");
+        assert!(!json!(summary).to_string().contains("SECRET_JUDGE"));
+        let page = a
+            .fork_audit_as_principal(who, d, ForkAuditCollection::Mind, None, 1)
+            .await?;
+        assert_eq!(page.items.is_empty(), !f);
+        if let Some(cursor) = page.next_cursor.as_deref() {
+            assert!(a
+                .fork_audit_as_principal(who, d, ForkAuditCollection::Inbox, Some(cursor), 1)
+                .await
+                .is_err());
+            assert!(a
+                .fork_audit_as_principal(who, d, ForkAuditCollection::Mind, Some(cursor), 1)
+                .await?
+                .next_cursor
+                .is_none());
+        }
+        assert!(a
+            .fork_audit_as_principal("other", d, ForkAuditCollection::Summary, None, 1)
+            .await
+            .is_err());
+        let rounds = a
+            .fork_audit_as_principal(who, d, ForkAuditCollection::Rounds, None, 5)
+            .await?;
+        assert_eq!(rounds.items[0]["usage"]["input_tokens"], 800);
+        let versions = rt.inner.versions.as_ref().unwrap();
+        let owner = crate::orchestrator::context::cognitive_version::snapshot::Owner {
+            context: ctx.clone(),
+            session: "fork-parent".to_owned(),
+            principal: who.clone(),
+        };
+        let mut finished = versions.startup(&owner, d).await?.unwrap();
+        finished.deadline = 0;
+        // A committed result can outlive the inference deadline. Here the
+        // native CAS already delivered, so it must not be redelivered.
+        assert!(versions.committed_result(&finished).await.is_err());
         let actual = serde_json::to_string(&probe.seen.lock().unwrap()[i])?;
         assert_eq!(actual.contains("experience_marker"), e);
         assert_eq!(actual.contains("original_marker"), f);
@@ -296,6 +445,25 @@ pub(super) async fn exercise(pg: bool) -> Result<(), RuntimeError> {
     }
     let snap = a.capture_context().await?;
     let id = &snap.snapshot_id;
+    let mut plain = args(id, false, true, "normal-work");
+    plain["execution"] = json!({"profile":"normal"});
+    let normal: Value = serde_json::from_str(&send(&rt, "normal", plain.clone()).await?)?;
+    let normal_id = normal["delegation_id"].as_str().unwrap();
+    wait(&rt, normal_id, DelegationStatus::Completed).await?;
+    let normal_child = rt.session(normal["child_session_id"].as_str().unwrap());
+    let normal_view = normal_child.inspect_context_view().await?;
+    assert!(normal_view.sexpr.contains("correction"));
+    assert!(!normal_view.sexpr.contains("late_input"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&send(&rt, "normal", plain).await?)?["delegation_id"],
+        normal_id
+    );
+    {
+        let log = probe.normal_seen.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(log[0].contains("correction"));
+        assert!(!log[0].contains("late_input") && !log[0].contains("SECRET_JUDGE"));
+    }
     let denied: Value =
         serde_json::from_str(&send(&rt, "deny", args(id, false, false, "denied")).await?)?;
     wait(
@@ -364,6 +532,16 @@ pub(super) async fn exercise(pg: bool) -> Result<(), RuntimeError> {
         .list_snapshot_as_principal(who, id, SnapshotCollection::Inbox, None, 1)
         .await
         .is_err());
+    assert!(a
+        .fork_audit_as_principal(who, normal_id, ForkAuditCollection::Summary, None, 1)
+        .await
+        .is_err());
+    rt.inner
+        .versions
+        .as_ref()
+        .unwrap()
+        .check_private_store()
+        .await?;
     Ok(())
 }
 
@@ -598,6 +776,113 @@ fn cognitive_fork_restart_retains_step_but_never_repeats_uncertain_dispatch(
             }
             Ok::<_, RuntimeError>(())
         })?;
+    }
+    Ok(())
+}
+
+// Run explicitly through the same two backend fixtures in release. No
+// external providers; we measure Runtime work, not LLM latency.
+async fn scaling(
+    rt: &MorphzRuntime,
+    a: &SessionHandle,
+    pg: bool,
+    root: &std::path::Path,
+) -> Result<(), RuntimeError> {
+    use std::time::Instant;
+    let parent = &rt.identity().context_id;
+    for batch in 0..20 {
+        let revision = batch;
+        let mut tx = format!("(context-tx (base-version {revision}) (reason big)");
+        for i in 0..8 {
+            let key = format!("dense_{batch}_{i}");
+            tx.push_str(&format!(
+                " (create {key} (fact {})) (retire {key})",
+                "x".repeat(6000)
+            ));
+        }
+        tx.push(')');
+        rt.apply_context_transaction(parent, "fork-parent", &tx)
+            .await?;
+    }
+    let view = a.inspect_context_view().await?;
+    assert!(
+        !view.sexpr.contains(&"x".repeat(512)),
+        "baseline frames must be retired"
+    );
+    let dbsize = || {
+        std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .filter_map(|p| p.metadata().ok())
+            .map(|m| m.len())
+            .sum::<u64>()
+    };
+    let v = rt.inner.versions.as_ref().unwrap();
+    let stats = |label: &str, mut times: Vec<u128>| {
+        times.sort_unstable();
+        eprintln!(
+            "fork_scaling pg={pg} {label} samples={} p50={}us p95={}us",
+            times.len(),
+            times[times.len() / 2],
+            times[(times.len() * 95).div_ceil(100) - 1]
+        );
+    };
+    let mut captures = vec![];
+    let mut warmups = Vec::new();
+    for _ in 0..5 {
+        let t = Instant::now();
+        let snap = a.capture_context().await?;
+        captures.push(t.elapsed().as_micros());
+        warmups.push(snap);
+    }
+    stats("capture", captures);
+    let snap = a.capture_context().await?;
+    let page = a
+        .list_snapshot_as_principal(
+            &rt.identity().principal_id,
+            &snap.snapshot_id,
+            SnapshotCollection::Mind,
+            None,
+            1,
+        )
+        .await?;
+    assert_eq!(page.items[0]["retired"], true);
+    let before = v.test_bytes().await?;
+    let initial = dbsize();
+    let mut latency = vec![];
+    let mut cold = vec![];
+    for n in 1..=100 {
+        let mut spec = args(&snap.snapshot_id, false, true, "K");
+        spec["initial_context"]["patch"] = json!([{"op":"replace_frame","id":"dense_0_0","expected_revision":1,"body":format!("(fact changed_{n})")}]);
+        let t = Instant::now();
+        let r: Value = serde_json::from_str(&send(rt, &format!("scaling-{n}"), spec).await?)?;
+        latency.push(t.elapsed().as_micros());
+        let id = r["delegation_id"].as_str().unwrap();
+        wait(rt, id, DelegationStatus::Completed).await?;
+        let t = Instant::now();
+        let page = a
+            .fork_audit_as_principal(
+                &rt.identity().principal_id,
+                id,
+                ForkAuditCollection::Mind,
+                None,
+                16,
+            )
+            .await?;
+        cold.push(t.elapsed().as_micros());
+        assert_eq!(page.items.len(), 16);
+        if matches!(n, 1 | 10 | 100) {
+            let after = v.test_bytes().await?;
+            eprintln!("fork_scaling pg={pg} n={n} private={} records={} db_physical_delta={} dir_delta={}",after.0-before.0,after.1-before.1,after.2-before.2,dbsize() as i64-initial as i64);
+            assert!((1..=n * 32768).contains(&(after.0 - before.0)));
+            assert_eq!(after.1 - before.1, n * 6);
+        }
+    }
+    stats("admission", latency);
+    stats("first_audit_page", cold);
+    for s in warmups {
+        a.release_snapshot_as_principal(&rt.identity().principal_id, &s.snapshot_id)
+            .await?;
     }
     Ok(())
 }

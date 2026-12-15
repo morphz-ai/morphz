@@ -377,7 +377,6 @@ pub(super) async fn open_from(
     tx.commit().await?;
     final_check(db, r, now, &auth, &sum, &b.sources).await?;
     Ok(Verified {
-        frozen: None,
         authority: auth,
         checksum: sum,
         sources: b.sources,

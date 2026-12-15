@@ -88,6 +88,7 @@ pub(crate) struct Inherited {
     pub id: String,
     pub text: String,
     pub protected: bool,
+    pub timestamp: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug)]

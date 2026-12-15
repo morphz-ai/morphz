@@ -60,6 +60,24 @@ impl SessionHandle {
             )
             .await
     }
+    pub async fn fork_audit_as_principal(
+        &self,
+        principal: &str,
+        delegation_id: &str,
+        collection: ForkAuditCollection,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<SnapshotPage, RuntimeError> {
+        self.snapshot_versions()?
+            .audit(
+                &self.snapshot_owner(principal).await?,
+                delegation_id,
+                collection,
+                cursor,
+                limit,
+            )
+            .await
+    }
     pub async fn release_snapshot_as_principal(
         &self,
         principal: &str,
