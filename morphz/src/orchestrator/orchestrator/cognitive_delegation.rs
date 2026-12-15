@@ -168,6 +168,10 @@ impl Orchestrator {
         });
         Ok(())
     }
+    #[cfg(test)]
+    pub(crate) async fn drive_fork_for_test(&self, d: DelegationRecord) -> Result<(), DynError> {
+        Box::pin(self.drive_fork(d)).await
+    }
     async fn drive_fork(&self, d: DelegationRecord) -> Result<(), DynError> {
         let v = self.context_engine.versions.as_ref().ok_or("disabled")?;
         let Some(_guard) = v.claim_runner(&d.id).await? else {

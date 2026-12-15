@@ -86,6 +86,44 @@ impl snapshot::Basis {
         Ok(compiled)
     }
 }
+
+// Only a sealed execution opts into wire evidence. The default path doesn't
+// serialize a second time or touch global shared state. Never include
+// authentication headers, URLs, or provider responses in this record.
+tokio::task_local! {
+    static FORK_WIRE: std::cell::RefCell<WireMeasure>;
+}
+#[derive(Default, serde::Serialize)]
+pub(crate) struct WireMeasure {
+    count: u64,
+    first: Option<String>,
+    last: Option<String>,
+}
+pub(crate) async fn measure_wire<T>(
+    f: impl std::future::Future<Output = T>,
+) -> (T, Option<WireMeasure>) {
+    FORK_WIRE
+        .scope(Default::default(), async {
+            let output = f.await;
+            let info = FORK_WIRE.with(|a| a.take());
+            (output, (info.count != 0).then_some(info))
+        })
+        .await
+}
+pub(crate) fn observe_wire(body: &serde_json::Value) {
+    let _ = FORK_WIRE.try_with(|slot| {
+        if let Ok(data) = serde_json::to_vec(body) {
+            let hash = format!("{:x}", Sha256::digest(data));
+            let mut w = slot.borrow_mut();
+            w.count += 1;
+            if w.first.is_none() {
+                w.first = Some(hash.clone())
+            }
+            w.last = Some(hash);
+        }
+    });
+}
+
 pub(super) async fn complete(
     provider: &dyn crate::llm::Client,
     binding: &crate::llm::ModelAttemptBinding,
@@ -794,7 +832,8 @@ impl Versions {
                 .publish(s.attempt(n, &binding, None, &Value::Null, "streaming"))
                 .await?;
             let started = std::time::Instant::now();
-            let response = complete(client, &binding, messages, tools(), count, effort).await;
+            let (response, wire) =
+                measure_wire(complete(client, &binding, messages, tools(), count, effort)).await;
             drop(_permit);
             let spent = response
                 .as_ref()
@@ -812,7 +851,7 @@ impl Versions {
                 Ok((a, _)) if !a.tool_calls.is_empty() => "continued",
                 _ => "completed",
             };
-            let audit = json!({"round":n,"model":binding.physical_model,"status":status,"elapsed_ms":started.elapsed().as_millis() as u64,"usage":spent,"charge":charge});
+            let audit = json!({"round":n,"wire":wire,"model":binding.physical_model,"status":status,"elapsed_ms":started.elapsed().as_millis() as u64,"usage":spent,"charge":charge});
             let mut events = Vec::new();
             if spent.is_some() {
                 events.push(s.attempt(n, &binding, spent.as_ref(), &charge, status));

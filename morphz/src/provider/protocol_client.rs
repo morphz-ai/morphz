@@ -775,6 +775,7 @@ impl ProtocolClient {
             attempt += 1;
             let mut retry_after = None;
             let request = self.authorize_request(protocol, self.http.post(&endpoint), &body);
+            crate::orchestrator::context::cognitive_version::sealed::observe_wire(&body);
             let send_result =
                 match tokio::time::timeout(self.stream_idle_timeout, request.json(&body).send())
                     .await
@@ -927,6 +928,7 @@ impl ProtocolClient {
             let mut retry_after = None;
             let request =
                 self.authorize_request(protocol, self.http.post(&endpoint), &streaming_body);
+            crate::orchestrator::context::cognitive_version::sealed::observe_wire(&streaming_body);
             let send_result = match tokio::time::timeout(
                 self.first_byte_timeout,
                 request.json(&streaming_body).send(),

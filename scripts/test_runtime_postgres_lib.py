@@ -32,6 +32,8 @@ CASES = (
     "provider::routing::tests::observed_media_postgres",
     "runtime::tests::cognitive_versions::postgres_cognitive_versions",
     "runtime::tests::cognitive_fork::postgres_cognitive_fork",
+    "runtime::tests::cognitive_fork::postgres_cognitive_fork_wire",
+    "runtime::tests::cognitive_fork::postgres_cognitive_fork_restart",
     "runtime::tests::cognitive_fork::postgres_fork_scaling",
     "runtime::tests::core_and_ingress::postgres_dialogue_interrupt_retains_exact_input_handoff",
     "scheduler::activation_fencing::claims_and_terminal_postgres",

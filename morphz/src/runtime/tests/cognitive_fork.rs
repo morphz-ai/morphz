@@ -702,6 +702,34 @@ async fn postgres_cognitive_fork() {
     .await
 }
 
+#[path = "cognitive_fork_wire.rs"]
+mod boundary;
+#[tokio::test]
+async fn sqlite_cognitive_fork_wire() -> Result<(), RuntimeError> {
+    for responses in [false, true] {
+        Box::pin(boundary::exercise_wire(false, responses)).await?;
+    }
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "requires private PostgreSQL schema"]
+async fn postgres_cognitive_fork_wire() {
+    for scenario in ["fork-wire-chat", "fork-wire-responses"] {
+        if let Ok(selected) = std::env::var("MORPHZ_TEST_WIRE_CASE") {
+            if selected != scenario {
+                continue;
+            }
+        }
+        isolated_storage_builder_case(
+            "runtime::tests::cognitive_fork::postgres_cognitive_fork_wire",
+            scenario,
+        )
+        .await;
+    }
+}
+pub(super) async fn wire_case(responses: bool) -> Result<(), RuntimeError> {
+    boundary::exercise_wire(true, responses).await
+}
 struct Wire(std::sync::atomic::AtomicUsize);
 
 #[async_trait::async_trait]
@@ -839,6 +867,26 @@ async fn cognitive_fork_native_attached_return() -> Result<(), RuntimeError> {
 fn cognitive_fork_restart_retains_step_but_never_repeats_uncertain_dispatch(
 ) -> Result<(), RuntimeError> {
     for uncertain in [false, true] {
+        restart_case(false, uncertain)?;
+    }
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "requires private PostgreSQL schema"]
+async fn postgres_cognitive_fork_restart() {
+    for scenario in ["fork-restart-saved", "fork-restart-uncertain"] {
+        if std::env::var("MORPHZ_TEST_WIRE_CASE").is_ok_and(|selected| selected != scenario) {
+            continue;
+        }
+        isolated_storage_builder_case(
+            "runtime::tests::cognitive_fork::postgres_cognitive_fork_restart",
+            scenario,
+        )
+        .await;
+    }
+}
+pub(super) fn restart_case(pg: bool, uncertain: bool) -> Result<(), RuntimeError> {
+    {
         let tmp = tempfile::tempdir()?;
         let mut c = AppConfig::default();
         c.storage.cognitive_versions = true;
@@ -846,6 +894,10 @@ fn cognitive_fork_restart_retains_step_but_never_repeats_uncertain_dispatch(
         c.background_task.artifact_dir =
             tmp.path().join("artifacts").to_string_lossy().into_owned();
         c.storage.sqlite.path = tmp.path().join("restart.db").to_string_lossy().into_owned();
+        if pg {
+            c.storage.backend = StorageBackend::Postgres;
+            c.storage.postgres.url_env = "MORPHZ_TEST_POSTGRES_URL".into();
+        }
         let build = |probe: Arc<Probe>| {
             let secret = SecretStore::new(
                 tmp.path().join("test.json"),
@@ -898,7 +950,15 @@ fn cognitive_fork_restart_retains_step_but_never_repeats_uncertain_dispatch(
         executor()?.block_on(async {
             let p = Arc::new(Probe::default());
             let rt = build(p.clone()).await?;
+            let row = rt.get_delegation(&command).await?.unwrap();
+            assert_eq!(row.status, DelegationStatus::Running);
             rt.start().await?;
+            let (a, b) = tokio::join!(
+                rt.inner.orchestrator.drive_fork_for_test(row.clone()),
+                rt.inner.orchestrator.drive_fork_for_test(row)
+            );
+            a?;
+            b?;
             wait(
                 &rt,
                 &command,
@@ -909,6 +969,17 @@ fn cognitive_fork_restart_retains_step_but_never_repeats_uncertain_dispatch(
                 },
             )
             .await?;
+            let terminal = rt.get_delegation(&command).await?.unwrap();
+            let filter = crate::memory::QueryFilter {
+                context_id: Some(rt.identity().context_id.clone()),
+                event_id: terminal.result_event_id.clone(),
+                top_k: Some(2),
+                ..Default::default()
+            };
+            if !uncertain {
+                assert!(filter.event_id.is_some());
+                assert_eq!(rt.inner.store.query(filter).await?.len(), 1);
+            }
             let log = p.seen.lock().unwrap();
             if uncertain {
                 assert!(log.is_empty());

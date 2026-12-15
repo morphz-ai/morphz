@@ -48,6 +48,20 @@ async fn runtime_builder_keeps_sqlite_when_only_postgres_url_is_present() {
 async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     const CHILD_ENV: &str = "MORPHZ_STORAGE_BUILDER_TEST_CHILD";
     if std::env::var(CHILD_ENV).as_deref() == Ok(test_name) {
+        if scenario.starts_with("fork-restart-") {
+            let unknown = scenario == "fork-restart-uncertain";
+            tokio::task::spawn_blocking(move || cognitive_fork::restart_case(true, unknown))
+                .await
+                .unwrap()
+                .unwrap();
+            return;
+        }
+        if scenario.starts_with("fork-wire-") {
+            Box::pin(cognitive_fork::wire_case(scenario == "fork-wire-responses"))
+                .await
+                .unwrap();
+            return;
+        }
         if scenario == "fork-scaling" {
             Box::pin(cognitive_fork::exercise_case(true, true))
                 .await
@@ -173,6 +187,9 @@ async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
+    }
+    if scenario.starts_with("fork-wire-") || scenario.starts_with("fork-restart-") {
+        command.env("MORPHZ_TEST_WIRE_CASE", scenario);
     }
     let mut owned_schema = None;
     let mut credential_urls = vec![original_url.clone()];
