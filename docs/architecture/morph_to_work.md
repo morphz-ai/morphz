@@ -1,6 +1,6 @@
 # Morph to Work 的请求级选择
 
-2026-12-15 · 设计提案，尚未发布。与[工具按需加载](tool_discovery.md)共同设计，分别验收。
+2026-12-16 · 已实现，见[能力与成本回归](work_cost_regression.md)。与[工具按需加载](tool_discovery.md)共同设计，分别验收。
 
 **调用方决定从哪里开始，Agent 可以在当前回合申请转入 Work，Runtime 负责保留输入、交付和权限约束。** 普通用户无需手选模式。一个人在同一会话里可以让后台任务继续工作，同时在前台轻量对话。
 
@@ -19,7 +19,7 @@
 
 ### 接口示例
 
-以下均为拟议接口。已有客户端发送前通过 `GET /api/session-io/capabilities` 检查拟新增的 `initial_postures`。未声明支持时，省略字段可继续使用现有行为。应用明确依赖指定起点时，SDK 在发送前报告不支持，避免悄悄改成另一种模式。当前服务端拒绝未知字段。
+Runtime 在 `GET /api/session-io/capabilities` 中声明 `initial_postures`。TypeScript SDK 在调用方显式选择时检查支持情况，不支持便在发消息前返回错误。省略起点不增加预检。Rust SDK 使用 `SendMessageCommand.initial_posture: Option<InitialPosture>`。两个入口都只接受 `chat` 和 `work` 或省略。定向补充沿用原线程，传入覆盖值会被拒绝。
 
 普通消息 `POST /api/sessions/{session_id}/messages`，TypeScript SDK 用同名选项。
 
@@ -52,13 +52,13 @@ await client.sendMessage(principal, sessionId, "把这周未完成的事项整�
 
 如果上一个回合还在执行，应用先选择原有的并发、打断或定向补充语义。给新任务指定起点不会改变老任务。定向补充由原线程读取并决定是否调用 `morph`。首版不提供任意外部请求强行改写正在推理中的线程状态的接口。
 
-## 2. 确认目前的两个触发条件
+## 2. 改动前的两个触发条件
 
-[Desktop 输入构造](../../application/packages/application/src/session-io.ts#L755) 按业务选择 `morphz.application.input` 的版本。[初始姿态判断](../../morphz/src/orchestrator/orchestrator/attempt.rs#L4534) 和 [IO 判断](../../morphz/src/orchestrator/orchestrator/attempt.rs#L4689) 目前既检查输入 ID，也检查整个可接受格式集合。打开标注后，[接入层](../../morphz/src/runtime/handles.rs#L1036) 会把 `morphz.response.annotations` 加进这个集合。于是即使只提交普通文字，也有两条独立路径触发 Work。
+[Desktop 输入构造](../../application/packages/application/src/session-io.ts#L755) 按业务选择 `morphz.application.input` 的版本。[初始姿态判断](../../morphz/src/orchestrator/orchestrator/attempt.rs#L4534) 和 [IO 判断](../../morphz/src/orchestrator/orchestrator/attempt.rs#L4689) 在旧版本中既检查输入 ID，也检查整个可接受格式集合。打开标注后，[接入层](../../morphz/src/runtime/handles.rs#L1036) 会把 `morphz.response.annotations` 加进这个集合。于是即使只提交普通文字，也有两条独立路径触发 Work。
 
 用本机签名版 `8e769b7b`、完整 Desktop 工具清单、隔离空白会话、同一段纯文字、相同的 Chat 返回格式，分别发送 Session IO 请求。下表是本地受控模型端收到的首个物理请求。每格分别确认 Runtime 排队事件和工具数组。
 
-| 输入 | 回复标注 | interrupt | parallel | 新设计的空闲对话预期 |
+| 输入 | 回复标注 | interrupt | parallel | 新版空闲对话实测 |
 |---|---|---|---|---|
 | morphz.chat v1 | 关 | Chat，4 项 | Chat，4 项 | Chat |
 | morphz.chat v1 | 开 | Work，39 项 | Work，39 项 | Chat |
@@ -69,7 +69,7 @@ await client.sendMessage(principal, sessionId, "把这周未完成的事项整�
 
 ## 3. Runtime 的选择顺序
 
-按以下顺序解析每个新根请求。将目前笼统的 `attachments_or_typed_io` 和 `active_work_state` 拆成可验证的原因。
+按以下顺序解析每个新根请求。将旧版的 `attachments_or_typed_io` 和 `active_work_state` 拆成可验证的原因。
 
 1. **先处理续接。** 定向输入按已有规则继承。显式提交起点覆盖定向输入时，在接受前返回 `unsupported_activation_mode`。普通补充若合入尚未完成的原工作，保留已发生的状态，合并后需要工作时按新内容和资源重新判断。禁止在原线程上用新起点降级。真正另起根请求的打断或并发发送独立判断。
 2. **检查硬约束。** 全局关闭轻量姿态、提示模式不支持 Chat、专用 Harness、执行计划、专用交付、恢复和已绑定的工作续接，继续走各自的 Work 路线。最终回复、压力维护等阶段保持现有调用限制。明确指定 Chat 与硬约束冲突时，以可履约的路线为准，记录原因。
@@ -77,7 +77,7 @@ await client.sendMessage(principal, sessionId, "把这周未完成的事项整�
 4. **尊重上层选择。** `work` 直接工作，`chat` 先聊天。客户端省略时，优先保留与本次输入有已验证因果关系的工作，再考虑同一对话的近期工作状态，其他情况从 Chat 开始。
 5. **每次执行再校验。** 姿态只决定提示、工具视图和求值路径。既有 Principal、执行节点、读写范围、审批、Harness 限制和阶段准入一直生效。
 
-第三步需要同时修改 Chat 的协议投影和 Work 的恢复路径。按已解析的格式、版本、编码、用途区分业务和展示，禁止对序列化文本做子串判断。保留原始输入、来源、时间、必显路径、资源引用、原始交付绑定和当前回复标注。对无法无损投影的输入记录 `chat_projection_unavailable` 并使用 Work，必要时沿用原有的输入拒绝。不得为进入 Chat 只取 `text` 或偷偷关闭标注。既有历史消息保留原始格式及校验值。
+按已解析的格式、版本、编码、用途区分业务和展示，禁止对序列化文本做子串判断。保留原始输入、来源、时间、必显路径、资源引用、原始交付绑定和当前回复标注。对无法无损投影的输入记录 `chat_projection_unavailable` 并使用 Work，必要时沿用原有的输入拒绝。不得为进入 Chat 只取 `text` 或偷偷关闭标注。既有历史消息保留原始格式及校验值。
 
 ## 4. 如何让模型知道可以继续工作
 
@@ -98,7 +98,7 @@ await client.sendMessage(principal, sessionId, "把这周未完成的事项整�
 
 ## 5. 多线程、重试和观测
 
-当前 [活跃判断](../../morphz/src/orchestrator/orchestrator/prompts.rs#L421) 包括其他线程、计划和任务组，[会话热度](../../morphz/src/orchestrator/orchestrator/model_types.rs#L51) 保存在内存。新设计区分三类事实。
+旧版 [活跃判断](../../morphz/src/orchestrator/orchestrator/prompts.rs#L421) 包括其他线程、计划和任务组，[会话热度](../../morphz/src/orchestrator/orchestrator/model_types.rs#L51) 保存在内存。新设计区分三类事实。
 
 | 状态 | 归属与生命周期 |
 |---|---|
@@ -108,7 +108,7 @@ await client.sendMessage(principal, sessionId, "把这周未完成的事项整�
 
 并发任务 A 的运行、审批或排队不能单独决定独立对话 B 的起点。同一对象、同一入口只构成提示，明确的 Thread/Objective 绑定、回复目标和经过验证的续接才构成工作关系。给模型保留必要的后台进度，追问细节时可以升级查证。非当前通道的工作、单纯打开应用、查看工具说明和显式指定一次起点不刷新其他通道的热度。并发结束时按通道内已接受的顺序更新，旧回合迟到不覆盖新选择。先保持现有退回参数，用混合会话的实测成本另行验证。
 
-优先复用现有输入事件、Session IO 的 execution 绑定和持久化求值记录，不新增 Session 级开关或按工具建表。升级在下一笔 Work 请求前持久化，重试按根请求、线程代次与前一笔物理尝试去重。若已有模型事件只能尽力记录，需把决定写入现有可恢复检查点后再启动后续动作。不能只依靠内存或 `runtime/session_posture_changed` 通知。旧历史不补写、不回放。新字段随版本化记录读取。
+起点写入原始输入、Session IO execution 绑定和幂等指纹。Orchestrator 在首次求值前写 `runtime/turn_posture`，发生升级时再写一次。恢复时随原有边界事件按根请求和线程代次读取，无需扫描会话历史。未增加数据表。进程内的近期工作偏好和可恢复的当前工作分开保存。只查目录不刷新工作期限。
 
 在 `runtime/model_attempt_state` 的 queued 记录带上请求偏好、有效姿态、结构化原因及工具视图标识。首次直接 Work 也要可查。沿用 `runtime/session_posture_changed` 记录实际升降，示例原因包括 `caller_work`、`caller_chat`、`related_work`、`required_business_format`、`explicit_morph`。监控按物理请求 ID 串联初始请求、升级、发现工具和业务调用，用户界面无需出现新的模式按钮。
 
@@ -119,4 +119,4 @@ await client.sendMessage(principal, sessionId, "把这周未完成的事项整�
 - **回归**　先跑第 2 节八组，再交叉覆盖第三方注册格式、仅可选非 Chat 返回、必需结构化返回、附件、读写目录、标注开关、显式和隐式升级、冷启动与热追问。A 在后台工作时 B 在同一会话闲聊，随后 B 主动查 A 进度。验证不误打断、不混用权限，升级与重启后只产生一次有效写入和一次公开交付。
 - **成本**　同一套 Work 工具固定不变，比较始终 Work、默认自动和上层明确选择三组。分别测纯聊天、突然要求工作、连续工作、工作后短追问和跨端并发。按成功交付计全程成本，同时看首次有用输出时延、额外推理次数、误升档、漏升档、正文和标注。与工具精简实验分步做，再做组合回归。
 
-相关背景见[原始姿态设计](../morphz_v0_3_context_prompt_and_posture_design_v1.md)。本文提出的是后续行为，更改前以上述当前版本验证为准。
+相关背景见[原始姿态设计](../morphz_v0_3_context_prompt_and_posture_design_v1.md)。当前协议见[OpenAPI](../openapi.json)与 [TypeScript SDK](../../sdk/typescript/README.md)。
