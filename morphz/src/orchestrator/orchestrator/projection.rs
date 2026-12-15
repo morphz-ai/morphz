@@ -71,14 +71,24 @@ impl ObservationFields {
         changed
     }
 
-    pub(super) fn append(&mut self, text: &str) -> Option<String> {
+    pub(super) fn append_with(
+        &mut self,
+        text: &str,
+        observe: impl FnOnce(&SExpr),
+    ) -> Option<String> {
         // Do not reparse tool output bodies that have no shared fields.
         if !text.contains("(inbox-append ") {
             return None;
         }
         let mut delta = parse(text).ok()?;
+        observe(&delta);
         self.compact(&mut delta, "inbox-append")
             .then(|| delta.to_string())
+    }
+
+    #[cfg(test)]
+    fn append(&mut self, text: &str) -> Option<String> {
+        self.append_with(text, |_| {})
     }
 }
 

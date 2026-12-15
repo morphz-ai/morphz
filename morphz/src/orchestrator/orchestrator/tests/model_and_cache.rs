@@ -4970,3 +4970,65 @@ fn delta_refresh_checks_identity_order_authority_and_actual_late_output() {
     assert!(check(&rows, &new_dir, &blocked, true).is_err());
     assert!(check(&rows, &new_dir, &obs[..3], true).is_err());
 }
+
+#[test]
+fn delta_volatile_state_only_inherits_exact_seed_fields_and_keeps_the_live_binding() {
+    let message = |id: &str, principal: &str, model: &str| Message {
+        role: "user".into(),
+        name: None,
+        tool_calls: None,
+        tool_call_id: None,
+        content: format!(
+            "Context:\n(context (inbox) (observation-state)
+            (session-directory (session (id s) (last-activity {id}) (active-activations {id})))
+            (kernel (active-session s) (current-activation (id {id}) (principal {principal})
+            (root-turn message-with-a-stable-root-id) (trigger {id}) (signal-batch (signal {id}))
+            (supervision (kind runtime)) (model m)))
+            (evaluation-environment (model-selection (default {model}) (active-route {model}))
+             (local-time (current {id})) (session-io-return (delivery_id {id})))
+            (evaluate (activation {id}) (thread t) (root-input @e1) (instructions {})))",
+            "keep".repeat(100)
+        ),
+    };
+    let base = message("old", "alice", "m");
+    let make = |current: &Message| {
+        let view =
+            current_evaluation_forms(&base, current, "Context:", Some(0), None, None).unwrap();
+        let step = prompt_cache_turn_entry_delta("root", "new", 2, view.forms);
+        let encoded = compact_split_evaluation(view.patch.unwrap(), &step).unwrap();
+        assert!(
+            step.text.contains("(current-activation ")
+                && step.text.contains("(model-selection (default ")
+        );
+        assert!(encoded.text.contains("(local-time (current new))"));
+        assert!(encoded
+            .text
+            .contains("(session-io-return (delivery_id new))"));
+        crate::sexpr::parse(&encoded.text).unwrap()
+    };
+    let next = message("new", "alice", "m");
+    let short = make(&next);
+    let mut restored =
+        crate::sexpr::parse(base.content.strip_prefix("Context:\n").unwrap()).unwrap();
+    let full = crate::sexpr::parse(next.content.strip_prefix("Context:\n").unwrap()).unwrap();
+    for k in ["id", "trigger", "signal-batch"] {
+        *restored
+            .get_path_mut(&["kernel", "current-activation", k])
+            .unwrap() = short
+            .clone()
+            .get_path_mut(&["kernel", "patch-current-activation", k])
+            .unwrap()
+            .clone();
+    }
+    assert_eq!(
+        restored.get_path(&["kernel", "current-activation"]),
+        full.get_path(&["kernel", "current-activation"])
+    );
+    assert!(short.to_string().contains("(model-selection same-as-seed)"));
+    let changed = make(&message("new", "bob", "other"));
+    assert!(changed.to_string().contains("(principal bob)"));
+    assert!(changed
+        .to_string()
+        .contains("(model-selection (default other)"));
+    assert!(!changed.to_string().contains("patch-current-activation"));
+}

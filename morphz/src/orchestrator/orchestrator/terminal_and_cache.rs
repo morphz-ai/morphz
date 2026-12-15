@@ -8,6 +8,9 @@ pub(super) use delta_mind::MindAdditions;
 mod delta_refresh;
 pub(super) use delta_refresh::{seed_turn_permissions, LateInbox};
 
+#[path = "delta_receipts.rs"]
+mod delta_receipts;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) enum TerminalDecision {
     Deliver(String),
@@ -1352,13 +1355,13 @@ pub(super) fn current_evaluation_forms(
     forms.push(delta_list("kernel", changed));
     forms.push(named_form(&view, "evaluation-environment")?.clone());
     forms.push(named_form(&view, "evaluate")?.clone());
-    let patch = evaluation_patch(&base, &view);
     let refreshed_directory = refresh.is_some_and(|(seed, req)| {
         seed.session_directory_fingerprint
             .as_deref()
             .is_some_and(|fp| fp != req.session_directory_fingerprint)
             && delta_refresh::directory_extends(&base, &view, req.session_id)
     });
+    let patch = evaluation_patch(&base, &view, refreshed_directory);
     Some(DeltaEvaluation {
         forms,
         mind,
@@ -1520,11 +1523,13 @@ pub(super) fn split_state_delta_message(
 /// Compute from the two views already parsed for admission. Never parse a
 /// second copy of a large Mind just to compress the volatile item.
 pub(super) struct EvaluationPatch {
-    activity: SExpr,
+    activity: Option<SExpr>,
     evaluation: SExpr,
+    activation: Option<SExpr>,
+    same_model_selection: bool,
 }
 
-fn evaluation_patch(base: &SExpr, view: &SExpr) -> Option<EvaluationPatch> {
+fn activity_patch(base: &SExpr, view: &SExpr) -> Option<SExpr> {
     let id = base.get_path(&["kernel", "active-session"])?;
     let SExpr::Atom(value) = id else { return None };
     if value.is_empty() {
@@ -1561,15 +1566,51 @@ fn evaluation_patch(base: &SExpr, view: &SExpr) -> Option<EvaluationPatch> {
             return None;
         }
     }
+    activity
+}
+
+fn evaluation_patch(
+    base: &SExpr,
+    view: &SExpr,
+    refreshed_directory: bool,
+) -> Option<EvaluationPatch> {
+    // On a verified directory refresh send the full current directory,
+    // without also repeating identical evaluation instructions.
+    let activity = if refreshed_directory {
+        None
+    } else {
+        Some(activity_patch(base, view)?)
+    };
     let evaluation = seed_field_patch(
         named_form(base, "evaluate")?,
         named_form(view, "evaluate")?,
         "patch-evaluate",
         &["activation", "thread", "root-input"],
     )?;
+    let activation = base
+        .get_path(&["kernel", "current-activation"])
+        .and_then(|old| {
+            let new = view.get_path(&["kernel", "current-activation"])?;
+            if old == new || form_name(old)? != "current-activation" {
+                return None;
+            }
+            seed_field_patch(
+                old,
+                new,
+                "patch-current-activation",
+                &["id", "trigger", "signal-batch"],
+            )
+        });
+    let selection = |tree| {
+        named_form(tree, "evaluation-environment")
+            .and_then(|env| named_form(env, "model-selection"))
+    };
+    let same_model_selection = selection(base).is_some_and(|old| selection(view) == Some(old));
     Some(EvaluationPatch {
-        activity: activity?,
+        activity,
         evaluation,
+        activation,
+        same_model_selection,
     })
 }
 
@@ -1588,15 +1629,24 @@ pub(super) fn compact_split_evaluation(
     {
         return None;
     }
+    if let Some(activation) = patch.activation {
+        *step.get_path_mut(&["kernel", "current-activation"])? = activation;
+    }
+    if patch.same_model_selection {
+        *step.get_path_mut(&["evaluation-environment", "model-selection"])? =
+            delta_pair("model-selection", delta_atom("same-as-seed"));
+    }
     let SExpr::List(fields) = &mut step else {
         return None;
     };
     let directory = crate::sexpr::find_sub_idx_in_list(fields, "session-directory")?;
     let evaluate = crate::sexpr::find_sub_idx_in_list(fields, "evaluate")?;
-    fields[directory] = patch.activity;
+    if let Some(activity) = patch.activity {
+        fields[directory] = activity;
+    }
     fields[evaluate] = patch.evaluation;
     fields.insert(1, delta_pair("patch-encoding", delta_atom(
-        "Patch only the listed fields of seed evaluate and of the seed session with the given id. Preserve all other fields and sessions.",
+        "patch-X updates only listed fields of seed X (session by id, current-activation in kernel). same-as-seed copies the whole matching field.",
     )));
     let text = step.to_string();
     if text.len() >= candidate.text.len() {
@@ -1806,11 +1856,22 @@ fn encode_delta_message<'a>(
     }
     let mut thread_rows = WireThreadRows::default();
     let mut observation_fields = super::projection::ObservationFields::default();
+    let mut receipts = receipt_tail
+        .filter(|t| {
+            split_contract.is_some()
+                && t.text
+                    .starts_with("\n(current-response-annotations (fields-shared-by-each-receipt ")
+        })
+        .map(|_| delta_receipts::Sources::default());
     let mut explained_mind = false;
     for (index, delta) in deltas.enumerate() {
         let encoded = match delta.kind {
             PromptCacheDeltaKind::Observation | PromptCacheDeltaKind::ToolOutput => {
-                observation_fields.append(&delta.text)
+                observation_fields.append_with(&delta.text, |tree| {
+                    if let Some(sources) = &mut receipts {
+                        sources.observe(delta, tree);
+                    }
+                })
             }
             PromptCacheDeltaKind::TurnEntry => thread_rows.encode(&delta.text),
             PromptCacheDeltaKind::MindAppend if !explained_mind => {
@@ -1835,7 +1896,13 @@ fn encode_delta_message<'a>(
             cache_boundary_candidate_after: stable,
         });
     }
-    parts.extend(receipt_tail.cloned());
+    if let Some(tail) = receipt_tail {
+        parts.push(
+            receipts
+                .and_then(|r| r.compact(tail))
+                .unwrap_or_else(|| tail.clone()),
+        );
+    }
     // Replacing a seed changes its Inbox, not its routing cohort. Bind the
     // hint to the verified Session/Principal contract and the canonical
     // protocol prefix. This hint is never consulted for lineage admission.
