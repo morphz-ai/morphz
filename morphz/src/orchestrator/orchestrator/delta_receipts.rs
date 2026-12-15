@@ -1,11 +1,15 @@
-//! The final, short-lived annotation tail may back-reference an unambiguous
-//! tool call already present in this exact request. Never mutate the Seed,
-//! durable lineage, accepted records or diagnostics.
+//! References within one split request. An output can point to the call
+//! in its own block. The volatile receipt tail can point back to a unique
+//! source. Neither operation changes the Seed, lineage or durable evidence.
 use super::*;
+use crate::response_annotations::{
+    AcceptedFieldReceipt, AnnotationKind, AnnotationReceipt, ExecutionScope, Protocol, ReceiptState,
+};
 
 #[derive(Default)]
 pub(super) struct Sources {
     by_ref: HashMap<String, Option<Call>>,
+    explained: bool,
 }
 
 struct Call {
@@ -14,20 +18,82 @@ struct Call {
 }
 
 fn atom<'a>(row: &'a SExpr, key: &str) -> Option<&'a str> {
+    unique(row, key)?;
     match row.get_path(&[key])? {
         SExpr::Atom(s) if !s.is_empty() => Some(s),
         _ => None,
     }
 }
 
+// Only inspect the typed envelope. Never search inside arguments or output.
+fn unique<'a>(row: &'a SExpr, name: &str) -> Option<&'a SExpr> {
+    let SExpr::List(items) = row else { return None };
+    let mut found = items.iter().filter(|f| form_name(f) == Some(name));
+    let field = found.next()?;
+    found.next().is_none().then_some(field)
+}
+
+fn reference_result(tree: &mut SExpr, sequence: u64) -> Option<()> {
+    let source = unique(tree, "source")?;
+    let call = unique(source, "tool-call")?;
+    let output = unique(tree, "inbox-append")?;
+    let row = unique(output, "observation")?;
+    let metadata = [
+        delta_pair("caused-by", delta_atom(atom(call, "id")?)),
+        delta_pair("tool", delta_atom(atom(call, "name")?)),
+        delta_pair("kind", delta_atom("tool_output")),
+        delta_pair("topic", delta_atom("chat/tool_output")),
+        delta_pair("actor", delta_atom("System-Executor")),
+    ];
+    if form_name(tree)? != "context-delta"
+        || atom(tree, "operation")? != "append-inbox-observation"
+        || atom(row, "ref")? != format!("@e{sequence}")
+        || atom(row, "tool-status")? != "success"
+        || atom(row, "output-empty")? != "false"
+        || atom(unique(row, "content")?, "representation")? != "full"
+        || named_form(row, "result-of").is_some()
+        || metadata
+            .iter()
+            .any(|f| form_name(f).and_then(|name| unique(row, name)) != Some(f))
+    {
+        return None;
+    }
+    let SExpr::List(fields) = tree.get_path_mut(&["inbox-append", "observation"])? else {
+        return None;
+    };
+    let start = fields.windows(metadata.len()).position(|w| w == metadata)?;
+    fields.splice(
+        start..start + metadata.len(),
+        [delta_pair("result-of", delta_atom("source.tool-call"))],
+    );
+    Some(())
+}
+
 impl Sources {
+    pub(super) fn project(&mut self, delta: &PromptCacheStructuredDelta, tree: &mut SExpr) -> bool {
+        if delta.kind != PromptCacheDeltaKind::ToolOutput {
+            return false;
+        }
+        self.observe(delta, tree);
+        if reference_result(tree, delta.source_sequence).is_none() {
+            return false;
+        }
+        if !self.explained {
+            let SExpr::List(fields) = tree else {
+                unreachable!()
+            };
+            fields.insert(1, delta_pair("tool-encoding", delta_atom(
+                "result-of source.tool-call copies that block's id/name as caused-by/tool with kind tool_output, topic chat/tool_output, actor System-Executor. (accepted-by-source @eN kinds...) is a v1/on accepted annotation receipt: ordered kinds, source-seq N, activation=model-attempt=source.attempt, source-event=call_+source.attempt, intent.call-id=source.tool-call.id, no diagnostics, omissions or truncation."
+            )));
+            self.explained = true;
+        }
+        true
+    }
+
     // Observe only typed, direct children during the existing append pass.
     // An assistant call with several outputs is intentionally ambiguous.
-    pub(super) fn observe(&mut self, delta: &PromptCacheStructuredDelta, tree: &SExpr) {
-        if delta.kind != PromptCacheDeltaKind::ToolOutput {
-            return;
-        }
-        let Some(source) = named_form(tree, "source") else {
+    fn observe(&mut self, delta: &PromptCacheStructuredDelta, tree: &SExpr) {
+        let Some(source) = unique(tree, "source") else {
             return;
         };
         let Some(reference) = atom(source, "ref") else {
@@ -42,7 +108,8 @@ impl Sources {
             {
                 return None;
             }
-            let id = atom(named_form(source, "tool-call")?, "id")?;
+            let tool = unique(source, "tool-call")?;
+            let id = atom(tool, "id")?;
             Some(Call {
                 event: event.clone(),
                 id: id.to_owned(),
@@ -54,7 +121,9 @@ impl Sources {
             .or_insert_with(call);
     }
 
-    fn shorthand(&self, row: &SExpr) -> Option<SExpr> {
+    // Rebuild the receipt from the abbreviated fields alone. The typed
+    // encoder fixes field ordering and rejects changes to the wire contract.
+    fn accepted(&self, row: &SExpr, scope: &ExecutionScope) -> Option<(SExpr, SExpr)> {
         let reference = atom(row, "ref")?;
         let seq = reference.strip_prefix("@e")?.parse::<u64>().ok()?;
         let call = self.by_ref.get(reference)?.as_ref()?;
@@ -63,47 +132,107 @@ impl Sources {
             return None;
         };
         let mut fields = vec![delta_atom(reference)];
-        let mut expected = Vec::new();
+        let mut accepted = Vec::new();
         for record in &records[1..] {
             let kind = atom(record, "kind")?;
-            let mut attrs = vec![delta_pair("kind", delta_atom(kind))];
-            match kind {
-                "intent" => attrs.push(delta_pair("call-id", delta_atom(&call.id))),
-                "execution.progress" | "execution.title" => {}
+            let (tag, call_id) = match kind {
+                "intent" => (AnnotationKind::Intent, Some(call.id.clone())),
+                "execution.progress" => (AnnotationKind::Progress, None),
+                "execution.title" => (AnnotationKind::Title, None),
                 _ => return None,
-            }
+            };
             fields.push(delta_atom(kind));
-            expected.push(delta_list("record", attrs));
+            accepted.push(AcceptedFieldReceipt {
+                kind: tag,
+                call_id,
+                observation_ref: None,
+            });
         }
-        // Require exact round-trip equality, including order. An explicit
-        // activation (retry), mismatch, or any new field keeps the full row.
-        let decoded = delta_list(
-            "source",
-            vec![
-                delta_pair("ref", delta_atom(reference)),
-                delta_list(
-                    "response-annotation-receipt",
-                    vec![
-                        delta_pair("source-event", delta_atom(&call.event)),
-                        delta_pair("source-seq", delta_atom(seq)),
-                        delta_pair("state", delta_atom("accepted")),
-                        delta_list("accepted", expected),
-                    ],
-                ),
-            ],
-        );
-        (fields.len() > 1 && &decoded == row).then(|| delta_list("accepted-by-source", fields))
+        if accepted.is_empty() {
+            return None;
+        }
+        let attempt = call.event.strip_prefix("call_")?;
+        let decoded = AnnotationReceipt {
+            protocol: Protocol::On,
+            source_event_id: Some(call.event.clone()),
+            source_sequence: Some(seq),
+            scope: Some(scope.clone()),
+            activation_id: Some(attempt.to_owned()),
+            model_attempt_id: Some(attempt.to_owned()),
+            state: ReceiptState::Accepted,
+            accepted,
+            diagnostic_count: Some(0),
+            omitted_diagnostics: Some(0),
+            truncated: false,
+        }
+        .expression();
+        Some((
+            delta_list("accepted-by-source", fields),
+            delta_list(
+                "source",
+                vec![delta_pair("ref", delta_atom(reference)), decoded],
+            ),
+        ))
     }
 
     pub(super) fn compact(&self, tail: &ModelTextPart) -> Option<ModelTextPart> {
-        if self.by_ref.len() < 2 {
+        if self.by_ref.is_empty() {
             return None;
         }
         let mut tree = crate::sexpr::parse(tail.text.trim()).ok()?;
         if form_name(&tree)? != "current-response-annotations" {
             return None;
         }
-        let SExpr::List(parts) = &mut tree else {
+        let SExpr::List(parts) = &tree else {
+            return None;
+        };
+        let first = parts.get(1)?;
+        let (header, rows) = match form_name(first)? {
+            "fields-shared-by-each-receipt" => (first, &parts[2..]),
+            "source" if parts.len() == 2 => (
+                named_form(first, "response-annotation-receipt")?,
+                &parts[1..],
+            ),
+            _ => return None,
+        };
+        let scope = ExecutionScope {
+            execution_id: atom(header, "execution")?.to_owned(),
+            generation: atom(header, "generation")?.parse().ok()?,
+        };
+        let mut seen = HashSet::new();
+        let mut expanded = Vec::new();
+        let mut short = vec![
+            delta_pair("execution", delta_atom(&scope.execution_id)),
+            delta_pair("generation", delta_atom(scope.generation)),
+        ];
+        for row in rows {
+            if !seen.insert(atom(row, "ref")?) {
+                return None;
+            }
+            if let Some((compact, decoded)) = self.accepted(row, &scope) {
+                short.push(compact);
+                expanded.push(decoded);
+            }
+        }
+        // Compare against the complete canonical single or grouped tail.
+        // In particular a different activation, diagnostic or future field
+        // cannot disappear when changing the form of the shared header.
+        if self.explained && expanded.len() == rows.len() && annotation_tail(expanded) == tree {
+            tree = delta_list("current-response-annotations", short);
+        } else {
+            self.compact_mixed(&mut tree, &scope)?;
+        }
+        let text = format!("\n{tree}");
+        (text.len() < tail.text.len()).then(|| ModelTextPart {
+            text,
+            ..tail.clone()
+        })
+    }
+
+    // A mixed tail (e.g. a retry) keeps the original header, diagnostics
+    // and exceptional rows. Only replace exact matches in the shared form.
+    fn compact_mixed(&self, tree: &mut SExpr, scope: &ExecutionScope) -> Option<()> {
+        let SExpr::List(parts) = tree else {
             return None;
         };
         let header = parts.get(1)?;
@@ -117,17 +246,29 @@ impl Sources {
         {
             return None;
         }
-        let mut seen = HashSet::new();
-        for row in &parts[2..] {
-            if !seen.insert(atom(row, "ref")?) {
-                return None;
-            }
-        }
         let mut shortened = 0;
         for row in &mut parts[2..] {
-            if let Some(shorter) = self.shorthand(row) {
-                *row = shorter;
-                shortened += 1;
+            if let Some((shorter, decoded)) = self.accepted(row, scope) {
+                let receipt = named_form(&decoded, "response-annotation-receipt")?;
+                let expected = delta_list(
+                    "source",
+                    vec![
+                        named_form(&decoded, "ref")?.clone(),
+                        delta_list(
+                            "response-annotation-receipt",
+                            vec![
+                                named_form(receipt, "source-event")?.clone(),
+                                named_form(receipt, "source-seq")?.clone(),
+                                named_form(receipt, "state")?.clone(),
+                                named_form(receipt, "accepted")?.clone(),
+                            ],
+                        ),
+                    ],
+                );
+                if *row == expected {
+                    *row = shorter;
+                    shortened += 1;
+                }
             }
         }
         if shortened < 2 {
@@ -136,11 +277,7 @@ impl Sources {
         parts.insert(2,delta_pair("receipt-encoding",delta_atom(
             "(accepted-by-source @eN kinds...) is an accepted receipt for source @eN: source-seq N, source-event call_ + source.attempt. Kinds are in order. intent.call-id = source.tool-call.id."
         )));
-        let text = format!("\n{tree}");
-        (text.len() < tail.text.len()).then(|| ModelTextPart {
-            text,
-            ..tail.clone()
-        })
+        Some(())
     }
 }
 
@@ -165,6 +302,132 @@ mod tests {
             cache_boundary_candidate_after: false,
         }
     }
+    fn successful(n: u64) -> PromptCacheStructuredDelta {
+        let mut d = delta(n);
+        d.text = d.text.replace("(content fake)", &format!(
+            r#"(caused-by id_{n}) (tool read) (kind tool_output) (topic chat/tool_output) (actor System-Executor) (timestamp now) (content (representation full) (text "(tool read) (tool-status failure)")) (tool-status success) (output-empty false)"#));
+        d
+    }
+
+    fn canonical(n: u64) -> SExpr {
+        // Order in the actual v1 receipt from AnnotationReceipt::expression.
+        crate::sexpr::parse(&row(n).to_string().replace(
+            &format!("(source-seq {n}) (model-attempt work_{n}) (activation work_{n})"),
+            &format!("(activation work_{n}) (model-attempt work_{n}) (source-seq {n})"),
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn delta_tool_projection_restores_the_same_block_and_canonical_receipts() {
+        let seed = segmented_text_message(
+            "user",
+            SegmentedModelText {
+                parts: vec![ModelTextPart {
+                    text: "(context (inbox))".into(),
+                    cache_boundary_after: true,
+                    cache_boundary_candidate_after: false,
+                }],
+                prompt_cache_key: None,
+            },
+        )
+        .unwrap();
+        let blocks = [successful(1), successful(3)];
+        let original = blocks.clone();
+        let emit = |n, tail: Option<&ModelTextPart>, split| {
+            let wire = encode_delta_message(&seed, blocks[..n].iter(), tail, split).unwrap();
+            segmented_model_text(&wire).unwrap().parts
+        };
+        let one = tail(vec![canonical(1)]);
+        let two = tail(vec![canonical(1), canonical(3)]);
+        let first = emit(1, Some(&one), Some("scope"));
+        let second = emit(2, Some(&two), Some("scope"));
+        let no_tail = emit(2, None, Some("scope"));
+        let full = emit(2, Some(&two), None);
+        assert_eq!(original, blocks);
+        assert_eq!(first[..2], second[..2]);
+        assert_eq!(second[..3], no_tail);
+        assert_eq!(full[3], two);
+        assert_eq!(first[2].text.trim(), "(current-response-annotations (execution t) (generation 2) (accepted-by-source @e1 execution.progress execution.title intent))");
+        assert_eq!(second[3].text.trim(), "(current-response-annotations (execution t) (generation 2) (accepted-by-source @e1 execution.progress execution.title intent) (accepted-by-source @e3 execution.progress execution.title intent))");
+        for i in 1..=2 {
+            let mut tree = crate::sexpr::parse(second[i].text.trim()).unwrap();
+            let call = tree.get_path(&["source", "tool-call"]).unwrap();
+            let id = atom(call, "id").unwrap();
+            let name = atom(call, "name").unwrap();
+            let restore = crate::sexpr::parse(&format!("(fields (caused-by {id}) (tool {name}) (kind tool_output) (topic chat/tool_output) (actor System-Executor))")).unwrap();
+            let SExpr::List(fields) = tree.get_path_mut(&["inbox-append", "observation"]).unwrap()
+            else {
+                panic!()
+            };
+            let k = crate::sexpr::find_sub_idx_in_list(fields, "result-of").unwrap();
+            assert_eq!(fields[k].to_string(), "(result-of source.tool-call)");
+            let SExpr::List(original_fields) = restore else {
+                panic!()
+            };
+            fields.splice(k..=k, original_fields.into_iter().skip(1));
+            let SExpr::List(nodes) = &mut tree else {
+                panic!()
+            };
+            let hint = crate::sexpr::find_sub_idx_in_list(nodes, "tool-encoding");
+            assert_eq!(hint.is_some(), i == 1);
+            if let Some(k) = hint {
+                nodes.remove(k);
+            }
+            assert_eq!(tree, crate::sexpr::parse(full[i].text.trim()).unwrap());
+        }
+    }
+
+    #[test]
+    fn delta_tool_projection_requires_success_and_preserves_noncanonical_evidence() {
+        let d = successful(1);
+        let mut index = Sources::default();
+        for (from, to) in [
+            ("caused-by id_1", "caused-by id_2"),
+            ("tool read", "tool write"),
+            ("name read", "name read) (name write"),
+            ("actor System-Executor", "actor Human"),
+            ("ref @e2", "ref @e7"),
+            ("topic chat/tool_output", "topic custom"),
+            ("representation full", "representation excerpt"),
+            ("output-empty false", "output-empty true"),
+            ("tool-status success", "tool-status error"),
+            (
+                "tool-status success",
+                "tool-status success) (tool-status failed",
+            ),
+        ] {
+            let mut changed = d.clone();
+            changed.text = changed.text.replacen(from, to, 1);
+            let mut tree = crate::sexpr::parse(&changed.text).unwrap();
+            let original = tree.clone();
+            assert!(!Sources::default().project(&changed, &mut tree), "{from}");
+            assert_eq!(tree, original);
+        }
+        let mut tree = crate::sexpr::parse(&d.text).unwrap();
+        assert!(index.project(&d, &mut tree));
+        let receipt = tail(vec![canonical(1)]);
+        assert!(index.compact(&receipt).is_some());
+        for (from, to) in [
+            ("activation work_1", "activation retry"),
+            ("version 1", "version 2"),
+            ("truncated false", "truncated true"),
+            ("omitted-diagnostics 0", "omitted-diagnostics 2"),
+            ("diagnostic-count 0", "diagnostic-count 3"),
+            ("call-id id_1", "call-id id_9"),
+            ("execution.title", "execution.result"),
+            ("source-seq 1", "source-seq 2"),
+            ("state accepted", "state unknown"),
+            ("generation 2", "generation 2) (other metadata"),
+        ] {
+            let mut changed = receipt.clone();
+            changed.text = changed.text.replacen(from, to, 1);
+            assert!(index.compact(&changed).is_none(), "{from}");
+        }
+        index.observe(&d, &tree);
+        assert!(index.compact(&receipt).is_none());
+    }
+
     #[test]
     fn delta_receipts_wire_keeps_exact_order_and_preserves_retry_evidence() {
         let seed = segmented_text_message(

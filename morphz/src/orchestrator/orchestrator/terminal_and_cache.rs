@@ -1872,21 +1872,17 @@ fn encode_delta_message<'a>(
     }
     let mut thread_rows = WireThreadRows::default();
     let mut observation_fields = super::projection::ObservationFields::default();
-    let mut receipts = receipt_tail
-        .filter(|t| {
-            split_contract.is_some()
-                && t.text
-                    .starts_with("\n(current-response-annotations (fields-shared-by-each-receipt ")
-        })
-        .map(|_| delta_receipts::Sources::default());
+    // A later receipt can change or disappear. Never let its presence
+    // determine how we encode an earlier immutable tool block.
+    let mut receipts = split_contract.map(|_| delta_receipts::Sources::default());
     let mut explained_mind = false;
     for (index, delta) in deltas.enumerate() {
         let encoded = match delta.kind {
             PromptCacheDeltaKind::Observation | PromptCacheDeltaKind::ToolOutput => {
                 observation_fields.append_with(&delta.text, |tree| {
-                    if let Some(sources) = &mut receipts {
-                        sources.observe(delta, tree);
-                    }
+                    receipts
+                        .as_mut()
+                        .is_some_and(|sources| sources.project(delta, tree))
                 })
             }
             PromptCacheDeltaKind::TurnEntry => thread_rows.encode(&delta.text),
