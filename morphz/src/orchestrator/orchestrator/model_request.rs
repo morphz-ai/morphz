@@ -269,11 +269,12 @@ impl Orchestrator {
         admission_resource: &str,
     ) -> Result<ModelCompletion, ModelCompletionError> {
         let ModelCompletionInput {
+            retained_images,
             peer_activations,
-            cost_view,
-            messages,
+            mut cost_view,
+            mut messages,
             tools,
-            prompt_measurement,
+            mut prompt_measurement,
             internal_return,
         } = input;
         let trace_attempt_id = internal_return
@@ -474,13 +475,39 @@ impl Orchestrator {
         ));
         let effective_model_input_limits =
             host_model_input_limits.stricter(model_binding.model_input_limits);
-        let model_input_usage = if model_input_usage.attachment_count == 0 {
-            model_input_usage
-        } else {
-            client
-                .bound_model_input_usage(&model_binding, &messages, model_input_usage)
-                .map_err(ModelCompletionError::internal)?
+        let bound_usage = |input: &[Message], usage: crate::model_input::ModelInputUsage| {
+            if usage.attachment_count == 0 {
+                Ok(usage)
+            } else {
+                client.bound_model_input_usage(&model_binding, input, usage)
+            }
         };
+        let mut usage = bound_usage(&messages, model_input_usage);
+        // The concrete provider's limits are only known after routing. Old
+        // evidence can yield, but never remove a newly requested attachment.
+        if !retained_images.is_empty()
+            && messages.get(2..2 + retained_images.len()) == Some(retained_images)
+            && usage.as_ref().map_or(true, |u| {
+                crate::model_input::validate_model_input_usage(
+                    *u,
+                    effective_model_input_limits,
+                    "image history",
+                )
+                .is_err()
+            })
+        {
+            messages.drain(2..2 + retained_images.len());
+            let current = crate::model_input::inspect_model_input_messages(&messages)
+                .map_err(ModelCompletionError::internal)?;
+            usage = bound_usage(&messages, current);
+            // Don't calibrate future prompts against the pre-trim envelope.
+            prompt_measurement = None;
+            if let Some(view) = cost_view.as_mut() {
+                view.full = None;
+                view.encoded = None;
+            }
+        }
+        let model_input_usage = usage.map_err(ModelCompletionError::internal)?;
         stream_route.push(("model_binding".to_string(), json!(&model_binding)));
         let mut model_input_attributes = vec![
             (

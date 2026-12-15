@@ -145,7 +145,7 @@ mod tests {
     }
 }
 
-/// Only the renderer-derived count is redundant. Keep actual recall history,
+/// Only the renderer-derived count is redundant. Keep semantic fields,
 /// protected/retiring state, direct source edges and supersession facts.
 pub(super) fn omit_frame_counts(view: &mut SExpr) {
     let Some(SExpr::List(rows)) = view.get_path_mut(&["mind"]) else {
@@ -166,13 +166,13 @@ pub(super) fn omit_frame_counts(view: &mut SExpr) {
 
 #[test]
 fn strip_only_derived_metadata_not_embedded_data() {
-    let mut view=parse("(context (mind (frame (id x) (usage (referenced-by-active-frames 2)) (body (usage (referenced-by-active-frames 2)))) (frame (id y) (sources x) (protected true))) (observation-state (state (ref @e1) (usage (recall-count-total 3)))))").unwrap();
+    let mut view=parse("(context (mind (frame (id x) (usage (referenced-by-active-frames 2)) (body (usage (referenced-by-active-frames 2)))) (frame (id y) (sources x) (protected true))) (observation-state (state (ref @e1) (usage (reference-count-total 3)))))").unwrap();
     omit_frame_counts(&mut view);
     let text = view.to_string();
     assert_eq!(text.matches("referenced-by-active-frames").count(), 1);
     assert!(text.contains("(body (usage (referenced-by-active-frames 2)))"));
     assert!(text.contains("(sources x) (protected true)"));
-    assert!(text.contains("(recall-count-total 3)"));
+    assert!(text.contains("(reference-count-total 3)"));
 }
 
 /// Admission, calibration and accounting still use the unprojected ContextView.

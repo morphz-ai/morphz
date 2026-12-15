@@ -674,6 +674,7 @@ async fn provider_wait_resources_admission_rejection_retains_the_exact_blocked_r
                 "admission-session",
                 "automatic-admission-attempt",
                 super::ModelCompletionInput {
+                    retained_images: &[],
                     peer_activations: &[],
                     cost_view: None,
                     messages: Vec::new(),
@@ -5407,129 +5408,30 @@ fn delta_projected_schema_survives_only_verified_ref_updates() {
 }
 
 #[test]
-fn delta_refreshes_only_proven_recall_counters_for_appended_tool_outputs() {
-    let prefix = "Context:";
-    let base_obs = receipt_delta_test_observation("seed", 1);
-    let seed_row = render_context_delta_observation(&base_obs);
-    let mut obs = receipt_delta_test_observation("output", 2);
-    let output = render_context_delta_observation(&obs);
-    let msg = |rows: &str, stats: &str| Message {
-        role: "user".into(),
-        content: format!(
-            "{prefix}\n(context (inbox {seed_row} {rows}) (observation-state {stats}) \
-             (kernel (active-principal (id alice))) (evaluation-environment) (evaluate))"
-        ),
-        name: None,
-        tool_calls: None,
-        tool_call_id: None,
-    };
-    let base = msg("", "");
-    let stat = "(state (ref @e2) (usage (recall-count-total 1) \
-                (recall-count-recent 1) (last-recalled-seq 4)))";
-    let next = msg(&output.to_string(), stat);
-    let fp = |m: &Message| context_section_fingerprint(m, prefix, "observation-state").unwrap();
-    let seed = prompt_cache_transport_seed(
-        "previous".into(),
-        &base,
-        BTreeSet::from([base_obs.id.clone()]),
-        vec![],
-    )
-    .with_session_metadata(PromptCacheSessionSeedMetadata {
-        session_contract_digest: Some("contract".into()),
-        root_turn_id: Some("first".into()),
-        context_version: Some(1),
-        session_directory_fingerprint: Some("directory".into()),
-        observation_state_fingerprint: Some(fp(&base)),
-        pressure_level: Some("normal".into()),
-        seed_max_observation_sequence: Some(1),
-    });
-    let event = Event::new(
-        "seed-event".into(),
-        "runtime".into(),
-        TYPE_AGENT_CALL.into(),
-        "chat/assistant_call".into(),
-        Default::default(),
-    );
-    let check = |m: &Message, obs: &ContextObservation, split: bool, limit: u64| {
-        let observations = [base_obs.clone(), obs.clone()];
-        let req = SessionDeltaCacheRequest {
-            context_id: "c",
-            principal_id: Some("test"),
-            max_bytes: 65536,
-            session_id: "s",
-            root_turn_id: "other",
-            activation_id: "a",
-            event_sequence_upper_bound: limit,
-            event_visibility_snapshot: None,
-            legacy_contract_digest: "now",
-            session_contract_digest: "contract",
-            posture: SessionPosture::Work,
-            allow_cross_turn: true,
-            allow_bound_turn: true,
-            split_state: split,
-            context_version: 1,
-            session_directory_fingerprint: "directory",
-            observation_state_fingerprint: &fp(m),
-            pressure_level: "normal",
-            retired_observation_ids: &BTreeSet::new(),
-            context_observations: &observations,
-            media: &HashMap::new(),
-            protocol: ResponseAnnotationProtocol::On,
-            current_context_message: m,
-            context_message_prefix: prefix,
-        };
-        Orchestrator::compatible_seed_evaluation(&req, &event, &seed, false)
-            .ok()
-            .map(|(_, s)| s)
-    };
-    assert!(check(&next, &obs, true, 4).is_none());
-    obs.usage.recall_count_total = 1;
-    obs.usage.recall_count_recent = 1;
-    obs.usage.last_recalled_sequence = Some(4);
-    let mut view = check(&next, &obs, true, 4).unwrap();
-    assert!(view
-        .forms
-        .iter()
-        .any(|f| f.to_string() == format!("(observation-state {stat})")));
-    let mut delta = PromptCacheStructuredDelta {
-        kind: PromptCacheDeltaKind::ToolOutput,
-        source_sequence: 2,
-        observation_id: obs.id.clone(),
-        source_observation_id: Some("call_work_1".into()),
-        covered_assistant_call_id: Some("call_work_1".into()),
-        text: format!(
-            "(context-delta (operation append-inbox-observation) (inbox-append {output}))"
-        ),
-    };
-    let mut edited = obs.clone();
-    edited.preview = "edited".into();
-    assert!(!view.recalls.verify_output(&delta, &edited));
-    delta.source_sequence = 5;
-    assert!(!view.recalls.verify_output(&delta, &obs));
-    assert!(!view.recalls.is_empty());
-    delta.source_sequence = 2;
-    assert!(view.recalls.verify_output(&delta, &obs));
-    assert!(view.recalls.is_empty());
-    assert!(!view.recalls.verify_output(&delta, &obs));
-    assert!(check(&next, &obs, false, 4).is_none());
-    assert!(check(&next, &obs, true, 3).is_none());
-    for changed in [
-        stat.replace("@e2", "@e1"),
-        stat.replace("recent 1", "recent 0"),
-        format!("{stat} {stat}"),
-        stat.replace("(usage", "(protected true) (usage"),
-    ] {
-        assert!(check(&msg(&output.to_string(), &changed), &obs, true, 4).is_none());
+fn delta_recall_is_runtime_only_for_calls_and_outputs() {
+    for topic in ["chat/tool_output", "chat/assistant_call"] {
+        let mut obs = receipt_delta_test_observation("read", 2);
+        obs.topic = topic.into();
+        obs.usage.recall_count_total = 5;
+        obs.usage.recall_count_recent = 2;
+        obs.usage.last_recalled_sequence = Some(8);
+        assert!(context_observation_supports_delta(&obs));
+        assert!(MindAdditions::default().supports(&obs));
+        assert_eq!(obs.usage.recall_count_total, 5);
+        let mut changed = obs.clone();
+        changed.protected = true;
+        assert!(!context_observation_supports_delta(&changed));
+        changed = obs.clone();
+        changed.retrievable = false;
+        assert!(!context_observation_supports_delta(&changed));
+        changed = obs.clone();
+        changed.freshness.latest = Some(false);
+        assert!(!context_observation_supports_delta(&changed));
+        changed = obs;
+        changed.usage.reference_count_total = 1;
+        assert!(!context_observation_supports_delta(&changed));
+        assert!(!MindAdditions::default().supports(&changed));
     }
-    let mut hidden = obs.clone();
-    hidden.retrievable = false;
-    assert!(check(&next, &hidden, true, 4).is_none());
-    hidden = obs.clone();
-    hidden.usage.reference_count_total = 1;
-    assert!(check(&next, &hidden, true, 4).is_none());
-    hidden = obs.clone();
-    hidden.session_id = Some("other".into());
-    assert!(check(&next, &hidden, true, 4).is_none());
 }
 
 #[test]
@@ -5586,7 +5488,6 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
     .unwrap();
     let mut history = Vec::new();
     let mut prior = Vec::new();
-    let mut prior_with_recall = Vec::new();
     for i in 1..=3 {
         let source = i * 10;
         let result = source + 1;
@@ -5633,73 +5534,15 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
         assert_eq!(text.matches("(execution-binding ").count(), 1);
         assert!(text.contains(&format!("(tool-step @e{result} 2026-12-15T10:20:0{i}")));
         assert!(text.contains("(thread bogus)"));
-        // Only changed recall rows are appended. The older timestamp stays
-        // on its original observation, never on a subsequent unrelated step.
-        if i == 1 {
-            prior_with_recall = parts.clone();
-        } else {
-            let replay = |change_at_end: bool, mismatch: bool| {
-                let with_state = |entry: &mut PromptCacheStructuredDelta, count: usize| {
-                    let seq = if count == 1 { 21 } else { 31 };
-                    let state=format!("(observation-state (state (ref @e11) (usage (recall-count-total {count}) (last-recalled-seq {seq}))))");
-                    entry.text = entry
-                        .text
-                        .replacen("(kernel ", &format!("{state} (kernel "), 1);
-                };
-                let mut log = history.clone();
-                let mut current = patch.clone();
-                let last = log.len() - 1;
-                for (n, e) in log.iter_mut().enumerate().skip(2) {
-                    if e.kind == PromptCacheDeltaKind::TurnEntry {
-                        with_state(e, if change_at_end && n == last { 2 } else { 1 });
-                    }
-                }
-                with_state(
-                    &mut current,
-                    if mismatch {
-                        3
-                    } else if change_at_end {
-                        2
-                    } else {
-                        1
-                    },
-                );
-                encode(&log, &current)
-            };
-            let recalled = replay(false, false);
-            assert_eq!(
-                recalled.name.as_deref(),
-                Some(crate::llm::MODEL_APPEND_DELTA_NAME)
-            );
-            let view = segmented_model_text(&recalled).unwrap();
-            assert!(view.parts.starts_with(&prior_with_recall));
-            assert_eq!(
-                view.visible_text()
-                    .matches("(operation update-recall-usage)")
-                    .count(),
-                1
-            );
-            if i == 3 {
-                let changed = segmented_model_text(&replay(true, false)).unwrap();
-                assert!(changed.parts.starts_with(&prior_with_recall));
-                assert!(changed
-                    .parts
-                    .last()
-                    .unwrap()
-                    .text
-                    .contains("(recall-count-total 2)"));
-                assert_eq!(
-                    changed
-                        .visible_text()
-                        .matches("(operation update-recall-usage)")
-                        .count(),
-                    2
-                );
-            }
-            prior_with_recall = view.parts;
-            assert!(model_visible_message_text(&replay(false, true))
-                .contains("(operation set-active-evaluation)"));
-        }
+        // A material state change still requires a complete evaluation.
+        let mut changed = patch.clone();
+        changed.text = changed.text.replacen(
+            "(kernel ",
+            "(observation-state (state (ref @e11) (protected true))) (kernel ",
+            1,
+        );
+        assert!(model_visible_message_text(&encode(&history, &changed))
+            .contains("(operation set-active-evaluation)"));
         let rebound = replace_context_return_binding(
             &msg,
             "Test",

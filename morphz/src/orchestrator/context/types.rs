@@ -530,6 +530,19 @@ pub struct ContextUsage {
     pub referenced_by_active_frames: usize,
 }
 
+impl ContextUsage {
+    /// Retrieval telemetry is canonical Runtime data, not a change to evidence.
+    /// Use the same projection for rendering, seed admission and Mind deltas.
+    pub(in crate::orchestrator) fn model_visible(&self) -> Self {
+        Self {
+            recall_count_total: 0,
+            recall_count_recent: 0,
+            last_recalled_sequence: None,
+            ..self.clone()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextPressure {
     pub level: String,
@@ -869,6 +882,10 @@ pub struct SessionWorkingSetView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextView {
+    /// Trusted metadata for visible image reads by this exact thread generation.
+    /// Never serialize storage paths, pixels or permissions into a view/seed.
+    #[serde(skip)]
+    pub(in crate::orchestrator) thread_read_images: Vec<(String, serde_json::Value)>,
     /// Exact immutable configuration bound to the root Thread. Absent/empty
     /// configuration preserves the legacy encoding byte for byte.
     #[serde(default, alias = "agent_rom", skip_serializing_if = "Option::is_none")]

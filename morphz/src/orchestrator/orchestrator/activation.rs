@@ -2218,12 +2218,6 @@ impl Orchestrator {
         let state_changed = advance.is_none()
             && seed.observation_state_fingerprint.as_deref()
                 != Some(req.observation_state_fingerprint);
-        let check_recalls = state_changed
-            && req.split_state
-            && seed.observation_state_fingerprint.is_some()
-            && req.context_observations.iter().any(|obs| {
-                obs.usage.recall_count_total > 0 && !seed.context_observation_ids.contains(&obs.id)
-            });
         if is_same_root {
             if seed.contract_digest != req.legacy_contract_digest {
                 return Err(DeltaReason::ContractChanged);
@@ -2232,7 +2226,7 @@ impl Orchestrator {
             if !(req.allow_cross_turn || (bound && req.allow_bound_turn)) {
                 return Err(DeltaReason::CrossTurnBlocked);
             }
-            if (state_changed && !check_recalls)
+            if state_changed
                 || req.context_observations.iter().any(|obs| {
                     seed.context_observation_ids.contains(&obs.id)
                         && !context_observation_is_reusable(obs)
@@ -2247,22 +2241,16 @@ impl Orchestrator {
             &seed.context_message,
             req.current_context_message,
             req.context_message_prefix,
-            (!is_same_root || advance.is_some() || pressure_changed || check_recalls)
+            (!is_same_root || advance.is_some() || pressure_changed)
                 .then_some(seed.context_observation_ids.len()),
             advance,
-            ((req.split_state && !is_same_root && advance.is_none()) || check_recalls)
-                .then_some((seed, req)),
+            (req.split_state && !is_same_root && advance.is_none()).then_some((seed, req)),
         )
         .ok_or(if advance.is_some() {
             DeltaReason::MindProjectionChanged
-        } else if check_recalls {
-            DeltaReason::ObservationChanged
         } else {
             DeltaReason::ProjectionChanged
         })?;
-        if check_recalls && forms.recalls.is_empty() {
-            return Err(DeltaReason::ObservationChanged);
-        }
         if !is_same_root
             && seed.session_directory_fingerprint.as_deref()
                 != Some(req.session_directory_fingerprint)
@@ -2398,7 +2386,6 @@ impl Orchestrator {
             mind,
             patch,
             late,
-            mut recalls,
             ..
         } = evaluation;
         let mut verified = if let Some(v) = mind.verify(&events, req.context_observations) {
@@ -2508,10 +2495,7 @@ impl Orchestrator {
                     let Some(obs) = observations.get(delta.observation_id.as_str()) else {
                         return Ok(DeltaLookup::Start(DeltaReason::SourceUnavailable));
                     };
-                    if !mind.supports(obs)
-                        && (emitted_obs_ids.contains(&delta.observation_id)
-                            || !recalls.verify_output(&delta, obs))
-                    {
+                    if !mind.supports(obs) {
                         return Ok(DeltaLookup::Start(DeltaReason::ObservationChanged));
                     }
                     if !req.protocol.is_off()
@@ -2536,11 +2520,6 @@ impl Orchestrator {
                 }
                 deltas.push(delta);
             }
-        }
-        // An added recall row needs its original persisted output in this
-        // very segment. A new append or an unrelated branch cannot supply it.
-        if !recalls.is_empty() {
-            return Ok(DeltaLookup::Start(DeltaReason::ObservationChanged));
         }
         let persisted_delta_count = deltas.len();
 

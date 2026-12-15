@@ -1,5 +1,8 @@
 use super::{outcomes_and_delivery::ModelAttemptRequestShape, *};
 
+#[path = "thread_images.rs"]
+mod thread_images;
+
 /// The canonical request already exists before Delta admission. Keep that
 /// exact projection (including native tool receipts) for this attempt only.
 /// Protocol retries and reasoning summaries live after the replaced User item.
@@ -1172,10 +1175,8 @@ impl Orchestrator {
         } else {
             Vec::new()
         };
-        // Message ingress discloses resource metadata in the Context, never
-        // file bytes. Only an explicit Agent tool result may supply native
-        // media in the one-shot continuation. In particular, later Evaluations
-        // must not reread the root input's files behind the Agent's back.
+        // Ingress still grants no pixels. Only a successful explicit read
+        // supplies reusable evidence, via its immutable tool output.
         let mut continuation = if fresh_activation && activation.trigger_kind != "chat/steering" {
             ToolContinuationEnvelope::default()
         } else {
@@ -1189,6 +1190,7 @@ impl Orchestrator {
             .await?
         };
         let continuation_messages = continuation.messages.clone();
+        let fresh_image_hashes = thread_images::fresh_hashes(&context, &continuation.media);
         if !continuation.delivered_output_ids.is_empty() {
             context = self
                 .build_activation_context(
@@ -1540,7 +1542,13 @@ impl Orchestrator {
                 measurement_overlay,
             )?,
         ];
-        measurement_messages.extend(continuation.messages.clone());
+        let mut retained_images = if safety_refusal_recovery_active || recovering_completion_intent {
+            Vec::new()
+        } else {
+            self.retained_read_images(&context, &continuation, fresh_image_hashes).await?
+        };
+        measurement_messages.extend_from_slice(&retained_images);
+        measurement_messages.extend_from_slice(&continuation_messages);
         // Pressure measurement and Provider requests use the same stable route
         // contract. Critical/final phases narrow execution admission below,
         // never the schema bytes measured here or offered to the Provider.
@@ -1559,6 +1567,17 @@ impl Orchestrator {
                 measurement_overlay,
             )
             .await?;
+        // Never force a maintenance turn to carry old pixels. Prefer the
+        // latest reads and remeasure the actual envelope including new media.
+        while !retained_images.is_empty() && context.pressure.level == "critical" {
+            let drop_count = retained_images.len().div_ceil(2);
+            retained_images.drain(..drop_count);
+            measurement_messages.drain(2..2+drop_count);
+            prompt_measurement = self.refresh_context_pressure(
+                &mut context, &mut measurement_messages, &measurement_tools,
+                Some(&activation_model_alias), context_message_prefix, measurement_overlay,
+            ).await?;
+        }
         if prompt_measurement.is_some() && !safety_refusal_recovery_active
             && self.context_engine.fit_measured_user_text(&mut context)
         {
@@ -1680,6 +1699,10 @@ impl Orchestrator {
                 request_overlay,
             )?,
         ];
+        if bounded_critical_projection {
+            retained_images.clear();
+        }
+        messages.extend_from_slice(&retained_images);
         messages.extend(continuation_messages_for_projection(
             &continuation_messages,
             bounded_critical_projection,
@@ -2105,9 +2128,9 @@ impl Orchestrator {
             && !safety_refusal_recovery_active
             && !recovering_completion_intent
             && messages.len() >= 2
-            && messages.len() == 2 + continuation_messages.len()
+            && messages.len() == 2 + retained_images.len() + continuation_messages.len()
             && segmented_model_text(&messages[1]).is_some()
-            && (split_state || continuation.media.is_empty())
+            && (split_state || (continuation.media.is_empty() && retained_images.is_empty()))
             && continuation.fits_delta_seed();
         let mut delta_reason = if !delta_requested {
             DeltaReason::Disabled
@@ -2292,6 +2315,7 @@ impl Orchestrator {
                     &messages[0],
                     encode(&seed.context_message, &structured.structured_deltas, patch.as_ref().filter(|_| established))?,
                     &structured.structured_deltas,
+                    &retained_images,
                 );
                 let baseline = request_prompt_measurement.as_ref();
                 let count = self.count_encoding_tokens(&context, &candidate_messages, &tools,
@@ -2398,6 +2422,7 @@ impl Orchestrator {
                     &messages[0],
                     snapshot,
                     &continuation.structured_deltas,
+                    &retained_images,
                 );
                 if let Some(measured) = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
                     &initial_request_policy.model_alias, request_prompt_measurement.as_ref()).await {
@@ -2862,6 +2887,7 @@ impl Orchestrator {
                     session_id,
                     &model_attempt_id,
                     ModelCompletionInput {
+                        retained_images: &retained_images,
                         peer_activations: &context.concurrent_activations,
                         cost_view: Some(crate::context_economics::View {
                             full: if full_fallback.is_some() {full_tokens} else {request_prompt_measurement.as_ref().map(|c|c.tokens as u64)},

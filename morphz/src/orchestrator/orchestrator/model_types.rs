@@ -175,6 +175,8 @@ pub(in crate::orchestrator::orchestrator) struct InternalInferReturn<'a> {
 }
 
 pub(in crate::orchestrator::orchestrator) struct ModelCompletionInput<'a> {
+    /// Optional prior images after System + Context, before the fresh batch.
+    pub(super) retained_images: &'a [Message],
     pub(super) peer_activations: &'a [crate::orchestrator::context::ConcurrentActivationView],
     pub(super) cost_view: Option<crate::context_economics::View>,
     pub(in crate::orchestrator::orchestrator) messages: Vec<Message>,

@@ -676,8 +676,10 @@ impl ToolContinuationEnvelope {
         system: &Message,
         context: Message,
         deltas: &[PromptCacheStructuredDelta],
+        retained_images: &[Message],
     ) -> Vec<Message> {
         let mut request = vec![system.clone(), context];
+        request.extend_from_slice(retained_images);
         if !self.media.is_empty() {
             request.extend(deltas.iter().filter_map(|delta| {
                 let &(index, _) = self.media.get(&delta.observation_id)?;
@@ -1282,7 +1284,6 @@ pub(super) struct DeltaEvaluation {
     pub(super) mind: MindAdditions,
     pub(super) patch: Option<EvaluationPatch>,
     pub(super) late: LateInbox,
-    pub(super) recalls: delta_refresh::RecalledOutputs,
     pub(super) refreshed_directory: bool,
 }
 
@@ -1342,7 +1343,6 @@ pub(super) fn current_evaluation_forms(
     let base = parse_context_sexpr_body(seed, prefix).ok()?;
     let view = parse_context_sexpr_body(current, prefix).ok()?;
     let mut late = LateInbox::default();
-    let mut recalls = delta_refresh::RecalledOutputs::default();
     if let Some(count) = expected_inbox_prefix {
         // Every old row, including its order, references and preview, must
         // survive unchanged. A later causal frontier may fill verified gaps.
@@ -1359,11 +1359,7 @@ pub(super) fn current_evaluation_forms(
             let prior = named_form(&base, "observation-state")?;
             let current = named_form(&view, "observation-state")?;
             if prior != current {
-                let (seed, req) = refresh?;
-                if !preserves_prefix {
-                    return None;
-                }
-                recalls = delta_refresh::RecalledOutputs::prove(prior, current, seed, req)?;
+                return None;
             }
         }
         if !preserves_prefix {
@@ -1465,7 +1461,6 @@ pub(super) fn current_evaluation_forms(
         mind,
         patch,
         late,
-        recalls,
         refreshed_directory,
     })
 }
@@ -2148,7 +2143,8 @@ pub(in crate::orchestrator::orchestrator) fn context_observation_supports_delta(
     observation: &ContextObservation,
 ) -> bool {
     // An appended observation has no seed state to inherit.
-    context_observation_is_reusable(observation) && observation.usage == Default::default()
+    context_observation_is_reusable(observation)
+        && observation.usage.model_visible() == Default::default()
 }
 
 pub(in crate::orchestrator::orchestrator) fn extract_format_definition_refs_from_sexpr(

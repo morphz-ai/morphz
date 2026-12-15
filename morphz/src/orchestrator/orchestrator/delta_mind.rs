@@ -244,7 +244,7 @@ impl MindAdditions {
         observation: &ContextObservation,
     ) -> bool {
         context_observation_is_reusable(observation)
-            && observation.usage
+            && observation.usage.model_visible()
                 == ContextUsage {
                     referenced_by_active_frames: self
                         .references

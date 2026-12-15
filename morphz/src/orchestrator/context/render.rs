@@ -2237,8 +2237,9 @@ pub(in crate::orchestrator::context) fn render_observation_state(
     {
         state_fields.push(render_freshness(&observation.freshness, references));
     }
-    if observation.usage != ContextUsage::default() {
-        state_fields.push(render_usage(&observation.usage));
+    let usage = observation.usage.model_visible();
+    if usage != ContextUsage::default() {
+        state_fields.push(render_usage(&usage));
     }
     (state_fields.len() > 1).then(|| list("state", state_fields))
 }
@@ -2295,11 +2296,9 @@ pub(in crate::orchestrator::context) fn render_freshness(
     list("freshness", fields)
 }
 
-pub(in crate::orchestrator) fn render_usage(usage: &ContextUsage) -> SExpr {
+fn render_usage(usage: &ContextUsage) -> SExpr {
     let mut fields = Vec::new();
     for (name, value) in [
-        ("recall-count-total", usage.recall_count_total),
-        ("recall-count-recent", usage.recall_count_recent),
         ("reference-count-total", usage.reference_count_total),
         ("reference-count-recent", usage.reference_count_recent),
         (
@@ -2310,9 +2309,6 @@ pub(in crate::orchestrator) fn render_usage(usage: &ContextUsage) -> SExpr {
         if value > 0 {
             fields.push(pair(name, atom(value.to_string())));
         }
-    }
-    if let Some(sequence) = usage.last_recalled_sequence {
-        fields.push(pair("last-recalled-seq", atom(sequence.to_string())));
     }
     if let Some(sequence) = usage.last_referenced_sequence {
         fields.push(pair("last-referenced-seq", atom(sequence.to_string())));
@@ -2502,7 +2498,7 @@ pub(in crate::orchestrator::context) fn render_protocol_with_options(
                 vec![
                     pair(
                         "ref",
-                        atom("@eN is seq ref (pass unchanged to recall/context_tx); seq!=truth; usage counts recall+(from ...)"),
+                        atom("@eN is seq ref (pass unchanged to recall/context_tx); seq!=truth; usage counts (from ...) references"),
                     ),
                     pair(
                         "defaults",
@@ -2683,7 +2679,7 @@ pub(crate) fn render_chat_protocol(include_language_card: bool) -> SExpr {
             vec![
                 pair(
                     "ref",
-                    atom("@eN is seq ref (pass unchanged to recall/context_tx); seq!=truth; usage counts recall+(from ...)"),
+                    atom("@eN is seq ref (pass unchanged to recall/context_tx); seq!=truth; usage counts (from ...) references"),
                 ),
                 pair(
                     "defaults",

@@ -1,5 +1,71 @@
 use super::*;
 
+// Run only on the already authorized, unretired Inbox projection. A text
+// preview, URI, shared seed or chat attachment cannot grant access to pixels.
+fn owned_image_read<'a>(
+    event: &'a Event,
+    current: &ThreadActivationRecord,
+    thread_id: &str,
+) -> Option<&'a [serde_json::Value]> {
+    if event.topic != "chat/tool_output" || event.event_type != TYPE_TOOL_OUTPUT {
+        return None;
+    }
+    let items = event.payload.get("model_attachments")?.as_array()?;
+    let field = |k: &str| event.payload.get(k).and_then(serde_json::Value::as_str);
+    (field("tool_name") == Some("read")
+        && field("tool_status") == Some("success")
+        && field("context_id") == Some(current.context_id.as_str())
+        && field("session_id") == Some(current.session_id.as_str())
+        && field("root_turn_id") == Some(current.root_turn_id.as_str())
+        && field("thread_id") == Some(thread_id)
+        && event.payload.get("thread_generation")?.as_u64()? == current.generation
+        && event_principal(event) == current.initiating_principal_id.as_deref())
+    .then_some(items)
+}
+
+#[test]
+fn retained_read_requires_the_physical_owner_and_current_generation() {
+    use serde_json::json;
+    let current: ThreadActivationRecord = serde_json::from_value(json!({
+        "id":"active","revision":1,"generation":3,"agent_id":"agent",
+        "context_id":"ctx","session_id":"session","root_turn_id":"root",
+        "initiating_principal_id":"alice","trigger_event_id":"next",
+        "trigger_sequence":12,"trigger_kind":"chat/tool_output","status":"running",
+        "created_at":"2026-12-15T04:22:00Z","updated_at":"2026-12-15T04:22:00Z"
+    }))
+    .unwrap();
+    let output = Event::new(
+        "receipt".into(),
+        "tool".into(),
+        TYPE_TOOL_OUTPUT.into(),
+        "chat/tool_output".into(),
+        serde_json::from_value(json!({
+            "tool_name":"read","tool_status":"success","context_id":"ctx","session_id":"session",
+            "root_turn_id":"root","thread_id":"thread","thread_generation":3,"principal_id":"alice",
+            "model_attachments":[{"media_type":"image/png"}]
+        }))
+        .unwrap(),
+    );
+    let eligible = |e| owned_image_read(e, &current, "thread").is_some();
+    assert!(eligible(&output));
+    for (field, other) in [
+        ("tool_name", json!("computer_use")),
+        ("tool_status", json!("failed")),
+        ("context_id", json!("foreign")),
+        ("root_turn_id", json!("unrelated")),
+        ("thread_generation", json!(2)),
+        ("thread_id", json!("peer")),
+        ("session_id", json!("other")),
+        ("principal_id", json!("bob")),
+    ] {
+        let mut changed = output.clone();
+        changed.payload.insert(field.to_owned(), other);
+        assert!(!eligible(&changed), "{field}");
+        changed.payload.remove(field);
+        assert!(!eligible(&changed), "missing {field}");
+    }
+}
+
 /// Prefer the active input over older evidence. A reference is only useful
 /// if it actually saves space. Do not change the Event, its structured
 /// content, ordering, or the recovery rules for protected observations.
@@ -1291,7 +1357,11 @@ impl ContextEngine {
                 causal_frontier,
             )
             .await;
+        let mut thread_read_images = Vec::new();
+        let image_owner =
+            activation_record.zip(activation.as_ref().and_then(|a| a.thread_id.as_deref()));
         let (observations, estimated_tokens) = loop {
+            thread_read_images.clear();
             let full_set = sessions
                 .iter()
                 .filter(|entry| entry.projection == SessionProjection::Full)
@@ -1321,6 +1391,19 @@ impl ContextEngine {
                     event_visible_at_causal_frontier(event, activation, root_sequence)
                 })
                 .map(|event| {
+                    if let Some(items) =
+                        image_owner.and_then(|(owner, id)| owned_image_read(event, owner, id))
+                    {
+                        for item in items {
+                            if item
+                                .get("media_type")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|t| t.starts_with("image/"))
+                            {
+                                thread_read_images.push((event.id.clone(), item.clone()));
+                            }
+                        }
+                    }
                     let mut observation = self.to_observation(
                         event,
                         &state,
@@ -1648,6 +1731,7 @@ impl ContextEngine {
         );
 
         Ok(ContextView {
+            thread_read_images,
             custom: None,
             compiled_custom: None,
             context_id: context_id.to_string(),
