@@ -292,7 +292,25 @@ class Meter(http.server.BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def environment(binary, model, view, home, script=None, max_requests=48):
+def environment(
+    binary,
+    model,
+    view,
+    home,
+    script=None,
+    max_requests=48,
+    *,
+    max_input_attachments=None,
+):
+    attachment_config = ""
+    if max_input_attachments is not None:
+        require(
+            script is not None
+            and type(max_input_attachments) is int
+            and max_input_attachments > 0,
+            "attachment limit overrides are for offline checks only",
+        )
+        attachment_config = f"max_input_attachments={max_input_attachments}\n"
     env = clean_env()
     env["HOME"] = str(home)
     with contextlib.ExitStack() as stack:
@@ -358,7 +376,7 @@ protocol="openai-responses"
 base_url="http://127.0.0.1:{meter.server_port}/v1"
 accounts=["bench"]
 [services.evaluation.models."{model}"]
-[accounts.bench]
+{attachment_config}[accounts.bench]
 provider="evaluation"
 auth_adapter="credential"
 credential_ref="bench"

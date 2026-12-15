@@ -65,6 +65,64 @@ def chart(code):
     )
 
 
+def image_urls(request):
+    return [
+        x["image_url"]
+        for item in request["input"]
+        if isinstance(item.get("content"), list)
+        for x in item["content"]
+        if x["type"] == "input_image"
+    ]
+
+
+def check_image_budget(binary, limit):
+    """A newer read wins under pressure, including on subsequent text steps."""
+    colors = {"A": chart("BYRG"), "B": chart("GYBR")}
+    labels = {
+        "data:image/png;base64," + base64.b64encode(value).decode(): key
+        for key, value in colors.items()
+    }
+
+    def inspect(handler, q, meta):
+        meta["seen"] = [labels.get(url, "unknown") for url in image_urls(q)]
+        # Reopening a path after delivery would change the actual evidence.
+        if meta["seen"] == ["A"] and len(handler.server.rows) == 2:
+            (work / "A.png").write_bytes(chart("RBGY"))
+        if "B" in meta["seen"]:
+            (work / "B.png").unlink(missing_ok=True)
+        respond(handler, q, meta)
+
+    with (
+        TemporaryDirectory() as home,
+        environment(
+            binary,
+            MODEL,
+            "registered",
+            Path(home),
+            inspect,
+            max_input_attachments=limit,
+        ) as env,
+    ):
+        meter, ipc, *_ = env
+        work = Path(home) / "work"
+        for key, data in colors.items():
+            (work / f"{key}.png").write_bytes(data)
+        (work / "batch.txt").write_text("Z824")
+        meter.plan = [
+            ("read", {"path": name})
+            for name in ("A.png", "batch.txt", "B.png", "batch.txt")
+        ] + ["DONE"]
+        msg = ipc({"id": "budget", "posture": "work", "text": "Verify two charts"})
+        _, replies, wire, _ = run_turn(env, msg, timeout=45)
+        want = ["A", "B"][-limit:]
+        require(
+            [row["seen"] for row in wire] == [[], ["A"], ["A"], want, want]
+            and [reply.get("text") for reply in replies] == ["DONE"]
+            and not meter.plan,
+            f"read snapshot or recency lost under image limit {limit}",
+        )
+
+
 def wait(check, label, timeout=120):
     end = time.monotonic() + timeout
     while not check():
@@ -140,13 +198,7 @@ def fixture(binary, code, live, out, history=0, both=False, recall=False):
         def gate(q, meta):
             n = len(meter.rows) - boundary
             meta["dispatch"] = n
-            images = [
-                x["image_url"]
-                for item in q["input"]
-                if isinstance(item.get("content"), list)
-                for x in item["content"]
-                if x["type"] == "input_image"
-            ]
+            images = image_urls(q)
             meta["images"] = len(images)
             meta["image_owners"] = [known.get(s, "unknown") for s in images]
             text = json.dumps(q["input"], ensure_ascii=False)
@@ -304,6 +356,14 @@ def fixture(binary, code, live, out, history=0, both=False, recall=False):
                 p["cache_wire"]["request"]: r for p, r in zip(usage, rows, strict=True)
             }
             all_rows = [ordered[m["received"]["request"]] for m in meter.rows]
+            for prior in all_rows[:boundary]:
+                require(
+                    prior["thread"] == "history"
+                    and not prior["new_images"]
+                    and not prior.get("images"),
+                    "unexpected image before concurrent turns",
+                )
+                prior["expected_images"] = 0
             rows = all_rows[boundary:]
             require(
                 [r["thread"] for r in rows[:5]]
@@ -504,3 +564,8 @@ if __name__ == "__main__":
             and all(a["reason"] == "reuse" for a in current[1:9]),
             "unexpected seed rebuild or extra model attempt",
         )
+        if args.recall:
+            require(current[-1]["reason"] == "retired", "missing retirement fence")
+            for limit in (1, 2):
+                check_image_budget(args.bin.resolve(), limit)
+            print("Verified immutable read snapshots with one and two image slots")
