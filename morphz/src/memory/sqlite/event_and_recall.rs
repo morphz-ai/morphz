@@ -480,34 +480,40 @@ impl EventStore for SqliteStore {
         }
         use crate::memory::prompt_cache_page::{sqlite_query, Chunks};
         use futures_util::TryStreamExt;
-        let mut query = sqlite_query(read);
-        let mut rows = query.build().fetch(&self.pool);
+        let mut read = read;
         let mut chunks = Chunks::default();
-        while let Some(row) = rows.try_next().await? {
-            if row.try_get::<i64, _>("fits")? == 0 {
-                return Ok(None);
+        loop {
+            let mut query = sqlite_query(read);
+            let mut rows = query.build().fetch(&self.pool);
+            while let Some(row) = rows.try_next().await? {
+                if row.try_get::<i64, _>("fits")? == 0 {
+                    return Ok(None);
+                }
+                let Some(sequence) = row.try_get::<Option<i64>, _>("sequence")? else {
+                    continue;
+                };
+                let Some(payload) = chunks.push(
+                    sequence,
+                    row.try_get("pos")?,
+                    row.try_get("bytes")?,
+                    row.try_get::<&[u8], _>("payload")?,
+                )?
+                else {
+                    continue;
+                };
+                chunks.events.push(Event {
+                    id: row.try_get("id")?,
+                    sequence: Some(u64::try_from(sequence)?),
+                    timestamp: parse_time(row.try_get::<&str, _>("timestamp")?),
+                    actor: row.try_get("actor")?,
+                    event_type: row.try_get("type")?,
+                    topic: row.try_get("topic")?,
+                    payload,
+                });
             }
-            let Some(sequence) = row.try_get::<Option<i64>, _>("sequence")? else {
-                continue;
-            };
-            let Some(payload) = chunks.push(
-                sequence,
-                row.try_get("pos")?,
-                row.try_get("bytes")?,
-                row.try_get::<&[u8], _>("payload")?,
-            )?
-            else {
-                continue;
-            };
-            chunks.events.push(Event {
-                id: row.try_get("id")?,
-                sequence: Some(u64::try_from(sequence)?),
-                timestamp: parse_time(row.try_get::<&str, _>("timestamp")?),
-                actor: row.try_get("actor")?,
-                event_type: row.try_get("type")?,
-                topic: row.try_get("topic")?,
-                payload,
-            });
+            if !chunks.advance(&mut read)? {
+                break;
+            }
         }
         Ok(chunks.finish())
     }

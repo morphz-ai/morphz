@@ -93,7 +93,6 @@ impl MindAdditions {
     pub(super) fn project(base: &SExpr, view: &SExpr, from: u64, to: u64) -> Option<Self> {
         let distance = to.checked_sub(from)?;
         if distance == 0
-            || distance >= MAX_DELTA_BLOCKS as u64
             || field(named_form(base, "kernel")?, "version")? != from.to_string()
             || field(named_form(view, "kernel")?, "version")? != to.to_string()
         {
@@ -190,6 +189,8 @@ impl MindAdditions {
                 .relations
                 .push(row.clone());
         }
+        // The authorized rows bound work and allocation, never the numeric
+        // version gap. Every intermediate version needs both a row and proof.
         if plan.versions.len() as u64 != distance {
             return None;
         }

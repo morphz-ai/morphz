@@ -1,12 +1,16 @@
 //! A directory of call references, an exact Seed, and a complete continuation.
 //! Historical Seed bodies are never part of a directory or continuation page.
-const RECENT_CALLS: i64 = 32;
-const LINEAGE_ROWS: i64 = 256;
+// Transport framing only. A full batch advances the indexed cursor, never
+// invalidates a chain. The byte budget is shared by all batches of a read.
+const FETCH_ROWS: usize = 256;
 const CHUNK_BYTES: i64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub enum PromptCacheWindow<'a> {
-    RecentCalls,
+    CallPointers {
+        root_turn_id: &'a str,
+        version: u8,
+    },
     /// A separate proof page, never eligible for tool result replay. All
     /// callers must still compare against the current authorized Mind.
     MindEvidence {
@@ -53,13 +57,13 @@ fn projection(window: PromptCacheWindow<'_>, pg: bool) -> &'static str {
             'before_version',payload->'before_version','after_version',payload->'after_version',
             'changes',payload->'changes','scope_hash',payload->'model_command_scope_hash',
             'text',CASE WHEN type='tool_output' THEN payload->>'text' END)::text",
-        (PromptCacheWindow::RecentCalls, false) => "json_object(
+        (PromptCacheWindow::CallPointers { .. }, false) => "json_object(
             'root_turn_id',root_turn_id,
             'seed_version',json_extract(payload,'$.prompt_cache_transport_seed.version'),
             'step_version',json_extract(payload,'$.prompt_cache_lineage_step.version'),
             'seed_event_id',json_extract(payload,'$.prompt_cache_lineage_step.seed_event_id'),
             'seed_event_sequence',json_extract(payload,'$.prompt_cache_lineage_step.seed_event_sequence'))",
-        (PromptCacheWindow::RecentCalls, true) => "jsonb_build_object(
+        (PromptCacheWindow::CallPointers { .. }, true) => "jsonb_build_object(
             'root_turn_id',root_turn_id,
             'seed_version',payload#>'{prompt_cache_transport_seed,version}',
             'step_version',payload#>'{prompt_cache_lineage_step,version}',
@@ -95,8 +99,7 @@ fn projection(window: PromptCacheWindow<'_>, pg: bool) -> &'static str {
     }
 }
 
-// Other Event kinds count towards the physical lineage window, but the Store
-// never materializes their bodies for this consumer.
+// Scope the transcript in SQL, before paging or projecting the payload.
 const RELEVANT: &str = "((type = 'agent_call' AND topic = 'chat/assistant_call') \
     OR (type = 'tool_output' AND topic <> 'chat/context_inspect'))";
 
@@ -104,153 +107,207 @@ const RELEVANT: &str = "((type = 'agent_call' AND topic = 'chat/assistant_call')
 // is the durable transaction identity (xmin can be frozen on old rows).
 const PG_VISIBLE: &str = "pg_visible_in_snapshot(append_xid, CAST(";
 
+// Exactly the two pointers consumed by the orchestrator: the latest visible
+// call and the latest compatible pointer of this root *before* that call.
+// A busy sibling cannot evict the latter. Never read a prior Seed body here.
 pub(super) fn sqlite_query(read: PromptCacheRead<'_>) -> sqlx::QueryBuilder<'static, sqlx::Sqlite> {
-    let mut q = sqlx::QueryBuilder::new(
-        "WITH RECURSIVE candidates AS MATERIALIZED (SELECT rowid AS sequence, CASE WHEN ",
-    );
-    if let PromptCacheWindow::MindEvidence { principal_id, .. } = read.window {
-        q.push("payload->>'principal_id'=").push_bind(principal_id.to_owned())
-            .push(" AND ((type='context_transaction' AND topic='chat/context_tx_committed' AND actor='Agent-Context')
-            OR (type='agent_call' AND topic='chat/assistant_call' AND json_array_length(payload,'$.tool_calls')=1
-                AND payload->>'$.tool_calls[0].function.name'='context_tx')
-            OR (type='tool_output' AND topic='chat/tool_output' AND payload->>'tool_name'='context_tx'
-                AND payload->>'tool_status'='success'))");
-    } else {
-        q.push(RELEVANT);
-    }
-    if let PromptCacheWindow::Lineage {
-        root_turn_id: Some(root),
-        ..
-    } = read.window
-    {
-        q.push(" AND root_turn_id = ").push_bind(root.to_owned());
-    }
-    q.push(" THEN CAST(")
-        .push(projection(read.window, false))
-        .push(" AS BLOB) END AS body FROM ");
+    let mut q = sqlx::QueryBuilder::new("WITH RECURSIVE ");
+    let through = i64::try_from(read.through).unwrap_or(i64::MAX);
+    let body = projection(read.window, false);
     match read.window {
-        PromptCacheWindow::MindEvidence {
-            from, context_id, ..
+        PromptCacheWindow::CallPointers {
+            root_turn_id,
+            version,
         } => {
-            q.push("events INDEXED BY idx_events_context_sequence WHERE context_id=")
-                .push_bind(context_id.to_owned())
-                .push(" AND rowid>=")
-                .push_bind(i64::try_from(from).unwrap_or(i64::MAX))
-                .push(" AND rowid<=")
-                .push_bind(i64::try_from(read.through).unwrap_or(i64::MAX))
-                .push(" ORDER BY rowid");
-            return finish(q, read, "c.body", "events AS e ON e.rowid=c.sequence ");
+            q.push("latest AS MATERIALIZED (SELECT rowid AS sequence, CAST(")
+                .push(body)
+                .push(" AS BLOB) AS body FROM events INDEXED BY idx_events_session_topic WHERE session_id=")
+                .push_bind(read.session_id.to_owned())
+                .push(" AND topic='chat/assistant_call' AND type='agent_call' AND rowid<=")
+                .push_bind(through)
+                .push(" ORDER BY rowid DESC LIMIT 1), prior AS MATERIALIZED (SELECT rowid AS sequence, CAST(")
+                .push(body)
+                .push(" AS BLOB) AS body FROM events INDEXED BY idx_events_session_root WHERE session_id=")
+                .push_bind(read.session_id.to_owned())
+                .push(" AND root_turn_id=").push_bind(root_turn_id.to_owned())
+                .push(" AND rowid<(SELECT sequence FROM latest) AND topic='chat/assistant_call' AND type='agent_call' AND (payload->>'$.prompt_cache_transport_seed.version'=")
+                .push_bind(i32::from(version))
+                .push(" OR payload->>'$.prompt_cache_lineage_step.version'=").push_bind(i32::from(version))
+                .push(") ORDER BY rowid DESC LIMIT 1), candidates AS MATERIALIZED (SELECT * FROM latest UNION ALL SELECT * FROM prior");
         }
-        PromptCacheWindow::RecentCalls => {
-            q.push("events INDEXED BY idx_events_session_topic WHERE topic='chat/assistant_call'");
-        }
-        PromptCacheWindow::Seed(id) => {
-            q.push("events INDEXED BY sqlite_autoindex_events_1 WHERE topic='chat/assistant_call' AND id=")
-                .push_bind(id.to_owned());
-        }
-        PromptCacheWindow::Lineage { from, .. } => {
-            q.push("events INDEXED BY idx_events_session_sequence WHERE rowid>=")
-                .push_bind(i64::try_from(from).unwrap_or(i64::MAX));
+        window => {
+            q.push("candidates AS MATERIALIZED (SELECT rowid AS sequence, CAST(")
+                .push(body)
+                .push(" AS BLOB) AS body FROM events INDEXED BY ");
+            match window {
+                PromptCacheWindow::Seed(id) => {
+                    q.push("sqlite_autoindex_events_1 WHERE id=")
+                        .push_bind(id.to_owned())
+                        .push(" AND session_id=")
+                        .push_bind(read.session_id.to_owned())
+                        .push(" AND type='agent_call' AND topic='chat/assistant_call'");
+                }
+                PromptCacheWindow::Lineage { from, root_turn_id } => {
+                    q.push(if root_turn_id.is_some() {
+                        "idx_events_session_root"
+                    } else {
+                        "idx_events_session_sequence"
+                    })
+                    .push(" WHERE session_id=")
+                    .push_bind(read.session_id.to_owned());
+                    if let Some(root) = root_turn_id {
+                        q.push(" AND root_turn_id=").push_bind(root.to_owned());
+                    }
+                    q.push(" AND rowid>=")
+                        .push_bind(i64::try_from(from).unwrap_or(i64::MAX))
+                        .push(" AND ")
+                        .push(RELEVANT);
+                }
+                PromptCacheWindow::MindEvidence {
+                    from,
+                    context_id,
+                    principal_id,
+                } => {
+                    q.push("idx_events_context_sequence WHERE context_id=").push_bind(context_id.to_owned())
+                        .push(" AND rowid>=").push_bind(i64::try_from(from).unwrap_or(i64::MAX))
+                        .push(" AND ((type='context_transaction' AND topic='chat/context_tx_committed' AND actor='Agent-Context')
+                        OR (type='agent_call' AND topic='chat/assistant_call' AND json_array_length(payload,'$.tool_calls')=1
+                            AND payload->>'$.tool_calls[0].function.name'='context_tx')
+                        OR (type='tool_output' AND topic='chat/tool_output' AND payload->>'tool_name'='context_tx'
+                            AND payload->>'tool_status'='success')) AND payload->>'principal_id'=")
+                        .push_bind(principal_id.to_owned());
+                }
+                PromptCacheWindow::CallPointers { .. } => unreachable!(),
+            }
+            q.push(" AND rowid<=")
+                .push_bind(through)
+                .push(" ORDER BY rowid LIMIT ")
+                .push_bind(read.fetch_rows());
         }
     }
-    q.push(" AND session_id=")
-        .push_bind(read.session_id.to_owned());
-    q.push(" AND rowid<=")
-        .push_bind(i64::try_from(read.through).unwrap_or(i64::MAX));
-    q.push(match read.window {
-        PromptCacheWindow::RecentCalls => " ORDER BY rowid DESC",
-        PromptCacheWindow::Lineage { .. } | PromptCacheWindow::MindEvidence { .. } => {
-            " ORDER BY rowid"
-        }
-        PromptCacheWindow::Seed(_) => "",
-    });
     finish(q, read, "c.body", "events AS e ON e.rowid=c.sequence ")
 }
 
-pub(super) fn postgres_query(
-    read: PromptCacheRead<'_>,
-) -> sqlx::QueryBuilder<'static, sqlx::Postgres> {
-    let mut q = sqlx::QueryBuilder::new(
-        "WITH RECURSIVE candidates AS MATERIALIZED (SELECT sequence, CASE WHEN ",
-    );
-    if let PromptCacheWindow::MindEvidence { principal_id, .. } = read.window {
-        q.push("payload->>'principal_id'=").push_bind(principal_id.to_owned())
-            .push(" AND ((type='context_transaction' AND topic='chat/context_tx_committed' AND actor='Agent-Context')
-            OR (type='agent_call' AND topic='chat/assistant_call' AND
-                CASE WHEN jsonb_typeof(payload->'tool_calls')='array' THEN jsonb_array_length(payload->'tool_calls')=1 ELSE false END
-                AND payload#>>'{tool_calls,0,function,name}'='context_tx')
-            OR (type='tool_output' AND topic='chat/tool_output' AND payload->>'tool_name'='context_tx'
-                AND payload->>'tool_status'='success'))");
-    } else {
-        q.push(RELEVANT);
-    }
-    if let Some(snapshot) = read.visibility_snapshot {
+fn visible(q: &mut sqlx::QueryBuilder<'static, sqlx::Postgres>, snapshot: Option<&str>) {
+    if let Some(snapshot) = snapshot {
         q.push(" AND ")
             .push(PG_VISIBLE)
             .push_bind(snapshot.to_owned())
             .push(" AS pg_snapshot))");
     }
-    if let PromptCacheWindow::Lineage {
-        root_turn_id: Some(root),
-        ..
-    } = read.window
-    {
-        q.push(" AND root_turn_id = ").push_bind(root.to_owned());
-    }
-    q.push(" THEN convert_to(")
-        .push(projection(read.window, true))
-        .push(",'UTF8') END AS body FROM events WHERE ");
+}
+
+pub(super) fn postgres_query(
+    read: PromptCacheRead<'_>,
+) -> sqlx::QueryBuilder<'static, sqlx::Postgres> {
+    let mut q = sqlx::QueryBuilder::new("WITH RECURSIVE ");
     let through = i64::try_from(read.through).unwrap_or(i64::MAX);
+    let body = projection(read.window, true);
     let session = read.session_id;
-    // Closed range of the exact composite key. ORDER BY includes the leading
-    // columns so a dense Session cannot make the planner prefer a global scan
-    // for a sparse entry. The row cap is applied before any lineage filtering.
     match read.window {
-        PromptCacheWindow::MindEvidence {
-            from, context_id, ..
+        PromptCacheWindow::CallPointers {
+            root_turn_id,
+            version,
         } => {
-            q.push("(context_id,sequence)>=(")
-                .push_bind(context_id.to_owned())
-                .push(",")
-                .push_bind(i64::try_from(from).unwrap_or(i64::MAX))
-                .push(") AND (context_id,sequence)<=(")
-                .push_bind(context_id.to_owned())
-                .push(",")
-                .push_bind(through)
-                .push(") ORDER BY context_id,sequence");
-        }
-        PromptCacheWindow::RecentCalls => {
-            q.push("(session_id,topic,sequence)>=(")
+            q.push("latest AS MATERIALIZED (SELECT sequence,convert_to(")
+                .push(body)
+                .push(",'UTF8') AS body FROM events WHERE session_id=")
                 .push_bind(session.to_owned())
-                .push(",'chat/assistant_call',1) AND (session_id,topic,sequence)<=(")
-                .push_bind(session.to_owned())
-                .push(",'chat/assistant_call',")
-                .push_bind(through)
-                .push(") ORDER BY session_id,topic,sequence DESC");
-        }
-        PromptCacheWindow::Seed(id) => {
-            q.push("id=")
-                .push_bind(id.to_owned())
-                .push(" AND session_id=")
-                .push_bind(session.to_owned())
-                .push(" AND topic='chat/assistant_call' AND sequence<=")
+                .push(" AND topic='chat/assistant_call' AND type='agent_call' AND sequence<=")
                 .push_bind(through);
+            visible(&mut q, read.visibility_snapshot);
+            q.push(" ORDER BY session_id,topic,sequence DESC LIMIT 1), prior AS MATERIALIZED (SELECT sequence,convert_to(")
+                .push(body).push(",'UTF8') AS body FROM events WHERE session_id=").push_bind(session.to_owned())
+                .push(" AND root_turn_id=").push_bind(root_turn_id.to_owned())
+                .push(" AND sequence<(SELECT sequence FROM latest) AND type='agent_call' AND topic='chat/assistant_call'
+                    AND (payload#>>'{prompt_cache_transport_seed,version}'=").push_bind(version.to_string())
+                .push(" OR payload#>>'{prompt_cache_lineage_step,version}'=").push_bind(version.to_string()).push(")");
+            visible(&mut q, read.visibility_snapshot);
+            q.push(" ORDER BY session_id,root_turn_id,sequence DESC LIMIT 1), candidates AS MATERIALIZED (SELECT * FROM latest UNION ALL SELECT * FROM prior");
         }
-        PromptCacheWindow::Lineage { from, .. } => {
-            q.push("(session_id,sequence)>=(")
-                .push_bind(session.to_owned())
-                .push(",")
-                .push_bind(i64::try_from(from).unwrap_or(i64::MAX))
-                .push(") AND (session_id,sequence)<=(")
-                .push_bind(session.to_owned())
-                .push(",")
-                .push_bind(through)
-                .push(") ORDER BY session_id,sequence");
+        window => {
+            q.push("candidates AS MATERIALIZED (SELECT sequence,convert_to(")
+                .push(body)
+                .push(",'UTF8') AS body FROM ");
+            if matches!(window, PromptCacheWindow::MindEvidence { .. }) {
+                // Seek the closed Context interval first. Otherwise Postgres
+                // may plan a scan of every Event for the sparse JSON filter.
+                q.push("(SELECT sequence,context_id,session_id,root_turn_id,thread_id,type,topic,actor,payload,append_xid FROM events WHERE ");
+            } else {
+                q.push("events WHERE ");
+            }
+
+            let order = match window {
+                PromptCacheWindow::Seed(id) => {
+                    q.push("id=")
+                        .push_bind(id.to_owned())
+                        .push(" AND session_id=")
+                        .push_bind(session.to_owned())
+                        .push(
+                            " AND type='agent_call' AND topic='chat/assistant_call' AND sequence<=",
+                        )
+                        .push_bind(through);
+                    ""
+                }
+                PromptCacheWindow::Lineage { from, root_turn_id } => {
+                    let from = i64::try_from(from).unwrap_or(i64::MAX);
+                    if let Some(root) = root_turn_id {
+                        q.push("session_id=")
+                            .push_bind(session.to_owned())
+                            .push(" AND root_turn_id=")
+                            .push_bind(root.to_owned())
+                            .push(" AND sequence>=")
+                            .push_bind(from)
+                            .push(" AND sequence<=")
+                            .push_bind(through);
+                    } else {
+                        q.push("(session_id,sequence)>=(")
+                            .push_bind(session.to_owned())
+                            .push(",")
+                            .push_bind(from)
+                            .push(") AND (session_id,sequence)<=(")
+                            .push_bind(session.to_owned())
+                            .push(",")
+                            .push_bind(through)
+                            .push(")");
+                    }
+                    q.push(" AND ").push(RELEVANT);
+                    if root_turn_id.is_some() {
+                        " ORDER BY session_id,root_turn_id,sequence"
+                    } else {
+                        " ORDER BY session_id,sequence"
+                    }
+                }
+                PromptCacheWindow::MindEvidence {
+                    from,
+                    context_id,
+                    principal_id,
+                } => {
+                    q.push("(context_id,sequence)>=(").push_bind(context_id.to_owned()).push(",").push_bind(i64::try_from(from).unwrap_or(i64::MAX))
+                        .push(") AND (context_id,sequence)<=(").push_bind(context_id.to_owned()).push(",").push_bind(through)
+                        .push(") ORDER BY context_id,sequence OFFSET 0) AS scoped WHERE ((type='context_transaction' AND topic='chat/context_tx_committed' AND actor='Agent-Context')
+                        OR (type='agent_call' AND topic='chat/assistant_call' AND CASE WHEN jsonb_typeof(payload->'tool_calls')='array' THEN jsonb_array_length(payload->'tool_calls')=1 ELSE false END
+                            AND payload#>>'{tool_calls,0,function,name}'='context_tx')
+                        OR (type='tool_output' AND topic='chat/tool_output' AND payload->>'tool_name'='context_tx'
+                            AND payload->>'tool_status'='success')) AND payload->>'principal_id'=")
+                        .push_bind(principal_id.to_owned());
+                    " ORDER BY context_id,sequence"
+                }
+                PromptCacheWindow::CallPointers { .. } => unreachable!(),
+            };
+            visible(&mut q, read.visibility_snapshot);
+            q.push(order).push(" LIMIT ").push_bind(read.fetch_rows());
         }
     }
-    // An exact unique-key read for each bounded Event; do not allow a
-    // many-row join plan to turn a cache budget into a table scan.
     finish(q, read, "c.body", "LATERAL (SELECT id,timestamp,actor,type,topic FROM events WHERE sequence=c.sequence LIMIT 1) e ON TRUE ")
+}
+
+impl PromptCacheRead<'_> {
+    fn fetch_rows(self) -> i64 {
+        // Each projection is a nonempty JSON object. A read that exactly
+        // exhausts its budget must still check whether another record exists.
+        self.max_bytes.clamp(1, FETCH_ROWS) as i64
+    }
 }
 
 fn finish<DB: sqlx::Database>(
@@ -262,23 +319,9 @@ fn finish<DB: sqlx::Database>(
 where
     i64: sqlx::Type<DB> + sqlx::Encode<'static, DB>,
 {
-    let (limit, overflows) = match read.window {
-        PromptCacheWindow::RecentCalls => (RECENT_CALLS, false),
-        PromptCacheWindow::Seed(_) => (1, false),
-        PromptCacheWindow::Lineage { .. } | PromptCacheWindow::MindEvidence { .. } => {
-            (LINEAGE_ROWS, true)
-        }
-    };
-    // Completeness is checked over the *projected* range. The request budget
-    // and physical row guard bound reconstruction. CHUNK_BYTES only frames
-    // transport; a large base or step is never truncated at a chunk boundary.
-    q.push(" LIMIT ").push_bind(limit)
-        .push("), sized AS MATERIALIZED (SELECT sequence, CAST(length(body) AS BIGINT) AS bytes FROM candidates), \
-            bounds AS MATERIALIZED (SELECT CASE WHEN COALESCE(SUM(bytes),0)<=")
+    q.push("), sized AS MATERIALIZED (SELECT sequence, CAST(length(body) AS BIGINT) AS bytes FROM candidates), \
+        bounds AS MATERIALIZED (SELECT CASE WHEN COALESCE(SUM(bytes),0)<=")
         .push_bind(i64::try_from(read.max_bytes).unwrap_or(i64::MAX));
-    if overflows {
-        q.push(" AND COUNT(*)<").push_bind(limit);
-    }
     q.push(
         " THEN 1 ELSE 0 END AS fits FROM sized), \
         parts(seq,pos,bytes) AS (SELECT sequence, CAST(0 AS BIGINT), bytes FROM sized \
@@ -309,6 +352,8 @@ where
 pub(super) struct Chunks {
     pub(super) events: Vec<crate::event::Event>,
     pending: Vec<u8>,
+    batch_bytes: usize,
+    batch_start: usize,
     sequence: Option<i64>,
 }
 
@@ -331,6 +376,10 @@ impl Chunks {
         {
             return Err("invalid cache fragment boundary".into());
         }
+        self.batch_bytes = self
+            .batch_bytes
+            .checked_add(slice.len())
+            .ok_or("cache read size overflow")?;
         self.pending.extend_from_slice(slice);
         if self.pending.len() as i64 != bytes {
             self.sequence = Some(sequence);
@@ -340,6 +389,41 @@ impl Chunks {
         let body = serde_json::from_slice(&self.pending)?;
         self.pending.clear();
         Ok(Some(body))
+    }
+
+    // Advance only past a fully decoded, ordered batch. The original upper
+    // frontier and (for Postgres) transaction snapshot never change.
+    pub(super) fn advance(&mut self, read: &mut PromptCacheRead<'_>) -> Result<bool, &'static str> {
+        if !self.pending.is_empty() {
+            return Err("incomplete cache record");
+        }
+        let full = self.events.len() - self.batch_start == read.fetch_rows() as usize;
+        self.batch_start = self.events.len();
+        read.max_bytes = read
+            .max_bytes
+            .checked_sub(std::mem::take(&mut self.batch_bytes))
+            .ok_or("cache projection exceeded budget")?;
+        if !full {
+            return Ok(false);
+        }
+        let from = match &mut read.window {
+            PromptCacheWindow::Lineage { from, .. }
+            | PromptCacheWindow::MindEvidence { from, .. } => from,
+            _ => return Ok(false),
+        };
+        let last = self
+            .events
+            .last()
+            .and_then(|e| e.sequence)
+            .ok_or("missing cache cursor")?;
+        if last < *from || last > read.through {
+            return Err("invalid cache cursor");
+        }
+        if last == read.through {
+            return Ok(false);
+        }
+        *from = last + 1;
+        Ok(true)
     }
 
     pub(super) fn finish(self) -> Option<Vec<crate::event::Event>> {

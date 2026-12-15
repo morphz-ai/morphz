@@ -520,7 +520,6 @@ pub(in crate::orchestrator::orchestrator) fn validate_schedule_tx_response(
 
 pub(in crate::orchestrator::orchestrator) const PROMPT_CACHE_TRANSPORT_SEED_VERSION: u8 = 6;
 pub(in crate::orchestrator::orchestrator) const STRUCTURED_CONTEXT_DELTA_VERSION: u8 = 4;
-pub(super) const MAX_DELTA_BLOCKS: usize = 128;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -685,11 +684,9 @@ impl ToolContinuationEnvelope {
         request
     }
 
-    /// Never replace a native tool batch with a partial or oversized seed.
+    /// Verify the entire batch. Admission measures the actual model encoding.
     pub(super) fn fits_delta_seed(&self) -> bool {
-        if self.structured_deltas.len() > MAX_DELTA_BLOCKS
-            || self.structured_deltas.len() != self.delivered_output_ids.len()
-        {
+        if self.structured_deltas.len() != self.delivered_output_ids.len() {
             return false;
         }
         if self

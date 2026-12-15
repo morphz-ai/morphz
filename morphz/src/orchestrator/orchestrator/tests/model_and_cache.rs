@@ -1553,9 +1553,9 @@ fn receipt_delta_measurement_is_an_adoption_gate_not_only_accounting() {
 }
 
 #[test]
-fn structured_delta_seed_accepts_only_complete_bounded_tool_batches() {
+fn structured_delta_seed_checks_every_output_even_beyond_the_former_block_cutoff() {
     let mut batch = ToolContinuationEnvelope::default();
-    for index in 0..=MAX_DELTA_BLOCKS {
+    for index in 0..300 {
         assert!(batch.fits_delta_seed());
         let output = format!("out-{index}");
         batch.delivered_output_ids.insert(output.clone());
@@ -1569,8 +1569,9 @@ fn structured_delta_seed_accepts_only_complete_bounded_tool_batches() {
             text: String::new(),
         });
     }
-    assert!(!batch.fits_delta_seed());
+    assert!(batch.fits_delta_seed());
     let extra = batch.structured_deltas.pop().unwrap();
+    assert!(!batch.fits_delta_seed());
     batch.delivered_output_ids.remove(&extra.observation_id);
     assert!(batch.fits_delta_seed());
     batch.structured_deltas[1] = batch.structured_deltas[0].clone();
@@ -3393,6 +3394,59 @@ fn session_directory_structural_fingerprint_ignores_active_session_activity_but_
         fp1,
         session_directory_structural_fingerprint(&[active_moved, sibling_moved], "sess-active")
     );
+}
+
+#[test]
+fn additive_mind_uses_visible_rows_and_contiguous_versions_not_block_count() {
+    let view = |version: u64, frames: &str| Message {
+        role: "user".into(),
+        content: format!(
+            "Context:\n(context (inbox) (observation-state) (mind {frames}) \
+             (kernel (version {version})) (evaluation-environment) (evaluate))"
+        ),
+        name: None,
+        tool_calls: None,
+        tool_call_id: None,
+    };
+    let frames: String = (1..=150)
+        .map(|v| {
+            format!(
+        "(frame (id f{v}) (revision 1) (created-version {v}) (updated-version {v}) (body fact))"
+    )
+        })
+        .collect();
+    let base = view(0, "");
+    let project = |v| {
+        current_evaluation_forms(
+            &base,
+            &view(v, &frames),
+            "Context:",
+            Some(0),
+            Some((0, v)),
+            None,
+        )
+    };
+    let plan = project(150).unwrap().mind;
+    let mut receipts = Vec::new();
+    for v in 1..=150 {
+        let body = json!({
+            "status":"committed", "transaction_id":format!("tx-{v}"),
+            "before_version":v-1, "after_version":v,
+            "changes":[{"operation":"create","target":format!("f{v}"),"detail":null}],
+            "token_effect":{"accounting":"test","scope":"test","estimated_before":50,
+                "estimated_after":60,"estimated_immediate_relief":0,"estimated_eventual_relief":0}
+        });
+        let mut event = Event::new(
+            format!("output-{v}"),"Runtime".into(),TYPE_TOOL_OUTPUT.into(),"chat/tool_output".into(),
+            json!({"tool_name":"context_tx","text":body.to_string(),"attempt_id":"attempt","tool_call_id":format!("c{v}")}).as_object().unwrap().clone(),
+        );
+        event.sequence = Some(v);
+        receipts.push(event);
+    }
+    assert_eq!(plan.verify(&receipts, &[]).unwrap().blocks.len(), 150);
+    receipts.remove(130);
+    assert!(plan.verify(&receipts, &[]).is_none());
+    assert!(project(u64::MAX).is_none());
 }
 
 #[test]

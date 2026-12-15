@@ -2076,7 +2076,10 @@ impl Orchestrator {
 
         let Some(recent_calls) = self
             .store
-            .read_prompt_cache_events(req.cache_read(PromptCacheWindow::RecentCalls))
+            .read_prompt_cache_events(req.cache_read(PromptCacheWindow::CallPointers {
+                root_turn_id: req.root_turn_id,
+                version: PROMPT_CACHE_TRANSPORT_SEED_VERSION,
+            }))
             .await?
         else {
             return Ok(DeltaLookup::Start(DeltaReason::DirectoryUnavailable));
@@ -2210,14 +2213,14 @@ impl Orchestrator {
             .iter()
             .map(|obs| (obs.id.as_str(), obs))
             .collect::<HashMap<_, _>>();
-        if seed.initial_deltas.len() >= MAX_DELTA_BLOCKS
-            || seed.initial_deltas.iter().any(|delta| {
-                delta.kind != PromptCacheDeltaKind::ToolOutput
-                    || !delta.is_valid_cached_form()
-                    || !observations.contains_key(delta.observation_id.as_str())
-                    || req.retired_observation_ids.contains(&delta.observation_id)
-            })
-        {
+        // Storage bounds the encoded history by bytes. Only the final, measured
+        // request can tell how much of it will be sent after state folding.
+        if seed.initial_deltas.iter().any(|delta| {
+            delta.kind != PromptCacheDeltaKind::ToolOutput
+                || !delta.is_valid_cached_form()
+                || !observations.contains_key(delta.observation_id.as_str())
+                || req.retired_observation_ids.contains(&delta.observation_id)
+        }) {
             return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
         }
         let mut deltas = active_prompt_cache_seed_deltas(&seed, req.retired_observation_ids);
@@ -2260,9 +2263,6 @@ impl Orchestrator {
             }
             if step.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION {
                 return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
-            }
-            if deltas.len().saturating_add(step.appended_deltas.len()) >= MAX_DELTA_BLOCKS {
-                return Ok(DeltaLookup::Start(DeltaReason::BlockLimit));
             }
             for delta in step.appended_deltas {
                 if delta.kind == PromptCacheDeltaKind::MindAppend {
@@ -2507,15 +2507,6 @@ impl Orchestrator {
         }
         pending.sort_by_key(|item| item.source_sequence());
         pending.dedup_by(|right, left| right.observation_id() == left.observation_id());
-        // Every reused segment also needs a final current-evaluation block.
-        if deltas
-            .len()
-            .saturating_add(pending.len())
-            .saturating_add(verified.blocks.len() - represented_versions)
-            >= MAX_DELTA_BLOCKS
-        {
-            return Ok(DeltaLookup::Start(DeltaReason::BlockLimit));
-        }
         let mut new_deltas = Vec::with_capacity(pending.len());
         for item in pending {
             let delta = match item {

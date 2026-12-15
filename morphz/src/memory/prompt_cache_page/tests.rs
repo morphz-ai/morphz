@@ -21,11 +21,11 @@ async fn sqlite_prompt_cache_resolves_seed_outside_large_recent_tail() {
     let store = SqliteStore::new(dir.path().join("large.db").to_str().unwrap())
         .await
         .unwrap();
-    // 32 recent calls carry >12 MiB between them, but the latest step
-    // points to a single eligible seed that is not in that directory.
+    // A sibling produces 32 more calls carrying >12 MiB in total. Seek the
+    // original root directly, projecting only pointers, then fetch its Seed.
     sqlx::raw_sql("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<33)
         INSERT INTO events(rowid,id,session_id,root_turn_id,type,topic,timestamp,actor,payload)
-        SELECT i,'call-'||i,'sparse','root','agent_call','chat/assistant_call','2026-01-01T00:00:00Z','test',
+        SELECT i,'call-'||i,'sparse',CASE WHEN i=1 THEN 'root' ELSE 'peer' END,'agent_call','chat/assistant_call','2026-01-01T00:00:00Z','test',
         CASE WHEN i=33 THEN json_object('session_id','sparse','prompt_cache_lineage_step',
             json_object('version',4,'seed_event_id','call-1','seed_event_sequence',1,'appended_deltas',json_array()))
         ELSE json_object('session_id','sparse','prompt_cache_transport_seed',
@@ -37,8 +37,8 @@ async fn sqlite_prompt_cache_resolves_seed_outside_large_recent_tail() {
         ..windows()[0]
     };
     let tail = store.read_prompt_cache_events(read).await.unwrap().unwrap();
-    assert_eq!(tail.len(), 32);
-    assert_eq!(tail[0].sequence, Some(2));
+    assert_eq!(tail.len(), 2);
+    assert_eq!(tail[0].sequence, Some(1));
     assert!(serde_json::to_vec(&tail).unwrap().len() < 16 * 1024);
     let latest = tail.last().unwrap();
     let id = latest.payload["seed_event_id"].as_str().unwrap();
@@ -66,7 +66,7 @@ async fn sqlite_prompt_cache_resolves_seed_outside_large_recent_tail() {
         .read_prompt_cache_events(PromptCacheRead {
             window: PromptCacheWindow::Lineage {
                 from: 1,
-                root_turn_id: Some("root"),
+                root_turn_id: None,
             },
             ..read
         })
@@ -83,13 +83,70 @@ async fn sqlite_prompt_cache_resolves_seed_outside_large_recent_tail() {
     );
 }
 
+#[tokio::test]
+async fn sqlite_cache_reads_across_batches_only_with_complete_evidence() {
+    use crate::memory::{sqlite::SqliteStore, EventStore};
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::new(dir.path().join("chain.db").to_str().unwrap())
+        .await
+        .unwrap();
+    let n = 2 * FETCH_ROWS as u64;
+    // A chain may end exactly on a transfer boundary. A newer, visible
+    // result on a later page must never be silently dropped for lack of room.
+    sqlx::query("WITH RECURSIVE nums(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM nums WHERE i<=?)
+        INSERT INTO events(rowid,id,session_id,context_id,root_turn_id,type,topic,timestamp,actor,payload)
+        SELECT i,'call-'||i,'large','shared','root','agent_call','chat/assistant_call',
+        '2026-01-01T00:00:00Z','test',json_object('principal_id','owner','tool_calls',
+        json_array(json_object('id','proof-id','function',json_object('name','context_tx')))) FROM nums")
+        .bind(n as i64).execute(store.pool()).await.unwrap();
+    for window in [windows()[2].window, proof_window(1).window] {
+        let mut read = PromptCacheRead {
+            session_id: "large",
+            through: n,
+            max_bytes: CHUNK_BYTES as usize,
+            window,
+            ..windows()[0]
+        };
+        if let PromptCacheWindow::Lineage { from, .. } = &mut read.window {
+            *from = 1;
+        }
+        let rows = sqlite_query(read)
+            .build()
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+        let size = rows[0].get::<i64, _>("bytes") as usize;
+        read.max_bytes = size * n as usize;
+        let events = store.read_prompt_cache_events(read).await.unwrap().unwrap();
+        assert!(events.iter().map(|e| e.sequence.unwrap()).eq(1..=n));
+        read.through = n + 1;
+        assert!(store
+            .read_prompt_cache_events(read)
+            .await
+            .unwrap()
+            .is_none());
+        read.max_bytes += size;
+        let events = store.read_prompt_cache_events(read).await.unwrap().unwrap();
+        assert!(events.iter().map(|e| e.sequence.unwrap()).eq(1..=n + 1));
+        read.max_bytes -= 1;
+        assert!(store
+            .read_prompt_cache_events(read)
+            .await
+            .unwrap()
+            .is_none());
+    }
+}
+
 fn windows() -> [PromptCacheRead<'static>; 6] {
     let read = PromptCacheRead {
         session_id: "sparse",
         max_bytes: 2 * CHUNK_BYTES as usize,
         through: 26000,
         visibility_snapshot: None,
-        window: PromptCacheWindow::RecentCalls,
+        window: PromptCacheWindow::CallPointers {
+            root_turn_id: "root",
+            version: 4,
+        },
     };
     [
         read,
@@ -135,10 +192,10 @@ fn expect() -> [Vec<(i64, Option<i64>)>; 6] {
     [
         vec![(1, Some(2)), (1, Some(26000))],
         vec![(1, Some(2))],
-        vec![(0, None)],
+        vec![(1, None)],
         vec![(1, Some(26000))],
         vec![(1, Some(25994))],
-        vec![(0, None)],
+        vec![(1, Some(25994))],
     ]
 }
 
@@ -149,6 +206,7 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
         type TEXT,topic TEXT,timestamp TEXT,actor TEXT,payload TEXT);
         CREATE INDEX idx_events_session_sequence ON events(session_id);
         CREATE INDEX idx_events_session_topic ON events(session_id,topic);
+        CREATE INDEX idx_events_session_root ON events(session_id,root_turn_id);
         WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n<26000)
         INSERT INTO events SELECT 'event-'||n,CASE WHEN n IN (2,26000) THEN 'sparse' ELSE 'large' END,
         CASE WHEN n IN (2,26000) THEN 'root' ELSE 'wrong-root' END,
@@ -158,6 +216,7 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
         ALTER TABLE events ADD COLUMN context_id TEXT DEFAULT 'shared';
         ALTER TABLE events ADD COLUMN thread_id TEXT DEFAULT 'peer';
         CREATE INDEX idx_events_context_sequence ON events(context_id);
+        UPDATE events SET payload=json_object('prompt_cache_transport_seed',json_object('version',4)) WHERE rowid=2;
         UPDATE events SET type='agent_call', topic='chat/assistant_call',
         context_id=CASE WHEN rowid=25996 THEN 'other' ELSE 'shared' END,
         payload=json_object('principal_id',CASE WHEN rowid=25995 THEN 'other' ELSE 'owner' END,
@@ -169,7 +228,7 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
     for ((read, rows), index) in windows().into_iter().zip(expect()).zip([
         "idx_events_session_topic (session_id=? AND topic=? AND rowid<?)",
         "sqlite_autoindex_events_1 (id=?)",
-        "idx_events_session_sequence (session_id=? AND rowid>? AND rowid<?)",
+        "idx_events_session_root (session_id=? AND root_turn_id=? AND rowid>? AND rowid<?)",
         "idx_events_session_sequence (session_id=? AND rowid>? AND rowid<?)",
         "idx_events_context_sequence (context_id=? AND rowid>? AND rowid<?)",
         "idx_events_context_sequence (context_id=? AND rowid>? AND rowid<?)",
@@ -309,6 +368,7 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         append_xid xid8 NOT NULL DEFAULT pg_current_xact_id());
         CREATE INDEX idx_pg_events_session_sequence ON events(session_id,sequence);
         CREATE INDEX idx_pg_events_session_topic_sequence ON events(session_id,topic,sequence DESC);
+        CREATE INDEX idx_pg_events_session_root_sequence ON events(session_id,root_turn_id,sequence DESC);
         INSERT INTO events(id,session_id,root_turn_id,type,topic,timestamp,actor,payload)
         SELECT 'event-'||n,CASE WHEN n IN (2,26000) THEN 'sparse' ELSE 'large' END,
         CASE WHEN n IN (2,26000) THEN 'root' ELSE 'wrong-root' END,
@@ -318,6 +378,7 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         ALTER TABLE events ADD COLUMN context_id TEXT DEFAULT 'shared';
         ALTER TABLE events ADD COLUMN thread_id TEXT DEFAULT 'peer';
         CREATE INDEX idx_pg_events_context_sequence ON events(context_id,sequence);
+        UPDATE events SET payload=jsonb_build_object('prompt_cache_transport_seed',jsonb_build_object('version',4)) WHERE sequence=2;
         UPDATE events SET type='agent_call', topic='chat/assistant_call',
         context_id=CASE WHEN sequence=25996 THEN 'other' ELSE 'shared' END,
         payload=jsonb_build_object('principal_id',CASE WHEN sequence=25995 THEN 'other' ELSE 'owner' END,
@@ -330,7 +391,7 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
     for ((read, rows), index) in windows().into_iter().zip(expect()).zip([
         "idx_pg_events_session_topic_sequence",
         "events_id_key",
-        "idx_pg_events_session_sequence",
+        "idx_pg_events_session_root_sequence",
         "idx_pg_events_session_sequence",
         "idx_pg_events_context_sequence",
         "idx_pg_events_context_sequence",
