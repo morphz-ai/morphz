@@ -489,6 +489,7 @@ impl CognitiveEvaluationTransport for SdkEvaluationTransport {
             .send_message(
                 &self.principal,
                 SendMessageCommand {
+                    initial_posture: None,
                     write_roots: Vec::new(),
                     response_annotations: None,
                     input_destination: None,

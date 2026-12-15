@@ -1,5 +1,26 @@
 # Morphz TypeScript SDK
 
+## Starting a turn in Chat or Work
+
+Ordinary text can omit the preference. When the application already knows it
+must act, it can skip a preliminary Chat inference.
+
+```ts
+await client.sendMessage(principal, sessionId, "List my open tasks.", messageId, {
+  initial_posture: "work",
+});
+```
+
+Use `"chat"` to start with conversation when the input and required reply
+allow it. A turn can upgrade in place. Neither choice changes access, approval,
+the execution environment, or Session defaults. A directed supplement inherits
+its thread. Reuse the same preference when retrying a message ID.
+
+An explicit choice checks `sessionIoCapabilities(principal).initial_postures`
+on the authenticated Runtime before sending. Omission skips that probe.
+For typed Session IO send `activation.initial_posture` in the request envelope.
+See the [request contract](../../docs/architecture/morph_to_work.md).
+
 ## Demand-driven pages
 
 `listSessions(principal, options)` and `sessionEvents(principal, sessionId, options)`

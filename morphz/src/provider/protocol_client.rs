@@ -1619,6 +1619,13 @@ impl Client for ProtocolClient {
         strategy == PromptCacheStrategy::Delta
     }
 
+    fn tool_projection_models(&self, requested_model: &str) -> Vec<crate::llm::ProjectionModel> {
+        vec![crate::llm::ProjectionModel {
+            protocol: self.protocol_for_model(requested_model),
+            model: requested_model.to_owned(),
+        }]
+    }
+
     fn separates_delta_state(&self, requested_model: &str) -> bool {
         self.protocol_for_model(requested_model) == ModelProtocol::OpenaiResponses
             && self.prefers_structured_delta_cache_transport(Some(requested_model))

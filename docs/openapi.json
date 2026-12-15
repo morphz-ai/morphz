@@ -857,6 +857,14 @@
         ],
         "type": "object"
       },
+      "InitialPosture": {
+        "description": "Starting preference for a new evaluation. Never grants tool access.",
+        "enum": [
+          "chat",
+          "work"
+        ],
+        "type": "string"
+      },
       "InitialSessionEvaluation": {
         "additionalProperties": false,
         "description": "Initial Session defaults, committed with its first Principal binding. These are not per-Thread overrides or an instruction to update an existing Session when a creation receipt is retried.",
@@ -1795,6 +1803,10 @@
             "default": null,
             "nullable": true
           },
+          "initial_posture": {
+            "$ref": "#/components/schemas/InitialPosture",
+            "nullable": true
+          },
           "input_destination": {
             "$ref": "#/components/schemas/InputDestination",
             "default": null,
@@ -2067,6 +2079,10 @@
           },
           "harness": {
             "$ref": "#/components/schemas/ExactHarnessRef",
+            "nullable": true
+          },
+          "initial_posture": {
+            "$ref": "#/components/schemas/InitialPosture",
             "nullable": true
           },
           "input_context": {

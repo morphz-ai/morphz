@@ -361,7 +361,7 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_chat_system_pr
                     sexpr_pair("reply", "answer directly in ordinary UTF-8 text; bare (eval ...)/(infer ...) in text is inert data"),
                     sexpr_pair("maintain", "use context_tx in chat for durable changes or pressure. Use recall only for missing evidence"),
                     sexpr_pair("no-reply", "call no_reply alone with mode=silent or finite mode=wait"),
-                    sexpr_pair("morph", "call morph(to=\"work\", reason=...) alone for resource reads, code/shell, skills, delegation, or Objectives/Schedules; switch in place without replying"),
+                    sexpr_pair("morph", "call morph(to=\"work\", reason=...) alone to check external facts, read files, inspect or change app objects (tasks, books), use a browser or computer, run code, delegate, use skills or schedule. Switch in place without replying. Never claim execution without a receipt"),
                 ],
             ),
             sexpr_node(
@@ -787,6 +787,36 @@ pub(in crate::orchestrator::orchestrator) struct EvaluationContextOverlay<'a> {
     pub(in crate::orchestrator::orchestrator) posture: SessionPosture,
 }
 
+fn default_chat_definition(entry: &SExpr) -> bool {
+    // Match Data::expression's typed object entries, never arbitrary subtrees.
+    fn field<'a>(expr: &'a SExpr, key: &str) -> Option<&'a SExpr> {
+        let SExpr::List(items) = expr else {
+            return None;
+        };
+        items.iter().skip(1).find_map(|e| {
+            let SExpr::List(parts) = e else { return None };
+            let [SExpr::Atom(tag), SExpr::List(name), value] = parts.as_slice() else {
+                return None;
+            };
+            (tag == "entry"
+                && matches!(name.as_slice(),
+                [SExpr::Atom(t),SExpr::Atom(s)] if t=="string" && s==key))
+            .then_some(value)
+        })
+    }
+    let id = entry
+        .get_path(&["object"])
+        .and_then(|v| field(v, "format"))
+        .and_then(|f| field(f, "id"))
+        .or_else(|| entry.get_path(&["format", "id"]));
+    match id {
+        Some(SExpr::Atom(name)) => name == "morphz.chat",
+        Some(SExpr::List(items)) => matches!(items.as_slice(),
+            [SExpr::Atom(key), SExpr::Atom(name)] if key == "string" && name == "morphz.chat"),
+        None => false,
+    }
+}
+
 /// Compose request-local policy into Context Encoding without mutating the
 /// stable System Prompt. The immutable Harness profile is placed immediately
 /// after `protocol`; request-local bindings and directives are placed in the
@@ -874,22 +904,17 @@ pub(in crate::orchestrator::orchestrator) fn compose_context_sexpr(
                 }
             });
         }
-        if let SExpr::List(root_items) = &mut composed {
-            root_items.retain(|item| {
-                let SExpr::List(values) = item else {
-                    return true;
-                };
-                if !matches!(
-                    values.first(),
-                    Some(SExpr::Atom(name)) if name == "application-format-definitions"
-                ) {
+        // Inspect the binding itself. A custom schema may mention morphz.chat
+        // in a description, a value, or its reply contract.
+        if let SExpr::List(items) = &mut composed {
+            items.retain_mut(|section| {
+                let SExpr::List(values) = section else { return true };
+                if !matches!(values.first(), Some(SExpr::Atom(s)) if s == "application-format-definitions")
+                {
                     return true;
                 }
-                // Retain custom non-chat format schemas; omit default morphz.chat-only entries.
-                values.iter().skip(1).any(|entry| {
-                    let text = entry.to_string();
-                    !text.contains("\"morphz.chat\"") && !text.contains("morphz.chat")
-                })
+                values.retain(|e| !default_chat_definition(e));
+                values.len() > 1
             });
         }
     }

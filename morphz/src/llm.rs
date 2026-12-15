@@ -679,6 +679,15 @@ pub struct FunctionCall {
     pub arguments: String,
 }
 
+/// Physical model and wire format only. Routes with more than one
+/// destination must agree on a tool projection before account selection.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectionModel {
+    pub protocol: crate::config::ModelProtocol,
+    pub model: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDefinition {
     pub name: String,
@@ -1166,6 +1175,11 @@ pub trait Client: Send + Sync {
         host: crate::model_input::ModelInputUsage,
     ) -> Result<crate::model_input::ModelInputUsage, crate::model_input::ModelInputError> {
         Ok(host)
+    }
+
+    /// An unknown route retains the complete tool contract.
+    fn tool_projection_models(&self, _requested_model: &str) -> Vec<ProjectionModel> {
+        Vec::new()
     }
 
     /// Whether this logical route opts into the bounded

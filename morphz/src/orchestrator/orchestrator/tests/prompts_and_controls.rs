@@ -2815,6 +2815,20 @@ fn chat_posture_prompt_and_protocol_preserve_memory_contracts_and_morph_primitiv
     }
     assert!(!chat_context.contains("(session-working-set"));
     assert!(!chat_context.contains("(application-format-definitions"));
+    let custom = base_context.replace(
+        "(format (id \"morphz.chat\"))",
+        "(format (id \"notes\")) (description \"morphz.chat\")",
+    );
+    let custom_chat = compose_context_encoding(
+        &custom,
+        EvaluationContextOverlay {
+            omit_language_card: true,
+            posture: SessionPosture::Chat,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(custom_chat.contains("(application-format-definitions"));
     assert!(work_context.contains("(objective-contract"));
     assert!(work_context.contains("(execution-targets"));
     assert!(work_context.contains("(thread-scheduler"));

@@ -484,3 +484,39 @@ test("attachment staging keeps binary bytes out of JSON and preserves draft iden
   assert.equal(uploadHeaders.get("x-morphz-principal"), "site-user-42");
   assert.match(calls[2].url, /client_message_id=message-1/);
 });
+
+test("explicit starting posture requires support, is scoped to one send, and never overrides a supplement", async () => {
+  const posted: unknown[] = [];
+  let supports = false;
+  const client = new MorphzClient({
+    baseUrl: "https://runtime.example",
+    fetch: async (url, init) => {
+      if (String(url).endsWith("/api/session-io/capabilities"))
+        return Response.json({
+          enabled: true,
+          initial_postures: supports ? ["chat", "work"] : [],
+        });
+      posted.push(JSON.parse(String(init?.body)));
+      return Response.json({ accepted: true });
+    },
+  });
+  const principal = { id: "owner" };
+  const work = () =>
+    client.sendMessage(principal, "s", "go", "w", { initial_posture: "work" });
+  await assert.rejects(work, /initial_posture/);
+  await assert.rejects(
+    client.sendMessage(principal, "s", "go", "d", {
+      initial_posture: "chat",
+      input_destination: { kind: "thread", thread_id: "t", generation: 1 },
+    }),
+    /inherits/,
+  );
+  assert.deepEqual(posted, []);
+  supports = true;
+  await work();
+  await client.sendMessage(principal, "s", "hello", "c");
+  assert.deepEqual(posted, [
+    { text: "go", client_message_id: "w", initial_posture: "work" },
+    { text: "hello", client_message_id: "c" },
+  ]);
+});

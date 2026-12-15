@@ -367,6 +367,7 @@ impl MorphzSdk {
                     write_roots: command.write_roots,
                     interrupt_if_pending: None,
                     permission_mode: None,
+                    initial_posture: command.initial_posture,
                     response_annotations: command.response_annotations,
                     input_destination: command.input_destination,
                     requested_harness: command.harness,

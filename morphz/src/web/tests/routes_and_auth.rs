@@ -3307,6 +3307,7 @@ async fn trusted_gateway_requires_principal_and_fences_cross_identity_sessions()
         gateway_headers(Some("site-user-2")),
         Query(AuthQuery::default()),
         Json(SendMessageRequest {
+            initial_posture: None,
             write_roots: Vec::new(),
             response_annotations: None,
             input_destination: None,
@@ -3935,6 +3936,7 @@ async fn trusted_gateway_requires_principal_and_fences_cross_identity_sessions()
             ..Default::default()
         }),
         Json(SendMessageRequest {
+            initial_posture: None,
             write_roots: Vec::new(),
             response_annotations: None,
             input_destination: None,

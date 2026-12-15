@@ -958,6 +958,7 @@ pub(super) async fn handle_send_message(
             &principal,
             SendMessageCommand {
                 write_roots: request.write_roots,
+                initial_posture: request.initial_posture,
                 response_annotations: request.response_annotations,
                 input_destination: request.input_destination,
                 session_id,

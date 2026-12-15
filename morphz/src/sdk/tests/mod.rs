@@ -509,6 +509,7 @@ async fn typed_session_reference_is_authorized_and_persisted_by_stable_id() {
         .send_message(
             &principal("principal-reference"),
             SendMessageCommand {
+                initial_posture: None,
                 write_roots: Vec::new(),
                 response_annotations: None,
                 input_destination: None,
@@ -576,6 +577,7 @@ async fn typed_session_reference_is_authorized_and_persisted_by_stable_id() {
         .send_message(
             &principal("principal-private"),
             SendMessageCommand {
+                initial_posture: None,
                 write_roots: Vec::new(),
                 response_annotations: None,
                 input_destination: None,
@@ -610,6 +612,7 @@ async fn typed_session_reference_is_authorized_and_persisted_by_stable_id() {
         .send_message(
             &principal("principal-reference"),
             SendMessageCommand {
+                initial_posture: None,
                 write_roots: Vec::new(),
                 response_annotations: None,
                 input_destination: None,
@@ -653,6 +656,7 @@ async fn typed_session_reference_is_authorized_and_persisted_by_stable_id() {
         .send_message(
             &principal("principal-reference"),
             SendMessageCommand {
+                initial_posture: None,
                 write_roots: Vec::new(),
                 response_annotations: None,
                 input_destination: None,

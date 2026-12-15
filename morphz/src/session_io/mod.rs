@@ -342,6 +342,14 @@ pub struct ConditionalInterrupt {
     pub visible_reply: Option<VisibleReply>,
 }
 
+/// Starting preference for a new evaluation. Never grants tool access.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum InitialPosture {
+    Chat,
+    Work,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[schemars(rename = "SessionIoActivation")]
 #[serde(deny_unknown_fields)]
@@ -358,6 +366,8 @@ pub struct Activation {
     /// request bytes and resolves the configured default only at acceptance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_annotations: Option<crate::response_annotations::Protocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_posture: Option<crate::session_io::InitialPosture>,
     #[serde(default = "evaluate")]
     pub mode: String,
     pub dispatch_mode: Option<crate::memory::MessageDispatchMode>,
@@ -376,6 +386,7 @@ impl Default for Activation {
             interrupt_if_pending: None,
             permission_mode: None,
             response_annotations: None,
+            initial_posture: None,
             mode: evaluate(),
             dispatch_mode: None,
             model_alias: None,
@@ -598,7 +609,7 @@ impl Registry {
         json!({"experimental":false,"enabled":true,"io_versions":["1"],
             "stream_versions":["1"],"encodings":["json","utf8","resource"],"resources":true,"generic_json":self.allow_generic,
             "resource_inputs":["staged_attachment","event_attachment"],"typed_paging":true,"directed_input":true,"client_metadata":true,"lanes":true,"input_context":true,
-            "activation_modes":["evaluate"],"schema_keywords":schema::KEYWORDS,"schema_numeric_constants":"int64-or-uint64-only","limits":self.limits,
+            "activation_modes":["evaluate"],"initial_postures":["chat","work"],"schema_keywords":schema::KEYWORDS,"schema_numeric_constants":"int64-or-uint64-only","limits":self.limits,
             "formats":self.definitions.values().map(|definition| json!({"definition":definition,"schema_hash":definition.schema.as_ref().map(hash),"contract_hash":definition.contract.as_ref().map(hash)})).collect::<Vec<_>>()})
     }
     pub fn resolve(
@@ -756,6 +767,7 @@ impl Registry {
         if request.activation.input_destination.is_some()
             && (!request.activation.write_roots.is_empty()
                 || request.activation.model_alias.is_some()
+                || request.activation.initial_posture.is_some()
                 || request.activation.response_annotations.is_some()
                 || request.activation.reasoning_effort.is_some()
                 || request.activation.target_id.is_some()

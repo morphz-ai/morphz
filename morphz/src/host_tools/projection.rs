@@ -1,0 +1,310 @@
+//! Only the trusted manifest supplies this recipe. It is nested in definition
+//! so older ToolDefinition readers ignore it and see the full tool. Neither
+//! the recipe nor the transport ever becomes part of provider parameters.
+use super::*;
+use crate::llm::ProjectionModel;
+
+#[derive(Clone, Deserialize)]
+#[serde(try_from = "WireDefinition")]
+pub(super) struct HostDefinition {
+    pub full: ToolDefinition,
+    projected: Option<(Vec<ProjectionModel>, ToolDefinition)>,
+}
+
+impl HostDefinition {
+    pub(super) fn for_models(&self, candidates: &[ProjectionModel]) -> Option<&ToolDefinition> {
+        let (tested, view) = self.projected.as_ref()?;
+        (!candidates.is_empty() && candidates.iter().all(|m| tested.contains(m))).then_some(view)
+    }
+}
+
+impl std::ops::Deref for HostDefinition {
+    type Target = ToolDefinition;
+    fn deref(&self) -> &Self::Target {
+        &self.full
+    }
+}
+
+impl From<ToolDefinition> for HostDefinition {
+    fn from(full: ToolDefinition) -> Self {
+        Self {
+            full,
+            projected: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireDefinition {
+    name: String,
+    description: String,
+    parameters: Value,
+    model_projection: Option<Recipe>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recipe {
+    version: u32,
+    models: Vec<ProjectionModel>,
+    omit_properties: Vec<String>,
+    exclude_enum_values: BTreeMap<String, Vec<String>>,
+    discovery: Discovery,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Discovery {
+    property: String,
+    domains: Vec<String>,
+}
+
+impl TryFrom<WireDefinition> for HostDefinition {
+    type Error = &'static str;
+    fn try_from(wire: WireDefinition) -> Result<Self, Self::Error> {
+        let full = ToolDefinition {
+            name: wire.name,
+            description: wire.description,
+            parameters: wire.parameters,
+        };
+        let projected = wire
+            .model_projection
+            .map(|r| r.compile(&full))
+            .transpose()?;
+        Ok(Self { full, projected })
+    }
+}
+
+impl Recipe {
+    fn compile(
+        self,
+        full: &ToolDefinition,
+    ) -> Result<(Vec<ProjectionModel>, ToolDefinition), &'static str> {
+        // v1 supports object discriminators with independent optional fields.
+        // Fail registration on an incompatible recipe instead of silently
+        // losing an action or weakening root validation.
+        let mut view = full.clone();
+        let root = &mut view.parameters;
+        if self.version != 1
+            || self.models.is_empty()
+            || self.models.iter().any(|m| m.model.trim().is_empty())
+            || self.omit_properties.is_empty()
+            || self.omit_properties.len() != self.discovery.domains.len()
+            || self.discovery.domains.iter().any(|s| s.is_empty())
+            || self.discovery.domains.iter().collect::<HashSet<_>>().len()
+                != self.discovery.domains.len()
+            || self.exclude_enum_values.len() != 1
+            || root["type"] != "object"
+            || root["additionalProperties"] != false
+            || root.as_object().is_none_or(|o| {
+                o.keys().any(|k| {
+                    !matches!(
+                        k.as_str(),
+                        "type"
+                            | "properties"
+                            | "required"
+                            | "additionalProperties"
+                            | "$defs"
+                            | "$schema"
+                            | "description"
+                            | "title"
+                    )
+                })
+            })
+        {
+            return Err("unsupported discovery schema");
+        }
+        let required = root["required"]
+            .as_array()
+            .ok_or("missing required discriminator")?;
+        let (selector, hidden) = self.exclude_enum_values.into_iter().next().unwrap();
+        if !required.iter().any(|k| k == &selector)
+            || hidden.len() != self.omit_properties.len()
+            || required
+                .iter()
+                .any(|k| self.omit_properties.iter().any(|p| k == p))
+        {
+            return Err("invalid projection of required property");
+        }
+        let properties = root["properties"]
+            .as_object_mut()
+            .ok_or("missing properties")?;
+        for field in self.omit_properties {
+            properties
+                .remove(&field)
+                .ok_or("unknown or duplicate omitted property")?;
+        }
+        let discovery = self.discovery.property;
+        let variants = properties
+            .get(&discovery)
+            .and_then(|p| p.get("oneOf"))
+            .and_then(Value::as_array)
+            .ok_or("missing discovery carrier")?;
+        for action in ["list", "describe", "invoke"] {
+            if !variants.iter().any(|v| {
+                v["properties"]["action"]["const"] == action
+                    && (action == "list" || v["properties"]["operationId"]["type"] == "string")
+                    && (action != "invoke" || v["properties"].get("parameters").is_some())
+            }) {
+                return Err("missing discovery operation");
+            }
+        }
+        let actions = properties
+            .get_mut(&selector)
+            .and_then(|p| p.get_mut("enum"))
+            .and_then(Value::as_array_mut)
+            .ok_or("missing action enum")?;
+        for value in hidden {
+            let index = actions
+                .iter()
+                .position(|v| v == &value)
+                .ok_or("unknown or duplicate hidden action")?;
+            actions.remove(index);
+        }
+        if !actions.iter().any(|v| v == &discovery) {
+            return Err("missing discovery action");
+        }
+        prune_definitions(root)?;
+        Ok((self.models, view))
+    }
+}
+
+// Zod emits local, potentially shared definitions. Follow only reachable
+// references and visit each once (including recursive schemas).
+fn prune_definitions(root: &mut Value) -> Result<(), &'static str> {
+    fn visit(
+        node: &Value,
+        definitions: &Value,
+        seen: &mut HashSet<String>,
+    ) -> Result<(), &'static str> {
+        match node {
+            Value::Object(object) => {
+                if let Some(reference) = object.get("$ref") {
+                    let key = reference
+                        .as_str()
+                        .and_then(|r| r.strip_prefix("#/$defs/"))
+                        .ok_or("unsupported discovery reference")?;
+                    if seen.insert(key.to_owned()) {
+                        visit(
+                            definitions.get(key).ok_or("dangling schema reference")?,
+                            definitions,
+                            seen,
+                        )?;
+                    }
+                }
+                for child in object.values() {
+                    visit(child, definitions, seen)?;
+                }
+            }
+            Value::Array(array) => {
+                for child in array {
+                    visit(child, definitions, seen)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut seen = HashSet::new();
+    let mut definitions = root
+        .as_object_mut()
+        .unwrap()
+        .remove("$defs")
+        .unwrap_or(Value::Null);
+    visit(root, &definitions, &mut seen)?;
+    if let Some(map) = definitions.as_object_mut() {
+        map.retain(|key, _| seen.contains(key));
+        if !map.is_empty() {
+            root["$defs"] = definitions;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn manifest() -> Value {
+        json!({
+            "name":"host_test","description":"operations",
+            "parameters":{"type":"object","additionalProperties":false,"required":["action"],
+                "$defs":{"leaf":{"type":"string"},"unused":{"type":"integer"}},
+                "properties":{
+                    "action":{"type":"string","enum":["operations","reader","keep"]},
+                    "keep":{"$ref":"#/$defs/leaf"},
+                    "reader":{"$ref":"#/$defs/unused"},
+                    "operations":{"oneOf":[
+                        {"properties":{"action":{"const":"list"}}},
+                        {"properties":{"action":{"const":"describe"},"operationId":{"type":"string"}}},
+                        {"properties":{"action":{"const":"invoke"},"operationId":{"type":"string"},"parameters":{}}}
+                    ]}
+                }},
+            "model_projection":{"version":1,"omit_properties":["reader"],
+               "models":[{"protocol":"openai-responses","model":"tested"}],
+               "exclude_enum_values":{"action":["reader"]},
+               "discovery":{"property":"operations","domains":["reader"]}}
+        })
+    }
+
+    #[test]
+    fn discovery_is_presentation_only_and_prior_readers_remain_full() {
+        let data = manifest();
+        let plain: ToolDefinition = serde_json::from_value(data.clone()).unwrap();
+        let registration: HostDefinition = serde_json::from_value(data).unwrap();
+        assert_eq!(registration.full.parameters, plain.parameters);
+        let tested = ProjectionModel {
+            protocol: crate::config::ModelProtocol::OpenaiResponses,
+            model: "tested".into(),
+        };
+        let other = ProjectionModel {
+            model: "unverified".into(),
+            ..tested.clone()
+        };
+        assert!(registration.for_models(&[]).is_none());
+        assert!(registration.for_models(&[tested.clone(), other]).is_none());
+        assert!(registration
+            .for_models(&[ProjectionModel {
+                protocol: crate::config::ModelProtocol::OpenaiChat,
+                ..tested.clone()
+            }])
+            .is_none());
+        let view = registration.for_models(&[tested]).unwrap().clone();
+        assert!(view.parameters["properties"].get("reader").is_none());
+        assert_eq!(
+            view.parameters["properties"]["action"]["enum"],
+            json!(["operations", "keep"])
+        );
+        assert_eq!(view.parameters["$defs"], json!({"leaf":{"type":"string"}}));
+        assert_eq!(view.parameters["additionalProperties"], false);
+        let model = crate::session_io::native::model_tools(&[view]).unwrap();
+        assert!(model[0].parameters["properties"].get("_morphz").is_some());
+        assert!(registration.full.parameters["properties"]
+            .get("_morphz")
+            .is_none());
+    }
+
+    #[test]
+    fn discovery_rejects_contract_changes_or_missing_paths() {
+        for (pointer, value) in [
+            ("/model_projection/version", json!(2)),
+            ("/model_projection/models", json!([])),
+            ("/model_projection/models/0/model", json!(" ")),
+            ("/parameters/required", json!(["action", "reader"])),
+            ("/model_projection/omit_properties", json!(["absent"])),
+            (
+                "/model_projection/exclude_enum_values/action",
+                json!(["operations"]),
+            ),
+            ("/parameters/properties/keep/$ref", json!("#/$defs/missing")),
+            ("/parameters/properties/operations/oneOf", json!([])),
+        ] {
+            let mut data = manifest();
+            *data.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                serde_json::from_value::<HostDefinition>(data).is_err(),
+                "{pointer}"
+            );
+        }
+    }
+}

@@ -233,10 +233,21 @@ impl Client for AttachmentClient {
                 let stable = read.iter().take_while(|b| b.cache_boundary_after).count();
                 assert!(stable >= 2);
                 assert_eq!(follow[..stable], read[..stable]);
-                assert_eq!(
-                    prompt.matches("(operation set-active-evaluation)").count(),
-                    1
-                );
+                // An ordinary follow-up projects the current evaluation onto its
+                // own input, without repeating the prior tool's return binding.
+                let current = &follow.last().unwrap().text;
+                let (root, _) = current
+                    .split_once("(observation (ref ")
+                    .unwrap()
+                    .1
+                    .split_once(')')
+                    .unwrap();
+                assert!(current.contains("What did you just inspect?"));
+                assert_eq!(current.matches("(input-binding ").count(), 1);
+                assert!(current.contains(&format!("(root-input {root})")));
+                assert_eq!(current.matches("(input-step ").count(), 1);
+                assert!(current.contains(&format!("(input-step {root} ")));
+                assert!(!prompt.contains("(operation set-active-evaluation)"));
                 assert!(!prompt.contains("iVBORw0KGgo"));
                 Ok(Response {
                     content: "No replay.".into(),

@@ -56,6 +56,8 @@ pub struct SendMessageCommand {
     pub write_roots: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_annotations: Option<crate::response_annotations::Protocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_posture: Option<crate::session_io::InitialPosture>,
     #[serde(default)]
     pub input_destination: Option<crate::steering::InputDestination>,
     pub session_id: String,

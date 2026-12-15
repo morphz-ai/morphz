@@ -60,6 +60,7 @@ pub struct SessionMessageOptions {
     pub permission_mode: Option<crate::permission::PermissionMode>,
     /// One-shot request choice, resolved once and frozen on the resulting Thread.
     pub response_annotations: Option<crate::response_annotations::Protocol>,
+    pub initial_posture: Option<crate::session_io::InitialPosture>,
     pub input_destination: Option<crate::steering::InputDestination>,
     pub requested_harness: Option<crate::harness::ExactHarnessRef>,
     pub attachments: Vec<crate::sdk::MessageAttachmentInput>,

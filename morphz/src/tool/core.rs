@@ -402,6 +402,11 @@ pub trait Tool: Send + Sync {
     }
     fn name(&self) -> &str;
     fn definition(&self) -> ToolDefinition;
+    /// A presentation-only projection. Execution, Yao and permission checks
+    /// always retain the original registered contract.
+    fn model_projection(&self, _models: &[crate::llm::ProjectionModel]) -> Option<ToolDefinition> {
+        None
+    }
     /// Runtime execution ownership. Physical tools must be materialized as a
     /// durable ExecutionJob before `execute` may cross a reality boundary.
     fn execution_class(&self) -> ToolExecutionClass {

@@ -5222,6 +5222,7 @@ async fn run_once(
         .send_message(
             &principal,
             SendMessageCommand {
+                initial_posture: None,
                 write_roots: Vec::new(),
                 response_annotations: None,
                 input_destination: None,
@@ -5677,6 +5678,7 @@ async fn run_interactive(
             if let Err(error) = rt.block_on(sdk.send_message(
                 &principal,
                 SendMessageCommand {
+                    initial_posture: None,
                     write_roots: Vec::new(),
                     response_annotations: None,
                     input_destination: None,

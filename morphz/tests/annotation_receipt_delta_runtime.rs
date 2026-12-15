@@ -20,7 +20,7 @@ use morphz::{
         BUNDLE_PAYLOAD_KEY, RECEIPT_ENCODING_VERSION,
     },
     runtime::{MorphzRuntime, RuntimeToolPolicy, SchedulerQuery},
-    session_io::{Limits, Request},
+    session_io::{InitialPosture, Limits, Request},
     sexpr::{parse, SExpr},
 };
 use serde_json::{json, Value};
@@ -268,6 +268,8 @@ async fn responses_retains_the_entire_fact_prefix_as_visible_receipts_change() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn responses_chat_appends_facts_but_replaces_evaluation_and_receipts() {
     check_receipt_continuation(true, true, false).await;
+    // The same Chat contract must survive typed input and enabled metadata.
+    check_receipt_with_ingress(true, true, false, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -276,6 +278,15 @@ async fn responses_pressure_patch_keeps_receipts_and_resumes_the_original_lineag
 }
 
 async fn check_receipt_continuation(separate_items: bool, chat: bool, pressure_on_second: bool) {
+    check_receipt_with_ingress(separate_items, chat, pressure_on_second, !chat).await;
+}
+
+async fn check_receipt_with_ingress(
+    separate_items: bool,
+    chat: bool,
+    pressure_on_second: bool,
+    typed: bool,
+) {
     let split_state = separate_items;
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
@@ -347,8 +358,8 @@ async fn check_receipt_continuation(separate_items: bool, chat: bool, pressure_o
         .await
         .unwrap();
     let prompt = "DELTA_RECEIPT_TASK: inspect this synthetic persisted task twice using readonly Recall, then report the result.";
-    if chat {
-        // Match plain composer ingress. The typed IO envelope exercises Work.
+    if !typed {
+        // Plain composer ingress has no starting override.
         session
             .send_as_principal_with_options(
                 prompt,
@@ -370,6 +381,8 @@ async fn check_receipt_continuation(separate_items: bool, chat: bool, pressure_o
                 "text":prompt
             }}}
         }).to_string().as_bytes(), &Limits::default()).unwrap();
+        // Registered input and optional reply annotations no longer imply Work.
+        input.activation.initial_posture = (!chat).then_some(InitialPosture::Work);
         input.activation.model_alias = Some(MODEL.into());
         input.activation.reasoning_effort = Some("low".into());
         input.activation.response_annotations = Some(Protocol::On);

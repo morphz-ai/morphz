@@ -334,6 +334,8 @@ pub(crate) struct SendMessageRequest {
     pub(crate) write_roots: Vec<String>,
     #[serde(default)]
     pub(crate) response_annotations: Option<crate::response_annotations::Protocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) initial_posture: Option<crate::session_io::InitialPosture>,
     #[serde(default)]
     pub(crate) input_destination: Option<crate::steering::InputDestination>,
     pub(crate) text: String,

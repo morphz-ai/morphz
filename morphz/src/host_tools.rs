@@ -23,6 +23,8 @@ use crate::{
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 pub(crate) mod browser;
+mod projection;
+use projection::HostDefinition;
 pub(crate) const BROWSER_USE: &str = "browser_use";
 const MAX_MANIFEST: u64 = 256 * 1024;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
@@ -97,7 +99,7 @@ struct Registration {
     /// at-most-once; the Host must enforce idempotency by durable job/call ID.
     #[serde(default)]
     idempotent_requests: Vec<BTreeMap<String, String>>,
-    definition: ToolDefinition,
+    definition: HostDefinition,
 }
 
 impl Registration {
@@ -654,7 +656,10 @@ impl Tool for HostTool {
         crate::tool::ToolExecutionRouting::RuntimeHost
     }
     fn definition(&self) -> ToolDefinition {
-        self.registration.definition.clone()
+        self.registration.definition.full.clone()
+    }
+    fn model_projection(&self, models: &[crate::llm::ProjectionModel]) -> Option<ToolDefinition> {
+        self.registration.definition.for_models(models).cloned()
     }
     fn retry_safety_for_arguments(&self, arguments: &str) -> ExecutionRetrySafety {
         self.registration.retry_safety_for_arguments(arguments)
@@ -770,7 +775,8 @@ mod tests {
                 name: "host_work".into(),
                 description: "Work objects".into(),
                 parameters: json!({"type":"object"}),
-            },
+            }
+            .into(),
         }
     }
     #[test]
@@ -942,7 +948,7 @@ mod tests {
             assert!(validate(&manifest).is_err());
         }
         manifest.tools[0] = registration();
-        manifest.tools[0].definition.name = "exec_command".into();
+        manifest.tools[0].definition.full.name = "exec_command".into();
         assert!(validate(&manifest).is_err());
         manifest.tools[0] = registration();
         manifest.tools[0].context_ids.clear();

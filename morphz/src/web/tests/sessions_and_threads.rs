@@ -429,6 +429,7 @@ async fn context_cognitive_coordination_http_control_is_gated_and_revision_fence
         HeaderMap::new(),
         Query(AuthQuery::default()),
         Json(SendMessageRequest {
+            initial_posture: None,
             write_roots: Vec::new(),
             response_annotations: None,
             input_destination: None,
@@ -642,6 +643,7 @@ async fn attachment_stage_http_flow_resumes_and_binds_once_to_the_message_event(
             HeaderMap::new(),
             Query(AuthQuery::default()),
             Json(SendMessageRequest {
+                initial_posture: None,
                 write_roots: Vec::new(),
                 response_annotations: None,
                 input_destination: None,
@@ -819,6 +821,7 @@ async fn session_message_endpoint_is_idempotent_and_routes_to_session() {
         HeaderMap::new(),
         Query(AuthQuery::default()),
         Json(SendMessageRequest {
+            initial_posture: None,
             write_roots: Vec::new(),
             response_annotations: None,
             input_destination: None,
@@ -855,6 +858,7 @@ async fn session_message_endpoint_is_idempotent_and_routes_to_session() {
             HeaderMap::new(),
             Query(AuthQuery::default()),
             Json(SendMessageRequest {
+                initial_posture: None,
                 write_roots: Vec::new(),
                 response_annotations: None,
                 input_destination: None,
@@ -893,6 +897,7 @@ async fn session_message_endpoint_is_idempotent_and_routes_to_session() {
         HeaderMap::new(),
         Query(AuthQuery::default()),
         Json(SendMessageRequest {
+            initial_posture: None,
             write_roots: Vec::new(),
             response_annotations: None,
             input_destination: None,
@@ -1056,6 +1061,7 @@ async fn model_stream_precedes_durable_reply_and_carries_stable_route() {
         HeaderMap::new(),
         Query(AuthQuery::default()),
         Json(SendMessageRequest {
+            initial_posture: None,
             write_roots: Vec::new(),
             response_annotations: None,
             input_destination: None,
@@ -1293,6 +1299,7 @@ async fn reasoning_summary_survives_runtime_rebuild_and_remains_queryable() {
         HeaderMap::new(),
         Query(AuthQuery::default()),
         Json(SendMessageRequest {
+            initial_posture: None,
             write_roots: Vec::new(),
             response_annotations: None,
             input_destination: None,

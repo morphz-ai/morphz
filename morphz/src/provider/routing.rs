@@ -2174,6 +2174,27 @@ impl Client for RoutedClient {
         catalog.route_prefers_delta(route)
     }
 
+    fn tool_projection_models(&self, requested_model: &str) -> Vec<crate::llm::ProjectionModel> {
+        let Ok(catalog) = self.catalog.read() else {
+            return Vec::new();
+        };
+        let Ok((_, route)) = catalog.resolve_route(requested_model) else {
+            return Vec::new();
+        };
+        route
+            .candidates
+            .iter()
+            .map(|candidate| {
+                let provider = catalog.provider_instances.get(&candidate.provider)?;
+                Some(crate::llm::ProjectionModel {
+                    protocol: provider.protocol,
+                    model: candidate.model.clone(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default()
+    }
+
     fn separates_delta_state(&self, requested_model: &str) -> bool {
         let Ok(catalog) = self.catalog.read() else {
             return false;
@@ -3317,6 +3338,34 @@ mod tests {
             assert!(request.get("prompt_cache_options").is_none());
             assert!(!request.to_string().contains("prompt_cache_breakpoint"));
         }
+    }
+
+    #[test]
+    fn tool_projection_uses_physical_candidates_not_display_aliases() {
+        let mut app = routed_config();
+        let provider = app.provider_instances.get_mut("direct").unwrap();
+        let protocol = provider.protocol;
+        provider
+            .models
+            .insert("second".into(), ProviderModelConfig::default());
+        app.model_routes
+            .get_mut("coding-primary")
+            .unwrap()
+            .candidates
+            .push(ModelRouteCandidateConfig {
+                provider: "direct".into(),
+                model: "second".into(),
+                priority: 20,
+                ..Default::default()
+            });
+        let client = RoutedClient::new(&app, "coding".into()).unwrap();
+        assert!(client.tool_projection_models("unknown").is_empty());
+        let models = client.tool_projection_models("coding");
+        assert_eq!(models, client.tool_projection_models("coding-primary"));
+        assert_eq!(models.len(), 2);
+        assert!(models.iter().all(|m| m.protocol == protocol));
+        assert_eq!(models[0].model, "physical-model-alpha");
+        assert_eq!(models[1].model, "second");
     }
 
     #[test]

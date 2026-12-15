@@ -509,7 +509,14 @@ impl Orchestrator {
             .parent_activation_id
             .as_ref()
             .map(|id| format!("call_{id}"));
+        // A root has one Thread. Recover its fenced decision in the same indexed
+        // lookup as its physical calls. No scan of neighbouring Session events.
+        let key = crate::memory::stable_thread_id(&activation.root_turn_id);
+        let initial_id = format!("posture_start_{key}_{}", activation.generation);
+        let upgrade_id = format!("posture_work_{key}_{}", activation.generation);
         let mut boundary_ids = vec![
+            initial_id.as_str(),
+            upgrade_id.as_str(),
             assistant_call_event_id.as_str(),
             final_response_event_id.as_str(),
             activation.trigger_event_id.as_str(),
@@ -1005,8 +1012,38 @@ impl Orchestrator {
         } else {
             return_binding = return_binding.with_native_output();
         }
-        let root_requires_work_posture =
-            event_requires_work_posture(&return_binding, root_event.as_ref());
+        let initial_posture = root_event
+            .as_ref()
+            .and_then(|e| e.payload.get("initial_posture"))
+            .map(|v| serde_json::from_value::<crate::session_io::InitialPosture>(v.clone()))
+            .transpose()?;
+        let root_work_reason =
+            work_contract_reason(&return_binding, root_event.as_ref()).or_else(|| {
+                trigger_event
+                    .as_ref()
+                    .filter(|e| e.topic == "chat/user_message")
+                    .and_then(|e| work_contract_reason(&return_binding, Some(e)))
+            });
+        let heat_key = posture_scope(&thread, root_event.as_ref());
+        let accepted_sequence = root_event
+            .as_ref()
+            .and_then(|e| e.sequence)
+            .unwrap_or(activation.trigger_sequence);
+        let restored = boundary
+            .get(&upgrade_id)
+            .or_else(|| boundary.get(&initial_id))
+            .filter(|e| {
+                e.topic == "runtime/turn_posture"
+                    && e.payload.get("thread_id").and_then(|v| v.as_str())
+                        == Some(thread.id.as_str())
+                    && e.payload.get("thread_generation").and_then(|v| v.as_u64())
+                        == Some(activation.generation)
+            })
+            .and_then(|e| match e.payload.get("posture")?.as_str()? {
+                "work" => Some(SessionPosture::Work),
+                "chat" => Some(SessionPosture::Chat),
+                _ => None,
+            });
         self.activation_routes.insert(
             attempt_id.clone(),
             ActivationRoute {
@@ -1393,11 +1430,26 @@ impl Orchestrator {
             if let Some(scope) = plan_infer_tools.as_ref() {
                 stable_work_tools.retain(|tool| scope.contains(&tool.name));
             }
+        }
+        // The original definitions remain authoritative for execution and Yao.
+        // Keep the same Work view across all physical fallbacks of this route.
+        let projection_models = self.client.tool_projection_models(&activation_model_alias);
+        let mut projected = false;
+        for tool in &mut stable_work_tools {
+            if let Some(view) = self.registry.get(&tool.name).and_then(|t| t.model_projection(&projection_models)) {
+                if tool.name != view.name {
+                    return Err("Tool projection changed its identity".into());
+                }
+                *tool = view;
+                projected = true;
+            }
+        }
+        if native_return_mode {
             stable_work_tools = crate::session_io::native::model_tools(&stable_work_tools)?;
         }
         let stable_chat_tools = build_chat_tools(&self.tool_definitions, native_return_mode)?;
-        let (mut active_posture, posture_reason) = self.determine_initial_posture(
-            session_id,
+        let (mut active_posture, mut posture_reason) = self.determine_initial_posture(
+            &heat_key,
             prompt_mode,
             &thread,
             &activation.trigger_kind,
@@ -1410,8 +1462,21 @@ impl Orchestrator {
             schedule_receipt,
             safety_refusal_recovery_active,
             objective_control_available,
-            root_requires_work_posture,
+            root_work_reason,
+            initial_posture,
+            restored,
         );
+        if restored.is_none()
+            || (restored == Some(SessionPosture::Chat) && active_posture == SessionPosture::Work)
+        {
+            self.checkpoint_posture(
+                session_id,
+                &attempt_id,
+                if restored.is_none() { initial_id } else { upgrade_id.clone() },
+                active_posture,
+                posture_reason,
+            ).await?;
+        }
         tracing::debug!(
             session_id,
             activation_id = %activation.id,
@@ -1423,7 +1488,7 @@ impl Orchestrator {
         if posture_reason == "idle_ttl_settled" {
             let morph_count = self
                 .session_postures
-                .get(session_id)
+                .get(&heat_key)
                 .map(|state| state.morph_count)
                 .unwrap_or(0);
             let idle_ttl_secs = self.orchestrator_config.session_posture.idle_ttl_secs;
@@ -2763,6 +2828,15 @@ impl Orchestrator {
                 active_posture,
                 &context,
                 ModelAttemptRequestShape {
+                    initial_posture,
+                    posture_reason,
+                    tool_view: if active_posture == SessionPosture::Chat {
+                        "chat"
+                    } else if projected {
+                        "discovery-v1"
+                    } else {
+                        "full"
+                    },
                     composed_context_chars,
                     tool_count: tools.len(),
                     input_signal_count: bound_signals.len(),
@@ -3471,22 +3545,22 @@ impl Orchestrator {
                         &mut visible_routed_input_ids, &mut visible_routed_input_sequence_upper_bound,
                     );
                 }
-                active_posture = SessionPosture::Work;
-                morphed_this_activation = true;
-                let morph_count = {
-                    let mut entry = self.session_postures.entry(session_id.to_string()).or_default();
-                    entry.posture = SessionPosture::Work;
-                    entry.last_work_activity_at = Some(Utc::now());
-                    entry.consecutive_pure_chat_turns = 0;
-                    entry.morph_count = entry.morph_count.saturating_add(1);
-                    entry.morph_count
-                };
                 let trigger = if is_explicit {
                     "explicit_morph"
                 } else if execute_directly {
                     "implicit_tool_call_direct"
                 } else {
                     "implicit_tool_call_reprompt"
+                };
+                self.checkpoint_posture(session_id, &attempt_id, upgrade_id.clone(),
+                    SessionPosture::Work, trigger).await?;
+                posture_reason = trigger;
+                active_posture = SessionPosture::Work;
+                morphed_this_activation = true;
+                let morph_count = {
+                    let mut entry = self.session_postures.entry(heat_key.clone()).or_default();
+                    entry.morph_count = entry.morph_count.saturating_add(1);
+                    entry.morph_count
                 };
                 tracing::info!(
                     session_id,
@@ -4110,7 +4184,7 @@ impl Orchestrator {
                 // Keep the question outcome's state machine off the already
                 // large Evaluation frame on ordinary Tokio worker stacks.
                 Box::pin(self.publish_user_input_request(activation, &thread, &call, request)).await?;
-                self.record_work_activity(session_id);
+                self.record_work_activity(&heat_key, accepted_sequence);
                 if let Some(lease) = dialogue_lease.as_mut() { lease.release(); }
                 return Ok(());
             }
@@ -4292,9 +4366,10 @@ impl Orchestrator {
             let has_active_work_state = active_root_tasks > 0
                 || pending_schedules > 0
                 || has_pending_thread_group
-                || context_has_active_work_state(&context, &thread.id, objective_control_available);
+                || objective_control_available;
             if let Some((morph_count, settle_after)) = self.record_posture_turn_outcome(
-                session_id,
+                &heat_key,
+                accepted_sequence,
                 active_posture,
                 thread.kind == ThreadKind::DialogueTurn,
                 morphed_this_activation,
@@ -4337,8 +4412,10 @@ impl Orchestrator {
                 .tool_calls
                 .iter()
                 .any(|call| !is_chat_cognitive_tool(&call.func_name));
-            if used_work_tools || morphed_this_activation {
-                self.record_work_activity(session_id);
+            if used_work_tools && !response.tool_calls.iter().all(|call| {
+                call.func_name == "host_morphz" && discovery_only(&call.arguments)
+            }) {
+                self.record_work_activity(&heat_key, accepted_sequence);
             }
             if !context_maintenance_only {
                 if dialogue_lease.is_some()
@@ -4546,7 +4623,9 @@ impl Orchestrator {
         schedule_receipt: bool,
         safety_refusal_recovery_active: bool,
         objective_control_available: bool,
-        root_requires_work_posture: bool,
+        root_work_reason: Option<&'static str>,
+        initial: Option<crate::session_io::InitialPosture>,
+        restored: Option<SessionPosture>,
     ) -> (SessionPosture, &'static str) {
         if !self.orchestrator_config.session_posture.enabled {
             return (SessionPosture::Work, "disabled");
@@ -4568,29 +4647,34 @@ impl Orchestrator {
         {
             return (SessionPosture::Work, "specialized_route");
         }
-        if root_requires_work_posture {
-            return (SessionPosture::Work, "attachments_or_typed_io");
+        if let Some(reason) = root_work_reason {
+            return (SessionPosture::Work, reason);
         }
-        if context_has_active_work_state(context, &thread.id, objective_control_available) {
-            return (SessionPosture::Work, "active_work_state");
+        if objective_control_available || thread.kind == ThreadKind::Delivery {
+            return (SessionPosture::Work, "related_work");
         }
-        match thread.kind {
-            ThreadKind::Delivery => (SessionPosture::Work, "delivery_thread"),
-            ThreadKind::Execution => {
-                let cached_work = self
-                    .session_postures
-                    .get(session_id)
-                    .is_some_and(|state| state.posture == SessionPosture::Work);
-                if !cached_work
-                    && activation_trigger_kind == "chat/tool_output"
-                    && persisted_assistant_call.is_some_and(event_calls_only_chat_cognitive)
-                {
-                    (SessionPosture::Chat, "chat_cognitive_continuation")
-                } else {
-                    (SessionPosture::Work, "execution_thread")
-                }
-            }
-            ThreadKind::DialogueTurn => {
+        if restored == Some(SessionPosture::Work) {
+            return (SessionPosture::Work, "resumed_work");
+        }
+        if persisted_assistant_call.is_some_and(|e| !event_calls_only_chat_cognitive(e)) {
+            return (SessionPosture::Work, "related_work");
+        }
+        if thread.kind == ThreadKind::Execution {
+            return if activation_trigger_kind == "chat/tool_output"
+                && persisted_assistant_call.is_some_and(event_calls_only_chat_cognitive)
+            {
+                (SessionPosture::Chat, "chat_cognitive_continuation")
+            } else {
+                (SessionPosture::Work, "execution_thread")
+            };
+        }
+        if restored == Some(SessionPosture::Chat) {
+            return (SessionPosture::Chat, "resumed_chat");
+        }
+        match initial {
+            Some(crate::session_io::InitialPosture::Chat) => (SessionPosture::Chat, "caller_chat"),
+            Some(crate::session_io::InitialPosture::Work) => (SessionPosture::Work, "caller_work"),
+            None => {
                 let idle_ttl_secs = self.orchestrator_config.session_posture.idle_ttl_secs;
                 if let Some(mut state) = self.session_postures.get_mut(session_id) {
                     if state.posture == SessionPosture::Work {
@@ -4631,12 +4715,15 @@ impl Orchestrator {
         }
     }
 
-    fn record_work_activity(&self, session_id: &str) {
+    fn record_work_activity(&self, session_id: &str, sequence: u64) {
         if self.orchestrator_config.session_posture.enabled {
             let mut state = self
                 .session_postures
                 .entry(session_id.to_owned())
                 .or_default();
+            if !state.observe(sequence) {
+                return;
+            }
             state.posture = SessionPosture::Work;
             state.last_work_activity_at = Some(Utc::now());
             state.consecutive_pure_chat_turns = 0;
@@ -4646,6 +4733,7 @@ impl Orchestrator {
     fn record_posture_turn_outcome(
         &self,
         session_id: &str,
+        sequence: u64,
         active_posture: SessionPosture,
         is_dialogue_turn: bool,
         used_work_tools: bool,
@@ -4655,11 +4743,11 @@ impl Orchestrator {
         if !self.orchestrator_config.session_posture.enabled {
             return None;
         }
-        if used_work_tools || (!is_dialogue_turn && active_posture == SessionPosture::Work) {
-            self.record_work_activity(session_id);
+        if used_work_tools {
+            self.record_work_activity(session_id, sequence);
             return None;
         }
-        if active_posture != SessionPosture::Work {
+        if !is_dialogue_turn {
             return None;
         }
         let policy = &self.orchestrator_config.session_posture;
@@ -4667,6 +4755,12 @@ impl Orchestrator {
             .session_postures
             .entry(session_id.to_string())
             .or_default();
+        if !state.observe(sequence)
+            || active_posture != SessionPosture::Work
+            || state.posture != SessionPosture::Work
+        {
+            return None;
+        }
         if has_active_work_state {
             state.posture = SessionPosture::Work;
             state.consecutive_pure_chat_turns = 0;
@@ -4686,56 +4780,135 @@ impl Orchestrator {
     }
 }
 
-fn event_requires_work_posture(
-    return_binding: &crate::session_io::response::ReturnBinding,
-    root_event: Option<&Event>,
-) -> bool {
-    if return_binding.format.id != "morphz.chat" {
-        return true;
+fn discovery_only(arguments: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(arguments).is_ok_and(|value| {
+        value["action"] == "operations"
+            && matches!(
+                value["operations"]["action"].as_str(),
+                Some("list" | "describe")
+            )
+    })
+}
+
+fn posture_scope(thread: &ThreadRecord, root: Option<&Event>) -> String {
+    let lane = root
+        .and_then(|e| e.payload.get("session_io"))
+        .and_then(|io| io.pointer("/request/lane/id"))
+        .and_then(|id| id.as_str());
+    let principal = thread
+        .initiating_principal_id
+        .as_deref()
+        .unwrap_or("principal-default");
+    if lane.is_none() && principal == "principal-default" {
+        return thread.session_id.clone();
     }
-    let Some(payload) = root_event.map(|event| &event.payload) else {
-        return false;
-    };
-    if payload
-        .get("attachments")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|items| !items.is_empty())
-        || payload
-            .get("io_resources")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|items| !items.is_empty())
+    json!([thread.agent_id, principal, thread.session_id, lane]).to_string()
+}
+
+fn work_contract_reason(
+    binding: &crate::session_io::response::ReturnBinding,
+    root: Option<&Event>,
+) -> Option<&'static str> {
+    if binding.format.id != "morphz.chat" {
+        return Some("required_business_format");
+    }
+    let payload = &root?.payload;
+    if ["attachments", "io_resources"].iter().any(|key| {
+        payload
+            .get(*key)
+            .and_then(|v| v.as_array())
+            .is_some_and(|v| !v.is_empty())
+    }) || payload.contains_key("request_write_roots")
     {
-        return true;
+        return Some("input_resources");
     }
-    let Some(session_io) = payload.get("session_io") else {
-        return false;
-    };
-    session_io
+    let io = payload.get("session_io")?;
+    if io
         .pointer("/binding/resources")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|items| !items.is_empty())
-        || session_io
-            .pointer("/binding/input/format/id")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|id| id != "morphz.chat")
-        || session_io
-            .pointer("/binding/accept_formats")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|items| {
-                items.iter().any(|item| {
-                    item.pointer("/format/id")
-                        .and_then(serde_json::Value::as_str)
-                        .is_some_and(|id| id != "morphz.chat")
-                })
+        .and_then(|v| v.as_array())
+        .is_some_and(|v| !v.is_empty())
+        || io
+            .pointer("/request/message/content/encoding")
+            .and_then(|v| v.as_str())
+            == Some("resource")
+    {
+        return Some("input_resources");
+    }
+    if io
+        .pointer("/request/delivery/required_formats")
+        .and_then(|v| v.as_array())
+        .is_some_and(|items| {
+            items.iter().any(|item| {
+                !matches!(
+                    item.get("id").and_then(|v| v.as_str()),
+                    Some("morphz.chat" | crate::session_io::response::ANNOTATIONS_FORMAT)
+                )
             })
-        || session_io
-            .pointer("/request/delivery/required_formats")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|items| {
-                items.iter().any(|item| {
-                    item.get("id")
-                        .and_then(serde_json::Value::as_str)
-                        .is_some_and(|id| id != "morphz.chat")
-                })
-            })
+        })
+    {
+        return Some("required_business_format");
+    }
+    if !matches!(
+        io.pointer("/request/message/content/encoding")
+            .and_then(|v| v.as_str()),
+        Some("utf8" | "json")
+    ) {
+        return Some("chat_projection_unavailable");
+    }
+    None
+}
+
+#[cfg(test)]
+mod posture_tests {
+    use super::*;
+    use crate::session_io::response::ReturnBinding;
+
+    #[test]
+    fn posture_routes_by_resources_and_delivery_not_application_name_or_annotations() {
+        let binding = ReturnBinding::new("t", 1, "e", true);
+        let mut event = Event::new(
+            "e".into(),
+            "Human".into(),
+            "message".into(),
+            "chat/user_message".into(),
+            Default::default(),
+        );
+        event.payload.insert("session_io".into(),json!({
+            "binding":{"input":{"format":{"id":"third-party.note"}},
+                "accept_formats":[{"format":{"id":"third-party.report"}},{"format":{"id":"morphz.response.annotations"}}]},
+            "request":{"message":{"content":{"encoding":"json","value":{"initial_posture":"work"}}},
+                "delivery":{"required_formats":[]}}
+        }));
+        assert_eq!(work_contract_reason(&binding, Some(&event)), None);
+        event.payload.get_mut("session_io").unwrap()["request"]["delivery"]["required_formats"] =
+            json!([{"id":"result"}]);
+        assert_eq!(
+            work_contract_reason(&binding, Some(&event)),
+            Some("required_business_format")
+        );
+        event
+            .payload
+            .insert("attachments".into(), json!([{"name":"example.pdf"}]));
+        assert_eq!(
+            work_contract_reason(&binding, Some(&event)),
+            Some("input_resources")
+        );
+    }
+
+    #[test]
+    fn only_real_invocations_refresh_the_warm_deadline() {
+        assert!(discovery_only(
+            r#"{"action":"operations","operations":{"action":"list"}}"#
+        ));
+        assert!(discovery_only(
+            r#"{"action":"operations","operations":{"action":"describe"}}"#
+        ));
+        assert!(!discovery_only(
+            r#"{"action":"operations","operations":{"action":"invoke"}}"#
+        ));
+        let mut state = SessionPostureState::default();
+        assert!(state.observe(100));
+        assert!(!state.observe(98));
+        assert!(state.observe(100));
+    }
 }

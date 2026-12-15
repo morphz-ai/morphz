@@ -271,6 +271,7 @@ impl SessionHandle {
             write_roots: activation.write_roots.clone(),
             interrupt_if_pending: activation.interrupt_if_pending.clone(),
             permission_mode: activation.permission_mode,
+            initial_posture: activation.initial_posture,
             response_annotations: activation.response_annotations,
             requested_harness: activation.harness.clone(),
             dispatch_mode: Some(
@@ -451,6 +452,7 @@ impl SessionHandle {
         let SessionMessageOptions {
             write_roots,
             response_annotations,
+            initial_posture,
             input_destination,
             requested_harness,
             attachments,
@@ -469,11 +471,12 @@ impl SessionHandle {
                 || reasoning_effort.is_some()
                 || target_id.is_some()
                 || requested_harness.is_some()
+                || initial_posture.is_some()
                 || response_annotations.is_some()
                 || permission_mode.is_some()
                 || interrupt_if_pending.is_some())
         {
-            return Err("Directed input inherits the existing work route; model, reasoning, Target, Harness and response annotation overrides are not allowed".into());
+            return Err("Directed input inherits the existing work route; model, reasoning, Target, Harness, initial posture and response annotation overrides are not allowed".into());
         }
         let session = self
             .runtime
@@ -941,6 +944,9 @@ impl SessionHandle {
         if let Some(lane) = lane {
             payload.insert("lane".into(), serde_json::to_value(lane)?);
         }
+        if let Some(posture) = initial_posture {
+            payload.insert("initial_posture".into(), json!(posture));
+        }
         if let Some(protocol) = response_annotations {
             payload.insert("requested_response_annotations".into(), json!(protocol));
         }
@@ -1033,6 +1039,9 @@ impl SessionHandle {
                 "harness_id":payload.get("requested_harness_id"), "harness_version":payload.get("requested_harness_version"),
                 "harness_hash":payload.get("requested_harness_artifact_hash"),
             });
+            if let Some(preference) = initial_posture {
+                input.binding.execution["initial_posture"] = json!(preference);
+            }
             if let Some(protocol) = payload.get("response_annotations") {
                 input.binding.execution["response_annotations"] = protocol.clone();
                 if protocol.as_str() == Some("on")

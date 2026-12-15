@@ -1149,6 +1149,10 @@ pub(crate) fn message_request_fingerprint(
     }
     // Hash only an explicit caller choice, never the resolved Runtime default.
     // Omission must retain every pre-annotation transport retry fingerprint.
+    if payload.contains_key("initial_posture") {
+        digest.update(b"morphz.initial-posture.v1\0");
+        digest_field(&mut digest, field(payload, "initial_posture")?);
+    }
     if let Some(protocol) = payload.get("requested_response_annotations") {
         let protocol: crate::response_annotations::Protocol =
             serde_json::from_value(protocol.clone())?;

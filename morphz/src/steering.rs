@@ -215,6 +215,15 @@ pub fn route(
     event
         .payload
         .insert("input_delivery".into(), json!("queued"));
+    if event.payload.contains_key("initial_posture")
+        || event
+            .payload
+            .get("session_io")
+            .and_then(|i| i.pointer("/request/activation/initial_posture"))
+            .is_some()
+    {
+        return Err("Directed input inherits its owner's posture".into());
+    }
     if event.payload.contains_key("requested_response_annotations")
         || event
             .payload
@@ -355,6 +364,7 @@ impl crate::tool::Tool for SteerTool {
         event.payload.remove("model_alias");
         event.payload.remove("reasoning_effort");
         for key in [
+            "initial_posture",
             "requested_response_annotations",
             "response_annotations",
             "after_thread_id",

@@ -93,6 +93,15 @@ fn message_request_fingerprint_binds_intent_but_not_storage_location() {
         "requested_response_annotations".into(),
         serde_json::json!("on"),
     );
+    let mut work = payload("principal:a", "hello", "/node-a/blob");
+    work.insert("initial_posture".into(), serde_json::json!("work"));
+    let mut chat = work.clone();
+    chat.insert("initial_posture".into(), serde_json::json!("chat"));
+    assert_ne!(base, message_request_fingerprint(&work).unwrap());
+    assert_ne!(
+        message_request_fingerprint(&chat).unwrap(),
+        message_request_fingerprint(&work).unwrap()
+    );
     assert_ne!(base, message_request_fingerprint(&explicit_off).unwrap());
     assert_ne!(
         message_request_fingerprint(&explicit_off).unwrap(),

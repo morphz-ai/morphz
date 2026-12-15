@@ -308,6 +308,8 @@ export interface CreateMessageAttachmentStageInput {
 }
 
 export interface SendMessageOptions {
+  /** Starting preference for a new request. Chat may upgrade in place. */
+  initial_posture?: "chat" | "work";
   /** Operator only. Up to 8 absolute local directories for this Thread's sandbox. */
   write_roots?: string[];
   input_destination?:
@@ -548,13 +550,31 @@ export class MorphzClient {
     );
   }
 
-  sendMessage(
+  /** Probe the authenticated Runtime, never infer support from a model or a format ID. */
+  sessionIoCapabilities(
+    principal: MorphzPrincipal,
+  ): Promise<{ enabled: boolean; initial_postures?: string[] }> {
+    return this.call("/api/session-io/capabilities", principal);
+  }
+
+  async sendMessage(
     principal: MorphzPrincipal,
     sessionId: string,
     text: string,
     clientMessageId: string,
     options: SendMessageOptions = {},
   ): Promise<MessageReceipt> {
+    if (options.initial_posture !== undefined) {
+      if (options.input_destination)
+        throw new Error("Directed input inherits its posture");
+      const supported = await this.sessionIoCapabilities(principal);
+      if (
+        !supported.enabled ||
+        !supported.initial_postures?.includes(options.initial_posture)
+      ) {
+        throw new Error("Runtime does not support this initial_posture");
+      }
+    }
     return this.call(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
       principal,

@@ -49,6 +49,7 @@ pub(in crate::orchestrator::orchestrator) struct ActivationRoute {
 
 #[derive(Debug, Clone)]
 pub(in crate::orchestrator::orchestrator) struct SessionPostureState {
+    pub(super) accepted_sequence: u64,
     pub(in crate::orchestrator::orchestrator) posture: SessionPosture,
     pub(in crate::orchestrator::orchestrator) last_work_activity_at: Option<DateTime<Utc>>,
     pub(in crate::orchestrator::orchestrator) consecutive_pure_chat_turns: u32,
@@ -58,6 +59,7 @@ pub(in crate::orchestrator::orchestrator) struct SessionPostureState {
 impl Default for SessionPostureState {
     fn default() -> Self {
         Self {
+            accepted_sequence: 0,
             posture: SessionPosture::Chat,
             last_work_activity_at: None,
             consecutive_pure_chat_turns: 0,
@@ -67,6 +69,13 @@ impl Default for SessionPostureState {
 }
 
 impl SessionPostureState {
+    pub(super) fn observe(&mut self, sequence: u64) -> bool {
+        if sequence < self.accepted_sequence {
+            return false;
+        }
+        self.accepted_sequence = sequence;
+        true
+    }
     pub(super) fn work_expired(&self, now: DateTime<Utc>, ttl: u64) -> bool {
         ttl > 0
             && self.last_work_activity_at.is_some_and(|last| {

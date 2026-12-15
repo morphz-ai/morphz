@@ -1,6 +1,9 @@
 use super::*;
 
 pub(super) struct ModelAttemptRequestShape {
+    pub(super) initial_posture: Option<crate::session_io::InitialPosture>,
+    pub(super) posture_reason: &'static str,
+    pub(super) tool_view: &'static str,
     pub(super) composed_context_chars: usize,
     pub(super) tool_count: usize,
     pub(super) input_signal_count: usize,
@@ -3087,6 +3090,37 @@ impl Orchestrator {
         Ok(())
     }
 
+    pub(super) async fn checkpoint_posture(
+        &self,
+        session_id: &str,
+        attempt_id: &str,
+        id: String,
+        posture: SessionPosture,
+        reason: &str,
+    ) -> Result<(), DynError> {
+        let mut payload = vec![
+            (
+                "context_id".to_string(),
+                json!(self.context_id_for_session(session_id)?),
+            ),
+            ("session_id".to_string(), json!(session_id)),
+            ("posture".to_string(), json!(posture.as_str())),
+            ("reason".to_string(), json!(reason)),
+        ];
+        self.append_activation_route(attempt_id, &mut payload);
+        self.publish_recovery_boundary(
+            Event::new(
+                id,
+                "Runtime-Orchestrator".into(),
+                "runtime_control".into(),
+                "runtime/turn_posture".into(),
+                payload.into_iter().collect(),
+            ),
+            None,
+        )
+        .await
+    }
+
     pub(in crate::orchestrator::orchestrator) async fn record_model_attempt_started(
         &self,
         session_id: &str,
@@ -3102,6 +3136,9 @@ impl Orchestrator {
         let mut attributes = vec![
             ("phase".to_string(), json!(phase)),
             ("posture".to_string(), json!(posture.as_str())),
+            ("initial_posture".to_string(), json!(shape.initial_posture)),
+            ("posture_reason".to_string(), json!(shape.posture_reason)),
+            ("tool_view".to_string(), json!(shape.tool_view)),
             ("tool_count".to_string(), json!(shape.tool_count)),
             ("pressure".to_string(), json!(context.pressure)),
             ("turn_budget".to_string(), json!(context.turn_budget)),
