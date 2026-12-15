@@ -1,4 +1,5 @@
 use super::*;
+use crate::orchestrator::context::cognitive_version::{pg as branch, writable};
 
 impl PostgresStore {
     pub(super) async fn write_timer<'e>(
@@ -220,6 +221,9 @@ impl ContextStore for PostgresStore {
         &self,
         context_id: &str,
     ) -> Result<Option<ContextStateRecord>, StoreError> {
+        if writable::is_branch(context_id) {
+            return branch::branch_state(&self.pool, context_id).await;
+        }
         Ok(self.context_db.load_context_state(context_id).await?)
     }
 
@@ -234,6 +238,12 @@ impl ContextStore for PostgresStore {
         &self,
         context_id: &str,
     ) -> Result<Option<crate::context_store::ContextFrameGraphRecord>, StoreError> {
+        if writable::is_branch(context_id) {
+            return Ok(self
+                .get_context_state(context_id)
+                .await?
+                .map(writable::graph));
+        }
         Ok(self.context_db.load_context_frame_graph(context_id).await?)
     }
 
@@ -264,6 +274,10 @@ impl ContextStore for PostgresStore {
         &self,
         context_id: &str,
     ) -> Result<Option<MindSnapshotRecord>, StoreError> {
+        if writable::is_branch(context_id) {
+            return branch::latest_branch_snapshot(&mut *self.pool.acquire().await?, context_id)
+                .await;
+        }
         let row = sqlx::query(
             r#"SELECT id, context_id, revision, state_json, state_hash,
                       head_event_id, created_at
@@ -434,18 +448,31 @@ impl PostgresStore {
         let now = now_text();
         let now_instant = parse_time(&now)?;
         let mut tx = self.pool.begin().await?;
-        let committed_head = match self
-            .context_db
-            .apply_mutation_plan_in_transaction(
+        let (committed_head, packed) = match if writable::is_branch(&mutation_plan.context_id) {
+            branch::commit_branch(
                 &mut tx,
                 mutation_plan,
                 next_state,
                 next_commitment,
                 &event.id,
                 now_instant,
+                requires_snapshot(event, mutation_plan.next_revision),
             )
             .await
-        {
+            .map(|(h, m)| (h, Some(m)))
+        } else {
+            self.context_db
+                .apply_mutation_plan_in_transaction(
+                    &mut tx,
+                    mutation_plan,
+                    next_state,
+                    next_commitment,
+                    &event.id,
+                    now_instant,
+                )
+                .await
+                .map(|h| (h, None))
+        } {
             Ok(head) => head,
             Err(crate::context_db::ContextDbError::Conflict { actual, .. }) => {
                 tx.rollback().await?;
@@ -491,7 +518,10 @@ impl PostgresStore {
             enqueue_recall_document_in_tx(&mut tx, document).await?;
         }
         if requires_snapshot(event, mutation_plan.next_revision) {
-            let state_json = serde_json::to_value(next_state)?;
+            let state_json = match packed {
+                Some(p) => p,
+                None => serde_json::to_value(next_state)?,
+            };
             insert_snapshot_in_tx(
                 &mut tx,
                 &mutation_plan.context_id,

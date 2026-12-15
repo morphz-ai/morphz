@@ -2201,7 +2201,9 @@ fn redact_user_content(
             && object
                 .get("delegation_id")
                 .and_then(JsonValue::as_str)
-                .is_some_and(|id| id.starts_with("delegation_sealed_"))
+                .is_some_and(|id| {
+                    id.starts_with("delegation_sealed_") || id.starts_with("delegation_cow_")
+                })
         {
             redact_slot(object, "text", "payload", redacted_fields);
         }

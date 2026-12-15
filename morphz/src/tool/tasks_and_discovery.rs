@@ -645,8 +645,13 @@ impl Tool for DelegateTool {
         let parent_context_id = CURRENT_CONTEXT_ID
             .try_with(Clone::clone)
             .map_err(|_| "delegate is missing the current Context route")?;
-        let suffix = if let Some((_, _, key, _)) = &fork {
-            sealed::suffix(&parent_context_id, &parent_session_id, key)?
+        let suffix = if let Some((_, spec, key, _)) = &fork {
+            let id = sealed::suffix(&parent_context_id, &parent_session_id, key)?;
+            if spec.execution.profile == "normal" {
+                id.replacen("sealed_", "cow_", 1)
+            } else {
+                id
+            }
         } else {
             chrono::Utc::now()
                 .timestamp_nanos_opt()

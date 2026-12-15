@@ -1,4 +1,5 @@
 use super::*;
+use crate::orchestrator::context::cognitive_version::{pg as branch, writable};
 
 #[async_trait::async_trait]
 impl crate::memory::SessionTimelineStore for PostgresStore {
@@ -538,7 +539,16 @@ impl SessionProjectionStore for PostgresStore {
         );
         builder.push_bind(context_id);
         builder.push(") snapshot ORDER BY snapshot.sort_key, snapshot.event_sequence ASC");
-        let rows = builder.build().fetch_all(&self.pool).await?;
+        let mut consistent = if writable::is_branch(context_id) {
+            Some(branch::begin_read(&self.pool).await?)
+        } else {
+            None
+        };
+        let rows = if let Some(tx) = consistent.as_deref_mut() {
+            builder.build().fetch_all(tx).await?
+        } else {
+            builder.build().fetch_all(&self.pool).await?
+        };
         let mut context_state_head = None;
         let mut context_state = None;
         let mut events = Vec::with_capacity(rows.len().saturating_sub(2));
@@ -570,8 +580,17 @@ impl SessionProjectionStore for PostgresStore {
                         updated_at,
                     });
                     if let Some(value) = row.get::<Option<JsonValue>, _>("mind_state_json") {
-                        context_state =
-                            self.context_db.decode_context_state_snapshot_value(value)?;
+                        context_state = if writable::is_branch(&context_id) {
+                            branch::decode_branch(
+                                consistent.as_deref_mut().ok_or("fork read view missing")?,
+                                &context_id,
+                                value,
+                                context_state_head.as_ref().ok_or("missing branch head")?,
+                            )
+                            .await?
+                        } else {
+                            self.context_db.decode_context_state_snapshot_value(value)?
+                        };
                     }
                 }
                 "event" => events.push(Event {
@@ -611,6 +630,9 @@ impl SessionProjectionStore for PostgresStore {
                     return Err(format!("未知 Context Encoding snapshot row kind '{other}'").into())
                 }
             }
+        }
+        if let Some(tx) = consistent.take() {
+            tx.commit().await?;
         }
         crate::context_store::ensure_context_head_matches_state(
             context_state_head.as_ref(),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::orchestrator::context::cognitive_version::{sqlite as branch, writable};
 
 pub(super) fn build_update_session_query<'a>(
     id: &'a str,
@@ -1828,7 +1829,16 @@ impl SessionProjectionStore for SqliteStore {
         );
         builder.push_bind(context_id);
         builder.push(") snapshot ORDER BY snapshot.sort_key, snapshot.event_sequence ASC");
-        let rows = builder.build().fetch_all(&self.pool).await?;
+        let mut consistent = if writable::is_branch(context_id) {
+            Some(branch::begin_read(&self.pool).await?)
+        } else {
+            None
+        };
+        let rows = if let Some(tx) = consistent.as_deref_mut() {
+            builder.build().fetch_all(tx).await?
+        } else {
+            builder.build().fetch_all(&self.pool).await?
+        };
         let mut context_state_head = None;
         let mut context_state = None;
         let mut events = Vec::with_capacity(rows.len().saturating_sub(2));
@@ -1859,9 +1869,18 @@ impl SessionProjectionStore for SqliteStore {
                         updated_at,
                     });
                     if let Some(encoded) = row.get::<Option<String>, _>("mind_state_json") {
-                        context_state = self
-                            .context_db
-                            .decode_context_state_snapshot_json(&encoded)?;
+                        context_state = if writable::is_branch(context_id) {
+                            branch::decode_branch(
+                                consistent.as_deref_mut().ok_or("fork read view missing")?,
+                                context_id,
+                                serde_json::from_str(&encoded)?,
+                                context_state_head.as_ref().ok_or("missing branch head")?,
+                            )
+                            .await?
+                        } else {
+                            self.context_db
+                                .decode_context_state_snapshot_json(&encoded)?
+                        };
                     }
                 }
                 "event" => events.push(Event {
@@ -1881,6 +1900,9 @@ impl SessionProjectionStore for SqliteStore {
                     return Err(format!("未知 Context encoding snapshot 行类型: {other}").into())
                 }
             }
+        }
+        if let Some(tx) = consistent.take() {
+            tx.commit().await?;
         }
         crate::context_store::ensure_context_head_matches_state(
             context_state_head.as_ref(),

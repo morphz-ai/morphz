@@ -12,6 +12,7 @@ pub(crate) mod ordinary;
 pub(crate) mod rewind;
 pub(crate) mod sealed;
 pub(crate) mod snapshot;
+pub(crate) mod writable;
 pub use fork::{CognitiveFork, CognitivePatch, CognitiveSelection};
 pub(crate) use snapshot::SnapshotTool;
 pub use snapshot::{CognitiveSnapshotRef, SnapshotCollection, SnapshotPage};
@@ -119,7 +120,7 @@ pub struct CognitiveVersion {
 
 macro_rules! backend {
     ($module:ident,$sql:ty,$dialect:expr,$store:ident) => {
-        mod $module {
+        pub(crate) mod $module {
             use super::*;
             pub(super) use crate::memory::$store::{
                 append_cognitive_event as append_fact, install_fork_work,
@@ -135,6 +136,7 @@ macro_rules! backend {
             include!("cognitive_version/claim.rs");
             include!("cognitive_version/snapshot_sql.rs");
             include!("cognitive_version/records.rs");
+            include!("cognitive_version/writable_sql.rs");
         }
     };
 }

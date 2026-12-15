@@ -160,6 +160,13 @@ macro_rules! with_native {
 }
 pub(super) use with_native;
 impl Versions {
+    pub(in crate::orchestrator::context) async fn resolve_writable_seed(
+        &self,
+        context: &str,
+        seed: &mut Event,
+    ) -> ResultOf<()> {
+        with_native!(self, k, db, { k::restore_seed(db, context, seed).await })
+    }
     #[cfg(test)]
     pub(crate) async fn test_bytes(&self) -> ResultOf<(i64, i64, i64)> {
         with_native!(self, k, db, { k::test_bytes(db).await })

@@ -1044,6 +1044,17 @@ impl ContextEngine {
                 .await?,
         );
         events.sort_by_key(|event| event.sequence);
+        if cognitive_version::writable::is_branch(context_id) {
+            let seed = events
+                .iter_mut()
+                .find(|e| e.topic == "runtime/context_seeded")
+                .ok_or("missing writable fork seed")?;
+            self.versions
+                .as_ref()
+                .ok_or("cognitive versions unavailable")?
+                .resolve_writable_seed(context_id, seed)
+                .await?;
+        }
         Ok(events)
     }
 

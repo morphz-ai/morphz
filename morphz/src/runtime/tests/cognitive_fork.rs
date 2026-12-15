@@ -464,6 +464,65 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
         assert!(log[0].contains("correction"));
         assert!(!log[0].contains("late_input") && !log[0].contains("SECRET_JUDGE"));
     }
+    // The same frozen state is independently writable. A checkpoint must
+    // not bake its inherited bodies into either events or snapshot JSON.
+    let mut other = args(id, false, true, "sibling");
+    other["execution"] = json!({"profile":"normal"});
+    let twin: Value = serde_json::from_str(&send(&rt, "twin", other).await?)?;
+    wait(
+        &rt,
+        twin["delegation_id"].as_str().unwrap(),
+        DelegationStatus::Completed,
+    )
+    .await?;
+    let sibling = rt.session(twin["child_session_id"].as_str().unwrap());
+    let sid = normal["child_session_id"].as_str().unwrap();
+    let branch = rt.get_session(sid).await?.unwrap().context_id;
+    assert!(rt.audit_mind_projection(&branch).await?.matches);
+    rt.apply_context_transaction(&branch,sid,"(context-tx (base-version 0) (reason private) (revise fact_a (fact unique_local)) (checkpoint cp1))").await?;
+    assert!(normal_child
+        .inspect_context_view()
+        .await?
+        .sexpr
+        .contains("unique_local"));
+    assert_eq!(
+        sibling.inspect_context_view().await?.state,
+        normal_view.state
+    );
+    assert!(!a
+        .inspect_context_view()
+        .await?
+        .state
+        .frames
+        .iter()
+        .any(|f| f.body.contains("unique_local")));
+    let audit = rt.audit_mind_projection(&branch).await?;
+    assert!(audit.matches);
+    assert_eq!(audit.incremental_matches, Some(true));
+    rt.apply_context_transaction(
+        &branch,
+        sid,
+        "(context-tx (base-version 1) (reason second) (revise fact_a (fact next_local)))",
+    )
+    .await?;
+    let audit = rt.audit_mind_projection(&branch).await?;
+    assert!(audit.matches);
+    assert_eq!(audit.incremental_transactions_scanned, Some(1));
+    assert_eq!(audit.incremental_matches, Some(true));
+    let v = rt.inner.versions.as_ref().unwrap();
+    let baseline = v.test_bytes().await?;
+    for revision in 2..8 {
+        rt.apply_context_transaction(&branch,sid,&format!("(context-tx (base-version {revision}) (reason gc) (revise fact_a (fact intermediate_{revision})))")).await?;
+    }
+    let after = v.test_bytes().await?;
+    assert_eq!(after.1, baseline.1, "superseded intermediate pages leaked");
+    let audit = rt.audit_mind_projection(&branch).await?;
+    assert!(audit.matches);
+    assert_eq!(audit.incremental_transactions_scanned, Some(7));
+    assert_eq!(
+        sibling.inspect_context_view().await?.state,
+        normal_view.state
+    );
     let denied: Value =
         serde_json::from_str(&send(&rt, "deny", args(id, false, false, "denied")).await?)?;
     wait(
@@ -542,6 +601,7 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
         .unwrap()
         .check_private_store()
         .await?;
+    assert!(rt.audit_mind_projection(&branch).await?.matches);
     Ok(())
 }
 

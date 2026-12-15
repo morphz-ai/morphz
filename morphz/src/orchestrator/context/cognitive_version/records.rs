@@ -152,9 +152,11 @@ pub(super) async fn check_store(db: &Pool) -> ResultOf<()> {
     assert!(before.0 > 0 && before.1 > 0);
     assert!(quota(&mut tx, CAP, 1).await.is_err());
     assert!(quota(&mut tx, 1, MAX_RECORDS).await.is_err());
-    sqlx::query("UPDATE mz_fork_records SET expires_at=4000000000000 WHERE kind<>'quota'")
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE mz_fork_records SET expires_at=4000000000000 WHERE expires_at<9223372036854775807",
+    )
+    .execute(&mut *tx)
+    .await?;
     let seed = if D.sqlite() {
         "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12000)"
     } else {

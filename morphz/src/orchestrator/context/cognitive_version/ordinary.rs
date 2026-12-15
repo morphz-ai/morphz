@@ -6,6 +6,8 @@ use super::*;
 
 pub(in crate::orchestrator::context) const NORMAL: &str = "cognitive_normal_v1";
 pub(crate) struct Work {
+    pub(super) root: writable::Root,
+    pub(super) pack: writable::Pack,
     pub genesis: rewind::Genesis,
     pub thread: crate::memory::NewThread,
     pub input: Event,
@@ -80,6 +82,9 @@ impl Work {
             observations: events.len(),
             duplicate: false,
         };
+        let mut pack = writable::Pack::default();
+        let scope = rewind::digest(&("writable/owner/1", &s.owner, agent))?;
+        let storage_root = writable::Root::bind(&ctx, "mind:0", pack.pack(&scope, &state)?)?;
         let seed = Event::new(
             format!("fork_seed_{suffix}"),
             "System-ContextSeed".into(),
@@ -89,7 +94,7 @@ impl Work {
                 ("context_id".into(), json!(ctx)),
                 ("projection".into(), json!(NORMAL)),
                 ("version_digest".into(), json!(version)),
-                ("state_after".into(), json!(state)),
+                ("branch_commitment".into(), json!(storage_root.seal)),
                 ("projected_hash".into(), json!(receipt.projected_hash)),
             ]
             .into_iter()
@@ -148,6 +153,8 @@ impl Work {
         );
         input.payload.extend(s.routing.clone());
         Ok(Self {
+            root: storage_root,
+            pack,
             genesis,
             thread,
             input,

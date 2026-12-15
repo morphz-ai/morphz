@@ -1,4 +1,5 @@
 use super::*;
+use crate::orchestrator::context::cognitive_version::{sqlite as branch, writable};
 
 pub(super) fn sqlite_snapshot_component<T>(
     row: &SqliteRow,
@@ -431,9 +432,25 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
             }),
             None => None,
         };
-        let context_state = self
-            .context_db
-            .decode_context_state_snapshot_json(&row.get::<String, _>("context_db_mind_json"))?;
+        let context_state = if writable::is_branch(context_id) {
+            if let Some(head) = context_state_head
+                .as_ref()
+                .filter(|head| Some(head.revision) != request.known_context_state_revision)
+            {
+                branch::decode_branch(
+                    &mut transaction,
+                    context_id,
+                    serde_json::from_str(&row.get::<String, _>("context_db_mind_json"))?,
+                    head,
+                )
+                .await?
+            } else {
+                None
+            }
+        } else {
+            self.context_db
+                .decode_context_state_snapshot_json(&row.get::<String, _>("context_db_mind_json"))?
+        };
         crate::context_store::ensure_context_head_matches_state(
             context_state_head.as_ref(),
             context_state.as_ref(),

@@ -108,12 +108,29 @@ pub(crate) async fn append_cognitive_event(
 }
 
 pub(crate) async fn install_fork_work(
-    db: &sqlx::Pool<sqlx::Postgres>,
+    _db: &sqlx::Pool<sqlx::Postgres>,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     work: &crate::orchestrator::context::cognitive_version::ordinary::Work,
     now: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    install_rewind(db, tx, &work.genesis, now).await?;
+    let g = &work.genesis;
+    let root = crate::orchestrator::context::cognitive_version::pg::create_branch(tx, work).await?;
+    for e in std::iter::once(&g.seed).chain(&g.events) {
+        append_cognitive_event(tx, e).await?;
+    }
+    for doc in &g.recall {
+        enqueue_recall_document_in_tx(tx, doc).await?;
+    }
+    insert_snapshot_in_tx(
+        tx,
+        &g.receipt.context_id,
+        0,
+        &root,
+        &g.receipt.projected_hash,
+        &g.seed.id,
+        now,
+    )
+    .await?;
     let thread = thread::ensure_thread_in_tx(tx, &work.thread).await?;
     append_cognitive_event(tx, &work.input).await?;
     if !append_direct_thread_signal_in_tx(tx, &work.input, &thread.id).await? {
