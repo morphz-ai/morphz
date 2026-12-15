@@ -19,7 +19,7 @@ fn root_slot(revision: u64) -> String {
 
 async fn pin_pages(c: &mut Conn, context: &str, pack: &Pack, snapshot: bool) -> ResultOf<()> {
     use std::collections::BTreeSet;
-    if !cow::is_branch(context) || pack.blocks.len() > 512 {
+    if !cow::is_branch(context) || pack.blocks.len() > 5000 {
         return Err("invalid writable fork ownership".into());
     }
     quota(c, 0, 0).await?;
@@ -226,6 +226,8 @@ pub(crate) async fn create_branch(
         updated_at: g.seed.timestamp,
     };
     pin_pages(c, ctx, &work.pack, true).await?;
+    publish_index(c, ctx, "frame", &work.index[0], true).await?;
+    publish_index(c, ctx, "event", &work.index[1], true).await?;
     install_root(c, &head, &work.root).await?;
     Ok(json!({"writable":work.root}))
 }
@@ -327,6 +329,16 @@ pub(crate) async fn commit_branch(
         .await
         .map_err(corruption)?;
     release_superseded(c, ctx, &old.data, &root.data)
+        .await
+        .map_err(corruption)?;
+    let index = lexical::Built::create(
+        &root.data.scope,
+        ctx,
+        "frame",
+        &all_frame_recall_documents(ctx, next),
+    )
+    .map_err(corruption)?;
+    publish_index(c, ctx, "frame", &index, false)
         .await
         .map_err(corruption)?;
     install_root(c, &head, &root).await.map_err(corruption)?;
@@ -460,7 +472,13 @@ async fn release_superseded(
     if ids.is_empty() {
         return Ok(());
     }
-    let keys = ids.into_iter().collect::<Vec<_>>();
+    let keys = ids.into_iter().cloned().collect::<Vec<_>>();
+    release_pins(c, context, &keys).await
+}
+async fn release_pins(c: &mut Conn, context: &str, keys: &[String]) -> ResultOf<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
     let pin = slot(context)?;
     let key_sql = if D.sqlite() {
         "SELECT value FROM json_each($1)"
@@ -485,4 +503,56 @@ pub(crate) async fn branch_state(
     let state = read_branch(&mut tx, context).await?;
     tx.commit().await?;
     Ok(state)
+}
+pub(crate) async fn hydrate(c: &mut Conn, ctx: &str, events: &mut [Event]) -> ResultOf<()> {
+    let mut selected = Vec::new();
+    let mut pages = BTreeSet::new();
+    let mut bytes = 0;
+    for (i, e) in events.iter().enumerate() {
+        if e.topic != "context/projected_observation"
+            || e.actor != "System-ContextProjection"
+            || e.payload.get("projection").and_then(|v| v.as_str()) != Some(ordinary::NORMAL)
+        {
+            continue;
+        }
+        let root: Root = serde_json::from_value(
+            e.payload
+                .get("material_ref")
+                .ok_or("missing local material")?
+                .clone(),
+        )?;
+        if e.payload.get("context_id").and_then(|v| v.as_str()) != Some(ctx)
+            || e.payload.contains_key("text")
+            || root.data.pages.len() != 1
+        {
+            return Err("invalid branch material".into());
+        }
+        root.verify(ctx, &e.id)?;
+        bytes += root.data.bytes;
+        if bytes > 16 * 1024 * 1024 || selected.len() >= 768 {
+            return Err("branch material limit".into());
+        }
+        pages.insert(root.data.pages[0].clone());
+        selected.push((i, root));
+    }
+    if selected.is_empty() {
+        return Ok(());
+    }
+    let blocks = read_pages(
+        c,
+        ctx,
+        &Manifest {
+            scope: String::new(),
+            pages: pages.into_iter().collect(),
+            bytes,
+        },
+    )
+    .await?;
+    for (i, root) in selected {
+        let e = &mut events[i];
+        e.payload.remove("material_ref");
+        e.payload
+            .insert("text".into(), json!(cow::resolve_text(&root, &blocks)?));
+    }
+    Ok(())
 }

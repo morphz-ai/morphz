@@ -8,6 +8,7 @@ pub(in crate::orchestrator::context) const NORMAL: &str = "cognitive_normal_v1";
 pub(crate) struct Work {
     pub(super) root: writable::Root,
     pub(super) pack: writable::Pack,
+    pub(super) index: [writable_index::Built; 2],
     pub genesis: rewind::Genesis,
     pub thread: crate::memory::NewThread,
     pub input: Event,
@@ -85,6 +86,22 @@ impl Work {
         let mut pack = writable::Pack::default();
         let scope = rewind::digest(&("writable/owner/1", &s.owner, agent))?;
         let storage_root = writable::Root::bind(&ctx, "mind:0", pack.pack(&scope, &state)?)?;
+        let recall = all_frame_recall_documents(&ctx, &state);
+        let material = events
+            .iter()
+            .map(|e| {
+                let mut doc = crate::memory::event_recall_document(e, &ctx, 0);
+                let text = e.payload["text"].as_str().ok_or("missing local material")?;
+                doc.searchable_text = crate::memory::segment_recall_text(text);
+                doc.preview = text.chars().take(500).collect();
+                Ok(doc)
+            })
+            .collect::<ResultOf<Vec<_>>>()?;
+        let index = [
+            writable_index::Built::create(&scope, &ctx, "frame", &recall)?,
+            writable_index::Built::create(&scope, &ctx, "event", &material)?,
+        ];
+        pack.share_observations(&scope, &ctx, &mut events)?;
         let seed = Event::new(
             format!("fork_seed_{suffix}"),
             "System-ContextSeed".into(),
@@ -100,13 +117,12 @@ impl Work {
             .into_iter()
             .collect(),
         );
-        let recall = all_frame_recall_documents(&ctx, &state);
 
         let genesis = rewind::Genesis {
             seed,
             events,
             receipt,
-            recall,
+            recall: vec![],
             state,
             commitment,
             model: s.model.clone(),
@@ -155,6 +171,7 @@ impl Work {
         Ok(Self {
             root: storage_root,
             pack,
+            index,
             genesis,
             thread,
             input,

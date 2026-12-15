@@ -362,6 +362,19 @@ impl SessionProjectionStore for PostgresStore {
                 payload: serde_json::from_str(&body)?,
             });
         }
+        drop(rows);
+        if writable::is_branch(context_id) {
+            branch::hydrate(&mut *self.pool.acquire().await?, context_id, &mut out).await?;
+            if out
+                .iter()
+                .filter_map(|e| e.payload.get("text")?.as_str())
+                .map(str::len)
+                .sum::<usize>()
+                > remaining
+            {
+                return Err("DELEGATION_CONTEXT_LIMIT_EXCEEDED: projection bytes".into());
+            }
+        }
         Ok(out)
     }
     async fn query_session_projections(
@@ -396,7 +409,7 @@ impl SessionProjectionStore for PostgresStore {
             builder.push("FALSE");
         }
         builder.push(") ORDER BY projection.event_sequence ASC");
-        builder
+        let mut events = builder
             .build()
             .fetch_all(&self.pool)
             .await?
@@ -413,7 +426,11 @@ impl SessionProjectionStore for PostgresStore {
                     payload: serde_json::from_value(payload)?,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, Box<dyn std::error::Error + Send + Sync>>>()?;
+        if writable::is_branch(context_id) {
+            branch::hydrate(&mut *self.pool.acquire().await?, context_id, &mut events).await?;
+        }
+        Ok(events)
     }
 
     async fn read_context_encoding_state_snapshot(
@@ -631,7 +648,8 @@ impl SessionProjectionStore for PostgresStore {
                 }
             }
         }
-        if let Some(tx) = consistent.take() {
+        if let Some(mut tx) = consistent.take() {
+            branch::hydrate(&mut tx, context_id, &mut events).await?;
             tx.commit().await?;
         }
         crate::context_store::ensure_context_head_matches_state(

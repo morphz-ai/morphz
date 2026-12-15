@@ -205,6 +205,81 @@ impl Manifest {
     }
 }
 
+impl Pack {
+    pub(super) fn share_observations(
+        &mut self,
+        scope: &str,
+        ctx: &str,
+        events: &mut [Event],
+    ) -> ResultOf<()> {
+        let mut remaining = MAX_CONTENT;
+        for e in events {
+            let text = e.payload.remove("text").ok_or("missing fork observation")?;
+            let mut m = Manifest {
+                scope: scope.into(),
+                pages: vec![],
+                bytes: 0,
+            };
+            self.push(&mut m, serde_json::to_string(&text)?)?;
+            remaining = remaining
+                .checked_sub(m.bytes)
+                .ok_or("fork observation budget")?;
+            let root = Root::bind(ctx, &e.id, m)?;
+            e.payload.insert("material_ref".into(), json!(root));
+        }
+        Ok(())
+    }
+}
+pub(super) fn resolve_text(root: &Root, blocks: &BTreeMap<String, String>) -> ResultOf<String> {
+    let m = &root.data;
+    if m.pages.len() != 1 {
+        return Err("invalid observation page".into());
+    }
+    let page = blocks.get(&m.pages[0]).ok_or("missing fork observation")?;
+    if key(&m.scope, page) != m.pages[0] || page.len() != m.bytes {
+        return Err("corrupt fork observation".into());
+    }
+    Ok(serde_json::from_str(page)?)
+}
+
+impl Pack {
+    pub(super) fn value(&mut self, scope: &str, v: &impl Serialize) -> ResultOf<Manifest> {
+        let mut m = Manifest {
+            scope: scope.to_owned(),
+            pages: vec![],
+            bytes: 0,
+        };
+        let mut data = serde_json::to_string(v)?;
+        // A separate domain prevents lexical values from aliasing Mind pages.
+        data.insert_str(0, "index:");
+        split_metadata(self, &mut m, &data)?;
+        Ok(m)
+    }
+}
+impl Manifest {
+    pub(super) fn value<T: serde::de::DeserializeOwned>(
+        &self,
+        blocks: &BTreeMap<String, String>,
+    ) -> ResultOf<T> {
+        let mut serialized = String::new();
+        for k in &self.pages {
+            let body = blocks.get(k).ok_or("missing lexical page")?;
+            if key(&self.scope, body) != *k || serialized.len() + body.len() > self.bytes {
+                return Err("invalid lexical page".into());
+            }
+            serialized.push_str(body)
+        }
+        if serialized.len() != self.bytes || self.bytes > MAX_CONTENT {
+            return Err("invalid lexical size".into());
+        }
+        Ok(serde_json::from_str(
+            serialized
+                .strip_prefix("index:")
+                .ok_or("invalid lexical content")?,
+        )?)
+    }
+}
+
 pub(super) fn verify_transition(
     current: &ContextStateRecord,
     plan: &ContextMutationPlan,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::orchestrator::context::cognitive_version::{writable, writable_index};
 
 pub(super) async fn project_attention_acknowledgement_in_transaction(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -73,6 +74,9 @@ pub(super) async fn enqueue_recall_document_in_transaction(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     document: &RecallDocument,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if writable_index::shared_doc(document) {
+        return Ok(());
+    }
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
     let document = crate::memory::canonicalize_recall_document(document.clone());
     sqlx::query(
@@ -106,6 +110,9 @@ pub(super) async fn enqueue_event_recall_in_transaction(
     context_id: &str,
     retired: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if writable::is_branch(context_id) && writable_index::inherited_event(context_id, &event.id) {
+        return Ok(());
+    }
     if !crate::memory::event_has_recall_value(event) {
         return Ok(());
     }

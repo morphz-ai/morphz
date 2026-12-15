@@ -523,6 +523,89 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
         sibling.inspect_context_view().await?.state,
         normal_view.state
     );
+    let mut with_inbox = args(id, true, false, "with-observation");
+    with_inbox["execution"] = json!({"profile":"normal"});
+    let observed: Value = serde_json::from_str(&send(&rt, "observed", with_inbox).await?)?;
+    wait(
+        &rt,
+        observed["delegation_id"].as_str().unwrap(),
+        DelegationStatus::Completed,
+    )
+    .await?;
+    let local = observed["child_session_id"].as_str().unwrap();
+    let own_ctx = rt.get_session(local).await?.unwrap().context_id;
+    let view = rt.session(local).inspect_context_view().await?;
+    assert!(view.sexpr.contains("late_input"));
+    assert!(!view.sexpr.contains("!cow:") && !view.sexpr.contains("material_ref"));
+    let projected = rt
+        .inner
+        .store
+        .delegation_projection(&own_ctx, local)
+        .await?;
+    let inherited = projected
+        .iter()
+        .find(|e| {
+            e.topic == "context/projected_observation"
+                && e.payload
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| s.contains("late_input"))
+        })
+        .unwrap();
+    let exact = rt
+        .inner
+        .context_engine
+        .find_event(&own_ctx, &inherited.id)
+        .await?
+        .unwrap();
+    assert_eq!(exact.payload["text"], inherited.payload["text"]);
+    assert!(!exact.payload.contains_key("material_ref"));
+    assert!(rt
+        .inner
+        .context_engine
+        .find_event(&branch, &inherited.id)
+        .await?
+        .is_none());
+    assert!(rt.audit_mind_projection(&own_ctx).await?.matches);
+    let twin_ctx = rt
+        .get_session(twin["child_session_id"].as_str().unwrap())
+        .await?
+        .unwrap()
+        .context_id;
+    let engine = &rt.inner.context_engine;
+    for reindex in [false, true] {
+        if reindex {
+            assert_eq!(
+                engine.rebuild_recall_index(&branch).await?.frame_documents,
+                2
+            );
+            engine.rebuild_recall_index(&own_ctx).await?;
+        }
+        let matches = engine
+            .search_recall_documents(&branch, "correction", 16)
+            .await?;
+        assert!(!matches.iter().any(|d| d.document_id == "fact_a"));
+        assert!(engine
+            .search_recall_documents(&branch, "intermediate_7", 16)
+            .await?
+            .iter()
+            .any(|d| d.document_id == "fact_a"));
+        assert!(engine
+            .search_recall_documents(&twin_ctx, "correction", 16)
+            .await?
+            .iter()
+            .any(|d| d.document_id == "fact_a"));
+        assert!(engine
+            .search_recall_documents(&own_ctx, "late_input", 16)
+            .await?
+            .iter()
+            .any(|d| d.document_id == inherited.id));
+        assert!(!engine
+            .search_recall_documents(&twin_ctx, "late_input", 16)
+            .await?
+            .iter()
+            .any(|d| d.document_id == inherited.id));
+    }
     let denied: Value =
         serde_json::from_str(&send(&rt, "deny", args(id, false, false, "denied")).await?)?;
     wait(

@@ -13,6 +13,7 @@ pub(crate) mod rewind;
 pub(crate) mod sealed;
 pub(crate) mod snapshot;
 pub(crate) mod writable;
+pub(crate) mod writable_index;
 pub use fork::{CognitiveFork, CognitivePatch, CognitiveSelection};
 pub(crate) use snapshot::SnapshotTool;
 pub use snapshot::{CognitiveSnapshotRef, SnapshotCollection, SnapshotPage};
@@ -137,6 +138,7 @@ macro_rules! backend {
             include!("cognitive_version/snapshot_sql.rs");
             include!("cognitive_version/records.rs");
             include!("cognitive_version/writable_sql.rs");
+            include!("cognitive_version/writable_index_sql.rs");
         }
     };
 }
