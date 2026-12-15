@@ -27,18 +27,35 @@ impl Dialect {
     }
 }
 pub(super) fn scope(d: Dialect) -> String {
-    let mount = if d.sqlite() {
-        "EXISTS (SELECT 1 FROM session_mounts m WHERE m.session_id=s.id AND m.context_id=c.id
-        AND m.generation=1 AND m.unmounted_at IS NULL AND m.attention_state='active'
-        AND m.mount_kind IN ('new_blank_context','existing_context'))"
+    // A rewind owns its independent copy, not a live reference to its
+    // ancestors. Only its original mount can create descendant versions.
+    let kind = if d.sqlite() {
+        "m.mount_kind"
     } else {
-        "s.mount_kind IN ('new_blank_context','existing_context') AND s.attention_state='active'"
+        "s.mount_kind"
+    };
+    let allowed = format!(
+        "((a.root_context_id=c.id AND c.seed_context_id IS NULL
+        AND {kind} IN ('new_blank_context','existing_context')) OR
+        ({kind}='new_context_from_mind' AND c.seed_projection='cognitive_rewind_v1'
+        AND c.seed_context_id IS NOT NULL AND c.seed_context_id<>c.id
+        AND substr(c.id,1,11)='rewind_ctx_' AND length(c.id)=75
+        AND s.id='rewind_session_'||substr(c.id,12)))"
+    );
+    let mount = if d.sqlite() {
+        format!(
+            "EXISTS (SELECT 1 FROM session_mounts m WHERE m.session_id=s.id AND m.context_id=c.id
+        AND m.generation=1 AND m.unmounted_at IS NULL AND m.attention_state='active'
+        AND {allowed})"
+        )
+    } else {
+        format!("s.attention_state='active' AND {allowed}")
     };
     format!("FROM sessions s JOIN cognitive_contexts c ON s.context_id=c.id AND s.agent_id=c.agent_id
-        JOIN agents a ON c.agent_id=a.id AND a.root_context_id=c.id
+        JOIN agents a ON c.agent_id=a.id
         JOIN session_principal_bindings b ON s.id=b.session_id AND b.unbound_at IS NULL
         WHERE s.status='active' AND c.status='active' AND a.status='active' AND s.parent_session_id IS NULL
-        AND s.context_sharing='shared' AND c.seed_context_id IS NULL AND {mount}
+        AND s.context_sharing='shared' AND {mount}
         AND NOT EXISTS(SELECT 1 FROM session_principal_bindings ob WHERE ob.session_id=s.id AND ob.principal_id<>b.principal_id)")
 }
 

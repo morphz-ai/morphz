@@ -185,6 +185,15 @@ pub(in crate::orchestrator::context) fn load_mind_from_events(
                     event.id
                 ));
             }
+            // A rewind is a new genesis, not a second serialized copy of
+            // the original Context. Its local event aliases are already final.
+            if event.payload.get("projection").and_then(|v| v.as_str())
+                == Some(cognitive_version::rewind::PROJECTION)
+            {
+                state = cognitive_version::rewind::replay(event)?;
+                seed_seen = true;
+                continue;
+            }
             let source_state: MindState = serde_json::from_value(
                 event
                     .payload

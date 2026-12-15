@@ -96,6 +96,49 @@ mod thread;
 mod thread_group;
 mod timer_and_context;
 mod tx_helpers;
+
+pub(crate) async fn install_rewind(
+    db: &PgPool,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    g: &crate::orchestrator::context::cognitive_version::rewind::Genesis,
+    now: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let context = &g.receipt.context_id;
+    let adapter=crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter::from_pool_uninitialized(db.clone());
+    let record = adapter
+        .install_context_state_in_transaction(
+            tx,
+            context,
+            &g.state,
+            &g.commitment,
+            Some(&g.seed.id),
+            g.seed.timestamp,
+        )
+        .await?;
+    if record.head_event_id.as_ref() != Some(&g.seed.id)
+        || record.state_hash != g.receipt.projected_hash
+    {
+        return Err("rewind target already occupied".into());
+    }
+    for e in std::iter::once(&g.seed).chain(&g.events) {
+        if !append_event_in_tx(tx, e).await? {
+            return Err("duplicate rewind event".into());
+        }
+    }
+    for doc in &g.recall {
+        enqueue_recall_document_in_tx(tx, doc).await?;
+    }
+    insert_snapshot_in_tx(
+        tx,
+        context,
+        0,
+        &serde_json::to_value(&g.state)?,
+        &g.receipt.projected_hash,
+        &g.seed.id,
+        now,
+    )
+    .await
+}
 mod user_input;
 mod work_and_maintenance;
 

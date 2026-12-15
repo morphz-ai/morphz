@@ -48,7 +48,9 @@ async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     const CHILD_ENV: &str = "MORPHZ_STORAGE_BUILDER_TEST_CHILD";
     if std::env::var(CHILD_ENV).as_deref() == Ok(test_name) {
         if scenario == "versions" {
-            cognitive_versions::exercise(true).await.unwrap();
+            // The builder and the multi-stage native fixture both own large
+            // futures in debug builds. Do not inline both on libtest's stack.
+            Box::pin(cognitive_versions::exercise(true)).await.unwrap();
             return;
         }
         let directory = tempfile::tempdir().unwrap();
@@ -134,7 +136,13 @@ async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     let stdout = output.try_clone().unwrap();
     let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
     command
-        .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            test_name,
+            "--include-ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env_clear()
         .env(CHILD_ENV, test_name)
         .env("MORPHZ_TEST_REQUIRED_CAPABILITIES", "postgres")
@@ -279,6 +287,9 @@ async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     assert!(
         child_exited
             && result.as_ref().is_ok_and(|status| status.success())
+            && output.as_deref().is_ok_and(|log| {
+                log.contains("test result: ok. 1 passed; 0 failed; 0 ignored;")
+            })
             && cleanup.is_ok()
             && output.is_ok(),
         "{test_name}: {diagnostics}"

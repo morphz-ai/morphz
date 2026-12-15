@@ -338,12 +338,18 @@ async fn load_point(
 
 // Lookup validates the anchor and the actual historical sources. Never use
 // the present projection as a fallback for a missing or expired anchor.
-pub(super) async fn open_from(db: &Pool, r: &Request<'_>, now: Time) -> ResultOf<CognitiveVersion> {
+pub(super) async fn open_from(
+    db: &Pool,
+    r: &Request<'_>,
+    now: Time,
+    materialize: bool,
+) -> ResultOf<Verified> {
     let mut tx = begin_read(db).await?;
     let auth = permit(&mut tx, r, now).await?;
     let (point, sum) = load_point(&mut tx, r, &auth).await?;
     let mut b = Budget::default();
     let (state, _) = mind(&mut tx, &point.cut, &mut b).await?;
+    let mut events = Vec::new();
     for (n, id) in &point.live {
         let e = event(&mut tx, &point.cut, id, &mut b)
             .await?
@@ -354,16 +360,28 @@ pub(super) async fn open_from(db: &Pool, r: &Request<'_>, now: Time) -> ResultOf
         {
             return Err("invalid historical source".into());
         }
+        if materialize {
+            if state.retired.contains(id) {
+                return Err("retired observation in live manifest".into());
+            }
+            events.push(e);
+        }
     }
     tx.commit().await?;
     final_check(db, r, now, &auth, &sum, &b.sources).await?;
-    Ok(CognitiveVersion {
-        context_id: point.cut.context,
-        session_id: point.cut.session,
-        input_event_id: point.cut.input,
-        mind_hash: mind_state_hash(&state)?,
-        mind: state,
-        inbox: point.live,
+    Ok(Verified {
+        authority: auth,
+        checksum: sum,
+        sources: b.sources,
+        events,
+        version: CognitiveVersion {
+            context_id: point.cut.context,
+            session_id: point.cut.session,
+            input_event_id: point.cut.input,
+            mind_hash: mind_state_hash(&state)?,
+            mind: state,
+            inbox: point.live,
+        },
     })
 }
 

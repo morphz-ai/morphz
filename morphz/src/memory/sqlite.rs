@@ -123,6 +123,48 @@ mod thread;
 mod thread_group;
 mod timer;
 mod tx_helpers;
+
+pub(crate) async fn install_rewind(
+    db: &SqlitePool,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    g: &crate::orchestrator::context::cognitive_version::rewind::Genesis,
+    now: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let context = &g.receipt.context_id;
+    let adapter =
+        crate::context_db_runtime::ContextDbRuntimeAdapter::from_pool_uninitialized(db.clone());
+    let record = adapter
+        .install_context_state_in_transaction(
+            tx,
+            context,
+            &g.state,
+            &g.commitment,
+            Some(&g.seed.id),
+            g.seed.timestamp,
+        )
+        .await?;
+    if record.head_event_id.as_ref() != Some(&g.seed.id)
+        || record.state_hash != g.receipt.projected_hash
+    {
+        return Err("rewind target already occupied".into());
+    }
+    for e in std::iter::once(&g.seed).chain(&g.events) {
+        append_event_in_transaction(tx, e).await?;
+    }
+    for doc in &g.recall {
+        enqueue_recall_document_in_transaction(tx, doc).await?;
+    }
+    insert_mind_snapshot_in_transaction(
+        tx,
+        context,
+        0,
+        &serde_json::to_string(&g.state)?,
+        &g.receipt.projected_hash,
+        &g.seed.id,
+        now,
+    )
+    .await
+}
 mod work_and_maintenance;
 
 #[cfg(test)]

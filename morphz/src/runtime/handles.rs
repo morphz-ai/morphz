@@ -7,6 +7,72 @@ pub struct SessionHandle {
 }
 
 impl SessionHandle {
+    /// Start a new line at the state before a particular accepted input.
+    /// No input is resubmitted. Retry with the same command ID after an unknown outcome.
+    pub async fn cognitive_rewind(
+        &self,
+        client: &str,
+        event: &str,
+        command: &str,
+    ) -> Result<CognitiveRewindReceipt, RuntimeError> {
+        self.cognitive_rewind_as_principal(
+            &self.runtime.identity().principal_id,
+            client,
+            event,
+            command,
+        )
+        .await
+    }
+
+    /// Only trusted hosts may supply the authenticated principal.
+    pub async fn cognitive_rewind_as_principal(
+        &self,
+        principal: &str,
+        client: &str,
+        event: &str,
+        command: &str,
+    ) -> Result<CognitiveRewindReceipt, RuntimeError> {
+        let versions = self
+            .runtime
+            .inner
+            .versions
+            .as_ref()
+            .ok_or("cognitive versions disabled")?;
+        let session = crate::sdk::MorphzSdk::new(self.runtime.clone())
+            .authorize_session(principal, &self.id)
+            .await?;
+        let receipt = versions
+            .rewind(
+                &session,
+                principal,
+                client,
+                event,
+                command,
+                &self.runtime.inner.context_engine,
+            )
+            .await?;
+        let inner = &self.runtime.inner;
+        // Unlike a normal blank Session, a rewind persists explicit presets.
+        // Install them before publishing the new route. A retry must not
+        // overwrite a policy the owner changed after the first commit.
+        if !receipt.duplicate {
+            inner.permissions.set_session_permission_mode(
+                &receipt.session_id,
+                Some(crate::permission::PermissionMode::RequestApproval),
+            );
+            inner
+                .permissions
+                .set_session_sandbox_mode(&receipt.session_id, Some(SandboxMode::WorkspaceWrite));
+        }
+        inner
+            .orchestrator
+            .register_session_context(&receipt.session_id, &receipt.context_id);
+        if !receipt.duplicate {
+            inner.store.committed_event_hint();
+        }
+        Ok(receipt)
+    }
+
     /// Verify the exact pre-input state for an existing receipt. This never
     /// replays a message or substitutes another point when one is absent.
     pub async fn cognitive_version(

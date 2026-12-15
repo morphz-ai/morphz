@@ -89,21 +89,64 @@ async fn event(conn: &mut Conn, c: &Cut, id: &str, b: &mut Budget) -> ResultOf<O
     Ok(Some(e))
 }
 
+// Version zero of a rewind has a Context-scoped seed, not a Session
+// message. Never relax event() for other events or other kinds of seeds.
+fn rewind_anchor_sql() -> String {
+    let visible = if D.sqlite() {
+        "$3=''"
+    } else {
+        "e.append_xid<>'0'::xid8 AND pg_visible_in_snapshot(e.append_xid,CAST(CAST($3 AS text) AS pg_snapshot))"
+    };
+    let projection = if D.sqlite() {
+        "json_extract(e.payload,'$.projection')"
+    } else {
+        "e.payload->>'projection'"
+    };
+    let hash = if D.sqlite() {
+        "json_extract(e.payload,'$.projected_hash')"
+    } else {
+        "e.payload->>'projected_hash'"
+    };
+    format!("SELECT 1 FROM events e WHERE e.id=$1 AND e.context_id=$2 AND e.session_id IS NULL
+        AND e.lane_id IS NULL AND {visible} AND e.actor='System-ContextSeed' AND e.type='context_seed'
+        AND e.topic='runtime/context_seeded' AND {projection}='cognitive_rewind_v1' AND {hash}=$4
+        AND EXISTS (SELECT 1 {} AND c.id=e.context_id AND s.id=$5 AND b.principal_id=$6
+        AND c.seed_projection='cognitive_rewind_v1' AND e.id='rewind_seed_'||substr(c.id,12))",scope(D))
+}
+
+async fn rewind_anchor(conn: &mut Conn, c: &Cut, s: &MindSnapshotRecord) -> ResultOf<()> {
+    sqlx::query(&rewind_anchor_sql())
+        .bind(&s.head_event_id)
+        .bind(&c.context)
+        .bind(&c.visibility)
+        .bind(&s.state_hash)
+        .bind(&c.session)
+        .bind(&c.principal)
+        .fetch_optional(conn)
+        .await?
+        .ok_or("invalid rewind anchor")?;
+    Ok(())
+}
+
 async fn mind(conn: &mut Conn, c: &Cut, b: &mut Budget) -> ResultOf<(MindState, u64)> {
     let snapshot = base(conn, c).await?;
     if snapshot.as_ref().map(|s| &s.id) != c.base_id.as_ref() {
         return Err("Mind base changed".into());
     }
     let (mut state, mut head) = if let Some(s) = snapshot {
-        let e = event(conn, c, &s.head_event_id, b)
-            .await?
-            .ok_or("missing Mind origin")?;
-        validate_snapshot_head_event(&s, &e)?;
+        if s.revision == 0 {
+            rewind_anchor(conn, c, &s).await?;
+        } else {
+            let e = event(conn, c, &s.head_event_id, b)
+                .await?
+                .ok_or("missing Mind origin")?;
+            validate_snapshot_head_event(&s, &e)?;
+        }
         let state: MindState = serde_json::from_value(s.state)?;
         if state.version != s.revision || mind_state_hash(&state)? != s.state_hash {
             return Err("invalid base".into());
         }
-        (state, Some(e.id))
+        (state, Some(s.head_event_id))
     } else {
         (MindState::default(), None)
     };
@@ -179,4 +222,71 @@ async fn mind(conn: &mut Conn, c: &Cut, b: &mut Budget) -> ResultOf<(MindState, 
         return Err("wrong Mind cut".into());
     }
     Ok((state, count))
+}
+
+// Exercise the exact production point query against a deep event history.
+// Keep the fixture in one rollback-only transaction in the private test DB.
+#[cfg(test)]
+pub(super) async fn check_rewind_plan(
+    db: &Pool,
+    ctx: &str,
+    session: &str,
+    principal: &str,
+    hash: &str,
+) -> ResultOf<()> {
+    let mut tx = db.begin().await?;
+    let filler = if D.sqlite() {
+        "WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i<16384)
+         INSERT INTO events(id,timestamp,actor,type,topic,context_id,session_id,payload)
+         SELECT 'noise_'||i,'2026-01-01T00:00:00Z','Test','agent_call','runtime/noise',$1,$2,'{}' FROM n"
+    } else {
+        "INSERT INTO events(id,timestamp,actor,type,topic,context_id,session_id,payload)
+         SELECT 'noise_'||i,'2026-01-01T00:00:00Z','Test','agent_call','runtime/noise',$1,$2,'{}'::jsonb FROM generate_series(1,16384) AS n(i)"
+    };
+    sqlx::query(filler)
+        .bind(ctx)
+        .bind(session)
+        .execute(&mut *tx)
+        .await?;
+    let explain = if D.sqlite() {
+        "EXPLAIN QUERY PLAN"
+    } else {
+        "EXPLAIN (ANALYZE, COSTS OFF)"
+    };
+    let visibility: String = if D.sqlite() {
+        String::new()
+    } else {
+        sqlx::query_scalar("SELECT pg_current_snapshot()::text")
+            .fetch_one(&mut *tx)
+            .await?
+    };
+    let seed = format!("rewind_seed_{}", ctx.strip_prefix("rewind_ctx_").unwrap());
+    let plan = sqlx::query(&format!("{explain} {}", rewind_anchor_sql()))
+        .bind(&seed)
+        .bind(ctx)
+        .bind(visibility)
+        .bind(hash)
+        .bind(session)
+        .bind(principal)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|r| r.get::<String, _>(if D.sqlite() { 3 } else { 0 }))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if D.sqlite() {
+        assert!(
+            plan.contains("SEARCH e USING") && !plan.contains("SCAN e "),
+            "{plan}"
+        );
+    } else {
+        assert!(
+            plan.contains("Index Scan")
+                && plan.contains("Index Cond: (id = 'rewind_seed_")
+                && !plan.contains("Seq Scan on events"),
+            "{plan}"
+        );
+    }
+    tx.rollback().await?;
+    Ok(())
 }

@@ -36,7 +36,7 @@ async fn begin_read(db: &Pool) -> ResultOf<LifeTx> {
     }
     Ok(tx)
 }
-async fn final_check(
+pub(super) async fn final_check(
     db: &Pool,
     r: &Request<'_>,
     now: chrono::DateTime<Utc>,

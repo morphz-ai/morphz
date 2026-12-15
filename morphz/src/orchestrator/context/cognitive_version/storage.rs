@@ -108,7 +108,10 @@ impl Versions {
             return Err("version companion belongs to another store".into());
         }
         init.commit().await?;
-        let reader = Reader::Sqlite(version_file(&path, &file).await?);
+        let reader = Reader::Sqlite {
+            ledger: version_file(&path, &file).await?,
+            original: db.clone(),
+        };
         Ok(Self {
             reader,
             writer: sqlite::spawn(worker, sqlite::capture_sql(&id)),
@@ -145,7 +148,10 @@ impl Versions {
         tx.commit().await?;
         let worker = pg_side(db).await?;
         Ok(Self {
-            reader: Reader::Pg(pg_side(db).await?),
+            reader: Reader::Pg {
+                ledger: pg_side(db).await?,
+                original: db.clone(),
+            },
             writer: pg::spawn(worker, pg::capture_sql(&id)),
         })
     }

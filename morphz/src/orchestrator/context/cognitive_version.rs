@@ -4,8 +4,20 @@ use super::*;
 use crate::memory::MessageClaim;
 use schema::{scope, Dialect};
 use sqlx::Row;
+pub(crate) mod rewind;
 mod schema;
 mod storage;
+pub use rewind::CognitiveRewindReceipt;
+
+// Private: public CognitiveVersion values and caller-supplied projections
+// must never serve as proof of a valid source.
+struct Verified {
+    version: CognitiveVersion,
+    events: Vec<Event>,
+    authority: (String, String, String, String, String),
+    checksum: String,
+    sources: BTreeMap<String, String>,
+}
 type ResultOf<T> = Result<T, DynError>;
 const QUOTA: i64 = 256 * 1024 * 1024;
 const SLOTS: usize = 32;
@@ -105,6 +117,7 @@ macro_rules! backend {
             include!("cognitive_version/points.rs");
             include!("cognitive_version/worker.rs");
             include!("cognitive_version/migration.rs");
+            include!("cognitive_version/claim.rs");
         }
     };
 }
@@ -112,8 +125,14 @@ backend!(sqlite, sqlx::Sqlite, Dialect::Sqlite);
 backend!(pg, sqlx::Postgres, Dialect::Postgres);
 
 enum Reader {
-    Sqlite(sqlx::SqlitePool),
-    Pg(sqlx::PgPool),
+    Sqlite {
+        ledger: sqlx::SqlitePool,
+        original: sqlx::SqlitePool,
+    },
+    Pg {
+        ledger: sqlx::PgPool,
+        original: sqlx::PgPool,
+    },
 }
 struct Producer {
     sql: Arc<str>,
@@ -127,6 +146,23 @@ pub(crate) struct Versions {
     reader: Reader,
 }
 impl Versions {
+    #[cfg(test)]
+    pub(crate) async fn check_rewind_plan(
+        &self,
+        ctx: &str,
+        session: &str,
+        principal: &str,
+        hash: &str,
+    ) -> ResultOf<()> {
+        match &self.reader {
+            Reader::Sqlite { original, .. } => {
+                sqlite::check_rewind_plan(original, ctx, session, principal, hash).await
+            }
+            Reader::Pg { original, .. } => {
+                pg::check_rewind_plan(original, ctx, session, principal, hash).await
+            }
+        }
+    }
     pub(crate) fn invalidate(&self) {
         self.writer.wake.send_modify(|v| *v = v.wrapping_add(1));
     }
@@ -184,9 +220,14 @@ impl Versions {
             event,
             generation: "morphz-v1",
         };
+        Ok(self.read_point(&r, false).await?.version)
+    }
+    async fn read_point(&self, r: &Request<'_>, materialize: bool) -> ResultOf<Verified> {
         match &self.reader {
-            Reader::Sqlite(db) => sqlite::open_from(db, &r, Utc::now()).await,
-            Reader::Pg(db) => pg::open_from(db, &r, Utc::now()).await,
+            Reader::Sqlite { ledger, .. } => {
+                sqlite::open_from(ledger, r, Utc::now(), materialize).await
+            }
+            Reader::Pg { ledger, .. } => pg::open_from(ledger, r, Utc::now(), materialize).await,
         }
     }
     pub(crate) fn counts(&self) -> (u64, u64, u64) {
