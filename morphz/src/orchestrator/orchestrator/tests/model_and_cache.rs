@@ -5032,3 +5032,348 @@ fn delta_volatile_state_only_inherits_exact_seed_fields_and_keeps_the_live_bindi
         .contains("(model-selection (default other)"));
     assert!(!changed.to_string().contains("patch-current-activation"));
 }
+
+#[test]
+fn delta_live_fields_round_trip_from_the_seed_without_an_earlier_tail() {
+    let base = "(context (inbox) (observation-state)
+        (session-directory (session (id s) (last-activity before) (active-activations a)))
+        (kernel (active-session s)
+            (current-activation (id a) (principal p) (root-turn old) (trigger start) (signal-batch (signal start)) (model m))
+            (thread-scheduler (threads (thread (id t) (root-turn root) (session s) (kind dialogue_turn)
+                (lifecycle open) (phase running) (revision 1) (executor self) (delivery none)
+                (supervision (generation 1)) (supervisor router))) (thread-groups) (queue))
+            (context-pressure (level normal) (estimated-tokens 700) (token-accuracy heuristic)
+                (soft-limit 800) (hard-limit 1000) (active-frames 1) (active-observations 1))
+            (turn-control (attempt 1) (checkpoint-interval 2) (attempts-until-checkpoint 1)
+                (checkpoint-due false) (context-transactions-used 0) (context-transactions-limit 2)
+                (context-tx-available true) (phase work)))
+        (evaluation-environment (local-time (current then))
+            (session-io-return (carrier native_v3) (delivery_id old)
+            (caller_format (id morphz.chat) (version 1) (encoding json))
+            (body_value_schema (object (type string) (description ordinary)))
+            (annotations_enabled true) (annotation_observation_refs) (output native_message)))
+        (evaluate (activation a) (thread t) (root-input @e1) (mode user-request)
+            (identity-boundary keep-the-current-principal-and-session)))";
+    let current = base
+        .replace("before", "now")
+        .replace("(current then)", "(current today)")
+        .replace("(delivery_id old)", "(delivery_id new)")
+        .replace(
+            "(annotation_observation_refs)",
+            "(annotation_observation_refs @e7)",
+        )
+        .replace("(root-turn old)", "(root-turn next)")
+        .replace("dialogue_turn", "execution")
+        .replace("revision 1", "revision 3")
+        .replace(
+            "(supervisor router)",
+            "(supervisor router) (execution-target mac)",
+        )
+        .replace("normal", "warning")
+        .replace("700", "850")
+        .replace("heuristic", "actual")
+        .replace("active-observations 1", "active-observations 2")
+        .replace("attempt 1", "attempt 2")
+        .replace("until-checkpoint 1", "until-checkpoint 0")
+        .replace("checkpoint-due false", "checkpoint-due true");
+    let message = |text: &str| Message {
+        role: "user".into(),
+        name: None,
+        tool_calls: None,
+        tool_call_id: None,
+        content: format!("Context:\n{text}"),
+    };
+    let encode = |next: &str| {
+        let view = current_evaluation_forms(
+            &message(base),
+            &message(next),
+            "Context:",
+            Some(0),
+            None,
+            None,
+        )
+        .unwrap();
+        let step = prompt_cache_turn_entry_delta("root", "now", 2, view.forms);
+        let patch = compact_split_evaluation(view.patch.unwrap(), &step).unwrap();
+        assert!(step.text.contains("(hard-limit ") && step.text.contains("(delivery_id new)"));
+        assert!(patch.text.len() < step.text.len());
+        crate::sexpr::parse(&patch.text).unwrap()
+    };
+    let short = encode(&current);
+    let wire = short.to_string();
+    for v in [
+        "(delivery_id new)",
+        "(annotation_observation_refs @e7)",
+        "(current today)",
+        "(body_value_schema same-as-seed)",
+        "(execution-target mac)",
+        "(root-turn next)",
+        "(level warning)",
+        "(checkpoint-due true)",
+    ] {
+        assert!(wire.contains(v), "{v}");
+    }
+    let seed = crate::sexpr::parse(base).unwrap();
+    let full = crate::sexpr::parse(&current).unwrap();
+    for path in [
+        &["kernel", "context-pressure"][..],
+        &["kernel", "turn-control"],
+        &["kernel", "current-activation"],
+        &["kernel", "thread-scheduler", "threads", "thread"],
+    ] {
+        let mut keys = path.to_vec();
+        let tag = format!("patch-{}", path.last().unwrap());
+        *keys.last_mut().unwrap() = &tag;
+        let SExpr::List(patch) = short.get_path(&keys).unwrap() else {
+            panic!()
+        };
+        let mut restored = seed.get_path(path).unwrap().clone();
+        for field in &patch[1..] {
+            let SExpr::List(items) = field else { panic!() };
+            let SExpr::Atom(key) = &items[0] else {
+                panic!()
+            };
+            if let Some(slot) = restored.get_path_mut(&[key]) {
+                *slot = field.clone();
+            } else {
+                assert_eq!(key, "execution-target");
+                let SExpr::List(row) = &mut restored else {
+                    panic!()
+                };
+                row.push(field.clone());
+            }
+        }
+        assert_eq!(Some(&restored), full.get_path(path));
+    }
+    for (from, to, absent) in [
+        ("generation 1", "generation 2", "patch-thread"),
+        ("delivery none", "delivery pending", "patch-thread"),
+        ("(id t)", "(id p2)", "patch-thread"),
+        ("(supervisor router)", "(supervisor peer)", "patch-thread"),
+        (
+            "(thread (id t)",
+            "(thread (id peer)) (thread (id t)",
+            "patch-thread",
+        ),
+        (
+            "(hard-limit 1000)",
+            "(hard-limit 900)",
+            "patch-context-pressure",
+        ),
+        (
+            "(checkpoint-interval 2)",
+            "(checkpoint-interval 3)",
+            "patch-turn-control",
+        ),
+        (
+            "(type string)",
+            "(type number)",
+            "body_value_schema same-as-seed",
+        ),
+        (
+            "(annotations_enabled true)",
+            "(annotations_enabled false)",
+            "body_value_schema same-as-seed",
+        ),
+        (
+            "(version 1)",
+            "(version 2)",
+            "body_value_schema same-as-seed",
+        ),
+        ("(principal p)", "(principal q)", "patch-current-activation"),
+    ] {
+        let other = encode(&current.replace(from, to)).to_string();
+        assert!(
+            !other.contains(absent) && other.contains(to),
+            "{to} => {other}"
+        );
+    }
+}
+#[test]
+fn delta_projected_schema_survives_only_verified_ref_updates() {
+    use crate::orchestrator::orchestrator::prompts::rebind_context_return;
+    use crate::session_io::response::ReturnBinding;
+    let old = ReturnBinding::new("t", 1, "act", true).with_native_output();
+    let mut slot = old.expression();
+    slot.set_path(&["body_value_schema"], SExpr::Atom("same-as-seed".into()))
+        .unwrap();
+    let part = |text| ModelTextPart {
+        text,
+        cache_boundary_after: false,
+        cache_boundary_candidate_after: false,
+    };
+    let parts = vec![
+        part(format!(
+            "Context:\n(context (evaluation-environment {}))",
+            old.expression()
+        )),
+        part(format!(
+            "\n(context-delta (operation set-active-evaluation) (evaluation-environment {slot}))"
+        )),
+        part("\n(current-response-annotations (source (ref @e2)))".into()),
+    ];
+    let mut message = segmented_text_message(
+        "user",
+        SegmentedModelText {
+            parts: parts.clone(),
+            prompt_cache_key: None,
+        },
+    )
+    .unwrap();
+    message.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.into());
+    let mut next = old.clone();
+    next.annotation_observation_refs.push("@e7".into());
+    let check = |prior: Option<&ReturnBinding>, binding: &ReturnBinding, expected: &SExpr| {
+        let new = rebind_context_return(&message, "Context:", binding, prior).unwrap();
+        assert_eq!(message.name, new.name);
+        let updated = segmented_model_text(&new).unwrap();
+        assert_eq!(updated.parts[0], parts[0]);
+        assert_eq!(updated.parts[2], parts[2]);
+        let tree = crate::sexpr::parse(updated.parts[1].text.trim()).unwrap();
+        assert_eq!(
+            tree.get_path(&["evaluation-environment", "session-io-return"]),
+            Some(expected)
+        );
+    };
+    let mut projected = next.expression();
+    projected
+        .set_path(&["body_value_schema"], SExpr::Atom("same-as-seed".into()))
+        .unwrap();
+    check(Some(&old), &next, &projected);
+    check(None, &next, &next.expression());
+    let mut changed = next.clone();
+    changed.body_value_schema = Some(serde_json::json!({"type":"number"}));
+    check(Some(&old), &changed, &changed.expression());
+    changed = next.clone();
+    changed.delivery_id = "retry".into();
+    check(Some(&old), &changed, &changed.expression());
+    changed = old.clone();
+    changed.annotation_observation_refs = vec!["@e6".into()];
+    check(Some(&changed), &next, &next.expression());
+}
+
+#[test]
+fn delta_refreshes_only_proven_recall_counters_for_appended_tool_outputs() {
+    let prefix = "Context:";
+    let base_obs = receipt_delta_test_observation("seed", 1);
+    let seed_row = render_context_delta_observation(&base_obs);
+    let mut obs = receipt_delta_test_observation("output", 2);
+    let output = render_context_delta_observation(&obs);
+    let msg = |rows: &str, stats: &str| Message {
+        role: "user".into(),
+        content: format!(
+            "{prefix}\n(context (inbox {seed_row} {rows}) (observation-state {stats}) \
+             (kernel (active-principal (id alice))) (evaluation-environment) (evaluate))"
+        ),
+        name: None,
+        tool_calls: None,
+        tool_call_id: None,
+    };
+    let base = msg("", "");
+    let stat = "(state (ref @e2) (usage (recall-count-total 1) \
+                (recall-count-recent 1) (last-recalled-seq 4)))";
+    let next = msg(&output.to_string(), stat);
+    let fp = |m: &Message| context_section_fingerprint(m, prefix, "observation-state").unwrap();
+    let seed = prompt_cache_transport_seed(
+        "previous".into(),
+        &base,
+        BTreeSet::from([base_obs.id.clone()]),
+        vec![],
+    )
+    .with_session_metadata(PromptCacheSessionSeedMetadata {
+        session_contract_digest: Some("contract".into()),
+        root_turn_id: Some("first".into()),
+        context_version: Some(1),
+        session_directory_fingerprint: Some("directory".into()),
+        observation_state_fingerprint: Some(fp(&base)),
+        pressure_level: Some("normal".into()),
+        seed_max_observation_sequence: Some(1),
+    });
+    let event = Event::new(
+        "seed-event".into(),
+        "runtime".into(),
+        TYPE_AGENT_CALL.into(),
+        "chat/assistant_call".into(),
+        Default::default(),
+    );
+    let check = |m: &Message, obs: &ContextObservation, split: bool, limit: u64| {
+        let observations = [base_obs.clone(), obs.clone()];
+        let req = SessionDeltaCacheRequest {
+            context_id: "c",
+            principal_id: Some("test"),
+            max_bytes: 65536,
+            session_id: "s",
+            root_turn_id: "other",
+            activation_id: "a",
+            event_sequence_upper_bound: limit,
+            event_visibility_snapshot: None,
+            legacy_contract_digest: "now",
+            session_contract_digest: "contract",
+            posture: SessionPosture::Work,
+            allow_cross_turn: true,
+            allow_bound_turn: true,
+            split_state: split,
+            context_version: 1,
+            session_directory_fingerprint: "directory",
+            observation_state_fingerprint: &fp(m),
+            pressure_level: "normal",
+            retired_observation_ids: &BTreeSet::new(),
+            context_observations: &observations,
+            media: &HashMap::new(),
+            protocol: ResponseAnnotationProtocol::On,
+            current_context_message: m,
+            context_message_prefix: prefix,
+        };
+        Orchestrator::compatible_seed_evaluation(&req, &event, &seed, false)
+            .ok()
+            .map(|(_, s)| s)
+    };
+    assert!(check(&next, &obs, true, 4).is_none());
+    obs.usage.recall_count_total = 1;
+    obs.usage.recall_count_recent = 1;
+    obs.usage.last_recalled_sequence = Some(4);
+    let mut view = check(&next, &obs, true, 4).unwrap();
+    assert!(view
+        .forms
+        .iter()
+        .any(|f| f.to_string() == format!("(observation-state {stat})")));
+    let mut delta = PromptCacheStructuredDelta {
+        kind: PromptCacheDeltaKind::ToolOutput,
+        source_sequence: 2,
+        observation_id: obs.id.clone(),
+        source_observation_id: Some("call_work_1".into()),
+        covered_assistant_call_id: Some("call_work_1".into()),
+        text: format!(
+            "(context-delta (operation append-inbox-observation) (inbox-append {output}))"
+        ),
+    };
+    let mut edited = obs.clone();
+    edited.preview = "edited".into();
+    assert!(!view.recalls.verify_output(&delta, &edited));
+    delta.source_sequence = 5;
+    assert!(!view.recalls.verify_output(&delta, &obs));
+    assert!(!view.recalls.is_empty());
+    delta.source_sequence = 2;
+    assert!(view.recalls.verify_output(&delta, &obs));
+    assert!(view.recalls.is_empty());
+    assert!(!view.recalls.verify_output(&delta, &obs));
+    assert!(check(&next, &obs, false, 4).is_none());
+    assert!(check(&next, &obs, true, 3).is_none());
+    for changed in [
+        stat.replace("@e2", "@e1"),
+        stat.replace("recent 1", "recent 0"),
+        format!("{stat} {stat}"),
+        stat.replace("(usage", "(protected true) (usage"),
+    ] {
+        assert!(check(&msg(&output.to_string(), &changed), &obs, true, 4).is_none());
+    }
+    let mut hidden = obs.clone();
+    hidden.retrievable = false;
+    assert!(check(&next, &hidden, true, 4).is_none());
+    hidden = obs.clone();
+    hidden.usage.reference_count_total = 1;
+    assert!(check(&next, &hidden, true, 4).is_none());
+    hidden = obs.clone();
+    hidden.session_id = Some("other".into());
+    assert!(check(&next, &hidden, true, 4).is_none());
+}

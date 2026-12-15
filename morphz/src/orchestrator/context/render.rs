@@ -2295,7 +2295,7 @@ pub(in crate::orchestrator::context) fn render_freshness(
     list("freshness", fields)
 }
 
-pub(in crate::orchestrator::context) fn render_usage(usage: &ContextUsage) -> SExpr {
+pub(in crate::orchestrator) fn render_usage(usage: &ContextUsage) -> SExpr {
     let mut fields = Vec::new();
     for (name, value) in [
         ("recall-count-total", usage.recall_count_total),

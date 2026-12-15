@@ -11,6 +11,9 @@ pub(super) use delta_refresh::{seed_turn_permissions, LateInbox};
 #[path = "delta_receipts.rs"]
 mod delta_receipts;
 
+#[path = "delta_state.rs"]
+mod delta_state;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) enum TerminalDecision {
     Deliver(String),
@@ -1239,6 +1242,7 @@ pub(super) struct DeltaEvaluation {
     pub(super) mind: MindAdditions,
     pub(super) patch: Option<EvaluationPatch>,
     pub(super) late: LateInbox,
+    pub(super) recalls: delta_refresh::RecalledOutputs,
     pub(super) refreshed_directory: bool,
 }
 
@@ -1262,6 +1266,7 @@ pub(super) fn current_evaluation_forms(
     let base = parse_context_sexpr_body(seed, prefix).ok()?;
     let view = parse_context_sexpr_body(current, prefix).ok()?;
     let mut late = LateInbox::default();
+    let mut recalls = delta_refresh::RecalledOutputs::default();
     if let Some(count) = expected_inbox_prefix {
         // Every old row, including its order, references and preview, must
         // survive unchanged. A later causal frontier may fill verified gaps.
@@ -1270,14 +1275,22 @@ pub(super) fn current_evaluation_forms(
         else {
             return None;
         };
-        if before.len() != count + 1
-            || (advance.is_none()
-                && named_form(&base, "observation-state")?
-                    != named_form(&view, "observation-state")?)
-        {
+        if before.len() != count + 1 {
             return None;
         }
-        if !now.starts_with(before) {
+        let preserves_prefix = now.starts_with(before);
+        if advance.is_none() {
+            let prior = named_form(&base, "observation-state")?;
+            let current = named_form(&view, "observation-state")?;
+            if prior != current {
+                let (seed, req) = refresh?;
+                if !preserves_prefix {
+                    return None;
+                }
+                recalls = delta_refresh::RecalledOutputs::prove(prior, current, seed, req)?;
+            }
+        }
+        if !preserves_prefix {
             let (seed, req) = refresh?;
             late = LateInbox::prove(&before[1..], &now[1..], seed, req)?;
         }
@@ -1367,6 +1380,7 @@ pub(super) fn current_evaluation_forms(
         mind,
         patch,
         late,
+        recalls,
         refreshed_directory,
     })
 }
@@ -1527,6 +1541,7 @@ pub(super) struct EvaluationPatch {
     evaluation: SExpr,
     activation: Option<SExpr>,
     same_model_selection: bool,
+    live: delta_state::LiveFields,
 }
 
 fn activity_patch(base: &SExpr, view: &SExpr) -> Option<SExpr> {
@@ -1600,6 +1615,16 @@ fn evaluation_patch(
                 "patch-current-activation",
                 &["id", "trigger", "signal-batch"],
             )
+            .or_else(|| {
+                // Across turns the root changes too. Keep the new root literal
+                // and require the same principal, model and supervision.
+                seed_field_patch(
+                    old,
+                    new,
+                    "patch-current-activation",
+                    &["id", "root-turn", "trigger", "signal-batch"],
+                )
+            })
         });
     let selection = |tree| {
         named_form(tree, "evaluation-environment")
@@ -1611,6 +1636,7 @@ fn evaluation_patch(
         evaluation,
         activation,
         same_model_selection,
+        live: delta_state::LiveFields::between(base, view),
     })
 }
 
@@ -1636,6 +1662,7 @@ pub(super) fn compact_split_evaluation(
         *step.get_path_mut(&["evaluation-environment", "model-selection"])? =
             delta_pair("model-selection", delta_atom("same-as-seed"));
     }
+    patch.live.apply(&mut step);
     let SExpr::List(fields) = &mut step else {
         return None;
     };
@@ -1646,7 +1673,7 @@ pub(super) fn compact_split_evaluation(
     }
     fields[evaluate] = patch.evaluation;
     fields.insert(1, delta_pair("patch-encoding", delta_atom(
-        "patch-X updates only listed fields of seed X (session by id, current-activation in kernel). same-as-seed copies the whole matching field.",
+        "patch-X overrides only listed fields of seed X (session and thread by id). same-as-seed copies that seed field.",
     )));
     let text = step.to_string();
     if text.len() >= candidate.text.len() {
@@ -1856,21 +1883,17 @@ fn encode_delta_message<'a>(
     }
     let mut thread_rows = WireThreadRows::default();
     let mut observation_fields = super::projection::ObservationFields::default();
-    let mut receipts = receipt_tail
-        .filter(|t| {
-            split_contract.is_some()
-                && t.text
-                    .starts_with("\n(current-response-annotations (fields-shared-by-each-receipt ")
-        })
-        .map(|_| delta_receipts::Sources::default());
+    // A later receipt can change or disappear. Never let its presence
+    // determine how we encode an earlier immutable tool block.
+    let mut receipts = split_contract.map(|_| delta_receipts::Sources::default());
     let mut explained_mind = false;
     for (index, delta) in deltas.enumerate() {
         let encoded = match delta.kind {
             PromptCacheDeltaKind::Observation | PromptCacheDeltaKind::ToolOutput => {
                 observation_fields.append_with(&delta.text, |tree| {
-                    if let Some(sources) = &mut receipts {
-                        sources.observe(delta, tree);
-                    }
+                    receipts
+                        .as_mut()
+                        .is_some_and(|sources| sources.project(delta, tree))
                 })
             }
             PromptCacheDeltaKind::TurnEntry => thread_rows.encode(&delta.text),
