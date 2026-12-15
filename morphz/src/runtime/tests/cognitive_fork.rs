@@ -301,7 +301,20 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
         .send("experience_marker", "User", Some("old".into()))
         .await?;
     rt.apply_context_transaction(ctx,"fork-parent",&format!("(context-tx (base-version 0) (reason original) (derive fact_a (from {}) (fact original_marker)) (create b (fact other)))",old.event_id)).await?;
-    let snap = a.capture_context().await?;
+    let recorder = rt.inner.versions.as_ref().unwrap();
+    let source = crate::orchestrator::context::cognitive_version::snapshot::Owner {
+        session: "fork-parent".into(),
+        context: ctx.clone(),
+        principal: who.clone(),
+    };
+    let (left, right) = tokio::join!(
+        recorder.capture_snapshot(&source, None, Some("same-call")),
+        recorder.capture_snapshot(&source, None, Some("same-call"))
+    );
+    let snap = left?;
+    let other = right?;
+    assert_eq!(snap.snapshot_id, other.snapshot_id);
+    assert_eq!(snap.manifest_digest, other.manifest_digest);
     let id = &snap.snapshot_id;
     assert_eq!(snap.mind_version, 1);
     let first = a
@@ -446,6 +459,10 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
     tokio::time::timeout(std::time::Duration::from_secs(10), probe.paused.notified()).await?;
     rt.apply_context_transaction(ctx,"fork-parent",&format!("(context-tx (base-version 1) (reason later) (revise fact_a (fact correction)) (retire {}))",old.event_id)).await?;
     a.send("late_input", "User", Some("late".into())).await?;
+    let retained = recorder
+        .capture_snapshot(&source, None, Some("same-call"))
+        .await?;
+    assert_eq!(retained.manifest_digest, snap.manifest_digest);
     let after: Value = serde_json::from_str(
         &send(&rt, "same-frozen-point", args(id, true, true, "K-common")).await?,
     )?;
@@ -463,6 +480,10 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
         assert!(again[1].content.contains("experience_marker"));
     }
     assert!(a.release_snapshot_as_principal(who, id).await?);
+    assert!(recorder
+        .capture_snapshot(&source, None, Some("same-call"))
+        .await
+        .is_err());
     assert!(!a.release_snapshot_as_principal(who, id).await?);
     assert!(send(&rt, "late", args(id, true, true, "K-common"))
         .await
@@ -1215,14 +1236,23 @@ async fn scaling(
         );
     };
     let mut captures = vec![];
+    let mut capture_holds = vec![];
     let mut warmups = Vec::new();
     for _ in 0..5 {
         let t = Instant::now();
-        let snap = a.capture_context().await?;
+        use crate::orchestrator::context::cognitive_version::sealed::TEST_TIMING;
+        let snap = TEST_TIMING
+            .scope(Default::default(), async {
+                let snap = a.capture_context().await?;
+                capture_holds.push(TEST_TIMING.with(std::cell::Cell::get));
+                Ok::<_, RuntimeError>(snap)
+            })
+            .await?;
         captures.push(t.elapsed().as_micros());
         warmups.push(snap);
     }
     stats("capture", captures);
+    stats("capture_tx", capture_holds);
     let snap = a.capture_context().await?;
     let page = a
         .list_snapshot_as_principal(

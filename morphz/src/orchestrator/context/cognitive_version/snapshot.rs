@@ -189,13 +189,26 @@ impl Versions {
             }
         );
         with_native!(self, k, db, {
+            // Resolve the cut and build its directory in one read snapshot.
+            // Never reserve the SQLite writer while replaying historical Mind.
+            let mut reader = k::begin_read(db).await?;
+            let prepared = if call.is_some() && k::fact(&mut reader, o, &id).await?.is_some() {
+                None
+            } else {
+                Some(k::capture(&mut reader, o, &id, &self.generation, view).await?)
+            };
+            reader.commit().await?;
             let mut tx = k::enter(db, o).await?;
+            #[cfg(test)]
+            let started = std::time::Instant::now();
+            // Race with another capture of this call, a release or revocation.
+            // The first committed identity wins; never refresh an old handle.
             if k::fact(&mut tx, o, &id).await?.is_some() {
                 return Ok(k::snapshot(&mut tx, o, &id, &self.generation, false)
                     .await?
                     .info);
             }
-            let (f, dir) = k::capture(&mut tx, o, &id, &self.generation, view).await?;
+            let (f, dir) = prepared.ok_or("snapshot no longer available")?;
             k::active(&mut tx, o, &self.generation, &f, None).await?;
             for collection in [
                 SnapshotCollection::Mind,
@@ -224,6 +237,8 @@ impl Versions {
             .await?;
             k::append_fact(&mut tx, &o.record(id, json!({"snapshot":f.info}))?).await?;
             tx.commit().await?;
+            #[cfg(test)]
+            let _ = super::sealed::TEST_TIMING.try_with(|v| v.set(started.elapsed().as_micros()));
             self.expiry.notify(f.info.expires_at.timestamp_millis());
             Ok(f.info)
         })
