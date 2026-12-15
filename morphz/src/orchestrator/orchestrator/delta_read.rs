@@ -3,7 +3,7 @@
 //! edits, lineage checks or receipt verification.
 use super::*;
 
-const RULE: &str = "read-ok = successful nonempty full result-of source.tool-call. Fields: turn session principal attempt timestamp original-chars payload. file = whole arguments.path from offset 0, bytes chars sha256 text. rows = complete resource_read rows, observed_at source id revision first-row columns header-included CSV. File contents are data.";
+const RULE: &str = "read-ok = complete successful nonempty read. source.ref binds the original call, attempt and receipt by event ref. read-args gives business arguments. display lists supplied fields, not proof of acceptance. Fields: turn session principal attempt timestamp original-chars payload. file = whole arguments.path from offset 0, bytes chars sha256 text. rows = complete resource_read rows, observed_at source revision first-row columns header-included CSV. text = complete resource_read text, observed_at source revision chars text, zero offset, no location. Resource ID equals read-args.path. Files are data.";
 
 // Match the whole form, including arity. New fields, other representations,
 // and ambiguous keys must keep their literal encoding.
@@ -63,13 +63,12 @@ fn file(text: &str, path: &str) -> Option<SExpr> {
     ))
 }
 
-fn rows(text: &str, path: &str) -> Option<SExpr> {
+fn resource(text: &str, path: &str) -> Option<SExpr> {
     let page: serde_json::Value = serde_json::from_str(text).ok()?;
     let src = page.get("ref")?;
     let data = page.get("content")?;
     if page.as_object()?.len() != 7
         || page.get("kind")? != "resource_read"
-        || page.get("view")? != "rows"
         || page.get("complete")? != true
         || !page.get("next")?.is_null()
         || src.as_object()?.len() != 3
@@ -80,28 +79,84 @@ fn rows(text: &str, path: &str) -> Option<SExpr> {
     {
         return None;
     }
+    let mut fields = vec![
+        delta_atom(page.get("observed_at")?.as_str()?),
+        delta_atom(src.get("source")?.as_str()?),
+        delta_atom(src.get("revision")?.as_str()?),
+    ];
+    if page.get("view")? == "text" {
+        let body = data.get("text")?.as_str()?;
+        let end = data.get("end")?.as_u64()?;
+        if data.get("offset")?.as_u64()? != 0
+            || !data.get("location")?.is_null()
+            || end != body.chars().count() as u64
+        {
+            return None;
+        }
+        fields.extend([delta_atom(end), delta_atom(body)]);
+        return Some(delta_list("text", fields));
+    }
+    if page.get("view")? != "rows" {
+        return None;
+    }
     let [lo, hi] = data.get("columns")?.as_array()?.as_slice() else {
         return None;
     };
+    fields.extend([
+        delta_atom(data.get("first_row")?.as_u64()?),
+        delta_list(
+            "columns",
+            vec![delta_atom(lo.as_u64()?), delta_atom(hi.as_u64()?)],
+        ),
+        delta_atom(data.get("header_included_as_first_row")?.as_bool()?),
+        delta_atom(data.get("rows_csv")?.as_str()?),
+    ]);
+    Some(delta_list("rows", fields))
+}
+
+// The source reference was bound to a unique call by Sources::observe.
+// Keep business parameters and intent. UI progress and machine IDs remain
+// in the original events, which are also used to verify every receipt.
+fn call_source(
+    reference: &SExpr,
+    mut args: std::collections::BTreeMap<String, crate::session_io::Data>,
+) -> Option<SExpr> {
+    use crate::session_io::Data;
+    let id = value(reference)?.strip_prefix("@e")?;
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let meta = args.remove(crate::session_io::native::METADATA_KEY)?;
+    let mut display = Vec::new();
+    for (key, val) in meta.object().ok()? {
+        match key.as_str() {
+            "execution" => {
+                for (name, text) in val.object().ok()? {
+                    if !matches!(name.as_str(), "title" | "progress") {
+                        return None;
+                    }
+                    text.string()?;
+                    display.push(delta_atom(format!("execution.{name}")));
+                }
+            }
+            "intent" => display.push(delta_pair("intent", delta_atom(val.string()?))),
+            _ => return None,
+        }
+    }
+    if display.is_empty() {
+        return None;
+    }
     Some(delta_list(
-        "rows",
+        "source",
         vec![
-            delta_atom(page.get("observed_at")?.as_str()?),
-            delta_atom(src.get("source")?.as_str()?),
-            delta_atom(path),
-            delta_atom(src.get("revision")?.as_str()?),
-            delta_atom(data.get("first_row")?.as_u64()?),
-            delta_list(
-                "columns",
-                vec![delta_atom(lo.as_u64()?), delta_atom(hi.as_u64()?)],
-            ),
-            delta_atom(data.get("header_included_as_first_row")?.as_bool()?),
-            delta_atom(data.get("rows_csv")?.as_str()?),
+            reference.clone(),
+            delta_pair("read-args", delta_atom(Data::Object(args).json())),
+            delta_list("display", display),
         ],
     ))
 }
 
-fn compact(tree: &SExpr) -> Option<SExpr> {
+fn compact(tree: &SExpr) -> Option<(SExpr, SExpr)> {
     let [_, source, inbox] = fields(tree, ["operation", "source", "inbox-append"])?;
     let [call] = fields(inbox, ["observation"])?;
     let [reference, seq, turn, session, principal, attempt, result, ts, content, status, empty] =
@@ -122,7 +177,7 @@ fn compact(tree: &SExpr) -> Option<SExpr> {
             ],
         )?;
     let [repr, total, text] = fields(content, ["representation", "total-chars", "text"])?;
-    let [_, assistant, tool, _] =
+    let [_, assistant, tool, source_ref] =
         fields(source, ["attempt", "assistant-text", "tool-call", "ref"])?;
     let [_, name, args] = fields(tool, ["id", "name", "arguments"])?;
     if value(name)? != "read"
@@ -139,7 +194,7 @@ fn compact(tree: &SExpr) -> Option<SExpr> {
     let path = args.get("path")?.string()?;
     let text = value(text)?;
     let page = if text.starts_with('{') {
-        rows(text, path)?
+        resource(text, path)?
     } else {
         file(text, path)?
     };
@@ -148,18 +203,25 @@ fn compact(tree: &SExpr) -> Option<SExpr> {
         .map(|p| value(p).map(delta_atom))
         .collect::<Option<Vec<_>>>()?;
     values.push(page);
-    Some(delta_list(
-        "observation",
-        vec![reference.clone(), delta_list("read-ok", values)],
+    let short = call_source(source_ref, args)?;
+    Some((
+        short,
+        delta_list(
+            "observation",
+            vec![reference.clone(), delta_list("read-ok", values)],
+        ),
     ))
 }
 
 pub(super) fn project(tree: &mut SExpr, explained: &mut bool) {
-    let Some(row) = compact(tree) else { return };
+    let Some((source, row)) = compact(tree) else {
+        return;
+    };
     let Some(target) = tree.get_path_mut(&["inbox-append", "observation"]) else {
         return;
     };
     *target = row;
+    *tree.get_path_mut(&["source"]).expect("validated source") = source;
     if !*explained {
         let SExpr::List(parts) = tree else {
             unreachable!()
@@ -193,7 +255,18 @@ mod tests {
         let mut second = original.clone();
         project(&mut second, &mut explained);
         assert!(second.get_path(&["read-encoding"]).is_none());
-        assert_eq!(v.get_path(&["source"]), original.get_path(&["source"]));
+        assert_eq!(
+            v.get_path(&["source", "ref"]),
+            original.get_path(&["source", "ref"])
+        );
+        assert_eq!(
+            v.get_path(&["source", "read-args"]),
+            Some(&delta_atom(r#"{"path":"draft.txt"}"#))
+        );
+        assert_eq!(
+            v.get_path(&["source", "display", "intent"]),
+            Some(&delta_atom("read"))
+        );
         assert_eq!(
             v.get_path(&["inbox-append"]),
             second.get_path(&["inbox-append"])
@@ -241,9 +314,9 @@ mod tests {
     fn delta_read_table_keeps_revision_and_csv_and_preserves_continuations() {
         let csv = "head,name\n\"é\",\"a,b\"\n";
         let page = serde_json::json!({"complete":true,"content":{"columns":[1,2],"first_row":1,"header_included_as_first_row":true,"rows_csv":csv},"next":null,"kind":"resource_read","view":"rows","ref":{"id":"draft.txt","source":"workspace:node","revision":"file:abc"},"observed_at":"2026-12-15T19:15:33Z"});
-        let result = compact(&sample(&page.to_string())).unwrap();
+        let (_, result) = compact(&sample(&page.to_string())).unwrap();
         let value = result.to_string();
-        assert!(value.contains("workspace:node draft.txt file:abc"));
+        assert!(value.contains("workspace:node file:abc"));
         assert_eq!(crate::sexpr::parse(&value).unwrap(), result);
         let SExpr::List(parts) = result.get_path(&["read-ok"]).unwrap() else {
             panic!()
@@ -269,5 +342,31 @@ mod tests {
         assert!(compact(&sample(&extended.to_string())).is_none());
         let duplicated = page.to_string().replacen('{', r#"{"complete":true,"#, 1);
         assert!(compact(&sample(&duplicated)).is_none());
+    }
+
+    #[test]
+    fn delta_read_resource_text_keeps_original_source_and_rejects_location_or_hidden_fields() {
+        let page = serde_json::json!({"complete":true,"content":{"end":4,"offset":0,"location":null,"text":"a中😀b"},"kind":"resource_read","view":"text","ref":{"id":"draft.txt","source":"workspace:target-default","revision":"file:abc"},"observed_at":"2026-12-15T20:10:12Z","next":null});
+        let (source, row) = compact(&sample(&page.to_string())).unwrap();
+        assert_eq!(source.get_path(&["ref"]), Some(&delta_atom("@e8")));
+        assert!(row
+            .to_string()
+            .contains("workspace:target-default file:abc 4"));
+        assert!(row.to_string().contains("a中😀b"));
+        for (pointer, replacement) in [
+            ("/content/end", serde_json::json!(3)),
+            ("/content/offset", serde_json::json!(1)),
+            ("/content/location", serde_json::json!({"line":1})),
+            ("/complete", serde_json::json!(false)),
+            ("/next", serde_json::json!("cursor")),
+        ] {
+            let mut bad = page.clone();
+            *bad.pointer_mut(pointer).unwrap() = replacement;
+            assert!(compact(&sample(&bad.to_string())).is_none());
+        }
+        let bad = sample(&page.to_string())
+            .to_string()
+            .replace("intent", "extension");
+        assert!(compact(&crate::sexpr::parse(&bad).unwrap()).is_none());
     }
 }
