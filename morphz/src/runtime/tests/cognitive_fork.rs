@@ -198,6 +198,13 @@ pub(super) async fn exercise(pg: bool) -> Result<(), RuntimeError> {
     Box::pin(exercise_case(pg, false)).await
 }
 pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeError> {
+    Box::pin(exercise_fixture(pg, bench, None)).await
+}
+async fn exercise_fixture(
+    pg: bool,
+    bench: bool,
+    isolated: Option<&'static str>,
+) -> Result<(), RuntimeError> {
     let tmp = tempfile::tempdir()?;
     let mut c = AppConfig::default();
     c.permissions.workspace_root = tmp.path().to_string_lossy().into_owned();
@@ -298,6 +305,9 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
         core_samples(&rt, pg, "warm_on", 0, 10).await?;
         for round in 0..3 {
             core_samples(&rt, pg, "enabled", round, 80).await?;
+        }
+        if let Some(label) = isolated {
+            return Box::pin(isolated_scaling(&rt, &a, label)).await;
         }
         Box::pin(scaling(&rt, &a, pg, tmp.path())).await?;
         return Ok(());
@@ -1193,15 +1203,68 @@ pub(super) fn restart_case(pg: bool, uncertain: bool) -> Result<(), RuntimeError
     Ok(())
 }
 
-// Run explicitly through the same two backend fixtures in release. No
-// external providers; we measure Runtime work, not LLM latency.
-async fn scaling(
+// Drop the entire executor between loads. Each case follows the same
+// cold start, reopen, warm-up and measurement path as the mixed benchmark.
+#[test]
+#[ignore = "release benchmark; three isolated SQLite fixtures"]
+fn sqlite_fork_isolated_scaling() -> Result<(), RuntimeError> {
+    for label in ["control", "isolated_legacy", "isolated_fork"] {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()?
+            .block_on(exercise_fixture(false, true, Some(label)))?;
+    }
+    Ok(())
+}
+
+async fn isolated_scaling(
     rt: &MorphzRuntime,
     a: &SessionHandle,
-    pg: bool,
-    root: &std::path::Path,
+    label: &str,
 ) -> Result<(), RuntimeError> {
-    use std::time::Instant;
+    prepare_dense_parent(rt, a).await?;
+    let snapshot = if label == "isolated_fork" {
+        Some(a.capture_context().await?)
+    } else {
+        None
+    };
+    core_samples(rt, false, label, 0, 80).await?;
+    let initial = rt.inner.versions.as_ref().unwrap().test_bytes().await?;
+    let mut ids = std::collections::HashSet::new();
+    for round in 1..=3 {
+        let started = std::time::Instant::now();
+        if label != "control" {
+            for i in 0..16 {
+                let task = format!("concurrent-{round}-{i}");
+                let spec = if let Some(s) = &snapshot {
+                    let mut spec = args(&s.snapshot_id, false, true, &task);
+                    spec["execution"] = json!({"profile":"normal"});
+                    spec
+                } else {
+                    json!({"task":task,"success_when":"SECRET_JUDGE","mode":"detached","context_scope":"mind_only"})
+                };
+                let result: Value =
+                    serde_json::from_str(&send(rt, &format!("storage-{round}-{i}"), spec).await?)?;
+                let id = result["delegation_id"].as_str().unwrap();
+                assert!(ids.insert(id.to_owned()));
+                wait(rt, id, DelegationStatus::Completed).await?;
+            }
+        }
+        let elapsed = started.elapsed().as_micros();
+        let bytes = rt.inner.versions.as_ref().unwrap().test_bytes().await?;
+        if snapshot.is_none() {
+            assert_eq!((bytes.0, bytes.1), (initial.0, initial.1));
+        }
+        eprintln!("isolated load={label} round={round} delegates={} elapsed_us={elapsed} private={} db_physical_delta={}",ids.len(),bytes.0-initial.0,bytes.2-initial.2);
+        core_samples(rt, false, label, round, 80).await?;
+    }
+    Ok(())
+}
+
+// Run explicitly through the same two backend fixtures in release. No
+// external providers; we measure Runtime work, not LLM latency.
+async fn prepare_dense_parent(rt: &MorphzRuntime, a: &SessionHandle) -> Result<(), RuntimeError> {
     let parent = &rt.identity().context_id;
     for batch in 0..20 {
         let revision = batch;
@@ -1222,6 +1285,17 @@ async fn scaling(
         !view.sexpr.contains(&"x".repeat(512)),
         "baseline frames must be retired"
     );
+    Ok(())
+}
+
+async fn scaling(
+    rt: &MorphzRuntime,
+    a: &SessionHandle,
+    pg: bool,
+    root: &std::path::Path,
+) -> Result<(), RuntimeError> {
+    use std::time::Instant;
+    prepare_dense_parent(rt, a).await?;
     let dbsize = || {
         std::fs::read_dir(root)
             .unwrap()
