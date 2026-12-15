@@ -301,6 +301,24 @@ export function schemaHash(sql: string) {
   return createHash("sha256").update(structural).digest("hex");
 }
 
+// A fresh private PostgreSQL schema can be claimed by the Host before the
+// domain store creates its own tables. Hold the same schema advisory lock.
+// Only a valid, matching binding can stand alone during that first open.
+export async function postgresDomainTables(q: SqlQuery, appId: string) {
+  const tables = await q.all<{ name: string }>(
+    "SELECT tablename AS name FROM pg_catalog.pg_tables WHERE schemaname=current_schema()",
+  );
+  if (tables.length === 1 && tables[0]?.name === "morphz_app_binding") {
+    const [binding] = await q.all<{ valid: boolean }>(
+      "SELECT bool_and(app_id IS NOT DISTINCT FROM ? AND binding_id IS NOT NULL AND deployment_id IS NOT NULL AND tenant_id IS NOT NULL) AS valid FROM morphz_app_binding",
+      [appId],
+    );
+    if (binding?.valid !== true) throw new Error("认知应用私库绑定不匹配。");
+    return [];
+  }
+  return tables;
+}
+
 /** Refuse an interrupted/foreign schema even when its version marker survived. */
 export async function verifySchemaObjects(
   q: SqlQuery,

@@ -11,6 +11,7 @@ import {
 } from "../../core/src/bookmarks.js";
 import {
   acquireSharedPostgresPool,
+  postgresDomainTables,
   postgresQuery,
   safeInteger,
   schemaHash,
@@ -262,9 +263,7 @@ export class BrowserStore {
         );
       const tables =
         this.backend.kind === "postgres"
-          ? await q.all<{ name: string }>(
-              "SELECT tablename AS name FROM pg_catalog.pg_tables WHERE schemaname=current_schema()",
-            )
+          ? await postgresDomainTables(q, "morphz.browser")
           : await q.all<{ name: string }>(
               "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
             );

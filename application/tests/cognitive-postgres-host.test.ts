@@ -19,10 +19,49 @@ import {
   readDocument,
 } from "../packages/application/src/document-service.js";
 import { createScriptProduction } from "../packages/application/src/script-production-service.js";
+import { ScriptStudioStore } from "../packages/script-studio/src/store.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
 import { localAccess } from "../packages/core/src/model.js";
 
 const connectionString = process.env.MORPHZ_TEST_POSTGRES_URL;
+
+test(
+  "私库首次启动只接受本应用的独立绑定，保留外来表保护",
+  {
+    skip: !connectionString,
+  },
+  async () => {
+    const schema = "binding_" + randomUUID().replaceAll("-", "");
+    const pool = new Pool({ connectionString });
+    const open = () =>
+      ScriptStudioStore.postgres({
+        connectionString: connectionString!,
+        schema,
+      });
+    try {
+      await pool.query(`CREATE SCHEMA "${schema}"`);
+      await pool.query(`CREATE TABLE "${schema}".morphz_app_binding
+      (tenant_id TEXT PRIMARY KEY, deployment_id TEXT NOT NULL, app_id TEXT NOT NULL, binding_id UUID NOT NULL)`);
+      await assert.rejects(open, /绑定不匹配/);
+      await pool.query(
+        `INSERT INTO "${schema}".morphz_app_binding VALUES ('t','d','morphz.reader',$1)`,
+        [randomUUID()],
+      );
+      await assert.rejects(open, /绑定不匹配/);
+      await pool.query(
+        `UPDATE "${schema}".morphz_app_binding SET app_id='morphz.script-studio'`,
+      );
+      await pool.query(`CREATE TABLE "${schema}".unrelated (id TEXT)`);
+      await assert.rejects(open, /拒绝混用/);
+      await pool.query(`DROP TABLE "${schema}".unrelated`);
+      await (await open()).close();
+      await (await open()).close();
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await pool.end();
+    }
+  },
+);
 
 test(
   "PostgreSQL 认知应用私库跨 Host 读同一原件，错误实例与旧本机库均拒绝静默切换",
