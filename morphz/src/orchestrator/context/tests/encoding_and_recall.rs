@@ -1165,7 +1165,7 @@ async fn typed_observation_delta_replay_and_full_recall_preserve_one_data_tree()
 }
 
 #[tokio::test]
-async fn accepted_receipt_owners_retirement_window_and_off_encoding_use_real_store_routes() {
+async fn accepted_receipt_owners_are_paged_without_truncating_visible_sources() {
     use crate::response_annotations::{
         self, ExecutionScope, NormalizationContext, PersistedAnnotations, Producer, Protocol,
         ReceiptState,
@@ -1252,7 +1252,8 @@ async fn accepted_receipt_owners_retirement_window_and_off_encoding_use_real_sto
         })
         .await
         .unwrap();
-    for index in 0..33 {
+    let source_count = crate::memory::product_page::MAX_ROWS + 3;
+    for index in 0..source_count {
         let id = format!("receipt-source-{index}");
         let attempt = format!("receipt-model-{index}");
         let scope = ExecutionScope {
@@ -1366,17 +1367,14 @@ async fn accepted_receipt_owners_retirement_window_and_off_encoding_use_real_sto
             None,
         )
         .await;
-    assert_eq!(receipts.len(), 33);
+    assert_eq!(receipts.len(), source_count);
+    assert!(receipts
+        .values()
+        .all(|r| r.state == ReceiptState::Accepted && !r.truncated));
     assert_eq!(
-        receipts
-            .values()
-            .filter(|receipt| receipt.state == ReceiptState::Accepted)
-            .count(),
-        32
+        receipts["receipt-source-0"].activation_id.as_deref(),
+        Some(prior.id.as_str())
     );
-    let outside = &receipts["receipt-source-0"];
-    assert_eq!(outside.state, ReceiptState::Unknown);
-    assert!(outside.truncated);
     let visible = &receipts["receipt-source-32"];
     assert_eq!(visible.activation_id.as_deref(), Some(prior.id.as_str()));
     assert_eq!(visible.scope.as_ref().unwrap().execution_id, thread.id);
@@ -1404,7 +1402,7 @@ async fn accepted_receipt_owners_retirement_window_and_off_encoding_use_real_sto
         .await;
     assert!(!filtered.contains_key("receipt-source-32"));
     assert!(!filtered.contains_key("receipt-source-31"));
-    assert_eq!(filtered.len(), 31);
+    assert_eq!(filtered.len(), source_count - 2);
     for mutation in 0..6 {
         let mut wrong = prior.clone();
         match mutation {

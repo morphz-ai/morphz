@@ -1117,7 +1117,7 @@ impl ContextEngine {
         {
             return HashMap::new();
         }
-        let mut sources = events
+        let sources = events
             .iter()
             .filter(|event| {
                 event.topic == "chat/assistant_call"
@@ -1150,80 +1150,87 @@ impl ContextEngine {
                     })
             })
             .collect::<Vec<_>>();
-        sources.sort_by(|a, b| b.sequence.cmp(&a.sequence).then_with(|| a.id.cmp(&b.id)));
-        const MAX_RECEIPT_SOURCES: usize = 32;
-        let source_ids = sources
-            .iter()
-            .take(MAX_RECEIPT_SOURCES)
-            .filter_map(|event| {
-                event
-                    .payload
-                    .get("activation_id")
-                    .and_then(serde_json::Value::as_str)
-            })
-            .filter(|id| *id != current.id)
-            .map(ToOwned::to_owned)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let mut source_activations = HashMap::from([(current.id.clone(), current.clone())]);
-        if !source_ids.is_empty() {
-            if let Some(store) = &self.session_store {
-                match store.list_thread_activations_by_ids(context_id, &source_ids).await {
-                    Ok(rows) => source_activations.extend(rows.into_iter().map(|row| (row.id.clone(), row))),
-                    Err(_) => tracing::warn!(event_code="context.annotation_receipts.owner_unverified", source_count=source_ids.len(), "Annotation receipt source owners could not be verified; metadata remains unknown"),
-                }
-            }
-        }
         let scope = ExecutionScope {
             execution_id: thread.id.clone(),
             generation: thread.generation,
         };
         let mut receipts = HashMap::new();
-        for (index, event) in sources.into_iter().enumerate() {
-            if index >= MAX_RECEIPT_SOURCES {
-                receipts.insert(
-                    event.id.clone(),
-                    AnnotationReceipt::unknown(thread.response_annotations, event, true),
-                );
-                continue;
+        // Only exact parents of calls in this authorized view. The store page
+        // bounds a single join, never the number of verifiable receipts. Drop
+        // activation payloads before reading the next page.
+        for batch in sources.chunks(crate::memory::product_page::MAX_ROWS) {
+            let source_ids = batch
+                .iter()
+                .filter_map(|event| {
+                    event
+                        .payload
+                        .get("activation_id")
+                        .and_then(serde_json::Value::as_str)
+                })
+                .filter(|id| *id != current.id)
+                .map(ToOwned::to_owned)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let mut source_activations = HashMap::new();
+            if let Some(store) = self
+                .session_store
+                .as_ref()
+                .filter(|_| !source_ids.is_empty())
+            {
+                match store.list_thread_activations_by_ids(context_id, &source_ids).await {
+                    Ok(rows) => {
+                        source_activations.extend(rows.into_iter().map(|row| (row.id.clone(), row)));
+                    }
+                    Err(_) => tracing::warn!(
+                        event_code = "context.annotation_receipts.owner_unverified",
+                        source_count = source_ids.len(),
+                        "Annotation receipt source owners could not be verified; metadata remains unknown"
+                    ),
+                }
             }
-            let activation_id = event
-                .payload
-                .get("activation_id")
-                .and_then(serde_json::Value::as_str);
-            let source = activation_id.and_then(|id| source_activations.get(id));
-            let Some(source) = source else {
-                receipts.insert(
-                    event.id.clone(),
-                    AnnotationReceipt::unknown(thread.response_annotations, event, false),
-                );
-                continue;
-            };
-            if !annotation_receipt_owner_matches(thread, source) {
-                // A visible foreign source never becomes this Execution's metadata.
-                continue;
-            }
-            if !annotation_receipt_source_matches(event, thread, source) {
-                receipts.insert(
-                    event.id.clone(),
-                    AnnotationReceipt::unknown(thread.response_annotations, event, false),
-                );
-                continue;
-            }
-            let model_attempt = event
-                .payload
-                .get("model_attempt_id")
-                .and_then(serde_json::Value::as_str)
-                .unwrap();
-            if let Some(receipt) = receipt_from_authorized_event(
-                event,
-                &scope,
-                thread.response_annotations,
-                &source.id,
-                model_attempt,
-            ) {
-                receipts.insert(event.id.clone(), receipt);
+            for &event in batch {
+                let activation_id = event
+                    .payload
+                    .get("activation_id")
+                    .and_then(serde_json::Value::as_str);
+                let source = match activation_id {
+                    Some(id) if id == current.id => Some(current),
+                    Some(id) => source_activations.get(id),
+                    None => None,
+                };
+                let Some(source) = source else {
+                    receipts.insert(
+                        event.id.clone(),
+                        AnnotationReceipt::unknown(thread.response_annotations, event, false),
+                    );
+                    continue;
+                };
+                if !annotation_receipt_owner_matches(thread, source) {
+                    // A visible foreign source never becomes this Execution's metadata.
+                    continue;
+                }
+                if !annotation_receipt_source_matches(event, thread, source) {
+                    receipts.insert(
+                        event.id.clone(),
+                        AnnotationReceipt::unknown(thread.response_annotations, event, false),
+                    );
+                    continue;
+                }
+                let model_attempt = event
+                    .payload
+                    .get("model_attempt_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap();
+                if let Some(receipt) = receipt_from_authorized_event(
+                    event,
+                    &scope,
+                    thread.response_annotations,
+                    &source.id,
+                    model_attempt,
+                ) {
+                    receipts.insert(event.id.clone(), receipt);
+                }
             }
         }
         receipts
