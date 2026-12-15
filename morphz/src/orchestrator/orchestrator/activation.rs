@@ -5,6 +5,14 @@ pub(super) enum DeltaLookup {
     Start(DeltaReason),
 }
 
+fn has_native_media(event: &Event) -> bool {
+    event
+        .payload
+        .get("model_attachments")
+        .and_then(|v| v.as_array())
+        .is_some_and(|items| !items.is_empty())
+}
+
 // The requester's first use cannot take over an already bound branch.
 // Restrict the extra lookup to the in-flight interval of an older peer.
 fn overlapping_seed_window<'a>(
@@ -81,28 +89,61 @@ pub(super) fn isolate_bound_lineage(
     let Some(start) = first.sequence else {
         return false;
     };
+    // A sibling can finish *during* the first model request on this
+    // branch. Its call may predate the first reply but still be outside
+    // the captured view. Keep the full shared prefix. Only detach a peer's
+    // subsequent suffix when no event in that suffix is visible or retired.
+    let fork = first
+        .payload
+        .get("view_through")
+        .and_then(|v| v.as_u64())
+        .filter(|&n| split_state && n < start && seed.sequence.is_some_and(|s| s <= n));
     let visible = current
         .iter()
         .map(|o| o.id.as_str())
         .collect::<HashSet<_>>();
     let mut keep = HashSet::from([origin.to_owned(), root_id.to_owned()]);
+    let mut shared_tail = HashSet::from([root_id.to_owned()]);
+    let mut shared_calls = HashSet::new();
     for e in events.iter() {
         let Some(owner) = root(e) else {
             return false;
         };
-        if e.sequence.is_none_or(|n| n <= start)
-            || visible.contains(e.id.as_str())
+        let needed = visible.contains(e.id.as_str())
             || retired.contains(&e.id)
             // A peer can now independently bind the same seed. Its link
             // alone does not make its later, entirely hidden branch ours.
             // Keep ambiguous ownership and partial branches for validation.
             || (references_seed(e)
-                && !(split_state && e.payload["prompt_cache_lineage_step"]["root_turn_id"].as_str() == Some(owner)))
-        {
+                && !(split_state && e.payload["prompt_cache_lineage_step"]["root_turn_id"].as_str() == Some(owner)));
+        if e.sequence.is_none_or(|n| n <= start) || needed {
             keep.insert(owner.to_owned());
         }
+        if let Some(cut) = fork {
+            let attempt = e.payload.get("attempt_id").and_then(|v| v.as_str());
+            if e.sequence.is_some_and(|n| n <= cut) {
+                if e.event_type == TYPE_AGENT_CALL {
+                    shared_calls.insert((owner, attempt));
+                }
+            } else if needed
+                || e.sequence.is_none()
+                || attempt.is_none()
+                || (e.event_type == TYPE_TOOL_OUTPUT && shared_calls.contains(&(owner, attempt)))
+            {
+                // Never separate a late output from a shared call.
+                shared_tail.insert(owner.to_owned());
+            }
+        }
     }
-    events.retain(|e| root(e).is_some_and(|owner| keep.contains(owner)));
+    events.retain(|e| {
+        root(e).is_some_and(|owner| {
+            if fork.zip(e.sequence).is_some_and(|(cut, n)| n > cut) {
+                shared_tail.contains(owner)
+            } else {
+                keep.contains(owner)
+            }
+        })
+    });
     true
 }
 
@@ -1698,35 +1739,167 @@ impl Orchestrator {
         ))
     }
 
-    /// Build only the standard Function Calling handshake for the tool batch
-    /// that triggered this Activation. Earlier settled tool results are already
-    /// durable observations in the compiled Context and must not be replayed as
-    /// a second, ever-growing prompt history.
+    // The first signal is the scheduler wake-up, not necessarily the tool
+    // result that carries the image. Resolve only this activation's receipts.
+    // No historical cache entry or other thread can grant native media.
+    async fn continuation_events(
+        &self,
+        activation: &ThreadActivationRecord,
+        view: &ContextView,
+        trigger: Option<&Event>,
+        primary: Option<String>,
+    ) -> Result<Vec<Event>, DynError> {
+        let scope = || QueryFilter {
+            session_id: Some(activation.session_id.clone()),
+            root_turn_id: Some(activation.root_turn_id.clone()),
+            through_sequence: Some(view.event_sequence_upper_bound),
+            event_visibility_snapshot: view.event_visibility_snapshot.clone(),
+            ..Default::default()
+        };
+        let mut attempts = Vec::new();
+        let mut selected = HashSet::new();
+        let mut groups = HashSet::new();
+        if let Some(id) = primary.as_ref() {
+            attempts.push(id.clone());
+        }
+        let thread = view
+            .activation
+            .as_ref()
+            .and_then(|f| f.thread_id.clone())
+            .unwrap_or_else(|| stable_thread_id(&activation.root_turn_id));
+        let mut extra = BTreeSet::new();
+        if let Some(focus) = view.activation.as_ref() {
+            for signal in &focus.signal_batch {
+                if signal.event_id != activation.trigger_event_id
+                    && matches!(
+                        signal.kind.as_str(),
+                        "chat/tool_output" | "runtime/action_group_settled"
+                    )
+                {
+                    extra.insert(signal.event_id.clone());
+                }
+            }
+        }
+        // Pending visible outputs will be atomically claimed at admission.
+        let pending = view
+            .thread_signals
+            .iter()
+            .filter(|signal| {
+                signal.thread_id == thread
+                    && signal.thread_generation == activation.generation
+                    && signal.status == crate::memory::ThreadSignalStatus::Pending
+                    && signal.kind == "chat/tool_output"
+            })
+            .map(|signal| signal.event_id.as_str())
+            .collect::<HashSet<_>>();
+        if !pending.is_empty() {
+            extra.extend(
+                view.observations
+                    .iter()
+                    .filter(|o| pending.contains(o.id.as_str()))
+                    .map(|o| o.id.clone()),
+            );
+        }
+        extra.retain(|id| !view.state.retired.contains(id));
+        if !extra.is_empty() {
+            let signals = self
+                .store
+                .query(QueryFilter {
+                    thread_id: Some(thread.clone()),
+                    event_ids: extra.into_iter().collect(),
+                    ..scope()
+                })
+                .await?;
+            for signal in signals {
+                let Some(id) = signal.payload.get("attempt_id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if signal.topic == "runtime/action_group_settled" {
+                    groups.insert(id.to_owned());
+                } else if signal.event_type == TYPE_TOOL_OUTPUT && has_native_media(&signal) {
+                    selected.insert(signal.id.clone());
+                } else {
+                    continue;
+                }
+                if !attempts.iter().any(|a| a == id) {
+                    attempts.push(id.to_owned());
+                }
+            }
+        }
+        let deferred = trigger.is_some_and(|e| {
+            e.payload.get("tool_name").and_then(|v| v.as_str()) == Some("exec/background")
+        });
+        let mut events = Vec::new();
+        for id in attempts {
+            // One indexed, immutable physical tool batch, including its call.
+            let batch = self
+                .store
+                .query(QueryFilter {
+                    attempt_id: Some(id.clone()),
+                    types: vec![TYPE_AGENT_CALL.to_string(), TYPE_TOOL_OUTPUT.to_string()],
+                    excluded_topics: vec!["chat/context_inspect".to_string()],
+                    ..scope()
+                })
+                .await?;
+            let main = primary.as_ref() == Some(&id);
+            if !main
+                && !batch
+                    .iter()
+                    .any(|e| e.event_type == TYPE_TOOL_OUTPUT && has_native_media(e))
+            {
+                continue;
+            }
+            for e in batch {
+                if e.event_type == TYPE_TOOL_OUTPUT {
+                    if view.state.retired.contains(&e.id) {
+                        continue;
+                    }
+                    if !main && !groups.contains(&id) && !selected.contains(&e.id) {
+                        continue;
+                    }
+                    if has_native_media(&e) {
+                        // A later completion of an asynchronous command cannot
+                        // replay an image from the original invocation.
+                        if main && deferred && !selected.contains(&e.id) && !groups.contains(&id) {
+                            continue;
+                        }
+                        if e.payload
+                            .get("thread_id")
+                            .and_then(|x| x.as_str())
+                            .is_some_and(|t| t != thread)
+                            || e.payload
+                                .get("thread_generation")
+                                .and_then(|x| x.as_u64())
+                                .is_some_and(|g| g != activation.generation)
+                        {
+                            return Err(
+                                "Media output belongs to a different thread generation".into()
+                            );
+                        }
+                    }
+                }
+                events.push(e);
+            }
+        }
+        Ok(events)
+    }
+
+    /// Build only the current native function-call handshake. Historical
+    /// results remain ordinary observations in the compiled Context.
     pub(in crate::orchestrator::orchestrator) async fn tool_continuation_for_trigger(
         &self,
-        session_id: &str,
-        root_turn_id: Option<&str>,
-        trigger_event_id: Option<&str>,
-        retired_observation_ids: &BTreeSet<String>,
+        activation: &ThreadActivationRecord,
+        view: &ContextView,
+        trigger: Option<&Event>,
         context_observations: &[ContextObservation],
         protocol: ResponseAnnotationProtocol,
     ) -> Result<ToolContinuationEnvelope, DynError> {
-        let Some(trigger_event_id) = trigger_event_id else {
-            return Ok(ToolContinuationEnvelope::default());
-        };
-        let trigger = self
-            .store
-            .query(QueryFilter {
-                event_id: Some(trigger_event_id.to_string()),
-                ..Default::default()
-            })
-            .await?
-            .into_iter()
-            .next();
+        let session_id = activation.session_id.as_str();
+        let retired_observation_ids = &view.state.retired;
         // A Human answer owns a new Activation, but closes the *original*
         // native question call. Restore only its durable correlated receipt,
         // never an attempt_id or Objective supplied by a caller.
-        let answer_attempt = if let Some(answer) = trigger.as_ref() {
+        let answer_attempt = if let Some(answer) = trigger {
             if let Some(reply) =
                 crate::steering::destination(answer)?.and_then(|value| value.user_input_reply())
             {
@@ -1775,36 +1948,15 @@ impl Orchestrator {
         };
         let trigger_attempt_id = answer_attempt.or_else(|| {
             trigger
-                .as_ref()
                 .and_then(|event| event.payload.get("attempt_id"))
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned)
         });
-        let Some(trigger_attempt_id) = trigger_attempt_id.as_deref() else {
-            return Ok(ToolContinuationEnvelope::default());
-        };
         let events = self
-            .store
-            .query(QueryFilter {
-                session_id: Some(session_id.to_string()),
-                root_turn_id: root_turn_id.map(ToOwned::to_owned),
-                types: vec![TYPE_AGENT_CALL.to_string(), TYPE_TOOL_OUTPUT.to_string()],
-                excluded_topics: vec!["chat/context_inspect".to_string()],
-                ..Default::default()
-            })
+            .continuation_events(activation, view, trigger, trigger_attempt_id)
             .await?;
-        let turn_events = events
-            .iter()
-            .filter(|event| {
-                event
-                    .payload
-                    .get("attempt_id")
-                    .and_then(|value| value.as_str())
-                    == Some(trigger_attempt_id)
-            })
-            .collect::<Vec<_>>();
         let mut outputs = HashMap::<(String, String), Event>::new();
-        for event in &turn_events {
+        for event in &events {
             if event.event_type != TYPE_TOOL_OUTPUT {
                 continue;
             }
@@ -1824,7 +1976,7 @@ impl Orchestrator {
             };
             outputs.insert(
                 (attempt_id.to_string(), tool_call_id.to_string()),
-                (*event).clone(),
+                event.clone(),
             );
         }
 
@@ -1834,7 +1986,7 @@ impl Orchestrator {
             .iter()
             .map(|observation| (observation.id.as_str(), observation))
             .collect::<HashMap<_, _>>();
-        for event in &turn_events {
+        for event in &events {
             if event.topic != "chat/assistant_call" {
                 continue;
             }
@@ -2496,7 +2648,21 @@ impl Orchestrator {
                     .get("has_attachments")
                     .and_then(serde_json::Value::as_u64)
                     .unwrap_or_default();
+                // Only the requesting thread can receive native bytes. A
+                // peer can see an authorized text observation after normal
+                // projection checks below, never the owner's attachment.
+                let peer_result = event
+                    .payload
+                    .get("root_turn_id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|owner| {
+                        !owner.is_empty()
+                            && owner != req.root_turn_id
+                            && output.payload.get("root_turn_id").and_then(|v| v.as_str())
+                                == Some(owner)
+                    });
                 if attachments > 0
+                    && !peer_result
                     && !delivered_output_ids.contains(&output.id)
                     && req
                         .media
@@ -2521,7 +2687,8 @@ impl Orchestrator {
                 };
                 let source_observation = observations.get(event.id.as_str()).copied();
                 if !context_observation_supports_delta(observation)
-                    || (!req.protocol.is_off() && source_observation.is_none())
+                    || ((!req.protocol.is_off() || (attachments > 0 && peer_result))
+                        && source_observation.is_none())
                 {
                     return Ok(DeltaLookup::Start(DeltaReason::ObservationChanged));
                 }

@@ -1180,10 +1180,9 @@ impl Orchestrator {
             ToolContinuationEnvelope::default()
         } else {
             self.tool_continuation_for_trigger(
-                session_id,
-                Some(&activation.root_turn_id),
-                Some(&activation.trigger_event_id),
-                &context.state.retired,
+                &bound_activation,
+                &context,
+                trigger_event.as_ref(),
                 &prompt_cache_context_observations,
                 response_annotations,
             )
@@ -2670,6 +2669,9 @@ impl Orchestrator {
                     })
                     .map(|signal| signal.event_id.clone()),
             );
+            // A coalesced media output is excluded from the rebuilt Inbox
+            // because the native request carries it. Bind its signal as well.
+            signal_input_ids.extend(continuation.media.keys().cloned());
             signal_input_ids.sort();
             signal_input_ids.dedup();
             let signal_binding_started = Instant::now();

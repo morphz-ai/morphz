@@ -4036,6 +4036,54 @@ fn delta_existing_branch_ignores_only_fully_hidden_later_peer_roots() {
     let mut corrupt = events;
     corrupt[3].payload.remove("root_turn_id");
     assert!(branch(&corrupt, "a", "e6", &[], &empty).is_none());
+
+    // The first request of A was frozen at 2. The seed owner X read an
+    // image at 3/4 while that request was in flight. Neither event belongs
+    // to A's snapshot, even though its *reply* reached storage later.
+    let mut overlap = vec![
+        seed.clone(),
+        row(2, "x", false),
+        row(3, "x", true),
+        row(4, "x", false),
+        row(5, "a", true),
+        row(6, "a", true),
+    ];
+    for (i, e) in overlap.iter_mut().enumerate() {
+        e.payload
+            .insert("attempt_id".into(), json!(format!("a{i}")));
+    }
+    overlap[2]
+        .payload
+        .get_mut("prompt_cache_lineage_step")
+        .unwrap()["root_turn_id"] = json!("x");
+    overlap[3].event_type = TYPE_TOOL_OUTPUT.into();
+    overlap[3].topic = "chat/tool_output".into();
+    overlap[3].payload.insert("attempt_id".into(), json!("a2"));
+    overlap[3]
+        .payload
+        .insert("has_attachments".into(), json!(1));
+    // Older histories without a captured frontier keep the original guard.
+    assert_eq!(branch(&overlap, "a", "e6", &[], &empty).unwrap().len(), 6);
+    overlap[4].payload.insert("view_through".into(), json!(2));
+    assert_eq!(
+        branch(&overlap, "a", "e6", &[], &empty).unwrap(),
+        [1, 2, 5, 6]
+    );
+    for id in ["e3", "e4"] {
+        let current = [receipt_delta_test_observation(id, 4)];
+        assert_eq!(
+            branch(&overlap, "a", "e6", &current, &empty).unwrap().len(),
+            6
+        );
+        assert_eq!(
+            branch(&overlap, "a", "e6", &[], &BTreeSet::from([id.into()]))
+                .unwrap()
+                .len(),
+            6
+        );
+    }
+    overlap[4].payload.insert("view_through".into(), json!(3));
+    assert_eq!(branch(&overlap, "a", "e6", &[], &empty).unwrap().len(), 6);
 }
 
 #[test]
