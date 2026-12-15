@@ -208,64 +208,76 @@ pub(in crate::orchestrator::context) fn load_mind_from_events(
                     event.id
                 )
             })?;
+            let recorded_state: MindState = serde_json::from_value(
+                event
+                    .payload
+                    .get("state_after")
+                    .ok_or_else(|| format!("Context Seed '{}' is missing state_after", event.id))?
+                    .clone(),
+            )
+            .map_err(|error| {
+                format!(
+                    "Context Seed '{}' has corrupt projected state: {error}",
+                    event.id
+                )
+            })?;
             let mut projected = project_mind_seed(&source_state);
-            if let Some(recipe) = event.payload.get("projection_recipe") {
-                if recipe != "mind_snapshot/v1"
-                    || event.payload.contains_key("state_after")
-                    || event.payload["projection"] != "mind_snapshot"
-                {
-                    return Err("invalid Mind projection recipe".into());
-                }
+            // A selected-session seed may also protect local observation IDs.
+            // Derive them from the actual imported records, never from state_after.
+            if recorded_state.protected != projected.protected {
                 let target = event
                     .payload
                     .get("context_id")
                     .and_then(|v| v.as_str())
                     .ok_or("missing seed target")?;
-                let prefix = format!("context_projection_{target}_");
-                let aliases = event
+                let source = event
                     .payload
-                    .get("protected_aliases")
-                    .and_then(|v| v.as_object())
-                    .ok_or("missing protected aliases")?;
-                for (source, alias) in aliases {
-                    let id = alias.as_str().ok_or("invalid protected alias")?;
-                    if !source_state.protected.contains(source)
-                        || source_state.retired.contains(source)
-                        || !id
+                    .get("source_context_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing seed source")?;
+                let prefix = format!("context_projection_{target}_");
+                let mut seen = HashSet::new();
+                for imported in events.iter().skip(1).filter(|e| {
+                    e.topic == "context/projected_observation"
+                        && e.actor == "System-ContextProjection"
+                        && e.payload.get("projection").and_then(|v| v.as_str())
+                            == Some("selected_session")
+                }) {
+                    let id = imported
+                        .payload
+                        .get("source_event_id")
+                        .and_then(|v| v.as_str())
+                        .ok_or("missing projection origin")?;
+                    if !source_state.protected.contains(id) {
+                        continue;
+                    }
+                    if imported.payload.get("context_id").and_then(|v| v.as_str()) != Some(target)
+                        || imported
+                            .payload
+                            .get("source_context_id")
+                            .and_then(|v| v.as_str())
+                            != Some(source)
+                        || source_state.retired.contains(id)
+                        || !imported
+                            .id
                             .strip_prefix(&prefix)
                             .and_then(|s| s.split_once('_'))
                             .is_some_and(|(n, i)| {
                                 n.parse::<u64>().is_ok() && i.parse::<usize>().is_ok()
                             })
-                        || !projected.protected.insert(id.to_string())
+                        || !seen.insert(id)
+                        || !projected.protected.insert(imported.id.clone())
                     {
-                        return Err("invalid protected mapping".into());
+                        return Err("invalid protected observation projection".into());
                     }
                 }
-            } else {
-                let recorded_state: MindState = serde_json::from_value(
-                    event
-                        .payload
-                        .get("state_after")
-                        .ok_or_else(|| {
-                            format!("Context Seed '{}' is missing state_after", event.id)
-                        })?
-                        .clone(),
-                )
-                .map_err(|error| {
-                    format!(
-                        "Context Seed '{}' has corrupt projected state: {error}",
-                        event.id
-                    )
-                })?;
-
-                if recorded_state != projected {
-                    return Err(format!(
+            }
+            if recorded_state != projected {
+                return Err(format!(
                     "Context Seed '{}' state_after does not match the mind_snapshot projection: {}",
                     event.id,
                     mind_state_mismatch(&recorded_state, &projected)
                 ));
-                }
             }
             let recorded_snapshot_hash = event
                 .payload

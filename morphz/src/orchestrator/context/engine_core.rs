@@ -1955,15 +1955,7 @@ impl ContextEngine {
                 ("source_version".to_string(), json!(source_state.version)),
                 ("projection".to_string(), json!("mind_snapshot")),
                 ("source_state".to_string(), json!(source_state.as_ref())),
-                // The projection is deterministic. Only the protected
-                // observation aliases cannot be derived from the source Mind.
-                ("projection_recipe".into(), json!("mind_snapshot/v1")),
-                (
-                    "protected_aliases".into(),
-                    json!(projection
-                        .map(|p| p.protected_event_id_map.iter().collect::<BTreeMap<_, _>>())
-                        .unwrap_or_default()),
-                ),
+                ("state_after".to_string(), json!(&projected)),
                 ("snapshot_hash".to_string(), json!(&snapshot_hash)),
                 ("projected_hash".to_string(), json!(&projected_hash)),
                 (
