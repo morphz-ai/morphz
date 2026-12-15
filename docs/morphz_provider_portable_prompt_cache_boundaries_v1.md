@@ -641,6 +641,9 @@ Evaluation Profile 改变时会重新分组。Provider 账户和端点仍由各�
 `prompt_cache_key` 不是权限边界；Context 的访问控制仍由 Morphz 的 Principal、Session、
 Context 投影和 Provider 账户隔离负责。
 
+后续提案见[工具按需加载](architecture/tool_discovery.md)。它将详细操作契约放在按需返回的结果中，
+并单独验证额外推理与重复携带历史说明的成本。
+
 ## 7. Provider 能力模型
 
 当前实现把 Responses 通用字段与物理端点能力分开：`prompt_cache_key` 按协议发送，显式
