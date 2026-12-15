@@ -568,7 +568,12 @@ impl Versions {
             log,
         })
     }
-    pub(crate) async fn install(&self, a: &Admission, request: &Event) -> ResultOf<bool> {
+    pub(crate) async fn install(
+        &self,
+        a: Admission,
+        request: &Event,
+        engine: &ContextEngine,
+    ) -> ResultOf<bool> {
         let s = &a.start;
         if s.deadline <= Utc::now().timestamp_millis() {
             return Err("fork deadline elapsed".into());
@@ -609,6 +614,16 @@ impl Versions {
             #[cfg(test)]
             let _ = TEST_TIMING.try_with(|v| v.set(started.elapsed().as_micros()));
             self.expiry.notify(until);
+            // Match native seed admission. Only a committed branch may enter
+            // the bounded Context LRU. Its version fence rejects a late
+            // genesis if a worker has already committed a newer revision.
+            if let Some(work) = a.work {
+                let g = work.genesis;
+                engine.cache_context_entry(
+                    &g.receipt.context_id,
+                    CachedContextState::committed(g.state, g.commitment),
+                );
+            }
             Ok(true)
         })
     }
@@ -622,40 +637,47 @@ impl Versions {
                 Some(&s.spec.initial_context.inbox),
             )
             .await?;
-        let mind = audit::bitmap(
-            &s.spec.initial_context.mind,
-            p.mind.frames.iter().map(|f| f.id.as_str()),
-        )?;
-        let inbox = audit::bitmap(
-            &s.spec.initial_context.inbox,
-            p.inbox.values().map(String::as_str),
-        )?;
-        let projection = p.project(&s.plan())?;
-        let hash = digest(&(
-            "fork-projection/v2",
-            mind_state_hash(&projection.mind)?,
-            &projection.constructed,
-            &projection.constructed_edges,
-            projection
-                .inbox
-                .iter()
-                .map(|x| (&x.text, x.protected, x.timestamp))
-                .collect::<Vec<_>>(),
-            &projection.simulated,
-        ))?;
-        Ok(Branch {
-            point: p.frozen,
-            mind,
-            inbox,
-            projection: hash,
-            local: Local {
-                projection,
-                index: None,
-                scope: s.command.clone(),
-                count: 0,
-                feedback: vec![],
-            },
+        // Projection and its digest are CPU-bound. Never run them on an
+        // async scheduler worker that is also polling other Context reads.
+        let start = s.clone();
+        tokio::task::spawn_blocking(move || {
+            let s = &start;
+            let mind = audit::bitmap(
+                &s.spec.initial_context.mind,
+                p.mind.frames.iter().map(|f| f.id.as_str()),
+            )?;
+            let inbox = audit::bitmap(
+                &s.spec.initial_context.inbox,
+                p.inbox.values().map(String::as_str),
+            )?;
+            let projection = p.project(&s.plan())?;
+            let hash = digest(&(
+                "fork-projection/v2",
+                mind_state_hash(&projection.mind)?,
+                &projection.constructed,
+                &projection.constructed_edges,
+                projection
+                    .inbox
+                    .iter()
+                    .map(|x| (&x.text, x.protected, x.timestamp))
+                    .collect::<Vec<_>>(),
+                &projection.simulated,
+            ))?;
+            Ok(Branch {
+                point: p.frozen,
+                mind,
+                inbox,
+                projection: hash,
+                local: Local {
+                    projection,
+                    index: None,
+                    scope: s.command.clone(),
+                    count: 0,
+                    feedback: vec![],
+                },
+            })
         })
+        .await?
     }
     async fn put(&self, s: &Start, f: &Frozen, kind: &str, n: u32, value: Value) -> ResultOf<()> {
         let record = s.owner.record(s.id(kind, n), value)?;

@@ -1806,7 +1806,7 @@ impl Orchestrator {
                     .versions
                     .as_ref()
                     .ok_or("fork disabled")?
-                    .install(&a, event),
+                    .install(a, event, &self.context_engine),
             )
             .await?
             {

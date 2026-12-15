@@ -173,13 +173,17 @@ async fn unpack_root(
     root: &Root,
 ) -> ResultOf<MindState> {
     root.verify(context, &root_slot(revision))?;
-    let state = root
-        .data
-        .unpack(&read_pages(c, context, &root.data).await?)?;
-    if state.version != revision || mind_state_hash(&state)? != hash {
-        return Err("writable fork commitment mismatch".into());
-    }
-    Ok(state)
+    let blocks = read_pages(c, context, &root.data).await?;
+    let manifest = root.data.clone();
+    let hash = hash.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let state = manifest.unpack(&blocks)?;
+        if state.version != revision || mind_state_hash(&state)? != hash {
+            return Err("writable fork commitment mismatch".into());
+        }
+        Ok(state)
+    })
+    .await?
 }
 
 const WRITE_ROOT: &str = "morphz/writable/1";
