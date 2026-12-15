@@ -16,6 +16,10 @@ pub(super) struct Directory {
     pub(super) shards: BTreeMap<usize, Manifest>,
     pub(super) docs: BTreeMap<usize, Manifest>,
     pub(super) count: usize,
+    // Event material never changes. The writable Mind, including rollbacks,
+    // owns the retirement status of local inherited observation slots.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) retired_inbox: BTreeSet<u16>,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct Indexed {
@@ -53,6 +57,38 @@ impl Built {
         ctx: &str,
         kind: &str,
         docs: &[RecallDocument],
+    ) -> ResultOf<Self> {
+        Self::build(scope, ctx, kind, docs, BTreeSet::new())
+    }
+    pub(super) fn frames(scope: &str, ctx: &str, state: &MindState) -> ResultOf<Self> {
+        let mut retired = BTreeSet::new();
+        for id in &state.retired {
+            if inherited_event(ctx, id) {
+                let n = id
+                    .rsplit('_')
+                    .next()
+                    .ok_or("missing local slot")?
+                    .parse::<u16>()?;
+                if n >= 768 {
+                    return Err("invalid inherited observation slot".into());
+                }
+                retired.insert(n);
+            }
+        }
+        Self::build(
+            scope,
+            ctx,
+            "frame",
+            &all_frame_recall_documents(ctx, state),
+            retired,
+        )
+    }
+    fn build(
+        scope: &str,
+        ctx: &str,
+        kind: &str,
+        docs: &[RecallDocument],
+        retired_inbox: BTreeSet<u16>,
     ) -> ResultOf<Self> {
         let domain = rewind::digest(&("fork/index/v1", scope, kind))?;
         let scope = domain.as_str();
@@ -130,6 +166,7 @@ impl Built {
                 shards,
                 docs: directory,
                 count: docs.len(),
+                retired_inbox,
             },
         )?;
         let pointer = Root::bind(ctx, kind, m)?;

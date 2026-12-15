@@ -215,7 +215,7 @@ pub(super) async fn check_store(db: &Pool) -> ResultOf<()> {
                 && plan.contains("SEARCH r ")
                 && plan.matches("owner=? AND kind=? AND ordinal=?").count() == 2
         } else {
-            plan.matches("Index Cond:").count() >= 2
+            plan.matches("Index Cond:").count() >= 2 && plan.matches("owner = ").count() >= 2
         }) && !plan.contains("Seq Scan")
             && !plan.contains("SCAN p")
             && !plan.contains("SCAN r"),

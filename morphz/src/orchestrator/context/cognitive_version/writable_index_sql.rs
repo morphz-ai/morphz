@@ -108,10 +108,9 @@ async fn index_matches(
     terms: &[String],
     query: &str,
     kind: &str,
+    dir: &lexical::Directory,
 ) -> ResultOf<Vec<lexical::Indexed>> {
     let ctx = &request.context_id;
-    let ptr = read_index(c, ctx, kind).await?;
-    let dir: lexical::Directory = index_block(c, ctx, &ptr.root.data).await?;
     let mut wanted = BTreeSet::new();
     if query.len() > 4096 || terms.len() > 128 || dir.count > 4864 {
         return Err("lexical query budget".into());
@@ -191,14 +190,15 @@ async fn local_observations(
     } else {
         "(CAST($7 AS TEXT) IS NULL OR (e.append_xid<>'0'::xid8 AND pg_visible_in_snapshot(e.append_xid,CAST(CAST($7 AS text) AS pg_snapshot))))"
     };
-    let ids = if D.sqlite() {
-        "SELECT value FROM json_each($1)"
-    } else {
-        "SELECT value FROM jsonb_array_elements_text(CAST($1 AS jsonb)) AS t(value)"
-    };
     let seq = D.seq();
-    let q=format!("SELECT e.id,e.{seq},e.timestamp FROM events e WHERE e.id IN ({ids})
-        AND e.context_id=$2 AND e.topic='context/projected_observation' AND e.actor='System-ContextProjection'
+    let join = if D.sqlite() {
+        "json_each($1) k CROSS JOIN events e ON e.id=k.value".to_owned()
+    } else {
+        format!("jsonb_array_elements_text(CAST($1 AS jsonb)) k(id) CROSS JOIN LATERAL
+        (SELECT id,{seq},timestamp,context_id,topic,actor,append_xid FROM events WHERE id=k.id OFFSET 0) e")
+    };
+    let q=format!("SELECT e.id,e.{seq},e.timestamp FROM {join}
+        WHERE e.context_id=$2 AND e.topic='context/projected_observation' AND e.actor='System-ContextProjection'
         AND e.{seq}<$3 AND e.{seq}<=$4 AND e.timestamp>=$5 AND e.timestamp<$6 AND {visible}
         ORDER BY e.{seq} DESC LIMIT 768");
     let time = |t: DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
@@ -249,11 +249,18 @@ pub(crate) async fn branch_candidates(
 ) -> ResultOf<Vec<RecallSearchCandidate>> {
     let ctx = &r.context_id;
     let mut tx = begin_read(pool).await?;
-    let observations = index_matches(&mut tx, r, terms, query, "event").await?;
+    let ev = read_index(&mut tx, ctx, "event").await?;
+    let ed = index_block::<lexical::Directory>(&mut tx, ctx, &ev.root.data).await?;
+    let fr = read_index(&mut tx, ctx, "frame").await?;
+    let fd = index_block::<lexical::Directory>(&mut tx, ctx, &fr.root.data).await?;
+    let mut observations = index_matches(&mut tx, r, terms, query, "event", &ed).await?;
+    for doc in &mut observations {
+        doc.retired = fd.retired_inbox.contains(&doc.id.parse::<u16>()?);
+    }
     let mut selected = local_observations(&mut tx, r, observations).await?;
     if r.start_time.is_none() && r.end_time.is_none() && !query.is_empty() {
         selected.extend(
-            index_matches(&mut tx, r, terms, query, "frame")
+            index_matches(&mut tx, r, terms, query, "frame", &fd)
                 .await?
                 .into_iter()
                 .map(|d| (d, None)),
@@ -270,15 +277,41 @@ pub(crate) async fn branch_candidates(
     selected.sort_by_key(order);
     let mut remaining = 16usize * 1024 * 1024;
     let mut out = vec![];
-    for (d, e) in selected {
-        remaining = remaining
-            .checked_sub(d.text.bytes)
-            .ok_or("fork lexical read budget")?;
-        let text = index_block(&mut tx, ctx, &d.text).await?;
-        if let Some(hit) = lexical::candidate(&d, e.as_ref(), text, terms, phrase, query) {
-            out.push(hit);
-            if out.len() == limit {
-                break;
+    if limit == 0 {
+        return Ok(vec![]);
+    }
+    'batches: for chunk in selected.chunks(8) {
+        let mut pages = BTreeSet::new();
+        let mut bytes = 0;
+        for (doc, _) in chunk {
+            if doc.text.pages.len() > 256 {
+                return Err("fork lexical manifest budget".into());
+            }
+            remaining = remaining
+                .checked_sub(doc.text.bytes)
+                .ok_or("fork lexical read budget")?;
+            bytes += doc.text.bytes;
+            pages.extend(doc.text.pages.iter().cloned());
+        }
+        // Read only the next bounded candidate batch and authenticate
+        // each manifest independently, including repeated identical pages.
+        let blocks = read_pages(
+            &mut tx,
+            ctx,
+            &Manifest {
+                scope: String::new(),
+                pages: pages.into_iter().collect(),
+                bytes,
+            },
+        )
+        .await?;
+        for (d, e) in chunk {
+            let text = d.text.value(&blocks)?;
+            if let Some(hit) = lexical::candidate(d, e.as_ref(), text, terms, phrase, query) {
+                out.push(hit);
+                if out.len() == limit {
+                    break 'batches;
+                }
             }
         }
     }

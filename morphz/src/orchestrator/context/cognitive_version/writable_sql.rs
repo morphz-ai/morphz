@@ -85,15 +85,24 @@ async fn pin_pages(c: &mut Conn, context: &str, pack: &Pack, snapshot: bool) -> 
 }
 
 fn page_read_query() -> String {
-    let key_sql = if D.sqlite() {
-        "SELECT value FROM json_each($1)"
-    } else {
-        "SELECT value FROM jsonb_array_elements_text(CAST($1 AS jsonb)) AS t(value)"
-    };
-    format!("SELECT p.owner,p.body FROM mz_fork_records p
-            WHERE p.owner IN ({key_sql}) AND p.kind='directory' AND p.ordinal=0 AND p.expires_at=9223372036854775807
-            AND EXISTS(SELECT 1 FROM mz_fork_records r WHERE r.owner=p.owner AND r.kind='start'
-            AND r.ordinal=$2 AND r.context_id=$3 AND r.expires_at=9223372036854775807) LIMIT 8")
+    if !D.sqlite() {
+        // Drive both seeks from the at-most-eight requested addresses. A
+        // semi-join over IN may scan every permanent page in the expiry index.
+        return "SELECT p.owner,p.body FROM jsonb_array_elements_text(CAST($1 AS jsonb)) AS k(id)
+            CROSS JOIN LATERAL (SELECT r.owner FROM mz_fork_records r
+              WHERE r.owner=k.id AND r.kind='start' AND r.ordinal=$2 AND r.context_id=$3
+                AND r.expires_at=9223372036854775807 OFFSET 0) pin
+            CROSS JOIN LATERAL (SELECT p.owner,p.body FROM mz_fork_records p
+              WHERE p.owner=pin.owner AND p.kind='directory' AND p.ordinal=0
+                AND p.expires_at=9223372036854775807 OFFSET 0) p LIMIT 8"
+            .into();
+    }
+    "SELECT p.owner,p.body FROM mz_fork_records p
+        WHERE p.owner IN (SELECT value FROM json_each($1)) AND p.kind='directory' AND p.ordinal=0
+        AND p.expires_at=9223372036854775807
+        AND EXISTS(SELECT 1 FROM mz_fork_records r WHERE r.owner=p.owner AND r.kind='start'
+            AND r.ordinal=$2 AND r.context_id=$3 AND r.expires_at=9223372036854775807) LIMIT 8"
+        .into()
 }
 
 async fn read_pages(
@@ -345,13 +354,7 @@ pub(crate) async fn prepare_branch(
     let mut pack = Pack::default();
     let m = pack.pack(&old.data.scope, next).map_err(corruption)?;
     let root = Root::bind(ctx, &root_slot(next.version), m).map_err(corruption)?;
-    let index = lexical::Built::create(
-        &root.data.scope,
-        ctx,
-        "frame",
-        &all_frame_recall_documents(ctx, next),
-    )
-    .map_err(corruption)?;
+    let index = lexical::Built::frames(&root.data.scope, ctx, next).map_err(corruption)?;
     Ok(PreparedBranch {
         previous: old,
         previous_hash,

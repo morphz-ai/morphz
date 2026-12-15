@@ -86,7 +86,6 @@ impl Work {
         let mut pack = writable::Pack::default();
         let scope = rewind::digest(&("writable/owner/1", &s.owner, agent))?;
         let storage_root = writable::Root::bind(&ctx, "mind:0", pack.pack(&scope, &state)?)?;
-        let recall = all_frame_recall_documents(&ctx, &state);
         let material = events
             .iter()
             .map(|e| {
@@ -98,7 +97,7 @@ impl Work {
             })
             .collect::<ResultOf<Vec<_>>>()?;
         let index = [
-            writable_index::Built::create(&scope, &ctx, "frame", &recall)?,
+            writable_index::Built::frames(&scope, &ctx, &state)?,
             writable_index::Built::create(&scope, &ctx, "event", &material)?,
         ];
         pack.share_observations(&scope, &ctx, &mut events)?;

@@ -655,6 +655,74 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
             .iter()
             .any(|d| d.document_id == inherited.id));
     }
+    rt.apply_context_transaction(
+        &own_ctx,
+        local,
+        &format!(
+            "(context-tx (base-version 0) (reason consumed) (retire {}))",
+            inherited.id
+        ),
+    )
+    .await?;
+    for rebuild in [false, true] {
+        if rebuild {
+            engine.rebuild_recall_index(&own_ctx).await?;
+        }
+        let hits = engine
+            .search_recall_documents(&own_ctx, "late_input", 16)
+            .await?;
+        assert!(
+            hits.iter()
+                .any(|d| d.document_id == inherited.id && d.retired),
+            "missing retired inherited observation"
+        );
+        assert!(!rt
+            .session(local)
+            .inspect_context_view()
+            .await?
+            .observations
+            .iter()
+            .any(|o| o.id == inherited.id));
+    }
+    // Competing writes must choose one head and one lexical projection.
+    // Replaying the winner must not charge any additional pages.
+    let twin_sid = twin["child_session_id"].as_str().unwrap();
+    let left =
+        "(context-tx (base-version 0) (reason concurrent) (revise fact_a (fact alphaexclusive)))";
+    let right =
+        "(context-tx (base-version 0) (reason concurrent) (revise fact_a (fact betaexclusive)))";
+    let (x, y) = tokio::join!(
+        rt.apply_context_transaction_strict_with_id(&twin_ctx, twin_sid, left, "fork-left"),
+        rt.apply_context_transaction_strict_with_id(&twin_ctx, twin_sid, right, "fork-right")
+    );
+    let (body, tx_id, yes, no) = match (x, y) {
+        (Ok(_), Err(_)) => (left, "fork-left", "alphaexclusive", "betaexclusive"),
+        (Err(_), Ok(_)) => (right, "fork-right", "betaexclusive", "alphaexclusive"),
+        result => panic!("expected exactly one accepted commit: {result:?}"),
+    };
+    let cost = rt.inner.versions.as_ref().unwrap().test_bytes().await?;
+    let replay = rt
+        .apply_context_transaction_strict_with_id(&twin_ctx, twin_sid, body, tx_id)
+        .await?;
+    assert_eq!(replay.after_version, 1);
+    let now = rt.inner.versions.as_ref().unwrap().test_bytes().await?;
+    assert_eq!((now.0, now.1), (cost.0, cost.1));
+    assert!(rt.audit_mind_projection(&twin_ctx).await?.matches);
+    for (needle, visible) in [(yes, true), (no, false)] {
+        assert_eq!(
+            engine
+                .search_recall_documents(&twin_ctx, needle, 16)
+                .await?
+                .iter()
+                .any(|r| r.document_id == "fact_a"),
+            visible
+        );
+        assert!(!engine
+            .search_recall_documents(&branch, needle, 16)
+            .await?
+            .iter()
+            .any(|r| r.document_id == "fact_a"));
+    }
     let denied: Value =
         serde_json::from_str(&send(&rt, "deny", args(id, false, false, "denied")).await?)?;
     wait(
