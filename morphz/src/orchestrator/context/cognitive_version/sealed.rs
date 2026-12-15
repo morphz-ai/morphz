@@ -90,6 +90,10 @@ impl snapshot::Basis {
 // Only a sealed execution opts into wire evidence. The default path doesn't
 // serialize a second time or touch global shared state. Never include
 // authentication headers, URLs, or provider responses in this record.
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_TIMING: std::cell::Cell<u128>;
+}
 tokio::task_local! {
     static FORK_WIRE: std::cell::RefCell<WireMeasure>;
 }
@@ -518,19 +522,23 @@ impl Versions {
         } else {
             measure(client, s, engine, &first, &tools(), 256).await?;
         }
-        let projection = &b.local.projection;
+        let observations = b.local.projection.inbox.len();
+        let pruned = b.local.projection.pruned_edges.clone();
         let log = s.owner.record(
             s.id("start", 0),
             json!({"start":s,"version":b.point.info.manifest_digest,
             "projection":b.projection,"task_digest":digest(&s.task)?,"route":fingerprint(&binding)?}),
         )?;
         let work = if s.spec.execution.profile == "normal" {
-            Some(ordinary::Work::prepare(
-                s,
-                projection,
-                &b.point.info.manifest_digest,
-                &s.agent,
-            )?)
+            let start = s.clone();
+            let version = b.point.info.manifest_digest.clone();
+            let p = b.local.projection;
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    ordinary::Work::prepare(&start, &p, &version, &start.agent)
+                })
+                .await??,
+            )
         } else {
             None
         };
@@ -541,8 +549,8 @@ impl Versions {
             .map(audit::redact)
             .collect::<ResultOf<Vec<_>>>()?;
         let meta = json!({"delegation_id":s.command,"snapshot_id":i.snapshot_id,"version":b.point.info.manifest_digest,
-            "mind":b.mind,"inbox":b.inbox,"frames":b.mind.matches('1').count(),"observations":projection.inbox.len(),
-            "patch_count":patch.len(),"pruned_count":projection.pruned_edges.len(),
+            "mind":b.mind,"inbox":b.inbox,"frames":b.mind.matches('1').count(),"observations":observations,
+            "patch_count":patch.len(),"pruned_count":pruned.len(),
             "projection_digest":b.projection,"task_digest":digest(&s.task)?,"execution":s.spec.execution.profile,
             "model":binding.physical_model,"requested_model":s.model,"reasoning_effort":s.effort,
             "max_rounds":if work.is_some(){0}else{s.spec.execution.max_rounds},
@@ -550,7 +558,7 @@ impl Versions {
         let manifest = audit::Manifest {
             meta,
             patch,
-            pruned: projection.pruned_edges.clone(),
+            pruned,
         };
         Ok(Admission {
             work,
@@ -568,6 +576,8 @@ impl Versions {
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         with_native!(self, k, db, {
             let mut tx = k::enter(db, &s.owner).await?;
+            #[cfg(test)]
+            let started = std::time::Instant::now();
             k::active(&mut tx, &s.owner, &self.generation, &a.point, None).await?;
             if let Some(prior) = k::fact(&mut tx, &s.owner, &a.log.id).await? {
                 if prior["start"]["intent"] != s.intent {
@@ -596,6 +606,8 @@ impl Versions {
                 "task_digest":a.log.payload["data"]["task_digest"],"projection":a.log.payload["data"]["projection"],"intent":s.intent,"execution":s.spec.execution.profile,"expires_at":until}))?;
             k::append_fact(&mut tx, &summary).await?;
             tx.commit().await?;
+            #[cfg(test)]
+            let _ = TEST_TIMING.try_with(|v| v.set(started.elapsed().as_micros()));
             self.expiry.notify(until);
             Ok(true)
         })

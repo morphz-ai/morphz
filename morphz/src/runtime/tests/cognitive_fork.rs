@@ -1227,6 +1227,7 @@ async fn scaling(
     let before = v.test_bytes().await?;
     let initial = dbsize();
     let mut admissions = vec![];
+    let mut holds = vec![];
     let mut reads = vec![];
     let mut writes = vec![];
     let mut restores = vec![];
@@ -1238,7 +1239,14 @@ async fn scaling(
             spec["initial_context"]["patch"] = json!([{"op":"replace_frame","id":"dense_0_0","expected_revision":1,"body":format!("(fact changed_{n})")}]);
         }
         let t = Instant::now();
-        let result: Value = serde_json::from_str(&send(rt, &format!("writable-{n}"), spec).await?)?;
+        use crate::orchestrator::context::cognitive_version::sealed::TEST_TIMING;
+        let result: Value = TEST_TIMING
+            .scope(Default::default(), async {
+                let result = send(rt, &format!("writable-{n}"), spec).await?;
+                holds.push(TEST_TIMING.with(std::cell::Cell::get));
+                Ok::<_, RuntimeError>(serde_json::from_str(&result)?)
+            })
+            .await?;
         admissions.push(t.elapsed().as_micros());
         let id = result["delegation_id"].as_str().unwrap();
         wait(rt, id, DelegationStatus::Completed).await?;
@@ -1268,6 +1276,7 @@ async fn scaling(
     }
     for (label, t) in [
         ("normal_admit", admissions),
+        ("normal_tx", holds),
         ("normal_read", reads),
         ("normal_write_checkpoint", writes),
         ("normal_audit", restores),

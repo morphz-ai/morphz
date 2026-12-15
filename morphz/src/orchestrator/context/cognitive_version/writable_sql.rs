@@ -51,12 +51,41 @@ async fn pin_pages(c: &mut Conn, context: &str, pack: &Pack, snapshot: bool) -> 
         .map(|id| pack.blocks[*id].len() as i64)
         .sum::<i64>();
     quota(c, total, new.len() as i64).await?;
-    for id in new {
-        let body = &pack.blocks[id];
-        sqlx::query("INSERT INTO mz_fork_records(owner,kind,ordinal,context_id,session_id,principal_id,expires_at,body,checksum,bytes)
-            VALUES($1,'directory',0,'','','',9223372036854775807,$2,$1,$3)")
-            .bind(id).bind(body).bind(body.len() as i64).execute(&mut *c).await?;
+    // Pack at most 32 addresses or one page's byte budget per statement.
+    // Bind contents directly; JSON encoding can multiply a binary-safe size.
+    let mut rest = new.as_slice();
+    while !rest.is_empty() {
+        let mut bytes = 0;
+        let count = rest
+            .iter()
+            .take(32)
+            .take_while(|k| {
+                bytes += pack.blocks[**k].len();
+                bytes <= 768 * 1024
+            })
+            .count();
+        if count == 0 {
+            return Err("fork page exceeds row limit".into());
+        }
+        let (chunk, tail) = rest.split_at(count);
+        let mut q=sqlx::QueryBuilder::new("INSERT INTO mz_fork_records(owner,kind,ordinal,context_id,session_id,principal_id,expires_at,body,checksum,bytes) ");
+        q.push_values(chunk, |mut row, id| {
+            let body = &pack.blocks[*id];
+            row.push_bind(*id)
+                .push("'directory'")
+                .push("0")
+                .push("''")
+                .push("''")
+                .push("''")
+                .push("9223372036854775807")
+                .push_bind(body)
+                .push_bind(*id)
+                .push_bind(body.len() as i64);
+        });
+        q.build().execute(&mut *c).await?;
+        rest = tail;
     }
+    let mut charged = 0;
     for chunk in keys.chunks(64) {
         let list = serde_json::to_string(chunk)?;
         let q=format!("INSERT INTO mz_fork_records(owner,kind,ordinal,context_id,session_id,principal_id,expires_at,body,checksum,bytes)
@@ -70,7 +99,10 @@ async fn pin_pages(c: &mut Conn, context: &str, pack: &Pack, snapshot: bool) -> 
             .execute(&mut *c)
             .await?
             .rows_affected() as i64;
-        quota(c, count, count).await?;
+        charged += count;
+        if count == chunk.len() as i64 {
+            continue;
+        }
         if snapshot && count < chunk.len() as i64 {
             sqlx::query(&format!("UPDATE mz_fork_records SET body='2' WHERE owner IN ({key_sql}) AND kind='start' AND ordinal=$2 AND context_id=$3 AND body='1'"))
                 .bind(&list).bind(pin).bind(context).execute(&mut *c).await?;
@@ -81,7 +113,7 @@ async fn pin_pages(c: &mut Conn, context: &str, pack: &Pack, snapshot: bool) -> 
             return Err("fork page pin conflict".into());
         }
     }
-    Ok(())
+    quota(c, charged, charged).await
 }
 
 fn page_read_query() -> String {
