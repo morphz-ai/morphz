@@ -1050,7 +1050,7 @@ pub(super) fn restart_case(pg: bool, uncertain: bool) -> Result<(), RuntimeError
                 .enable_all()
                 .build()
         };
-        let command = executor()?.block_on(async {
+        let (command,writable) = executor()?.block_on(async {
             let p = Arc::new(Probe::default());
             let rt = build(p.clone()).await?;
             rt.start().await?;
@@ -1073,6 +1073,14 @@ pub(super) fn restart_case(pg: bool, uncertain: bool) -> Result<(), RuntimeError
             );
             arg["initial_context"]["patch"] =
                 json!([{"op":"add_frame","id":"fact_a","body":"(fact before)"}]);
+            let mut regular=arg.clone();
+            regular["execution"]=json!({"profile":"normal"});
+            regular["task"]=json!("ordinary restart");
+            let w:Value=serde_json::from_str(&send(&rt,"restart-writable",regular).await?)?;
+            wait(&rt,w["delegation_id"].as_str().unwrap(),DelegationStatus::Completed).await?;
+            let wc=w["child_context_id"].as_str().unwrap();
+            let ws=w["child_session_id"].as_str().unwrap();
+            rt.apply_context_transaction_strict(wc,ws,"(context-tx (base-version 0) (reason recorded) (revise fact_a (fact durablefirst)) (checkpoint cp))").await?;
             let d: Value = serde_json::from_str(&send(&rt, "restart", arg).await?)?;
             tokio::time::timeout(std::time::Duration::from_secs(6), p.paused.notified()).await?;
             assert!(
@@ -1080,7 +1088,7 @@ pub(super) fn restart_case(pg: bool, uncertain: bool) -> Result<(), RuntimeError
                     .await?
             );
             assert_eq!(p.seen.lock().unwrap().len(), 1);
-            Ok::<_, RuntimeError>(d["delegation_id"].as_str().unwrap().to_owned())
+            Ok::<_, RuntimeError>((d["delegation_id"].as_str().unwrap().to_owned(),w))
         })?;
         executor()?.block_on(async {
             let p = Arc::new(Probe::default());
@@ -1115,6 +1123,17 @@ pub(super) fn restart_case(pg: bool, uncertain: bool) -> Result<(), RuntimeError
                 assert!(filter.event_id.is_some());
                 assert_eq!(rt.inner.store.query(filter).await?.len(), 1);
             }
+            let wc=writable["child_context_id"].as_str().unwrap();
+            let ws=writable["child_session_id"].as_str().unwrap();
+            assert!(rt.session(ws).inspect_context_view().await?.sexpr.contains("durablefirst"));
+            let engine=&rt.inner.context_engine;
+            assert!(engine.search_recall_documents(wc,"durablefirst",4).await?.iter().any(|h|h.document_id=="fact_a"));
+            rt.apply_context_transaction_strict(wc,ws,"(context-tx (base-version 1) (reason reopened) (revise fact_a (fact durablesecond)))").await?;
+            let audit=rt.audit_mind_projection(wc).await?;
+            assert!(audit.matches);
+            assert_eq!(audit.incremental_matches,Some(true));
+            assert!(engine.search_recall_documents(wc,"durablesecond",4).await?.iter().any(|h|h.document_id=="fact_a"));
+            assert!(!engine.search_recall_documents(wc,"durablefirst",4).await?.iter().any(|h|h.document_id=="fact_a"));
             let log = p.seen.lock().unwrap();
             if uncertain {
                 assert!(log.is_empty());
