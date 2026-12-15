@@ -59,6 +59,13 @@ pub(super) async fn exercise(pg: bool) -> Result<(), RuntimeError> {
     let a = legacy.ensure_session(session(&legacy, "history-a")).await?;
     assert!(legacy.cognitive_version_counts().is_none());
     let original = a.send("earlier", "User", Some("old".into())).await?;
+    // This scenario reopens the store in the same Tokio runtime. Wait
+    // for the corresponding durable turn, not just the input receipt:
+    // background activations retain their own clones of the old store.
+    let timeout = std::time::Duration::from_secs(12);
+    legacy
+        .wait_for_turn_reply("history-a", &original.event_id, timeout)
+        .await?;
     assert!(!dir.join("version.db.versions.sqlite").exists());
     drop(a);
     drop(legacy);
@@ -231,6 +238,10 @@ pub(super) async fn exercise(pg: bool) -> Result<(), RuntimeError> {
         "(fact later)"
     );
     assert_eq!(live.cognitive_version_counts().unwrap().0, 2);
+    live.wait_for_turn_reply("history-a", &first.event_id, timeout)
+        .await?;
+    live.wait_for_turn_reply("history-b", &typed.id, timeout)
+        .await?;
     drop((a, b, live));
 
     let rt = build(dir, pg, true).await?;
