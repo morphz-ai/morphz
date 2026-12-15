@@ -2,7 +2,7 @@
 
 > 2026-12-14 · 设计与验收契约 · 原行为基线 `906186e0`
 >
-> 状态：`570fb398` 的实现已从 main 撤出，本文保留为需求与设计，不代表当前 Runtime 可用能力。参见[存储重设计评审稿](cognitive_fork_storage_review.md)与[历史复验记录](cognitive_fork_validation.md)。
+> 状态：`570fb398` 的实现已从 main 撤出，本文保留为需求与设计，不代表当前 Runtime 可用能力。新版独立分支按[实际存储契约与验收记录](cognitive_versions.md#显式普通分身存储和执行边界)评审，未合并、未部署。旧委托存储优化和独立执行工作区不在本轮启用范围。参见[存储重设计评审稿](cognitive_fork_storage_review.md)与[历史复验记录](cognitive_fork_validation.md)。
 
 阅读路径：使用示例与选择规则见 §3–4，存储和查询见 §5–6，执行与恢复见 §7–8，验收和分阶段交付见 §9–10。
 

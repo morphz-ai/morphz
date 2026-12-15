@@ -107,7 +107,15 @@ let next = runtime.session(&line.session_id);
 - 父侧审计：`{"op":"audit","delegation_id":"delegation_…","collection":"summary"}` 或 `SessionHandle::fork_audit_as_principal`。选用 `mind`、`inbox`、`sources`、`patch`、`pruned_edges` 和 `rounds`。前三者是初选和父侧原始来源，之后按序应用补丁；补丁不返回正文。每次最多 50 项、32 KiB、5 个块；筛选后可能是空页，须以 next_cursor 是否为空为准。主体或版本失效后拒绝查阅。原生轨迹通过委托 ID、快照和投影摘要关联。密封分身逐轮用量进入父侧 TaskCosts，未报告不算零，普通分身沿用原生任务用量、历史和权限。
 - 重建：同一版本记录器只缓存最近一个已经校验的 Mind 基线，按授权、代次、版本摘要和来源区分；不缓存授权决定。子分身按需构造内存投影，改动仅写入私有步骤。普通分身必须保留自身可独立读写、回放和索引的原生状态，不保证其存储也是常数。旧三种委托不创建快照，Mind Seed 继续写入 source_state、state_after 和双哈希，回放从实际导入的观察核验保护映射。只读当前 Session 投影，超过 4096 个活跃项、单项 8 MiB 或总载荷 16 MiB 时明确拒绝，不截断。
 
-**兼容性边界（合并前评审）**：现有三种入口的参数、模型继承和交付方式不变。不使用实验性的压缩 Seed 协议，不修改 Context Delta。分叉私有记录不适用于早期未发布的多表实验库，不自动搬运实验数据。
+### 显式普通分身：存储和执行边界
+
+- 只有显式分叉的普通可写子 Context 使用 `delegate-context-cow_<摘要>`。同一调用重试时，执行类型不参与委托身份；变更模式或意图冲突，不生成第二个分身。普通根 Context 和旧委托不加表联查、视图或额外查询。分支路由有内存判断，不能据此承诺零耗时。
+- 初始 Mind 与检查点只保存私有根，根绑定 Context、版本、原生状态承诺与事件。正文按内容寻址、分桶分页，头部与正文分开；观察按本地事件绑定不可变正文。共享限定来源和主体，不跟随父侧最新状态。读取前验证本分身持有引用，读取后验证摘要。原生变更在内存校验逻辑 AST，持写锁前准备页面和索引，在事务内再次比较逻辑版本、哈希和物理根。只写新增内容，**不是**只计算被修改的一帧。
+- 分身内检索共享不可变词项页与文档页，新增的原生事件仍走普通索引。每个读批至多 8 个地址；观察仅匹配本地 ID，最多 768 条已选或构造的观察，查询候选文本上限 16 MiB。观察退役随本地 Mind 更新。重建普通 Recall 时不会把共享材料复制进原生全文表。缺页、损坏或配额不足均报错，不回源检索。
+- 未被检查点引用的中间页在其最后一个引用消失时回收。分身存续期间，初始页、检查点和当前投影留在同一张受配额约束的表内；归档或释放源快照不等于删除可写 Context。当前没有物理删除这类 Context 的产品入口，不承诺可写分身随七天私有日志过期自动销毁。达到限额后拒绝新增，不静默丢弃旧历史。
+- 原生普通分身沿用普通工作区、文件和网络权限。密封分身只提供分支本地认知工具；本轮核验的最终 HTTP 请求限 Chat Completions 和 Responses 流式协议。逐轮回执的 `wire` 是序列化请求正文的首次、末次 SHA-256 和尝试数，并非服务商签收证明；无此观测的客户端显示空值。没有调用线上模型或记录额外请求正文。
+
+**兼容性边界（合并前评审）**：现有三种入口的参数、模型继承和交付方式不变。不使用实验性的压缩 Seed 协议，不修改 Context Delta。分叉私有记录不适用于早期未发布的多表实验库，不自动搬运实验数据。普通 Seed 不再采用实验压缩协议；新分身专属根则需要支持该类型的读取器。含这些根的库不能交还给不识别它们的旧二进制直接写入；停发新委托也不等于撤销已落盘的分身。
 
 ## 回归
 
@@ -115,10 +123,10 @@ let next = runtime.session(&line.session_id);
 
 | 项目 | 判断依据 |
 | --- | --- |
-| 选材、补丁、模型与投递 | 双库捕获 A–D 实际模型输入；普通分身查询原生状态和输入；拒绝混用、坏补丁、重复委托和越权。SQLite 另测附着线程回传和重启。 |
+| 选材、补丁、模型与投递 | 双库捕获 A–D 实际模型输入；普通分身查询原生状态和输入；拒绝混用、坏补丁、重复委托和越权。SQLite 另测附着线程回传；双库都测重启、结果未知、可写分身续写和检查点回放。 |
 | 私有 Recall | 分支局部 ID、时间过滤、关键词、Unicode 分块、来源和双向图、跨版本与跨分支游标；不按父域 ID 或历史版本回源。 |
 | 父侧核对 | 分页核对选入集合、摘要与回执；父任务按原生事件核对模拟用量；检查撤权、导出脱敏。 |
-| 表和成本 | 使用隔离库安装已有防护后再升级；12,000 行夹具测主键和过期索引、配额、分批删除；原有委托回放新旧种子，损坏时拒绝。 |
+| 表和成本 | 使用隔离库安装已有防护后再升级；12,000 行夹具测主键和过期索引、配额、分批删除；原有委托回放原格式种子，损坏时拒绝。 |
 | 共享与负载 | 同一快照 160 个退役帧，每帧 6,000 个字符；单分支只替换一帧，累计 1 / 10 / 100 个。压测单独显式运行，无真实模型请求。 |
 | 预留项 | 不支持独立工作区；不能据此声称运行了真实隔离编程、网络或执行节点对照。 |
 
@@ -127,8 +135,8 @@ let next = runtime.session(&line.session_id);
 不要使用业务数据库。若与不同接口版本的工作树共用 target，先检查 remote_store_impls.rs 的参数签名。可在本次构建设置 MORPHZ_BUILD_GIT_COMMIT 为当前分支短提交号触发生成器重跑，不必清空 target。
 
 ```sh
-cargo test --locked -p morphz --lib --features remote-store cognitive_versions -- --include-ignored --test-threads=1 cognitive_fork delegation delegate delivery_snapshot delivery_flush mind_seed seed_context context_economics::tests trajectory::tests --nocapture
-cargo test --release --locked -p morphz --lib --features remote-store cognitive_versions -- --include-ignored --test-threads=1 cognitive_fork delegation_tests trajectory::tests
+cargo test --locked -p morphz --lib --features remote-store cognitive_versions -- --include-ignored --skip fork_scaling --test-threads=1 message_claim_locks_session cognitive_fork delegation delegate delivery_snapshot delivery_flush mind_seed seed_context context_economics::tests trajectory::tests --nocapture
+cargo test --release --locked -p morphz --lib --features remote-store cognitive_versions -- --include-ignored --test-threads=1 cognitive_fork seed_context mind_seed delegation context_economics::tests delegate delivery_snapshot delivery_flush trajectory::tests message_claim_locks_session --nocapture
 cargo test --release --locked -p morphz --lib --features remote-store orchestrator::context::tests::concurrency_and_projections -- orchestrator::context::tests::encoding_and_recall --test-threads=2
 python3 -B -m unittest discover -s scripts/tests -p test_runtime_postgres_ci.py
 ```
@@ -137,7 +145,346 @@ python3 -B -m unittest discover -s scripts/tests -p test_runtime_postgres_ci.py
 
 [认知分叉回归](../../morphz/src/runtime/tests/cognitive_fork.rs)使用可捕获输入的模型替身，覆盖同快照四组、父侧变化、历史观察退役、补丁、撤权、重启和不确定派发；Work 工具到 attached 原线程的完整路径在 SQLite 验证。数据库用例在 SQLite 和独立 PostgreSQL schema 上运行。
 
-### 分支验证记录（2026-12-15）
+### 2026-12-15 独立分支复审
+
+起点 `b8157983`，截至 `15779a50` 的内核及 `fe3bb598` 的并发夹具。该轮没有新 DDL，不动业务库，不合并或部署。旧委托仍写旧 Seed；降本限显式分叉，不把设计稿 P5（独立工作区）和 P6（为旧委托切换存储）列为已实现。
+
+- 快照在一致性读事务里固定并还原，短写事务重新核对调用身份、授权与有效期。同调用并发捕获返回同一份，释放后重试拒绝。两个子分支独立检索和回放，两个写者竞争同一版本仅一人成功；幂等重放不增加记录。释放后退出整个执行器，重开库验证可写分身能继续更新；密封分身竞速恢复已保存步骤，派发结果未知时不重发。
+- 本轮复审修复了继承观察退役后检索标记错误、相同调用更换执行类型绕过幂等、普通分身预算误用密封工具和 PostgreSQL 交付定时器锁顺序问题。并发对照还暴露旧委托仅靠时间戳生成 ID 的碰撞，旧入口单独改为十进制随机后缀，不要求分叉配置。
+- 双库实际查询计划在 12,000 条无关记录下检查了到期清理、精确读取和共享页及其归属的联合查找。SQLite 两个复合键 SEARCH；PostgreSQL 由请求的地址列表驱动两次带 owner 的索引查找。覆盖首个/末个引用释放和配额归还，不能把模拟最后引用释放等同于产品有物理删除接口。
+- HTTP 本地捕获两库 × 两种协议 × A/B/C/D，核对 E 与 F 及禁止项、工具集合、实际请求体 SHA-256；没有远程推理、实机应用验收或服务商质量结论。独立复审是变更后的另一次代码检查和反例验证，未经外部评审。
+
+**对照方法**：同一 Release 测试二进制、同一测试库，先关后开认知版本；普通 Context 读头、读状态、组装视图、修改一帧。每轮每项 80 次，三轮分位数取中位数，非合并样本分位数。空闲、两路各 4 次普通 `mind_only` 委托、两路各 4 次显式可写派生，后两者交替顺序，共用调度和数据库，均等待终态。连续压力组普通请求与委托同时开始，结束时间不强制相同；同进度组每 20 轮普通操作与两个委托同步起跑，等待三方完成再进入下一批。完整一轮直接计时，不将分位数相加。每组 80 个样本的 p99 实际对应该组最慢一次。模型为替身；不是与历史二进制的同机交错 A/B，也不是零耗时证明。
+
+| 场景（中位数） | SQLite | PostgreSQL 15 |
+| --- | ---: | ---: |
+| 快照捕获总计 / 其中写事务（5 次，ms） | 353.50 / 1.22 | 358.65 / 3.85 |
+| 密封受理 / 可写受理（100 次，ms） | 14.23 / 71.61 | 14.23 / 70.73 |
+| 可写提交含检查点 / 回放校验（ms） | 149.31 / 146.96 | 153.44 / 148.98 |
+| 100 密封 / 100 可写主库实际增量（MiB，不含 WAL） | 6.56 / 53.65 | 13.70 / 38.22 |
+| 同进度 80 轮普通读写 + 8 委托（旧委托 → 分叉，秒） | 2.45 → 1.91 | 1.14 → 0.45 |
+
+160 个已退役帧、约 960,000 个正文字符；同一快照派生，首个普通分身原样，后续替换同一帧，均另写入新帧并设检查点。两库 100 密封为 600 行、332,292 字节；100 可写为 14,806 行、31,535,611 字节。后者首支 2,268,861 字节，后续平均约 289 KiB，包含检索页、引用、审计和检查点等专用表内容。主库物理增量另计，含原生业务记录及索引。SQLite 用已分配数据库页，PG 用表及索引总大小；此前可复用空页、重复文本可压缩，不代表真实项目固定成本。分身不是零拷贝。写入省空间不等于 CPU 增量，尤其可写分身仍在内存中构造、校验逻辑 AST 和生成索引。
+
+| 后端 / 普通操作（µs，p50 / p95 / p99） | 关闭 | 开启未分叉 | 分叉后空闲 | 并发旧委托 | 并发分叉 | 同进度旧委托 | 同进度分叉 | 并发后空闲 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQLite 读头 | 24 / 29 / 92 | 25 / 40 / 82 | 32 / 82 / 143 | 36 / 282 / 2884 | 34 / 94 / 488 | 39 / 94 / 408 | 38 / 120 / 250 | 36 / 87 / 127 |
+| SQLite 读 Mind | 268 / 350 / 495 | 294 / 355 / 429 | 329 / 412 / 534 | 340 / 764 / 1702 | 357 / 770 / 1202 | 384 / 883 / 1509 | 383 / 771 / 1289 | 335 / 460 / 646 |
+| SQLite 组装视图 | 4370 / 4863 / 7546 | 5015 / 5735 / 6524 | 5666 / 8804 / 14099 | 7411 / 35564 / 65919 | 6468 / 43186 / 67059 | 8431 / 33314 / 52864 | 8822 / 44478 / 65095 | 5645 / 9138 / 19717 |
+| SQLite 提交一帧 | 662 / 860 / 1314 | 814 / 1849 / 2447 | 3424 / 4934 / 7692 | 4939 / 78829 / 153905 | 4887 / 19682 / 75872 | 6869 / 80246 / 142964 | 7108 / 20688 / 53894 | 5388 / 7902 / 14629 |
+| SQLite 完整一轮 | 5351 / 5977 / 8677 | 6189 / 7820 / 9346 | 9985 / 13517 / 21579 | 13377 / 94359 / 213603 | 13237 / 62147 / 118119 | 17501 / 86818 / 161193 | 18047 / 54612 / 88092 | 11461 / 21837 / 32068 |
+| PostgreSQL 读头 | 29 / 34 / 58 | 31 / 37 / 63 | 34 / 47 / 61 | 41 / 82 / 243 | 41 / 66 / 117 | 45 / 105 / 160 | 44 / 71 / 124 | 33 / 51 / 119 |
+| PostgreSQL 读 Mind | 219 / 286 / 320 | 210 / 271 / 330 | 222 / 286 / 322 | 279 / 378 / 14941 | 255 / 333 / 379 | 281 / 386 / 4363 | 265 / 346 / 485 | 234 / 306 / 382 |
+| PostgreSQL 组装视图 | 522 / 3420 / 6851 | 557 / 642 / 764 | 651 / 922 / 1065 | 999 / 4880 / 23981 | 790 / 1637 / 4686 | 907 / 8405 / 29061 | 1017 / 4003 / 9191 | 696 / 1117 / 5874 |
+| PostgreSQL 提交一帧 | 553 / 903 / 1775 | 565 / 1050 / 2067 | 658 / 896 / 1874 | 867 / 4000 / 23328 | 751 / 1536 / 6104 | 915 / 5525 / 32775 | 831 / 1278 / 4684 | 665 / 1147 / 7829 |
+| PostgreSQL 完整一轮 | 1454 / 4440 / 7913 | 1394 / 2768 / 4584 | 1549 / 1978 / 2918 | 2343 / 17699 / 35491 | 1906 / 3164 / 7893 | 2326 / 22933 / 49269 | 2212 / 5776 / 10668 | 1651 / 2443 / 9159 |
+
+**判定**：同进度时，两库整批耗时和普通完整一轮 p95 均低于旧委托。不能称普通路径零退化：SQLite 视图 p95 在连续压力组从 35.56 增至 43.19 ms，在同进度组从 33.31 增至 44.48 ms；上一轮相同内核的连续压力组也从 34.37 增至 47.91 ms。普通提交 p95 则明显降低。相较关闭，启用但未派生时 SQLite 一轮 p50 从 5.35 到 6.19 ms，PG 从 1.45 到 1.39 ms；先后顺序固定，不能把全部差值归因于开关。可评审，尚不能按“各项均无退化”通过上线门槛。建议下一步单独取 SQLite 视图各阶段耗时和连接池等待，避免无依据改变主库或一致性校验。
+
+Release 上述两组各 81 项通过，有重叠。脚本清单 14 项通过。生产库 `cargo clippy --offline --locked -p morphz --lib --features remote-store -- -D warnings` 通过；含测试的严格检查仍有起点已有的常量断言和两个测试模块排序诊断，涉及 `memory/sqlite/tests/message_admission.rs`、`cognitive_version/rewind.rs` 和 `orchestrator/attempt.rs`，三文件与起点相同。未执行全仓 CI 或真实部署。
+
+<details><summary>逐轮对照原始数据（µs）；存储量单位为字节</summary>
+
+```text
+pg=true core=disabled round=0 op=head n=80 p50=29 p95=33 p99=39
+pg=true core=disabled round=0 op=load n=80 p50=223 p95=289 p99=320
+pg=true core=disabled round=0 op=view n=80 p50=522 p95=3447 p99=7499
+pg=true core=disabled round=0 op=commit n=80 p50=553 p95=903 p99=2112
+pg=true core=disabled round=0 op=cycle n=80 p50=1454 p95=4518 p99=9942
+pg=true core=disabled round=1 op=head n=80 p50=29 p95=34 p99=58
+pg=true core=disabled round=1 op=load n=80 p50=217 p95=286 p99=345
+pg=true core=disabled round=1 op=view n=80 p50=511 p95=3420 p99=6851
+pg=true core=disabled round=1 op=commit n=80 p50=527 p95=915 p99=1235
+pg=true core=disabled round=1 op=cycle n=80 p50=1431 p95=4440 p99=7913
+pg=true core=disabled round=2 op=head n=80 p50=30 p95=37 p99=74
+pg=true core=disabled round=2 op=load n=80 p50=219 p95=279 p99=287
+pg=true core=disabled round=2 op=view n=80 p50=570 p95=3277 p99=6196
+pg=true core=disabled round=2 op=commit n=80 p50=609 p95=864 p99=1775
+pg=true core=disabled round=2 op=cycle n=80 p50=1463 p95=4361 p99=7697
+pg=true core=enabled round=0 op=head n=80 p50=31 p95=49 p99=63
+pg=true core=enabled round=0 op=load n=80 p50=249 p95=318 p99=376
+pg=true core=enabled round=0 op=view n=80 p50=671 p95=4326 p99=6084
+pg=true core=enabled round=0 op=commit n=80 p50=696 p95=1050 p99=1883
+pg=true core=enabled round=0 op=cycle n=80 p50=1661 p95=5687 p99=7474
+pg=true core=enabled round=1 op=head n=80 p50=31 p95=37 p99=63
+pg=true core=enabled round=1 op=load n=80 p50=210 p95=271 p99=330
+pg=true core=enabled round=1 op=view n=80 p50=550 p95=642 p99=701
+pg=true core=enabled round=1 op=commit n=80 p50=561 p95=983 p99=2067
+pg=true core=enabled round=1 op=cycle n=80 p50=1394 p95=1876 p99=2892
+pg=true core=enabled round=2 op=head n=80 p50=31 p95=34 p99=37
+pg=true core=enabled round=2 op=load n=80 p50=203 p95=262 p99=318
+pg=true core=enabled round=2 op=view n=80 p50=557 p95=614 p99=764
+pg=true core=enabled round=2 op=commit n=80 p50=565 p95=1908 p99=3800
+pg=true core=enabled round=2 op=cycle n=80 p50=1393 p95=2768 p99=4584
+pg=true capture samples=5 p50=358648us p95=372262us
+pg=true capture_tx samples=5 p50=3848us p95=6370us
+pg=true n=1 private=3322 records=6 db_physical_delta=1114112 dir_delta=0
+pg=true n=10 private=33221 records=60 db_physical_delta=2613248 dir_delta=0
+pg=true n=100 private=332292 records=600 db_physical_delta=14368768 dir_delta=0
+pg=true admission samples=100 p50=14225us p95=17872us
+pg=true first_audit_page samples=100 p50=635us p95=1337us
+pg=true writable=1 private=2268861 records=262 db_physical_delta=491520 dir_delta=0
+pg=true writable=10 private=4978585 records=1588 db_physical_delta=4653056 dir_delta=0
+pg=true writable=100 private=31535611 records=14806 db_physical_delta=40075264 dir_delta=0
+pg=true normal_admit samples=100 p50=70730us p95=77008us
+pg=true normal_tx samples=100 p50=13401us p95=18004us
+pg=true normal_read samples=100 p50=15571us p95=20194us
+pg=true normal_write_checkpoint samples=100 p50=153440us p95=160091us
+pg=true normal_audit samples=100 p50=148979us p95=154153us
+pg=true core=idle round=0 op=head n=80 p50=42 p95=86 p99=118
+pg=true core=idle round=0 op=load n=80 p50=290 p95=386 p99=446
+pg=true core=idle round=0 op=view n=80 p50=3303 p95=5112 p99=5778
+pg=true core=idle round=0 op=commit n=80 p50=844 p95=1268 p99=1874
+pg=true core=idle round=0 op=cycle n=80 p50=4364 p95=6803 p99=8189
+pg=true core=busy round=0 op=head n=80 p50=43 p95=66 p99=83
+pg=true core=busy round=0 op=load n=80 p50=246 p95=311 p99=360
+pg=true core=busy round=0 op=view n=80 p50=790 p95=1094 p99=6362
+pg=true core=busy round=0 op=commit n=80 p50=709 p95=1098 p99=6104
+pg=true core=busy round=0 op=cycle n=80 p50=1789 p95=2905 p99=7893
+pg=true finished=busy round=0 cycles=80 delegated=8 elapsed_us=412512
+pg=true core=legacy round=0 op=head n=80 p50=38 p95=76 p99=22162
+pg=true core=legacy round=0 op=load n=80 p50=289 p95=378 p99=14941
+pg=true core=legacy round=0 op=view n=80 p50=999 p95=4880 p99=23981
+pg=true core=legacy round=0 op=commit n=80 p50=867 p95=4000 p99=23328
+pg=true core=legacy round=0 op=cycle n=80 p50=2343 p95=17699 p99=25332
+pg=true finished=legacy round=0 cycles=80 delegated=8 elapsed_us=1023455
+pg=true core=paired_fork round=0 op=head n=80 p50=45 p95=72 p99=132
+pg=true core=paired_fork round=0 op=load n=80 p50=265 p95=338 p99=485
+pg=true core=paired_fork round=0 op=view n=80 p50=1078 p95=4270 p99=10264
+pg=true core=paired_fork round=0 op=commit n=80 p50=875 p95=1239 p99=5316
+pg=true core=paired_fork round=0 op=cycle n=80 p50=2464 p95=5780 p99=12896
+pg=true finished=paired_fork round=0 cycles=80 delegated=8 elapsed_us=437983
+pg=true core=paired_legacy round=0 op=head n=80 p50=43 p95=69 p99=299
+pg=true core=paired_legacy round=0 op=load n=80 p50=264 p95=386 p99=4363
+pg=true core=paired_legacy round=0 op=view n=80 p50=869 p95=8405 p99=24017
+pg=true core=paired_legacy round=0 op=commit n=80 p50=817 p95=3907 p99=47245
+pg=true core=paired_legacy round=0 op=cycle n=80 p50=2047 p95=17466 p99=52530
+pg=true finished=paired_legacy round=0 cycles=80 delegated=8 elapsed_us=1134151
+pg=true core=idle_after round=0 op=head n=80 p50=31 p95=39 p99=57
+pg=true core=idle_after round=0 op=load n=80 p50=225 p95=310 p99=1165
+pg=true core=idle_after round=0 op=view n=80 p50=577 p95=956 p99=7000
+pg=true core=idle_after round=0 op=commit n=80 p50=594 p95=943 p99=1721
+pg=true core=idle_after round=0 op=cycle n=80 p50=1446 p95=2200 p99=8644
+pg=true core=idle round=1 op=head n=80 p50=31 p95=36 p99=60
+pg=true core=idle round=1 op=load n=80 p50=214 p95=273 p99=322
+pg=true core=idle round=1 op=view n=80 p50=562 p95=779 p99=1065
+pg=true core=idle round=1 op=commit n=80 p50=558 p95=839 p99=1879
+pg=true core=idle round=1 op=cycle n=80 p50=1374 p95=1901 p99=2918
+pg=true core=legacy round=1 op=head n=80 p50=41 p95=108 p99=151
+pg=true core=legacy round=1 op=load n=80 p50=264 p95=435 p99=22727
+pg=true core=legacy round=1 op=view n=80 p50=823 p95=1347 p99=19195
+pg=true core=legacy round=1 op=commit n=80 p50=852 p95=7024 p99=42701
+pg=true core=legacy round=1 op=cycle n=80 p50=1987 p95=16228 p99=43673
+pg=true finished=legacy round=1 cycles=80 delegated=8 elapsed_us=1015574
+pg=true core=busy round=1 op=head n=80 p50=40 p95=87 p99=133
+pg=true core=busy round=1 op=load n=80 p50=255 p95=348 p99=379
+pg=true core=busy round=1 op=view n=80 p50=789 p95=1637 p99=4132
+pg=true core=busy round=1 op=commit n=80 p50=751 p95=1902 p99=7371
+pg=true core=busy round=1 op=cycle n=80 p50=1906 p95=3164 p99=11853
+pg=true finished=busy round=1 cycles=80 delegated=8 elapsed_us=438606
+pg=true core=paired_legacy round=1 op=head n=80 p50=47 p95=139 p99=160
+pg=true core=paired_legacy round=1 op=load n=80 p50=281 p95=374 p99=460
+pg=true core=paired_legacy round=1 op=view n=80 p50=1039 p95=4346 p99=47441
+pg=true core=paired_legacy round=1 op=commit n=80 p50=998 p95=5525 p99=32775
+pg=true core=paired_legacy round=1 op=cycle n=80 p50=2507 p95=22933 p99=49269
+pg=true finished=paired_legacy round=1 cycles=80 delegated=8 elapsed_us=1148244
+pg=true core=paired_fork round=1 op=head n=80 p50=43 p95=62 p99=70
+pg=true core=paired_fork round=1 op=load n=80 p50=268 p95=346 p99=392
+pg=true core=paired_fork round=1 op=view n=80 p50=884 p95=3912 p99=7456
+pg=true core=paired_fork round=1 op=commit n=80 p50=795 p95=1697 p99=3165
+pg=true core=paired_fork round=1 op=cycle n=80 p50=1985 p95=5052 p99=8938
+pg=true finished=paired_fork round=1 cycles=80 delegated=8 elapsed_us=453913
+pg=true core=idle_after round=1 op=head n=80 p50=36 p95=51 p99=158
+pg=true core=idle_after round=1 op=load n=80 p50=240 p95=300 p99=382
+pg=true core=idle_after round=1 op=view n=80 p50=696 p95=2328 p99=3923
+pg=true core=idle_after round=1 op=commit n=80 p50=709 p95=1147 p99=7829
+pg=true core=idle_after round=1 op=cycle n=80 p50=1684 p95=4860 p99=9159
+pg=true core=idle round=2 op=head n=80 p50=34 p95=47 p99=61
+pg=true core=idle round=2 op=load n=80 p50=222 p95=286 p99=305
+pg=true core=idle round=2 op=view n=80 p50=651 p95=922 p99=986
+pg=true core=idle round=2 op=commit n=80 p50=658 p95=896 p99=1270
+pg=true core=idle round=2 op=cycle n=80 p50=1549 p95=1978 p99=2229
+pg=true core=busy round=2 op=head n=80 p50=41 p95=59 p99=117
+pg=true core=busy round=2 op=load n=80 p50=257 p95=333 p99=534
+pg=true core=busy round=2 op=view n=80 p50=842 p95=3532 p99=4686
+pg=true core=busy round=2 op=commit n=80 p50=792 p95=1536 p99=2811
+pg=true core=busy round=2 op=cycle n=80 p50=1953 p95=4558 p99=6046
+pg=true finished=busy round=2 cycles=80 delegated=8 elapsed_us=433461
+pg=true core=legacy round=2 op=head n=80 p50=42 p95=82 p99=243
+pg=true core=legacy round=2 op=load n=80 p50=279 p95=377 p99=537
+pg=true core=legacy round=2 op=view n=80 p50=1592 p95=11841 p99=32920
+pg=true core=legacy round=2 op=commit n=80 p50=972 p95=3294 p99=18955
+pg=true core=legacy round=2 op=cycle n=80 p50=2982 p95=18565 p99=35491
+pg=true finished=legacy round=2 cycles=80 delegated=8 elapsed_us=1036509
+pg=true core=paired_fork round=2 op=head n=80 p50=44 p95=71 p99=124
+pg=true core=paired_fork round=2 op=load n=80 p50=254 p95=423 p99=2100
+pg=true core=paired_fork round=2 op=view n=80 p50=1017 p95=4003 p99=9191
+pg=true core=paired_fork round=2 op=commit n=80 p50=831 p95=1278 p99=4684
+pg=true core=paired_fork round=2 op=cycle n=80 p50=2212 p95=5776 p99=10668
+pg=true finished=paired_fork round=2 cycles=80 delegated=8 elapsed_us=461991
+pg=true core=paired_legacy round=2 op=head n=80 p50=45 p95=105 p99=140
+pg=true core=paired_legacy round=2 op=load n=80 p50=291 p95=414 p99=15172
+pg=true core=paired_legacy round=2 op=view n=80 p50=907 p95=8660 p99=29061
+pg=true core=paired_legacy round=2 op=commit n=80 p50=915 p95=8093 p99=31683
+pg=true core=paired_legacy round=2 op=cycle n=80 p50=2326 p95=23088 p99=33226
+pg=true finished=paired_legacy round=2 cycles=80 delegated=8 elapsed_us=1142984
+pg=true core=idle_after round=2 op=head n=80 p50=33 p95=65 p99=119
+pg=true core=idle_after round=2 op=load n=80 p50=234 p95=306 p99=346
+pg=true core=idle_after round=2 op=view n=80 p50=706 p95=1117 p99=5874
+pg=true core=idle_after round=2 op=commit n=80 p50=665 p95=1324 p99=8621
+pg=true core=idle_after round=2 op=cycle n=80 p50=1651 p95=2443 p99=14786
+pg=false core=disabled round=0 op=head n=80 p50=24 p95=28 p99=29
+pg=false core=disabled round=0 op=load n=80 p50=255 p95=350 p99=507
+pg=false core=disabled round=0 op=view n=80 p50=4192 p95=4372 p99=7783
+pg=false core=disabled round=0 op=commit n=80 p50=612 p95=672 p99=1692
+pg=false core=disabled round=0 op=cycle n=80 p50=5119 p95=5344 p99=9074
+pg=false core=disabled round=1 op=head n=80 p50=25 p95=29 p99=92
+pg=false core=disabled round=1 op=load n=80 p50=268 p95=347 p99=495
+pg=false core=disabled round=1 op=view n=80 p50=4370 p95=4863 p99=7223
+pg=false core=disabled round=1 op=commit n=80 p50=662 p95=860 p99=1275
+pg=false core=disabled round=1 op=cycle n=80 p50=5351 p95=5977 p99=8403
+pg=false core=disabled round=2 op=head n=80 p50=24 p95=38 p99=116
+pg=false core=disabled round=2 op=load n=80 p50=272 p95=362 p99=451
+pg=false core=disabled round=2 op=view n=80 p50=4639 p95=5428 p99=7546
+pg=false core=disabled round=2 op=commit n=80 p50=751 p95=1012 p99=1314
+pg=false core=disabled round=2 op=cycle n=80 p50=5725 p95=6690 p99=8677
+pg=false core=enabled round=0 op=head n=80 p50=25 p95=55 p99=103
+pg=false core=enabled round=0 op=load n=80 p50=294 p95=355 p99=413
+pg=false core=enabled round=0 op=view n=80 p50=5052 p95=5735 p99=8403
+pg=false core=enabled round=0 op=commit n=80 p50=814 p95=2227 p99=2447
+pg=false core=enabled round=0 op=cycle n=80 p50=6233 p95=7820 p99=9811
+pg=false core=enabled round=1 op=head n=80 p50=24 p95=30 p99=64
+pg=false core=enabled round=1 op=load n=80 p50=285 p95=355 p99=429
+pg=false core=enabled round=1 op=view n=80 p50=4898 p95=5631 p99=6524
+pg=false core=enabled round=1 op=commit n=80 p50=775 p95=1483 p99=2355
+pg=false core=enabled round=1 op=cycle n=80 p50=6021 p95=6849 p99=8205
+pg=false core=enabled round=2 op=head n=80 p50=25 p95=40 p99=82
+pg=false core=enabled round=2 op=load n=80 p50=300 p95=366 p99=789
+pg=false core=enabled round=2 op=view n=80 p50=5015 p95=5904 p99=6489
+pg=false core=enabled round=2 op=commit n=80 p50=828 p95=1849 p99=2489
+pg=false core=enabled round=2 op=cycle n=80 p50=6189 p95=8244 p99=9346
+pg=false capture samples=5 p50=353501us p95=355480us
+pg=false capture_tx samples=5 p50=1218us p95=2680us
+pg=false n=1 private=3322 records=6 db_physical_delta=0 dir_delta=96
+pg=false n=10 private=33221 records=60 db_physical_delta=442368 dir_delta=417888
+pg=false n=100 private=332292 records=600 db_physical_delta=6877184 dir_delta=6873184
+pg=false admission samples=100 p50=14225us p95=20185us
+pg=false first_audit_page samples=100 p50=1282us p95=2165us
+pg=false writable=1 private=2268861 records=262 db_physical_delta=2695168 dir_delta=2469888
+pg=false writable=10 private=4978585 records=1588 db_physical_delta=7548928 dir_delta=7614464
+pg=false writable=100 private=31535611 records=14806 db_physical_delta=56254464 dir_delta=56078336
+pg=false normal_admit samples=100 p50=71605us p95=78306us
+pg=false normal_tx samples=100 p50=16031us p95=22215us
+pg=false normal_read samples=100 p50=16263us p95=17323us
+pg=false normal_write_checkpoint samples=100 p50=149310us p95=156078us
+pg=false normal_audit samples=100 p50=146955us p95=151403us
+pg=false core=idle round=0 op=head n=80 p50=26 p95=33 p99=137
+pg=false core=idle round=0 op=load n=80 p50=287 p95=371 p99=443
+pg=false core=idle round=0 op=view n=80 p50=4791 p95=6421 p99=9511
+pg=false core=idle round=0 op=commit n=80 p50=1000 p95=2830 p99=7692
+pg=false core=idle round=0 op=cycle n=80 p50=6185 p95=9096 p99=13412
+pg=false core=busy round=0 op=head n=80 p50=27 p95=89 p99=1408
+pg=false core=busy round=0 op=load n=80 p50=312 p95=828 p99=1709
+pg=false core=busy round=0 op=view n=80 p50=5368 p95=43186 p99=53282
+pg=false core=busy round=0 op=commit n=80 p50=1192 p95=33949 p99=75872
+pg=false core=busy round=0 op=cycle n=80 p50=7097 p95=62147 p99=118119
+pg=false finished=busy round=0 cycles=80 delegated=8 elapsed_us=1393091
+pg=false core=legacy round=0 op=head n=80 p50=31 p95=97 p99=118
+pg=false core=legacy round=0 op=load n=80 p50=339 p95=824 p99=8737
+pg=false core=legacy round=0 op=view n=80 p50=7411 p95=42100 p99=74829
+pg=false core=legacy round=0 op=commit n=80 p50=2439 p95=74903 p99=153905
+pg=false core=legacy round=0 op=cycle n=80 p50=10773 p95=96874 p99=213603
+pg=false finished=legacy round=0 cycles=80 delegated=8 elapsed_us=2117755
+pg=false core=paired_fork round=0 op=head n=80 p50=36 p95=111 p99=250
+pg=false core=paired_fork round=0 op=load n=80 p50=370 p95=771 p99=1068
+pg=false core=paired_fork round=0 op=view n=80 p50=8822 p95=48203 p99=65095
+pg=false core=paired_fork round=0 op=commit n=80 p50=2928 p95=14428 p99=28740
+pg=false core=paired_fork round=0 op=cycle n=80 p50=15064 p95=52081 p99=71931
+pg=false finished=paired_fork round=0 cycles=80 delegated=8 elapsed_us=1706055
+pg=false core=paired_legacy round=0 op=head n=80 p50=34 p95=83 p99=278
+pg=false core=paired_legacy round=0 op=load n=80 p50=360 p95=732 p99=931
+pg=false core=paired_legacy round=0 op=view n=80 p50=8431 p95=33314 p99=52864
+pg=false core=paired_legacy round=0 op=commit n=80 p50=3864 p95=71587 p99=386063
+pg=false core=paired_legacy round=0 op=cycle n=80 p50=14179 p95=84886 p99=392418
+pg=false finished=paired_legacy round=0 cycles=80 delegated=8 elapsed_us=2252230
+pg=false core=idle_after round=0 op=head n=80 p50=32 p95=48 p99=127
+pg=false core=idle_after round=0 op=load n=80 p50=325 p95=440 p99=646
+pg=false core=idle_after round=0 op=view n=80 p50=5661 p95=8340 p99=9231
+pg=false core=idle_after round=0 op=commit n=80 p50=3376 p95=4809 p99=5509
+pg=false core=idle_after round=0 op=cycle n=80 p50=9483 p95=12191 p99=14252
+pg=false core=idle round=1 op=head n=80 p50=32 p95=82 p99=143
+pg=false core=idle round=1 op=load n=80 p50=329 p95=412 p99=671
+pg=false core=idle round=1 op=view n=80 p50=5763 p95=9304 p99=16784
+pg=false core=idle round=1 op=commit n=80 p50=3424 p95=4934 p99=6190
+pg=false core=idle round=1 op=cycle n=80 p50=9985 p95=13517 p99=23491
+pg=false core=legacy round=1 op=head n=80 p50=36 p95=282 p99=2897
+pg=false core=legacy round=1 op=load n=80 p50=340 p95=714 p99=1702
+pg=false core=legacy round=1 op=view n=80 p50=6794 p95=35052 p99=65919
+pg=false core=legacy round=1 op=commit n=80 p50=4939 p95=80610 p99=297270
+pg=false core=legacy round=1 op=cycle n=80 p50=13377 p95=94359 p99=307712
+pg=false finished=legacy round=1 cycles=80 delegated=8 elapsed_us=2207945
+pg=false core=busy round=1 op=head n=80 p50=34 p95=94 p99=372
+pg=false core=busy round=1 op=load n=80 p50=357 p95=758 p99=1202
+pg=false core=busy round=1 op=view n=80 p50=7253 p95=54205 p99=83827
+pg=false core=busy round=1 op=commit n=80 p50=4887 p95=17265 p99=50243
+pg=false core=busy round=1 op=cycle n=80 p50=13237 p95=63006 p99=107846
+pg=false finished=busy round=1 cycles=80 delegated=8 elapsed_us=1893094
+pg=false core=paired_legacy round=1 op=head n=80 p50=39 p95=114 p99=408
+pg=false core=paired_legacy round=1 op=load n=80 p50=384 p95=883 p99=1670
+pg=false core=paired_legacy round=1 op=view n=80 p50=8437 p95=44858 p99=60822
+pg=false core=paired_legacy round=1 op=commit n=80 p50=6869 p95=80482 p99=121135
+pg=false core=paired_legacy round=1 op=cycle n=80 p50=17501 p95=89685 p99=151110
+pg=false finished=paired_legacy round=1 cycles=80 delegated=8 elapsed_us=2452033
+pg=false core=paired_fork round=1 op=head n=80 p50=38 p95=134 p99=490
+pg=false core=paired_fork round=1 op=load n=80 p50=383 p95=752 p99=1520
+pg=false core=paired_fork round=1 op=view n=80 p50=8830 p95=44478 p99=78090
+pg=false core=paired_fork round=1 op=commit n=80 p50=7108 p95=20688 p99=55684
+pg=false core=paired_fork round=1 op=cycle n=80 p50=18237 p95=57210 p99=88092
+pg=false finished=paired_fork round=1 cycles=80 delegated=8 elapsed_us=1946739
+pg=false core=idle_after round=1 op=head n=80 p50=75 p95=87 p99=107
+pg=false core=idle_after round=1 op=load n=80 p50=335 p95=568 p99=1121
+pg=false core=idle_after round=1 op=view n=80 p50=5481 p95=11428 p99=19717
+pg=false core=idle_after round=1 op=commit n=80 p50=5388 p95=7902 p99=31667
+pg=false core=idle_after round=1 op=cycle n=80 p50=11461 p95=22402 p99=38008
+pg=false core=idle round=2 op=head n=80 p50=78 p95=117 p99=151
+pg=false core=idle round=2 op=load n=80 p50=349 p95=480 p99=534
+pg=false core=idle round=2 op=view n=80 p50=5666 p95=8804 p99=14099
+pg=false core=idle round=2 op=commit n=80 p50=5622 p95=8139 p99=11873
+pg=false core=idle round=2 op=cycle n=80 p50=11765 p95=15792 p99=21579
+pg=false core=busy round=2 op=head n=80 p50=38 p95=114 p99=488
+pg=false core=busy round=2 op=load n=80 p50=365 p95=770 p99=1174
+pg=false core=busy round=2 op=view n=80 p50=6468 p95=34556 p99=67059
+pg=false core=busy round=2 op=commit n=80 p50=5781 p95=19682 p99=185847
+pg=false core=busy round=2 op=cycle n=80 p50=13781 p95=51265 p99=191889
+pg=false finished=busy round=2 cycles=80 delegated=8 elapsed_us=1801987
+pg=false core=legacy round=2 op=head n=80 p50=36 p95=297 p99=2884
+pg=false core=legacy round=2 op=load n=80 p50=383 p95=764 p99=1039
+pg=false core=legacy round=2 op=view n=80 p50=8560 p95=35564 p99=55926
+pg=false core=legacy round=2 op=commit n=80 p50=7879 p95=78829 p99=146078
+pg=false core=legacy round=2 op=cycle n=80 p50=17990 p95=86217 p99=182128
+pg=false finished=legacy round=2 cycles=80 delegated=8 elapsed_us=2442324
+pg=false core=paired_fork round=2 op=head n=80 p50=38 p95=120 p99=168
+pg=false core=paired_fork round=2 op=load n=80 p50=391 p95=925 p99=1289
+pg=false core=paired_fork round=2 op=view n=80 p50=7354 p95=35542 p99=62797
+pg=false core=paired_fork round=2 op=commit n=80 p50=7860 p95=21003 p99=53894
+pg=false core=paired_fork round=2 op=cycle n=80 p50=18047 p95=54612 p99=90131
+pg=false finished=paired_fork round=2 cycles=80 delegated=8 elapsed_us=1906848
+pg=false core=paired_legacy round=2 op=head n=80 p50=40 p95=94 p99=538
+pg=false core=paired_legacy round=2 op=load n=80 p50=384 p95=913 p99=1509
+pg=false core=paired_legacy round=2 op=view n=80 p50=7431 p95=29915 p99=43754
+pg=false core=paired_legacy round=2 op=commit n=80 p50=8621 p95=80246 p99=142964
+pg=false core=paired_legacy round=2 op=cycle n=80 p50=18364 p95=86818 p99=161193
+pg=false finished=paired_legacy round=2 cycles=80 delegated=8 elapsed_us=2528029
+pg=false core=idle_after round=2 op=head n=80 p50=36 p95=87 p99=139
+pg=false core=idle_after round=2 op=load n=80 p50=350 p95=460 p99=594
+pg=false core=idle_after round=2 op=view n=80 p50=5645 p95=9138 p99=20815
+pg=false core=idle_after round=2 op=commit n=80 p50=8195 p95=11406 p99=14629
+pg=false core=idle_after round=2 op=cycle n=80 p50=15520 p95=21837 p99=32068
+```
+
+</details>
+
+### 早期密封分支基准（更新前，2026-12-15）
 
 代码 `247b3048`，包含独立的交付快照竞争修复 `bad9b767`。本地 `--release --features remote-store`，上述 75 项筛选测试全部通过，另跑 Context/Recall 组合 81 项通过（有重叠，不相加），私有 PostgreSQL 15 schema 和临时 SQLite；CI 测试清单检查 14 项通过。对抗夹具验证过期队列使用 `mz_fork_expiry`，单条查找使用主键；33 条过期记录按 16、16、1 回收并核对计数。没有在真实桌面用户库或线上运行。
 
