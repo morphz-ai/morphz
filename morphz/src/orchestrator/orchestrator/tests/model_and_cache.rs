@@ -5251,3 +5251,129 @@ fn delta_projected_schema_survives_only_verified_ref_updates() {
     changed.annotation_observation_refs = vec!["@e6".into()];
     check(Some(&changed), &next, &next.expression());
 }
+
+#[test]
+fn delta_refreshes_only_proven_recall_counters_for_appended_tool_outputs() {
+    let prefix = "Context:";
+    let base_obs = receipt_delta_test_observation("seed", 1);
+    let seed_row = render_context_delta_observation(&base_obs);
+    let mut obs = receipt_delta_test_observation("output", 2);
+    let output = render_context_delta_observation(&obs);
+    let msg = |rows: &str, stats: &str| Message {
+        role: "user".into(),
+        content: format!(
+            "{prefix}\n(context (inbox {seed_row} {rows}) (observation-state {stats}) \
+             (kernel (active-principal (id alice))) (evaluation-environment) (evaluate))"
+        ),
+        name: None,
+        tool_calls: None,
+        tool_call_id: None,
+    };
+    let base = msg("", "");
+    let stat = "(state (ref @e2) (usage (recall-count-total 1) \
+                (recall-count-recent 1) (last-recalled-seq 4)))";
+    let next = msg(&output.to_string(), stat);
+    let fp = |m: &Message| context_section_fingerprint(m, prefix, "observation-state").unwrap();
+    let seed = prompt_cache_transport_seed(
+        "previous".into(),
+        &base,
+        BTreeSet::from([base_obs.id.clone()]),
+        vec![],
+    )
+    .with_session_metadata(PromptCacheSessionSeedMetadata {
+        session_contract_digest: Some("contract".into()),
+        root_turn_id: Some("first".into()),
+        context_version: Some(1),
+        session_directory_fingerprint: Some("directory".into()),
+        observation_state_fingerprint: Some(fp(&base)),
+        pressure_level: Some("normal".into()),
+        seed_max_observation_sequence: Some(1),
+    });
+    let event = Event::new(
+        "seed-event".into(),
+        "runtime".into(),
+        TYPE_AGENT_CALL.into(),
+        "chat/assistant_call".into(),
+        Default::default(),
+    );
+    let check = |m: &Message, obs: &ContextObservation, split: bool, limit: u64| {
+        let observations = [base_obs.clone(), obs.clone()];
+        let req = SessionDeltaCacheRequest {
+            context_id: "c",
+            principal_id: Some("test"),
+            max_bytes: 65536,
+            session_id: "s",
+            root_turn_id: "other",
+            activation_id: "a",
+            event_sequence_upper_bound: limit,
+            event_visibility_snapshot: None,
+            legacy_contract_digest: "now",
+            session_contract_digest: "contract",
+            posture: SessionPosture::Work,
+            allow_cross_turn: true,
+            allow_bound_turn: true,
+            split_state: split,
+            context_version: 1,
+            session_directory_fingerprint: "directory",
+            observation_state_fingerprint: &fp(m),
+            pressure_level: "normal",
+            retired_observation_ids: &BTreeSet::new(),
+            context_observations: &observations,
+            media: &HashMap::new(),
+            protocol: ResponseAnnotationProtocol::On,
+            current_context_message: m,
+            context_message_prefix: prefix,
+        };
+        Orchestrator::compatible_seed_evaluation(&req, &event, &seed, false)
+            .ok()
+            .map(|(_, s)| s)
+    };
+    assert!(check(&next, &obs, true, 4).is_none());
+    obs.usage.recall_count_total = 1;
+    obs.usage.recall_count_recent = 1;
+    obs.usage.last_recalled_sequence = Some(4);
+    let mut view = check(&next, &obs, true, 4).unwrap();
+    assert!(view
+        .forms
+        .iter()
+        .any(|f| f.to_string() == format!("(observation-state {stat})")));
+    let mut delta = PromptCacheStructuredDelta {
+        kind: PromptCacheDeltaKind::ToolOutput,
+        source_sequence: 2,
+        observation_id: obs.id.clone(),
+        source_observation_id: Some("call_work_1".into()),
+        covered_assistant_call_id: Some("call_work_1".into()),
+        text: format!(
+            "(context-delta (operation append-inbox-observation) (inbox-append {output}))"
+        ),
+    };
+    let mut edited = obs.clone();
+    edited.preview = "edited".into();
+    assert!(!view.recalls.verify_output(&delta, &edited));
+    delta.source_sequence = 5;
+    assert!(!view.recalls.verify_output(&delta, &obs));
+    assert!(!view.recalls.is_empty());
+    delta.source_sequence = 2;
+    assert!(view.recalls.verify_output(&delta, &obs));
+    assert!(view.recalls.is_empty());
+    assert!(!view.recalls.verify_output(&delta, &obs));
+    assert!(check(&next, &obs, false, 4).is_none());
+    assert!(check(&next, &obs, true, 3).is_none());
+    for changed in [
+        stat.replace("@e2", "@e1"),
+        stat.replace("recent 1", "recent 0"),
+        format!("{stat} {stat}"),
+        stat.replace("(usage", "(protected true) (usage"),
+    ] {
+        assert!(check(&msg(&output.to_string(), &changed), &obs, true, 4).is_none());
+    }
+    let mut hidden = obs.clone();
+    hidden.retrievable = false;
+    assert!(check(&next, &hidden, true, 4).is_none());
+    hidden = obs.clone();
+    hidden.usage.reference_count_total = 1;
+    assert!(check(&next, &hidden, true, 4).is_none());
+    hidden = obs.clone();
+    hidden.session_id = Some("other".into());
+    assert!(check(&next, &hidden, true, 4).is_none());
+}

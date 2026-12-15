@@ -1242,6 +1242,7 @@ pub(super) struct DeltaEvaluation {
     pub(super) mind: MindAdditions,
     pub(super) patch: Option<EvaluationPatch>,
     pub(super) late: LateInbox,
+    pub(super) recalls: delta_refresh::RecalledOutputs,
     pub(super) refreshed_directory: bool,
 }
 
@@ -1265,6 +1266,7 @@ pub(super) fn current_evaluation_forms(
     let base = parse_context_sexpr_body(seed, prefix).ok()?;
     let view = parse_context_sexpr_body(current, prefix).ok()?;
     let mut late = LateInbox::default();
+    let mut recalls = delta_refresh::RecalledOutputs::default();
     if let Some(count) = expected_inbox_prefix {
         // Every old row, including its order, references and preview, must
         // survive unchanged. A later causal frontier may fill verified gaps.
@@ -1273,14 +1275,22 @@ pub(super) fn current_evaluation_forms(
         else {
             return None;
         };
-        if before.len() != count + 1
-            || (advance.is_none()
-                && named_form(&base, "observation-state")?
-                    != named_form(&view, "observation-state")?)
-        {
+        if before.len() != count + 1 {
             return None;
         }
-        if !now.starts_with(before) {
+        let preserves_prefix = now.starts_with(before);
+        if advance.is_none() {
+            let prior = named_form(&base, "observation-state")?;
+            let current = named_form(&view, "observation-state")?;
+            if prior != current {
+                let (seed, req) = refresh?;
+                if !preserves_prefix {
+                    return None;
+                }
+                recalls = delta_refresh::RecalledOutputs::prove(prior, current, seed, req)?;
+            }
+        }
+        if !preserves_prefix {
             let (seed, req) = refresh?;
             late = LateInbox::prove(&before[1..], &now[1..], seed, req)?;
         }
@@ -1370,6 +1380,7 @@ pub(super) fn current_evaluation_forms(
         mind,
         patch,
         late,
+        recalls,
         refreshed_directory,
     })
 }

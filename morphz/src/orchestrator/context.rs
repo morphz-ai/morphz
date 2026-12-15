@@ -75,6 +75,7 @@ pub(crate) use self::hash_and_recall::{
     all_frame_recall_documents, append_frame_recall_relation, finish_frame_recall_document,
     frame_recall_text, mind_state_hash, mind_state_hash_matches,
 };
+pub(super) use self::render::render_usage;
 pub(crate) use self::render::{
     render_chat_protocol, render_context_delta_observation, render_session_io_definitions,
     render_session_io_definitions_excluding,
