@@ -5434,6 +5434,7 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
     .unwrap();
     let mut history = Vec::new();
     let mut prior = Vec::new();
+    let mut prior_with_recall = Vec::new();
     for i in 1..=3 {
         let source = i * 10;
         let result = source + 1;
@@ -5480,6 +5481,73 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
         assert_eq!(text.matches("(execution-binding ").count(), 1);
         assert!(text.contains(&format!("(tool-step @e{result} 2026-12-15T10:20:0{i}")));
         assert!(text.contains("(thread bogus)"));
+        // Only changed recall rows are appended. The older timestamp stays
+        // on its original observation, never on a subsequent unrelated step.
+        if i == 1 {
+            prior_with_recall = parts.clone();
+        } else {
+            let replay = |change_at_end: bool, mismatch: bool| {
+                let with_state = |entry: &mut PromptCacheStructuredDelta, count: usize| {
+                    let seq = if count == 1 { 21 } else { 31 };
+                    let state=format!("(observation-state (state (ref @e11) (usage (recall-count-total {count}) (last-recalled-seq {seq}))))");
+                    entry.text = entry
+                        .text
+                        .replacen("(kernel ", &format!("{state} (kernel "), 1);
+                };
+                let mut log = history.clone();
+                let mut current = patch.clone();
+                let last = log.len() - 1;
+                for (n, e) in log.iter_mut().enumerate().skip(2) {
+                    if e.kind == PromptCacheDeltaKind::TurnEntry {
+                        with_state(e, if change_at_end && n == last { 2 } else { 1 });
+                    }
+                }
+                with_state(
+                    &mut current,
+                    if mismatch {
+                        3
+                    } else if change_at_end {
+                        2
+                    } else {
+                        1
+                    },
+                );
+                encode(&log, &current)
+            };
+            let recalled = replay(false, false);
+            assert_eq!(
+                recalled.name.as_deref(),
+                Some(crate::llm::MODEL_APPEND_DELTA_NAME)
+            );
+            let view = segmented_model_text(&recalled).unwrap();
+            assert!(view.parts.starts_with(&prior_with_recall));
+            assert_eq!(
+                view.visible_text()
+                    .matches("(operation update-recall-usage)")
+                    .count(),
+                1
+            );
+            if i == 3 {
+                let changed = segmented_model_text(&replay(true, false)).unwrap();
+                assert!(changed.parts.starts_with(&prior_with_recall));
+                assert!(changed
+                    .parts
+                    .last()
+                    .unwrap()
+                    .text
+                    .contains("(recall-count-total 2)"));
+                assert_eq!(
+                    changed
+                        .visible_text()
+                        .matches("(operation update-recall-usage)")
+                        .count(),
+                    2
+                );
+            }
+            prior_with_recall = view.parts;
+            assert!(model_visible_message_text(&replay(false, true))
+                .contains("(operation set-active-evaluation)"));
+        }
         let rebound = replace_context_return_binding(
             &msg,
             "Test",

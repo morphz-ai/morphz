@@ -144,8 +144,19 @@ fn describe(
         ),
     ];
     if let Some(row) = row {
+        // Recall can execute on its owning DialogueTurn without acquiring
+        // a physical target. Do not relax the target check for any other tool.
+        let local_recall = tool
+            && atom(row, &["kind"])? == "dialogue_turn"
+            && atom(kernel, &["wake", "tool"])? == "recall"
+            && named_form(row, "execution-target").is_none();
         if atom(row, &["id"])? != id
-            || atom(row, &["kind"])? != if tool { "execution" } else { "dialogue_turn" }
+            || atom(row, &["kind"])?
+                != if tool && !local_recall {
+                    "execution"
+                } else {
+                    "dialogue_turn"
+                }
         {
             return None;
         }
@@ -169,7 +180,7 @@ fn describe(
         }
         if let Some(target) = named_form(row, "execution-target") {
             binding.push(target.clone());
-        } else if tool {
+        } else if tool && !local_recall {
             return None;
         }
     }
@@ -293,9 +304,123 @@ pub(in crate::orchestrator::orchestrator) fn append_execution_message(
     };
     verify_current(&current, history, receipt.as_ref(), &stamp.binding, posture)?;
     parts.truncate(end);
+    if let Some(state) = named_form(&current, "observation-state") {
+        place_current_state(parts, history, state)?;
+    }
     let mut result = segmented_text_message("user", segmented).ok()?;
     result.name = Some(crate::llm::MODEL_APPEND_DELTA_NAME.into());
     Some(result)
+}
+
+/// Only the sparse usage of a still-visible tool output can be appended.
+/// The latest canonical table was already matched against the seed and
+/// live observations by RecalledOutputs. Never replay other historical
+/// fields, even if they once appeared in a valid TurnEntry.
+fn place_current_state(
+    parts: &mut [ModelTextPart],
+    history: &[PromptCacheStructuredDelta],
+    state: &SExpr,
+) -> Option<()> {
+    let mut index = parts.len().checked_sub(
+        history
+            .iter()
+            .filter(|d| d.kind != PromptCacheDeltaKind::TurnEntry)
+            .count(),
+    )?;
+    let mut visible = HashSet::new();
+    let mut applied = HashMap::new();
+    // Never drop an explicit state merely because an older row happens
+    // to match. The last canonical entry must contain this exact view.
+    let mut matches_current = false;
+    for (i, entry) in history.iter().enumerate() {
+        if entry.kind != PromptCacheDeltaKind::TurnEntry {
+            if entry.kind == PromptCacheDeltaKind::ToolOutput {
+                visible.insert(format!("@e{}", entry.source_sequence));
+            }
+            index += 1;
+            continue;
+        }
+        let full = crate::sexpr::parse(&entry.text).ok()?;
+        let Some(snapshot) = named_form(&full, "observation-state") else {
+            if !applied.is_empty() {
+                return None;
+            }
+            continue;
+        };
+        let mut seen = HashSet::new();
+        let mut changes = Vec::new();
+        for row in children(snapshot)? {
+            let reference = atom(row, &["ref"])?;
+            // The seed already carries the other (unchanged) rows.
+            if !visible.contains(reference) {
+                continue;
+            }
+            if form_name(row)? != "state" || !seen.insert(reference) {
+                return None;
+            }
+            only(row, &["ref", "usage"])?;
+            let usage = named_form(row, "usage")?;
+            only(
+                usage,
+                &[
+                    "recall-count-total",
+                    "recall-count-recent",
+                    "last-recalled-seq",
+                ],
+            )?;
+            let total = atom(usage, &["recall-count-total"])?.parse::<u64>().ok()?;
+            let last = atom(usage, &["last-recalled-seq"])?.parse::<u64>().ok()?;
+            if named_form(usage, "recall-count-recent").is_some()
+                && atom(usage, &["recall-count-recent"])?.parse::<u64>().ok()? > total
+            {
+                return None;
+            }
+            if total == 0
+                || last <= reference.strip_prefix("@e")?.parse::<u64>().ok()?
+                || last > entry.source_sequence
+            {
+                return None;
+            }
+            if let Some(previous) = applied.get(reference) {
+                if previous == row {
+                    continue;
+                }
+                if total
+                    < atom(previous, &["usage", "recall-count-total"])?
+                        .parse::<u64>()
+                        .ok()?
+                    || last
+                        < atom(previous, &["usage", "last-recalled-seq"])?
+                            .parse::<u64>()
+                            .ok()?
+                {
+                    return None;
+                }
+            }
+            applied.insert(reference.to_owned(), row.clone());
+            changes.push(row.clone());
+        }
+        if seen.len() != applied.len() {
+            return None;
+        }
+        if !changes.is_empty() {
+            let fact = history.get(i.checked_sub(1)?)?;
+            let stamp = describe(fact, entry, &full, None)?;
+            let part = parts.get_mut(index.checked_sub(1)?)?;
+            let offset = part.text.strip_suffix(&format!("\n{}", stamp.event))?.len();
+            let update = delta_list("recall-usage", changes);
+            let rule = delta_pair(
+                "rule",
+                delta_atom("Replace only these observations' usage. Latest per ref wins."),
+            );
+            part.text.insert_str(
+                offset,
+                &format!("\n(context-delta (operation update-recall-usage) {rule} {update})"),
+            );
+        }
+        matches_current = i + 1 == history.len() && snapshot == state;
+    }
+    (!applied.is_empty() && matches_current).then_some(())
 }
 
 fn verify_current(
@@ -310,12 +435,24 @@ fn verify_current(
         &[
             "patch-encoding",
             "operation",
+            "observation-state",
             "patch-session",
             "kernel",
             "evaluation-environment",
             "patch-evaluate",
         ],
     )?;
+    // A Mind transaction can also modify observation protection and order.
+    // Leave that case to the explicit evaluation. With no Mind transition
+    // delta_refresh already proved each new usage row against a visible,
+    // unretired tool result in this same segment.
+    if named_form(current, "observation-state").is_some()
+        && history
+            .iter()
+            .any(|d| d.kind == PromptCacheDeltaKind::MindAppend)
+    {
+        return None;
+    }
     let kernel = named_form(current, "kernel")?;
     only(
         kernel,
