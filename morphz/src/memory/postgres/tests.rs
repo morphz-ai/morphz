@@ -196,6 +196,84 @@ async fn message_claim_locks_session_before_principal_binding_postgres() {
             "{result:?}"
         );
     }
+    // Reuse the same Session-lock fixture for both delivery commits. A
+    // rearm may supersede a claimed timer while commit waits on the Session.
+    use crate::memory::{
+        DeliveryFlushCommit, NewThread, ThreadKind, ThreadStore, ThreadSupervision,
+    };
+    for reply in [false, true] {
+        let timer_id = format!("delivery-lock-{reply}");
+        sqlx::query("INSERT INTO runtime_timers (id,generation,kind,owner_id,due_at,status,payload_json,created_at,updated_at) VALUES ($1,1,'delivery_flush','lock-session',$2,'claimed','{}',$2,$2)")
+            .bind(&timer_id).bind(now_text()).execute(&store.pool).await.unwrap();
+        let mut blocker = store.pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar(
+            "SELECT pg_backend_pid() FROM sessions WHERE id='lock-session' FOR UPDATE",
+        )
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+        let worker = Arc::clone(&store);
+        let id = timer_id.clone();
+        let writer = tokio::spawn(async move {
+            let event = Event::new(format!("delivery-{reply}"), "TEST".into(), crate::event::TYPE_TOOL_OUTPUT.into(),
+                 if reply {"chat/reply"} else {"chat/thread_completion_ready"}.into(),
+                 json!({"context_id":"lock-context","session_id":"lock-session","covers":["pending"]}).as_object().unwrap().clone());
+            if reply {
+                worker.commit_delivery_flush_reply(&id, 1, &event).await
+            } else {
+                worker
+                    .commit_delivery_flush(
+                        &id,
+                        1,
+                        &event,
+                        &NewThread {
+                            id: "lock-thread".into(),
+                            agent_id: "lock-agent".into(),
+                            context_id: "lock-context".into(),
+                            session_id: "lock-session".into(),
+                            initiating_principal_id: None,
+                            root_turn_id: event.id.clone(),
+                            kind: ThreadKind::Delivery,
+                            executor_kind: "self".to_string(),
+                            executor_id: None,
+                            target_id: None,
+                            supervision: ThreadSupervision::runtime("delivery-router"),
+                            response_annotations: crate::response_annotations::Protocol::Off,
+                            model_alias: None,
+                            reasoning_effort: None,
+                        },
+                    )
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND $2=ANY(pg_blocking_pids(pid)))").bind(&schema).bind(pid).fetch_one(&admin).await.unwrap();
+                if waiting {break}
+                assert!(!writer.is_finished(), "delivery bypassed the Session lock");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.expect("delivery must acquire Session before timer");
+        sqlx::query("SET LOCAL lock_timeout='200ms'")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let advanced = sqlx::query("UPDATE runtime_timers SET generation=2 WHERE id=$1")
+            .bind(timer_id)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        assert_eq!(advanced.rows_affected(), 1);
+        blocker.commit().await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), writer)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            DeliveryFlushCommit::Stale
+        );
+    }
     store.pool.close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)

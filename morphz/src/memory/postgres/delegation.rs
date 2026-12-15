@@ -473,6 +473,16 @@ impl DelegationStore for PostgresStore {
                 )
                 .await?;
             }
+            if delegation.context_scope == "cognitive_sealed"
+                && delegation.status == DelegationStatus::Completed
+            {
+                crate::orchestrator::context::cognitive_version::verify_pg_fork_delivery(
+                    &mut tx,
+                    &delegation,
+                    event,
+                )
+                .await?;
+            }
             tx.commit().await?;
             return Ok(true);
         }
@@ -500,6 +510,16 @@ impl DelegationStore for PostgresStore {
         .await?;
         append_event_in_tx(&mut tx, event).await?;
         append_direct_thread_signal_in_tx(&mut tx, event, &thread.id).await?;
+        if delegation.context_scope == "cognitive_sealed"
+            && delegation.status == DelegationStatus::Completed
+        {
+            crate::orchestrator::context::cognitive_version::verify_pg_fork_delivery(
+                &mut tx,
+                &delegation,
+                event,
+            )
+            .await?;
+        }
         tx.commit().await?;
         Ok(true)
     }

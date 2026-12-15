@@ -122,6 +122,7 @@ use activation::DeltaLookup;
 mod activation;
 mod approvals;
 mod attempt;
+mod cognitive_delegation;
 mod control_and_context;
 mod helpers_and_vm;
 mod lifecycle;

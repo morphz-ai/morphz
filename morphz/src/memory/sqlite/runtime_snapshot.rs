@@ -1,4 +1,5 @@
 use super::*;
+use crate::orchestrator::context::cognitive_version::{sqlite as branch, writable};
 
 pub(super) fn sqlite_snapshot_component<T>(
     row: &SqliteRow,
@@ -10,36 +11,14 @@ where
     Ok(serde_json::from_str(&row.get::<String, _>(column))?)
 }
 
-#[async_trait::async_trait]
-impl ContextRuntimeSnapshotStore for SqliteStore {
-    fn storage_backend_name(&self) -> &'static str {
-        "sqlite"
-    }
-
-    async fn read_context_runtime_directory_snapshot(
-        &self,
-        request: &ContextRuntimeDirectoryRequest,
-    ) -> Result<Option<ContextRuntimeDirectorySnapshot>, Box<dyn std::error::Error + Send + Sync>>
-    {
-        let request = request.clone().normalized();
-        let context_id = request.context_id.as_str();
-        let active_session_id = request.active_session_id.as_str();
-        let active_after = request.active_after.to_rfc3339();
-        let max_full_sessions = i64::try_from(request.max_full_sessions)?;
-        let max_metadata_sessions = i64::try_from(request.max_metadata_sessions)?;
-        let known_context_state_revision = request
-            .known_context_state_revision
-            .map(i64::try_from)
-            .transpose()?;
-        let principal_ids = request
-            .session_filter
-            .principal_ids
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
-        // Keep the bounded Runtime directory and the authoritative ContextDB
-        // Mind on one SQLite read snapshot.
-        let mut transaction = self.pool.begin().await?;
+impl SqliteStore {
+    pub(super) fn runtime_directory_sql() -> &'static str {
+        // The bundled SQLite replans on LIMIT and indexed equality binds, even
+        // on warm SQLx connections. Unary + is a no-op on these parameters;
+        // keep it off columns so the ordinary directory indexes stay usable.
+        // A freshly opened database may still have statistics from a single
+        // Context. Hint point lookups so unrelated delegates don't turn them
+        // into full scans while those statistics are stale.
         // Every scalar subquery belongs to this one SQLite statement snapshot.
         // `json(...)` marks nested JSON values so arrays contain objects rather
         // than escaped JSON strings.
@@ -57,7 +36,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                  FROM sessions s
                  JOIN session_mounts sm
                    ON sm.session_id = s.id AND sm.unmounted_at IS NULL
-                 WHERE s.context_id = ?1
+                 WHERE unlikely(s.context_id = +?1)
                    AND (
                      ?6 IS NULL
                      OR EXISTS (
@@ -73,14 +52,14 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                ),
                active_policy AS (
                  SELECT COALESCE(MAX(
-                   CASE WHEN id = ?2 AND context_sharing = 'isolated' THEN 1 ELSE 0 END
+                   CASE WHEN id = +?2 AND context_sharing = 'isolated' THEN 1 ELSE 0 END
                  ), 0) AS current_is_isolated
-                 FROM scoped_sessions WHERE id = ?2
+                 FROM scoped_sessions WHERE id = +?2
                ),
                classified_sessions AS NOT MATERIALIZED (
                  SELECT s.id,s.status,s.context_sharing,s.last_activity_at,s.directory_priority,
                    CASE
-                     WHEN s.id = ?2 THEN NULL
+                     WHEN s.id = +?2 THEN NULL
                      WHEN policy.current_is_isolated != 0 OR s.context_sharing = 'isolated'
                        THEN 'isolated'
                      WHEN s.status = 'archived' THEN 'archived'
@@ -94,14 +73,14 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                full_other_ids AS MATERIALIZED (
                  SELECT id,last_activity_at FROM classified_sessions
                  WHERE exclusion_reason IS NULL AND id <> ?2
-                 ORDER BY last_activity_at DESC,id LIMIT ?4
+                 ORDER BY last_activity_at DESC,id LIMIT +?4
                ),
                full_session_ids AS MATERIALIZED (
                  SELECT id FROM (
-                   SELECT id,last_activity_at,0 AS selection_order FROM scoped_sessions WHERE id=?2
+                   SELECT id,last_activity_at,0 AS selection_order FROM scoped_sessions WHERE id=+?2
                    UNION ALL
                    SELECT id,last_activity_at,1 AS selection_order FROM full_other_ids
-                 ) full_page ORDER BY selection_order,last_activity_at DESC,id LIMIT ?4
+                 ) full_page ORDER BY selection_order,last_activity_at DESC,id LIMIT +?4
                ),
                metadata_candidate_ids AS NOT MATERIALIZED (
                  SELECT s.id, s.last_activity_at,s.directory_priority
@@ -123,7 +102,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                      )
                      OR EXISTS (
                        SELECT 1 FROM objectives objective
-                       WHERE objective.context_id = ?1
+                       WHERE objective.context_id = +?1
                          AND objective.coordinator_session_id = s.id
                          AND objective.status IN ('active', 'paused', 'blocked')
                      )
@@ -131,14 +110,14 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                ),
                metadata_session_ids AS MATERIALIZED (
                  SELECT id FROM (
-                 SELECT * FROM (SELECT id,last_activity_at FROM metadata_candidate_ids WHERE directory_priority=0 ORDER BY last_activity_at DESC,id LIMIT ?5) metadata_rank_0
+                 SELECT * FROM (SELECT id,last_activity_at FROM metadata_candidate_ids WHERE directory_priority=0 ORDER BY last_activity_at DESC,id LIMIT +?5) metadata_rank_0
                  UNION ALL
-                 SELECT * FROM (SELECT id,last_activity_at FROM metadata_candidate_ids WHERE directory_priority=1 ORDER BY last_activity_at DESC,id LIMIT ?5) metadata_rank_1
+                 SELECT * FROM (SELECT id,last_activity_at FROM metadata_candidate_ids WHERE directory_priority=1 ORDER BY last_activity_at DESC,id LIMIT +?5) metadata_rank_1
                  UNION ALL
-                 SELECT * FROM (SELECT id,last_activity_at FROM metadata_candidate_ids WHERE directory_priority=2 ORDER BY last_activity_at DESC,id LIMIT ?5) metadata_rank_2
+                 SELECT * FROM (SELECT id,last_activity_at FROM metadata_candidate_ids WHERE directory_priority=2 ORDER BY last_activity_at DESC,id LIMIT +?5) metadata_rank_2
                  UNION ALL
-                 SELECT * FROM (SELECT id,last_activity_at FROM metadata_candidate_ids WHERE directory_priority=3 ORDER BY last_activity_at DESC,id LIMIT ?5) metadata_rank_3
-                 ) metadata_heads ORDER BY last_activity_at DESC,id LIMIT ?5
+                 SELECT * FROM (SELECT id,last_activity_at FROM metadata_candidate_ids WHERE directory_priority=3 ORDER BY last_activity_at DESC,id LIMIT +?5) metadata_rank_3
+                 ) metadata_heads ORDER BY last_activity_at DESC,id LIMIT +?5
                ),
                selected_session_ids AS MATERIALIZED (
                  SELECT id, 0 AS projection_order FROM full_session_ids
@@ -204,7 +183,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                    'created_at', created_at, 'updated_at', updated_at
                  ) AS value
                  FROM objectives objective
-                 WHERE objective.context_id = ?1
+                 WHERE objective.context_id = +?1
                    AND objective.status IN ('active', 'paused', 'blocked')
                    AND (
                      ?6 IS NULL
@@ -229,7 +208,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                    'created_at', created_at, 'updated_at', updated_at
                  ) AS value
                  FROM work_assignments assignment
-                 WHERE assignment.context_id = ?1
+                 WHERE assignment.context_id = +?1
                    AND assignment.status IN ('queued', 'running')
                    AND (
                      ?6 IS NULL
@@ -248,7 +227,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                    'revision', revision, 'updated_at', updated_at
                  ) AS value
                  FROM context_capability_bindings
-                 WHERE context_id = ?1
+                 WHERE context_id = +?1
                  ORDER BY capability_id
                ),
                activation_rows AS (
@@ -269,7 +248,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                    'created_at', created_at, 'updated_at', updated_at
                  ) AS value
                  FROM thread_activations activation
-                 WHERE activation.context_id = ?1
+                 WHERE activation.context_id = +?1
                    AND activation.status IN ('queued', 'running')
                    AND (
                      ?6 IS NULL
@@ -285,8 +264,8 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                    'session_id', b.session_id, 'principal_id', b.principal_id,
                    'bound_at', b.bound_at, 'unbound_at', b.unbound_at
                  ) AS value
-                 FROM session_principal_bindings b
-                 JOIN selected_session_ids selected ON selected.id = b.session_id
+                 FROM selected_session_ids selected
+                 CROSS JOIN session_principal_bindings b ON unlikely(b.session_id = selected.id)
                  WHERE b.unbound_at IS NULL
                  ORDER BY b.session_id, b.principal_id
                )
@@ -345,8 +324,8 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                     ) END
                     FROM contextdb_contexts context_db
                     JOIN contextdb_runtime_heads runtime_head
-                      ON runtime_head.context_id = context_db.context_id
-                    WHERE context_db.context_id = c.id
+                      ON unlikely(runtime_head.context_id = context_db.context_id)
+                    WHERE unlikely(context_db.context_id = c.id)
                       AND context_db.schema_version = 1),
                    'null'
                  ) AS context_db_mind_json,
@@ -388,17 +367,50 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                  COALESCE((SELECT json_group_array(json(value)) FROM principal_binding_rows), '[]')
                    AS principal_bindings_json
                FROM cognitive_contexts c
-               WHERE c.id = ?1"#;
+               WHERE c.id = +?1"#;
         static CONTEXT_DB_DIRECTORY_SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        let directory_sql = CONTEXT_DB_DIRECTORY_SQL.get_or_init(|| {
+        CONTEXT_DB_DIRECTORY_SQL.get_or_init(|| {
             [
                 directory_sql_prefix,
                 context_db_mind_columns,
                 directory_sql_suffix,
             ]
             .concat()
-        });
-        let row = sqlx::query(directory_sql.as_str())
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl ContextRuntimeSnapshotStore for SqliteStore {
+    fn storage_backend_name(&self) -> &'static str {
+        "sqlite"
+    }
+
+    async fn read_context_runtime_directory_snapshot(
+        &self,
+        request: &ContextRuntimeDirectoryRequest,
+    ) -> Result<Option<ContextRuntimeDirectorySnapshot>, Box<dyn std::error::Error + Send + Sync>>
+    {
+        let request = request.clone().normalized();
+        let context_id = request.context_id.as_str();
+        let active_session_id = request.active_session_id.as_str();
+        let active_after = request.active_after.to_rfc3339();
+        let max_full_sessions = i64::try_from(request.max_full_sessions)?;
+        let max_metadata_sessions = i64::try_from(request.max_metadata_sessions)?;
+        let known_context_state_revision = request
+            .known_context_state_revision
+            .map(i64::try_from)
+            .transpose()?;
+        let principal_ids = request
+            .session_filter
+            .principal_ids
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        // Keep the bounded Runtime directory and the authoritative ContextDB
+        // Mind on one SQLite read snapshot.
+        let mut transaction = self.pool.begin().await?;
+        let row = sqlx::query(Self::runtime_directory_sql())
             .bind(context_id)
             .bind(active_session_id)
             .bind(active_after)
@@ -431,9 +443,25 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
             }),
             None => None,
         };
-        let context_state = self
-            .context_db
-            .decode_context_state_snapshot_json(&row.get::<String, _>("context_db_mind_json"))?;
+        let context_state = if writable::is_branch(context_id) {
+            if let Some(head) = context_state_head
+                .as_ref()
+                .filter(|head| Some(head.revision) != request.known_context_state_revision)
+            {
+                branch::decode_branch(
+                    &mut transaction,
+                    context_id,
+                    serde_json::from_str(&row.get::<String, _>("context_db_mind_json"))?,
+                    head,
+                )
+                .await?
+            } else {
+                None
+            }
+        } else {
+            self.context_db
+                .decode_context_state_snapshot_json(&row.get::<String, _>("context_db_mind_json"))?
+        };
         crate::context_store::ensure_context_head_matches_state(
             context_state_head.as_ref(),
             context_state.as_ref(),

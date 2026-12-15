@@ -7,6 +7,87 @@ pub struct SessionHandle {
 }
 
 impl SessionHandle {
+    /// Explicit snapshot of this Session, with no new user input or activation.
+    pub async fn capture_context(&self) -> Result<CognitiveSnapshotRef, RuntimeError> {
+        self.capture_context_as_principal(&self.runtime.identity().principal_id)
+            .await
+    }
+    pub async fn capture_context_as_principal(
+        &self,
+        principal: &str,
+    ) -> Result<CognitiveSnapshotRef, RuntimeError> {
+        let owner = self.snapshot_owner(principal).await?;
+        self.snapshot_versions()?
+            .capture_snapshot(&owner, None, None)
+            .await
+    }
+    fn snapshot_versions(&self) -> Result<&Versions, RuntimeError> {
+        self.runtime
+            .inner
+            .versions
+            .as_deref()
+            .ok_or_else(|| "cognitive versions disabled".into())
+    }
+    async fn snapshot_owner(
+        &self,
+        principal: &str,
+    ) -> Result<crate::orchestrator::context::cognitive_version::snapshot::Owner, RuntimeError>
+    {
+        let s = crate::sdk::MorphzSdk::new(self.runtime.clone())
+            .authorize_session(principal, &self.id)
+            .await?;
+        Ok(
+            crate::orchestrator::context::cognitive_version::snapshot::Owner::for_session(
+                &s, principal,
+            ),
+        )
+    }
+    pub async fn list_snapshot_as_principal(
+        &self,
+        principal: &str,
+        id: &str,
+        collection: SnapshotCollection,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<SnapshotPage, RuntimeError> {
+        self.snapshot_versions()?
+            .list_snapshot(
+                &self.snapshot_owner(principal).await?,
+                id,
+                collection,
+                cursor,
+                limit,
+            )
+            .await
+    }
+    pub async fn fork_audit_as_principal(
+        &self,
+        principal: &str,
+        delegation_id: &str,
+        collection: ForkAuditCollection,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<SnapshotPage, RuntimeError> {
+        self.snapshot_versions()?
+            .audit(
+                &self.snapshot_owner(principal).await?,
+                delegation_id,
+                collection,
+                cursor,
+                limit,
+            )
+            .await
+    }
+    pub async fn release_snapshot_as_principal(
+        &self,
+        principal: &str,
+        id: &str,
+    ) -> Result<bool, RuntimeError> {
+        self.snapshot_versions()?
+            .release_snapshot(&self.snapshot_owner(principal).await?, id)
+            .await
+    }
+
     /// Start a new line at the state before a particular accepted input.
     /// No input is resubmitted. Retry with the same command ID after an unknown outcome.
     pub async fn cognitive_rewind(

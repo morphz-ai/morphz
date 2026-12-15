@@ -2252,6 +2252,27 @@ async fn mind_seed_inherits_cognition_without_parent_sessions_or_observations() 
     assert_eq!(target_events.len(), 1);
     let replayed_seed = load_mind_from_events(&target_events).unwrap();
     assert!(replayed_seed.protected.contains("stable-principle"));
+    assert_eq!(
+        target_events[0].payload["state_after"],
+        json!(replayed_seed)
+    );
+    assert!(!target_events[0].payload.contains_key("projection_recipe"));
+    assert!(!target_events[0].payload.contains_key("protected_aliases"));
+    let mut legacy = target_events.clone();
+    for field in [
+        "source_state",
+        "snapshot_hash",
+        "projected_hash",
+        "state_after",
+    ] {
+        let mut invalid = target_events.clone();
+        invalid[0].payload.remove(field);
+        assert!(load_mind_from_events(&invalid).is_err(), "missing {field}");
+    }
+    legacy[0]
+        .payload
+        .insert("state_after".into(), json!(MindState::default()));
+    assert!(load_mind_from_events(&legacy).is_err());
     let child = engine
         .build_context_encoding("seed-target", "seed-session-c", &HashSet::new())
         .await
@@ -2501,6 +2522,10 @@ async fn delegation_seed_copies_only_active_session_projection() {
     assert_eq!(child.observations.len(), 90);
     assert_eq!(child.pressure.active_observations, 90);
     assert!(child.state.protected.contains(&protected_child_id));
+    let mut history = engine.context_events("projection-child").await.unwrap();
+    assert_eq!(load_mind_from_events(&history).unwrap(), child.state);
+    history.retain(|event| event.id != protected_child_id);
+    assert!(load_mind_from_events(&history).is_err());
     assert!(child.observations.iter().all(|observation| {
         observation
             .id

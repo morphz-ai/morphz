@@ -1,4 +1,5 @@
 use super::*;
+use crate::orchestrator::context::cognitive_version::{pg as branch, writable, writable_index};
 
 #[cfg(test)]
 mod activation_tail_tests;
@@ -294,6 +295,11 @@ impl EventStore for PostgresStore {
     }
 
     async fn query(&self, filter: QueryFilter) -> Result<Vec<Event>, StoreError> {
+        let branch_context = filter
+            .context_id
+            .as_ref()
+            .filter(|id| writable::is_branch(id))
+            .cloned();
         if let Some([context, session, topic, activation]) = activation_call_key(&filter) {
             // OFFSET 0 prevents a generic plan from pushing the Session
             // predicates into the Activation seek and sorting a long Session.
@@ -494,6 +500,14 @@ impl EventStore for PostgresStore {
             .collect::<Result<Vec<_>, StoreError>>()?;
         if latest_k.is_some() {
             events.reverse();
+        }
+        if let Some(ctx) = &branch_context {
+            if events
+                .iter()
+                .any(|e| e.topic == "context/projected_observation")
+            {
+                branch::hydrate(&mut *self.pool.acquire().await?, ctx, &mut events).await?;
+            }
         }
         Ok(events)
     }
@@ -1288,7 +1302,7 @@ impl RecallProjectionStore for PostgresStore {
             query.push_bind(i64::try_from(limit)?);
             query.build().fetch_all(&self.pool).await?
         };
-        let candidates = rows
+        let mut candidates = rows
             .into_iter()
             .map(|row| {
                 let searchable_text = row.get::<String, _>("searchable_text");
@@ -1318,6 +1332,19 @@ impl RecallProjectionStore for PostgresStore {
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
+        if writable::is_branch(&request.context_id) {
+            candidates.extend(
+                branch::branch_candidates(
+                    &self.pool,
+                    &request,
+                    &terms,
+                    phrase,
+                    normalized_query.unwrap_or_default(),
+                    candidate_limit,
+                )
+                .await?,
+            );
+        }
         let mut matches = crate::memory::rank_recall_candidates(
             candidates,
             &terms,
@@ -1363,6 +1390,9 @@ impl RecallProjectionStore for PostgresStore {
             .execute(&mut *tx)
             .await?;
         for document in documents {
+            if writable_index::shared_doc(document) {
+                continue;
+            }
             upsert_recall_document_in_tx(&mut tx, document).await?;
         }
         tx.commit().await?;
@@ -1385,6 +1415,12 @@ impl RecallProjectionStore for PostgresStore {
                 "frame" => frame_documents = u64::try_from(row.get::<i64, _>("count"))?,
                 _ => {}
             }
+        }
+        if writable::is_branch(context_id) {
+            let (shared_events, shared_frames) =
+                branch::branch_counts(&self.pool, context_id).await?;
+            event_documents += shared_events;
+            frame_documents += shared_frames;
         }
         Ok(RecallIndexAudit {
             context_id: context_id.to_string(),

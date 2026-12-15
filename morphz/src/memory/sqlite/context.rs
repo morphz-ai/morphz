@@ -1,4 +1,5 @@
 use super::*;
+use crate::orchestrator::context::cognitive_version::{sqlite as branch, writable};
 
 #[async_trait::async_trait]
 impl ContextStore for SqliteStore {
@@ -6,6 +7,9 @@ impl ContextStore for SqliteStore {
         &self,
         context_id: &str,
     ) -> Result<Option<ContextStateRecord>, Box<dyn std::error::Error + Send + Sync>> {
+        if writable::is_branch(context_id) {
+            return branch::branch_state(&self.pool, context_id).await;
+        }
         let mut transaction = self.pool.begin().await?;
         let state = self
             .context_db
@@ -32,6 +36,12 @@ impl ContextStore for SqliteStore {
         Option<crate::context_store::ContextFrameGraphRecord>,
         Box<dyn std::error::Error + Send + Sync>,
     > {
+        if writable::is_branch(context_id) {
+            return Ok(self
+                .get_context_state(context_id)
+                .await?
+                .map(writable::graph));
+        }
         let mut transaction = self.pool.begin().await?;
         let graph = self
             .context_db
@@ -68,6 +78,10 @@ impl ContextStore for SqliteStore {
         &self,
         context_id: &str,
     ) -> Result<Option<MindSnapshotRecord>, Box<dyn std::error::Error + Send + Sync>> {
+        if writable::is_branch(context_id) {
+            return branch::latest_branch_snapshot(&mut *self.pool.acquire().await?, context_id)
+                .await;
+        }
         sqlx::query(
             r#"SELECT id, context_id, revision, state_json, state_hash,
                       head_event_id, created_at
@@ -235,11 +249,9 @@ impl SqliteStore {
 
         let now_instant = Utc::now();
         let now = now_instant.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-        let mut tx = self.begin_context_write_transaction().await?;
-        let committed_head = match self
-            .context_db
-            .apply_mutation_plan_in_transaction(
-                &mut tx,
+        let prepared = if writable::is_branch(&mutation_plan.context_id) {
+            match branch::prepare_branch(
+                &self.pool,
                 mutation_plan,
                 next_state,
                 next_commitment,
@@ -247,7 +259,41 @@ impl SqliteStore {
                 now_instant,
             )
             .await
-        {
+            {
+                Ok(p) => Some(p),
+                Err(crate::context_db::ContextDbError::Conflict { actual, .. }) => {
+                    return Ok(ContextStateCommit::Conflict {
+                        current_revision: Some(actual),
+                    })
+                }
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            None
+        };
+        let mut tx = self.begin_context_write_transaction().await?;
+        let (committed_head, packed) = match if let Some(p) = prepared {
+            branch::commit_branch(
+                &mut tx,
+                mutation_plan,
+                p,
+                context_transaction_requires_snapshot(event, mutation_plan.next_revision),
+            )
+            .await
+            .map(|(h, m)| (h, Some(m)))
+        } else {
+            self.context_db
+                .apply_mutation_plan_in_transaction(
+                    &mut tx,
+                    mutation_plan,
+                    next_state,
+                    next_commitment,
+                    &event.id,
+                    now_instant,
+                )
+                .await
+                .map(|h| (h, None))
+        } {
             Ok(head) => head,
             Err(crate::context_db::ContextDbError::Conflict { actual, .. }) => {
                 tx.rollback().await?;
@@ -271,7 +317,10 @@ impl SqliteStore {
             enqueue_recall_document_in_transaction(&mut tx, document).await?;
         }
         if context_transaction_requires_snapshot(event, mutation_plan.next_revision) {
-            let state_json = serde_json::to_string(next_state)?;
+            let state_json = match packed {
+                Some(p) => serde_json::to_string(&p)?,
+                None => serde_json::to_string(next_state)?,
+            };
             insert_mind_snapshot_in_transaction(
                 &mut tx,
                 &mutation_plan.context_id,

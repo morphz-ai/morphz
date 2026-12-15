@@ -187,9 +187,10 @@ pub(in crate::orchestrator::context) fn load_mind_from_events(
             }
             // A rewind is a new genesis, not a second serialized copy of
             // the original Context. Its local event aliases are already final.
-            if event.payload.get("projection").and_then(|v| v.as_str())
-                == Some(cognitive_version::rewind::PROJECTION)
-            {
+            if matches!(
+                event.payload.get("projection").and_then(|v| v.as_str()),
+                Some(cognitive_version::rewind::PROJECTION | cognitive_version::ordinary::NORMAL)
+            ) {
                 state = cognitive_version::rewind::replay(event)?;
                 seed_seen = true;
                 continue;
@@ -220,7 +221,57 @@ pub(in crate::orchestrator::context) fn load_mind_from_events(
                     event.id
                 )
             })?;
-            let projected = project_mind_seed(&source_state);
+            let mut projected = project_mind_seed(&source_state);
+            // A selected-session seed may also protect local observation IDs.
+            // Derive them from the actual imported records, never from state_after.
+            if recorded_state.protected != projected.protected {
+                let target = event
+                    .payload
+                    .get("context_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing seed target")?;
+                let source = event
+                    .payload
+                    .get("source_context_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing seed source")?;
+                let prefix = format!("context_projection_{target}_");
+                let mut seen = HashSet::new();
+                for imported in events.iter().skip(1).filter(|e| {
+                    e.topic == "context/projected_observation"
+                        && e.actor == "System-ContextProjection"
+                        && e.payload.get("projection").and_then(|v| v.as_str())
+                            == Some("selected_session")
+                }) {
+                    let id = imported
+                        .payload
+                        .get("source_event_id")
+                        .and_then(|v| v.as_str())
+                        .ok_or("missing projection origin")?;
+                    if !source_state.protected.contains(id) {
+                        continue;
+                    }
+                    if imported.payload.get("context_id").and_then(|v| v.as_str()) != Some(target)
+                        || imported
+                            .payload
+                            .get("source_context_id")
+                            .and_then(|v| v.as_str())
+                            != Some(source)
+                        || source_state.retired.contains(id)
+                        || !imported
+                            .id
+                            .strip_prefix(&prefix)
+                            .and_then(|s| s.split_once('_'))
+                            .is_some_and(|(n, i)| {
+                                n.parse::<u64>().is_ok() && i.parse::<usize>().is_ok()
+                            })
+                        || !seen.insert(id)
+                        || !projected.protected.insert(imported.id.clone())
+                    {
+                        return Err("invalid protected observation projection".into());
+                    }
+                }
+            }
             if recorded_state != projected {
                 return Err(format!(
                     "Context Seed '{}' state_after does not match the mind_snapshot projection: {}",

@@ -4,7 +4,19 @@ use super::*;
 use crate::memory::MessageClaim;
 use schema::{scope, Dialect};
 use sqlx::Row;
+mod audit;
+mod fork;
+mod local_recall;
+pub use audit::ForkAuditCollection;
+pub(crate) mod ordinary;
 pub(crate) mod rewind;
+pub(crate) mod sealed;
+pub(crate) mod snapshot;
+pub(crate) mod writable;
+pub(crate) mod writable_index;
+pub use fork::{CognitiveFork, CognitivePatch, CognitiveSelection};
+pub(crate) use snapshot::SnapshotTool;
+pub use snapshot::{CognitiveSnapshotRef, SnapshotCollection, SnapshotPage};
 mod schema;
 mod storage;
 pub use rewind::CognitiveRewindReceipt;
@@ -19,6 +31,7 @@ struct Verified {
     sources: BTreeMap<String, String>,
 }
 type ResultOf<T> = Result<T, DynError>;
+const PRIVATE_LIFE: i64 = 7 * 86400 * 1000;
 const QUOTA: i64 = 256 * 1024 * 1024;
 const SLOTS: usize = 32;
 const MAX_PACK: usize = 48 * 1024;
@@ -87,8 +100,9 @@ struct Ledger {
     max_batch: usize,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Budget {
+    generation: Option<String>,
     count: usize,
     bytes: usize,
     sources: BTreeMap<String, String>,
@@ -106,9 +120,12 @@ pub struct CognitiveVersion {
 }
 
 macro_rules! backend {
-    ($module:ident,$sql:ty,$dialect:expr) => {
-        mod $module {
+    ($module:ident,$sql:ty,$dialect:expr,$store:ident) => {
+        pub(crate) mod $module {
             use super::*;
+            pub(super) use crate::memory::$store::{
+                append_cognitive_event as append_fact, install_fork_work,
+            };
             type Conn = <$sql as sqlx::Database>::Connection;
             type Pool = sqlx::Pool<$sql>;
             type LifeTx = sqlx::Transaction<'static, $sql>;
@@ -118,12 +135,20 @@ macro_rules! backend {
             include!("cognitive_version/worker.rs");
             include!("cognitive_version/migration.rs");
             include!("cognitive_version/claim.rs");
+            include!("cognitive_version/snapshot_sql.rs");
+            include!("cognitive_version/records.rs");
+            include!("cognitive_version/writable_sql.rs");
+            include!("cognitive_version/writable_index_sql.rs");
         }
     };
 }
-backend!(sqlite, sqlx::Sqlite, Dialect::Sqlite);
-backend!(pg, sqlx::Postgres, Dialect::Postgres);
+backend!(sqlite, sqlx::Sqlite, Dialect::Sqlite, sqlite);
+backend!(pg, sqlx::Postgres, Dialect::Postgres, postgres);
 
+pub(crate) use pg::verify_fork_delivery as verify_pg_fork_delivery;
+pub(crate) use sqlite::verify_fork_delivery as verify_sqlite_fork_delivery;
+
+#[derive(Clone)]
 enum Reader {
     Sqlite {
         ledger: sqlx::SqlitePool,
@@ -142,6 +167,10 @@ struct Producer {
     progress: tokio::sync::watch::Receiver<Ledger>,
 }
 pub(crate) struct Versions {
+    pub(crate) cancels: tokio::sync::broadcast::Sender<String>,
+    generation: String,
+    expiry: storage::Expiry,
+    baseline: snapshot::Cache,
     writer: Producer,
     reader: Reader,
 }

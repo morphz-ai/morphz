@@ -10,7 +10,7 @@ impl MorphzRuntime {
     /// Cumulative published, unavailable and collected candidates for this
     /// process. Not proof that any particular point can still be read.
     pub fn cognitive_version_counts(&self) -> Option<(u64, u64, u64)> {
-        self.inner.versions.as_ref().map(Versions::counts)
+        self.inner.versions.as_deref().map(Versions::counts)
     }
 
     /// Notify the version owner after an out-of-band permission change.

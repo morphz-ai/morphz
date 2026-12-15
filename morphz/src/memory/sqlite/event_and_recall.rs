@@ -1,4 +1,5 @@
 use super::*;
+use crate::orchestrator::context::cognitive_version::{sqlite as branch, writable, writable_index};
 
 #[async_trait::async_trait]
 impl EventStore for SqliteStore {
@@ -228,6 +229,11 @@ impl EventStore for SqliteStore {
         &self,
         filter: QueryFilter,
     ) -> Result<Vec<Event>, Box<dyn std::error::Error + Send + Sync>> {
+        let branch_context = filter
+            .context_id
+            .as_ref()
+            .filter(|id| writable::is_branch(id))
+            .cloned();
         if filter.event_visibility_snapshot.is_some() {
             return Err(
                 "a PostgreSQL Event visibility snapshot cannot be evaluated by SQLite".into(),
@@ -466,6 +472,14 @@ impl EventStore for SqliteStore {
             events.reverse();
         }
 
+        if let Some(ctx) = &branch_context {
+            if events
+                .iter()
+                .any(|e| e.topic == "context/projected_observation")
+            {
+                branch::hydrate(&mut *self.pool.acquire().await?, ctx, &mut events).await?;
+            }
+        }
         Ok(events)
     }
 
@@ -1386,7 +1400,7 @@ impl RecallProjectionStore for SqliteStore {
             query.push_bind(i64::try_from(limit)?);
             query.build().fetch_all(&self.pool).await?
         };
-        let candidates = rows
+        let mut candidates = rows
             .into_iter()
             .map(|row| {
                 let searchable_text = row.get::<String, _>("searchable_text");
@@ -1417,6 +1431,19 @@ impl RecallProjectionStore for SqliteStore {
                 })
             })
             .collect::<Result<Vec<_>, Box<dyn std::error::Error + Send + Sync>>>()?;
+        if writable::is_branch(&request.context_id) {
+            candidates.extend(
+                branch::branch_candidates(
+                    &self.pool,
+                    &request,
+                    &terms,
+                    phrase,
+                    normalized_query.unwrap_or_default(),
+                    candidate_limit,
+                )
+                .await?,
+            );
+        }
         let mut matches = crate::memory::rank_recall_candidates(
             candidates,
             &terms,
@@ -1464,6 +1491,9 @@ impl RecallProjectionStore for SqliteStore {
             .execute(&mut *tx)
             .await?;
         for document in documents {
+            if writable_index::shared_doc(document) {
+                continue;
+            }
             upsert_recall_document_in_transaction(&mut tx, document).await?;
         }
         tx.commit().await?;
@@ -1489,6 +1519,12 @@ impl RecallProjectionStore for SqliteStore {
                 "frame" => frame_documents = u64::try_from(row.get::<i64, _>("count"))?,
                 _ => {}
             }
+        }
+        if writable::is_branch(context_id) {
+            let (shared_events, shared_frames) =
+                branch::branch_counts(&self.pool, context_id).await?;
+            event_documents += shared_events;
+            frame_documents += shared_frames;
         }
         Ok(RecallIndexAudit {
             context_id: context_id.to_string(),

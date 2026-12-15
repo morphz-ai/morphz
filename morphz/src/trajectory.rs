@@ -2088,6 +2088,40 @@ fn redact_embedded_user_content(
 ) {
     match value {
         JsonValue::Object(object) => {
+            if object.contains_key("initial_context") {
+                for key in ["task", "success_when"] {
+                    redact_slot(object, key, path, redacted_fields);
+                }
+                if let Some(patch) = object
+                    .get_mut("initial_context")
+                    .and_then(|v| v.get_mut("patch"))
+                    .and_then(JsonValue::as_array_mut)
+                {
+                    for (i, op) in patch.iter_mut().enumerate() {
+                        if let Some(op) = op.as_object_mut() {
+                            for key in ["body", "text"] {
+                                redact_slot(
+                                    op,
+                                    key,
+                                    &format!("{path}.initial_context.patch[{i}]"),
+                                    redacted_fields,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            if object
+                .get("arguments")
+                .and_then(JsonValue::as_str)
+                .is_some_and(|args| args.contains("initial_context") || args.contains("\\u"))
+            {
+                if let Some(args) = object.get("arguments").and_then(JsonValue::as_str) {
+                    if crate::orchestrator::context::cognitive_version::sealed::explicit(args) {
+                        redact_slot(object, "arguments", path, redacted_fields);
+                    }
+                }
+            }
             for (key, child) in object.iter_mut() {
                 let child_path = format!("{path}.{key}");
                 let lower = key.to_ascii_lowercase();
@@ -2146,6 +2180,31 @@ fn redact_user_content(
     redacted_fields: &mut BTreeSet<String>,
 ) {
     if let Some(object) = value.as_object_mut() {
+        // The immutable fork journal doubles as an audit manifest. Retain
+        // selectors, operation names, revision checks, digests and usage, not
+        // branch-private content. Also cover serialized call arguments.
+        if event.event_type == "cognitive_fork" {
+            for key in ["task", "success_when"] {
+                redact_slot(object, key, "payload", redacted_fields);
+            }
+            if let Some(d) = object.get_mut("data").and_then(JsonValue::as_object_mut) {
+                for key in ["body", "binding", "sources", "calls", "result"] {
+                    redact_slot(d, key, "payload.data", redacted_fields);
+                }
+                if let Some(start) = d.get_mut("start").and_then(JsonValue::as_object_mut) {
+                    redact_slot(start, "task", "payload.data.start", redacted_fields);
+                    redact_slot(start, "success_when", "payload.data.start", redacted_fields);
+                }
+            }
+        }
+        if event.topic == "chat/tool_output"
+            && object
+                .get("delegation_id")
+                .and_then(JsonValue::as_str)
+                .is_some_and(|id| id.starts_with("delegation_sealed_"))
+        {
+            redact_slot(object, "text", "payload", redacted_fields);
+        }
         let is_user_origin = matches!(
             event.event_type.as_str(),
             "user_message" | "session_message"
@@ -2305,6 +2364,20 @@ mod tests {
             topic: topic.to_string(),
             payload,
         }
+    }
+
+    #[test]
+    fn cognitive_fork_manifest_redacts_bodies_but_preserves_selected_refs() {
+        use serde_json::json;
+        let spec = json!({"task":"private_task","initial_context":{"patch":[{"op":"replace_frame","id":"A","body":"private_patch"},{"op":"append_observation","text":"private_text"}]}});
+        let e=event("test",1,"cognitive_fork","runtime/cognitive_fork",json!({"data":{"start":{"task":"private_instruction","spec":spec},"selected_frames":[["A",7]],"calls":["private_call"],"result":"private_result"},"tool_calls":[{"function":{"name":"delegate","arguments":spec.to_string()}}]}).as_object().unwrap().clone());
+        let redacted = redact_payload(&e, false, &mut BTreeSet::new());
+        assert_eq!(redacted["data"]["selected_frames"], json!([["A", 7]]));
+        assert!(redacted.to_string().contains("replace_frame"));
+        assert!(!redacted.to_string().contains("private_"));
+        assert!(redact_payload(&e, true, &mut BTreeSet::new())
+            .to_string()
+            .contains("private_patch"));
     }
 
     #[test]

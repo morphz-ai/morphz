@@ -1,4 +1,5 @@
 use super::*;
+use crate::orchestrator::context::cognitive_version::{pg as branch, writable};
 
 pub(in crate::memory::postgres) fn postgres_snapshot_component<T>(
     row: &PgRow,
@@ -307,16 +308,24 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
             ]
             .concat()
         });
-        let row = sqlx::query(directory_sql.as_str())
+        let mut consistent = if writable::is_branch(context_id) {
+            Some(branch::begin_read(&self.pool).await?)
+        } else {
+            None
+        };
+        let query = sqlx::query(directory_sql.as_str())
             .bind(context_id)
             .bind(active_session_id)
             .bind(active_after)
             .bind(max_full_sessions)
             .bind(max_metadata_sessions)
             .bind(principal_ids)
-            .bind(known_context_state_revision)
-            .fetch_optional(&self.pool)
-            .await?;
+            .bind(known_context_state_revision);
+        let row = if let Some(tx) = consistent.as_deref_mut() {
+            query.fetch_optional(tx).await?
+        } else {
+            query.fetch_optional(&self.pool).await?
+        };
 
         let Some(row) = row else {
             return Ok(None);
@@ -339,9 +348,29 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
             }),
             None => None,
         };
-        let context_state = self
-            .context_db
-            .decode_context_state_snapshot_value(row.get::<JsonValue, _>("context_db_mind_json"))?;
+        let context_state = if writable::is_branch(context_id) {
+            if let Some(head) = context_state_head
+                .as_ref()
+                .filter(|head| Some(head.revision) != request.known_context_state_revision)
+            {
+                branch::decode_branch(
+                    consistent.as_deref_mut().ok_or("fork read view missing")?,
+                    context_id,
+                    row.get::<JsonValue, _>("context_db_mind_json"),
+                    head,
+                )
+                .await?
+            } else {
+                None
+            }
+        } else {
+            self.context_db.decode_context_state_snapshot_value(
+                row.get::<JsonValue, _>("context_db_mind_json"),
+            )?
+        };
+        if let Some(tx) = consistent.take() {
+            tx.commit().await?;
+        }
         crate::context_store::ensure_context_head_matches_state(
             context_state_head.as_ref(),
             context_state.as_ref(),

@@ -1085,7 +1085,7 @@ impl Orchestrator {
         // executor alone does not bound the caller's debug-build stack frame.
         // This remains an inline await, with the same task, leases and errors.
         Box::pin(async move {
-        if thread_kind == "delivery" && self.pending_delivery_threads(session_id).await?.is_empty()
+        if thread_kind == "delivery" && !self.delivery_snapshot_is_current(session_id,&attempt_id).await?
         {
             tracing::info!(
                 session_id,
@@ -1093,7 +1093,7 @@ impl Orchestrator {
                 event_code = "orchestrator.completion_inbox.already_drained",
                 "Completion Inbox was drained by a concurrent Delivery Thread; skipping duplicate model evaluation"
             );
-            self.publish_no_reply(session_id, &attempt_id, None).await?;
+            self.finish_stale_delivery(session_id, &attempt_id).await?;
             return Ok(());
         }
         self.observability.record_turn_stage(

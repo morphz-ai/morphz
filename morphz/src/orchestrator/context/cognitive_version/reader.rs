@@ -57,7 +57,7 @@ async fn event(conn: &mut Conn, c: &Cut, id: &str, b: &mut Budget) -> ResultOf<O
         if b.sources.len() >= MAX_LIVE {
             return Err("version source scope budget".into());
         }
-        let lease = current_lease(conn, &session)
+        let lease = source_lease(conn, &session, b.generation.as_deref())
             .await?
             .ok_or("historical source no longer authorized")?;
         b.sources.insert(session.clone(), lease);
@@ -287,6 +287,36 @@ pub(super) async fn check_rewind_plan(
             "{plan}"
         );
     }
+    let ncol = D.seq();
+    // Most of the physical history belongs to an unrelated Session. The
+    // capture must seek into the appropriate projection and bound related IDs.
+    sqlx::query(&format!("INSERT INTO session_projections(event_id,context_id,session_id,event_sequence)
+        SELECT id,context_id,'other-session',{} FROM events WHERE context_id=$1 AND id LIKE 'noise_%'",ncol))
+        .bind(ctx).execute(&mut *tx).await?;
+    if !D.sqlite() {
+        sqlx::query("ANALYZE session_projections")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("ANALYZE events").execute(&mut *tx).await?;
+    }
+    let frontier=format!("'watermark',COALESCE((SELECT {ncol} FROM events WHERE context_id=c.id ORDER BY {ncol} DESC LIMIT 1),0),");
+    let query = bounded_capture_sql("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &frontier, "", "");
+    let plan = sqlx::query(&format!("{explain} {query}"))
+        .bind(session)
+        .bind(principal)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|row| row.get::<String, _>(if D.sqlite() { 3 } else { 0 }))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        plan.contains("session_projections_context_session_sequence")
+            && !plan.contains("Seq Scan on events ")
+            && !plan.contains("SCAN events")
+            && !plan.contains("USE TEMP B-TREE FOR ORDER BY"),
+        "{plan}"
+    );
     tx.rollback().await?;
     Ok(())
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::orchestrator::context::cognitive_version::{pg as branch, writable};
 
 #[async_trait::async_trait]
 impl crate::memory::SessionTimelineStore for PostgresStore {
@@ -326,6 +327,56 @@ impl PostgresStore {
 
 #[async_trait::async_trait]
 impl SessionProjectionStore for PostgresStore {
+    async fn delegation_projection(
+        &self,
+        context_id: &str,
+        session_id: &str,
+    ) -> Result<Vec<Event>, Box<dyn std::error::Error + Send + Sync>> {
+        use futures_util::TryStreamExt;
+        // One complete live projection or explicit refusal. No lifetime
+        // event scan and no success with a partially inherited Inbox.
+        let mut rows=sqlx::query("SELECT p.event_sequence,e.id,e.timestamp,e.actor,e.type,e.topic,
+            CASE WHEN octet_length(e.payload::text)<=8388608 THEN e.payload::text END AS body
+            FROM session_projections p LEFT JOIN events e ON e.id=p.event_id AND e.session_id=p.session_id AND e.context_id=p.context_id
+            WHERE p.context_id=$1 AND p.session_id=$2 ORDER BY p.event_sequence LIMIT 4097")
+            .bind(context_id).bind(session_id).fetch(&self.pool);
+        let mut out = Vec::new();
+        let mut remaining = 16usize * 1024 * 1024;
+        while let Some(row) = rows.try_next().await? {
+            let body = row
+                .try_get::<Option<String>, _>("body")?
+                .ok_or("missing or oversized delegation observation")?;
+            remaining = remaining
+                .checked_sub(body.len())
+                .ok_or("DELEGATION_CONTEXT_LIMIT_EXCEEDED: projection bytes")?;
+            if out.len() == 4096 {
+                return Err("DELEGATION_CONTEXT_LIMIT_EXCEEDED: projection rows".into());
+            }
+            out.push(Event {
+                id: row.try_get("id")?,
+                sequence: Some(row.try_get::<i64, _>("event_sequence")?.try_into()?),
+                timestamp: parse_time(&row.try_get::<String, _>("timestamp")?)?,
+                actor: row.try_get("actor")?,
+                event_type: row.try_get("type")?,
+                topic: row.try_get("topic")?,
+                payload: serde_json::from_str(&body)?,
+            });
+        }
+        drop(rows);
+        if writable::is_branch(context_id) {
+            branch::hydrate(&mut *self.pool.acquire().await?, context_id, &mut out).await?;
+            if out
+                .iter()
+                .filter_map(|e| e.payload.get("text")?.as_str())
+                .map(str::len)
+                .sum::<usize>()
+                > remaining
+            {
+                return Err("DELEGATION_CONTEXT_LIMIT_EXCEEDED: projection bytes".into());
+            }
+        }
+        Ok(out)
+    }
     async fn query_session_projections(
         &self,
         context_id: &str,
@@ -358,7 +409,7 @@ impl SessionProjectionStore for PostgresStore {
             builder.push("FALSE");
         }
         builder.push(") ORDER BY projection.event_sequence ASC");
-        builder
+        let mut events = builder
             .build()
             .fetch_all(&self.pool)
             .await?
@@ -375,7 +426,11 @@ impl SessionProjectionStore for PostgresStore {
                     payload: serde_json::from_value(payload)?,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, Box<dyn std::error::Error + Send + Sync>>>()?;
+        if writable::is_branch(context_id) {
+            branch::hydrate(&mut *self.pool.acquire().await?, context_id, &mut events).await?;
+        }
+        Ok(events)
     }
 
     async fn read_context_encoding_state_snapshot(
@@ -501,7 +556,16 @@ impl SessionProjectionStore for PostgresStore {
         );
         builder.push_bind(context_id);
         builder.push(") snapshot ORDER BY snapshot.sort_key, snapshot.event_sequence ASC");
-        let rows = builder.build().fetch_all(&self.pool).await?;
+        let mut consistent = if writable::is_branch(context_id) {
+            Some(branch::begin_read(&self.pool).await?)
+        } else {
+            None
+        };
+        let rows = if let Some(tx) = consistent.as_deref_mut() {
+            builder.build().fetch_all(tx).await?
+        } else {
+            builder.build().fetch_all(&self.pool).await?
+        };
         let mut context_state_head = None;
         let mut context_state = None;
         let mut events = Vec::with_capacity(rows.len().saturating_sub(2));
@@ -533,8 +597,17 @@ impl SessionProjectionStore for PostgresStore {
                         updated_at,
                     });
                     if let Some(value) = row.get::<Option<JsonValue>, _>("mind_state_json") {
-                        context_state =
-                            self.context_db.decode_context_state_snapshot_value(value)?;
+                        context_state = if writable::is_branch(&context_id) {
+                            branch::decode_branch(
+                                consistent.as_deref_mut().ok_or("fork read view missing")?,
+                                &context_id,
+                                value,
+                                context_state_head.as_ref().ok_or("missing branch head")?,
+                            )
+                            .await?
+                        } else {
+                            self.context_db.decode_context_state_snapshot_value(value)?
+                        };
                     }
                 }
                 "event" => events.push(Event {
@@ -574,6 +647,10 @@ impl SessionProjectionStore for PostgresStore {
                     return Err(format!("未知 Context Encoding snapshot row kind '{other}'").into())
                 }
             }
+        }
+        if let Some(mut tx) = consistent.take() {
+            branch::hydrate(&mut tx, context_id, &mut events).await?;
+            tx.commit().await?;
         }
         crate::context_store::ensure_context_head_matches_state(
             context_state_head.as_ref(),

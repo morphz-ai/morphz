@@ -1,4 +1,5 @@
 use super::*;
+use crate::orchestrator::context::cognitive_version::{writable, writable_index};
 
 pub(crate) fn now_text() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
@@ -209,6 +210,9 @@ pub(in crate::memory::postgres) async fn enqueue_recall_document_in_tx(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     document: &RecallDocument,
 ) -> Result<(), StoreError> {
+    if writable_index::shared_doc(document) {
+        return Ok(());
+    }
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
     let document = crate::memory::canonicalize_recall_document(document.clone());
     sqlx::query(
@@ -240,6 +244,9 @@ pub(in crate::memory::postgres) async fn enqueue_event_recall_in_tx(
     context_id: &str,
     retired: bool,
 ) -> Result<(), StoreError> {
+    if writable::is_branch(context_id) && writable_index::inherited_event(context_id, &event.id) {
+        return Ok(());
+    }
     if !crate::memory::event_has_recall_value(event) {
         return Ok(());
     }

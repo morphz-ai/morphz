@@ -356,8 +356,10 @@ pub fn event_has_recall_value(event: &crate::event::Event) -> bool {
     crate::event::assistant_call_has_tool_history(event)
         || (event.topic == "context/projected_observation"
             && event.actor == "System-ContextProjection"
-            && event.payload.get("projection").and_then(|v| v.as_str())
-                == Some("cognitive_rewind_v1"))
+            && matches!(
+                event.payload.get("projection").and_then(|v| v.as_str()),
+                Some("cognitive_rewind_v1" | "cognitive_normal_v1")
+            ))
         || matches!(
             event.topic.as_str(),
             "chat/user_message"

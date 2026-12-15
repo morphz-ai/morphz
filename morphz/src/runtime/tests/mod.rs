@@ -10,6 +10,7 @@ pub(in crate::runtime::tests) use crate::test_sqlite::TempSqliteDb;
 pub(in crate::runtime::tests) use tempfile::NamedTempFile;
 
 mod approvals_and_delivery;
+mod cognitive_fork;
 mod cognitive_versions;
 mod computer_approval;
 mod core_and_ingress;
@@ -47,6 +48,30 @@ async fn runtime_builder_keeps_sqlite_when_only_postgres_url_is_present() {
 async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     const CHILD_ENV: &str = "MORPHZ_STORAGE_BUILDER_TEST_CHILD";
     if std::env::var(CHILD_ENV).as_deref() == Ok(test_name) {
+        if scenario.starts_with("fork-restart-") {
+            let unknown = scenario == "fork-restart-uncertain";
+            tokio::task::spawn_blocking(move || cognitive_fork::restart_case(true, unknown))
+                .await
+                .unwrap()
+                .unwrap();
+            return;
+        }
+        if scenario.starts_with("fork-wire-") {
+            Box::pin(cognitive_fork::wire_case(scenario == "fork-wire-responses"))
+                .await
+                .unwrap();
+            return;
+        }
+        if scenario == "fork-scaling" {
+            Box::pin(cognitive_fork::exercise_case(true, true))
+                .await
+                .unwrap();
+            return;
+        }
+        if scenario == "fork" {
+            Box::pin(cognitive_fork::exercise(true)).await.unwrap();
+            return;
+        }
         if scenario == "versions" {
             // The builder and the multi-stage native fixture both own large
             // futures in debug builds. Do not inline both on libtest's stack.
@@ -163,6 +188,9 @@ async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
             command.env(name, value);
         }
     }
+    if scenario.starts_with("fork-wire-") || scenario.starts_with("fork-restart-") {
+        command.env("MORPHZ_TEST_WIRE_CASE", scenario);
+    }
     let mut owned_schema = None;
     let mut credential_urls = vec![original_url.clone()];
     let database_url: Result<String, String> = async {
@@ -192,9 +220,10 @@ async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
         // Register ownership immediately after CREATE succeeds. Everything
         // that follows reports through the same cleanup/redaction boundary.
         owned_schema = Some((admin, schema.clone()));
-        scoped
-            .query_pairs_mut()
-            .append_pair("options", &format!("-csearch_path={schema}"));
+        scoped.query_pairs_mut().append_pair(
+            "options",
+            &format!("-csearch_path={schema} -capplication_name={schema}"),
+        );
         Ok(scoped.to_string())
     }
     .await;
@@ -211,8 +240,11 @@ async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     drop(command);
     let (result, child_exited, termination) = match child {
         Ok(mut child) => {
+            // The scale fixture runs 100 complete delegations against
+            // one database. Keep the ordinary single-case guard unchanged.
+            let seconds = if scenario == "fork-scaling" { 300 } else { 90 };
             let execution =
-                tokio::time::timeout(std::time::Duration::from_secs(90), child.wait()).await;
+                tokio::time::timeout(std::time::Duration::from_secs(seconds), child.wait()).await;
             if let Ok(Ok(status)) = execution {
                 (Ok(status), true, Vec::new())
             } else {
@@ -251,11 +283,27 @@ async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     // Never drop shared public tables, even when an assertion failed.
     let cleanup = if let Some((admin, schema)) = owned_schema {
         let result = if child_exited {
-            sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-                .execute(&admin)
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string())
+            // Process exit can precede rollback on a disconnected server
+            // backend. Do not take DDL locks until our own sessions drain.
+            let drain = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND datname=current_database())"
+                ).bind(&schema).fetch_one(&admin).await? {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Ok::<_,sqlx::Error>(())
+            }).await;
+            match drain {
+                Ok(Ok(())) => sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+                    .execute(&admin)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err(format!(
+                    "retained owned schema {schema}: backend still draining"
+                )),
+            }
         } else {
             Err(format!(
                 "retained owned schema {schema}: child exit is unconfirmed"
@@ -284,6 +332,17 @@ async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
         ));
     }
     let diagnostics = redact_storage_builder_diagnostics(diagnostics, &credential_urls);
+    if scenario == "fork-scaling" {
+        assert!(!diagnostics.contains("evaluation failed:"), "{diagnostics}");
+    }
+    if scenario == "fork-scaling" || scenario == "fork" {
+        for line in diagnostics
+            .lines()
+            .filter(|line| line.contains("fork_scaling pg=") || line.contains("fork plan:"))
+        {
+            eprintln!("{line}");
+        }
+    }
     assert!(
         child_exited
             && result.as_ref().is_ok_and(|status| status.success())

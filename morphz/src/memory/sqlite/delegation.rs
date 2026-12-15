@@ -381,6 +381,16 @@ impl DelegationStore for SqliteStore {
         .fetch_one(&mut *tx)
         .await?;
         let delegation = delegation_from_row(&row);
+        if delegation.context_scope == "cognitive_sealed"
+            && delegation.status == DelegationStatus::Completed
+        {
+            crate::orchestrator::context::cognitive_version::verify_sqlite_fork_delivery(
+                &mut tx,
+                &delegation,
+                event,
+            )
+            .await?;
+        }
         let event_context_id = event.payload.get("context_id").and_then(JsonValue::as_str);
         let event_session_id = event.payload.get("session_id").and_then(JsonValue::as_str);
         if event_context_id != Some(delegation.parent_context_id.as_str())

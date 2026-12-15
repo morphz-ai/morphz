@@ -3299,6 +3299,116 @@ async fn target_authorization_existence_is_not_truncated_by_history_size() {
         .unwrap());
 }
 #[tokio::test]
+async fn runtime_directory_snapshot_seeks_survive_unrelated_growth() {
+    let tmp_file = TempSqliteDb::new().unwrap();
+    let store = SqliteStore::new(tmp_file.path().to_str().unwrap())
+        .await
+        .unwrap();
+    seed_identity_directory(&store).await;
+    bind_message_test_principal(&store, "identity-session-a1", "dir-alice").await;
+    bind_message_test_principal(&store, "identity-session-a2", "dir-bob").await;
+    store
+        .ensure_context(NewCognitiveContext {
+            id: "outside".to_owned(),
+            agent_id: "identity-agent".to_owned(),
+            title: "outside".to_owned(),
+        })
+        .await
+        .unwrap();
+    let mut request = ContextRuntimeDirectoryRequest {
+        context_id: "identity-context".into(),
+        active_session_id: "identity-session-a1".into(),
+        active_after: Utc::now() - chrono::Duration::days(1),
+        max_full_sessions: 1,
+        max_metadata_sessions: 1,
+        known_context_state_revision: None,
+        session_filter: ContextRuntimeSessionFilter::default(),
+    };
+    let read = async |req: &ContextRuntimeDirectoryRequest| {
+        store
+            .read_context_runtime_directory_snapshot(req)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let before = read(&request).await;
+    assert_eq!(before.sessions.len(), 1);
+    assert_eq!(before.principal_bindings.len(), 1);
+    assert_eq!(before.principal_bindings[0].principal_id, "dir-alice");
+    let mut conn = store.pool.acquire().await.unwrap();
+    // Preserve the statistics of a tiny directory as unrelated Contexts grow.
+    sqlx::query("ANALYZE").execute(&mut *conn).await.unwrap();
+    sqlx::query("WITH RECURSIVE counter(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM counter WHERE n<10000)
+      INSERT INTO sessions(id,agent_id,context_id,title,status,context_sharing,created_at,updated_at,last_activity_at)
+      SELECT 'noise-'||n,'identity-agent','outside','noise','active','shared',created_at,updated_at,last_activity_at
+      FROM counter CROSS JOIN sessions WHERE id='identity-session-a1'").execute(&mut *conn).await.unwrap();
+    sqlx::query("INSERT INTO session_mounts(session_id,generation,context_id,mount_kind,mounted_at)
+      SELECT id,1,context_id,'existing_context',created_at FROM sessions WHERE context_id='outside'").execute(&mut *conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO session_principal_bindings(session_id,principal_id,bound_at)
+      SELECT id,'dir-alice',created_at FROM sessions WHERE context_id='outside'",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let explain = format!(
+        "EXPLAIN QUERY PLAN {}",
+        SqliteStore::runtime_directory_sql()
+    );
+    for fresh_stats in [false, true] {
+        if fresh_stats {
+            sqlx::query("ANALYZE").execute(&mut *conn).await.unwrap();
+        }
+        let rows = sqlx::query(&explain)
+            .bind(&request.context_id)
+            .bind(&request.active_session_id)
+            .bind(request.active_after.to_rfc3339())
+            .bind(1_i64)
+            .bind(1_i64)
+            .bind(None::<String>)
+            .bind(None::<i64>)
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        let plan = rows
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>();
+        for table in ["s", "b", "context_db", "runtime_head"] {
+            assert!(
+                plan.iter()
+                    .any(|step| step.starts_with(&format!("SEARCH {table} ")))
+                    && !plan
+                        .iter()
+                        .any(|step| step.split_whitespace().take(2).eq(["SCAN", table])),
+                "fresh={fresh_stats}, {table}: {plan:?}"
+            );
+        }
+        assert!(
+            plan.iter()
+                .any(|step| step.starts_with("SEARCH b ") && step.contains("session_id=?")),
+            "{plan:?}"
+        );
+    }
+    drop(conn);
+    assert_eq!(read(&request).await, before);
+    request.max_full_sessions = 2;
+    let both = read(&request).await;
+    assert_eq!(both.sessions.len(), 2);
+    assert_eq!(both.principal_bindings.len(), 2);
+    request.active_session_id = "identity-session-a2".into();
+    request.session_filter.principal_ids = Some(vec!["dir-bob".into()]);
+    let bob = read(&request).await;
+    assert_eq!(bob.sessions.len(), 1);
+    assert_eq!(bob.sessions[0].id, "identity-session-a2");
+    assert_eq!(bob.principal_bindings.len(), 1);
+    assert_eq!(bob.principal_bindings[0].principal_id, "dir-bob");
+    request.session_filter.principal_ids = Some(vec![]);
+    let denied = read(&request).await;
+    assert!(denied.sessions.is_empty() && denied.principal_bindings.is_empty());
+}
+
+#[tokio::test]
 async fn runtime_directory_keyset_pages_sqlite() {
     let tmp_file = TempSqliteDb::new().unwrap();
     let store = SqliteStore::new(tmp_file.path().to_str().unwrap())

@@ -86,7 +86,7 @@ impl Verified {
 
 // Import only historical content, never a user action, a tool continuation,
 // a file handle or a live routing address. Unsupported material fails closed.
-fn material(e: &Event) -> ResultOf<String> {
+pub(super) fn material(e: &Event) -> ResultOf<String> {
     if ["attachments", "references", "model_inputs", "io_resources"]
         .iter()
         .any(|k| {

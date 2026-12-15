@@ -855,6 +855,12 @@ impl Orchestrator {
         // Established here rather than in `start`, so an Orchestrator built for
         // a test can evaluate `infer` without first being started.
         let _ = orchestrator.self_ref.set(Arc::downgrade(&orchestrator));
+        if orchestrator.context_engine.versions.is_some() {
+            let _ = orchestrator
+                .context_engine
+                .fork_dispatch
+                .set(Arc::downgrade(&orchestrator));
+        }
         orchestrator.register_timer_handlers()?;
         Ok(orchestrator)
     }

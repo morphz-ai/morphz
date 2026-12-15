@@ -670,6 +670,11 @@ impl MorphzRuntime {
                 .update_delegation_status(&delegation.id, DelegationStatus::Cancelled, None)
                 .await?
             {
+                if updated.context_scope == "cognitive_sealed" {
+                    if let Some(v) = self.inner.versions.as_ref() {
+                        let _ = v.cancels.send(updated.id.clone());
+                    }
+                }
                 cancelled.push(updated);
             }
         }
@@ -710,6 +715,11 @@ impl MorphzRuntime {
                 .commit_delegation_return(&root, cancelled_event)
                 .await?
             {
+                if root.context_scope == "cognitive_sealed" {
+                    if let Some(v) = self.inner.versions.as_ref() {
+                        let _ = v.cancels.send(root.id.clone());
+                    }
+                }
                 cancelled.push(
                     self.inner
                         .store

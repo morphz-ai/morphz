@@ -806,6 +806,23 @@ impl Orchestrator {
         parent_session_id: Option<&str>,
         extra_payload: Vec<(String, serde_json::Value)>,
     ) -> Result<(), DynError> {
+        self.commit_no_reply(
+            session_id,
+            attempt_id,
+            parent_session_id,
+            extra_payload,
+            true,
+        )
+        .await
+    }
+    async fn commit_no_reply(
+        &self,
+        session_id: &str,
+        attempt_id: &str,
+        parent_session_id: Option<&str>,
+        extra_payload: Vec<(String, serde_json::Value)>,
+        defer: bool,
+    ) -> Result<(), DynError> {
         let context_id = self.context_id_for_session(session_id)?;
         let active_background_tasks = self
             .owed_background_jobs_for_session(session_id, context_id.as_str())
@@ -833,7 +850,7 @@ impl Orchestrator {
             .activation_route(attempt_id)
             .filter(|route| route.thread_kind == "delivery")
         {
-            if !route.delivery_thread_ids.is_empty() {
+            if defer && !route.delivery_thread_ids.is_empty() {
                 payload.push(("defer_covers".to_string(), json!(route.delivery_thread_ids)));
             }
         }
@@ -982,6 +999,15 @@ impl Orchestrator {
     ) -> Result<(), DynError> {
         let context_id = self.context_id_for_session(session_id)?;
         let route = self.activation_route(attempt_id);
+        if route
+            .as_ref()
+            .is_some_and(|r| r.thread_kind == "delivery" && !r.delivery_thread_ids.is_empty())
+            && !self
+                .delivery_snapshot_is_current(session_id, attempt_id)
+                .await?
+        {
+            return Box::pin(self.finish_stale_delivery(session_id, attempt_id)).await;
+        }
         let content = self
             .stamp_reply_file_links_for_delivery(session_id, &context_id, content, route.as_ref())
             .await;
@@ -1515,6 +1541,110 @@ impl Orchestrator {
         Ok(Some((content, "deterministic_batch")))
     }
 
+    // A new pending completion in the same Session says nothing about the
+    // batch frozen by this delivery trigger. Never deliver a mixed/stale
+    // summary or mark the unreported remainder deferred.
+    pub(super) async fn delivery_snapshot_is_current(
+        &self,
+        session_id: &str,
+        attempt_id: &str,
+    ) -> Result<bool, DynError> {
+        use crate::memory::DeliveryStatus;
+        let route = self
+            .activation_route(attempt_id)
+            .ok_or("missing delivery binding")?;
+        let ids = &route.delivery_thread_ids;
+        if ids.is_empty() {
+            return Ok(!self.pending_delivery_threads(session_id).await?.is_empty());
+        }
+        if ids.len()
+            > self
+                .orchestrator_config
+                .scheduler
+                .delivery_snapshot_max_items
+        {
+            return Err("delivery batch exceeds snapshot bound".into());
+        }
+        let store = self
+            .context_engine
+            .session_store()
+            .ok_or("delivery requires store")?;
+        let ctx = self.context_id_for_session(session_id)?;
+        let mut live = false;
+        let mut stale = false;
+        for part in ids.chunks(200) {
+            let rows = store.read_thread_headers(&ctx, part).await?;
+            if rows.len() != part.len() {
+                return Err("incomplete delivery snapshot".into());
+            }
+            for t in rows {
+                if t.session_id != session_id {
+                    return Err("foreign delivery snapshot".into());
+                }
+                match t.delivery_status {
+                    DeliveryStatus::Delivered => stale = true,
+                    DeliveryStatus::Pending => live = true,
+                    DeliveryStatus::Deferred => {}
+                    DeliveryStatus::None => return Err("invalid delivery snapshot".into()),
+                }
+            }
+        }
+        Ok(live && !stale)
+    }
+
+    // On a failed CAS another batch may have covered the same results
+    // during model evaluation. Only a *different* durable delivery is
+    // evidence of supersession. A lost ack must retry the original Event.
+    pub(super) async fn superseded_delivery(
+        &self,
+        session: &str,
+        ids: &[String],
+        event_id: &str,
+    ) -> Result<bool, DynError> {
+        if ids.is_empty()
+            || ids.len()
+                > self
+                    .orchestrator_config
+                    .scheduler
+                    .delivery_snapshot_max_items
+        {
+            return Ok(false);
+        }
+        let store = self
+            .context_engine
+            .session_store()
+            .ok_or("delivery requires store")?;
+        let ctx = self.context_id_for_session(session)?;
+        let mut other = false;
+        for chunk in ids.chunks(200) {
+            let rows = store.read_thread_headers(&ctx, chunk).await?;
+            if rows.len() != chunk.len() {
+                return Ok(false);
+            }
+            for t in rows {
+                if t.session_id != session {
+                    return Ok(false);
+                }
+                if t.delivery_status == crate::memory::DeliveryStatus::Delivered {
+                    match t.delivery_event_id.as_deref() {
+                        Some(id) if !id.is_empty() && id != event_id => other = true,
+                        _ => return Ok(false),
+                    }
+                }
+            }
+        }
+        Ok(other)
+    }
+
+    pub(super) async fn finish_stale_delivery(
+        &self,
+        session_id: &str,
+        attempt_id: &str,
+    ) -> Result<(), DynError> {
+        self.commit_no_reply(session_id, attempt_id, None, vec![], false)
+            .await?;
+        self.arm_delivery_flush(session_id).await
+    }
     pub(in crate::orchestrator::orchestrator) async fn pending_delivery_threads(
         &self,
         session_id: &str,
@@ -1789,6 +1919,19 @@ impl Orchestrator {
                     )
                     .await
             };
+            if result.is_err()
+                && route.thread_kind == "delivery"
+                && event.payload.contains_key("covers")
+            {
+                let session = required_payload_str(event, "session_id")?;
+                if self
+                    .superseded_delivery(session, &route.delivery_thread_ids, &event.id)
+                    .await?
+                {
+                    Box::pin(self.finish_stale_delivery(session, attempt_id)).await?;
+                    return Ok(false);
+                }
+            }
             match result {
                 Ok(commit) => {
                     committed = Some(commit);

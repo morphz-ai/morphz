@@ -97,6 +97,47 @@ mod thread_group;
 mod timer_and_context;
 mod tx_helpers;
 
+pub(crate) async fn append_cognitive_event(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: &Event,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if !append_event_in_tx(tx, event).await? {
+        return Err("duplicate cognitive record".into());
+    }
+    Ok(())
+}
+
+pub(crate) async fn install_fork_work(
+    _db: &sqlx::Pool<sqlx::Postgres>,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    work: &crate::orchestrator::context::cognitive_version::ordinary::Work,
+    now: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let g = &work.genesis;
+    let root = crate::orchestrator::context::cognitive_version::pg::create_branch(tx, work).await?;
+    for e in std::iter::once(&g.seed).chain(&g.events) {
+        append_cognitive_event(tx, e).await?;
+    }
+    for doc in &g.recall {
+        enqueue_recall_document_in_tx(tx, doc).await?;
+    }
+    insert_snapshot_in_tx(
+        tx,
+        &g.receipt.context_id,
+        0,
+        &root,
+        &g.receipt.projected_hash,
+        &g.seed.id,
+        now,
+    )
+    .await?;
+    let thread = thread::ensure_thread_in_tx(tx, &work.thread).await?;
+    append_cognitive_event(tx, &work.input).await?;
+    if !append_direct_thread_signal_in_tx(tx, &work.input, &thread.id).await? {
+        return Err("missing fork scheduling signal".into());
+    }
+    Ok(())
+}
 pub(crate) async fn install_rewind(
     db: &PgPool,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
