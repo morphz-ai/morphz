@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from work_cost import PROBE, RATES, TASKS, WINDOW, aggregate, digest, require
+from work_cost_continuity import analyze, checkpoints, study_rows
 
 
 def check_report(report):
@@ -153,6 +154,16 @@ def check_report(report):
         metrics[key]["critical"] = sum(
             r.get("reason") == "critical_projection" for r in period
         )
+    if any("cache_wire" in r for r in rows):
+        for r in work:
+            if r.get("reason") != "critical_projection":
+                require(
+                    checkpoints(r.get("cache_wire")) and r["cache_wire"]["items"] == r.get("items"),
+                    "missing or invalid work wire receipt",
+                )
+        continuity = analyze(list(study_rows(report)))
+        # Pair details are reproducible from receipts; keep CI output bounded.
+        metrics["continuity"] = {k: v for k, v in continuity.items() if k != "pairs"}
     return metrics, work[0]["native"]
 
 

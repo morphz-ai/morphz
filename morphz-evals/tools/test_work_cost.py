@@ -1,7 +1,10 @@
 """Offline tests for accounting and gates. Rows here are not model evidence."""
 
 import copy
+import json
+import sqlite3
 import unittest
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -14,8 +17,10 @@ from work_cost import (
     digest,
     failed_turn,
     measure,
+    received,
     record,
 )
+from work_cost_continuity import analyze, selected
 from work_cost_gate import check_report, compare
 from work_cost_long import long_tasks
 from work_cost_matrix import comparison_summary, matrix
@@ -326,6 +331,103 @@ class Accounting(unittest.TestCase):
         self.assertEqual(len(tasks), 37)
         self.assertEqual(sum("补充复核" in t[1] for t in tasks), 2)
         self.assertIn("审计收尾", tasks[-1][1])
+
+
+class CacheContinuityTests(unittest.TestCase):
+    @staticmethod
+    def point(index, items, **overrides):
+        q = {"input": items, "prompt_cache_key": "private", "tools": ["private-tool"]}
+        return {
+            "index": index,
+            "input": 1000 + 50 * index,
+            "cached": 900,
+            "route": "pinned",
+            "reason": "reuse",
+            "cache_wire": received(dict(q, **overrides)),
+        }
+
+    def test_plateau_and_local_changes_are_independent(self):
+        a = self.point(1, [1, 2])
+        b = self.point(2, [1, 2, 3])
+        c = self.point(3, [1, 4, 3], tools=[])
+        d = self.point(4, [1, 4, 3], tools=[], prompt_cache_key="private2")
+        r = analyze([a, b, c, d])
+        self.assertEqual(r["flat_on_growth"], 3)
+        append, edit, rotate = r["pairs"]
+        self.assertEqual(append["common_items"], [2, 2])
+        self.assertTrue(append["same_properties"])
+        self.assertEqual(edit["common_items"], [1, 1])
+        self.assertFalse(edit["same_properties"])
+        self.assertTrue(edit["same_key"])
+        self.assertFalse(rotate["same_key"])
+        self.assertEqual(append["boundary"], "strict_append")
+        self.assertEqual(edit["boundary"], "other_properties_changed")
+        self.assertEqual(rotate["boundary"], "key_changed")
+        self.assertEqual(r["reuse_on_growth_with_prior_hits"]["strict_append"]["flat"], 1)
+        self.assertNotIn("private", json.dumps(r))
+        self.assertNotIn(a["cache_wire"]["key"], json.dumps(r))
+
+    def test_distinguish_terminal_item_from_other_prefix_losses(self):
+        a = self.point(1, [1, 2, 3])
+        b = self.point(2, [1, 2, 4, 5])
+        c = self.point(3, [1, 8, 4, 5])
+        d = self.point(4, [1, 8, 4])
+        e = dict(d, route="other", index=5)
+        pairs = analyze([a, b, c, d, e])["pairs"]
+        self.assertEqual(
+            [p["boundary"] for p in pairs],
+            ["last_item_changed", "earlier_change", "shortened", "route_changed"],
+        )
+
+    def test_cost_gate_reconciles_new_receipts_without_rewriting_history(self):
+        x = report()
+        self.assertNotIn("continuity", check_report(x)[0])
+        for i, turn in enumerate(x["turns"]):
+            r = turn["attempts"][0]
+            r.update(
+                items=i + 2,
+                prior=i + 1 if i else 0,
+                matched=i + 1 if i else 0,
+                cache_wire=self.point(i, list(range(i + 2)))["cache_wire"],
+            )
+        self.assertEqual(check_report(x)[0]["continuity"]["pairs_with_receipts"], 5)
+        del x["turns"][2]["attempts"][0]["cache_wire"]
+        with self.assertRaisesRegex(ValueError, "wire receipt"):
+            check_report(x)
+
+    def test_sparse_proofs_bound_prefix_and_fail_on_meter_disagreement(self):
+        a = self.point(1, list(range(127)))
+        b = self.point(2, list(range(258)))
+        self.assertEqual(analyze([a, b])["pairs"][0]["common_items"], [124, 127])
+        b.update(matched=127, prior=127)
+        self.assertEqual(analyze([a, b])["pairs"][0]["receiver_common_items"], 127)
+        b.update(matched=123)
+        with self.assertRaisesRegex(ValueError, "disagrees"):
+            analyze([a, b])
+        b["cache_wire"]["prefixes"].pop()
+        self.assertIsNone(analyze([a, b])["pairs"][0]["common_items"])
+
+    def test_historical_rows_have_unknown_prefix_and_reject_mixed_threads(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.sqlite"
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE events(topic, payload)")
+                for thread in ["x", "x", "y"]:
+                    p = dict(
+                        thread_id=thread, thread_generation=1, principal_id="owner",
+                        context_id="context", session_id="session", root_turn_id="root",
+                        usage={"input_tokens": 12},
+                    )
+                    db.execute("INSERT INTO events VALUES ('runtime/model_usage', ?)", (json.dumps(p),))
+                db.commit()
+            pair = analyze(list(selected(path, [1, 2])))["pairs"][0]
+            self.assertEqual(pair["input"], [12, 12])
+            self.assertIsNone(pair["common_items"])
+            self.assertIsNone(pair["flat_on_growth"])
+            with self.assertRaisesRegex(ValueError, "scope"):
+                list(selected(path, [1, 3]))
+            with self.assertRaisesRegex(ValueError, "increasing"):
+                list(selected(path, [2, 1]))
 
 
 if __name__ == "__main__":

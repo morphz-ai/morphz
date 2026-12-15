@@ -1,9 +1,7 @@
 """Deterministic wire checks. This fixture never reports a provider price or hit."""
 
 import argparse
-import base64
 import copy
-import hashlib
 import json
 import threading
 import time
@@ -14,36 +12,7 @@ from urllib.error import HTTPError
 from work_cost import environment, require, run_turn
 
 
-def received(q):
-    """Independently fingerprint the parsed HTTP envelope. Never keep the prompt."""
-    if not q.get("prompt_cache_key"):
-        return None
-
-    def tag(h):
-        return base64.urlsafe_b64encode(h.digest()[:16]).decode().rstrip("=")
-
-    def digest(v):
-        return hashlib.sha256(json.dumps(v, ensure_ascii=False, separators=(",", ":")).encode())
-
-    chain = hashlib.sha256(b"morphz.responses.prefix.v1")
-    prefixes = []
-    for item in q["input"]:
-        chain.update(digest(item).digest())
-        prefixes.append(tag(chain))
-    return {
-        "version": 1,
-        "stage": "runtime_responses",
-        "key": tag(hashlib.sha256(q["prompt_cache_key"].encode())),
-        "properties": tag(digest({k: v for k, v in q.items() if k != "input"})),
-        "request": tag(digest(q)),
-        "items": len(prefixes),
-        "stride": 1,
-        "prefixes": prefixes,
-    }
-
-
 def respond(handler, q, meta):
-    meta["received"] = received(q)
     state = handler.server
     index = len(state.rows)
     step = state.plan.pop(0) if state.plan else "ACK"

@@ -4,6 +4,7 @@ manifest, child environment, log, result file, or model-visible workspace.
 """
 
 import argparse
+import base64
 import contextlib
 import hashlib
 import http.client
@@ -77,6 +78,39 @@ def digest(x):
     return hashlib.sha256(
         json.dumps(x, ensure_ascii=False, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def received(q):
+    """Independently fingerprint the parsed HTTP envelope. Never keep the prompt."""
+    if not q.get("prompt_cache_key"):
+        return None
+
+    def tag(h):
+        return base64.urlsafe_b64encode(h.digest()[:16]).decode().rstrip("=")
+
+    def digest(v):
+        return hashlib.sha256(json.dumps(v, ensure_ascii=False, separators=(",", ":")).encode())
+
+    chain = hashlib.sha256(b"morphz.responses.prefix.v1")
+    n = len(q["input"])
+    stride = 1
+    while 128 * stride < n:
+        stride *= 2
+    prefixes = []
+    for i, item in enumerate(q["input"], start=1):
+        chain.update(digest(item).digest())
+        if i % stride == 0 or i == n:
+            prefixes.append(tag(chain))
+    return {
+        "version": 1,
+        "stage": "runtime_responses",
+        "key": tag(hashlib.sha256(q["prompt_cache_key"].encode())),
+        "properties": tag(digest({k: v for k, v in q.items() if k != "input"})),
+        "request": tag(digest(q)),
+        "items": n,
+        "stride": stride,
+        "prefixes": prefixes,
+    }
 
 
 def require(value, why):
@@ -178,6 +212,7 @@ class Meter(http.server.BaseHTTPRequestHandler):
             "native": digest([t for t in tools if t != host]),
             "posture": "chat" if "morph" in names else "work",
             "matched": matched,
+            "received": received(q),
             "prior": prior,
             "items": len(chain),
             "host": "none"
@@ -533,6 +568,8 @@ def measure(events, wire, model):
             "start": starts[aid].get("posture_reason"),
             "posture": starts[aid]["posture"],
         }
+        if p.get("cache_wire") is not None:
+            row["cache_wire"] = p["cache_wire"]
         require(rows.setdefault(aid, row) == row, "conflicting duplicate usage")
     require(
         len(wire) == len(rows) and sent == set(rows) and set(starts) == sent,
@@ -548,7 +585,10 @@ def measure(events, wire, model):
             ),
             "provider usage mismatch",
         )
-        row.update(meta)
+        if "cache_wire" in row:
+            proof = {k: v for k, v in row["cache_wire"].items() if k != "sequence"}
+            require(proof == meta.get("received"), "runtime receipt differs from wire")
+        row.update({k: v for k, v in meta.items() if k != "received"})
     return list(rows.values())
 
 
