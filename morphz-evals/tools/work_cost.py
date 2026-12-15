@@ -226,6 +226,8 @@ class Meter(http.server.BaseHTTPRequestHandler):
             "stream_complete": False,
         }
         s.rows.append(meta)
+        if gate := getattr(s, "before_forward", None):
+            gate(q, meta)
         if s.script is not None:
             s.script(self, q, meta)
             return

@@ -12,10 +12,12 @@ from urllib.error import HTTPError
 from work_cost import environment, require, run_turn
 
 
-def respond(handler, q, meta):
+def respond(handler, q, meta, *, step=None, index=None):
     state = handler.server
-    index = len(state.rows)
-    step = state.plan.pop(0) if state.plan else "ACK"
+    if index is None:
+        index = len(state.rows)
+    if step is None:
+        step = state.plan.pop(0) if state.plan else "ACK"
     if callable(step):
         step = step()
     if isinstance(step, str):
