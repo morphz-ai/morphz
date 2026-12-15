@@ -2256,6 +2256,11 @@ impl Orchestrator {
             if call.func_name != "delegate" || invalid_tool_arguments.contains_key(&call.id) {
                 return true;
             }
+            // A separate explicit fork is a separate sample. Only the
+            // durable tool identity, not task equality, deduplicates retries.
+            if crate::orchestrator::context::cognitive_version::sealed::explicit(&call.arguments) {
+                return true;
+            }
             let key = normalized_delegate_key(&call.arguments)
                 .unwrap_or_else(|| call.arguments.trim().to_string());
             if seen_delegations.insert(key) {
@@ -3221,6 +3226,10 @@ impl Orchestrator {
                                                                                     &execution_arguments,
                                                                                 )
                                                                                 .await,
+                                                                            None if call.func_name=="context_snapshot" || (call.func_name=="delegate" && crate::orchestrator::context::cognitive_version::sealed::explicit(&execution_arguments)) => {
+                                                                                let key=serde_json::to_string(&(&attempt_id,&task_model_attempt_id,&call.id))?;
+                                                                                crate::tool::CURRENT_FORK_CALL.scope(key,crate::tool::CURRENT_CALLING_MODEL.scope(calling_model,tool.execute_result(&execution_arguments))).await
+                                                                            }
                                                                             None => crate::tool::CURRENT_CALLING_MODEL
                                                                                 .scope(calling_model, tool.execute_result(&execution_arguments))
                                                                                 .await,

@@ -406,12 +406,14 @@ impl MorphzRuntimeBuilder {
             Arc::new(RwLock::new(resolve_model_context_capacities(&self.config)));
         let provider_catalog_config = self.config.clone();
         let model_prompt_token_limit_overrides = RwLock::new(HashMap::new());
+        let versions = versions.map(Arc::new);
         let context_engine = Arc::new(
             ContextEngine::new(
                 Arc::clone(&store) as Arc<dyn EventStore>,
                 self.config.orchestrator.clone(),
             )
             .with_observability(Arc::clone(&observability))
+            .with_versions(versions.clone())
             .with_typed_chat(true)
             .with_session_store(Arc::clone(&store) as Arc<dyn SessionStore>)
             .with_capability_binding_store(
@@ -1334,6 +1336,11 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
         background_scheduler,
     ))));
     if !policy.coding_eval {
+        if let Some(versions) = context_engine.versions.as_ref() {
+            registry.register(Arc::new(
+                crate::orchestrator::context::cognitive_version::SnapshotTool(versions.clone()),
+            ));
+        }
         registry.register(Arc::new(
             DelegateTool::new(Arc::clone(bus))
                 .with_evaluation_model_policy(Arc::clone(context_engine)),

@@ -124,6 +124,14 @@ mod thread_group;
 mod timer;
 mod tx_helpers;
 
+pub(crate) async fn append_cognitive_event(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    event: &Event,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    append_event_in_transaction(tx, event).await?;
+    Ok(())
+}
+
 pub(crate) async fn install_rewind(
     db: &SqlitePool,
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,

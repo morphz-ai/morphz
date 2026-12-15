@@ -5,6 +5,13 @@ const LIFE: &str = "morphz-v1";
 const LIMIT: usize = MAX_PACK + MAX_ANCHOR_BYTES;
 
 pub(super) fn capture_sql(generation: &str) -> String {
+    bounded_capture_sql(generation, "", "", "")
+}
+
+// Additional clauses are fixed by snapshot_sql, never caller-supplied SQL.
+// Test visibility inside the bounded row projection: an invisible member
+// invalidates the cut, not a reason to scan an arbitrary number of older rows.
+fn bounded_capture_sql(generation: &str, watermark: &str, filter: &str, visible: &str) -> String {
     // Only a validated store nonce, never an ID from a message.
     assert!(generation.len() == 32 && generation.bytes().all(|b| b.is_ascii_hexdigit()));
     let generation = format!("'{generation}'");
@@ -32,9 +39,9 @@ pub(super) fn capture_sql(generation: &str) -> String {
         'binding',b.bound_at||':'||COALESCE(s.mz_version_epoch,'initial')||':'||COALESCE(c.mz_version_source,'initial')||':'||{generation},'session',s.id,'sharing',s.context_sharing,
         'visibility',{vis},'revision',COALESCE(h.revision,0),'hash',h.state_hash,'head',h.head_event_id,
         'base_id',(SELECT id FROM mind_snapshots WHERE context_id=c.id AND revision<=COALESCE(h.revision,0) ORDER BY revision DESC LIMIT 1),
-        'keys',{wrap}((SELECT {aggregate} FROM (
-             SELECT p.event_sequence AS n,CASE WHEN {id_bytes}<={MAX_KEY} THEN p.event_id END AS id
-             FROM session_projections p WHERE p.context_id=c.id AND p.session_id=s.id
+        {watermark}'keys',{wrap}((SELECT {aggregate} FROM (
+             SELECT p.event_sequence AS n,CASE WHEN {id_bytes}<={MAX_KEY}{visible} THEN p.event_id END AS id
+             FROM session_projections p WHERE p.context_id=c.id AND p.session_id=s.id{filter}
              ORDER BY p.event_sequence LIMIT {rows}) members))) AS TEXT) AS body
         {from} AND s.id=$1 AND b.principal_id=$2",rows=MAX_LIVE+1);
     format!("WITH bounded AS MATERIALIZED ({pack}) SELECT CASE WHEN {}<={LIMIT} THEN body END FROM bounded",D.bytes("body"))
@@ -370,6 +377,7 @@ pub(super) async fn open_from(
     tx.commit().await?;
     final_check(db, r, now, &auth, &sum, &b.sources).await?;
     Ok(Verified {
+        frozen: None,
         authority: auth,
         checksum: sum,
         sources: b.sources,

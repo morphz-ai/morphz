@@ -70,14 +70,47 @@ let next = runtime.session(&line.session_id);
 
 回退本身不新增表、字段、索引、触发器或后台任务。只在回退时创建独立工作线。初始 AST、种子、版本 0 快照、活跃观察与索引占用正常业务存储，不计入版本清单的 256 MiB 限额，也不随清单回收。
 
+### Cognitive Fork：从同一即时快照派生多个密封分身
+
+与「输入前版本」不同，快照只在显式请求时生成，不要求父侧再发一条消息。使用相同的 `[storage] cognitive_versions`、可见性和主体限制。不启用时不注册快照工具，显式传入新参数报错，不降级成普通委托。当前只开放普通 Work 求值中的原生工具和 SessionHandle 快照 API；不为评测工具集、无可验证请求视图、无持久化调用身份的通道提供隐式替代。
+
+1. 在工作阶段调用 `context_snapshot`，参数为 `{"op":"capture"}`。返回 `snapshot_id`、`mind_version`、`event_watermark`、`manifest_digest`、`expires_at`。以请求时可见的事件上界和数据库可见性为界；若 Mind 已变则拒绝。宿主也可用 `SessionHandle::capture_context` 或 `capture_context_as_principal`，此时以数据库当前一致读点为准。
+2. 用 `{"op":"list","snapshot_id":"snap_…","collection":"mind","limit":20}` 选 ID。支持 `mind`、`relations`、`inbox`；上页的 `next_cursor` 原样传为 `cursor`。每页 1–50 项，默认 32 项、条目共至多 32 KiB；不返回正文。宿主使用 `list_snapshot_as_principal`。
+3. 复用同一 ID 分别调用 `delegate`。不传下列两个新参数时仍为原来的三种模式。两个新参数须成对提供，禁止同时指定 `context_scope`（包括 null）。`mode` 默认 attached，返回原调用线程；detached 走原会话异步交付。未指定模型时沿用委托模型继承规则。
+
+```json
+{
+  "task": "根据共同材料 K 给出结论。",
+  "initial_context": {
+    "snapshot_id": "snap_…",
+    "mind": {"base": "all", "exclude": ["F"]},
+    "inbox": {"base": "only", "include": ["E"]},
+    "patch": []
+  },
+  "execution": {"profile": "sealed", "max_rounds": 16, "timeout_secs": 300}
+}
+```
+
+示意 ID 须替换为同一快照中的真实标识。以空排除表保留 F，以空 include 清空 Inbox。按原顺序选择，不接受重复、跨集合、未知引用或混用两种选择语法。被排除端点的边随之裁掉，留下的帧不自动丢弃，也不补回其来源。排除不会修改父帧保护。选入的退役帧仍为非驻留，可在分支内 Recall。父侧正文若自行复述了排除项，Runtime 不做语义清洗。
+
+补丁按顺序执行，至多 256 项：`add_frame(id,body)`、`replace_frame(id,expected_revision,body)`、`remove_frame(id)`、`relate(from,type,to)`、`unrelate(from,type,to)`、`append_observation(text)`。每项是带 `op` 的对象，body 是合法帧 S 表达式。替换清空旧出处，新增/替换帧、显式加边和模拟观察标为 constructed，历史观察只映射到局部 ID。不能用补丁覆盖受保护帧；可以在选择时不继承。运行中仅有本地 `context_tx` 和 `recall`（按 ID 或检索非驻留内容），其他调用一律拒绝；不挂载父工作区、用户定制、网络、文件、宿主工具、实时消息或嵌套委托，不合并子 Mind。隔离边界在 Runtime，模型服务仍会收到选中的内容，不隔离模型自身的已有知识和服务商内部状态。没有编程工作区或 Yao 特例。
+
+- 事务：在提交前验证来源、选择、补丁、路由和预算。通过后，原生委托、仅用于身份的归档子 Context/Session、父路由和启动清单同一事务提交。全局委托锁不覆盖模型计数或生成。没有普通子会话 Activation。不同原生调用 ID 是不同样本，不按任务文本去重；同一次模型尝试的同一调用只能绑定一个意图。
+- 运行：默认 16 轮、300 秒，可设 1–32 轮、1–1800 秒。每轮最多 8 个本地调用。重启用基线和已完成的私有事务重建，核对摘要。只有请求记录而无已保存结果时以 `outcome_unknown` 失败，不自动重发。恢复只在开启版本功能的 Runtime 内执行。取消沿用委托树；父侧撤权、授权代次或不可变来源改变会阻止继续。已交给服务商的请求无法追溯撤回。
+- 快照：24 小时内可反复使用；`{"op":"release","snapshot_id":"snap_…"}` 或 `release_snapshot_as_principal` 立即禁止新读取和派生，不打断已有委托。不是授权令牌。清单只存有序观察引用、版本/可见性锚点和授权代次，不复制整份上下文。继承现有 512 条活跃观察、48 KiB 引用和最多 63 条 Mind 事务重建限制；分身帧、关系、观察合计至多 4096 项。超限、不可还原或选中依赖外部资源的材料报错，不摘要或截断。
+- 存储：相对上述版本管理，Fork **额外新增 0 表、0 字段、0 索引、0 触发器**，不修改普通 ContextDB 节点读路径。启动清单、补丁、私有步骤、结果和释放标记复用原生事件，单条 journal 上限 768 KiB。它们随业务历史保留，不计入 256 MiB 输入前版本清单额度，过期/释放不等于物理删除。SQLite 复用分条文件锁；PostgreSQL 每个在跑的分身使用一条单独的会话锁连接，不在生成期间持有数据库事务。
+- 回执：最终结果沿用原生委托 CAS 和父侧回传，附 `snapshot_id`、`audit`、版本/投影/最终 Mind 摘要、模型、推理配置、轮次与可用的逐轮消耗。缺失用量不视为零。轨迹中的 `runtime/cognitive_fork` 启动事件记录选中的帧和修订、观察 ID、剪除的边、变更及任务摘要；默认导出隐藏启动正文、工具参数和分身结果正文。摘要用于比较同一输入，不保证模型采样一致。
+
 ## 回归
 
 仅对专用测试实例设置 `MORPHZ_TEST_POSTGRES_URL`；PG 回归创建并清理自己的 schema。不要使用业务数据库。
 
 ```sh
-cargo test --locked -p morphz --lib --features remote-store cognitive_versions -- --include-ignored --test-threads=1
-cargo test --release --locked -p morphz --lib --features remote-store cognitive_versions -- --include-ignored --test-threads=1
+cargo test --locked -p morphz --lib --features remote-store cognitive_versions -- --include-ignored --test-threads=1 cognitive_fork delegation_tests trajectory::tests
+cargo test --release --locked -p morphz --lib --features remote-store cognitive_versions -- --include-ignored --test-threads=1 cognitive_fork delegation_tests trajectory::tests
 python3 -B -m unittest discover -s scripts/tests -p test_runtime_postgres_ci.py
 ```
 
 [运行时回归](../../morphz/src/runtime/tests/cognitive_versions.rs)覆盖旧库升级、未启用、重复输入、共享 Mind 修改前后正文、同根会话隔离、错误回执、归档和重新激活、重启、清单空间用尽以及错配。授权、重放与写入均在原生 Runtime 和测试数据库上执行，验证连续三次回退、并发重试、独立修改、Recall、重启和撤权。
+
+[密封分叉回归](../../morphz/src/runtime/tests/cognitive_fork.rs)使用可捕获输入的模型替身，覆盖同快照四组、父侧变化、历史观察退役、补丁、撤权、重启和不确定派发；Work 工具到 attached 原线程的完整路径在 SQLite 验证。数据库用例在 SQLite 和独立 PostgreSQL schema 上运行。

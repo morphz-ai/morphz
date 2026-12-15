@@ -62,6 +62,8 @@ impl ContextEngine {
         };
         Self {
             store,
+            versions: None,
+            fork_dispatch: Default::default(),
             typed_chat: false,
             capture_local_time: crate::local_time::LocalTimeSnapshot::capture,
             session_store: None,
@@ -102,6 +104,14 @@ impl ContextEngine {
 
     pub(crate) fn model_context_transactions_enabled(&self) -> bool {
         self.config.context_transactions_enabled
+    }
+
+    pub(crate) fn with_versions(
+        mut self,
+        versions: Option<Arc<cognitive_version::Versions>>,
+    ) -> Self {
+        self.versions = versions;
+        self
     }
 
     pub fn with_typed_chat(mut self, enabled: bool) -> Self {

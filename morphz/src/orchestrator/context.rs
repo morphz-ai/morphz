@@ -158,6 +158,9 @@ pub(in crate::orchestrator::context) use self::types::{
 /// Context transactions are validated, committed, and persisted as Events under each
 /// Cognitive Context's mutex. The Orchestrator and `context_tx` tool share the same instance.
 pub struct ContextEngine {
+    pub(crate) versions: Option<Arc<cognitive_version::Versions>>,
+    pub(crate) fork_dispatch:
+        std::sync::OnceLock<Weak<crate::orchestrator::orchestrator::Orchestrator>>,
     pub(in crate::orchestrator::context) typed_chat: bool,
     pub(in crate::orchestrator::context) capture_local_time:
         fn() -> crate::local_time::LocalTimeSnapshot,

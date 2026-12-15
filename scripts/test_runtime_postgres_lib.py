@@ -31,6 +31,7 @@ CASES = (
     "memory::thread_cache::tests::postgres_counts_only_the_selected_thread_and_uses_its_index",
     "provider::routing::tests::observed_media_postgres",
     "runtime::tests::cognitive_versions::postgres_cognitive_versions",
+    "runtime::tests::cognitive_fork::postgres_cognitive_fork",
     "runtime::tests::core_and_ingress::postgres_dialogue_interrupt_retains_exact_input_handoff",
     "scheduler::activation_fencing::claims_and_terminal_postgres",
     "steering::tests::postgres_directed_input_and_question_race",

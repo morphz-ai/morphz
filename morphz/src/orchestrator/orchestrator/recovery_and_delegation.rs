@@ -1369,6 +1369,9 @@ impl Orchestrator {
         session_store: &dyn SessionStore,
         delegation: crate::memory::DelegationRecord,
     ) -> Result<(), DynError> {
+        if delegation.context_scope == "cognitive_sealed" {
+            return self.launch_fork(delegation);
+        }
         if let Some(thread) = self.delegation_task_thread(&delegation).await? {
             if !thread.lifecycle.is_terminal()
                 && !session_store
@@ -1548,9 +1551,21 @@ impl Orchestrator {
         event: &Event,
         created: &mut Option<crate::memory::DelegationRecord>,
     ) -> Result<(), DynError> {
+        self.start_checked(event, created, None).await
+    }
+    pub(super) async fn start_checked(
+        &self,
+        event: &Event,
+        created: &mut Option<crate::memory::DelegationRecord>,
+        spec: Option<&crate::orchestrator::context::cognitive_version::sealed::Spec>,
+    ) -> Result<(), DynError> {
         // Limit checks and record creation form one Runtime-local critical section so concurrent
         // delegate requests cannot all observe the same stale capacity.
-        let _delegation_guard = self.delegation_start_lock.lock().await;
+        let mut guard = if spec.is_none() {
+            Some(self.delegation_start_lock.lock().await)
+        } else {
+            None
+        };
         let delegation_id = required_payload_str(event, "delegation_id")?.to_string();
         let parent_context_id = required_payload_str(event, "parent_context_id")?.to_string();
         let parent_session_id = required_payload_str(event, "parent_session_id")?.to_string();
@@ -1563,6 +1578,9 @@ impl Orchestrator {
             .map(ToOwned::to_owned);
         let task = required_payload_str(event, "task")?.trim().to_string();
         let context_scope = required_payload_str(event, "context_scope")?.to_string();
+        if (context_scope == "cognitive_sealed") != spec.is_some() {
+            return Err("missing authenticated fork".into());
+        }
         let return_route = attached_delegation_return_route(event)?;
         let success_when = event
             .payload
@@ -1728,6 +1746,24 @@ impl Orchestrator {
                 );
             }
         }
+        // Reconstruction, route binding and provider token counting must
+        // not hold the global lock shared with ordinary delegations.
+        let admission = if let Some(spec) = spec {
+            let a = Box::pin(self.preflight_fork(event, &parent, model_selection.clone(), spec))
+                .await?;
+            guard = Some(self.delegation_start_lock.lock().await);
+            if session_store
+                .get_delegation(&delegation_id)
+                .await?
+                .is_some()
+            {
+                return Ok(());
+            }
+            Some(a)
+        } else {
+            None
+        };
+        let _delegation_guard = guard;
         let active_limit = self
             .orchestrator_config
             .max_active_delegations_per_agent
@@ -1759,6 +1795,16 @@ impl Orchestrator {
                 new_depth, depth_limit
             )
             .into());
+        }
+        if let Some(a) = admission {
+            return Box::pin(
+                self.context_engine
+                    .versions
+                    .as_ref()
+                    .ok_or("fork disabled")?
+                    .install(&a, event),
+            )
+            .await;
         }
         if !matches!(
             context_scope.as_str(),
@@ -2333,11 +2379,32 @@ impl Orchestrator {
         } else {
             None
         };
-        if !session_store
-            .commit_delegation_result(&delegation.id, &result_event)
-            .await?
-        {
-            return Ok(false);
+        // Retry only PostgreSQL's explicit transaction aborts, never an
+        // ambiguous commit or a bus dispatch. The model has already finished.
+        let mut backoff = 5u64;
+        loop {
+            match session_store
+                .commit_delegation_result(&delegation.id, &result_event)
+                .await
+            {
+                Ok(true) => break,
+                Ok(false) => return Ok(false),
+                Err(e)
+                    if delegation.context_scope == "cognitive_sealed"
+                        && backoff <= 320
+                        && matches!(
+                            e.downcast_ref::<sqlx::Error>()
+                                .and_then(sqlx::Error::as_database_error)
+                                .and_then(|db| db.code())
+                                .as_deref(),
+                            Some("55P03" | "40P01" | "40001")
+                        ) =>
+                {
+                    tokio::time::sleep(Duration::from_millis(backoff)).await;
+                    backoff *= 2;
+                }
+                Err(e) => return Err(e),
+            }
         }
         let should_dispatch = match return_route.as_ref() {
             Some(route) => session_store

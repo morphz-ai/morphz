@@ -547,7 +547,7 @@ impl Tool for DelegateTool {
     }
 
     fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
+        let mut def = ToolDefinition {
             name: "delegate".to_string(),
             description: "Delegate work to a cognitively isolated Sub Agent (shares workspace/filesystem/permissions with parent; cannot edit parent Mind). attached (default) suspends this evaluation until Sub Agent finishes (do not poll recall); detached continues in background. context_scope: current_session (Mind+Session), mind_only (Mind), blank (clean review, no Custom).".to_string(),
             parameters: serde_json::json!({
@@ -573,13 +573,48 @@ impl Tool for DelegateTool {
                 },
                 "required": ["task"]
             }),
+        };
+        if self
+            .evaluation_model_policy
+            .as_ref()
+            .is_some_and(|e| e.versions.is_some())
+        {
+            def.description = def.description.replace(
+                "shares workspace/filesystem/permissions with parent",
+                "shares workspace unless sealed",
+            );
+            let props = &mut def.parameters["properties"];
+            if let Some(scope) = props["context_scope"].as_object_mut() {
+                scope.remove("default");
+            }
+            let ids = serde_json::json!({"type":"array","items":{"type":"string"}});
+            let pick = serde_json::json!({"type":"object","properties":{"base":{"type":"string","enum":["all","only"]},"include":ids,"exclude":ids},"required":["base"],"additionalProperties":false});
+            props["initial_context"] = serde_json::json!({"type":"object","description":"Replaces context_scope. context_snapshot ID; all may exclude, only requires include. Use execution.profile=sealed (no external tools).","properties":{"snapshot_id":{"type":"string"},"mind":pick,"inbox":pick,"patch":{"type":"array","items":{"type":"object","description":"op: add_frame, replace_frame (expected_revision), remove_frame, relate, unrelate, append_observation."}}},"required":["snapshot_id","mind","inbox"],"additionalProperties":false});
+            props["execution"] = serde_json::json!({"type":"object","properties":{"profile":{"type":"string","enum":["sealed"]},"max_rounds":{"type":"integer","minimum":1,"maximum":32},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["profile"],"additionalProperties":false});
         }
+        def
     }
 
     async fn execute(
         &self,
         arguments: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        use crate::orchestrator::context::cognitive_version::sealed;
+        let fork = if sealed::explicit(arguments) {
+            let spec = sealed::Spec::parse(arguments)?;
+            let runtime = self
+                .evaluation_model_policy
+                .as_ref()
+                .and_then(|e| e.fork_dispatch.get())
+                .and_then(|w| w.upgrade())
+                .ok_or("cognitive fork unavailable")?;
+            let key = CURRENT_FORK_CALL
+                .try_with(Clone::clone)
+                .map_err(|_| "missing durable delegate call identity")?;
+            Some((runtime, spec, key))
+        } else {
+            None
+        };
         let mut args: DelegateArgs = serde_json::from_str(arguments)?;
         let calling_model = CURRENT_CALLING_MODEL.try_with(Clone::clone).ok().flatten();
         args.model_selection.authorize_delegate(
@@ -610,7 +645,14 @@ impl Tool for DelegateTool {
         let parent_context_id = CURRENT_CONTEXT_ID
             .try_with(Clone::clone)
             .map_err(|_| "delegate is missing the current Context route")?;
-        let suffix = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
+        let suffix = if let Some((_, _, key)) = &fork {
+            sealed::suffix(&parent_context_id, &parent_session_id, key)?
+        } else {
+            chrono::Utc::now()
+                .timestamp_nanos_opt()
+                .unwrap_or(0)
+                .to_string()
+        };
         let delegation_id = format!("delegation_{suffix}");
         let child_context_id = format!("delegate-context-{suffix}");
         let child_session_id = format!("delegate-session-{suffix}");
@@ -684,6 +726,20 @@ impl Tool for DelegateTool {
             payload.insert("principal_id".to_string(), serde_json::json!(principal_id));
         }
         extend_causal_route(&mut payload, causal_route.as_ref());
+        if let Some((runtime, spec, _)) = fork {
+            payload.insert(
+                "context_scope".to_owned(),
+                serde_json::json!("cognitive_sealed"),
+            );
+            let request = Event::new(
+                format!("delegate_request_{suffix}"),
+                format!("Parent-Agent-{parent_session_id}"),
+                "cognitive_fork".into(),
+                "chat/delegate".into(),
+                payload,
+            );
+            return runtime.admit_fork(request, spec).await;
+        }
         self.bus
             .publish(Event::new(
                 format!("delegate_request_{suffix}"),

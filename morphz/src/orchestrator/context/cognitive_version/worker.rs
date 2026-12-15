@@ -21,7 +21,19 @@ async fn account(conn: &mut Conn, delta: i64) -> ResultOf<()> {
     Ok(())
 }
 async fn current_lease(conn: &mut Conn, session: &str) -> ResultOf<Option<String>> {
-    let q=format!("SELECT b.bound_at||':'||COALESCE(s.mz_version_epoch,'initial')||':'||COALESCE(c.mz_version_source,'initial')||':'||(SELECT generation FROM mz_version_control WHERE singleton=1) {} AND s.id=$1 LIMIT 1",scope(D));
+    source_lease(conn, session, None).await
+}
+async fn source_lease(
+    conn: &mut Conn,
+    session: &str,
+    generation: Option<&str>,
+) -> ResultOf<Option<String>> {
+    let nonce = if let Some(g) = generation {
+        format!("'{}'", storage::generation(g.to_owned())?)
+    } else {
+        "(SELECT generation FROM mz_version_control WHERE singleton=1)".to_owned()
+    };
+    let q=format!("SELECT b.bound_at||':'||COALESCE(s.mz_version_epoch,'initial')||':'||COALESCE(c.mz_version_source,'initial')||':'||{nonce} {} AND s.id=$1 LIMIT 1",scope(D));
     Ok(sqlx::query_scalar(&q)
         .bind(session)
         .fetch_optional(conn)

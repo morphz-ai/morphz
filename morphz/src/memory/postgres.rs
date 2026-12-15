@@ -97,6 +97,16 @@ mod thread_group;
 mod timer_and_context;
 mod tx_helpers;
 
+pub(crate) async fn append_cognitive_event(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: &Event,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if !append_event_in_tx(tx, event).await? {
+        return Err("duplicate cognitive record".into());
+    }
+    Ok(())
+}
+
 pub(crate) async fn install_rewind(
     db: &PgPool,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,

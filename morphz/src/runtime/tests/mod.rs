@@ -10,6 +10,7 @@ pub(in crate::runtime::tests) use crate::test_sqlite::TempSqliteDb;
 pub(in crate::runtime::tests) use tempfile::NamedTempFile;
 
 mod approvals_and_delivery;
+mod cognitive_fork;
 mod cognitive_versions;
 mod computer_approval;
 mod core_and_ingress;
@@ -47,6 +48,10 @@ async fn runtime_builder_keeps_sqlite_when_only_postgres_url_is_present() {
 async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     const CHILD_ENV: &str = "MORPHZ_STORAGE_BUILDER_TEST_CHILD";
     if std::env::var(CHILD_ENV).as_deref() == Ok(test_name) {
+        if scenario == "fork" {
+            Box::pin(cognitive_fork::exercise(true)).await.unwrap();
+            return;
+        }
         if scenario == "versions" {
             // The builder and the multi-stage native fixture both own large
             // futures in debug builds. Do not inline both on libtest's stack.

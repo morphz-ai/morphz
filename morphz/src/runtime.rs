@@ -190,7 +190,8 @@ pub use self::types::{
 };
 use crate::orchestrator::context::cognitive_version::Versions;
 pub use crate::orchestrator::context::cognitive_version::{
-    CognitiveRewindReceipt, CognitiveVersion,
+    CognitiveFork, CognitivePatch, CognitiveRewindReceipt, CognitiveSelection,
+    CognitiveSnapshotRef, CognitiveVersion, SnapshotCollection, SnapshotPage,
 };
 
 pub(in crate::runtime) use self::handles::{absolute_runtime_path, env_flag_enabled};
@@ -216,7 +217,7 @@ pub(in crate::runtime) use self::types::{
 };
 
 pub(in crate::runtime) struct RuntimeInner {
-    versions:Option<Versions>,
+    versions:Option<Arc<Versions>>,
     pub(in crate::runtime) computer: Arc<crate::computer_use::Computer>,
     pub(in crate::runtime) terminals: Arc<crate::terminal::TerminalManager>,
     pub(in crate::runtime) session_io: crate::session_io::Registry,

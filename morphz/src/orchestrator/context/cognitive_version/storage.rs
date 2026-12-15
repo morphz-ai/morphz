@@ -1,12 +1,12 @@
 use super::*;
 use sqlx::{PgPool, SqlitePool};
 use std::path::{Path, PathBuf};
-fn nonce() -> ResultOf<String> {
+pub(super) fn nonce() -> ResultOf<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| "cannot allocate version generation")?;
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
-fn generation(raw: String) -> ResultOf<String> {
+pub(super) fn generation(raw: String) -> ResultOf<String> {
     if raw.len() != 32 || !raw.bytes().all(|x| x.is_ascii_hexdigit()) {
         return Err("invalid version generation".into());
     }
@@ -113,6 +113,8 @@ impl Versions {
             original: db.clone(),
         };
         Ok(Self {
+            generation: id.clone(),
+            cancels: tokio::sync::broadcast::channel(32).0,
             reader,
             writer: sqlite::spawn(worker, sqlite::capture_sql(&id)),
         })
@@ -148,6 +150,8 @@ impl Versions {
         tx.commit().await?;
         let worker = pg_side(db).await?;
         Ok(Self {
+            generation: id.clone(),
+            cancels: tokio::sync::broadcast::channel(32).0,
             reader: Reader::Pg {
                 ledger: pg_side(db).await?,
                 original: db.clone(),
