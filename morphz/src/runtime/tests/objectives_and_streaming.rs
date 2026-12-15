@@ -1932,6 +1932,7 @@ fn anthropic_fixture_stream(
 
 async fn anthropic_fixture_provider(
     config: &mut AppConfig,
+    strategy: Option<crate::config::PromptCacheStrategy>,
     respond: impl Fn(usize, &Value) -> axum::response::Response + Send + Sync + 'static,
 ) -> (
     Arc<dyn Client>,
@@ -1970,6 +1971,18 @@ async fn anthropic_fixture_provider(
         ProviderConfig {
             protocol: crate::config::ModelProtocol::AnthropicMessages,
             base_url: format!("http://{address}"),
+            models: strategy
+                .into_iter()
+                .map(|prompt_cache_strategy| {
+                    (
+                        config.llm.model.clone(),
+                        ProviderModelConfig {
+                            prompt_cache_strategy,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
             ..Default::default()
         },
     );
@@ -1979,6 +1992,15 @@ async fn anthropic_fixture_provider(
 
 #[tokio::test]
 async fn runtime_anthropic_tool_roundtrip_preserves_text_signature_and_zero_args() {
+    check_anthropic_tool_roundtrip(Some(crate::config::PromptCacheStrategy::Full)).await;
+}
+
+#[tokio::test]
+async fn default_delta_keeps_anthropic_probe_receipt_with_cognitive_versions() {
+    check_anthropic_tool_roundtrip(None).await;
+}
+
+async fn check_anthropic_tool_roundtrip(strategy: Option<crate::config::PromptCacheStrategy>) {
     use axum::response::IntoResponse as _;
 
     let database = TempSqliteDb::new().unwrap();
@@ -1993,7 +2015,7 @@ async fn runtime_anthropic_tool_roundtrip_preserves_text_signature_and_zero_args
         {"type":"tool_use","id":"fixture-zero-args","name":"embedded_probe","input":{}}
     ]);
     let expected = blocks.clone();
-    let (client, requests, server) = anthropic_fixture_provider(&mut config, move |index, request| {
+    let (client, requests, server) = anthropic_fixture_provider(&mut config, strategy, move |index, request| {
         match index {
             0 if request["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "embedded_probe") => {
                 anthropic_fixture_stream(
@@ -2051,19 +2073,27 @@ async fn runtime_anthropic_tool_roundtrip_preserves_text_signature_and_zero_args
         "expected one work call and one provider continuation: {received:?}"
     );
     let messages = packets[1]["messages"].as_array().unwrap();
-    let pair = messages
-        .windows(2)
-        .find(|pair| pair[0]["role"] == "assistant")
-        .expect("native assistant/result pair");
-    assert_eq!(pair[0]["content"], expected);
-    assert_eq!(pair[1]["content"][0]["tool_use_id"], "fixture-zero-args");
-    assert!(
-        pair[1]["content"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("embedded-probe-ok"),
-        "expected the actual work receipt"
-    );
+    if strategy.is_none() {
+        let wire = serde_json::to_string(messages).unwrap();
+        assert!(wire.contains("(context-delta "));
+        assert!(wire.contains("fixture-zero-args"));
+        assert!(wire.contains("Checking now."));
+        assert!(wire.contains("embedded-probe-ok"));
+    } else {
+        let pair = messages
+            .windows(2)
+            .find(|pair| pair[0]["role"] == "assistant")
+            .expect("native assistant/result pair");
+        assert_eq!(pair[0]["content"], expected);
+        assert_eq!(pair[1]["content"][0]["tool_use_id"], "fixture-zero-args");
+        assert!(
+            pair[1]["content"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("embedded-probe-ok"),
+            "expected the actual work receipt"
+        );
+    }
     assert_eq!(
         received.unwrap().unwrap().payload["text"],
         "Fixture tool loop complete."
@@ -2073,6 +2103,15 @@ async fn runtime_anthropic_tool_roundtrip_preserves_text_signature_and_zero_args
 
 #[tokio::test]
 async fn native_read_help_is_on_demand_in_provider_wire_and_creates_no_execution_job() {
+    check_read_help_wire(Some(crate::config::PromptCacheStrategy::Full)).await;
+}
+
+#[tokio::test]
+async fn default_delta_keeps_read_help_receipt_with_cognitive_versions() {
+    check_read_help_wire(None).await;
+}
+
+async fn check_read_help_wire(strategy: Option<crate::config::PromptCacheStrategy>) {
     use axum::response::IntoResponse as _;
 
     let artifacts = tempfile::tempdir().unwrap();
@@ -2084,7 +2123,7 @@ async fn native_read_help_is_on_demand_in_provider_wire_and_creates_no_execution
     config.permissions.reviewer = ReviewerKind::Deny;
     config.background_task.artifact_dir = artifacts.path().to_string_lossy().into_owned();
     let args = r#"{"help":true}"#;
-    let (client, requests, server) = anthropic_fixture_provider(&mut config, move |index, _| {
+    let (client, requests, server) = anthropic_fixture_provider(&mut config, strategy, move |index, _| {
         match index {
             0 => anthropic_fixture_stream(
                 [
@@ -2158,27 +2197,35 @@ async fn native_read_help_is_on_demand_in_provider_wire_and_creates_no_execution
             .contains("public URLs, Session attachments"));
         assert!(!packets[0].to_string().contains("at most 10 seconds"));
         let messages = packets[1]["messages"].as_array().unwrap();
-        let (call, outcome) = messages
-            .windows(2)
-            .find_map(|pair| {
-                let call = pair[0]["content"]
-                    .as_array()?
-                    .iter()
-                    .find(|block| block["id"] == "fixture-read-help")?;
-                let outcome = pair[1]["content"]
-                    .as_array()?
-                    .iter()
-                    .find(|block| block["tool_use_id"] == "fixture-read-help")?;
-                Some((call, outcome))
-            })
-            .expect("help receipt must follow its native tool call");
-        assert_eq!(call["input"], json!({"help":true}));
-        let output: Value = serde_json::from_str(outcome["content"].as_str().unwrap()).unwrap();
-        assert_eq!(output["status"], "success");
-        assert_eq!(output["truncated"], false);
-        let usage = output["result"].as_str().unwrap();
-        assert!(usage.contains("at most 10 seconds"));
-        assert!(usage.contains("pass next unchanged"));
+        if strategy.is_none() {
+            let wire = serde_json::to_string(messages).unwrap();
+            assert!(wire.contains("(context-delta "));
+            assert!(wire.contains("fixture-read-help"));
+            assert!(wire.contains("at most 10 seconds"));
+            assert!(wire.contains("pass next unchanged"));
+        } else {
+            let (call, outcome) = messages
+                .windows(2)
+                .find_map(|pair| {
+                    let call = pair[0]["content"]
+                        .as_array()?
+                        .iter()
+                        .find(|block| block["id"] == "fixture-read-help")?;
+                    let outcome = pair[1]["content"]
+                        .as_array()?
+                        .iter()
+                        .find(|block| block["tool_use_id"] == "fixture-read-help")?;
+                    Some((call, outcome))
+                })
+                .expect("help receipt must follow its native tool call");
+            assert_eq!(call["input"], json!({"help":true}));
+            let output: Value = serde_json::from_str(outcome["content"].as_str().unwrap()).unwrap();
+            assert_eq!(output["status"], "success");
+            assert_eq!(output["truncated"], false);
+            let usage = output["result"].as_str().unwrap();
+            assert!(usage.contains("at most 10 seconds"));
+            assert!(usage.contains("pass next unchanged"));
+        }
     }
     assert_eq!(
         received.unwrap().unwrap().payload["text"],
@@ -2250,7 +2297,7 @@ async fn native_search_uses_one_host_job_with_no_local_workspace_target() {
     config.permissions.reviewer = ReviewerKind::Deny;
     config.background_task.artifact_dir = artifacts.path().to_string_lossy().into_owned();
     let query = "公共文档";
-    let (client, requests, server) = anthropic_fixture_provider(&mut config, move |index, _| {
+    let (client, requests, server) = anthropic_fixture_provider(&mut config, None, move |index, _| {
         let (id, args) = match index {
             0 => ("search-help", json!({"help":true})),
             1 => ("search-web", json!({"source":"host:public-fixture","query":query})),
@@ -2358,7 +2405,7 @@ async fn runtime_anthropic_output_limit_continues_without_executing_partial_tool
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::Custom;
     config.permissions.reviewer = ReviewerKind::Deny;
-    let (client, requests, server) = anthropic_fixture_provider(&mut config, |index, _| {
+    let (client, requests, server) = anthropic_fixture_provider(&mut config, None, |index, _| {
         match index {
             0 => anthropic_fixture_stream(
                 anthropic_fixture_block(0, json!({"type":"thinking","thinking":"","signature":"first-boundary"})).into_iter()
@@ -2700,7 +2747,7 @@ async fn runtime_restart_repairs_completion_receipt_and_finishes_original_activa
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::Custom;
     config.permissions.reviewer = ReviewerKind::Deny;
-    let (client, requests, server) = anthropic_fixture_provider(&mut config, |_, _| {
+    let (client, requests, server) = anthropic_fixture_provider(&mut config, None, |_, _| {
         anthropic_fixture_stream(
             anthropic_fixture_block(
                 0,

@@ -3,6 +3,11 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires local ffmpeg and ffprobe with isolated decoding"]
 async fn native_audio_read_reaches_only_the_bound_responses_continuation() {
+    check_audio_continuation(Some(crate::config::PromptCacheStrategy::Full)).await;
+    check_audio_continuation(None).await;
+}
+
+async fn check_audio_continuation(strategy: Option<crate::config::PromptCacheStrategy>) {
     use crate::config::ModelProtocol;
     use axum::{routing::post, Json, Router};
     use base64::Engine as _;
@@ -45,6 +50,18 @@ async fn native_audio_read_reaches_only_the_bound_responses_continuation() {
         &ProviderConfig {
             base_url: format!("http://{address}"),
             protocol: ModelProtocol::OpenaiResponses,
+            models: strategy
+                .into_iter()
+                .map(|prompt_cache_strategy| {
+                    (
+                        config.llm.model.clone(),
+                        ProviderModelConfig {
+                            prompt_cache_strategy,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
             ..Default::default()
         },
         config.llm.model.clone(),
@@ -122,19 +139,36 @@ async fn native_audio_read_reaches_only_the_bound_responses_continuation() {
     assert!(requests.try_recv().is_err());
     server.abort();
     let input = next["input"].as_array().unwrap();
-    let index = input
+    let audio_index = input
         .iter()
-        .position(|item| item["type"] == "function_call_output" && item["call_id"] == "call_read")
-        .unwrap();
-    assert!(
-        input[index]["output"]
-            .to_string()
-            .contains("output_duration_ms"),
-        "{}",
-        input[index]["output"]
-    );
-    assert_eq!(input[index + 1]["role"], "user");
-    let audio = &input[index + 1]["content"][0];
+        .position(|item| item["content"][0]["type"] == "input_audio")
+        .expect("the continuation must carry the selected audio");
+    if strategy.is_none() {
+        // Delta carries the tool receipt in the structured text before the media.
+        assert!(input[..audio_index].iter().any(|item| {
+            let text = item["content"].to_string();
+            text.contains("(context-delta ")
+                && text.contains("call_read")
+                && text.contains("output_duration_ms")
+        }));
+    } else {
+        let index = input
+            .iter()
+            .position(|item| {
+                item["type"] == "function_call_output" && item["call_id"] == "call_read"
+            })
+            .unwrap();
+        assert!(
+            input[index]["output"]
+                .to_string()
+                .contains("output_duration_ms"),
+            "{}",
+            input[index]["output"]
+        );
+        assert_eq!(audio_index, index + 1);
+    }
+    assert_eq!(input[audio_index]["role"], "user");
+    let audio = &input[audio_index]["content"][0];
     assert_eq!(audio["type"], "input_audio");
     let data = audio["audio_url"]
         .as_str()
