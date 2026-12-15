@@ -41,11 +41,31 @@ macro_rules! wait_head_query {($db:ty,$context:expr,$owners:expr)=>{{
    ("permission","EXISTS(SELECT 1 FROM execution_jobs j WHERE j.thread_id=t.id AND j.context_id=t.context_id AND j.session_id=t.session_id AND j.status='waiting_approval')"),
    ("timer","EXISTS(SELECT 1 FROM schedules s WHERE s.thread_id=t.id AND s.status='queued' AND s.not_before IS NOT NULL)"),
    ("schedule_resume","EXISTS(SELECT 1 FROM schedules s WHERE s.thread_id=t.id AND s.status='paused') AND NOT EXISTS(SELECT 1 FROM schedules s WHERE s.thread_id=t.id AND s.status='queued')"),
+   ("thread_group","EXISTS(SELECT 1 FROM thread_groups g WHERE g.supervisor_kind='thread' AND g.supervisor_id=t.id AND g.status='open' AND g.context_id=t.context_id AND g.session_id=t.session_id AND g.generation=t.generation)"),
   ] {
    start(&mut q);q.push("SELECT t.id AS thread_id,'thread' AS owner,").push_bind(kind.to_owned()).push(" AS kind,");
    if kind=="timer" {q.push("(SELECT s.not_before FROM schedules s WHERE s.thread_id=t.id AND s.status='queued' AND s.not_before IS NOT NULL ORDER BY s.not_before,s.id LIMIT 1)");}else{q.push("CAST(NULL AS TEXT)");}
    q.push(" AS detail FROM threads t WHERE t.context_id=").push_bind($context.to_owned()).push(" AND t.id=").push_bind(id.clone()).push(" AND t.generation=").push_bind(*generation as i64).push(" AND t.revision=").push_bind(*revision as i64).push(" AND t.status='open' AND t.control_state='active' AND ").push(condition);
   }
+  let rt_scope = if stringify!($db).contains("Postgres") {
+   "COALESCE(rt.payload_json->>'context_id','')=t.context_id AND COALESCE(rt.payload_json->>'session_id','')=t.session_id AND (rt.payload_json->>'thread_generation' IS NULL OR (rt.payload_json->>'thread_generation')::bigint=t.generation)"
+  } else {
+   "COALESCE(json_extract(rt.payload_json,'$.context_id'),'')=t.context_id AND COALESCE(json_extract(rt.payload_json,'$.session_id'),'')=t.session_id AND (json_extract(rt.payload_json,'$.thread_generation') IS NULL OR CAST(json_extract(rt.payload_json,'$.thread_generation') AS INTEGER)=t.generation)"
+  };
+  start(&mut q);
+  q.push("SELECT t.id AS thread_id,'thread' AS owner,'thread_wait_timer' AS kind,(SELECT rt.due_at FROM runtime_timers rt WHERE rt.id='thread-wait:'||t.id AND rt.kind='thread_wait' AND rt.owner_id=t.id AND rt.status='pending' AND rt.due_at IS NOT NULL AND ")
+   .push(rt_scope)
+   .push(" LIMIT 1) AS detail FROM threads t WHERE t.context_id=")
+   .push_bind($context.to_owned())
+   .push(" AND t.id=")
+   .push_bind(id.clone())
+   .push(" AND t.generation=")
+   .push_bind(*generation as i64)
+   .push(" AND t.revision=")
+   .push_bind(*revision as i64)
+   .push(" AND t.status='open' AND t.control_state='active' AND EXISTS(SELECT 1 FROM runtime_timers rt WHERE rt.id='thread-wait:'||t.id AND rt.kind='thread_wait' AND rt.owner_id=t.id AND rt.status='pending' AND rt.due_at IS NOT NULL AND ")
+   .push(rt_scope)
+   .push(")");
  }
  q
 }};}
@@ -66,7 +86,8 @@ macro_rules! collect_wait_heads {
             }
             let own = rows.iter().any(|r| {
                 r.get::<String, _>("owner") == "thread"
-                    && !["resource_key", "verified"].contains(&r.get::<String, _>("kind").as_str())
+                    && !["resource_key", "verified", "thread_wait_timer"]
+                        .contains(&r.get::<String, _>("kind").as_str())
             });
             let selected = rows
                 .iter()
@@ -76,11 +97,31 @@ macro_rules! collect_wait_heads {
                 .iter()
                 .filter_map(|r| {
                     let kind: String = r.get("kind");
-                    (!["resource_key", "verified"].contains(&kind.as_str())).then_some(kind)
+                    (!["resource_key", "verified", "thread_wait_timer"].contains(&kind.as_str()))
+                        .then_some(kind)
                 })
                 .collect::<Vec<_>>();
             kinds.sort();
             kinds.dedup();
+            let mut until = selected
+                .iter()
+                .filter(|r| r.get::<String, _>("kind") == "timer")
+                .filter_map(|r| r.get::<Option<String>, _>("detail"))
+                .min();
+            if kinds.is_empty() {
+                if let Some(due) = rows
+                    .iter()
+                    .filter(|r| {
+                        r.get::<String, _>("owner") == "thread"
+                            && r.get::<String, _>("kind") == "thread_wait_timer"
+                    })
+                    .filter_map(|r| r.get::<Option<String>, _>("detail"))
+                    .min()
+                {
+                    kinds.push("timer".to_string());
+                    until = Some(due);
+                }
+            }
             let mut resources = if kinds.iter().any(|k| k == "resource") {
                 selected
                     .iter()
@@ -94,11 +135,6 @@ macro_rules! collect_wait_heads {
             resources.sort();
             resources.dedup();
             resources.truncate(32);
-            let until = selected
-                .iter()
-                .filter(|r| r.get::<String, _>("kind") == "timer")
-                .filter_map(|r| r.get::<Option<String>, _>("detail"))
-                .min();
             result.push(crate::memory::wait_head::ThreadWaitHead {
                 thread_id: id.clone(),
                 generation: *generation,

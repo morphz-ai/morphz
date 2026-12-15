@@ -4194,3 +4194,188 @@ async fn running_background_exec_job_with_completed_activation_is_not_an_orphan(
         }
     }
 }
+
+#[tokio::test]
+async fn scheduler_snapshot_pages_terminal_execution_threads_past_newer_dialogue_turns() {
+    let database = TempSqliteDb::new().unwrap();
+    let runtime = MorphzRuntime::builder(AppConfig::default(), Arc::new(ReplyClient))
+        .database_path(database.path().to_string_lossy())
+        .tool_policy(RuntimeToolPolicy {
+            context_only: true,
+            coding_eval: true,
+        })
+        .build()
+        .await
+        .unwrap();
+    let context_id = runtime.identity().context_id.clone();
+    let agent_id = runtime.identity().agent_id.clone();
+    runtime
+        .ensure_agent(NewAgent {
+            id: agent_id.clone(),
+            title: "Execution paging agent".to_string(),
+            root_context_id: context_id.clone(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .ensure_context(NewCognitiveContext {
+            id: context_id.clone(),
+            agent_id: agent_id.clone(),
+            title: "Execution paging context".to_string(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .ensure_session(NewSession {
+            id: "session-exec-page".to_string(),
+            agent_id: agent_id.clone(),
+            context_id: context_id.clone(),
+            parent_session_id: None,
+            title: "Execution paging session".to_string(),
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+
+    for index in 0..25usize {
+        let id = format!("exec-thread-{index:02}");
+        let thread = runtime
+            .inner
+            .store
+            .ensure_thread(crate::memory::NewThread {
+                response_annotations: crate::response_annotations::Protocol::Off,
+                model_alias: None,
+                reasoning_effort: None,
+                id: id.clone(),
+                agent_id: agent_id.clone(),
+                context_id: context_id.clone(),
+                session_id: "session-exec-page".to_string(),
+                initiating_principal_id: None,
+                root_turn_id: format!("root-{id}"),
+                kind: crate::memory::ThreadKind::Execution,
+                executor_kind: "self".to_string(),
+                executor_id: None,
+                target_id: Some(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string()),
+                supervision: crate::memory::ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .inner
+            .store
+            .update_thread(
+                &thread.id,
+                thread.revision,
+                None,
+                Some(crate::memory::ThreadLifecycle::Completed),
+                Some("done"),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    for index in 0..60usize {
+        let id = format!("dialogue-thread-{index:02}");
+        let thread = runtime
+            .inner
+            .store
+            .ensure_thread(crate::memory::NewThread {
+                response_annotations: crate::response_annotations::Protocol::Off,
+                model_alias: None,
+                reasoning_effort: None,
+                id: id.clone(),
+                agent_id: agent_id.clone(),
+                context_id: context_id.clone(),
+                session_id: "session-exec-page".to_string(),
+                initiating_principal_id: None,
+                root_turn_id: format!("root-{id}"),
+                kind: crate::memory::ThreadKind::DialogueTurn,
+                executor_kind: "self".to_string(),
+                executor_id: None,
+                target_id: None,
+                supervision: crate::memory::ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .inner
+            .store
+            .update_thread(
+                &thread.id,
+                thread.revision,
+                None,
+                Some(crate::memory::ThreadLifecycle::Completed),
+                Some("chat"),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    let mut seen_exec_ids = Vec::new();
+    let mut cursor = None;
+    for page_index in 0..3usize {
+        let page = runtime
+            .scheduler_snapshot(
+                &context_id,
+                SchedulerQuery {
+                    include_job_details: false,
+                    include_terminal: true,
+                    history_only: true,
+                    history_cursor: cursor.clone(),
+                    thread_kind: Some(crate::memory::ThreadKind::Execution),
+                    limit: 10,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            page.threads
+                .iter()
+                .all(|item| item.thread.kind == crate::memory::ThreadKind::Execution),
+            "page {page_index} leaked non-execution threads"
+        );
+        if page_index < 2 {
+            assert_eq!(page.threads.len(), 10);
+            assert!(page.detail_bounds.has_more_threads);
+            assert!(page.detail_bounds.next_history_cursor.is_some());
+        } else {
+            assert_eq!(page.threads.len(), 5);
+            assert!(!page.detail_bounds.has_more_threads);
+            assert!(page.detail_bounds.next_history_cursor.is_none());
+        }
+        for item in &page.threads {
+            seen_exec_ids.push(item.thread.id.clone());
+        }
+        cursor = page.detail_bounds.next_history_cursor;
+    }
+    seen_exec_ids.sort();
+    seen_exec_ids.dedup();
+    assert_eq!(seen_exec_ids.len(), 25);
+
+    // Omitting thread_kind preserves mixed terminal thread history compatibility.
+    let mixed = runtime
+        .scheduler_snapshot(
+            &context_id,
+            SchedulerQuery {
+                include_job_details: false,
+                include_terminal: true,
+                history_only: true,
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(mixed.threads.len(), 10);
+    assert!(mixed
+        .threads
+        .iter()
+        .all(|item| item.thread.kind == crate::memory::ThreadKind::DialogueTurn));
+}

@@ -29,6 +29,8 @@ pub struct SchedulerQuery {
     pub schedule_cursor: Option<String>,
     /// A continuation owns one directory, not new heads of its siblings.
     pub collection: Option<crate::memory::activity_page::ActivityCollection>,
+    #[serde(default)]
+    pub thread_kind: Option<crate::memory::ThreadKind>,
     #[serde(default = "default_scheduler_limit")]
     pub limit: usize,
 }
@@ -51,6 +53,7 @@ impl Default for SchedulerQuery {
             objective_cursor: None,
             schedule_cursor: None,
             collection: None,
+            thread_kind: None,
             limit: default_scheduler_limit(),
         }
     }

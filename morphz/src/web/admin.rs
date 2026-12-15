@@ -927,6 +927,7 @@ pub(super) async fn handle_get_scheduler_snapshot(
                 include_terminal: query.include_terminal,
                 history_only: query.history_only,
                 history_cursor: query.history_cursor,
+                thread_kind: query.thread_kind,
                 limit: query.limit.unwrap_or(200),
             },
         )

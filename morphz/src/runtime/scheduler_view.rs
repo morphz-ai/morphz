@@ -775,6 +775,7 @@ impl MorphzRuntime {
                     query.history_cursor,
                     limit,
                     !query.include_job_details,
+                    query.thread_kind,
                 )
                 .await?;
             has_more_history = history.has_more;

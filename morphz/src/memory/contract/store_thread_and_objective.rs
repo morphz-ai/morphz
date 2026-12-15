@@ -997,6 +997,7 @@ pub trait ThreadStore: Send + Sync {
         _cursor: Option<String>,
         _limit: usize,
         _metadata_only: bool,
+        _kind: Option<ThreadKind>,
     ) -> Result<
         crate::memory::directory::CursorPage<ThreadRecord>,
         Box<dyn std::error::Error + Send + Sync>,

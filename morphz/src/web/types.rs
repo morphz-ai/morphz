@@ -812,6 +812,7 @@ pub(super) struct SchedulerSnapshotHttpQuery {
     pub(super) objective_cursor: Option<String>,
     pub(super) schedule_cursor: Option<String>,
     pub(super) collection: Option<crate::memory::activity_page::ActivityCollection>,
+    pub(super) thread_kind: Option<crate::memory::ThreadKind>,
 }
 
 #[derive(Default, serde::Deserialize)]

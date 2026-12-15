@@ -71,6 +71,7 @@ pub(crate) async fn sqlite(pool: &sqlx::SqlitePool) -> Result<(), Error> {
         "CREATE INDEX IF NOT EXISTS idx_inspection_schedule ON schedules(thread_id,created_at DESC,id DESC)",
         "CREATE INDEX IF NOT EXISTS idx_inspection_job_approval ON approval_requests(job_id,created_at DESC,id DESC)",
         "CREATE INDEX IF NOT EXISTS idx_terminal_thread_page ON threads(context_id,updated_at DESC,id) WHERE status IN ('completed','failed','cancelled')",
+        "CREATE INDEX IF NOT EXISTS idx_terminal_thread_kind_page ON threads(context_id,kind,updated_at DESC,id) WHERE status IN ('completed','failed','cancelled')",
         "CREATE INDEX IF NOT EXISTS idx_transfer_thread_recovery ON threads(executor_kind,id) WHERE status='open'",
         "CREATE INDEX IF NOT EXISTS idx_transfer_activation_recovery ON thread_activations(id,root_turn_id) WHERE status IN ('queued','running')",
 
@@ -135,6 +136,7 @@ pub(crate) async fn postgres(pool: &sqlx::PgPool) -> Result<(), Error> {
         "CREATE INDEX IF NOT EXISTS idx_inspection_schedule ON schedules(thread_id,created_at DESC,id DESC)",
         "CREATE INDEX IF NOT EXISTS idx_inspection_job_approval ON approval_requests(job_id,created_at DESC,id DESC)",
         "CREATE INDEX IF NOT EXISTS idx_terminal_thread_page ON threads(context_id,updated_at DESC,id) WHERE status IN ('completed','failed','cancelled')",
+        "CREATE INDEX IF NOT EXISTS idx_terminal_thread_kind_page ON threads(context_id,kind,updated_at DESC,id) WHERE status IN ('completed','failed','cancelled')",
         "CREATE INDEX IF NOT EXISTS idx_transfer_thread_recovery ON threads(executor_kind,id) WHERE status='open'",
         "CREATE INDEX IF NOT EXISTS idx_transfer_activation_recovery ON thread_activations(id,root_turn_id) WHERE status IN ('queued','running')",
 

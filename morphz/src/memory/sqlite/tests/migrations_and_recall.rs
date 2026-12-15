@@ -3135,6 +3135,266 @@ async fn bounded_scheduler_history_queries_use_context_updated_indexes() {
             "bounded history must not sort the complete Context: {plan}"
         );
     }
+    let kind_cursor = crate::memory::directory::DirectoryCursor {
+        sort_at: "2026-11-01T00:00:00.000Z".to_string(),
+        id: "thread-000".to_string(),
+    }
+    .encode();
+    for (with_cursor, cursor) in [(false, None::<String>), (true, Some(kind_cursor))] {
+        use sqlx::Execute;
+        let mut query = crate::memory::directory::terminal_thread_query!(
+            sqlx::Sqlite,
+            "ctx",
+            cursor,
+            50usize,
+            false,
+            Some(crate::memory::ThreadKind::Execution)
+        )
+        .unwrap();
+        let mut built = query.build();
+        let args = built.take_arguments().unwrap().unwrap();
+        let plan = sqlx::query_with(&format!("EXPLAIN QUERY PLAN {}", built.sql()), args)
+            .fetch_all(&store.pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            plan.contains("idx_terminal_thread_kind_page"),
+            "expected idx_terminal_thread_kind_page in plan: {plan}"
+        );
+        assert!(
+            !plan.contains("SCAN source"),
+            "unexpected table scan for kind history query: {plan}"
+        );
+        if !with_cursor {
+            assert!(
+                !plan.contains("USE TEMP B-TREE"),
+                "head kind history query must not sort the complete Context: {plan}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn event_input_previews_resolves_delegation_task_without_json_leak_or_scan() {
+    let tmp_file = TempSqliteDb::new().unwrap();
+    let store = SqliteStore::new(tmp_file.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let parent_ctx = "ctx-preview-parent";
+    let child_ctx = "ctx-preview-child";
+    let other_ctx = "ctx-preview-other";
+    let other_child_ctx = "ctx-preview-child-other";
+    for (agent_id, root_ctx) in [("agent-preview", parent_ctx), ("agent-other", other_ctx)] {
+        store
+            .create_agent(NewAgent {
+                id: agent_id.to_string(),
+                title: "Preview agent".to_string(),
+                root_context_id: root_ctx.to_string(),
+            })
+            .await
+            .unwrap();
+    }
+    for (ctx_id, agent_id) in [
+        (parent_ctx, "agent-preview"),
+        (child_ctx, "agent-preview"),
+        (other_ctx, "agent-other"),
+        (other_child_ctx, "agent-other"),
+    ] {
+        store
+            .create_context(NewCognitiveContext {
+                id: ctx_id.to_string(),
+                agent_id: agent_id.to_string(),
+                title: ctx_id.to_string(),
+            })
+            .await
+            .unwrap();
+    }
+    for (sess_id, ctx_id, agent_id, mount_kind) in [
+        ("sess-parent", parent_ctx, "agent-preview", SessionMountKind::ExistingContext),
+        ("sess-child", child_ctx, "agent-preview", SessionMountKind::DelegationProjection),
+        ("sess-other", other_ctx, "agent-other", SessionMountKind::ExistingContext),
+        ("sess-child-other", other_child_ctx, "agent-other", SessionMountKind::DelegationProjection),
+    ] {
+        store
+            .create_session(NewSession {
+                id: sess_id.to_string(),
+                agent_id: agent_id.to_string(),
+                context_id: ctx_id.to_string(),
+                parent_session_id: None,
+                title: sess_id.to_string(),
+                mount_kind,
+            })
+            .await
+            .unwrap();
+    }
+    store
+        .create_delegation(NewDelegation {
+            id: "del-match".to_string(),
+            agent_id: "agent-preview".to_string(),
+            parent_context_id: parent_ctx.to_string(),
+            parent_session_id: "sess-parent".to_string(),
+            child_context_id: child_ctx.to_string(),
+            child_session_id: "sess-child".to_string(),
+            initiating_principal_id: None,
+            task: "核对古籍引文与唐代制度史证".to_string(),
+            success_when: None,
+            context_scope: "isolated".to_string(),
+        })
+        .await
+        .unwrap();
+    store
+        .create_delegation(NewDelegation {
+            id: "del-other-ctx".to_string(),
+            agent_id: "agent-other".to_string(),
+            parent_context_id: other_ctx.to_string(),
+            parent_session_id: "sess-other".to_string(),
+            child_context_id: other_child_ctx.to_string(),
+            child_session_id: "sess-child-other".to_string(),
+            initiating_principal_id: None,
+            task: "跨上下文不应泄漏的任务".to_string(),
+            success_when: None,
+            context_scope: "isolated".to_string(),
+        })
+        .await
+        .unwrap();
+
+    for event in [
+        Event::new(
+            "delegation_result_match".to_string(),
+            "Sub-Agent".to_string(),
+            crate::event::TYPE_TOOL_OUTPUT.to_string(),
+            "chat/tool_output".to_string(),
+            [
+                ("context_id".to_string(), serde_json::json!(parent_ctx)),
+                ("session_id".to_string(), serde_json::json!("sess-parent")),
+                ("delegation_id".to_string(), serde_json::json!("del-match")),
+                (
+                    "text".to_string(),
+                    serde_json::json!(r#"{"delegation_id":"del-match","status":"completed"}"#),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        Event::new(
+            "delegation_failed_missing_or_other".to_string(),
+            "System-Delegation".to_string(),
+            crate::event::TYPE_TOOL_OUTPUT.to_string(),
+            "chat/tool_output".to_string(),
+            [
+                ("context_id".to_string(), serde_json::json!(parent_ctx)),
+                ("session_id".to_string(), serde_json::json!("sess-parent")),
+                ("delegation_id".to_string(), serde_json::json!("del-other-ctx")),
+                (
+                    "text".to_string(),
+                    serde_json::json!(r#"{"delegation_id":"del-other-ctx","status":"failed"}"#),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        Event::new(
+            "plain_user_msg".to_string(),
+            "Human".to_string(),
+            crate::event::TYPE_USER_MESSAGE.to_string(),
+            "chat/user_message".to_string(),
+            [
+                ("context_id".to_string(), serde_json::json!(parent_ctx)),
+                ("session_id".to_string(), serde_json::json!("sess-parent")),
+                ("text".to_string(), serde_json::json!("普通消息正文")),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        Event::new(
+            "plain_tool_output".to_string(),
+            "Tool".to_string(),
+            crate::event::TYPE_TOOL_OUTPUT.to_string(),
+            "chat/tool_output".to_string(),
+            [
+                ("context_id".to_string(), serde_json::json!(parent_ctx)),
+                ("session_id".to_string(), serde_json::json!("sess-parent")),
+                ("text".to_string(), serde_json::json!("普通工具输出")),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+    ] {
+        store.append(event).await.unwrap();
+    }
+
+    let previews: std::collections::HashMap<String, String> = store
+        .event_input_previews(
+            parent_ctx,
+            &[
+                "delegation_result_match".to_string(),
+                "delegation_failed_missing_or_other".to_string(),
+                "plain_user_msg".to_string(),
+                "plain_tool_output".to_string(),
+            ],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(
+        previews.get("delegation_result_match").map(String::as_str),
+        Some("核对古籍引文与唐代制度史证")
+    );
+    assert!(
+        !previews.contains_key("delegation_failed_missing_or_other"),
+        "missing/cross-context delegation must not fall back to raw JSON or leak cross-context task: {previews:?}"
+    );
+    assert_eq!(
+        previews.get("plain_user_msg").map(String::as_str),
+        Some("普通消息正文")
+    );
+    assert_eq!(
+        previews.get("plain_tool_output").map(String::as_str),
+        Some("普通工具输出")
+    );
+
+    let plan_rows = sqlx::query(
+        r#"EXPLAIN QUERY PLAN
+           SELECT e.id, substr(
+             CASE
+               WHEN json_type(e.payload,'$.intent')='text' THEN json_extract(e.payload,'$.intent')
+               WHEN json_type(e.payload,'$.task')='text' THEN json_extract(e.payload,'$.task')
+               WHEN e.topic='chat/tool_output' AND json_type(e.payload,'$.delegation_id')='text' THEN d.task
+               WHEN json_type(e.payload,'$.text')='text' THEN json_extract(e.payload,'$.text')
+             END, 1, 1000
+           ) AS preview
+           FROM events e
+           LEFT JOIN delegations d
+             ON e.topic='chat/tool_output'
+             AND json_type(e.payload,'$.delegation_id')='text'
+             AND d.id=json_extract(e.payload,'$.delegation_id')
+             AND d.parent_context_id=?
+           WHERE e.id IN (?)
+             AND (e.context_id=? OR (e.context_id IS NULL AND json_extract(e.payload,'$.context_id')=?))"#,
+    )
+    .bind(parent_ctx)
+    .bind("delegation_result_match")
+    .bind(parent_ctx)
+    .bind(parent_ctx)
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let plan = plan_rows
+        .iter()
+        .map(|row| row.get::<String, _>("detail"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(plan.contains("sqlite_autoindex_events_1"), "expected PK lookup on events: {plan}");
+    assert!(
+        plan.contains("sqlite_autoindex_delegations_1"),
+        "expected PK lookup on delegations: {plan}"
+    );
+    assert!(!plan.contains("SCAN"), "unexpected table scan in preview query: {plan}");
 }
 
 #[tokio::test]

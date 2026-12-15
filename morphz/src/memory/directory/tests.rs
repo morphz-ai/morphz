@@ -605,8 +605,20 @@ macro_rules! plan_cases {
                 crate::memory::directory::terminal_thread_query!(
                     $db,
                     "dir-a",
-                    Some(cursor),
+                    Some(cursor.clone()),
                     7usize
+                )
+                .unwrap(),
+            ),
+            (
+                "deep terminal Execution Thread continuation",
+                crate::memory::directory::terminal_thread_query!(
+                    $db,
+                    "dir-a",
+                    Some(cursor),
+                    7usize,
+                    false,
+                    Some(crate::memory::ThreadKind::Execution)
                 )
                 .unwrap(),
             ),

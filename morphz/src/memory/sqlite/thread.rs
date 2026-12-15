@@ -330,7 +330,9 @@ impl ThreadStore for SqliteStore {
              OR EXISTS(SELECT 1 FROM thread_signals s WHERE s.thread_id=t.id AND s.status='pending')) AS runnable,
             (EXISTS(SELECT 1 FROM scheduler_dependencies d WHERE d.owner_kind='thread' AND d.owner_id=t.id AND d.owner_generation=t.generation AND d.required=TRUE AND d.status='pending')
              OR EXISTS(SELECT 1 FROM execution_jobs j WHERE j.thread_id=t.id AND j.status='waiting_approval')
-             OR EXISTS(SELECT 1 FROM schedules s WHERE s.thread_id=t.id AND s.status IN ('queued','paused'))) AS waiting,
+             OR EXISTS(SELECT 1 FROM schedules s WHERE s.thread_id=t.id AND s.status IN ('queued','paused'))
+             OR EXISTS(SELECT 1 FROM thread_groups g WHERE g.supervisor_kind='thread' AND g.supervisor_id=t.id AND g.status='open' AND g.context_id=t.context_id AND g.session_id=t.session_id AND g.generation=t.generation)
+             OR EXISTS(SELECT 1 FROM runtime_timers rt WHERE rt.id='thread-wait:'||t.id AND rt.kind='thread_wait' AND rt.owner_id=t.id AND rt.status='pending' AND rt.due_at IS NOT NULL AND COALESCE(json_extract(rt.payload_json,'$.context_id'),'')=t.context_id AND COALESCE(json_extract(rt.payload_json,'$.session_id'),'')=t.session_id AND (json_extract(rt.payload_json,'$.thread_generation') IS NULL OR CAST(json_extract(rt.payload_json,'$.thread_generation') AS INTEGER)=t.generation))) AS waiting,
             (SELECT COUNT(*) FROM execution_jobs j WHERE j.context_id=t.context_id AND j.thread_id=t.id) AS job_count, "#,
         );
         query
@@ -813,6 +815,7 @@ impl ThreadStore for SqliteStore {
         cursor: Option<String>,
         limit: usize,
         metadata_only: bool,
+        kind: Option<ThreadKind>,
     ) -> Result<
         crate::memory::directory::CursorPage<ThreadRecord>,
         Box<dyn std::error::Error + Send + Sync>,
@@ -824,7 +827,8 @@ impl ThreadStore for SqliteStore {
             context_id,
             cursor,
             limit,
-            metadata_only
+            metadata_only,
+            kind
         )?;
         let rows = query.build().fetch_all(&self.pool).await?;
         let has_more = rows.len() > limit;

@@ -3942,3 +3942,235 @@ async fn agent_bootstrap_mounts_and_delegations_are_persistent_and_auditable() {
         DelegationStatus::Completed
     );
 }
+
+#[tokio::test]
+async fn thread_wait_heads_and_flags_cover_owned_thread_groups_and_wait_timers() {
+    let tmp_file = TempSqliteDb::new().unwrap();
+    let store = SqliteStore::new(tmp_file.path().to_str().unwrap())
+        .await
+        .unwrap();
+    for (ctx, sess, tid) in [
+        ("wait-ctx-a", "wait-sess-a", "wait-thread-a"),
+        ("wait-ctx-a", "wait-sess-a", "wait-thread-timer"),
+        ("wait-ctx-b", "wait-sess-b", "wait-thread-b"),
+    ] {
+        if ctx == "wait-ctx-a" && tid != "wait-thread-a" {
+            // context/session already created for wait-ctx-a
+        } else {
+            store
+                .create_test_context(NewCognitiveContext {
+                    id: ctx.to_string(),
+                    agent_id: "wait-agent".to_string(),
+                    title: "Wait test".to_string(),
+                })
+                .await
+                .unwrap();
+            store
+                .create_session(NewSession {
+                    id: sess.to_string(),
+                    agent_id: "wait-agent".to_string(),
+                    context_id: ctx.to_string(),
+                    parent_session_id: None,
+                    title: "Wait test".to_string(),
+                    mount_kind: SessionMountKind::ExistingContext,
+                })
+                .await
+                .unwrap();
+        }
+        store
+            .ensure_thread(NewThread {
+                response_annotations: crate::response_annotations::Protocol::On,
+                model_alias: None,
+                reasoning_effort: None,
+                id: tid.to_string(),
+                agent_id: "wait-agent".to_string(),
+                context_id: ctx.to_string(),
+                session_id: sess.to_string(),
+                initiating_principal_id: None,
+                root_turn_id: format!("root-{tid}"),
+                kind: ThreadKind::Execution,
+                executor_kind: "self".to_string(),
+                executor_id: None,
+                target_id: None,
+                supervision: ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+    }
+
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+    let due_a = "2026-12-20T09:00:00Z";
+    let due_timer = "2026-12-20T09:05:00Z";
+
+    // Case 1: open thread_group owned by wait-thread-a + pending thread-wait fallback timer.
+    // Specific thread_group reason must win without leaking fallback "timer".
+    sqlx::query(
+        r#"INSERT INTO thread_groups
+           (id, revision, context_id, session_id, supervisor_kind, supervisor_id,
+            generation, policy, required_count, terminal_count, successful_count,
+            status, completion_contract_json, terminal_summary_json, created_at, updated_at)
+           VALUES ('wait-group-a', 1, 'wait-ctx-a', 'wait-sess-a', 'thread', 'wait-thread-a',
+                   1, 'all', 1, 0, 0, 'open', '{}', '{}', ?, ?)"#,
+    )
+    .bind(&now)
+    .bind(&now)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO runtime_timers
+           (id, generation, kind, owner_id, due_at, status, payload_json, created_at, updated_at)
+           VALUES ('thread-wait:wait-thread-a', 1, 'thread_wait', 'wait-thread-a', ?, 'pending',
+                   '{"context_id":"wait-ctx-a","session_id":"wait-sess-a","thread_generation":1}', ?, ?)"#,
+    )
+    .bind(due_a)
+    .bind(&now)
+    .bind(&now)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    // Case 2: only pending thread-wait fallback timer on wait-thread-timer.
+    sqlx::query(
+        r#"INSERT INTO runtime_timers
+           (id, generation, kind, owner_id, due_at, status, payload_json, created_at, updated_at)
+           VALUES ('thread-wait:wait-thread-timer', 2, 'thread_wait', 'wait-thread-timer', ?, 'pending',
+                   '{"context_id":"wait-ctx-a","session_id":"wait-sess-a","thread_generation":1}', ?, ?)"#,
+    )
+    .bind(due_timer)
+    .bind(&now)
+    .bind(&now)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    // Case 3: stale-generation thread_group & wrong-context/cancelled timer on wait-thread-b must not report waiting.
+    sqlx::query(
+        r#"INSERT INTO thread_groups
+           (id, revision, context_id, session_id, supervisor_kind, supervisor_id,
+            generation, policy, required_count, terminal_count, successful_count,
+            status, completion_contract_json, terminal_summary_json, created_at, updated_at)
+           VALUES ('wait-group-b-stale', 1, 'wait-ctx-b', 'wait-sess-b', 'thread', 'wait-thread-b',
+                   2, 'all', 1, 0, 0, 'open', '{}', '{}', ?, ?)"#,
+    )
+    .bind(&now)
+    .bind(&now)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO runtime_timers
+           (id, generation, kind, owner_id, due_at, status, payload_json, created_at, updated_at)
+           VALUES ('thread-wait:wait-thread-b', 3, 'thread_wait', 'wait-thread-b', ?, 'pending',
+                   '{"context_id":"wait-ctx-other","session_id":"wait-sess-b","thread_generation":1}', ?, ?)"#,
+    )
+    .bind(due_timer)
+    .bind(&now)
+    .bind(&now)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    let flags_a = store
+        .thread_activity_flags(
+            "wait-ctx-a",
+            &["wait-thread-a".to_string(), "wait-thread-timer".to_string()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(flags_a.len(), 2);
+    assert!(flags_a.iter().all(|flag| flag.waiting));
+
+    let heads_a = store
+        .thread_wait_heads(
+            "wait-ctx-a",
+            &[
+                ("wait-thread-a".to_string(), 1, 1),
+                ("wait-thread-timer".to_string(), 1, 1),
+            ],
+        )
+        .await
+        .unwrap();
+    let head_group = heads_a
+        .iter()
+        .find(|h| h.thread_id == "wait-thread-a")
+        .unwrap();
+    assert_eq!(head_group.kinds, vec!["thread_group"]);
+    assert_eq!(head_group.until, None);
+
+    let head_timer = heads_a
+        .iter()
+        .find(|h| h.thread_id == "wait-thread-timer")
+        .unwrap();
+    assert_eq!(head_timer.kinds, vec!["timer"]);
+    assert_eq!(head_timer.until.as_deref(), Some(due_timer));
+
+    // Once wait-group-a settles to 'satisfied', only pending fallback timer applies (if still pending),
+    // and once timer is cancelled, neither reports waiting or kinds.
+    sqlx::query("UPDATE thread_groups SET status = 'satisfied' WHERE id = 'wait-group-a'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE runtime_timers SET status = 'cancelled' WHERE id = 'thread-wait:wait-thread-a'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    let settled_flags = store
+        .thread_activity_flags("wait-ctx-a", &["wait-thread-a".to_string()])
+        .await
+        .unwrap();
+    assert!(!settled_flags[0].waiting);
+    let settled_heads = store
+        .thread_wait_heads("wait-ctx-a", &[("wait-thread-a".to_string(), 1, 1)])
+        .await
+        .unwrap();
+    assert!(settled_heads[0].kinds.is_empty());
+    assert_eq!(settled_heads[0].until, None);
+
+    let flags_b = store
+        .thread_activity_flags("wait-ctx-b", &["wait-thread-b".to_string()])
+        .await
+        .unwrap();
+    assert!(!flags_b[0].waiting);
+    let heads_b = store
+        .thread_wait_heads("wait-ctx-b", &[("wait-thread-b".to_string(), 1, 1)])
+        .await
+        .unwrap();
+    assert!(heads_b[0].kinds.is_empty());
+}
+
+#[tokio::test]
+async fn thread_wait_heads_uses_indexes_for_thread_groups_and_runtime_timers() {
+    let tmp_file = TempSqliteDb::new().unwrap();
+    let store = SqliteStore::new(tmp_file.path().to_str().unwrap())
+        .await
+        .unwrap();
+
+    for (branch_sql, expected_idx) in [
+        (
+            "EXPLAIN QUERY PLAN SELECT 1 FROM threads t WHERE t.context_id='plan-ctx' AND t.id='thread-plan' AND t.generation=1 AND t.revision=1 AND t.status='open' AND t.control_state='active' AND EXISTS(SELECT 1 FROM thread_groups g WHERE g.supervisor_kind='thread' AND g.supervisor_id=t.id AND g.status='open' AND g.context_id=t.context_id AND g.session_id=t.session_id AND g.generation=t.generation)",
+            "idx_thread_groups_supervisor",
+        ),
+        (
+            "EXPLAIN QUERY PLAN SELECT t.id,(SELECT rt.due_at FROM runtime_timers rt WHERE rt.id='thread-wait:'||t.id AND rt.kind='thread_wait' AND rt.owner_id=t.id AND rt.status='pending' AND rt.due_at IS NOT NULL AND COALESCE(json_extract(rt.payload_json,'$.context_id'),'')=t.context_id AND COALESCE(json_extract(rt.payload_json,'$.session_id'),'')=t.session_id AND (json_extract(rt.payload_json,'$.thread_generation') IS NULL OR CAST(json_extract(rt.payload_json,'$.thread_generation') AS INTEGER)=t.generation) LIMIT 1) FROM threads t WHERE t.context_id='plan-ctx' AND t.id='thread-plan' AND t.generation=1 AND t.revision=1 AND t.status='open' AND t.control_state='active' AND EXISTS(SELECT 1 FROM runtime_timers rt WHERE rt.id='thread-wait:'||t.id AND rt.kind='thread_wait' AND rt.owner_id=t.id AND rt.status='pending' AND rt.due_at IS NOT NULL AND COALESCE(json_extract(rt.payload_json,'$.context_id'),'')=t.context_id AND COALESCE(json_extract(rt.payload_json,'$.session_id'),'')=t.session_id AND (json_extract(rt.payload_json,'$.thread_generation') IS NULL OR CAST(json_extract(rt.payload_json,'$.thread_generation') AS INTEGER)=t.generation))",
+            "sqlite_autoindex_runtime_timers_1",
+        ),
+    ] {
+        let details = sqlx::query(branch_sql)
+            .fetch_all(&store.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>();
+        assert!(
+            details.iter().any(|d| d.contains(expected_idx)),
+            "expected {expected_idx} in {details:?}"
+        );
+        assert!(
+            details.iter().all(|d| !d.starts_with("SCAN ")),
+            "wait head branch must not table-scan: {details:?}"
+        );
+    }
+}

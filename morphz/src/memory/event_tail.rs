@@ -50,10 +50,20 @@ macro_rules! input_previews {
   if ids.len()>200 || ids.iter().any(|id:&String|id.is_empty()||id.len()>512) {return Err("invalid Event preview points".into());}
   let mut result=Vec::new();
   for chunk in ids.chunks(50) {
-   let extract=if $postgres {"CASE WHEN jsonb_typeof(payload->'intent')='string' THEN payload->>'intent' WHEN jsonb_typeof(payload->'task')='string' THEN payload->>'task' WHEN jsonb_typeof(payload->'text')='string' THEN payload->>'text' END"}else{"CASE WHEN json_type(payload,'$.intent')='text' THEN json_extract(payload,'$.intent') WHEN json_type(payload,'$.task')='text' THEN json_extract(payload,'$.task') WHEN json_type(payload,'$.text')='text' THEN json_extract(payload,'$.text') END"};
-   let mut q=sqlx::QueryBuilder::<$db>::new("SELECT id,substr(");q.push(extract).push(",1,1000) AS preview FROM events WHERE id IN (");
+   let delegation_cond=if $postgres {"e.topic='chat/tool_output' AND jsonb_typeof(e.payload->'delegation_id')='string'"}else{"e.topic='chat/tool_output' AND json_type(e.payload,'$.delegation_id')='text'"};
+   let extract=if $postgres {"CASE WHEN jsonb_typeof(e.payload->'intent')='string' THEN e.payload->>'intent' WHEN jsonb_typeof(e.payload->'task')='string' THEN e.payload->>'task' WHEN e.topic='chat/tool_output' AND jsonb_typeof(e.payload->'delegation_id')='string' THEN d.task WHEN jsonb_typeof(e.payload->'text')='string' THEN e.payload->>'text' END"}else{"CASE WHEN json_type(e.payload,'$.intent')='text' THEN json_extract(e.payload,'$.intent') WHEN json_type(e.payload,'$.task')='text' THEN json_extract(e.payload,'$.task') WHEN e.topic='chat/tool_output' AND json_type(e.payload,'$.delegation_id')='text' THEN d.task WHEN json_type(e.payload,'$.text')='text' THEN json_extract(e.payload,'$.text') END"};
+   let join_id=if $postgres {"d.id=e.payload->>'delegation_id'"}else{"d.id=json_extract(e.payload,'$.delegation_id')"};
+   let mut q=sqlx::QueryBuilder::<$db>::new("SELECT e.id,substr(");
+   q.push(extract)
+    .push(",1,1000) AS preview FROM events e LEFT JOIN delegations d ON ")
+    .push(delegation_cond)
+    .push(" AND ")
+    .push(join_id)
+    .push(" AND d.parent_context_id=")
+    .push_bind(context.to_owned())
+    .push(" WHERE e.id IN (");
    {let mut values=q.separated(",");for id in chunk {values.push_bind(id.clone());}}
-   q.push(") AND (context_id=").push_bind(context.to_owned()).push(" OR (context_id IS NULL AND ").push(if $postgres {"payload->>'context_id'"}else{"json_extract(payload,'$.context_id')"}).push("=").push_bind(context.to_owned()).push("))");
+   q.push(") AND (e.context_id=").push_bind(context.to_owned()).push(" OR (e.context_id IS NULL AND ").push(if $postgres {"e.payload->>'context_id'"}else{"json_extract(e.payload,'$.context_id')"}).push("=").push_bind(context.to_owned()).push("))");
    for row in q.build().fetch_all($pool).await? {if let Some(text)=sqlx::Row::get::<Option<String>,_>(&row,"preview") {result.push((sqlx::Row::get::<String,_>(&row,"id"),text));}}
   }Ok(result)
  }};
