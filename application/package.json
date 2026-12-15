@@ -4,6 +4,9 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
+  "bin": {
+    "morphz": "./bin/morphz.mjs"
+  },
   "description": "Object-centered workspace for human and agent collaboration",
   "engines": {
     "node": ">=24.13.0"
@@ -29,6 +32,7 @@
     "clsx": "^2.1.1",
     "force-graph": "^1.52.1",
     "hast-util-to-html": "9.0.5",
+    "katex": "^0.19.1",
     "linkify-it": "6.1.0",
     "lucide-react": "1.42.0",
     "mammoth": "1.12.3",
@@ -42,8 +46,10 @@
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "react-markdown": "10.1.0",
+    "rehype-katex": "^7.0.1",
     "remark-cjk-friendly": "2.3.1",
     "remark-gfm": "4.0.1",
+    "remark-math": "^6.0.0",
     "remark-parse": "11.0.0",
     "sanitize-html": "2.18.1",
     "sharp": "0.35.5",
@@ -83,6 +89,7 @@
     "dev:web": "vite --host 127.0.0.1",
     "dev:server": "tsx apps/service/src/main.ts",
     "dev:center": "tsx scripts/development-center.ts",
+    "cli": "tsx apps/cli/src/main.ts",
     "build": "npm run typecheck && vite build && tsc -p tsconfig.server.json && node scripts/prune-server-build.mjs",
     "typecheck": "tsc --noEmit",
     "storage:schemas": "node scripts/generate-storage-schemas.mjs",

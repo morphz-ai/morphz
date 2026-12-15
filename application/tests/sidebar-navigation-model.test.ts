@@ -11,6 +11,7 @@ import type {
   CognitiveApplicationMetadata,
 } from "../apps/web/src/application-presentation.js";
 import {
+  COLLABORATORS_SIDEBAR_KEY,
   CONTENT_SIDEBAR_KEY,
   DEFAULT_SIDEBAR_APPLICATION_KEYS,
   DIALOGUE_SIDEBAR_KEY,
@@ -233,6 +234,16 @@ test("projects expands by default while dialogue and other apps default collapse
   });
   assert.equal(sidebarCapabilityForKey(INBOX_SIDEBAR_KEY), undefined);
   assert.equal(sidebarCapabilityForKey(CONTENT_SIDEBAR_KEY), undefined);
+  assert.equal(isSidebarAppExpanded(undefined, COLLABORATORS_SIDEBAR_KEY), true);
+  assert.deepEqual(sidebarCapabilityForKey(COLLABORATORS_SIDEBAR_KEY), {
+    expandable: true,
+    maxDepth: 2,
+    primaryAction: {
+      id: "add-collaborator",
+      label: "添加伙伴",
+      icon: "plus",
+    },
+  });
 
   const collapsedProjects = toggleSidebarAppExpanded(undefined, PROJECTS_SIDEBAR_KEY);
   assert.equal(

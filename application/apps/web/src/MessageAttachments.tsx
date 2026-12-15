@@ -57,11 +57,26 @@ export type ComposerFileDrop = {
     upload?(): Promise<void>;
   }[];
   localSource: "browser" | "desktop";
+  isTransientLocalFile?: (file: File) => boolean;
   addLocal?: (files: File[], directories: DataTransferItem[]) => Promise<void>;
   acceptsDirectories?: boolean;
   selectBrowserWorkspace?: () => void;
   mountBrowserDirectory?: () => Promise<void>;
 };
+
+export function partitionLocalDropFiles(
+  files: readonly File[],
+  isTransient?: (file: File) => boolean,
+): { persistent: File[]; transient: File[] } {
+  if (!isTransient) return { persistent: [...files], transient: [] };
+  const persistent: File[] = [];
+  const transient: File[] = [];
+  for (const file of files) {
+    if (isTransient(file)) transient.push(file);
+    else persistent.push(file);
+  }
+  return { persistent, transient };
+}
 
 /** Resources belong to the draft, not the content catalogue. */
 export function MessageAttachments({
@@ -163,13 +178,30 @@ export function MessageAttachments({
     const added: InputAttachment[] = [];
     const errors: string[] = [];
     try {
+      let filesToUpload: readonly File[] = files;
+      let localAfterUpload:
+        | { files: File[]; directories: DataTransferItem[] }
+        | null = null;
       if (destination === "local") {
         if (!fileDrop?.addLocal) throw new Error("当前无法添加本地文件。");
-        await fileDrop.addLocal(files, directories);
-        return;
+        const { persistent, transient } = partitionLocalDropFiles(
+          files,
+          fileDrop.isTransientLocalFile,
+        );
+        if (!transient.length) {
+          await fileDrop.addLocal(files, directories);
+          return;
+        }
+        // System temporary drops (e.g. macOS screencaptureui) live under
+        // TCC-protected / short-lived TemporaryItems and cannot be read later
+        // by agent tools, so immediately persist them as message attachments.
+        filesToUpload = transient;
+        if (persistent.length || directories.length) {
+          localAfterUpload = { files: persistent, directories };
+        }
       }
       const generation = client.boot?.csrfToken;
-      for (const value of files) {
+      for (const value of filesToUpload) {
         try {
           const sizeIssue = messageAttachmentSizeIssue(value);
           if (sizeIssue) throw new Error(sizeIssue);
@@ -183,6 +215,12 @@ export function MessageAttachments({
             `${value.name}：${error instanceof Error ? error.message : "添加失败，请重试。"}`,
           );
         }
+      }
+      if (localAfterUpload && fileDrop?.addLocal) {
+        await fileDrop.addLocal(
+          localAfterUpload.files,
+          localAfterUpload.directories,
+        );
       }
     } catch (error) {
       errors.push(

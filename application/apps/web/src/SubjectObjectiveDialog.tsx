@@ -19,6 +19,7 @@ import type { ObjectiveControl } from "../../../packages/core/src/objective-cont
 import type { WorkspaceClient } from "./client.js";
 import { applicationCall } from "./application-transport.js";
 import { copyText } from "./clipboard-text.js";
+import { WORKSPACE_TOAST_DURATION_MS } from "./WorkspaceNotice.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import {
   executionActivityScope,
@@ -225,7 +226,10 @@ export function SubjectObjectiveDialog({
   }, [view]);
   useEffect(() => {
     if (!feedback) return;
-    const timer = window.setTimeout(() => setFeedback(""), 2400);
+    const timer = window.setTimeout(
+      () => setFeedback(""),
+      WORKSPACE_TOAST_DURATION_MS,
+    );
     return () => window.clearTimeout(timer);
   }, [feedback]);
   const disabled =

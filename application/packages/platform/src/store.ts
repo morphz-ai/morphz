@@ -1,4 +1,4 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -29,6 +29,7 @@ import {
   terminalApplication,
   monitorApplication,
   cognitionApplication,
+  collaboratorsApplication,
   objectsApplication,
   readerApplication,
   scriptStudioApplication,
@@ -45,6 +46,37 @@ import {
   normalizeWorkRelationReason,
   type WorkRelationKind,
 } from "../../core/src/work-relations.js";
+import {
+  apiTokenCreateInputSchema,
+  collaboratorContextSharingSchema,
+  collaboratorCreateInputSchema,
+  collaboratorInvocationPermissionModeSchema,
+  collaboratorInvocationStatusSchema,
+  collaboratorKindSchema,
+  collaboratorOutboundDriverSchema,
+  collaboratorOutboundPermissionPolicySchema,
+  collaboratorProjectAccessSchema,
+  collaboratorScopeSchema,
+  collaboratorStatusSchema,
+  collaboratorUnfiledDocAccessSchema,
+  collaboratorUnfiledTaskAccessSchema,
+  collaboratorUpdateInputSchema,
+  defaultCollaboratorScopes,
+  defaultOwnerTokenScopes,
+  ownerTokenScopeSchema,
+  type CollaboratorContextSharing,
+  type CollaboratorInvocationPermissionMode,
+  type CollaboratorInvocationStatus,
+  type CollaboratorKind,
+  type CollaboratorOutboundDriver,
+  type CollaboratorOutboundPermissionPolicy,
+  type CollaboratorProjectAccess,
+  type CollaboratorScope,
+  type CollaboratorStatus,
+  type CollaboratorUnfiledDocAccess,
+  type CollaboratorUnfiledTaskAccess,
+  type OwnerTokenScope,
+} from "../../core/src/collaborators.js";
 import {
   parseCognitiveAppApplicationTarget,
   type CognitiveAppApplicationTarget,
@@ -215,6 +247,98 @@ type TeamCredentialBinding = {
   actantId: string;
   credentialHash: string;
 };
+export type CollaboratorGrant = {
+  collaboratorId: string;
+  tenantId: string;
+  ownerPrincipalId: string;
+  principalId: string;
+  actantId: string;
+  conversationId: string;
+  name: string;
+  kind: CollaboratorKind;
+  role: string | null;
+  status: CollaboratorStatus;
+  scopes: CollaboratorScope[];
+  projectAccess: CollaboratorProjectAccess;
+  projectIds: string[];
+  unfiledTaskAccess: CollaboratorUnfiledTaskAccess;
+  unfiledDocAccess: CollaboratorUnfiledDocAccess;
+  contextSharing: CollaboratorContextSharing;
+};
+export type CollaboratorRow = {
+  collaborator_id: string;
+  tenant_id: string;
+  owner_principal_id: string;
+  principal_id: string;
+  actant_id: string;
+  conversation_id: string;
+  name: string;
+  kind: CollaboratorKind;
+  role: string | null;
+  status: CollaboratorStatus;
+  scopes: CollaboratorScope[];
+  project_access: CollaboratorProjectAccess;
+  project_ids: string[];
+  unfiled_task_access: CollaboratorUnfiledTaskAccess;
+  unfiled_doc_access: CollaboratorUnfiledDocAccess;
+  context_sharing: CollaboratorContextSharing;
+  outbound_driver: CollaboratorOutboundDriver | null;
+  outbound_enabled: boolean;
+  outbound_permission_policy: CollaboratorOutboundPermissionPolicy;
+  outbound_allow_background: boolean;
+  outbound_default_cwd: string | null;
+  created_at: string;
+  updated_at: string;
+  revoked_at: string | null;
+};
+export type CollaboratorInvocationRow = {
+  invocation_id: string;
+  tenant_id: string;
+  owner_principal_id: string;
+  collaborator_id: string;
+  conversation_id: string;
+  task_id: string | null;
+  initiated_by_input_id: string | null;
+  driver: CollaboratorOutboundDriver;
+  status: CollaboratorInvocationStatus;
+  prompt: string;
+  cwd: string;
+  permission_mode: CollaboratorInvocationPermissionMode;
+  external_session_id: string | null;
+  resumed_session_id: string | null;
+  output_text: string | null;
+  progress_text: string | null;
+  error_message: string | null;
+  exit_code: number | null;
+  started_at: string;
+  finished_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+export type ApiTokenRow = {
+  token_id: string;
+  tenant_id: string;
+  owner_principal_id: string;
+  collaborator_id: string | null;
+  collaborator_name: string | null;
+  collaborator_kind: CollaboratorKind | null;
+  name: string;
+  token_prefix: string;
+  scopes: OwnerTokenScope[];
+  status: "active" | "revoked" | "expired";
+  expires_at: string | null;
+  last_used_at: string | null;
+  created_at: string;
+  revoked_at: string | null;
+};
+export type AuthenticatedApiToken = {
+  tokenId: string;
+  tokenPrefix: string;
+  tenantId: string;
+  ownerPrincipalId: string;
+  scopes: OwnerTokenScope[];
+  collaborator: CollaboratorGrant | null;
+};
 export type PlatformAuthorityVerifier = {
   /** Resolve a host-only credential to the current authenticated identity.
    * For an Agent, the adapter must resolve the persisted Runtime input or
@@ -224,8 +348,9 @@ export type PlatformAuthorityVerifier = {
     tenantId: string;
     principalId: string;
     actantId: string;
-    kind: "human" | "agent";
+    kind: "human" | "agent" | "collaborator";
     runtimeInputId: string | null;
+    collaborator?: CollaboratorGrant;
     /** For Agent invocations, the persisted input's authenticated Human. */
     initiatingHumanActantId?: string;
     /** A trusted Runtime ingress may bind Agent authority to one input project. */
@@ -313,8 +438,9 @@ type ResolvedActor = {
   tenantId: string;
   principalId: string;
   actantId: string;
-  kind: "human" | "agent" | "provider";
+  kind: "human" | "agent" | "provider" | "collaborator";
   runtimeInputId: string | null;
+  collaborator?: CollaboratorGrant;
   initiatingHumanActantId?: string;
   scopeProjectId?: string;
   runtimeTaskRun?: {
@@ -547,6 +673,7 @@ const builtinViewApps = [
   terminalApplication,
   monitorApplication,
   cognitionApplication,
+  collaboratorsApplication,
   objectsApplication,
   browserApplication,
   readerApplication,
@@ -627,6 +754,7 @@ export type TaskCountSummary = {
 export type TaskListFilter = {
   /** Resolved from the trusted actor, never a caller-supplied principal ID. */
   owner?: "mine" | "human" | "agent" | "all";
+  assigneeId?: string;
   view?: "actionable" | "delegated" | "all";
   execution?:
     | "open"
@@ -1191,6 +1319,8 @@ export class PlatformStore {
       );
     if (actor.scopeProjectId !== undefined)
       requireId(actor.scopeProjectId, "输入项目标识");
+    if (actor.kind === "collaborator" && !actor.collaborator)
+      throw new PlatformStorageError("forbidden", "协作者授权上下文缺失。");
     if (actor.runtimeTaskRun) {
       if (actor.kind !== "agent" || !actor.initiatingHumanActantId)
         throw new PlatformStorageError("forbidden", "事项执行来源身份无效。");
@@ -1219,6 +1349,11 @@ export class PlatformStore {
   private async resolveForegroundHumanDecisionActant(
     actor: ResolvedActor,
   ): Promise<string> {
+    if (actor.kind === "collaborator" || actor.collaborator)
+      throw new PlatformStorageError(
+        "forbidden",
+        "外部协作者不能代替主人验收、完成或决策事项。",
+      );
     if (actor.kind === "human") {
       await this.assertHumanTaskActor(actor);
       return actor.actantId;
@@ -3398,6 +3533,10 @@ export class PlatformStore {
         "d9f8e72d1e8361c0f321d62809a336f46fd02119de085a7b6b62103136479bee";
       const v21SchemaSha256 =
         "5c5aa4f852e4940c2e641d24c4f351d1dbd0ef4f5dcd035a255a257119ce2efb";
+      const v22SchemaSha256 =
+        "aeb02f54e98efd75fbf535e10659e0e46c8f4d4e12e04d3869c61ed8e4023879";
+      const v23SchemaSha256 =
+        "1640f92831e9016488ce209c0070d8e62b3c6dabaf00d53ff93325ad8ecda4d9";
       if (versions.length > 1)
         throw new PlatformStorageError(
           "conflict",
@@ -3439,7 +3578,9 @@ export class PlatformStore {
           version !== 19 &&
           version !== 20 &&
           version !== 21 &&
-          version !== 22
+          version !== 22 &&
+          version !== 23 &&
+          version !== 24
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3481,7 +3622,9 @@ export class PlatformStore {
           (version === 19 && installedHash !== v19SchemaSha256) ||
           (version === 20 && installedHash !== v20SchemaSha256) ||
           (version === 21 && installedHash !== v21SchemaSha256) ||
-          (version === 22 && installedHash !== schemaSha256)
+          (version === 22 && installedHash !== v22SchemaSha256) ||
+          (version === 23 && installedHash !== v23SchemaSha256) ||
+          (version === 24 && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3986,7 +4129,103 @@ export class PlatformStore {
           }
           await q.change(
             "UPDATE platform_schema_version SET version=22,schema_sha256=? WHERE version=21 AND schema_sha256=?",
-            [schemaSha256, v21SchemaSha256],
+            [v22SchemaSha256, v21SchemaSha256],
+          );
+        }
+        if (version < 23) {
+          const begin = platformSchemaSql.indexOf(
+            "-- BEGIN collaborators-and-api-tokens-v23",
+          );
+          const end = platformSchemaSql.indexOf(
+            "-- END collaborators-and-api-tokens-v23",
+            begin,
+          );
+          if (begin < 0 || end < begin)
+            throw new PlatformStorageError(
+              "conflict",
+              "协作者与令牌存储迁移定义不完整。",
+            );
+          await q.exec(platformSchemaSql.slice(begin, end));
+          await q.change(
+            "UPDATE platform_schema_version SET version=23,schema_sha256=? WHERE version=22 AND schema_sha256=?",
+            [v23SchemaSha256, v22SchemaSha256],
+          );
+        }
+        if (version < 24) {
+          const begin = platformSchemaSql.indexOf(
+            "-- BEGIN collaborator-outbound-invocations-v24",
+          );
+          const end = platformSchemaSql.indexOf(
+            "-- END collaborator-outbound-invocations-v24",
+            begin,
+          );
+          if (begin < 0 || end < begin)
+            throw new PlatformStorageError(
+              "conflict",
+              "协作者出站调用存储迁移定义不完整。",
+            );
+          const existingCols =
+            this.backend.kind === "postgres"
+              ? new Set(
+                  (
+                    await q.all<{ name: string }>(
+                      "SELECT column_name AS name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='collaborators'",
+                    )
+                  ).map((row) => row.name),
+                )
+              : new Set(
+                  (
+                    await q.all<{ name: string }>(
+                      "PRAGMA table_info(collaborators)",
+                    )
+                  ).map((row) => row.name),
+                );
+          const alterStatements: Array<[string, string]> = [
+            [
+              "outbound_driver",
+              "ALTER TABLE collaborators ADD COLUMN outbound_driver TEXT CHECK (outbound_driver IS NULL OR outbound_driver IN ('codex','claude-code','agy','gemini-cli','cursor-cli','acp','a2a','custom'))",
+            ],
+            [
+              "outbound_enabled",
+              "ALTER TABLE collaborators ADD COLUMN outbound_enabled INTEGER NOT NULL DEFAULT 1 CHECK (outbound_enabled IN (0, 1))",
+            ],
+            [
+              "outbound_permission_policy",
+              "ALTER TABLE collaborators ADD COLUMN outbound_permission_policy TEXT NOT NULL DEFAULT 'inherit' CHECK (outbound_permission_policy IN ('inherit','readonly','workspace-write'))",
+            ],
+            [
+              "outbound_allow_background",
+              "ALTER TABLE collaborators ADD COLUMN outbound_allow_background INTEGER NOT NULL DEFAULT 0 CHECK (outbound_allow_background IN (0, 1))",
+            ],
+            [
+              "outbound_default_cwd",
+              "ALTER TABLE collaborators ADD COLUMN outbound_default_cwd TEXT",
+            ],
+            [
+              "outbound_config_json",
+              "ALTER TABLE collaborators ADD COLUMN outbound_config_json TEXT",
+            ],
+          ];
+          for (const [colName, ddl] of alterStatements) {
+            if (!existingCols.has(colName)) {
+              await q.exec(ddl);
+            }
+          }
+          await q.exec(platformSchemaSql.slice(begin, end));
+          await q.change(
+            `UPDATE collaborators
+               SET outbound_driver = CASE
+                 WHEN lower(trim(name)) = 'codex' THEN 'codex'
+                 WHEN lower(trim(name)) IN ('claude code', 'claude-code') THEN 'claude-code'
+                 WHEN lower(trim(name)) IN ('antigravity', 'agy') THEN 'agy'
+                 WHEN lower(trim(name)) IN ('gemini cli', 'gemini-cli') THEN 'gemini-cli'
+                 ELSE outbound_driver
+               END
+             WHERE kind = 'agent' AND outbound_driver IS NULL`,
+          );
+          await q.change(
+            "UPDATE platform_schema_version SET version=24,schema_sha256=? WHERE version=23 AND schema_sha256=?",
+            [schemaSha256, v23SchemaSha256],
           );
         }
         try {
@@ -4005,7 +4244,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(22,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(24,?)",
         [schemaSha256],
       );
     });
@@ -4675,6 +4914,11 @@ export class PlatformStore {
         "forbidden",
         "资源提供方不能操作个人应用数据。",
       );
+    if (actor.kind === "collaborator" || actor.collaborator)
+      throw new PlatformStorageError(
+        "forbidden",
+        "外部协作者不能访问主人的个人应用数据。",
+      );
     // A personal app is owned by the initiating Human, not by the project in
     // which the input happened. The trusted Runtime ingress rechecks that
     // input's current project access when resolving the Agent credential.
@@ -5102,9 +5346,27 @@ export class PlatformStore {
     agentPrincipalId: string,
   ) {
     const actor = await this.authorize(access);
-    if (actor.kind !== "human") return false;
     requireId(projectId, "项目标识");
     requireId(agentPrincipalId, "Agent 标识");
+    if (actor.kind === "collaborator" && actor.collaborator) {
+      const grant = actor.collaborator;
+      return this.transaction(
+        async (q) =>
+          !!(await q.all(
+            "SELECT 1 AS allowed FROM projects p JOIN conversations c ON c.tenant_id=p.tenant_id AND c.project_id=p.project_id WHERE p.tenant_id=? AND p.project_id=? AND p.kind='dialogue' AND p.owner_principal_id=? AND p.deleted_at IS NULL AND c.conversation_id=? AND c.archived_at IS NULL AND EXISTS (SELECT 1 FROM project_members m WHERE m.tenant_id=p.tenant_id AND m.project_id=p.project_id AND m.principal_id=?) AND EXISTS (SELECT 1 FROM project_members m WHERE m.tenant_id=p.tenant_id AND m.project_id=p.project_id AND m.principal_id=?)",
+            [
+              actor.tenantId,
+              projectId,
+              grant.ownerPrincipalId,
+              grant.conversationId,
+              grant.ownerPrincipalId,
+              agentPrincipalId,
+            ],
+          ))[0],
+        "read",
+      );
+    }
+    if (actor.kind !== "human") return false;
     return this.transaction(
       async (q) =>
         !!(await q.all(
@@ -6073,6 +6335,11 @@ export class PlatformStore {
     readWatchSource?: TaskWatchSourceReader,
   ): Promise<TaskRunAdmission> {
     const actor = await this.authorize(access);
+    if (actor.kind === "collaborator" || actor.collaborator)
+      throw new PlatformStorageError(
+        "forbidden",
+        "外部协作者不能触发或调度 Agent 后台运行。",
+      );
     requireId(request.commandId, "操作标识");
     requireId(request.taskId, "事项标识");
     const humanActantId =
@@ -8363,6 +8630,13 @@ export class PlatformStore {
       case "reorder-task-selection":
       case "request-task-run":
         return ["tasks"];
+      case "create-collaborator":
+      case "update-collaborator":
+        return ["conversations", "access"];
+      case "revoke-collaborator":
+      case "create-api-token":
+      case "revoke-api-token":
+        return ["access"];
       case "record-content":
       case "refresh-content":
       case "move-content":
@@ -8644,6 +8918,362 @@ export class PlatformStore {
     );
   }
 
+  private collaboratorOf(actor: ResolvedActor): CollaboratorGrant | null {
+    return actor.collaborator ?? null;
+  }
+
+  private assertCollaboratorScope(
+    grant: CollaboratorGrant,
+    scope: CollaboratorScope,
+  ) {
+    if (!grant.scopes.includes(scope))
+      throw new PlatformStorageError("forbidden", `协作者缺少 ${scope} 权限。`);
+  }
+
+  private collaboratorProjectAllowed(
+    grant: CollaboratorGrant,
+    projectId: string,
+  ): boolean {
+    if (grant.projectAccess === "all") return true;
+    if (grant.projectAccess === "selected")
+      return grant.projectIds.includes(projectId);
+    return false;
+  }
+
+  private async assertCollaboratorAgentExecutor(
+    q: Query,
+    actor: ResolvedActor,
+    grant: CollaboratorGrant,
+    executor?: PreparedExecutor,
+  ) {
+    if (actor.kind !== "agent") return;
+    if (!actor.scopeProjectId)
+      throw new PlatformStorageError(
+        "forbidden",
+        "Agent 缺少原始输入的对话空间范围。",
+      );
+    if (
+      executor &&
+      (executor.tenantId !== actor.tenantId || executor.actantId !== actor.actantId)
+    )
+      throw new PlatformStorageError("forbidden", "预检 Agent 身份与当前操作不符。");
+    const resolved =
+      executor ??
+      (await this.capabilities.resolveActant({
+        tenantId: actor.tenantId,
+        actantId: actor.actantId,
+      }));
+    if (!resolved || resolved.kind !== "agent")
+      throw new PlatformStorageError("forbidden", "Agent 执行身份已失效。");
+    const scopeMembers = await q.all<{ principal_id: string }>(
+      "SELECT principal_id FROM project_members WHERE tenant_id=? AND project_id=?",
+      [actor.tenantId, actor.scopeProjectId],
+    );
+    const memberSet = new Set(scopeMembers.map((row) => row.principal_id));
+    if (!memberSet.has(resolved.principalId) || !memberSet.has(grant.ownerPrincipalId))
+      throw new PlatformStorageError(
+        "forbidden",
+        "Agent 已不在协作者主人的对话空间内。",
+      );
+  }
+
+  private async assertCollaboratorProjectReader(
+    q: Query,
+    actor: ResolvedActor,
+    grant: CollaboratorGrant,
+    projectId: string,
+    executor?: PreparedExecutor,
+  ) {
+    this.assertCollaboratorScope(grant, "projects:read");
+    await this.assertCollaboratorAgentExecutor(q, actor, grant, executor);
+    const proj = (
+      await q.all<{ kind: string; deleted_at: string | null }>(
+        "SELECT kind,deleted_at FROM projects WHERE tenant_id=? AND project_id=?",
+        [actor.tenantId, projectId],
+      )
+    )[0];
+    if (!proj || proj.deleted_at !== null)
+      throw new PlatformStorageError("not_found", "项目不存在。");
+    if (proj.kind !== "project" || !this.collaboratorProjectAllowed(grant, projectId))
+      throw new PlatformStorageError("forbidden", "协作者无权访问这个项目。");
+    const membership = await q.all(
+      "SELECT 1 AS allowed FROM project_members WHERE tenant_id=? AND project_id=? AND principal_id=?",
+      [actor.tenantId, projectId, grant.ownerPrincipalId],
+    );
+    if (!membership.length)
+      throw new PlatformStorageError("forbidden", "无权访问这个项目。");
+  }
+
+  private collaboratorTaskWhere(
+    grant: CollaboratorGrant,
+    projectAlias = "p",
+    taskAlias = "t",
+  ): { sql: string; values: Scalar[] } | null {
+    const branches: string[] = [];
+    const values: Scalar[] = [];
+    if (grant.projectAccess === "all") {
+      branches.push(`${projectAlias}.kind='project'`);
+    } else if (
+      grant.projectAccess === "selected" &&
+      grant.projectIds.length > 0
+    ) {
+      branches.push(
+        `(${projectAlias}.kind='project' AND ${projectAlias}.project_id IN (${grant.projectIds.map(() => "?").join(",")}))`,
+      );
+      values.push(...grant.projectIds);
+    }
+    if (grant.unfiledTaskAccess === "all") {
+      branches.push(
+        `(${projectAlias}.kind IN ('inbox','desk') AND ${projectAlias}.owner_principal_id=?)`,
+      );
+      values.push(grant.ownerPrincipalId);
+    } else if (grant.unfiledTaskAccess === "assigned") {
+      branches.push(
+        `(${projectAlias}.kind IN ('inbox','desk') AND ${projectAlias}.owner_principal_id=? AND ${taskAlias}.assignee_id=?)`,
+      );
+      values.push(grant.ownerPrincipalId, grant.actantId);
+    }
+    if (!branches.length) return null;
+    return { sql: `(${branches.join(" OR ")})`, values };
+  }
+
+  private collaboratorContentWhere(
+    grant: CollaboratorGrant,
+    projectAlias = "p",
+    contentAlias = "c",
+  ): { sql: string; values: Scalar[] } | null {
+    const branches: string[] = [];
+    const values: Scalar[] = [];
+    if (grant.projectAccess === "all") {
+      branches.push(`${projectAlias}.kind='project'`);
+    } else if (
+      grant.projectAccess === "selected" &&
+      grant.projectIds.length > 0
+    ) {
+      branches.push(
+        `(${projectAlias}.kind='project' AND ${projectAlias}.project_id IN (${grant.projectIds.map(() => "?").join(",")}))`,
+      );
+      values.push(...grant.projectIds);
+    }
+    if (grant.unfiledDocAccess === "read" || grant.unfiledDocAccess === "write") {
+      branches.push(
+        `(${projectAlias}.kind='desk' AND ${projectAlias}.owner_principal_id=?)`,
+      );
+      values.push(grant.ownerPrincipalId);
+    } else if (grant.unfiledDocAccess === "linked") {
+      branches.push(
+        `(${projectAlias}.kind='desk' AND ${projectAlias}.owner_principal_id=? AND (EXISTS (SELECT 1 FROM tasks tk JOIN task_version_refs r ON r.tenant_id=tk.tenant_id AND r.task_id=tk.task_id AND r.revision=tk.revision WHERE tk.tenant_id=${contentAlias}.tenant_id AND tk.deleted_at IS NULL AND tk.assignee_id=? AND r.ref_id=${contentAlias}.content_id) OR EXISTS (SELECT 1 FROM work_relations wr JOIN tasks tk ON tk.tenant_id=wr.tenant_id AND tk.deleted_at IS NULL AND tk.assignee_id=? AND (tk.task_id=wr.source_task_id OR tk.task_id=wr.target_task_id) WHERE wr.tenant_id=${contentAlias}.tenant_id AND (wr.source_content_id=${contentAlias}.content_id OR wr.target_content_id=${contentAlias}.content_id))))`,
+      );
+      values.push(grant.ownerPrincipalId, grant.actantId, grant.actantId);
+    }
+    if (!branches.length) return null;
+    return { sql: `(${branches.join(" OR ")})`, values };
+  }
+
+  private async assertTaskReader(
+    q: Query,
+    actor: ResolvedActor,
+    task: { project_id: string; assignee_id: string },
+  ) {
+    const grant = this.collaboratorOf(actor);
+    if (!grant) {
+      await this.assertProjectReader(q, actor, task.project_id);
+      return;
+    }
+    this.assertCollaboratorScope(grant, "tasks:read");
+    await this.assertCollaboratorAgentExecutor(q, actor, grant);
+    const proj = (
+      await q.all<{
+        kind: string;
+        owner_principal_id: string | null;
+        deleted_at: string | null;
+      }>(
+        "SELECT kind,owner_principal_id,deleted_at FROM projects WHERE tenant_id=? AND project_id=?",
+        [actor.tenantId, task.project_id],
+      )
+    )[0];
+    if (!proj || proj.deleted_at !== null)
+      throw new PlatformStorageError("not_found", "项目不存在。");
+    const membership = await q.all(
+      "SELECT 1 AS allowed FROM project_members WHERE tenant_id=? AND project_id=? AND principal_id=?",
+      [actor.tenantId, task.project_id, grant.ownerPrincipalId],
+    );
+    if (!membership.length)
+      throw new PlatformStorageError("forbidden", "无权访问这件事项。");
+    if (proj.kind === "project") {
+      if (!this.collaboratorProjectAllowed(grant, task.project_id))
+        throw new PlatformStorageError("forbidden", "协作者无权访问这个项目。");
+      return;
+    }
+    if (
+      (proj.kind === "inbox" || proj.kind === "desk") &&
+      proj.owner_principal_id === grant.ownerPrincipalId
+    ) {
+      if (
+        grant.unfiledTaskAccess === "all" ||
+        (grant.unfiledTaskAccess === "assigned" &&
+          task.assignee_id === grant.actantId)
+      )
+        return;
+    }
+    throw new PlatformStorageError("forbidden", "协作者无权查看这件事项。");
+  }
+
+  private async assertCollaboratorTaskWrite(
+    q: Query,
+    actor: ResolvedActor,
+    grant: CollaboratorGrant,
+    projectId: string,
+    mode: "create" | "revise" | "comment" | "deliver",
+    existingAssigneeId?: string,
+    forWrite = true,
+  ) {
+    this.assertCollaboratorScope(
+      grant,
+      mode === "comment"
+        ? "tasks:comment"
+        : mode === "deliver"
+          ? "tasks:deliver"
+          : "tasks:write",
+    );
+    await this.assertCollaboratorAgentExecutor(q, actor, grant);
+    const rows = await q.all<{
+      kind: string;
+      owner_principal_id: string | null;
+    }>(
+      `SELECT p.kind,p.owner_principal_id FROM project_members m JOIN projects p ON p.tenant_id=m.tenant_id AND p.project_id=m.project_id WHERE m.tenant_id=? AND m.project_id=? AND m.principal_id=? AND p.deleted_at IS NULL AND p.archived_at IS NULL${forWrite && this.backend.kind === "postgres" ? " FOR SHARE OF m,p" : ""}`,
+      [actor.tenantId, projectId, grant.ownerPrincipalId],
+    );
+    const proj = rows[0];
+    if (!proj) throw new PlatformStorageError("forbidden", "无权访问这个项目。");
+    if (forWrite) await this.assertProjectNotRetiring(q, actor, projectId);
+    if (proj.kind === "project") {
+      if (!this.collaboratorProjectAllowed(grant, projectId))
+        throw new PlatformStorageError("forbidden", "协作者无权访问这个项目。");
+      return;
+    }
+    if (
+      (proj.kind === "inbox" || proj.kind === "desk") &&
+      proj.owner_principal_id === grant.ownerPrincipalId
+    ) {
+      if (mode === "create" || mode === "revise") {
+        if (grant.unfiledTaskAccess === "none")
+          throw new PlatformStorageError("forbidden", "协作者无权操作无项目事项。");
+        if (
+          mode === "revise" &&
+          grant.unfiledTaskAccess === "assigned" &&
+          existingAssigneeId !== grant.actantId
+        )
+          throw new PlatformStorageError("forbidden", "协作者只能修改指派给自己的无项目事项。");
+        return;
+      }
+      if (
+        grant.unfiledTaskAccess === "all" ||
+        (grant.unfiledTaskAccess === "assigned" &&
+          existingAssigneeId === grant.actantId)
+      )
+        return;
+    }
+    throw new PlatformStorageError("forbidden", "协作者无权操作这件事项。");
+  }
+
+  private async assertCollaboratorContentProjectAllowed(
+    q: Query,
+    actor: ResolvedActor,
+    grant: CollaboratorGrant,
+    projectId: string,
+    forWrite: boolean,
+  ) {
+    this.assertCollaboratorScope(grant, forWrite ? "docs:write" : "docs:read");
+    await this.assertCollaboratorAgentExecutor(q, actor, grant);
+    const rows = await q.all<{
+      kind: string;
+      owner_principal_id: string | null;
+      archived_at: string | null;
+    }>(
+      `SELECT p.kind,p.owner_principal_id,p.archived_at FROM project_members m JOIN projects p ON p.tenant_id=m.tenant_id AND p.project_id=m.project_id WHERE m.tenant_id=? AND m.project_id=? AND m.principal_id=? AND p.deleted_at IS NULL`,
+      [actor.tenantId, projectId, grant.ownerPrincipalId],
+    );
+    const proj = rows[0];
+    if (!proj) throw new PlatformStorageError("forbidden", "无权访问这个项目。");
+    if (forWrite) {
+      if (proj.archived_at !== null)
+        throw new PlatformStorageError("forbidden", "已归档项目不能写入资料。");
+      await this.assertProjectNotRetiring(q, actor, projectId);
+    }
+    if (proj.kind === "project") {
+      if (!this.collaboratorProjectAllowed(grant, projectId))
+        throw new PlatformStorageError("forbidden", "协作者无权访问这个项目。");
+      return proj;
+    }
+    if (proj.kind === "desk" && proj.owner_principal_id === grant.ownerPrincipalId) {
+      if (forWrite && grant.unfiledDocAccess !== "write")
+        throw new PlatformStorageError("forbidden", "协作者无权写入未归项目资料。");
+      if (!forWrite && grant.unfiledDocAccess === "none")
+        throw new PlatformStorageError("forbidden", "协作者无权读取未归项目资料。");
+      return proj;
+    }
+    throw new PlatformStorageError("forbidden", "协作者无权访问该空间资料。");
+  }
+
+  private async assertCollaboratorContentAccess(
+    q: Query,
+    actor: ResolvedActor,
+    grant: CollaboratorGrant,
+    contentId: string,
+    projectId: string,
+    operation: "read" | "write",
+    executor?: PreparedExecutor,
+  ) {
+    if (executor)
+      await this.assertCollaboratorAgentExecutor(q, actor, grant, executor);
+    const proj = await this.assertCollaboratorContentProjectAllowed(
+      q,
+      actor,
+      grant,
+      projectId,
+      operation === "write",
+    );
+    if (proj.kind === "desk" && operation === "read" && grant.unfiledDocAccess === "linked") {
+      const linked = await q.all(
+        `SELECT 1 AS allowed FROM tasks tk JOIN task_version_refs r ON r.tenant_id=tk.tenant_id AND r.task_id=tk.task_id AND r.revision=tk.revision WHERE tk.tenant_id=? AND tk.deleted_at IS NULL AND tk.assignee_id=? AND r.ref_id=? LIMIT 1`,
+        [actor.tenantId, grant.actantId, contentId],
+      );
+      if (linked.length) return;
+      const related = await q.all(
+        `SELECT 1 AS allowed FROM work_relations wr JOIN tasks tk ON tk.tenant_id=wr.tenant_id AND tk.deleted_at IS NULL AND tk.assignee_id=? AND (tk.task_id=wr.source_task_id OR tk.task_id=wr.target_task_id) WHERE wr.tenant_id=? AND (wr.source_content_id=? OR wr.target_content_id=?) LIMIT 1`,
+        [grant.actantId, actor.tenantId, contentId, contentId],
+      );
+      if (!related.length)
+        throw new PlatformStorageError("forbidden", "协作者只能访问与指派事项关联的未归项目资料。");
+    }
+  }
+
+  private async assertTaskAssigneeAllowed(
+    q: Query,
+    actor: ResolvedActor,
+    projectId: string,
+    assignee: { principalId: string; kind: "human" | "agent" },
+  ) {
+    if (assignee.principalId.startsWith("collab_")) {
+      const ownerPrincipalId =
+        this.collaboratorOf(actor)?.ownerPrincipalId ?? actor.principalId;
+      const rows = await q.all(
+        "SELECT 1 AS allowed FROM collaborators WHERE tenant_id=? AND principal_id=? AND owner_principal_id=? AND status='active' AND revoked_at IS NULL LIMIT 1",
+        [actor.tenantId, assignee.principalId, ownerPrincipalId],
+      );
+      if (!rows.length)
+        throw new PlatformStorageError("forbidden", "协作者不可用或不属于当前工作区。");
+      return;
+    }
+    const membership = await q.all(
+      "SELECT 1 AS assigned FROM project_members WHERE tenant_id=? AND project_id=? AND principal_id=?",
+      [actor.tenantId, projectId, assignee.principalId],
+    );
+    if (!membership.length)
+      throw new PlatformStorageError("forbidden", "负责人不在这个项目中。");
+  }
+
   /** Retired projects remain visible to members for recovery, but never
    * satisfy assertMember's active-work authorization. */
   private async assertProjectReader(
@@ -8652,6 +9282,11 @@ export class PlatformStore {
     projectId: string,
     executor?: PreparedExecutor,
   ) {
+    const grant = this.collaboratorOf(actor);
+    if (grant) {
+      await this.assertCollaboratorProjectReader(q, actor, grant, projectId, executor);
+      return;
+    }
     await this.assertAgentInputScope(q, actor, projectId, false, executor);
     const membership = await q.all(
       "SELECT 1 AS allowed FROM project_members WHERE tenant_id=? AND project_id=? AND principal_id=?",
@@ -8763,7 +9398,8 @@ export class PlatformStore {
     },
   ): Promise<{ sharedDefault: boolean; contextMode: "shared" | "isolated" }> {
     const actor = await this.authorize(access);
-    if (actor.kind !== "human")
+    const grant = actor.kind === "collaborator" ? actor.collaborator : undefined;
+    if (actor.kind !== "human" && !grant)
       throw new PlatformStorageError("forbidden", "只有用户可以发送这条消息。");
     requireId(request.projectId, "项目标识");
     requireId(request.conversationId, "对话标识");
@@ -8774,6 +9410,46 @@ export class PlatformStore {
     });
     if (!target)
       throw new PlatformStorageError("forbidden", "接收者身份已失效。");
+    if (grant) {
+      this.assertCollaboratorScope(grant, "chat:send");
+      if (request.conversationId !== grant.conversationId)
+        throw new PlatformStorageError("forbidden", "协作者只能发送到自己的专属对话。");
+      if (request.firstInputId)
+        throw new PlatformStorageError("forbidden", "协作者不能新建命名对话。");
+      if (target.kind !== "agent")
+        throw new PlatformStorageError("forbidden", "协作者专属对话只能发送给智能体。");
+      return this.transaction(async (q) => {
+        const rows = await q.all<{
+          project_id: string;
+          kind: string;
+          conversation_kind: string;
+          owner_principal_id: string;
+          archived_at: string | null;
+          deleted_at: string | null;
+        }>(
+          "SELECT c.project_id,c.kind AS conversation_kind,p.kind,p.owner_principal_id,c.archived_at,p.deleted_at FROM conversations c JOIN projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE c.tenant_id=? AND c.conversation_id=?",
+          [actor.tenantId, request.conversationId],
+        );
+        const conversation = rows[0];
+        if (
+          !conversation ||
+          conversation.archived_at !== null ||
+          conversation.deleted_at !== null ||
+          conversation.project_id !== request.projectId ||
+          conversation.owner_principal_id !== grant.ownerPrincipalId
+        )
+          throw new PlatformStorageError("forbidden", "协作者专属对话不可用。");
+        await this.assertProjectNotRetiring(q, actor, request.projectId);
+        const memberships = await q.all<{ principal_id: string }>(
+          "SELECT principal_id FROM project_members WHERE tenant_id=? AND project_id=? AND principal_id IN (?,?)",
+          [actor.tenantId, request.projectId, grant.ownerPrincipalId, target.principalId],
+        );
+        const memberSet = new Set(memberships.map((r) => r.principal_id));
+        if (!memberSet.has(grant.ownerPrincipalId) || !memberSet.has(target.principalId))
+          throw new PlatformStorageError("forbidden", "接收者不在对话范围内。");
+        return { sharedDefault: false, contextMode: grant.contextSharing };
+      }, "read");
+    }
     return this.transaction(async (q) => {
       await this.assertMember(q, actor, request.projectId, false);
       await this.assertProjectNotRetiring(q, actor, request.projectId);
@@ -8828,6 +9504,21 @@ export class PlatformStore {
         conversation.owner_principal_id !== actor.principalId
       )
         throw new PlatformStorageError("forbidden", "无权发送到这个通道对话。");
+      if (
+        conversation.kind === "dialogue" &&
+        conversation.conversation_kind === "named"
+      ) {
+        const collabRow = (
+          await q.all<{ context_sharing: string }>(
+            "SELECT context_sharing FROM collaborators WHERE tenant_id=? AND conversation_id=? AND status='active' AND revoked_at IS NULL LIMIT 1",
+            [actor.tenantId, request.conversationId],
+          )
+        )[0];
+        if (collabRow) {
+          targetContextMode =
+            collabRow.context_sharing === "isolated" ? "isolated" : "shared";
+        }
+      }
       if (request.firstInputId) {
         const first = (
           await q.all<{
@@ -8892,7 +9583,7 @@ export class PlatformStore {
     contextMode: "shared" | "isolated";
   }> {
     const actor = await this.authorize(access);
-    if (actor.kind !== "human")
+    if (actor.kind !== "human" && actor.kind !== "collaborator")
       throw new PlatformStorageError("forbidden", "只有用户可以读取这段对话。");
     return this.conversationReadGrant(actor, request);
   }
@@ -8932,6 +9623,35 @@ export class PlatformStore {
   }> {
     requireId(request.projectId, "项目标识");
     requireId(request.conversationId, "对话标识");
+    const grant = this.collaboratorOf(actor);
+    if (grant && actor.kind === "collaborator") {
+      this.assertCollaboratorScope(grant, "chat:read");
+      if (request.conversationId !== grant.conversationId)
+        throw new PlatformStorageError("forbidden", "协作者只能读取自己的专属对话。");
+      return this.transaction(async (q) => {
+        const rows = await q.all<{
+          project_id: string;
+          owner_principal_id: string | null;
+          deleted_at: string | null;
+        }>(
+          "SELECT c.project_id,p.owner_principal_id,p.deleted_at FROM conversations c JOIN projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE c.tenant_id=? AND c.conversation_id=?",
+          [actor.tenantId, request.conversationId],
+        );
+        const conv = rows[0];
+        if (!conv || conv.deleted_at !== null)
+          throw new PlatformStorageError("not_found", "对话不存在。");
+        if (
+          conv.project_id !== request.projectId ||
+          conv.owner_principal_id !== grant.ownerPrincipalId
+        )
+          throw new PlatformStorageError("forbidden", "无权读取这个专属对话。");
+        return {
+          personalDefault: false,
+          projectIds: [request.projectId],
+          contextMode: grant.contextSharing,
+        };
+      }, "read");
+    }
     return this.transaction(async (q) => {
       await this.assertProjectReader(q, actor, request.projectId);
       const rows = await q.all<{
@@ -8981,6 +9701,22 @@ export class PlatformStore {
             personalDefault: false,
             projectIds: [request.projectId],
             contextMode: targetContextMode,
+          };
+        }
+        const collabRow = (
+          await q.all<{ context_sharing: string }>(
+            "SELECT context_sharing FROM collaborators WHERE tenant_id=? AND conversation_id=? AND status='active' AND revoked_at IS NULL LIMIT 1",
+            [actor.tenantId, request.conversationId],
+          )
+        )[0];
+        if (collabRow) {
+          if (conversation.project_id !== request.projectId)
+            throw new PlatformStorageError("forbidden", "对话不属于这个项目。");
+          return {
+            personalDefault: false,
+            projectIds: [request.projectId],
+            contextMode:
+              collabRow.context_sharing === "isolated" ? "isolated" : "shared",
           };
         }
       }
@@ -9314,9 +10050,60 @@ export class PlatformStore {
     revisions: NavigationRevisions;
   }> {
     const actor = await this.authorize(access);
-    if (actor.kind !== "human")
+    const grant = this.collaboratorOf(actor);
+    if (actor.kind !== "human" && !grant)
       throw new PlatformStorageError("forbidden", "只有用户可以读取对话导航。");
     return this.transaction(async (q) => {
+      if (grant) {
+        const head = (
+          await q.all<{
+            revision: number | string;
+            projects_revision: number | string;
+            conversations_revision: number | string;
+            tasks_revision: number | string;
+            access_revision: number | string;
+            channels_revision: number | string;
+            content_revision: number | string;
+          }>(
+            "SELECT revision,projects_revision,conversations_revision,tasks_revision,access_revision,channels_revision,content_revision FROM navigation_heads WHERE tenant_id=?",
+            [actor.tenantId],
+          )
+        )[0];
+        if (!head)
+          throw new PlatformStorageError("not_found", "租户目录尚未建立。");
+        let projectIds: string[] = [];
+        if (grant.projectAccess === "all") {
+          const rows = await q.all<{ project_id: string }>(
+            "SELECT m.project_id FROM project_members m JOIN projects p ON p.tenant_id=m.tenant_id AND p.project_id=m.project_id WHERE m.tenant_id=? AND m.principal_id=? AND p.kind='project' AND p.deleted_at IS NULL ORDER BY m.project_id",
+            [actor.tenantId, grant.ownerPrincipalId],
+          );
+          projectIds = rows.map((row) => row.project_id);
+        } else if (
+          grant.projectAccess === "selected" &&
+          grant.projectIds.length > 0
+        ) {
+          const rows = await q.all<{ project_id: string }>(
+            `SELECT m.project_id FROM project_members m JOIN projects p ON p.tenant_id=m.tenant_id AND p.project_id=m.project_id WHERE m.tenant_id=? AND m.principal_id=? AND p.kind='project' AND p.deleted_at IS NULL AND p.project_id IN (${grant.projectIds.map(() => "?").join(",")}) ORDER BY m.project_id`,
+            [actor.tenantId, grant.ownerPrincipalId, ...grant.projectIds],
+          );
+          projectIds = rows.map((row) => row.project_id);
+        }
+        return {
+          projectIds,
+          catalogVersion: safeInteger(head.revision, "目录修订"),
+          revisions: {
+            projects: safeInteger(head.projects_revision, "项目导航修订"),
+            conversations: safeInteger(
+              head.conversations_revision,
+              "对话导航修订",
+            ),
+            tasks: safeInteger(head.tasks_revision, "事项导航修订"),
+            access: safeInteger(head.access_revision, "访问范围修订"),
+            channels: safeInteger(head.channels_revision, "通道导航修订"),
+            content: safeInteger(head.content_revision, "资料导航修订"),
+          },
+        };
+      }
       if (this.backend.kind === "postgres") {
         const rows = await q.all<{
           revision: number | string;
@@ -9442,9 +10229,28 @@ export class PlatformStore {
       requireId(options.after.projectId, "游标项目标识");
     }
     return this.transaction(async (q) => {
-      const values: Scalar[] = [actor.tenantId, actor.principalId];
+      const grant = this.collaboratorOf(actor);
+      if (grant) {
+        this.assertCollaboratorScope(grant, "projects:read");
+        await this.assertCollaboratorAgentExecutor(q, actor, grant);
+        if (grant.projectAccess === "none") return [];
+        if (grant.projectAccess === "selected" && grant.projectIds.length === 0)
+          return [];
+      }
+      const values: Scalar[] = [
+        actor.tenantId,
+        grant ? grant.ownerPrincipalId : actor.principalId,
+      ];
       const conditions = ["p.tenant_id=?", "m.principal_id=?"];
-      if (actor.kind === "agent") {
+      if (grant) {
+        conditions.push("p.kind='project'");
+        if (grant.projectAccess === "selected") {
+          conditions.push(
+            `p.project_id IN (${grant.projectIds.map(() => "?").join(",")})`,
+          );
+          values.push(...grant.projectIds);
+        }
+      } else if (actor.kind === "agent") {
         await this.assertProjectReader(q, actor, actor.scopeProjectId!);
         if (await this.agentHasPersonalCrossProjectScope(q, actor)) {
           // Both set differences must be empty. This filters before LIMIT so
@@ -11126,7 +11932,18 @@ export class PlatformStore {
     requireId(instanceId, "应用实例标识");
     requireAppId(appId);
     await this.transaction(async (q) => {
-      await this.assertMember(q, actor, projectId, false);
+      const grant = this.collaboratorOf(actor);
+      if (grant) {
+        await this.assertCollaboratorContentProjectAllowed(
+          q,
+          actor,
+          grant,
+          projectId,
+          contentDestination,
+        );
+      } else {
+        await this.assertMember(q, actor, projectId, false);
+      }
       if (contentDestination)
         await this.assertContentDestination(q, actor.tenantId, projectId);
       const instances = await q.all<{
@@ -11152,7 +11969,7 @@ export class PlatformStore {
       tenantId: actor.tenantId,
       principalId: actor.principalId,
       actantId: actor.actantId,
-      kind: actor.kind,
+      kind: actor.kind === "collaborator" ? "human" : actor.kind,
       runtimeInputId: actor.runtimeInputId,
       runtimeTaskRunEventId: actor.runtimeTaskRun?.eventId ?? null,
     };
@@ -11195,7 +12012,7 @@ export class PlatformStore {
       tenantId: actor.tenantId,
       principalId: actor.principalId,
       actantId: actor.actantId,
-      kind: actor.kind,
+      kind: actor.kind === "collaborator" ? "human" : actor.kind,
       runtimeInputId: actor.runtimeInputId,
       runtimeTaskRunEventId: actor.runtimeTaskRun?.eventId ?? null,
       contentId: entry.content_id,
@@ -11223,6 +12040,7 @@ export class PlatformStore {
       throw new PlatformStorageError("forbidden", "资源提供方不能修改内容。");
     requireId(contentId, "内容标识");
     const operation = request.operation ?? "read";
+    const grant = this.collaboratorOf(actor);
     const row = await this.transaction(async (q) => {
       const found = (
         await q.all<
@@ -11240,12 +12058,23 @@ export class PlatformStore {
            JOIN project_members m ON m.tenant_id=c.tenant_id AND m.project_id=c.project_id
            JOIN projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id
            WHERE c.tenant_id=? AND c.content_id=? AND m.principal_id=? AND c.deleted_at IS NULL AND p.deleted_at IS NULL`,
-          [actor.tenantId, contentId, actor.principalId],
+          [actor.tenantId, contentId, grant ? grant.ownerPrincipalId : actor.principalId],
         )
       )[0];
       if (!found)
         throw new PlatformStorageError("not_found", "内容不存在或无权访问。");
-      await this.assertProjectReader(q, actor, found.project_id);
+      if (grant) {
+        await this.assertCollaboratorContentAccess(
+          q,
+          actor,
+          grant,
+          found.content_id,
+          found.project_id,
+          operation,
+        );
+      } else {
+        await this.assertProjectReader(q, actor, found.project_id);
+      }
       if (
         !(
           (found.app_id === "morphz.objects" &&
@@ -11269,7 +12098,7 @@ export class PlatformStore {
           "conflict",
           "应用原件已不由当前保存方提供。",
         );
-      if (operation === "write")
+      if (operation === "write" && !grant)
         await this.assertMember(q, actor, found.project_id, false, true);
       return found;
     }, "read");
@@ -11328,6 +12157,19 @@ export class PlatformStore {
         "conflict",
         "应用原件已不由当前保存方提供。",
       );
+    const grant = this.collaboratorOf(actor);
+    if (grant) {
+      await this.assertCollaboratorContentAccess(
+        q,
+        actor,
+        grant,
+        row.content_id,
+        row.project_id,
+        operation,
+        executor,
+      );
+      return row;
+    }
     if (operation === "read")
       await this.assertProjectReader(q, actor, row.project_id, executor);
     else
@@ -12056,13 +12898,24 @@ export class PlatformStore {
     return this.transaction(async (q) => {
       const earlier = await this.replay(q, actor, request.commandId, hash);
       if (earlier) return earlier;
-      await this.assertMember(q, actor, request.projectId);
-      const membership = await q.all(
-        "SELECT 1 AS assigned FROM project_members WHERE tenant_id=? AND project_id=? AND principal_id=?",
-        [actor.tenantId, request.projectId, assignee.principalId],
+      const grant = this.collaboratorOf(actor);
+      if (grant) {
+        await this.assertCollaboratorTaskWrite(
+          q,
+          actor,
+          grant,
+          request.projectId,
+          "create",
+        );
+      } else {
+        await this.assertMember(q, actor, request.projectId);
+      }
+      await this.assertTaskAssigneeAllowed(
+        q,
+        actor,
+        request.projectId,
+        assignee,
       );
-      if (!membership.length)
-        throw new PlatformStorageError("forbidden", "负责人不在这个项目中。");
       const refs = {
         resultIds: request.resultIds ?? [],
         dependsOnIds: request.dependsOnIds ?? [],
@@ -12351,6 +13204,27 @@ export class PlatformStore {
     )
       throw new PlatformStorageError("invalid", "分页大小无效。");
     return this.transaction(async (q) => {
+      const grant = this.collaboratorOf(actor);
+      if (grant) {
+        this.assertCollaboratorScope(grant, "chat:read");
+        await this.assertCollaboratorAgentExecutor(q, actor, grant);
+        const rows = await q.all<ConversationRow & Row>(
+          `SELECT c.conversation_id,c.project_id,c.kind,c.title,c.revision,c.created_at,c.updated_at,c.archived_at FROM conversations c JOIN projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE c.tenant_id=? AND c.conversation_id=? AND c.project_id=? AND p.deleted_at IS NULL AND c.archived_at IS ${options.archived ? "NOT NULL" : "NULL"}`,
+          [actor.tenantId, grant.conversationId, projectId],
+        );
+        if (!rows.length) {
+          const conv = await q.all<{ project_id: string }>(
+            "SELECT project_id FROM conversations WHERE tenant_id=? AND conversation_id=?",
+            [actor.tenantId, grant.conversationId],
+          );
+          if (conv[0] && conv[0].project_id !== projectId)
+            throw new PlatformStorageError("forbidden", "协作者无权访问这个项目的对话。");
+        }
+        return rows.map((row) => ({
+          ...row,
+          revision: safeInteger(row.revision, "对话修订"),
+        }));
+      }
       await this.assertProjectReader(q, actor, projectId);
       const values: Scalar[] = [actor.tenantId, projectId];
       let cursor = "";
@@ -12398,6 +13272,21 @@ export class PlatformStore {
     const limit = options.limit ?? 50;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
       throw new PlatformStorageError("invalid", "分页大小无效。");
+    const grant = this.collaboratorOf(actor);
+    if (grant) {
+      this.assertCollaboratorScope(grant, "chat:read");
+      return this.transaction(async (q) => {
+        await this.assertCollaboratorAgentExecutor(q, actor, grant);
+        const rows = await q.all<ConversationRow & Row>(
+          "SELECT c.conversation_id,c.project_id,c.kind,c.title,c.revision,c.created_at,c.updated_at,c.archived_at FROM conversations c JOIN projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE c.tenant_id=? AND c.conversation_id=? AND p.deleted_at IS NULL",
+          [actor.tenantId, grant.conversationId],
+        );
+        return rows.map((row) => ({
+          ...row,
+          revision: safeInteger(row.revision, "对话修订"),
+        }));
+      }, "read");
+    }
     const values: Scalar[] = [actor.tenantId, actor.principalId];
     const conditions = [
       "c.tenant_id=?",
@@ -12529,8 +13418,15 @@ export class PlatformStore {
    * or arbitrary caller-supplied principal is returned. */
   async taskCounts(access: PlatformActor): Promise<TaskCountSummary[]> {
     const actor = await this.authorize(access);
+    const grant = this.collaboratorOf(actor);
     return this.transaction(async (q) => {
-      if (actor.kind === "agent") {
+      let grantWhere: { sql: string; values: Scalar[] } | null = null;
+      if (grant) {
+        this.assertCollaboratorScope(grant, "tasks:read");
+        await this.assertCollaboratorAgentExecutor(q, actor, grant);
+        grantWhere = this.collaboratorTaskWhere(grant, "p", "t");
+        if (!grantWhere) return [];
+      } else if (actor.kind === "agent") {
         if (!actor.scopeProjectId)
           throw new PlatformStorageError(
             "forbidden",
@@ -12548,10 +13444,16 @@ export class PlatformStore {
       const reviewCreatorSql = agent
         ? "t.created_by_principal_id IN (?,?)"
         : "t.created_by_principal_id=?";
+      const selfPrincipal = grant ? grant.ownerPrincipalId : actor.principalId;
+      const selfActant = grant ? grant.actantId : actor.actantId;
       const reviewCreatorParams: Scalar[] = agent
         ? [actor.principalId, agent.principalId]
         : [actor.principalId];
-      const scoped = actor.kind === "agent" ? " AND t.project_id=?" : "";
+      const scoped = grant
+        ? ` AND ${grantWhere!.sql}`
+        : actor.kind === "agent"
+          ? " AND t.project_id=?"
+          : "";
       const rows = await q.all<
         {
           project_id: string;
@@ -12577,17 +13479,21 @@ export class PlatformStore {
           AND p.archived_at IS NULL AND p.deleted_at IS NULL${scoped}
         GROUP BY t.project_id ORDER BY t.project_id`,
         [
-          actor.actantId,
-          actor.actantId,
+          selfActant,
+          selfActant,
           now,
-          actor.actantId,
+          selfActant,
           ...reviewCreatorParams,
-          actor.actantId,
+          selfActant,
           ...reviewCreatorParams,
-          actor.actantId,
+          selfActant,
           actor.tenantId,
-          actor.principalId,
-          ...(actor.kind === "agent" ? [actor.scopeProjectId!] : []),
+          selfPrincipal,
+          ...(grant
+            ? grantWhere!.values
+            : actor.kind === "agent"
+              ? [actor.scopeProjectId!]
+              : []),
         ],
       );
       return rows.map((row) => ({
@@ -12625,7 +13531,7 @@ export class PlatformStore {
         )
       )[0];
       if (!row) throw new PlatformStorageError("not_found", "事项不存在。");
-      await this.assertProjectReader(q, actor, row.project_id);
+      await this.assertTaskReader(q, actor, row);
       const [head] = await this.attachTaskHeads(q, actor.tenantId, [
         {
           ...row,
@@ -12652,9 +13558,56 @@ export class PlatformStore {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
       throw new PlatformStorageError("invalid", "分页大小无效。");
     const filter = await this.taskListFilter(actor, options);
+    const grant = this.collaboratorOf(actor);
     return this.transaction(async (q) => {
-      await this.assertProjectReader(q, actor, projectId);
-      const values: Scalar[] = [actor.tenantId, projectId, ...filter.values];
+      let extraSql = "";
+      const extraValues: Scalar[] = [];
+      if (grant) {
+        this.assertCollaboratorScope(grant, "tasks:read");
+        await this.assertCollaboratorAgentExecutor(q, actor, grant);
+        const proj = (
+          await q.all<{
+            kind: string;
+            owner_principal_id: string | null;
+            deleted_at: string | null;
+          }>(
+            "SELECT kind,owner_principal_id,deleted_at FROM projects WHERE tenant_id=? AND project_id=?",
+            [actor.tenantId, projectId],
+          )
+        )[0];
+        if (!proj || proj.deleted_at !== null)
+          throw new PlatformStorageError("not_found", "项目不存在。");
+        const membership = await q.all(
+          "SELECT 1 AS allowed FROM project_members WHERE tenant_id=? AND project_id=? AND principal_id=?",
+          [actor.tenantId, projectId, grant.ownerPrincipalId],
+        );
+        if (!membership.length)
+          throw new PlatformStorageError("forbidden", "无权访问这个项目。");
+        if (proj.kind === "project") {
+          if (!this.collaboratorProjectAllowed(grant, projectId))
+            throw new PlatformStorageError("forbidden", "协作者无权访问这个项目。");
+        } else if (
+          (proj.kind === "inbox" || proj.kind === "desk") &&
+          proj.owner_principal_id === grant.ownerPrincipalId
+        ) {
+          if (grant.unfiledTaskAccess === "none")
+            throw new PlatformStorageError("forbidden", "协作者无权查看无项目事项。");
+          if (grant.unfiledTaskAccess === "assigned") {
+            extraSql = " AND t.assignee_id=?";
+            extraValues.push(grant.actantId);
+          }
+        } else {
+          throw new PlatformStorageError("forbidden", "协作者无权查看该空间事项。");
+        }
+      } else {
+        await this.assertProjectReader(q, actor, projectId);
+      }
+      const values: Scalar[] = [
+        actor.tenantId,
+        projectId,
+        ...filter.values,
+        ...extraValues,
+      ];
       let cursor = "";
       if (options.after) {
         requireId(options.after.taskId, "游标标识");
@@ -12678,7 +13631,7 @@ export class PlatformStore {
         > &
           Row
       >(
-        `SELECT ${taskSelectColumns("t")} FROM tasks t JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id WHERE t.tenant_id=? AND t.project_id=? AND t.deleted_at IS NULL${filter.sql}${cursor} ORDER BY t.order_rank,t.task_id LIMIT ?`,
+        `SELECT ${taskSelectColumns("t")} FROM tasks t JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id WHERE t.tenant_id=? AND t.project_id=? AND t.deleted_at IS NULL${filter.sql}${extraSql}${cursor} ORDER BY t.order_rank,t.task_id LIMIT ?`,
         values,
       );
       const page = rows.map((row) => ({
@@ -12713,9 +13666,10 @@ export class PlatformStore {
         throw new PlatformStorageError("invalid", "游标顺序无效。");
     }
     const filter = await this.taskListFilter(actor, options);
+    const grant = this.collaboratorOf(actor);
     const values: Scalar[] = [
       actor.tenantId,
-      actor.principalId,
+      grant ? grant.ownerPrincipalId : actor.principalId,
       ...filter.values,
     ];
     const conditions = [
@@ -12727,7 +13681,14 @@ export class PlatformStore {
       ...filter.conditions,
     ];
     return this.transaction(async (q) => {
-      if (actor.kind === "agent") {
+      if (grant) {
+        this.assertCollaboratorScope(grant, "tasks:read");
+        await this.assertCollaboratorAgentExecutor(q, actor, grant);
+        const grantWhere = this.collaboratorTaskWhere(grant, "p", "t");
+        if (!grantWhere) return [];
+        conditions.push(grantWhere.sql);
+        values.push(...grantWhere.values);
+      } else if (actor.kind === "agent") {
         if (!actor.scopeProjectId)
           throw new PlatformStorageError(
             "forbidden",
@@ -12803,8 +13764,15 @@ export class PlatformStore {
       (typeof options.query !== "string" || options.query.length > 200)
     )
       throw new PlatformStorageError("invalid", "事项搜索词无效。");
+    if (options.assigneeId !== undefined) {
+      requireId(options.assigneeId, "协作者负责人标识");
+    }
     const conditions: string[] = [];
     const values: Scalar[] = [];
+    if (options.assigneeId !== undefined) {
+      conditions.push("t.assignee_id=?");
+      values.push(options.assigneeId);
+    }
     const now = new Date().toISOString();
     if (options.view === "actionable") {
       if (actor.kind === "human") {
@@ -12905,13 +13873,17 @@ export class PlatformStore {
       throw new PlatformStorageError("invalid", "事项修订号无效。");
     return this.transaction(async (q) => {
       const task = (
-        await q.all<{ project_id: string; revision: number | string }>(
-          "SELECT project_id,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+        await q.all<{
+          project_id: string;
+          assignee_id: string;
+          revision: number | string;
+        }>(
+          "SELECT project_id,assignee_id,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
           [actor.tenantId, taskId],
         )
       )[0];
       if (!task) throw new PlatformStorageError("not_found", "事项不存在。");
-      await this.assertProjectReader(q, actor, task.project_id);
+      await this.assertTaskReader(q, actor, task);
       const selected = revision ?? safeInteger(task.revision, "事项修订");
       const row = await this.loadTaskVersion(
         q,
@@ -12945,13 +13917,13 @@ export class PlatformStore {
       throw new PlatformStorageError("invalid", "事项版本查询参数无效。");
     return this.transaction(async (q) => {
       const task = (
-        await q.all<{ project_id: string }>(
-          "SELECT project_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+        await q.all<{ project_id: string; assignee_id: string }>(
+          "SELECT project_id,assignee_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
           [actor.tenantId, taskId],
         )
       )[0];
       if (!task) throw new PlatformStorageError("not_found", "事项不存在。");
-      await this.assertProjectReader(q, actor, task.project_id);
+      await this.assertTaskReader(q, actor, task);
       const rows = await q.all<
         Omit<
           TaskVersionRow,
@@ -13169,7 +14141,20 @@ export class PlatformStore {
             )[0];
             if (!task)
               throw new PlatformStorageError("not_found", "事项不存在。");
-            await this.assertMember(q, actor, task.project_id, false);
+            const grantPre = this.collaboratorOf(actor);
+            if (grantPre) {
+              await this.assertCollaboratorTaskWrite(
+                q,
+                actor,
+                grantPre,
+                task.project_id,
+                "revise",
+                task.assignee_id,
+                false,
+              );
+            } else {
+              await this.assertMember(q, actor, task.project_id, false);
+            }
             if (Number(task.revision) !== request.expectedRevision)
               throw new PlatformStorageError(
                 "conflict",
@@ -13229,19 +14214,44 @@ export class PlatformStore {
       )[0];
       if (!current) throw new PlatformStorageError("not_found", "事项不存在。");
       const targetProjectId = request.projectId ?? current.project_id;
+      const grantRevise = this.collaboratorOf(actor);
       if (targetProjectId !== current.project_id)
         await this.lockProjectAudiences(q, actor.tenantId, [
           current.project_id,
           targetProjectId,
         ]);
-      await this.assertMember(q, actor, current.project_id);
+      if (grantRevise) {
+        await this.assertCollaboratorTaskWrite(
+          q,
+          actor,
+          grantRevise,
+          current.project_id,
+          "revise",
+          current.assignee_id,
+          true,
+        );
+      } else {
+        await this.assertMember(q, actor, current.project_id);
+      }
       if (targetProjectId !== current.project_id) {
         if (this.backend.kind === "postgres")
           await q.all(
             "SELECT pg_advisory_xact_lock(hashtextextended(?, 0)) AS locked",
             [`${actor.tenantId}:task-graph:${current.project_id}`],
           );
-        await this.assertMember(q, actor, targetProjectId, true, false);
+        if (grantRevise) {
+          await this.assertCollaboratorTaskWrite(
+            q,
+            actor,
+            grantRevise,
+            targetProjectId,
+            "create",
+            undefined,
+            true,
+          );
+        } else {
+          await this.assertMember(q, actor, targetProjectId, true, false);
+        }
         const target = (
           await q.all<{ kind: string }>(
             "SELECT kind FROM projects WHERE tenant_id=? AND project_id=? AND archived_at IS NULL AND deleted_at IS NULL",
@@ -13285,12 +14295,12 @@ export class PlatformStore {
           );
       }
       if (assignee) {
-        const member = await q.all(
-          "SELECT 1 AS assigned FROM project_members WHERE tenant_id=? AND project_id=? AND principal_id=?",
-          [actor.tenantId, targetProjectId, assignee.principalId],
+        await this.assertTaskAssigneeAllowed(
+          q,
+          actor,
+          targetProjectId,
+          assignee,
         );
-        if (!member.length)
-          throw new PlatformStorageError("forbidden", "负责人不在这个项目中。");
       }
       if (Number(current.revision) !== request.expectedRevision)
         throw new PlatformStorageError(
@@ -13710,6 +14720,11 @@ export class PlatformStore {
     execution: string,
     executionEnded = false,
   ) {
+    if (actor.kind === "collaborator" || actor.collaborator)
+      throw new PlatformStorageError(
+        "forbidden",
+        "外部协作者不能直接取消、完成或变更事项执行状态。",
+      );
     if (actor.kind === "agent") {
       if (actor.runtimeTaskRun)
         throw new PlatformStorageError(
@@ -13878,8 +14893,8 @@ export class PlatformStore {
       const earlier = await this.replay(q, actor, request.commandId, hash);
       if (earlier) return earlier;
       const scope = (
-        await q.all<{ project_id: string }>(
-          "SELECT project_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+        await q.all<{ project_id: string; assignee_id: string }>(
+          "SELECT project_id,assignee_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
           [actor.tenantId, request.taskId],
         )
       )[0];
@@ -14287,7 +15302,20 @@ export class PlatformStore {
         )
       )[0];
       if (!task) throw new PlatformStorageError("not_found", "事项不存在。");
-      await this.assertMember(q, actor, task.project_id);
+      const grantComment = this.collaboratorOf(actor);
+      if (grantComment) {
+        await this.assertCollaboratorTaskWrite(
+          q,
+          actor,
+          grantComment,
+          task.project_id,
+          "comment",
+          task.assignee_id,
+          true,
+        );
+      } else {
+        await this.assertMember(q, actor, task.project_id);
+      }
       const taskRevision = safeInteger(task.revision, "事项修订");
       let responseRevision = taskRevision;
       let admittedWakeup = false;
@@ -14442,13 +15470,26 @@ export class PlatformStore {
       const earlier = await this.replay(q, actor, request.commandId, hash);
       if (earlier) return earlier;
       const scope = (
-        await q.all<{ project_id: string }>(
-          "SELECT project_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+        await q.all<{ project_id: string; assignee_id: string }>(
+          "SELECT project_id,assignee_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
           [actor.tenantId, request.taskId],
         )
       )[0];
       if (!scope) throw new PlatformStorageError("not_found", "事项不存在。");
-      await this.assertMember(q, actor, scope.project_id);
+      const grantDeliver = this.collaboratorOf(actor);
+      if (grantDeliver) {
+        await this.assertCollaboratorTaskWrite(
+          q,
+          actor,
+          grantDeliver,
+          scope.project_id,
+          "deliver",
+          scope.assignee_id,
+          true,
+        );
+      } else {
+        await this.assertMember(q, actor, scope.project_id);
+      }
       const current = (
         await q.all<{
           project_id: string;
@@ -14532,7 +15573,9 @@ export class PlatformStore {
           request.commandId,
           request.taskId,
           nextRevision,
-          actor.kind === "agent" ? "agent_update" : "result",
+          actor.kind === "agent" || grantDeliver?.kind === "agent"
+            ? "agent_update"
+            : "result",
           summary,
           actor.principalId,
           actor.actantId,
@@ -15003,13 +16046,13 @@ export class PlatformStore {
       throw new PlatformStorageError("invalid", "分页大小无效。");
     return this.transaction(async (q) => {
       const task = (
-        await q.all<{ project_id: string }>(
-          "SELECT project_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+        await q.all<{ project_id: string; assignee_id: string }>(
+          "SELECT project_id,assignee_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
           [actor.tenantId, taskId],
         )
       )[0];
       if (!task) throw new PlatformStorageError("not_found", "事项不存在。");
-      await this.assertProjectReader(q, actor, task.project_id);
+      await this.assertTaskReader(q, actor, task);
       const values: Scalar[] = [actor.tenantId, taskId];
       let exact = "";
       if (options.responseId) {
@@ -15053,8 +16096,47 @@ export class PlatformStore {
   ): Promise<number> {
     const actor = await this.authorize(access);
     if (projectId !== undefined) requireId(projectId, "项目标识");
+    const grant = this.collaboratorOf(actor);
     return this.transaction(async (q) => {
-      if (projectId !== undefined) {
+      if (grant) {
+        this.assertCollaboratorScope(grant, "tasks:read");
+        await this.assertCollaboratorAgentExecutor(q, actor, grant);
+        if (projectId !== undefined) {
+          await this.assertCollaboratorTaskWrite(
+            q,
+            actor,
+            grant,
+            projectId,
+            "create",
+            undefined,
+            false,
+          ).catch(async () => {
+            const proj = (
+              await q.all<{
+                kind: string;
+                owner_principal_id: string | null;
+                deleted_at: string | null;
+              }>(
+                "SELECT kind,owner_principal_id,deleted_at FROM projects WHERE tenant_id=? AND project_id=?",
+                [actor.tenantId, projectId],
+              )
+            )[0];
+            if (!proj || proj.deleted_at !== null)
+              throw new PlatformStorageError("not_found", "项目不存在。");
+            if (proj.kind === "project") {
+              await this.assertCollaboratorProjectReader(q, actor, grant, projectId);
+              return;
+            }
+            if (
+              (proj.kind === "inbox" || proj.kind === "desk") &&
+              proj.owner_principal_id === grant.ownerPrincipalId &&
+              grant.unfiledTaskAccess !== "none"
+            )
+              return;
+            throw new PlatformStorageError("forbidden", "协作者无权查看该事项顺序。");
+          });
+        }
+      } else if (projectId !== undefined) {
         await this.assertProjectReader(q, actor, projectId);
       } else if (actor.kind === "agent") {
         if (!(await this.agentHasPersonalCrossProjectScope(q, actor)))
@@ -16077,8 +17159,20 @@ export class PlatformStore {
     const prior = await this.priorReceipt(actor, request.commandId, hash);
     if (prior) return prior;
     await this.transaction(async (q) => {
-      if (requireCurrentMember)
-        await this.assertMember(q, actor, request.projectId, false);
+      if (requireCurrentMember) {
+        const grant = this.collaboratorOf(actor);
+        if (grant) {
+          await this.assertCollaboratorContentProjectAllowed(
+            q,
+            actor,
+            grant,
+            request.projectId,
+            true,
+          );
+        } else {
+          await this.assertMember(q, actor, request.projectId, false);
+        }
+      }
       await this.assertContentDestination(q, actor.tenantId, request.projectId);
       const instance = await q.all(
         "SELECT 1 AS active FROM app_instances WHERE tenant_id=? AND instance_id=? AND state='active'",
@@ -16116,8 +17210,20 @@ export class PlatformStore {
         );
       const earlier = await this.replay(q, actor, request.commandId, hash);
       if (earlier) return earlier;
-      if (requireCurrentMember)
-        await this.assertMember(q, actor, request.projectId);
+      if (requireCurrentMember) {
+        const grant = this.collaboratorOf(actor);
+        if (grant) {
+          await this.assertCollaboratorContentProjectAllowed(
+            q,
+            actor,
+            grant,
+            request.projectId,
+            true,
+          );
+        } else {
+          await this.assertMember(q, actor, request.projectId);
+        }
+      }
       await this.assertContentDestination(q, actor.tenantId, request.projectId);
       const instance = (
         await q.all<{ app_id: string }>(
@@ -16356,8 +17462,21 @@ export class PlatformStore {
         (committed && row.app_object_id !== committed.objectId)
       )
         throw new PlatformStorageError("not_found", "内容或应用实例不可用。");
-      if (requireCurrentMember)
-        await this.assertMember(q, actor, row.project_id, false);
+      if (requireCurrentMember) {
+        const grant = this.collaboratorOf(actor);
+        if (grant) {
+          await this.assertCollaboratorContentAccess(
+            q,
+            actor,
+            grant,
+            request.contentId,
+            row.project_id,
+            "write",
+          );
+        } else {
+          await this.assertMember(q, actor, row.project_id, false);
+        }
+      }
       if (
         committed
           ? row.observed_version_ref !== committed.previousVersionRef
@@ -16396,8 +17515,21 @@ export class PlatformStore {
         );
       const earlier = await this.replay(q, actor, request.commandId, hash);
       if (earlier) return earlier;
-      if (requireCurrentMember)
-        await this.assertMember(q, actor, source.project_id);
+      if (requireCurrentMember) {
+        const grant = this.collaboratorOf(actor);
+        if (grant) {
+          await this.assertCollaboratorContentAccess(
+            q,
+            actor,
+            grant,
+            request.contentId,
+            source.project_id,
+            "write",
+          );
+        } else {
+          await this.assertMember(q, actor, source.project_id);
+        }
+      }
       const setClauses = [
         "title=?",
         "observed_version_ref=?",
@@ -16769,6 +17901,7 @@ export class PlatformStore {
     const deletedClause = options.includeDeleted
       ? "(c.deleted_at IS NULL OR c.availability='deleted')"
       : "c.deleted_at IS NULL";
+    const grant = this.collaboratorOf(actor);
     if (actor.kind === "human") {
       const rows = await this.directRead<ContentRow & Row>(
         (tbl) =>
@@ -16783,12 +17916,23 @@ export class PlatformStore {
       const row = (
         await q.all<ContentRow & Row>(
           `SELECT ${CONTENT_ROW_COLUMNS} FROM content_entries c JOIN app_instances i ON i.tenant_id=c.tenant_id AND i.instance_id=c.instance_id AND i.app_id=c.app_id JOIN project_members m ON m.tenant_id=c.tenant_id AND m.project_id=c.project_id JOIN projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE c.tenant_id=? AND c.content_id=? AND m.principal_id=? AND ${deletedClause} AND p.deleted_at IS NULL`,
-          [actor.tenantId, contentId, actor.principalId],
+          [actor.tenantId, contentId, grant ? grant.ownerPrincipalId : actor.principalId],
         )
       )[0];
       if (!row)
         throw new PlatformStorageError("not_found", "内容不存在或无权访问。");
-      await this.assertProjectReader(q, actor, row.project_id);
+      if (grant) {
+        await this.assertCollaboratorContentAccess(
+          q,
+          actor,
+          grant,
+          row.content_id,
+          row.project_id,
+          "read",
+        );
+      } else {
+        await this.assertProjectReader(q, actor, row.project_id);
+      }
       return normalizeContentRow(row);
     }, "read");
   }
@@ -16834,18 +17978,29 @@ export class PlatformStore {
       return normalizeContentRow(rows[0]!);
     }
     return this.transaction(async (q) => {
+      const grant = this.collaboratorOf(actor);
+      if (grant) {
+        this.assertCollaboratorScope(grant, "docs:read");
+        await this.assertCollaboratorAgentExecutor(q, actor, grant);
+      }
       const values: Scalar[] = [
         actor.tenantId,
         request.appId,
         request.appObjectId,
-        actor.principalId,
+        grant ? grant.ownerPrincipalId : actor.principalId,
       ];
       let conditions = "";
       if (request.instanceId !== undefined) {
         conditions += " AND c.instance_id=?";
         values.push(request.instanceId);
       }
-      if (actor.scopeProjectId !== undefined) {
+      if (grant) {
+        const whereClause = this.collaboratorContentWhere(grant, "p", "c");
+        if (!whereClause)
+          throw new PlatformStorageError("not_found", "内容不存在或无权访问。");
+        conditions += ` AND ${whereClause.sql}`;
+        values.push(...whereClause.values);
+      } else if (actor.scopeProjectId !== undefined) {
         conditions += " AND c.project_id=?";
         values.push(actor.scopeProjectId);
       }
@@ -16863,7 +18018,18 @@ export class PlatformStore {
           "多个应用实例有同名对象，请指定应用实例。",
         );
       const row = rows[0]!;
-      await this.assertProjectReader(q, actor, row.project_id);
+      if (grant) {
+        await this.assertCollaboratorContentAccess(
+          q,
+          actor,
+          grant,
+          row.content_id,
+          row.project_id,
+          "read",
+        );
+      } else {
+        await this.assertProjectReader(q, actor, row.project_id);
+      }
       return normalizeContentRow(row);
     }, "read");
   }
@@ -18657,7 +19823,19 @@ export class PlatformStore {
       (typeof options.query !== "string" || options.query.length > 200)
     )
       throw new PlatformStorageError("invalid", "目录搜索内容无效。");
-    if (actor.kind === "agent") {
+    const grant = this.collaboratorOf(actor);
+    if (grant) {
+      this.assertCollaboratorScope(grant, "docs:read");
+      await this.assertCollaboratorAgentExecutor(q, actor, grant);
+      if (options.projectId !== undefined)
+        await this.assertCollaboratorContentProjectAllowed(
+          q,
+          actor,
+          grant,
+          options.projectId,
+          false,
+        );
+    } else if (actor.kind === "agent") {
       await this.assertProjectReader(q, actor, actor.scopeProjectId!);
       if (options.projectId !== undefined)
         await this.assertAgentInputScope(q, actor, options.projectId, false);
@@ -18667,12 +19845,23 @@ export class PlatformStore {
         "invalid",
         "仅按指定标识读取时可包含已清理资料。",
       );
-    const values: Scalar[] = [actor.tenantId, actor.principalId];
+    const values: Scalar[] = [
+      actor.tenantId,
+      grant ? grant.ownerPrincipalId : actor.principalId,
+    ];
     const deletedClause = options.includeDeleted
       ? "(c.deleted_at IS NULL OR c.availability='deleted')"
       : "c.deleted_at IS NULL";
     let where = `c.tenant_id=? AND m.principal_id=? AND ${deletedClause} AND p.deleted_at IS NULL`;
-    if (actor.kind === "agent") {
+    if (grant) {
+      const grantWhere = this.collaboratorContentWhere(grant, "p", "c");
+      if (!grantWhere) {
+        where += " AND 1=0";
+      } else {
+        where += ` AND ${grantWhere.sql}`;
+        values.push(...grantWhere.values);
+      }
+    } else if (actor.kind === "agent") {
       const source = (
         await q.all<{
           kind: string;
@@ -22171,6 +23360,1291 @@ export class PlatformStore {
         }
       }
       return out;
+    }, "read");
+  }
+
+  private parseCollaboratorRow(raw: {
+    collaborator_id: string;
+    tenant_id: string;
+    owner_principal_id: string;
+    principal_id: string;
+    actant_id: string;
+    conversation_id: string;
+    name: string;
+    kind: string;
+    role: string | null;
+    status: string;
+    scopes_json: string;
+    project_access: string;
+    project_ids_json: string;
+    unfiled_task_access: string;
+    unfiled_doc_access: string;
+    context_sharing: string;
+    outbound_driver?: string | null;
+    outbound_enabled?: number | bigint | boolean | null;
+    outbound_permission_policy?: string | null;
+    outbound_allow_background?: number | bigint | boolean | null;
+    outbound_default_cwd?: string | null;
+    created_at: string;
+    updated_at: string;
+    revoked_at: string | null;
+  }): CollaboratorRow {
+    const scopes = z
+      .array(collaboratorScopeSchema)
+      .parse(JSON.parse(raw.scopes_json));
+    const projectIds = z
+      .array(z.string().min(1))
+      .parse(JSON.parse(raw.project_ids_json));
+    return {
+      collaborator_id: raw.collaborator_id,
+      tenant_id: raw.tenant_id,
+      owner_principal_id: raw.owner_principal_id,
+      principal_id: raw.principal_id,
+      actant_id: raw.actant_id,
+      conversation_id: raw.conversation_id,
+      name: raw.name,
+      kind: collaboratorKindSchema.parse(raw.kind),
+      role: raw.role ?? null,
+      status: collaboratorStatusSchema.parse(raw.status),
+      scopes,
+      project_access: collaboratorProjectAccessSchema.parse(raw.project_access),
+      project_ids: projectIds,
+      unfiled_task_access: collaboratorUnfiledTaskAccessSchema.parse(
+        raw.unfiled_task_access,
+      ),
+      unfiled_doc_access: collaboratorUnfiledDocAccessSchema.parse(
+        raw.unfiled_doc_access,
+      ),
+      context_sharing: collaboratorContextSharingSchema.parse(
+        raw.context_sharing,
+      ),
+      outbound_driver: raw.outbound_driver
+        ? collaboratorOutboundDriverSchema.parse(raw.outbound_driver)
+        : null,
+      outbound_enabled:
+        raw.outbound_enabled === undefined || raw.outbound_enabled === null
+          ? true
+          : Boolean(Number(raw.outbound_enabled)),
+      outbound_permission_policy: raw.outbound_permission_policy
+        ? collaboratorOutboundPermissionPolicySchema.parse(
+            raw.outbound_permission_policy,
+          )
+        : "inherit",
+      outbound_allow_background: Boolean(
+        Number(raw.outbound_allow_background ?? 0),
+      ),
+      outbound_default_cwd: raw.outbound_default_cwd ?? null,
+      created_at: raw.created_at,
+      updated_at: raw.updated_at,
+      revoked_at: raw.revoked_at ?? null,
+    };
+  }
+
+  private parseCollaboratorInvocationRow(raw: {
+    invocation_id: string;
+    tenant_id: string;
+    owner_principal_id: string;
+    collaborator_id: string;
+    conversation_id: string;
+    task_id: string | null;
+    initiated_by_input_id: string | null;
+    driver: string;
+    status: string;
+    prompt: string;
+    cwd: string;
+    permission_mode: string;
+    external_session_id: string | null;
+    resumed_session_id: string | null;
+    output_text: string | null;
+    progress_text: string | null;
+    error_message: string | null;
+    exit_code: number | bigint | null;
+    started_at: string;
+    finished_at: string | null;
+    created_at: string;
+    updated_at: string;
+  }): CollaboratorInvocationRow {
+    return {
+      invocation_id: raw.invocation_id,
+      tenant_id: raw.tenant_id,
+      owner_principal_id: raw.owner_principal_id,
+      collaborator_id: raw.collaborator_id,
+      conversation_id: raw.conversation_id,
+      task_id: raw.task_id ?? null,
+      initiated_by_input_id: raw.initiated_by_input_id ?? null,
+      driver: collaboratorOutboundDriverSchema.parse(raw.driver),
+      status: collaboratorInvocationStatusSchema.parse(raw.status),
+      prompt: raw.prompt,
+      cwd: raw.cwd,
+      permission_mode: collaboratorInvocationPermissionModeSchema.parse(
+        raw.permission_mode,
+      ),
+      external_session_id: raw.external_session_id ?? null,
+      resumed_session_id: raw.resumed_session_id ?? null,
+      output_text: raw.output_text ?? null,
+      progress_text: raw.progress_text ?? null,
+      error_message: raw.error_message ?? null,
+      exit_code:
+        raw.exit_code === null || raw.exit_code === undefined
+          ? null
+          : Number(raw.exit_code),
+      started_at: raw.started_at,
+      finished_at: raw.finished_at ?? null,
+      created_at: raw.created_at,
+      updated_at: raw.updated_at,
+    };
+  }
+
+  private toCollaboratorGrant(row: CollaboratorRow): CollaboratorGrant {
+    return {
+      collaboratorId: row.collaborator_id,
+      tenantId: row.tenant_id,
+      ownerPrincipalId: row.owner_principal_id,
+      principalId: row.principal_id,
+      actantId: row.actant_id,
+      conversationId: row.conversation_id,
+      name: row.name,
+      kind: row.kind,
+      role: row.role,
+      status: row.status,
+      scopes: [...row.scopes],
+      projectAccess: row.project_access,
+      projectIds: [...row.project_ids],
+      unfiledTaskAccess: row.unfiled_task_access,
+      unfiledDocAccess: row.unfiled_doc_access,
+      contextSharing: row.context_sharing,
+    };
+  }
+
+  private formatApiTokenRow(raw: {
+    token_id: string;
+    tenant_id: string;
+    owner_principal_id: string;
+    collaborator_id: string | null;
+    collaborator_name?: string | null;
+    collaborator_kind?: string | null;
+    name: string;
+    token_prefix: string;
+    scopes_json: string;
+    expires_at: string | null;
+    last_used_at: string | null;
+    created_at: string;
+    revoked_at: string | null;
+  }): ApiTokenRow {
+    const scopes = z
+      .array(ownerTokenScopeSchema)
+      .parse(JSON.parse(raw.scopes_json));
+    const nowMs = Date.now();
+    const expired =
+      raw.expires_at !== null &&
+      !Number.isNaN(Date.parse(raw.expires_at)) &&
+      Date.parse(raw.expires_at) <= nowMs;
+    const status: ApiTokenRow["status"] = raw.revoked_at
+      ? "revoked"
+      : expired
+        ? "expired"
+        : "active";
+    return {
+      token_id: raw.token_id,
+      tenant_id: raw.tenant_id,
+      owner_principal_id: raw.owner_principal_id,
+      collaborator_id: raw.collaborator_id ?? null,
+      collaborator_name: raw.collaborator_name ?? null,
+      collaborator_kind: raw.collaborator_kind
+        ? collaboratorKindSchema.parse(raw.collaborator_kind)
+        : null,
+      name: raw.name,
+      token_prefix: raw.token_prefix,
+      scopes,
+      status,
+      expires_at: raw.expires_at ?? null,
+      last_used_at: raw.last_used_at ?? null,
+      created_at: raw.created_at,
+      revoked_at: raw.revoked_at ?? null,
+    };
+  }
+
+  private async validateCollaboratorProjectIds(
+    q: Query,
+    tenantId: string,
+    ownerPrincipalId: string,
+    projectIds: readonly string[],
+  ): Promise<string[]> {
+    const unique = [...new Set(projectIds.map((id) => id.trim()).filter(Boolean))];
+    if (!unique.length) return [];
+    for (const id of unique) requireId(id, "授权项目标识");
+    const rows = await q.all<{ project_id: string; kind: string }>(
+      `SELECT p.project_id,p.kind FROM projects p JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id WHERE p.tenant_id=? AND m.principal_id=? AND p.deleted_at IS NULL AND p.project_id IN (${unique.map(() => "?").join(",")})`,
+      [tenantId, ownerPrincipalId, ...unique],
+    );
+    const valid = new Set(
+      rows.filter((r) => r.kind === "project").map((r) => r.project_id),
+    );
+    for (const id of unique) {
+      if (!valid.has(id))
+        throw new PlatformStorageError("invalid", `授权项目不存在或不可用：${id}`);
+    }
+    return unique;
+  }
+
+  async createCollaborator(
+    access: PlatformActor,
+    rawInput: unknown,
+  ): Promise<{
+    collaborator: CollaboratorRow;
+    token: ApiTokenRow;
+    plaintext: string;
+  }> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区主人可以创建协作者。");
+    const input = collaboratorCreateInputSchema.parse(rawInput);
+    const scopes = [
+      ...new Set(input.scopes ?? [...defaultCollaboratorScopes]),
+    ];
+    let dialogueId = (
+      await this.transaction(
+        (q) =>
+          q.all<{ project_id: string }>(
+            "SELECT project_id FROM projects WHERE tenant_id=? AND owner_principal_id=? AND kind='dialogue' AND deleted_at IS NULL LIMIT 1",
+            [actor.tenantId, actor.principalId],
+          ),
+        "read",
+      )
+    )[0]?.project_id;
+    if (!dialogueId) {
+      const spaces = await this.ensurePersonalSpaces(access);
+      dialogueId = spaces.dialogueId;
+    }
+    const now = new Date().toISOString();
+    const collaboratorId = `col_${randomBytes(8).toString("hex")}`;
+    const principalId = `collab_${randomBytes(8).toString("hex")}`;
+    const actantId = `act_collab_${randomBytes(8).toString("hex")}`;
+    const conversationId = `conv_collab_${randomBytes(8).toString("hex")}`;
+    const tokenId = `tok_${randomBytes(8).toString("hex")}`;
+    const plaintext = `mz_col_${randomBytes(24).toString("hex")}`;
+    const tokenPrefix = plaintext.slice(0, 14);
+    const tokenHash = createHash("sha256").update(plaintext, "utf8").digest("hex");
+    const expiresAt =
+      input.expiresInDays != null
+        ? new Date(Date.now() + input.expiresInDays * 86_400_000).toISOString()
+        : null;
+    const tokenName = input.tokenName ?? `${input.name} 默认令牌`;
+    const outboundDriver = input.outboundDriver ?? null;
+    const outboundEnabled = input.outboundEnabled ?? true;
+    const outboundPermissionPolicy =
+      input.outboundPermissionPolicy ?? "inherit";
+    const outboundAllowBackground = input.outboundAllowBackground ?? false;
+    const outboundDefaultCwd = input.outboundDefaultCwd ?? null;
+    return this.transaction(async (q) => {
+      const projectIds =
+        input.projectAccess === "selected"
+          ? await this.validateCollaboratorProjectIds(
+              q,
+              actor.tenantId,
+              actor.principalId,
+              input.projectIds,
+            )
+          : [];
+      await q.change(
+        "INSERT INTO conversations(tenant_id,conversation_id,project_id,kind,title,revision,created_at,updated_at,archived_at) VALUES(?,?,?,?,?,?,?,?,NULL)",
+        [
+          actor.tenantId,
+          conversationId,
+          dialogueId,
+          "named",
+          input.name,
+          1,
+          now,
+          now,
+        ],
+      );
+      await q.change(
+        "INSERT INTO collaborators(collaborator_id,tenant_id,owner_principal_id,principal_id,actant_id,conversation_id,name,kind,role,status,scopes_json,project_access,project_ids_json,unfiled_task_access,unfiled_doc_access,context_sharing,outbound_driver,outbound_enabled,outbound_permission_policy,outbound_allow_background,outbound_default_cwd,outbound_config_json,created_at,updated_at,revoked_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,NULL)",
+        [
+          collaboratorId,
+          actor.tenantId,
+          actor.principalId,
+          principalId,
+          actantId,
+          conversationId,
+          input.name,
+          input.kind,
+          input.role ?? null,
+          "active",
+          JSON.stringify(scopes),
+          input.projectAccess,
+          JSON.stringify(projectIds),
+          input.unfiledTaskAccess,
+          input.unfiledDocAccess,
+          input.contextSharing,
+          outboundDriver,
+          outboundEnabled ? 1 : 0,
+          outboundPermissionPolicy,
+          outboundAllowBackground ? 1 : 0,
+          outboundDefaultCwd,
+          now,
+          now,
+        ],
+      );
+      await q.change(
+        "INSERT INTO api_tokens(token_id,tenant_id,owner_principal_id,collaborator_id,name,token_prefix,token_hash,scopes_json,expires_at,last_used_at,created_at,revoked_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,NULL)",
+        [
+          tokenId,
+          actor.tenantId,
+          actor.principalId,
+          collaboratorId,
+          tokenName,
+          tokenPrefix,
+          tokenHash,
+          JSON.stringify(scopes),
+          expiresAt,
+          now,
+        ],
+      );
+      await this.advanceNavigation(q, actor.tenantId, ["conversations", "access"]);
+      markSqlAccessChanged(q);
+      const collaborator: CollaboratorRow = {
+        collaborator_id: collaboratorId,
+        tenant_id: actor.tenantId,
+        owner_principal_id: actor.principalId,
+        principal_id: principalId,
+        actant_id: actantId,
+        conversation_id: conversationId,
+        name: input.name,
+        kind: input.kind,
+        role: input.role ?? null,
+        status: "active",
+        scopes,
+        project_access: input.projectAccess,
+        project_ids: projectIds,
+        unfiled_task_access: input.unfiledTaskAccess,
+        unfiled_doc_access: input.unfiledDocAccess,
+        context_sharing: input.contextSharing,
+        outbound_driver: outboundDriver,
+        outbound_enabled: outboundEnabled,
+        outbound_permission_policy: outboundPermissionPolicy,
+        outbound_allow_background: outboundAllowBackground,
+        outbound_default_cwd: outboundDefaultCwd,
+        created_at: now,
+        updated_at: now,
+        revoked_at: null,
+      };
+      const token: ApiTokenRow = {
+        token_id: tokenId,
+        tenant_id: actor.tenantId,
+        owner_principal_id: actor.principalId,
+        collaborator_id: collaboratorId,
+        collaborator_name: input.name,
+        collaborator_kind: input.kind,
+        name: tokenName,
+        token_prefix: tokenPrefix,
+        scopes,
+        status: "active",
+        expires_at: expiresAt,
+        last_used_at: null,
+        created_at: now,
+        revoked_at: null,
+      };
+      return { collaborator, token, plaintext };
+    });
+  }
+
+  private assertOwnerOrOwnerAgent(actor: ResolvedActor, message: string) {
+    if (
+      actor.collaborator ||
+      actor.principalId.startsWith("collab_") ||
+      (actor.kind !== "human" && actor.kind !== "agent")
+    ) {
+      throw new PlatformStorageError("forbidden", message);
+    }
+  }
+
+  async listCollaborators(
+    access: PlatformActor,
+    options: {
+      status?: CollaboratorStatus;
+      limit?: number;
+      after?: { createdAt: string; collaboratorId: string };
+    } = {},
+  ): Promise<CollaboratorRow[]> {
+    const actor = await this.authorize(access);
+    this.assertOwnerOrOwnerAgent(actor, "只有工作区主人或内置智能体可以查看协作者列表。");
+    const limit = options.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw new PlatformStorageError("invalid", "分页大小无效。");
+    if (options.status !== undefined)
+      collaboratorStatusSchema.parse(options.status);
+    return this.transaction(async (q) => {
+      const conditions = ["tenant_id=?", "owner_principal_id=?"];
+      const values: Scalar[] = [actor.tenantId, actor.principalId];
+      if (options.status !== undefined) {
+        conditions.push("status=?");
+        values.push(options.status);
+      }
+      if (options.after) {
+        this.assertValidTimestamp(options.after.createdAt, "协作者游标时间");
+        requireId(options.after.collaboratorId, "协作者游标标识");
+        conditions.push(
+          "(created_at<? OR (created_at=? AND collaborator_id<?))",
+        );
+        values.push(
+          options.after.createdAt,
+          options.after.createdAt,
+          options.after.collaboratorId,
+        );
+      }
+      values.push(limit);
+      const rows = await q.all<Parameters<PlatformStore["parseCollaboratorRow"]>[0] & Row>(
+        `SELECT * FROM collaborators WHERE ${conditions.join(" AND ")} ORDER BY created_at DESC, collaborator_id DESC LIMIT ?`,
+        values,
+      );
+      return rows.map((row) => this.parseCollaboratorRow(row));
+    }, "read");
+  }
+
+  async getCollaborator(
+    access: PlatformActor,
+    collaboratorId: string,
+  ): Promise<CollaboratorRow> {
+    const actor = await this.authorize(access);
+    this.assertOwnerOrOwnerAgent(actor, "只有工作区主人或内置智能体可以查看协作者详情。");
+    requireId(collaboratorId, "协作者标识");
+    return this.transaction(async (q) => {
+      const rows = await q.all<Parameters<PlatformStore["parseCollaboratorRow"]>[0] & Row>(
+        "SELECT * FROM collaborators WHERE tenant_id=? AND owner_principal_id=? AND collaborator_id=? LIMIT 1",
+        [actor.tenantId, actor.principalId, collaboratorId],
+      );
+      if (!rows[0])
+        throw new PlatformStorageError("not_found", "协作者不存在。");
+      return this.parseCollaboratorRow(rows[0]);
+    }, "read");
+  }
+
+  async updateCollaborator(
+    access: PlatformActor,
+    collaboratorId: string,
+    rawPatch: unknown,
+  ): Promise<CollaboratorRow> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区主人可以修改协作者。");
+    requireId(collaboratorId, "协作者标识");
+    const patch = collaboratorUpdateInputSchema.parse(rawPatch);
+    const now = new Date().toISOString();
+    return this.transaction(async (q) => {
+      const existing = (
+        await q.all<Parameters<PlatformStore["parseCollaboratorRow"]>[0] & Row>(
+          "SELECT * FROM collaborators WHERE tenant_id=? AND owner_principal_id=? AND collaborator_id=? LIMIT 1",
+          [actor.tenantId, actor.principalId, collaboratorId],
+        )
+      )[0];
+      if (!existing)
+        throw new PlatformStorageError("not_found", "协作者不存在。");
+      const current = this.parseCollaboratorRow(existing);
+      if (current.status === "revoked" && patch.status && patch.status !== "revoked")
+        throw new PlatformStorageError("conflict", "已吊销的协作者不能重新启用。");
+      const nextName = patch.name ?? current.name;
+      const nextRole = patch.role !== undefined ? patch.role : current.role;
+      const nextStatus = patch.status ?? current.status;
+      const nextScopes = patch.scopes ? [...new Set(patch.scopes)] : current.scopes;
+      const nextProjectAccess = patch.projectAccess ?? current.project_access;
+      const nextProjectIds =
+        nextProjectAccess === "selected"
+          ? await this.validateCollaboratorProjectIds(
+              q,
+              actor.tenantId,
+              actor.principalId,
+              patch.projectIds ?? current.project_ids,
+            )
+          : [];
+      const nextUnfiledTaskAccess =
+        patch.unfiledTaskAccess ?? current.unfiled_task_access;
+      const nextUnfiledDocAccess =
+        patch.unfiledDocAccess ?? current.unfiled_doc_access;
+      const nextContextSharing =
+        patch.contextSharing ?? current.context_sharing;
+      const nextOutboundDriver =
+        patch.outboundDriver !== undefined
+          ? patch.outboundDriver
+          : current.outbound_driver;
+      const nextOutboundEnabled =
+        patch.outboundEnabled ?? current.outbound_enabled;
+      const nextOutboundPermissionPolicy =
+        patch.outboundPermissionPolicy ?? current.outbound_permission_policy;
+      const nextOutboundAllowBackground =
+        patch.outboundAllowBackground ?? current.outbound_allow_background;
+      const nextOutboundDefaultCwd =
+        patch.outboundDefaultCwd !== undefined
+          ? patch.outboundDefaultCwd
+          : current.outbound_default_cwd;
+      const nextRevokedAt =
+        nextStatus === "revoked" ? (current.revoked_at ?? now) : null;
+      await q.change(
+        "UPDATE collaborators SET name=?,role=?,status=?,scopes_json=?,project_access=?,project_ids_json=?,unfiled_task_access=?,unfiled_doc_access=?,context_sharing=?,outbound_driver=?,outbound_enabled=?,outbound_permission_policy=?,outbound_allow_background=?,outbound_default_cwd=?,updated_at=?,revoked_at=? WHERE tenant_id=? AND collaborator_id=?",
+        [
+          nextName,
+          nextRole,
+          nextStatus,
+          JSON.stringify(nextScopes),
+          nextProjectAccess,
+          JSON.stringify(nextProjectIds),
+          nextUnfiledTaskAccess,
+          nextUnfiledDocAccess,
+          nextContextSharing,
+          nextOutboundDriver,
+          nextOutboundEnabled ? 1 : 0,
+          nextOutboundPermissionPolicy,
+          nextOutboundAllowBackground ? 1 : 0,
+          nextOutboundDefaultCwd,
+          now,
+          nextRevokedAt,
+          actor.tenantId,
+          collaboratorId,
+        ],
+      );
+      if (nextName !== current.name) {
+        await q.change(
+          "UPDATE conversations SET title=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND conversation_id=?",
+          [nextName, now, actor.tenantId, current.conversation_id],
+        );
+      }
+      if (nextStatus === "revoked") {
+        await q.change(
+          "UPDATE api_tokens SET revoked_at=? WHERE tenant_id=? AND collaborator_id=? AND revoked_at IS NULL",
+          [now, actor.tenantId, collaboratorId],
+        );
+      }
+      await this.advanceNavigation(
+        q,
+        actor.tenantId,
+        nextName !== current.name ? ["conversations", "access"] : ["access"],
+      );
+      markSqlAccessChanged(q);
+      return {
+        ...current,
+        name: nextName,
+        role: nextRole,
+        status: nextStatus,
+        scopes: nextScopes,
+        project_access: nextProjectAccess,
+        project_ids: nextProjectIds,
+        unfiled_task_access: nextUnfiledTaskAccess,
+        unfiled_doc_access: nextUnfiledDocAccess,
+        context_sharing: nextContextSharing,
+        outbound_driver: nextOutboundDriver,
+        outbound_enabled: nextOutboundEnabled,
+        outbound_permission_policy: nextOutboundPermissionPolicy,
+        outbound_allow_background: nextOutboundAllowBackground,
+        outbound_default_cwd: nextOutboundDefaultCwd,
+        updated_at: now,
+        revoked_at: nextRevokedAt,
+      };
+    });
+  }
+
+  async revokeCollaborator(
+    access: PlatformActor,
+    collaboratorId: string,
+  ): Promise<CollaboratorRow> {
+    return this.updateCollaborator(access, collaboratorId, { status: "revoked" });
+  }
+
+  async createApiToken(
+    access: PlatformActor,
+    rawInput: unknown,
+  ): Promise<{ token: ApiTokenRow; plaintext: string }> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区主人可以签发 API 令牌。");
+    const input = apiTokenCreateInputSchema.parse(rawInput);
+    const collaboratorId = input.collaboratorId ?? null;
+    if (collaboratorId !== null) requireId(collaboratorId, "协作者标识");
+    const now = new Date().toISOString();
+    const tokenId = `tok_${randomBytes(8).toString("hex")}`;
+    const plaintext = `${collaboratorId ? "mz_col_" : "mz_pat_"}${randomBytes(24).toString("hex")}`;
+    const tokenPrefix = plaintext.slice(0, 14);
+    const tokenHash = createHash("sha256").update(plaintext, "utf8").digest("hex");
+    const expiresAt =
+      input.expiresInDays != null
+        ? new Date(Date.now() + input.expiresInDays * 86_400_000).toISOString()
+        : null;
+    return this.transaction(async (q) => {
+      let collabRow: CollaboratorRow | null = null;
+      let scopes: OwnerTokenScope[];
+      if (collaboratorId) {
+        const rows = await q.all<Parameters<PlatformStore["parseCollaboratorRow"]>[0] & Row>(
+          "SELECT * FROM collaborators WHERE tenant_id=? AND owner_principal_id=? AND collaborator_id=? LIMIT 1",
+          [actor.tenantId, actor.principalId, collaboratorId],
+        );
+        if (!rows[0])
+          throw new PlatformStorageError("not_found", "协作者不存在。");
+        collabRow = this.parseCollaboratorRow(rows[0]);
+        if (collabRow.status !== "active" || collabRow.revoked_at !== null)
+          throw new PlatformStorageError("conflict", "协作者未启用，不能签发令牌。");
+        const requested = input.scopes ?? collabRow.scopes;
+        const parsedScopes = z.array(collaboratorScopeSchema).parse(requested);
+        for (const s of parsedScopes) {
+          if (!collabRow.scopes.includes(s))
+            throw new PlatformStorageError(
+              "invalid",
+              `令牌权限 ${s} 超出协作者授权范围。`,
+            );
+        }
+        scopes = [...new Set(parsedScopes)];
+      } else {
+        scopes = [...new Set(input.scopes ?? [...defaultOwnerTokenScopes])];
+      }
+      await q.change(
+        "INSERT INTO api_tokens(token_id,tenant_id,owner_principal_id,collaborator_id,name,token_prefix,token_hash,scopes_json,expires_at,last_used_at,created_at,revoked_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,NULL)",
+        [
+          tokenId,
+          actor.tenantId,
+          actor.principalId,
+          collaboratorId,
+          input.name,
+          tokenPrefix,
+          tokenHash,
+          JSON.stringify(scopes),
+          expiresAt,
+          now,
+        ],
+      );
+      await this.advanceNavigation(q, actor.tenantId, ["access"]);
+      return {
+        token: {
+          token_id: tokenId,
+          tenant_id: actor.tenantId,
+          owner_principal_id: actor.principalId,
+          collaborator_id: collaboratorId,
+          collaborator_name: collabRow?.name ?? null,
+          collaborator_kind: collabRow?.kind ?? null,
+          name: input.name,
+          token_prefix: tokenPrefix,
+          scopes,
+          status: "active",
+          expires_at: expiresAt,
+          last_used_at: null,
+          created_at: now,
+          revoked_at: null,
+        },
+        plaintext,
+      };
+    });
+  }
+
+  async listApiTokens(
+    access: PlatformActor,
+    options: {
+      collaboratorId?: string;
+      limit?: number;
+      after?: { createdAt: string; tokenId: string };
+    } = {},
+  ): Promise<ApiTokenRow[]> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区主人可以查看 API 令牌。");
+    const limit = options.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw new PlatformStorageError("invalid", "分页大小无效。");
+    if (options.collaboratorId !== undefined)
+      requireId(options.collaboratorId, "协作者标识");
+    return this.transaction(async (q) => {
+      const conditions = ["t.tenant_id=?", "t.owner_principal_id=?"];
+      const values: Scalar[] = [actor.tenantId, actor.principalId];
+      if (options.collaboratorId !== undefined) {
+        conditions.push("t.collaborator_id=?");
+        values.push(options.collaboratorId);
+      }
+      if (options.after) {
+        this.assertValidTimestamp(options.after.createdAt, "令牌游标时间");
+        requireId(options.after.tokenId, "令牌游标标识");
+        conditions.push("(t.created_at<? OR (t.created_at=? AND t.token_id<?))");
+        values.push(
+          options.after.createdAt,
+          options.after.createdAt,
+          options.after.tokenId,
+        );
+      }
+      values.push(limit);
+      const rows = await q.all<Parameters<PlatformStore["formatApiTokenRow"]>[0] & Row>(
+        `SELECT t.token_id,t.tenant_id,t.owner_principal_id,t.collaborator_id,c.name AS collaborator_name,c.kind AS collaborator_kind,t.name,t.token_prefix,t.scopes_json,t.expires_at,t.last_used_at,t.created_at,t.revoked_at FROM api_tokens t LEFT JOIN collaborators c ON c.tenant_id=t.tenant_id AND c.collaborator_id=t.collaborator_id WHERE ${conditions.join(" AND ")} ORDER BY t.created_at DESC, t.token_id DESC LIMIT ?`,
+        values,
+      );
+      return rows.map((row) => this.formatApiTokenRow(row));
+    }, "read");
+  }
+
+  async revokeApiToken(
+    access: PlatformActor,
+    tokenId: string,
+  ): Promise<ApiTokenRow> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区主人可以吊销 API 令牌。");
+    requireId(tokenId, "令牌标识");
+    const now = new Date().toISOString();
+    return this.transaction(async (q) => {
+      const existing = (
+        await q.all<Parameters<PlatformStore["formatApiTokenRow"]>[0] & Row>(
+          "SELECT t.token_id,t.tenant_id,t.owner_principal_id,t.collaborator_id,c.name AS collaborator_name,c.kind AS collaborator_kind,t.name,t.token_prefix,t.scopes_json,t.expires_at,t.last_used_at,t.created_at,t.revoked_at FROM api_tokens t LEFT JOIN collaborators c ON c.tenant_id=t.tenant_id AND c.collaborator_id=t.collaborator_id WHERE t.tenant_id=? AND t.owner_principal_id=? AND t.token_id=? LIMIT 1",
+          [actor.tenantId, actor.principalId, tokenId],
+        )
+      )[0];
+      if (!existing)
+        throw new PlatformStorageError("not_found", "API 令牌不存在。");
+      const nextRevokedAt = existing.revoked_at ?? now;
+      if (!existing.revoked_at) {
+        await q.change(
+          "UPDATE api_tokens SET revoked_at=? WHERE tenant_id=? AND token_id=?",
+          [nextRevokedAt, actor.tenantId, tokenId],
+        );
+        await this.advanceNavigation(q, actor.tenantId, ["access"]);
+        markSqlAccessChanged(q);
+      }
+      return this.formatApiTokenRow({ ...existing, revoked_at: nextRevokedAt });
+    });
+  }
+
+  /** Host-internal token verification using indexed sha256(plaintext) point lookup. */
+  async authenticateApiToken(
+    tenantId: string,
+    plaintext: string,
+  ): Promise<AuthenticatedApiToken | null> {
+    requireId(tenantId, "租户标识");
+    if (
+      typeof plaintext !== "string" ||
+      plaintext.length < 16 ||
+      plaintext.length > 256 ||
+      (!plaintext.startsWith("mz_col_") && !plaintext.startsWith("mz_pat_"))
+    )
+      return null;
+    const tokenHash = createHash("sha256").update(plaintext, "utf8").digest("hex");
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    return this.transaction(async (q) => {
+      const tokenRow = (
+        await q.all<{
+          token_id: string;
+          tenant_id: string;
+          owner_principal_id: string;
+          collaborator_id: string | null;
+          token_prefix: string;
+          scopes_json: string;
+          expires_at: string | null;
+          last_used_at: string | null;
+          revoked_at: string | null;
+        }>(
+          "SELECT token_id,tenant_id,owner_principal_id,collaborator_id,token_prefix,scopes_json,expires_at,last_used_at,revoked_at FROM api_tokens WHERE token_hash=? AND tenant_id=? LIMIT 1",
+          [tokenHash, tenantId],
+        )
+      )[0];
+      if (!tokenRow || tokenRow.revoked_at !== null) return null;
+      if (
+        tokenRow.expires_at !== null &&
+        (Number.isNaN(Date.parse(tokenRow.expires_at)) ||
+          Date.parse(tokenRow.expires_at) <= nowMs)
+      )
+        return null;
+      const rawScopes = z
+        .array(ownerTokenScopeSchema)
+        .safeParse(JSON.parse(tokenRow.scopes_json));
+      if (!rawScopes.success) return null;
+      let grant: CollaboratorGrant | null = null;
+      let effectiveScopes: OwnerTokenScope[] = rawScopes.data;
+      if (tokenRow.collaborator_id) {
+        const collabRaw = (
+          await q.all<Parameters<PlatformStore["parseCollaboratorRow"]>[0] & Row>(
+            "SELECT * FROM collaborators WHERE tenant_id=? AND collaborator_id=? AND owner_principal_id=? LIMIT 1",
+            [tenantId, tokenRow.collaborator_id, tokenRow.owner_principal_id],
+          )
+        )[0];
+        if (!collabRaw) return null;
+        const parsedCollab = this.parseCollaboratorRow(collabRaw);
+        if (parsedCollab.status !== "active" || parsedCollab.revoked_at !== null)
+          return null;
+        const tokenScopeSet = new Set(rawScopes.data);
+        const narrowedScopes = parsedCollab.scopes.filter((s) =>
+          tokenScopeSet.has(s),
+        );
+        grant = {
+          ...this.toCollaboratorGrant(parsedCollab),
+          scopes: narrowedScopes,
+        };
+        effectiveScopes = narrowedScopes;
+      }
+      const lastUsedMs = tokenRow.last_used_at ? Date.parse(tokenRow.last_used_at) : 0;
+      if (!lastUsedMs || nowMs - lastUsedMs >= 60_000) {
+        await q.change(
+          "UPDATE api_tokens SET last_used_at=? WHERE tenant_id=? AND token_id=?",
+          [now, tenantId, tokenRow.token_id],
+        );
+      }
+      return {
+        tokenId: tokenRow.token_id,
+        tokenPrefix: tokenRow.token_prefix,
+        tenantId: tokenRow.tenant_id,
+        ownerPrincipalId: tokenRow.owner_principal_id,
+        scopes: effectiveScopes,
+        collaborator: grant,
+      };
+    });
+  }
+
+  /** Host-internal active collaborator lookup by platform principalId. */
+  async getActiveCollaboratorByPrincipal(
+    tenantId: string,
+    principalId: string,
+  ): Promise<CollaboratorGrant | null> {
+    requireId(tenantId, "租户标识");
+    if (!principalId || !principalId.startsWith("collab_")) return null;
+    const rows = await this.transaction(
+      (q) =>
+        q.all<Parameters<PlatformStore["parseCollaboratorRow"]>[0] & Row>(
+          "SELECT * FROM collaborators WHERE tenant_id=? AND principal_id=? AND status='active' AND revoked_at IS NULL LIMIT 1",
+          [tenantId, principalId],
+        ),
+      "read",
+    );
+    return rows[0] ? this.toCollaboratorGrant(this.parseCollaboratorRow(rows[0])) : null;
+  }
+
+  /** Host-internal active collaborator lookup by platform actantId. */
+  async getActiveCollaboratorByActant(
+    tenantId: string,
+    actantId: string,
+  ): Promise<CollaboratorGrant | null> {
+    requireId(tenantId, "租户标识");
+    if (!actantId || !actantId.startsWith("act_collab_")) return null;
+    const rows = await this.transaction(
+      (q) =>
+        q.all<Parameters<PlatformStore["parseCollaboratorRow"]>[0] & Row>(
+          "SELECT * FROM collaborators WHERE tenant_id=? AND actant_id=? AND status='active' AND revoked_at IS NULL LIMIT 1",
+          [tenantId, actantId],
+        ),
+      "read",
+    );
+    return rows[0] ? this.toCollaboratorGrant(this.parseCollaboratorRow(rows[0])) : null;
+  }
+
+  /** Host-internal active collaborator lookup by dedicated conversationId. */
+  async getActiveCollaboratorByConversation(
+    tenantId: string,
+    conversationId: string,
+  ): Promise<CollaboratorGrant | null> {
+    requireId(tenantId, "租户标识");
+    if (!conversationId) return null;
+    const rows = await this.transaction(
+      (q) =>
+        q.all<Parameters<PlatformStore["parseCollaboratorRow"]>[0] & Row>(
+          "SELECT * FROM collaborators WHERE tenant_id=? AND conversation_id=? AND status='active' AND revoked_at IS NULL LIMIT 1",
+          [tenantId, conversationId],
+        ),
+      "read",
+    );
+    return rows[0] ? this.toCollaboratorGrant(this.parseCollaboratorRow(rows[0])) : null;
+  }
+
+  /** Host-internal bounded active collaborator list for an owner. */
+  async listActiveCollaboratorsForOwner(
+    tenantId: string,
+    ownerPrincipalId: string,
+    limit = 100,
+  ): Promise<CollaboratorRow[]> {
+    requireId(tenantId, "租户标识");
+    requireId(ownerPrincipalId, "主人主体标识");
+    const bounded = Math.max(1, Math.min(200, limit));
+    const rows = await this.transaction(
+      (q) =>
+        q.all<Parameters<PlatformStore["parseCollaboratorRow"]>[0] & Row>(
+          "SELECT * FROM collaborators WHERE tenant_id=? AND owner_principal_id=? AND status='active' AND revoked_at IS NULL ORDER BY created_at DESC, collaborator_id DESC LIMIT ?",
+          [tenantId, ownerPrincipalId, bounded],
+        ),
+      "read",
+    );
+    return rows.map((row) => this.parseCollaboratorRow(row));
+  }
+
+  /** Host-internal bounded active collaborator list for runtime principal matching. */
+  async listActiveCollaboratorsForTenant(
+    tenantId: string,
+    limit = 200,
+  ): Promise<CollaboratorGrant[]> {
+    requireId(tenantId, "租户标识");
+    const bounded = Math.max(1, Math.min(500, limit));
+    const rows = await this.transaction(
+      (q) =>
+        q.all<Parameters<PlatformStore["parseCollaboratorRow"]>[0] & Row>(
+          "SELECT * FROM collaborators WHERE tenant_id=? AND status='active' AND revoked_at IS NULL ORDER BY created_at DESC, collaborator_id DESC LIMIT ?",
+          [tenantId, bounded],
+        ),
+      "read",
+    );
+    return rows.map((row) => this.toCollaboratorGrant(this.parseCollaboratorRow(row)));
+  }
+
+  async createCollaboratorInvocation(
+    access: PlatformActor,
+    input: {
+      invocationId: string;
+      collaboratorId: string;
+      conversationId: string;
+      taskId?: string | null;
+      initiatedByInputId?: string | null;
+      driver: CollaboratorOutboundDriver;
+      prompt: string;
+      cwd: string;
+      permissionMode: CollaboratorInvocationPermissionMode;
+      resumedSessionId?: string | null;
+      startedAt?: string;
+    },
+  ): Promise<CollaboratorInvocationRow> {
+    const actor = await this.authorize(access);
+    this.assertOwnerOrOwnerAgent(actor, "只有工作区主人或内置智能体可以发起协作者调用。");
+    requireId(input.invocationId, "调用标识");
+    requireId(input.collaboratorId, "协作者标识");
+    requireId(input.conversationId, "对话标识");
+    collaboratorOutboundDriverSchema.parse(input.driver);
+    collaboratorInvocationPermissionModeSchema.parse(input.permissionMode);
+    const now = input.startedAt ?? new Date().toISOString();
+    this.assertValidTimestamp(now, "调用开始时间");
+    return this.transaction(async (q) => {
+      await q.change(
+        "INSERT INTO collaborator_invocations(invocation_id,tenant_id,owner_principal_id,collaborator_id,conversation_id,task_id,initiated_by_input_id,driver,status,prompt,cwd,permission_mode,external_session_id,resumed_session_id,output_text,progress_text,error_message,exit_code,started_at,finished_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,'running',?,?,?,NULL,?,NULL,NULL,NULL,NULL,?,NULL,?,?)",
+        [
+          input.invocationId,
+          actor.tenantId,
+          actor.principalId,
+          input.collaboratorId,
+          input.conversationId,
+          input.taskId ?? null,
+          input.initiatedByInputId ?? null,
+          input.driver,
+          input.prompt,
+          input.cwd,
+          input.permissionMode,
+          input.resumedSessionId ?? null,
+          now,
+          now,
+          now,
+        ],
+      );
+      await q.change(
+        "UPDATE conversations SET updated_at=? WHERE tenant_id=? AND conversation_id=?",
+        [now, actor.tenantId, input.conversationId],
+      );
+      await this.advanceNavigation(q, actor.tenantId, ["conversations"]);
+      return {
+        invocation_id: input.invocationId,
+        tenant_id: actor.tenantId,
+        owner_principal_id: actor.principalId,
+        collaborator_id: input.collaboratorId,
+        conversation_id: input.conversationId,
+        task_id: input.taskId ?? null,
+        initiated_by_input_id: input.initiatedByInputId ?? null,
+        driver: input.driver,
+        status: "running",
+        prompt: input.prompt,
+        cwd: input.cwd,
+        permission_mode: input.permissionMode,
+        external_session_id: null,
+        resumed_session_id: input.resumedSessionId ?? null,
+        output_text: null,
+        progress_text: null,
+        error_message: null,
+        exit_code: null,
+        started_at: now,
+        finished_at: null,
+        created_at: now,
+        updated_at: now,
+      };
+    });
+  }
+
+  async updateCollaboratorInvocation(
+    access: PlatformActor,
+    invocationId: string,
+    patch: {
+      status?: CollaboratorInvocationStatus;
+      externalSessionId?: string | null;
+      outputText?: string | null;
+      progressText?: string | null;
+      errorMessage?: string | null;
+      exitCode?: number | null;
+      finishedAt?: string | null;
+    },
+  ): Promise<CollaboratorInvocationRow> {
+    const actor = await this.authorize(access);
+    this.assertOwnerOrOwnerAgent(actor, "只有工作区主人或内置智能体可以更新协作者调用状态。");
+    requireId(invocationId, "调用标识");
+    if (patch.status !== undefined)
+      collaboratorInvocationStatusSchema.parse(patch.status);
+    const now = new Date().toISOString();
+    return this.transaction(async (q) => {
+      const existing = (
+        await q.all<Parameters<PlatformStore["parseCollaboratorInvocationRow"]>[0] & Row>(
+          "SELECT * FROM collaborator_invocations WHERE tenant_id=? AND owner_principal_id=? AND invocation_id=? LIMIT 1",
+          [actor.tenantId, actor.principalId, invocationId],
+        )
+      )[0];
+      if (!existing)
+        throw new PlatformStorageError("not_found", "协作者调用记录不存在。");
+      const current = this.parseCollaboratorInvocationRow(existing);
+      const nextStatus = patch.status ?? current.status;
+      const nextExternalSessionId =
+        patch.externalSessionId !== undefined
+          ? patch.externalSessionId
+          : current.external_session_id;
+      const nextOutputText =
+        patch.outputText !== undefined ? patch.outputText : current.output_text;
+      const nextProgressText =
+        patch.progressText !== undefined
+          ? patch.progressText
+          : current.progress_text;
+      const nextErrorMessage =
+        patch.errorMessage !== undefined
+          ? patch.errorMessage
+          : current.error_message;
+      const nextExitCode =
+        patch.exitCode !== undefined ? patch.exitCode : current.exit_code;
+      const nextFinishedAt =
+        patch.finishedAt !== undefined
+          ? patch.finishedAt
+          : nextStatus !== "running"
+            ? (current.finished_at ?? now)
+            : null;
+      await q.change(
+        "UPDATE collaborator_invocations SET status=?,external_session_id=?,output_text=?,progress_text=?,error_message=?,exit_code=?,finished_at=?,updated_at=? WHERE tenant_id=? AND invocation_id=?",
+        [
+          nextStatus,
+          nextExternalSessionId,
+          nextOutputText,
+          nextProgressText,
+          nextErrorMessage,
+          nextExitCode,
+          nextFinishedAt,
+          now,
+          actor.tenantId,
+          invocationId,
+        ],
+      );
+      if (nextStatus !== current.status) {
+        await q.change(
+          "UPDATE conversations SET updated_at=? WHERE tenant_id=? AND conversation_id=?",
+          [now, actor.tenantId, current.conversation_id],
+        );
+        await this.advanceNavigation(q, actor.tenantId, ["conversations"]);
+      }
+      return {
+        ...current,
+        status: nextStatus,
+        external_session_id: nextExternalSessionId,
+        output_text: nextOutputText,
+        progress_text: nextProgressText,
+        error_message: nextErrorMessage,
+        exit_code: nextExitCode,
+        finished_at: nextFinishedAt,
+        updated_at: now,
+      };
+    });
+  }
+
+  async getCollaboratorInvocation(
+    access: PlatformActor,
+    invocationId: string,
+  ): Promise<CollaboratorInvocationRow> {
+    const actor = await this.authorize(access);
+    this.assertOwnerOrOwnerAgent(actor, "只有工作区主人或内置智能体可以查看协作者调用记录。");
+    requireId(invocationId, "调用标识");
+    return this.transaction(async (q) => {
+      const rows = await q.all<
+        Parameters<PlatformStore["parseCollaboratorInvocationRow"]>[0] & Row
+      >(
+        "SELECT * FROM collaborator_invocations WHERE tenant_id=? AND owner_principal_id=? AND invocation_id=? LIMIT 1",
+        [actor.tenantId, actor.principalId, invocationId],
+      );
+      if (!rows[0])
+        throw new PlatformStorageError("not_found", "协作者调用记录不存在。");
+      return this.parseCollaboratorInvocationRow(rows[0]);
+    }, "read");
+  }
+
+  async listCollaboratorInvocations(
+    access: PlatformActor,
+    options: {
+      collaboratorId?: string;
+      conversationId?: string;
+      status?: CollaboratorInvocationStatus;
+      limit?: number;
+      after?: { createdAt: string; invocationId: string };
+    } = {},
+  ): Promise<CollaboratorInvocationRow[]> {
+    const actor = await this.authorize(access);
+    this.assertOwnerOrOwnerAgent(actor, "只有工作区主人或内置智能体可以查看协作者调用记录。");
+    const limit = options.limit ?? 30;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw new PlatformStorageError("invalid", "分页大小无效。");
+    const conditions = ["tenant_id=?", "owner_principal_id=?"];
+    const values: Scalar[] = [actor.tenantId, actor.principalId];
+    if (options.collaboratorId !== undefined) {
+      requireId(options.collaboratorId, "协作者标识");
+      conditions.push("collaborator_id=?");
+      values.push(options.collaboratorId);
+    }
+    if (options.conversationId !== undefined) {
+      requireId(options.conversationId, "对话标识");
+      conditions.push("conversation_id=?");
+      values.push(options.conversationId);
+    }
+    if (options.status !== undefined) {
+      collaboratorInvocationStatusSchema.parse(options.status);
+      conditions.push("status=?");
+      values.push(options.status);
+    }
+    if (options.after) {
+      this.assertValidTimestamp(options.after.createdAt, "调用游标时间");
+      requireId(options.after.invocationId, "调用游标标识");
+      conditions.push("(created_at<? OR (created_at=? AND invocation_id<?))");
+      values.push(
+        options.after.createdAt,
+        options.after.createdAt,
+        options.after.invocationId,
+      );
+    }
+    values.push(limit);
+    return this.transaction(async (q) => {
+      const rows = await q.all<
+        Parameters<PlatformStore["parseCollaboratorInvocationRow"]>[0] & Row
+      >(
+        `SELECT * FROM collaborator_invocations WHERE ${conditions.join(" AND ")} ORDER BY created_at DESC, invocation_id DESC LIMIT ?`,
+        values,
+      );
+      return rows.map((row) => this.parseCollaboratorInvocationRow(row));
+    }, "read");
+  }
+
+  /** Host startup cleanup for invocations left in running state across restarts. */
+  async failOrphanedRunningInvocations(tenantId?: string): Promise<number> {
+    const now = new Date().toISOString();
+    return this.transaction(async (q) => {
+      const where = tenantId
+        ? "WHERE tenant_id=? AND status='running'"
+        : "WHERE status='running'";
+      const args: Scalar[] = tenantId
+        ? ["服务重启，执行已中断。", now, now, tenantId]
+        : ["服务重启，执行已中断。", now, now];
+      return q.change(
+        `UPDATE collaborator_invocations SET status='failed', error_message=?, finished_at=?, updated_at=? ${where}`,
+        args,
+      );
+    });
+  }
+
+  /** Host-internal background lifecycle update (bypasses short-lived invocation actor TTL). */
+  async updateCollaboratorInvocationInternal(
+    tenantId: string,
+    invocationId: string,
+    patch: {
+      status?: CollaboratorInvocationStatus;
+      externalSessionId?: string | null;
+      outputText?: string | null;
+      progressText?: string | null;
+      errorMessage?: string | null;
+      exitCode?: number | null;
+      finishedAt?: string | null;
+    },
+  ): Promise<CollaboratorInvocationRow> {
+    requireId(tenantId, "租户标识");
+    requireId(invocationId, "调用标识");
+    if (patch.status !== undefined)
+      collaboratorInvocationStatusSchema.parse(patch.status);
+    const now = new Date().toISOString();
+    return this.transaction(async (q) => {
+      const existing = (
+        await q.all<Parameters<PlatformStore["parseCollaboratorInvocationRow"]>[0] & Row>(
+          "SELECT * FROM collaborator_invocations WHERE tenant_id=? AND invocation_id=? LIMIT 1",
+          [tenantId, invocationId],
+        )
+      )[0];
+      if (!existing)
+        throw new PlatformStorageError("not_found", "协作者调用记录不存在。");
+      const current = this.parseCollaboratorInvocationRow(existing);
+      const nextStatus = patch.status ?? current.status;
+      const nextExternalSessionId =
+        patch.externalSessionId !== undefined
+          ? patch.externalSessionId
+          : current.external_session_id;
+      const nextOutputText =
+        patch.outputText !== undefined ? patch.outputText : current.output_text;
+      const nextProgressText =
+        patch.progressText !== undefined
+          ? patch.progressText
+          : current.progress_text;
+      const nextErrorMessage =
+        patch.errorMessage !== undefined
+          ? patch.errorMessage
+          : current.error_message;
+      const nextExitCode =
+        patch.exitCode !== undefined ? patch.exitCode : current.exit_code;
+      const nextFinishedAt =
+        patch.finishedAt !== undefined
+          ? patch.finishedAt
+          : nextStatus !== "running"
+            ? (current.finished_at ?? now)
+            : null;
+      await q.change(
+        "UPDATE collaborator_invocations SET status=?,external_session_id=?,output_text=?,progress_text=?,error_message=?,exit_code=?,finished_at=?,updated_at=? WHERE tenant_id=? AND invocation_id=?",
+        [
+          nextStatus,
+          nextExternalSessionId,
+          nextOutputText,
+          nextProgressText,
+          nextErrorMessage,
+          nextExitCode,
+          nextFinishedAt,
+          now,
+          tenantId,
+          invocationId,
+        ],
+      );
+      if (nextStatus !== current.status) {
+        await q.change(
+          "UPDATE conversations SET updated_at=? WHERE tenant_id=? AND conversation_id=?",
+          [now, tenantId, current.conversation_id],
+        );
+        await this.advanceNavigation(q, tenantId, ["conversations"]);
+      }
+      return {
+        ...current,
+        status: nextStatus,
+        external_session_id: nextExternalSessionId,
+        output_text: nextOutputText,
+        progress_text: nextProgressText,
+        error_message: nextErrorMessage,
+        exit_code: nextExitCode,
+        finished_at: nextFinishedAt,
+        updated_at: now,
+      };
+    });
+  }
+
+  /** Host-internal point read for background wait/completion loops. */
+  async getCollaboratorInvocationInternal(
+    tenantId: string,
+    invocationId: string,
+  ): Promise<CollaboratorInvocationRow> {
+    requireId(tenantId, "租户标识");
+    requireId(invocationId, "调用标识");
+    return this.transaction(async (q) => {
+      const rows = await q.all<
+        Parameters<PlatformStore["parseCollaboratorInvocationRow"]>[0] & Row
+      >(
+        "SELECT * FROM collaborator_invocations WHERE tenant_id=? AND invocation_id=? LIMIT 1",
+        [tenantId, invocationId],
+      );
+      if (!rows[0])
+        throw new PlatformStorageError("not_found", "协作者调用记录不存在。");
+      return this.parseCollaboratorInvocationRow(rows[0]);
     }, "read");
   }
 

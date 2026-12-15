@@ -16,12 +16,9 @@
           "conversation-search",
           "bookmarks",
           "reader",
-          "local-file",
-          "directory",
           "list",
           "organize-content",
           "search",
-          "read",
           "create-document",
           "revise-document",
           "link",
@@ -32,10 +29,10 @@
           "browser",
           "create-interactive",
           "revise-interactive",
-          "query-interactive",
           "patch-interactive",
           "applications",
-          "cognitive"
+          "cognitive",
+          "collaborators"
         ]
       },
       "artifactId": {
@@ -432,6 +429,12 @@
                 "maxLength": 30000
               },
               "assignee": { "type": "string", "enum": ["me", "agent"] },
+              "assigneeCollaboratorId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100,
+                "pattern": "^[a-zA-Z0-9_-]+$"
+              },
               "dueDate": {
                 "anyOf": [
                   {
@@ -523,7 +526,7 @@
                 }
               }
             },
-            "required": ["action", "title", "description", "assignee"],
+            "required": ["action", "title", "description"],
             "additionalProperties": false
           },
           {
@@ -646,6 +649,12 @@
                 ]
               },
               "assignee": { "type": "string", "enum": ["me", "agent"] },
+              "assigneeCollaboratorId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100,
+                "pattern": "^[a-zA-Z0-9_-]+$"
+              },
               "assignment": {
                 "type": "string",
                 "enum": ["proposed", "accepted", "declined"]
@@ -1070,6 +1079,156 @@
           }
         ]
       },
+      "collaborators": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": { "type": "string", "const": "list" },
+              "status": {
+                "default": "active",
+                "type": "string",
+                "enum": ["active", "disabled", "all"]
+              },
+              "limit": {
+                "default": 30,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              }
+            },
+            "required": ["action", "status", "limit"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": { "type": "string", "const": "invoke" },
+              "collaboratorId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "collaboratorName": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "prompt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 50000
+              },
+              "workingDirectory": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "permissionMode": {
+                "default": "inherit",
+                "type": "string",
+                "enum": [
+                  "inherit",
+                  "readonly",
+                  "workspace-write",
+                  "full-access"
+                ]
+              },
+              "taskId": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "resumeSessionId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "waitSeconds": {
+                "default": 120,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 150
+              }
+            },
+            "required": ["action", "prompt", "permissionMode", "waitSeconds"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": { "type": "string", "const": "wait" },
+              "invocationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "waitSeconds": {
+                "default": 120,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 150
+              }
+            },
+            "required": ["action", "invocationId", "waitSeconds"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": { "type": "string", "const": "cancel" },
+              "invocationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              }
+            },
+            "required": ["action", "invocationId"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": { "type": "string", "const": "invocations" },
+              "collaboratorId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "collaboratorName": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "status": {
+                "type": "string",
+                "enum": ["running", "completed", "failed", "cancelled"]
+              },
+              "limit": {
+                "default": 20,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              },
+              "after": {
+                "type": "object",
+                "properties": {
+                  "createdAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                  },
+                  "invocationId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  }
+                },
+                "required": ["createdAt", "invocationId"],
+                "additionalProperties": false
+              }
+            },
+            "required": ["action", "limit"],
+            "additionalProperties": false
+          }
+        ]
+      },
       "management": {
         "type": "object",
         "properties": {
@@ -1442,82 +1601,6 @@
               }
             },
             "required": ["action", "offset", "limit"],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "action": { "type": "string", "const": "contents" },
-              "artifactId": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 100,
-                "pattern": "^[a-zA-Z0-9_-]+$"
-              },
-              "revision": {
-                "type": "integer",
-                "exclusiveMinimum": 0,
-                "maximum": 9007199254740991
-              },
-              "afterOrdinal": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "limit": {
-                "default": 50,
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 99
-              }
-            },
-            "required": ["action", "artifactId", "revision", "limit"],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "action": { "type": "string", "const": "read" },
-              "artifactId": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 100,
-                "pattern": "^[a-zA-Z0-9_-]+$"
-              },
-              "revision": {
-                "type": "integer",
-                "exclusiveMinimum": 0,
-                "maximum": 9007199254740991
-              },
-              "sectionId": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 100,
-                "pattern": "^[a-zA-Z0-9_-]+$"
-              },
-              "offset": {
-                "default": 0,
-                "description": "章节内的原文字偏移；不是 location.start/end，也不是页面编号。",
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "limit": {
-                "default": 4000,
-                "description": "本次读取的最多字符数，范围 1–8000；hasMore 时以返回的 location.end 作为下一次 offset。",
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 8000
-              }
-            },
-            "required": [
-              "action",
-              "artifactId",
-              "revision",
-              "sectionId",
-              "offset",
-              "limit"
-            ],
             "additionalProperties": false
           },
           {
@@ -3544,66 +3627,6 @@
           {
             "type": "object",
             "properties": {
-              "action": { "type": "string", "const": "read-object" },
-              "appId": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9.-]{2,80}$"
-              },
-              "version": {
-                "type": "string",
-                "maxLength": 100,
-                "pattern": "^\\d+\\.\\d+\\.\\d+$"
-              },
-              "expectedDefinitionHash": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
-              "expectedGrantRevision": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 9007199254740990
-              },
-              "connectionId": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_-]{1,100}$"
-              },
-              "expectedConnectionRevision": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 9007199254740990
-              },
-              "object": {
-                "type": "object",
-                "properties": {
-                  "objectId": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200
-                  },
-                  "versionRef": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200
-                  }
-                },
-                "required": ["objectId", "versionRef"],
-                "additionalProperties": false
-              },
-              "maxBytes": { "type": "integer", "minimum": 1, "maximum": 262144 }
-            },
-            "required": [
-              "action",
-              "appId",
-              "version",
-              "connectionId",
-              "object",
-              "maxBytes"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
               "action": { "type": "string", "const": "status" },
               "appId": {
                 "type": "string",
@@ -3673,30 +3696,6 @@
           }
         ]
       },
-      "path": { "type": "string", "maxLength": 4096 },
-      "directory": {
-        "type": "object",
-        "properties": {
-          "grantId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "operation": { "type": "string", "enum": ["list", "read", "write"] },
-          "path": { "default": "", "type": "string", "maxLength": 4096 },
-          "text": { "type": "string", "maxLength": 500000 },
-          "expectedVersion": {
-            "anyOf": [
-              { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-              { "type": "null" }
-            ]
-          },
-          "offset": { "type": "integer", "minimum": 0, "maximum": 2000000 },
-          "limit": { "type": "integer", "minimum": 1, "maximum": 24000 }
-        },
-        "required": ["grantId", "operation", "path"],
-        "additionalProperties": false
-      },
       "revision": {
         "type": "integer",
         "exclusiveMinimum": 0,
@@ -3735,17 +3734,6 @@
           }
         },
         "required": ["updatedAt", "id"],
-        "additionalProperties": false
-      },
-      "rowOffset": { "type": "integer", "minimum": 0, "maximum": 1000 },
-      "rowCursor": { "type": "string", "minLength": 1, "maxLength": 8192 },
-      "rowSort": {
-        "type": "object",
-        "properties": {
-          "columnId": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,64}$" },
-          "descending": { "type": "boolean" }
-        },
-        "required": ["columnId", "descending"],
         "additionalProperties": false
       },
       "rowOperations": {
@@ -4382,8 +4370,17 @@
       },
       "relation": {
         "type": "string",
-        "enum": ["references", "uses", "produces"]
+        "enum": [
+          "references",
+          "supports",
+          "contradicts",
+          "extends",
+          "derives_from",
+          "uses",
+          "produces"
+        ]
       },
+      "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
       "relationCursor": {
         "type": "string",
         "minLength": 1,

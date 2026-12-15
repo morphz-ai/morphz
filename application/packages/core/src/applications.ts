@@ -28,6 +28,7 @@ export const applicationManifestSchema = z
       "terminal",
       "activity",
       "cognition",
+      "collaborators",
     ]),
     iconImage: z
       .string()
@@ -51,6 +52,7 @@ export const applicationManifestSchema = z
             "writing",
             "monitor",
             "cognition",
+            "collaborators",
           ]),
           presentation: z.enum(["workspace", "immersive"]).optional(),
         })
@@ -177,6 +179,12 @@ const monitorViewStateSchema = z
   .object({ tab: z.enum(["processes", "context", "tokens"]).optional() })
   .strict();
 const cognitionViewStateSchema = z.object({}).strict();
+const collaboratorsViewStateSchema = z
+  .object({
+    tab: z.enum(["collaborators", "tokens"]).optional(),
+    collaboratorId: locationId.nullable().optional(),
+  })
+  .strict();
 
 /** Discovery exposes the actual navigation fields rather than an opaque
  * dictionary. Per-app validation below still rejects cross-domain state. */
@@ -186,6 +194,7 @@ export const applicationNavigationStateSchema = z.union([
   terminalViewStateSchema,
   monitorViewStateSchema,
   cognitionViewStateSchema,
+  collaboratorsViewStateSchema,
   externalViewStateSchema,
 ]);
 
@@ -201,13 +210,15 @@ export function parseApplicationViewState(appId: string, value: unknown) {
         ? monitorViewStateSchema
         : appId === "morphz.cognition"
           ? cognitionViewStateSchema
-          : appId === "morphz.script-studio"
-            ? builtinViewStateSchema
-            : appId === "morphz.reader"
-              ? readerViewStateSchema
-              : appId.startsWith("morphz.")
-                ? nonScriptBuiltinViewStateSchema
-                : externalViewStateSchema;
+          : appId === "morphz.collaborators"
+            ? collaboratorsViewStateSchema
+            : appId === "morphz.script-studio"
+              ? builtinViewStateSchema
+              : appId === "morphz.reader"
+                ? readerViewStateSchema
+                : appId.startsWith("morphz.")
+                  ? nonScriptBuiltinViewStateSchema
+                  : externalViewStateSchema;
   return schema.parse(bounded);
 }
 export const applicationInstanceSchema = z
@@ -294,6 +305,18 @@ export const cognitionApplication: ApplicationManifest = {
   permissions: [],
   harness: null,
   ui: { type: "builtin", view: "cognition", presentation: "workspace" },
+};
+
+export const collaboratorsApplication: ApplicationManifest = {
+  format: applicationManifestFormat,
+  id: "morphz.collaborators",
+  version: "1.0.0",
+  title: "协作",
+  description: "连接你的智能体与协作伙伴，指派事项并在专属对话中协作。",
+  icon: "collaborators",
+  permissions: [],
+  harness: null,
+  ui: { type: "builtin", view: "collaborators", presentation: "workspace" },
 };
 
 export const readerApplication: ApplicationManifest = {

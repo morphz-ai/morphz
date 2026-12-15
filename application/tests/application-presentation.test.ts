@@ -4,6 +4,7 @@ import {
   browserApplication,
   monitorApplication,
   cognitionApplication,
+  collaboratorsApplication,
   terminalApplication,
   readerApplication,
   scriptStudioApplication,
@@ -111,13 +112,14 @@ test("shared presentation preserves actual bundled and legacy entries without ma
       terminalApplication,
       monitorApplication,
       cognitionApplication,
+      collaboratorsApplication,
     ].map((a) => `${a.id}@${a.version}`),
   );
-  const legacy = result.entries[7];
+  const legacy = result.entries[8];
   assert(legacy?.kind === "ui-only");
   assert.equal(legacy.application, uiOnly);
-  assert.equal(result.entries.length, 9);
-  const cognitive = result.entries[8];
+  assert.equal(result.entries.length, 10);
+  const cognitive = result.entries[9];
   assert(cognitive?.kind === "cognitive");
   assert.equal(Object.hasOwn(cognitive, "application"), false);
   assert.equal(cognitive.metadata.ui, null);
@@ -354,7 +356,7 @@ test("exact cognitive declaration suppresses its real UI-package legacy launch, 
   assert.equal(actual.gui, "host-not-accepted");
   assert.equal(
     result.entries.filter((entry) => entry.kind === "builtin").length,
-    7,
+    8,
   );
 });
 

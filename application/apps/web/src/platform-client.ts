@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  collaboratorViewSchema,
+  type CollaboratorView,
+} from "../../../packages/core/src/collaborators.js";
+import {
   WORK_RELATION_REASON_MAX,
   workRelationKindSchema,
   type WorkRelationKind,
@@ -673,6 +677,9 @@ type PlatformStartupPrefill = {
 
 const READ_ONLY_PLATFORM_METHODS = new Set<string>([
   "platform.bootstrap",
+  "platform.whoami",
+  "collaborators.list",
+  "api-tokens.list",
   "profile.read",
   "web-search-settings.read",
   "profile.avatar.read",
@@ -1324,6 +1331,18 @@ export class PlatformClient {
       expectedRevision,
       commandId,
     });
+  }
+
+  async listActiveCollaborators(signal?: AbortSignal): Promise<CollaboratorView[]> {
+    return z
+      .array(collaboratorViewSchema)
+      .parse(
+        await this.call(
+          "collaborators.list",
+          { status: "active", limit: 100 },
+          signal,
+        ),
+      );
   }
 
   async changeProjectState(

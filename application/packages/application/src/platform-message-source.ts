@@ -1,6 +1,9 @@
 import { unified } from "unified";
 import remarkParse from "remark-parse";
-import { markdownRemarkPlugins } from "../../core/src/markdown-parsing.js";
+import {
+  markdownRemarkPlugins,
+  normalizeMathDelimiters,
+} from "../../core/src/markdown-parsing.js";
 
 type MarkdownNode = {
   type: string;
@@ -12,7 +15,9 @@ function displayedText(node: MarkdownNode): string {
   if (
     (node.type === "text" ||
       node.type === "inlineCode" ||
-      node.type === "code") &&
+      node.type === "code" ||
+      node.type === "inlineMath" ||
+      node.type === "math") &&
     typeof node.value === "string"
   )
     return node.value;
@@ -42,7 +47,8 @@ export function sourceContainsSelection(source: string, selected: string) {
   const target = normalize(selected);
   if (!target) return false;
   if (normalize(source).includes(target)) return true;
+  const prepared = normalizeMathDelimiters(source);
   return normalize(
-    displayedText(markdown.runSync(markdown.parse(source), source)),
+    displayedText(markdown.runSync(markdown.parse(prepared), prepared)),
   ).includes(target);
 }

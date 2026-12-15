@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { AccessContext } from "../../core/src/model.js";
 import {
   PlatformStorageError,
+  type CollaboratorGrant,
   type PlatformActor,
   type PlatformAuthorityVerifier,
 } from "../../platform/src/store.js";
@@ -9,6 +10,7 @@ import {
 type Issued = {
   access: AccessContext;
   assertActive: () => void;
+  collaborator?: CollaboratorGrant;
   expiresAt: number;
 };
 
@@ -36,10 +38,12 @@ export class HumanPlatformAuthority {
     access: AccessContext,
     assertActive: () => void,
     work: (actor: PlatformActor) => Promise<T>,
+    collaborator?: CollaboratorGrant,
   ): Promise<T> {
     const issued: Issued = {
       access,
       assertActive,
+      ...(collaborator ? { collaborator } : {}),
       expiresAt: this.now() + 60_000,
     };
     if (!(await this.valid(issued)))
@@ -67,8 +71,11 @@ export class HumanPlatformAuthority {
           tenantId: this.tenantId,
           principalId: issued.access.principalId,
           actantId: issued.access.actantId,
-          kind: "human" as const,
+          kind: issued.collaborator
+            ? ("collaborator" as const)
+            : ("human" as const),
           runtimeInputId: null,
+          ...(issued.collaborator ? { collaborator: issued.collaborator } : {}),
         };
       },
     };

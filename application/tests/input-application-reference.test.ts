@@ -62,6 +62,29 @@ test("visible application association uses the same exact reference as submissio
     ),
     undefined,
   );
+  assert.equal(
+    inputApplicationReference(
+      {
+        applicationId: "morphz.collaborators",
+        applicationVersion: "1.0.0",
+      },
+      false,
+    ),
+    undefined,
+  );
+  const collabInstance = {
+    applicationId: "morphz.collaborators",
+    applicationVersion: "1.0.0",
+    state: { collaboratorId: "col-1" },
+  };
+  const frozenCollab = inputApplicationReference(collabInstance, false);
+  collabInstance.state.collaboratorId = "col-2";
+  assert.deepEqual(frozenCollab, {
+    id: "morphz.collaborators",
+    version: "1.0.0",
+    collaboratorId: "col-1",
+  });
+  assert.equal(inputApplicationReference(collabInstance, true), undefined);
 });
 
 test("unlinking is a persistent local choice, not closing the surface or changing input ownership", () => {

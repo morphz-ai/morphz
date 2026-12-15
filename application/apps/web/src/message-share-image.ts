@@ -139,7 +139,7 @@ export async function renderSharePictures(
         bottom: (rect.bottom - bounds.top) / zoom,
       });
   }
-  for (const element of source.querySelectorAll("img, tr")) {
+  for (const element of source.querySelectorAll("img, tr, .katex-display")) {
     const rect = element.getBoundingClientRect();
     bands.push({
       top: (rect.top - bounds.top) / zoom,

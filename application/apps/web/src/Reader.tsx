@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { copyText } from "./clipboard-text.js";
+import { WORKSPACE_TOAST_DURATION_MS } from "./WorkspaceNotice.js";
 import { createPortal } from "react-dom";
 import {
   ArrowUpRight,
@@ -658,7 +659,7 @@ function ReadingBook({
   useEffect(() => {
     if (!feedback) return;
     if (removed) return; // Keep the undo action available until dismissed.
-    const timer = setTimeout(() => setFeedback(""), 2500);
+    const timer = setTimeout(() => setFeedback(""), WORKSPACE_TOAST_DURATION_MS);
     return () => clearTimeout(timer);
   }, [feedback, removed]);
   const article = useRef<HTMLDivElement>(null),

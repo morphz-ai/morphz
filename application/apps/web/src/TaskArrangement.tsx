@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Folder, UserRound, CalendarDays, X } from "lucide-react";
+import { Folder, UserRound, CalendarDays } from "lucide-react";
 import type { Operation, Workspace } from "../../../packages/core/src/model.js";
 import type { WorkspaceClient } from "./client.js";
 import type { TaskArtifact } from "./task-list.js";
@@ -17,6 +17,11 @@ import {
 } from "../../../packages/core/src/task-runtime.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { Button, Input, Select } from "./components/ui/index.js";
+import { WorkspaceToast } from "./WorkspaceNotice.js";
+import {
+  isCollaboratorActantId,
+  isCollaboratorAssignableToProject,
+} from "./collaborators/collaborator-helpers.js";
 
 type Changes = Extract<Operation, { type: "arrange-task" }>["changes"];
 
@@ -133,25 +138,18 @@ export function useTaskArrangement(
         </p>
       )}
       {undo && (
-        <div className="task-completion-feedback" role="status">
-          <span>已修改：{undo.title}</span>
-          <Button
-            unstyled
-            disabled={busy || !client.online}
-            onClick={() => void revert()}
-            title="撤销本次安排；不会自动启动执行或撤回已有结果"
-          >
-            撤销
-          </Button>
-          <Button
-            unstyled
-            className="icon-button"
-            aria-label="关闭修改提示"
-            onClick={() => setUndo(null)}
-          >
-            <X />
-          </Button>
-        </div>
+        <WorkspaceToast
+          position="fixed"
+          message={`已修改：${undo.title}`}
+          busy={busy}
+          action={{
+            label: "撤销",
+            disabled: busy || !client.online,
+            title: "撤销本次安排；不会自动启动执行或撤回已有结果",
+            onClick: () => void revert(),
+          }}
+          onDismiss={() => setUndo(null)}
+        />
       )}
     </>
   );
@@ -195,12 +193,18 @@ export function TaskProperties({
   const currentProject = state.projects.find((p) => p.id === a.projectId);
   if (currentProject && !projects.some((p) => p.id === a.projectId))
     projects.push(currentProject);
+  const assignableCollaboratorPrincipals = new Set(
+    client.collaborators
+      .filter((c) => isCollaboratorAssignableToProject(c, currentProject))
+      .map((c) => c.principalId),
+  );
   const actors = state.actants.filter(
     (actor) =>
-      (actor.id === client.boot!.actantId ||
-        actor.id === "morphz-agent" ||
-        actor.id === task.assigneeId) &&
-      currentProject?.members.includes(actor.principalId),
+      actor.id === task.assigneeId ||
+      assignableCollaboratorPrincipals.has(actor.principalId) ||
+      ((actor.id === client.boot!.actantId ||
+        actor.id === "morphz-agent") &&
+        currentProject?.members.includes(actor.principalId)),
   );
   const change = (changes: Changes) => void onChange(a, changes);
   return (
@@ -238,11 +242,24 @@ export function TaskProperties({
           value={task.assigneeId}
           onChange={(e) => change({ assigneeId: e.target.value })}
         >
-          {actors.map((p) => (
-            <option value={p.id} key={p.id}>
-              {p.id === client.boot!.actantId ? "我" : p.name}
-            </option>
-          ))}
+          {actors
+            .filter((p) => !isCollaboratorActantId(p.id))
+            .map((p) => (
+              <option value={p.id} key={p.id}>
+                {p.id === client.boot!.actantId ? "我" : p.name}
+              </option>
+            ))}
+          {actors.some((p) => isCollaboratorActantId(p.id)) && (
+            <optgroup label="协作伙伴">
+              {actors
+                .filter((p) => isCollaboratorActantId(p.id))
+                .map((p) => (
+                  <option value={p.id} key={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+            </optgroup>
+          )}
         </Select>
       </label>
       <div

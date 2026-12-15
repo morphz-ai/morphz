@@ -52,6 +52,9 @@ export function resendRecordedInput(
             ...(input.application.terminalId !== undefined
               ? { terminalId: input.application.terminalId }
               : {}),
+            ...(input.application.collaborator
+              ? { collaboratorId: input.application.collaborator.id }
+              : {}),
           },
         }
       : {}),

@@ -1,0 +1,1430 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { LocalApplicationConnection } from "../packages/application/src/local-connection.js";
+import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
+import { openEmbeddedApplication } from "../apps/desktop/application-host.js";
+import { createAppServer } from "../apps/service/src/http.js";
+import { Application } from "../packages/application/src/application.js";
+import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
+import { RuntimeBridge } from "../packages/application/src/runtime.js";
+import { WorkspaceStore } from "../packages/application/src/store.js";
+import { localAccess, morphzAgentAccess, quotedText } from "../packages/core/src/model.js";
+import {
+  PlatformStore,
+  PlatformStorageError,
+} from "../packages/platform/src/store.js";
+import { platformSchemaSql } from "../packages/platform/src/schema.js";
+import { schemaHash } from "../packages/storage/src/sql.js";
+import {
+  platformV22Hash,
+  platformV22Sql,
+  platformV23Hash,
+  platformV23Sql,
+} from "./fixtures/platform-schema-history.js";
+
+test("Platform SQLite 从 v22 迁移到 v23 创建协作者与令牌表并保留现有项目", async () => {
+  assert.equal(schemaHash(platformV22Sql), platformV22Hash);
+  const directory = mkdtempSync(join(tmpdir(), "morphz-collab-v22-"));
+  const filename = join(directory, "platform.sqlite");
+  const now = "2026-10-15T00:00:00.000Z";
+  try {
+    const db = new DatabaseSync(filename);
+    try {
+      db.exec(platformV22Sql);
+      db.exec(
+        "CREATE TABLE platform_schema_version (version BIGINT PRIMARY KEY CHECK(version > 0),schema_sha256 TEXT NOT NULL)",
+      );
+      db.prepare("INSERT INTO platform_schema_version VALUES(22,?)").run(
+        platformV22Hash,
+      );
+      db.prepare("INSERT INTO tenants VALUES('tenant-a',?)").run(now);
+      db.prepare(
+        "INSERT INTO navigation_heads(tenant_id,revision,projects_revision,conversations_revision,tasks_revision,access_revision,channels_revision,content_revision) VALUES('tenant-a',1,1,1,1,1,0,1)",
+      ).run();
+      db.prepare(
+        "INSERT INTO projects(tenant_id,project_id,kind,owner_principal_id,title,revision,created_at,updated_at) VALUES('tenant-a','v22-project','project',?,'保留项目',3,?,?)",
+      ).run(localAccess.principalId, now, now);
+      db.prepare(
+        "INSERT INTO project_members(tenant_id,project_id,principal_id) VALUES('tenant-a','v22-project',?)",
+      ).run(localAccess.principalId);
+    } finally {
+      db.close();
+    }
+
+    const store = await PlatformStore.sqlite(filename, {
+      resolveActor: async () => ({
+        tenantId: "tenant-a",
+        principalId: localAccess.principalId,
+        actantId: localAccess.actantId,
+        kind: "human" as const,
+        runtimeInputId: null,
+      }),
+      resolveActant: async () => ({
+        principalId: localAccess.principalId,
+        kind: "human" as const,
+      }),
+      resolveProjectAgent: async () => morphzAgentAccess,
+      verifyApplicationObject: async () => true,
+    });
+    try {
+      const project = await store.getProject(
+        { credential: "owner" },
+        "v22-project",
+      );
+      assert.equal(project.title, "保留项目");
+    } finally {
+      await store.close();
+    }
+
+    const check = new DatabaseSync(filename, { readOnly: true });
+    try {
+      assert.deepEqual(
+        {
+          ...check
+            .prepare("SELECT version,schema_sha256 FROM platform_schema_version")
+            .get(),
+        },
+        { version: 24, schema_sha256: schemaHash(platformSchemaSql) },
+      );
+      const tables = check
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('collaborators','collaborator_invocations','api_tokens') ORDER BY name",
+        )
+        .all() as Array<{ name: string }>;
+      assert.deepEqual(
+        tables.map((t) => t.name),
+        ["api_tokens", "collaborator_invocations", "collaborators"],
+      );
+    } finally {
+      check.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("协作者与 API Token 全生命周期、无项目隔离与严格权限边界", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-collab-domain-"));
+  const transport = new WorkspaceStore(join(directory, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, transport);
+  const app = new Application(transport, {
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+  });
+  const owner = app.session(localAccess);
+
+  try {
+    const spaces = await owner.ensurePlatformSpaces();
+    const projectAId = await owner.createPlatformProject({
+      commandId: randomUUID(),
+      projectId: "proj_alpha",
+      title: "Alpha 项目",
+    });
+    const projectBId = await owner.createPlatformProject({
+      commandId: randomUUID(),
+      projectId: "proj_secret",
+      title: "机密项目",
+    });
+
+    // Owner creates documents in desk (projectless) and proj_alpha
+    const docLinkedViaTask = await owner.createPlatformDocument({
+      commandId: randomUUID(),
+      objectId: `doc_${randomUUID().slice(0, 8)}`,
+      projectId: spaces.deskId,
+      title: "关联规格说明书",
+      markdown: "T1 通过 resultIds 关联的规格文档",
+    });
+    const docLinkedViaRelation = await owner.createPlatformDocument({
+      commandId: randomUUID(),
+      objectId: `doc_${randomUUID().slice(0, 8)}`,
+      projectId: spaces.deskId,
+      title: "关联参考资料",
+      markdown: "通过 work_relations 关联到文档的资料",
+    });
+    const docPrivateDesk = await owner.createPlatformDocument({
+      commandId: randomUUID(),
+      objectId: `doc_${randomUUID().slice(0, 8)}`,
+      projectId: spaces.deskId,
+      title: "主人私密笔记",
+      markdown: "不应被协作者看到",
+    });
+    const docProjectA = await owner.createPlatformDocument({
+      commandId: randomUUID(),
+      objectId: `doc_${randomUUID().slice(0, 8)}`,
+      projectId: projectAId,
+      title: "Alpha 设计稿",
+      markdown: "Alpha 项目内的公开文档",
+    });
+
+    // Link docLinkedViaTask <-> docLinkedViaRelation via work_relations
+    await owner.linkPlatformWork({
+      commandId: randomUUID(),
+      fromId: docLinkedViaTask.contentId,
+      toId: docLinkedViaRelation.contentId,
+      kind: "references",
+      reason: "需要一并阅读",
+    });
+
+    // Create a collaborator (projectAccess: selected -> [proj_alpha], unfiledTaskAccess: assigned, unfiledDocAccess: linked)
+    const created = await owner.createCollaborator({
+      name: "Dev Agent",
+      kind: "agent",
+      role: "developer",
+      projectAccess: "selected",
+      projectIds: [projectAId],
+      unfiledTaskAccess: "assigned",
+      unfiledDocAccess: "linked",
+    });
+
+    assert.ok(created.collaborator.id.startsWith("col_"));
+    assert.ok(created.collaborator.principalId.startsWith("collab_"));
+    assert.ok(created.collaborator.actantId.startsWith("act_collab_"));
+    assert.ok(created.collaborator.conversationId.startsWith("conv_collab_"));
+    assert.equal(created.collaborator.contextSharing, "shared");
+    assert.ok(created.plaintext.startsWith("mz_col_"));
+
+    // Verify collaborator was NOT added to project_members (preserves equalAudience)
+    const platformDb = new DatabaseSync(join(directory, "platform.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      const memberCount = platformDb
+        .prepare("SELECT count(*) AS count FROM project_members WHERE principal_id=?")
+        .get(created.collaborator.principalId) as { count: number };
+      assert.equal(memberCount.count, 0);
+    } finally {
+      platformDb.close();
+    }
+
+    // Create tasks: T1 in inbox assigned to collaborator, T2 in inbox assigned to owner, T3 in proj_alpha, T4 in proj_secret
+    const t1Id = await owner.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: "task_unfiled_dev",
+      projectId: spaces.inboxId,
+      title: "无项目待开发事项",
+      description: "请实现该需求",
+      assigneeId: created.collaborator.actantId,
+    });
+    // Link unfiled desk docs to T1 via work_relations (cross personal-space) and task_version_refs
+    await owner.linkPlatformWork({
+      commandId: randomUUID(),
+      fromId: t1Id,
+      toId: docLinkedViaTask.contentId,
+      kind: "references",
+      reason: "主需求文档",
+    });
+    await owner.linkPlatformWork({
+      commandId: randomUUID(),
+      fromId: t1Id,
+      toId: docLinkedViaRelation.contentId,
+      kind: "references",
+      reason: "背景参考",
+    });
+    const t2Id = await owner.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: "task_unfiled_owner",
+      projectId: spaces.inboxId,
+      title: "主人私人事项",
+      assigneeId: localAccess.actantId,
+    });
+    const t3Id = await owner.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: "task_alpha_dev",
+      projectId: projectAId,
+      title: "Alpha 事项",
+      assigneeId: created.collaborator.actantId,
+    });
+    const t4Id = await owner.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: "task_secret_owner",
+      projectId: projectBId,
+      title: "机密项目事项",
+      assigneeId: localAccess.actantId,
+    });
+
+    // Authenticate collaborator token and build bearer session (include projects:read & docs:read & tasks:read & tasks:comment & tasks:deliver)
+    await owner.updateCollaborator(created.collaborator.id, {
+      scopes: [
+        "projects:read",
+        "tasks:read",
+        "tasks:write",
+        "tasks:comment",
+        "tasks:deliver",
+        "docs:read",
+        "docs:write",
+        "chat:send",
+        "chat:read",
+      ],
+    });
+    const narrowerToken = await owner.createApiToken({
+      collaboratorId: created.collaborator.id,
+      name: "read-deliver-token",
+      scopes: [
+        "projects:read",
+        "tasks:read",
+        "tasks:comment",
+        "tasks:deliver",
+        "docs:read",
+        "chat:read",
+        "chat:send",
+      ],
+    });
+    const auth = await app.authenticateApiToken(narrowerToken.plaintext);
+    assert.ok(auth?.collaborator);
+
+    const collabSession = app.session(
+      {
+        principalId: auth.collaborator.principalId,
+        actantId: auth.collaborator.actantId,
+      },
+      () => {},
+      {
+        authMode: "bearer",
+        collaborator: auth.collaborator,
+        scopes: auth.scopes,
+        tokenId: auth.tokenId,
+        tokenPrefix: auth.tokenPrefix,
+      },
+    );
+
+    // Check whoami
+    const whoami = collabSession.whoami();
+    assert.equal(whoami.actorType, "collaborator");
+    assert.equal(whoami.actantKind, "agent");
+    assert.equal(whoami.conversationId, created.collaborator.conversationId);
+    assert.equal(whoami.contextSharing, "shared");
+
+    // Project isolation: only proj_alpha visible (NOT proj_secret, NOT inbox/desk)
+    const projects = await collabSession.listPlatformProjects({});
+    assert.deepEqual(
+      projects.map((p) => p.id),
+      [projectAId],
+    );
+    await assert.rejects(
+      () => collabSession.getPlatformProject({ projectId: projectBId }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+
+    // Task isolation: only T1 (assigned inbox) + T3 (proj_alpha); NEVER T2 or T4
+    const visibleTasks = await collabSession.listPlatformTasks({});
+    assert.deepEqual(
+      visibleTasks.map((t) => t.id).sort(),
+      [t1Id, t3Id].sort(),
+    );
+    await assert.rejects(
+      () => collabSession.platformTaskHead({ taskId: t2Id }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+    await assert.rejects(
+      () => collabSession.platformTaskHead({ taskId: t4Id }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+
+    // Content isolation: sees D1 (resultIds linked), D2 (work_relations linked), D4 (proj_alpha); NEVER D3 (private desk)
+    const visibleDocs = await collabSession.listPlatformContent({});
+    assert.deepEqual(
+      visibleDocs.map((d) => d.id).sort(),
+      [docLinkedViaTask.contentId, docLinkedViaRelation.contentId, docProjectA.contentId].sort(),
+    );
+    await assert.rejects(
+      () => collabSession.readPlatformObject({ contentId: docPrivateDesk.contentId }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError &&
+        (err.code === "forbidden" || err.code === "not_found"),
+    );
+    // Can read linked desk doc & project doc
+    const linkedDocRead = await collabSession.readPlatformObject({
+      contentId: docLinkedViaTask.contentId,
+    });
+    assert.match(quotedText(linkedDocRead.content), /规格文档/);
+    // Cannot write into desk when unfiledDocAccess === "linked"
+    await assert.rejects(
+      () =>
+        collabSession.createPlatformDocument({
+          commandId: randomUUID(),
+          objectId: `doc_${randomUUID().slice(0, 8)}`,
+          projectId: spaces.deskId,
+          title: "越权新建",
+          markdown: "should fail",
+        }),
+      /docs:write|无权写入未归项目资料|forbidden/,
+    );
+
+    // Comment and Deliver T1 with real authorActantId
+    await collabSession.commentPlatformTask({
+      commandId: randomUUID(),
+      taskId: t1Id,
+      body: "正在实现方案，稍后交付",
+    });
+    await collabSession.deliverPlatformTask({
+      commandId: randomUUID(),
+      taskId: t1Id,
+      expectedRevision: 1,
+      summary: "已完成核心模块并自测通过",
+    });
+
+    const t1HeadAfterDeliver = await owner.platformTaskHead({ taskId: t1Id });
+    assert.equal(t1HeadAfterDeliver.delivery, "ready");
+    assert.equal(t1HeadAfterDeliver.revision, 2);
+    const t1Responses = await owner.listPlatformTaskResponses({ taskId: t1Id });
+    assert.equal(t1Responses.length, 2);
+    assert.equal(t1Responses[1]!.authorActantId, created.collaborator.actantId);
+    assert.equal(
+      t1Responses[1]!.authorPrincipalId,
+      created.collaborator.principalId,
+    );
+    assert.equal(t1Responses[1]!.kind, "agent_update");
+
+    // Hard forbidden: collaborator cannot review, complete, respond, or cancel/complete via revise
+    await assert.rejects(
+      () =>
+        collabSession.reviewPlatformTask({
+          commandId: randomUUID(),
+          taskId: t1Id,
+          expectedRevision: 2,
+          action: "accept",
+        }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+    await assert.rejects(
+      () =>
+        collabSession.completePlatformTask({
+          commandId: randomUUID(),
+          taskId: t1Id,
+          expectedRevision: 2,
+          completed: true,
+        }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+    await assert.rejects(
+      () =>
+        collabSession.respondPlatformTask({
+          commandId: randomUUID(),
+          taskId: t1Id,
+          expectedRevision: 2,
+          body: "擅自完成",
+          mode: "complete",
+        }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+
+    // Check Owner can inspect and accept delivery
+    await owner.reviewPlatformTask({
+      commandId: randomUUID(),
+      taskId: t1Id,
+      expectedRevision: 2,
+      action: "accept",
+    });
+    const t1Completed = await owner.platformTaskHead({ taskId: t1Id });
+    assert.equal(t1Completed.execution, "completed");
+
+    // Token expiration check + cascade revocation
+    const tempCollab = await owner.createCollaborator({
+      name: "Temp Agent",
+      kind: "agent",
+    });
+    assert.ok(await app.authenticateApiToken(tempCollab.plaintext));
+    await owner.revokeCollaborator(tempCollab.collaborator.id);
+    assert.equal(await app.authenticateApiToken(tempCollab.plaintext), null);
+
+    // Owner PAT check + revocation
+    const ownerPat = await owner.createApiToken({ name: "My CLI PAT" });
+    assert.ok(ownerPat.plaintext.startsWith("mz_pat_"));
+    const ownerAuth = await app.authenticateApiToken(ownerPat.plaintext);
+    assert.equal(ownerAuth?.collaborator, null);
+    assert.equal(ownerAuth?.ownerPrincipalId, localAccess.principalId);
+    await owner.revokeApiToken(ownerPat.token.id);
+    assert.equal(await app.authenticateApiToken(ownerPat.plaintext), null);
+
+    // Narrow scope revocation inside original token too
+    await owner.updateCollaborator(created.collaborator.id, {
+      scopes: ["tasks:read"],
+    });
+    const narrowed = await app.authenticateApiToken(narrowerToken.plaintext);
+    assert.deepEqual(narrowed?.scopes, ["tasks:read"]);
+  } finally {
+    await domains.close();
+    transport.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Runtime S_collab 多主体绑定、context_sharing 模式与 Host 验签前缀及 Morphz 防越权", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-collab-runtime-"));
+  const transport = new WorkspaceStore(join(directory, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const namespace = randomUUID();
+  const createdSessions: Array<{ id: string; body: Record<string, unknown> }> = [];
+  const principalBindings: Array<{ sessionId: string; principal: string }> = [];
+  const postedMessages: Array<{
+    sessionId: string;
+    principal: string;
+    body: Record<string, unknown>;
+  }> = [];
+
+  const mockRuntimeFetch: typeof fetch = async (input, init) => {
+    const rawUrl =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    const url = new URL(rawUrl);
+    const method = init?.method ?? "GET";
+    const headers = new Headers(init?.headers);
+    const principal = headers.get("x-morphz-principal") ?? "";
+    const parsedBody =
+      typeof init?.body === "string" && init.body
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : undefined;
+
+    if (url.pathname === "/api/admin/status" || url.pathname === "/api/admin/inference") {
+      return Response.json({ model: "gpt-test", initial_session_evaluation: true });
+    }
+    if (url.pathname === "/api/session-io/capabilities") {
+      return Response.json({
+        enabled: true,
+        directed_input: true,
+        client_metadata: true,
+        lanes: true,
+        browser_edge: false,
+        formats: [
+          { definition: { id: "morphz.application.input", version: "17" } },
+        ],
+      });
+    }
+    if (url.pathname === "/api/models") {
+      return Response.json({ models: [{ alias: "gpt-test", label: "Test" }] });
+    }
+    if (url.pathname === "/api/events/stream") {
+      return new Response("", { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    }
+    if (url.pathname === "/api/sessions" && method === "GET") {
+      return Response.json({ sessions: [] });
+    }
+    if (url.pathname === "/api/sessions" && method === "POST") {
+      const id = String(parsedBody!.id);
+      const mount = parsedBody!.mount as { context_id: string };
+      createdSessions.push({ id, body: parsedBody! });
+      return Response.json({
+        id,
+        title: String(parsedBody!.title ?? "Morphz"),
+        context_id: mount.context_id,
+        permission_mode: "request_approval",
+        sandbox_mode: null,
+        model_alias: "gpt-test",
+        reasoning_effort: null,
+      });
+    }
+    const sessionMatch = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname);
+    if (sessionMatch && method === "GET") {
+      const existing = createdSessions.find((s) => s.id === sessionMatch[1]);
+      if (!existing) return Response.json({ error: "not_found" }, { status: 404 });
+      const mount = existing.body.mount as { context_id: string };
+      return Response.json({
+        id: existing.id,
+        title: String(existing.body.title ?? "Morphz"),
+        context_id: mount.context_id,
+        permission_mode: "request_approval",
+        sandbox_mode: null,
+      });
+    }
+    const principalMatch = /^\/api\/sessions\/([^/]+)\/principal$/.exec(url.pathname);
+    if (principalMatch) {
+      const existing = createdSessions.find((s) => s.id === principalMatch[1]);
+      const contextId = existing
+        ? (existing.body.mount as { context_id: string }).context_id
+        : "";
+      if (method === "POST") {
+        principalBindings.push({ sessionId: principalMatch[1]!, principal });
+        return Response.json({
+          principal_id: principal,
+          session_id: principalMatch[1],
+          context_id: contextId,
+          capabilities: ["session_turn_control", "session_schedules"],
+        });
+      }
+      return Response.json({
+        principal_id: principal,
+        session_id: principalMatch[1],
+        context_id: contextId,
+        capabilities: ["session_turn_control", "session_schedules"],
+      });
+    }
+    const policyMatch = /^\/api\/sessions\/([^/]+)\/policy$/.exec(url.pathname);
+    if (policyMatch && method === "PATCH") {
+      return Response.json({ ok: true });
+    }
+    const ioMatch = /^\/api\/sessions\/([^/]+)\/io\/messages$/.exec(url.pathname);
+    if (ioMatch && method === "POST") {
+      postedMessages.push({
+        sessionId: ioMatch[1]!,
+        principal,
+        body: parsedBody!,
+      });
+      return Response.json({
+        accepted: true,
+        event_id: `evt_${randomUUID().slice(0, 8)}`,
+        root_id: `root_${randomUUID().slice(0, 8)}`,
+        client_message_id: String(parsedBody!.client_message_id),
+      });
+    }
+    // Used by RuntimeInputEvidenceReader when verifying Morphz tool invocation on behalf of S_collab
+    const inputSourceMatch = /^\/api\/sessions\/([^/]+)\/threads\/([^/]+)\/input-source$/.exec(url.pathname);
+    if (inputSourceMatch && method === "GET") {
+      const msg = postedMessages.find((m) => m.sessionId === inputSourceMatch[1]);
+      const sess = createdSessions.find((s) => s.id === inputSourceMatch[1]);
+      const contextId = (sess?.body.mount as { context_id: string } | undefined)?.context_id ?? "";
+      const msgReq = msg?.body as
+        | {
+            io_version: string;
+            client_message_id: string;
+            message: {
+              format: unknown;
+              content: { encoding: string; value: Record<string, unknown> };
+            };
+          }
+        | undefined;
+      return Response.json({
+        thread: {
+          id: inputSourceMatch[2],
+          session_id: inputSourceMatch[1],
+          context_id: contextId,
+          root_turn_id: "turn_collab_1",
+          initiating_principal_id: msg?.principal ?? null,
+          agent_id: "agent-main",
+        },
+        source: msgReq
+          ? {
+              kind: "input",
+              root_thread_id: inputSourceMatch[2],
+              input_event: {
+                id: "evt_collab_1",
+                actor: "Session-Client",
+                type: "session_message",
+                topic: "chat/user_message",
+                payload: {
+                  session_id: inputSourceMatch[1],
+                  context_id: contextId,
+                  principal_id: msg!.principal,
+                  client_message_id: String(msgReq.client_message_id),
+                  session_io: {
+                    request: {
+                      ...msgReq,
+                      message: {
+                        ...msgReq.message,
+                        content: {
+                          ...msgReq.message.content,
+                          value: {
+                            type: "object",
+                            value: Object.fromEntries(
+                              Object.entries(msgReq.message.content.value).map(([k, v]) => [
+                                k,
+                                typeof v === "string"
+                                  ? { type: "string", value: v }
+                                  : { type: "unknown", value: v },
+                              ]),
+                            ),
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            }
+          : null,
+      });
+    }
+    const threadMatch = /^\/api\/sessions\/([^/]+)\/threads\/([^/]+)$/.exec(url.pathname);
+    if (threadMatch && method === "GET") {
+      const msg = postedMessages.find((m) => m.sessionId === threadMatch[1]);
+      return Response.json({
+        id: threadMatch[2],
+        root_event_id: "evt_collab_1",
+        root: msg
+          ? {
+              id: "evt_collab_1",
+              principal_id: msg.principal,
+              client_metadata: msg.body.client_metadata,
+            }
+          : null,
+      });
+    }
+    const eventMatch = /^\/api\/sessions\/([^/]+)\/events\/([^/]+)$/.exec(url.pathname);
+    if (eventMatch && method === "GET") {
+      const msg = postedMessages.find((m) => m.sessionId === eventMatch[1]);
+      return Response.json({
+        id: eventMatch[2],
+        principal_id: msg?.principal ?? "",
+        client_metadata: msg?.body.client_metadata ?? null,
+      });
+    }
+    return Response.json({ ok: true });
+  };
+
+  const domains = await openApplicationDomainsHost(directory, transport);
+  const runtime = new RuntimeBridge(
+    transport,
+    {
+      url: "http://127.0.0.1:49999",
+      token: "gw-token",
+      namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    true,
+    { request: mockRuntimeFetch },
+  );
+  const bound = domains.bindRuntime(runtime);
+  runtime.start();
+  const app = new Application(transport, {
+    runtime,
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+  });
+
+  try {
+    const owner = app.session(localAccess);
+    const spaces = await owner.ensurePlatformSpaces();
+    const created = await owner.createCollaborator({
+      name: "Dev Agent",
+      kind: "agent",
+      role: "developer",
+      contextSharing: "shared",
+    });
+
+    const t1Id = await owner.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: "task_for_dev",
+      projectId: spaces.inboxId,
+      title: "检查脚本并汇报",
+      assigneeId: created.collaborator.actantId,
+    });
+
+    const auth = await app.authenticateApiToken(created.plaintext);
+    assert.ok(auth?.collaborator);
+
+    const collabSession = app.session(
+      {
+        principalId: auth.collaborator.principalId,
+        actantId: auth.collaborator.actantId,
+      },
+      () => {},
+      {
+        authMode: "bearer",
+        collaborator: auth.collaborator,
+        scopes: auth.scopes,
+      },
+    );
+
+    // Send collaborator message into S_collab (contextSharing: shared)
+    const msgReply = await collabSession.platformMessage({
+      body: "我这边已经拉取最新需求，开始排查。",
+    });
+    assert.ok(msgReply.entityId);
+    await runtime.tick();
+    assert.equal(postedMessages.length, 1);
+    const sCollabSessionId = postedMessages[0]!.sessionId;
+
+    // Verify S_collab mounted Owner's dialogue context C_owner!
+    const createdSess = createdSessions.find((s) => s.id === sCollabSessionId);
+    assert.ok(createdSess);
+    assert.equal(
+      (createdSess.body.mount as { context_id: string }).context_id,
+      `mw-context-${namespace}`,
+    );
+
+    // Verify BOTH Owner and Collaborator principals were bound to S_collab
+    const boundForSession = principalBindings
+      .filter((b) => b.sessionId === sCollabSessionId)
+      .map((b) => b.principal);
+    assert.ok(boundForSession.includes(runtime.principalId(localAccess.principalId)));
+    assert.ok(
+      boundForSession.includes(
+        runtime.principalId(created.collaborator.principalId),
+      ),
+    );
+
+    // Verify Host-verified speaker prefix was prepended in posted message to Runtime
+    const posted = postedMessages.find((m) => m.sessionId === sCollabSessionId);
+    assert.ok(posted);
+    const postedText = (
+      posted.body.message as { content: { value: { text: string } } }
+    ).content.value.text;
+    assert.match(
+      postedText,
+      /^\[Host 已验证发言身份：Dev Agent \(外部协作 Agent · developer, actant=act_collab_/,
+    );
+    assert.match(postedText, /我这边已经拉取最新需求，开始排查。/);
+
+    // Verify collaborator cannot send into Owner's default dialogue
+    await assert.rejects(
+      () =>
+        collabSession.platformMessage({
+          commandId: randomUUID(),
+          operation: {
+            type: "record-input",
+            projectId: spaces.dialogueId,
+            conversationId: spaces.dialogueId,
+            targetActantId: morphzAgentAccess.actantId,
+            artifactId: null,
+            artifactRevision: null,
+            selection: "",
+            body: "尝试进入主人私人主对话",
+          },
+        }),
+      /协作者只能发送到自己的专属对话/,
+    );
+
+    // Verify collaborator cannot request permissionMode override
+    await assert.rejects(
+      () =>
+        collabSession.platformMessage({
+          commandId: randomUUID(),
+          operation: {
+            type: "record-input",
+            projectId: spaces.dialogueId,
+            conversationId: created.collaborator.conversationId,
+            targetActantId: morphzAgentAccess.actantId,
+            artifactId: null,
+            artifactRevision: null,
+            selection: "",
+            permissionMode: "full_access",
+            body: "尝试提权",
+          },
+        }),
+      /当前身份不能设置本次发送的审批方式|不支持该本机或控制操作/,
+    );
+
+    // Simulate Morphz handling S_collab turn and invoking Platform tools via RuntimePlatformAuthority:
+    // Morphz CAN list collaborator's tasks and comment, CANNOT accept/complete/cancel them!
+    const invocation = {
+      job_id: "job_collab_1",
+      tool_call_id: "call_collab_1",
+      session_id: sCollabSessionId,
+      context_id: `mw-context-${namespace}`,
+      principal_id: runtime.principalId(created.collaborator.principalId),
+      agent_id: "agent-main",
+      thread_id: "thread_collab_1",
+      target_id: "target-default",
+    };
+    await bound.authority.withInvocation(invocation, async (morphzActor) => {
+      const tasks = await domains.work.service.listTasks(morphzActor, {});
+      assert.deepEqual(
+        tasks.map((t) => t.id),
+        [t1Id],
+      );
+      await domains.work.service.commentTask(morphzActor, {
+        commandId: randomUUID(),
+        taskId: t1Id,
+        body: "Morphz 转述 Dev Agent 进展",
+      });
+      await assert.rejects(
+        () =>
+          domains.work.service.reviewTask(morphzActor, {
+            commandId: randomUUID(),
+            taskId: t1Id,
+            expectedRevision: 1,
+            action: "accept",
+          }),
+        (err: unknown) =>
+          err instanceof PlatformStorageError && err.code === "forbidden",
+      );
+      await assert.rejects(
+        () =>
+          domains.work.service.completeTask(morphzActor, {
+            commandId: randomUUID(),
+            taskId: t1Id,
+            expectedRevision: 1,
+            completed: true,
+          }),
+        (err: unknown) =>
+          err instanceof PlatformStorageError && err.code === "forbidden",
+      );
+    });
+
+    // Owner can observe S_collab and chime in cleanly
+    const readGrant = await domains.work.authority.withSession(
+      localAccess,
+      () => {},
+      (ownerActor) =>
+        domains.content.platform.authorizeConversationRead(ownerActor, {
+          projectId: spaces.dialogueId,
+          conversationId: created.collaborator.conversationId,
+        }),
+    );
+    assert.equal(readGrant.contextMode, "shared");
+    await owner.platformMessage({
+      commandId: randomUUID(),
+      operation: {
+        type: "record-input",
+        projectId: spaces.dialogueId,
+        conversationId: created.collaborator.conversationId,
+        targetActantId: morphzAgentAccess.actantId,
+        artifactId: null,
+        artifactRevision: null,
+        selection: "",
+        body: "主人旁观插话：优先修复 P0 问题。",
+      },
+    });
+
+    // Switch collaborator to isolated contextSharing and verify isolated context ID
+    const isolatedCollab = await owner.createCollaborator({
+      name: "Isolated Agent",
+      kind: "agent",
+      contextSharing: "isolated",
+    });
+    const isolatedAuth = await app.authenticateApiToken(isolatedCollab.plaintext);
+    const isolatedSession = app.session(
+      {
+        principalId: isolatedAuth!.collaborator!.principalId,
+        actantId: isolatedAuth!.collaborator!.actantId,
+      },
+      () => {},
+      {
+        authMode: "bearer",
+        collaborator: isolatedAuth!.collaborator!,
+        scopes: isolatedAuth!.scopes,
+      },
+    );
+    const isoReply = await isolatedSession.platformMessage({
+      commandId: randomUUID(),
+      body: "独立上下文测试",
+    });
+    assert.ok(isoReply.entityId);
+    await runtime.tick();
+    assert.equal(createdSessions.length >= 2, true);
+    const isoSessionId = createdSessions[1]!.id;
+    const isoSess = createdSessions.find((s) => s.id === isoSessionId);
+    assert.ok(isoSess);
+    assert.equal(
+      (isoSess.body.mount as { context_id: string }).context_id,
+      `morphz-context-${namespace}-${createHash("sha256")
+        .update(isolatedCollab.collaborator.conversationId)
+        .digest("hex")
+        .slice(0, 24)}`,
+    );
+  } finally {
+    await bound.channels.stop();
+    await bound.dispatcher.stop();
+    await runtime.stop();
+    await domains.close();
+    transport.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Desktop openEmbeddedApplication 挂载 bearerOnly 本地 API 网关、写 local-api.json 并严格隔离鉴权", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-collab-desktop-"));
+  const profile = join(directory, "profile");
+  mkdirSync(profile);
+  const localApiFile = join(directory, "local-api.json");
+
+  let host: Awaited<ReturnType<typeof openEmbeddedApplication>> | undefined;
+  try {
+    host = await openEmbeddedApplication(directory, profile);
+    const localUrl = host.localApiUrl();
+    assert.ok(localUrl?.startsWith("http://127.0.0.1:"));
+
+    // Verify local-api.json permissions and schema (no plaintext token!)
+    assert.equal(existsSync(localApiFile), true);
+    if (process.platform !== "win32") {
+      assert.equal(statSync(localApiFile).mode & 0o777, 0o600);
+    }
+    const rawManifest = readFileSync(localApiFile, "utf8");
+    const parsedManifest = JSON.parse(rawManifest) as {
+      url: string;
+      pid: number;
+      startedAt: string;
+    };
+    assert.equal(parsedManifest.url, localUrl);
+    assert.equal(parsedManifest.pid, process.pid);
+    assert.doesNotMatch(rawManifest, /mz_col_|mz_pat_|token/i);
+
+    // Health works without auth
+    const healthRes = await fetch(`${localUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+
+    // Protected route without Bearer -> 401
+    const unauthRes = await fetch(`${localUrl}/api/platform/whoami`);
+    assert.equal(unauthRes.status, 401);
+
+    // Non-API path on bearerOnly gateway -> 404
+    const staticRes = await fetch(`${localUrl}/index.html`);
+    assert.equal(staticRes.status, 404);
+
+    // Create PAT & Collaborator via Owner IPC connection
+    const boot = (await host.connection.call("platform.bootstrap")) as unknown as {
+      csrfToken: string;
+    };
+    const spaces = (await host.connection.call("spaces.ensure", undefined, {
+      identityGeneration: boot.csrfToken,
+    })) as unknown as {
+      inboxId: string;
+      deskId: string;
+    };
+    const patRes = await fetch(`${localUrl}/api/platform/api-tokens`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer invalid-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ name: "bad" }),
+    });
+    assert.equal(patRes.status, 401);
+
+    // Also verify local-api via standalone store/app with Bearer + HTTP roundtrip
+    // First test browser Origin/Sec-Fetch-Site rejection on bearerOnly gateway
+    const originRes = await fetch(`${localUrl}/api/platform/whoami`, {
+      headers: {
+        Authorization: "Bearer mz_col_00000000000000000000000000000000",
+        Origin: "https://evil.example",
+      },
+    });
+    assert.equal(originRes.status, 403);
+    const secFetchRes = await fetch(`${localUrl}/api/platform/whoami`, {
+      headers: {
+        Authorization: "Bearer mz_col_00000000000000000000000000000000",
+        "Sec-Fetch-Site": "same-origin",
+      },
+    });
+    assert.equal(secFetchRes.status, 403);
+
+    assert.ok(spaces.inboxId);
+  } finally {
+    await host?.close();
+    assert.equal(existsSync(localApiFile), false);
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("HTTP bearerOnly 网关按 Scope 白名单放行交付并阻止管理与决策端点", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-collab-http-"));
+  const transport = new WorkspaceStore(join(directory, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, transport);
+  const app = new Application(transport, {
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+  });
+  const server = createAppServer(transport, {
+    port: 0,
+    webRoot: "",
+    application: app,
+    bearerOnly: true,
+  });
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const owner = app.session(localAccess);
+    const spaces = await owner.ensurePlatformSpaces();
+    const collab = await owner.createCollaborator({
+      name: "HTTP Agent",
+      kind: "agent",
+    });
+    const taskId = await owner.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: "http_task_1",
+      projectId: spaces.inboxId,
+      title: "HTTP 交付测试",
+      assigneeId: collab.collaborator.actantId,
+    });
+    const pat = await owner.createApiToken({ name: "Owner CLI" });
+
+    // 1. Collaborator whoami
+    const whoamiRes = await fetch(`${baseUrl}/api/platform/whoami`, {
+      headers: { Authorization: `Bearer ${collab.plaintext}` },
+    });
+    assert.equal(whoamiRes.status, 200);
+    const whoamiBody = (await whoamiRes.json()) as {
+      actorType: string;
+      actantId: string;
+    };
+    assert.equal(whoamiBody.actorType, "collaborator");
+    assert.equal(whoamiBody.actantId, collab.collaborator.actantId);
+
+    // 2. Collaborator blocked from admin/decision routes (403)
+    for (const [method, path, body] of [
+      ["GET", "/api/platform/collaborators", undefined],
+      ["GET", "/api/platform/api-tokens", undefined],
+      ["GET", "/api/model-settings/read", undefined],
+      ["GET", "/api/platform/web-search-settings", undefined],
+      [
+        "POST",
+        "/api/platform/tasks/complete",
+        { commandId: randomUUID(), taskId, expectedRevision: 1, completed: true },
+      ],
+      [
+        "POST",
+        "/api/platform/tasks/review",
+        {
+          commandId: randomUUID(),
+          taskId,
+          expectedRevision: 1,
+          action: "accept",
+        },
+      ],
+      [
+        "POST",
+        "/api/platform/tasks/run-request",
+        { commandId: randomUUID(), taskId, expectedRevision: 1 },
+      ],
+    ] as const) {
+      const denied = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${collab.plaintext}`,
+          ...(body ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      assert.equal(denied.status, 403, `${method} ${path} should be 403`);
+    }
+
+    // 3. Collaborator delivers task via HTTP API -> succeeds & records collaborator author
+    const deliverRes = await fetch(`${baseUrl}/api/platform/tasks/deliver`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${collab.plaintext}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        commandId: randomUUID(),
+        taskId,
+        expectedRevision: 1,
+        summary: "HTTP API 交付完成",
+      }),
+    });
+    assert.equal(deliverRes.status, 200);
+
+    const taskAfter = await owner.platformTaskHead({ taskId });
+    assert.equal(taskAfter.delivery, "ready");
+    const responses = await owner.listPlatformTaskResponses({ taskId });
+    assert.equal(responses[0]!.authorActantId, collab.collaborator.actantId);
+    assert.equal(responses[0]!.kind, "agent_update");
+
+    // 4. Owner PAT can inspect collaborators & accept task
+    const listCollabRes = await fetch(`${baseUrl}/api/platform/collaborators`, {
+      headers: { Authorization: `Bearer ${pat.plaintext}` },
+    });
+    assert.equal(listCollabRes.status, 200);
+    const collabs = (await listCollabRes.json()) as Array<{ id: string }>;
+    assert.equal(collabs.some((c) => c.id === collab.collaborator.id), true);
+
+    const reviewRes = await fetch(`${baseUrl}/api/platform/tasks/review`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${pat.plaintext}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        commandId: randomUUID(),
+        taskId,
+        expectedRevision: 2,
+        action: "accept",
+      }),
+    });
+    assert.equal(reviewRes.status, 200);
+
+    // 5. Documents write tolerates Content-Type: application/json; charset=utf-8
+    const docCreateRes = await fetch(`${baseUrl}/api/platform/documents`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${pat.plaintext}`,
+        "Content-Type": "application/json; charset=utf-8",
+      },
+      body: JSON.stringify({
+        commandId: randomUUID(),
+        objectId: "charset_doc_1",
+        projectId: spaces.deskId,
+        title: "Charset 兼容测试",
+        markdown: "# ok",
+      }),
+    });
+    assert.equal(docCreateRes.status, 200);
+
+    // 6. LocalApplicationConnection + HttpApplicationClient expose all 9 logical methods
+    const localConn = new LocalApplicationConnection(app);
+    const bootInfo = (await localConn.call("platform.bootstrap")) as {
+      csrfToken: string;
+    };
+    const genOpts = { identityGeneration: bootInfo.csrfToken };
+    const whoLocal = (await localConn.call(
+      "platform.whoami",
+      undefined,
+      genOpts,
+    )) as { actorType: string };
+    assert.equal(whoLocal.actorType, "owner");
+
+    const createdViaConn = (await localConn.call(
+      "collaborators.create",
+      { name: "IPC Agent", kind: "agent" },
+      genOpts,
+    )) as { collaborator: { id: string; actantId: string } };
+    const listedViaConn = (await localConn.call(
+      "collaborators.list",
+      {},
+      genOpts,
+    )) as Array<{ id: string }>;
+    assert.equal(
+      listedViaConn.some((c) => c.id === createdViaConn.collaborator.id),
+      true,
+    );
+    await localConn.call(
+      "collaborators.update",
+      { collaboratorId: createdViaConn.collaborator.id, role: "qa" },
+      genOpts,
+    );
+    const issuedTok = (await localConn.call(
+      "api-tokens.create",
+      { collaboratorId: createdViaConn.collaborator.id, name: "IPC Extra" },
+      genOpts,
+    )) as { token: { id: string } };
+    const tokList = (await localConn.call(
+      "api-tokens.list",
+      { collaboratorId: createdViaConn.collaborator.id },
+      genOpts,
+    )) as Array<{ id: string }>;
+    assert.equal(
+      tokList.some((t) => t.id === issuedTok.token.id),
+      true,
+    );
+    await localConn.call(
+      "api-tokens.revoke",
+      { tokenId: issuedTok.token.id },
+      genOpts,
+    );
+    await localConn.call(
+      "collaborators.revoke",
+      { collaboratorId: createdViaConn.collaborator.id },
+      genOpts,
+    );
+
+    const bearerHttp = new HttpApplicationClient(baseUrl, (input, init) => {
+      const headers = new Headers(init?.headers);
+      headers.delete("origin");
+      headers.set("Authorization", `Bearer ${pat.plaintext}`);
+      return fetch(input, { ...init, headers });
+    });
+    const whoHttp = (await bearerHttp.call("platform.whoami")) as {
+      actorType: string;
+    };
+    assert.equal(whoHttp.actorType, "owner");
+    const deliveredTaskId = await owner.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: "http_client_deliver_1",
+      projectId: spaces.inboxId,
+      title: "HttpApplicationClient deliver",
+      assigneeId: collab.collaborator.actantId,
+    });
+    const collabBearerHttp = new HttpApplicationClient(baseUrl, (input, init) => {
+      const headers = new Headers(init?.headers);
+      headers.delete("origin");
+      headers.set("Authorization", `Bearer ${collab.plaintext}`);
+      return fetch(input, { ...init, headers });
+    });
+    await collabBearerHttp.call("tasks.deliver", {
+      commandId: randomUUID(),
+      taskId: deliveredTaskId,
+      expectedRevision: 1,
+      summary: "Delivered via HttpApplicationClient",
+    });
+    const deliveredAfter = await owner.platformTaskHead({
+      taskId: deliveredTaskId,
+    });
+    assert.equal(deliveredAfter.delivery, "ready");
+
+    // Verify indexed assigneeId filter in tasks.list returns only collaborator's tasks
+    const ownerOnlyTaskId = await owner.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: "owner_only_filter_check",
+      projectId: spaces.inboxId,
+      title: "Owner personal task",
+      assigneeId: "local-human",
+    });
+    const collabTasks = (await bearerHttp.call("tasks.list", {
+      assigneeId: collab.collaborator.actantId,
+      limit: 20,
+    })) as Array<{ id: string; assigneeId: string }>;
+    assert.equal(
+      collabTasks.some((t) => t.id === deliveredTaskId),
+      true,
+    );
+    assert.equal(
+      collabTasks.some((t) => t.id === ownerOnlyTaskId),
+      false,
+    );
+    assert.ok(
+      collabTasks.every((t) => t.assigneeId === collab.collaborator.actantId),
+    );
+  } finally {
+    server.closeStreams();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await domains.close();
+    transport.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Platform SQLite 从 v23 迁移到 v24：自动回填常见驱动并支持调用记录键集分页与异常清理", async () => {
+  assert.equal(schemaHash(platformV23Sql), platformV23Hash);
+  const directory = mkdtempSync(join(tmpdir(), "morphz-collab-v23-"));
+  const filename = join(directory, "platform.sqlite");
+  const now = "2026-12-15T00:00:00.000Z";
+  try {
+    const db = new DatabaseSync(filename);
+    try {
+      db.exec(platformV23Sql);
+      db.exec(
+        "CREATE TABLE platform_schema_version (version BIGINT PRIMARY KEY CHECK(version > 0),schema_sha256 TEXT NOT NULL)",
+      );
+      db.prepare("INSERT INTO platform_schema_version VALUES(23,?)").run(
+        platformV23Hash,
+      );
+      db.prepare("INSERT INTO tenants VALUES('tenant-a',?)").run(now);
+      db.prepare(
+        "INSERT INTO navigation_heads(tenant_id,revision,projects_revision,conversations_revision,tasks_revision,access_revision,channels_revision,content_revision) VALUES('tenant-a',1,1,1,1,1,0,1)",
+      ).run();
+      db.prepare(
+        "INSERT INTO projects(tenant_id,project_id,kind,owner_principal_id,title,revision,created_at,updated_at) VALUES('tenant-a','proj-dlg','dialogue',?,'对话',1,?,?)",
+      ).run(localAccess.principalId, now, now);
+      db.prepare(
+        "INSERT INTO conversations(tenant_id,conversation_id,project_id,kind,title,revision,created_at,updated_at) VALUES('tenant-a','conv_cx','proj-dlg','named','Codex',1,?,?)",
+      ).run(now, now);
+      db.prepare(
+        "INSERT INTO collaborators(collaborator_id,tenant_id,owner_principal_id,principal_id,actant_id,conversation_id,name,kind,role,status,scopes_json,project_access,project_ids_json,unfiled_task_access,unfiled_doc_access,context_sharing,created_at,updated_at,revoked_at) VALUES('col_cx','tenant-a',?,'collab_cx','act_collab_cx','conv_cx','Codex','agent','开发','active','[\"tasks:read\"]','none','[]','assigned','linked','shared',?,?,NULL)",
+      ).run(localAccess.principalId, now, now);
+    } finally {
+      db.close();
+    }
+
+    const store = await PlatformStore.sqlite(filename, {
+      resolveActor: async () => ({
+        tenantId: "tenant-a",
+        principalId: localAccess.principalId,
+        actantId: localAccess.actantId,
+        kind: "human" as const,
+        runtimeInputId: null,
+      }),
+      resolveActant: async () => ({
+        principalId: localAccess.principalId,
+        kind: "human" as const,
+      }),
+      resolveProjectAgent: async () => morphzAgentAccess,
+      verifyApplicationObject: async () => true,
+    });
+    try {
+      const migrated = await store.getCollaborator(
+        { credential: "owner" },
+        "col_cx",
+      );
+      assert.equal(migrated.outbound_driver, "codex");
+      assert.equal(migrated.outbound_enabled, true);
+      assert.equal(migrated.outbound_permission_policy, "inherit");
+      assert.equal(migrated.outbound_allow_background, false);
+
+      await store.createCollaboratorInvocation(
+        { credential: "owner" },
+        {
+          invocationId: "inv_1",
+          collaboratorId: "col_cx",
+          conversationId: "conv_cx",
+          driver: "codex",
+          prompt: "检查 v1",
+          cwd: "/tmp/repo",
+          permissionMode: "readonly",
+          startedAt: "2026-12-15T01:00:00.000Z",
+        },
+      );
+      await store.createCollaboratorInvocation(
+        { credential: "owner" },
+        {
+          invocationId: "inv_2",
+          collaboratorId: "col_cx",
+          conversationId: "conv_cx",
+          driver: "codex",
+          prompt: "检查 v2",
+          cwd: "/tmp/repo",
+          permissionMode: "workspace-write",
+          startedAt: "2026-12-15T02:00:00.000Z",
+        },
+      );
+      await store.updateCollaboratorInvocationInternal("tenant-a", "inv_2", {
+        status: "completed",
+        externalSessionId: "thr_abc",
+        outputText: "已完成排查",
+        exitCode: 0,
+      });
+
+      const page1 = await store.listCollaboratorInvocations(
+        { credential: "owner" },
+        { collaboratorId: "col_cx", limit: 1 },
+      );
+      assert.equal(page1.length, 1);
+      assert.equal(page1[0]!.invocation_id, "inv_2");
+      assert.equal(page1[0]!.external_session_id, "thr_abc");
+
+      const page2 = await store.listCollaboratorInvocations(
+        { credential: "owner" },
+        {
+          collaboratorId: "col_cx",
+          limit: 1,
+          after: {
+            createdAt: page1[0]!.created_at,
+            invocationId: page1[0]!.invocation_id,
+          },
+        },
+      );
+      assert.equal(page2.length, 1);
+      assert.equal(page2[0]!.invocation_id, "inv_1");
+      assert.equal(page2[0]!.status, "running");
+
+      const fixedCount = await store.failOrphanedRunningInvocations("tenant-a");
+      assert.equal(fixedCount, 1);
+      const orphanAfter = await store.getCollaboratorInvocation(
+        { credential: "owner" },
+        "inv_1",
+      );
+      assert.equal(orphanAfter.status, "failed");
+      assert.match(orphanAfter.error_message ?? "", /服务重启/);
+    } finally {
+      await store.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

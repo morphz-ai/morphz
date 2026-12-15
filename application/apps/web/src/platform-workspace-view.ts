@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { CollaboratorView } from "../../../packages/core/src/collaborators.js";
 import {
   artifactSchema,
   contentSchema,
@@ -10,6 +11,7 @@ import {
 import {
   browserApplication,
   cognitionApplication,
+  collaboratorsApplication,
   monitorApplication,
   terminalApplication,
   objectsApplication,
@@ -105,6 +107,7 @@ export type PlatformWorkspaceCatalog = {
   // Display facts from the same identity-bound navigation read. A headless
   // definition is not a UI package or an authorization to launch/execute.
   cognitiveApps: CognitiveAppCatalogSnapshot;
+  collaborators?: CollaboratorView[];
   versionTitles?: ContentVersionTitle[];
   contentDeliveriesCache?: {
     key: string;
@@ -502,6 +505,7 @@ export async function readPlatformWorkspace(
       taskOrder,
       uiPackages,
       cognitiveApps,
+      collaborators,
     ] = await Promise.all([
       cachedCatalog?.projects ?? client.allProjects(signal),
       cachedCatalog?.conversations ?? client.allNavigationConversations(signal),
@@ -535,6 +539,11 @@ export async function readPlatformWorkspace(
       cachedCatalog?.uiPackages ?? client.uiPackages(signal),
       cachedCatalog?.cognitiveApps ??
         client.cognitiveApps.allCatalog({}, signal),
+      cachedCatalog?.collaborators !== undefined
+        ? Promise.resolve(cachedCatalog.collaborators)
+        : typeof client.listActiveCollaborators === "function"
+          ? client.listActiveCollaborators(signal).catch(() => [])
+          : Promise.resolve([]),
     ]);
     return {
       personal,
@@ -555,6 +564,7 @@ export async function readPlatformWorkspace(
       taskOrderRevision: taskOrder.revision,
       uiPackages,
       cognitiveApps,
+      collaborators,
       versionTitles: cachedCatalog?.versionTitles,
     };
   })();
@@ -568,6 +578,7 @@ export async function readPlatformWorkspace(
       terminalApplication,
       monitorApplication,
       cognitionApplication,
+      collaboratorsApplication,
       readerApplication,
       scriptStudioApplication,
       writingApplication,
@@ -1022,6 +1033,7 @@ export async function readPlatformWorkspace(
     inputs: [...inputs.values()].sort((a, b) =>
       a.createdAt.localeCompare(b.createdAt),
     ),
+    collaborators: catalog.collaborators ?? [],
   });
   return {
     workspace,
@@ -1057,6 +1069,7 @@ function buildWorkspaceSnapshot(options: {
   uiPackages: readonly UiPackageSummary[];
   instances: Workspace["applicationInstances"];
   inputs: Workspace["inputs"];
+  collaborators?: readonly CollaboratorView[];
 }): Workspace {
   const {
     boot,
@@ -1069,12 +1082,47 @@ function buildWorkspaceSnapshot(options: {
     uiPackages,
     instances,
     inputs,
+    collaborators = [],
   } = options;
+  const collaboratorByPrincipal = new Map(
+    collaborators.map((c) => [c.principalId, c]),
+  );
   const principals = new Set<string>([
     boot.principalId,
     morphzAgentAccess.principalId,
+    ...collaborators.map((c) => c.principalId),
     ...projects.flatMap((project) => project.memberPrincipalIds),
   ]);
+  const actantsMap = new Map<string, Workspace["actants"][number]>([
+    [
+      boot.actantId,
+      {
+        id: boot.actantId,
+        kind: "human",
+        name: boot.displayName,
+        principalId: boot.principalId,
+      },
+    ],
+    [
+      morphzAgentAccess.actantId,
+      {
+        id: morphzAgentAccess.actantId,
+        kind: "agent",
+        name: "Morphz",
+        principalId: morphzAgentAccess.principalId,
+      },
+    ],
+  ]);
+  for (const collab of collaborators) {
+    if (!actantsMap.has(collab.actantId)) {
+      actantsMap.set(collab.actantId, {
+        id: collab.actantId,
+        kind: collab.kind,
+        name: collab.name,
+        principalId: collab.principalId,
+      });
+    }
+  }
   return stateSchema.parse({
     schemaVersion: 1,
     id: boot.centerId,
@@ -1087,22 +1135,9 @@ function buildWorkspaceSnapshot(options: {
           ? boot.displayName
           : id === morphzAgentAccess.principalId
             ? "Morphz"
-            : id,
+            : (collaboratorByPrincipal.get(id)?.name ?? id),
     })),
-    actants: [
-      {
-        id: boot.actantId,
-        kind: "human",
-        name: boot.displayName,
-        principalId: boot.principalId,
-      },
-      {
-        id: morphzAgentAccess.actantId,
-        kind: "agent",
-        name: "Morphz",
-        principalId: morphzAgentAccess.principalId,
-      },
-    ],
+    actants: [...actantsMap.values()],
     projects: projects.map((project) => ({
       id: project.id,
       title: project.title,
@@ -1154,6 +1189,7 @@ function buildWorkspaceSnapshot(options: {
         terminalApplication,
         monitorApplication,
         cognitionApplication,
+        collaboratorsApplication,
       ].map((manifest) => ({
         ...manifest,
         installedBy: boot.principalId,

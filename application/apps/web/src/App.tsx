@@ -87,6 +87,9 @@ import {
   useActiveChannelAccount,
   useChannelDeliveries,
 } from "./channels/useChannels.js";
+import type { CollaboratorView } from "../../../packages/core/src/collaborators.js";
+import { CollaboratorsSidebarList } from "./collaborators/CollaboratorsSidebarList.js";
+import { isCollaboratorConversationId } from "./collaborators/collaborator-helpers.js";
 import type {
   ChannelAccountView,
   ChannelKind,
@@ -205,6 +208,7 @@ import {
 } from "./core-surface-applications.js";
 import { filterExperimentalPresentationEntries } from "./experimental-applications.js";
 import {
+  COLLABORATORS_SIDEBAR_KEY,
   DIALOGUE_SIDEBAR_KEY,
   PROJECTS_SIDEBAR_KEY,
   catalogWithCoreSurfaceEntries,
@@ -307,6 +311,7 @@ import { createBuiltinApplicationAdapters } from "./host/builtin-application-ada
 import { AgentDirectories, type DirectoryState } from "./AgentDirectories.js";
 import {
   browserApplication,
+  collaboratorsApplication,
   readerApplication,
   writingApplication,
 } from "../../../packages/core/src/applications.js";
@@ -1722,13 +1727,32 @@ function WorkspaceApp({
     state?.projects.find(
       (p) => p.kind === kind && p.ownerPrincipalId === client.boot!.principalId,
     );
+  const [collaboratorView, setCollaboratorView] = useState<{
+    collaboratorId: string | null;
+    tab: "chat" | "tasks" | "settings";
+  }>({ collaboratorId: null, tab: "chat" });
+  const selectedActiveCollaborator = collaboratorView.collaboratorId
+    ? (client.collaborators.find(
+        (item) =>
+          item.id === collaboratorView.collaboratorId &&
+          item.status === "active",
+      ) ?? null)
+    : null;
+  const [collaboratorCreateNonce, setCollaboratorCreateNonce] = useState(0);
+  const [discoverableToolsCount, setDiscoverableToolsCount] = useState<
+    number | undefined
+  >(undefined);
   const dialogueSpace = personalSpace("dialogue");
-  const selectedDialogueChannelId =
+  const rawDialogueChannelId =
     prefs.view === "dialogue" &&
     dialogueSpace &&
     prefs.selectedConversations?.[dialogueSpace.id] &&
     prefs.selectedConversations[dialogueSpace.id] !== dialogueSpace.id
       ? prefs.selectedConversations[dialogueSpace.id]!
+      : null;
+  const selectedDialogueChannelId =
+    rawDialogueChannelId && !isCollaboratorConversationId(rawDialogueChannelId)
+      ? rawDialogueChannelId
       : null;
   const {
     account: activeChannelAccount,
@@ -1768,6 +1792,7 @@ function WorkspaceApp({
     contentScope,
     conversationDrafts,
     activeChannelConversation,
+    activeCollaboratorId: selectedActiveCollaborator?.id ?? null,
     restoredPlace,
     cognitiveSurface,
   });
@@ -3687,6 +3712,11 @@ function WorkspaceApp({
       ? stagedDraftLabel
       : undefined) ??
     artifact?.title ??
+    (activeInstance?.applicationId === collaboratorsApplication.id &&
+    !inputSurfaceDetached(draft) &&
+    selectedActiveCollaborator
+      ? selectedActiveCollaborator.name
+      : undefined) ??
     (activeInstance?.applicationId === browserApplication.id
       ? browserPage?.title || "浏览器"
       : project.title);
@@ -3731,6 +3761,18 @@ function WorkspaceApp({
           ),
         )
       : undefined;
+  const associatedCollaborator =
+    !detachedAssociation &&
+    !artifact &&
+    !deliveredScript &&
+    associatedApplication?.id === collaboratorsApplication.id &&
+    associatedApplication.collaboratorId
+      ? (client.collaborators.find(
+          (item) =>
+            item.id === associatedApplication.collaboratorId &&
+            item.status === "active",
+        ) ?? null)
+      : null;
   const associatedApplicationTitle = associatedApplication
     ? (applicationFor(
         state,
@@ -3798,8 +3840,10 @@ function WorkspaceApp({
       ? browserPage?.title || "浏览器"
       : associatedTerminal
         ? associatedTerminal.label
-        : (associatedApplicationTitle ??
-          (spaceKind(project) === "project" ? project.title : "无项目")));
+        : associatedCollaborator
+          ? associatedCollaborator.name
+          : (associatedApplicationTitle ??
+            (spaceKind(project) === "project" ? project.title : "无项目")));
   let cognitiveInputTarget: CognitiveAppApplicationTarget | undefined;
   try {
     guardCognitiveAppApplicationCommand({ operation: draft });
@@ -3836,9 +3880,11 @@ function WorkspaceApp({
           (showPlainComposerScope ? ` · ${composerScopeTitle}` : "")
         : composerScopeTitle)) +
     (draft.revision ? " · v" + draft.revision : "") +
-    (associatedApplication
-      ? ` · 应用：${associatedApplicationTitle} · ${associatedApplication.id}@${associatedApplication.version}`
-      : "") +
+    (associatedCollaborator
+      ? ` · 协作者${associatedCollaborator.role ? ` · ${associatedCollaborator.role}` : ""}`
+      : associatedApplication
+        ? ` · 应用：${associatedApplicationTitle} · ${associatedApplication.id}@${associatedApplication.version}`
+        : "") +
     (associatedTerminal ? ` · ${associatedTerminal.description}` : "");
   const cognitiveInputUnavailable =
     cognitiveInputTarget &&
@@ -5083,6 +5129,60 @@ function WorkspaceApp({
       },
     });
   }
+  function activateCollaboratorsApp() {
+    setMobileNavOpen(false);
+    const deskId = personalSpace("desk")?.id;
+    const existing = deskId
+      ? state?.applicationInstances.find(
+          (i) =>
+            i.status === "open" &&
+            i.workspaceId === deskId &&
+            i.applicationId === collaboratorsApplication.id &&
+            i.applicationVersion === collaboratorsApplication.version,
+        )
+      : undefined;
+    if (existing && deskId) {
+      prefer({
+        view: "desk",
+        projectId: deskId,
+        projectOpen: false,
+        artifactId: null,
+        artifactRevision: null,
+        scriptLocation: null,
+        cognitiveLocation: null,
+        readerMode: false,
+        applications: {
+          ...prefs.applications,
+          [deskId]: existing.id,
+        },
+      });
+      return;
+    }
+    void launchDockApplication(collaboratorsApplication).catch((error) =>
+      setNotice(
+        error instanceof Error ? error.message : "协作应用暂时无法打开。",
+      ),
+    );
+  }
+  function openCollaboratorsOverview() {
+    setCollaboratorView({ collaboratorId: null, tab: "chat" });
+    activateCollaboratorsApp();
+  }
+  function openCollaboratorInWorkspace(
+    collaboratorId: string,
+    tab: "chat" | "tasks" | "settings" = "chat",
+  ) {
+    setCollaboratorView({ collaboratorId, tab });
+    activateCollaboratorsApp();
+  }
+  function openCollaboratorsCreate() {
+    setCollaboratorView({ collaboratorId: null, tab: "chat" });
+    setCollaboratorCreateNonce((n) => n + 1);
+    activateCollaboratorsApp();
+  }
+  function openCollaboratorConversation(collaborator: CollaboratorView) {
+    openCollaboratorInWorkspace(collaborator.id, "chat");
+  }
   async function handleRetryChannelDelivery(deliveryId: string) {
     if (!activeChannelAccount) return;
     setRetryingDeliveryIds((prev) => new Set(prev).add(deliveryId));
@@ -5123,6 +5223,9 @@ function WorkspaceApp({
   }
   function openSidebarEntry(entry: ApplicationPresentationEntry) {
     setMobileNavOpen(false);
+    if (entry.key === COLLABORATORS_SIDEBAR_KEY) {
+      setCollaboratorView({ collaboratorId: null, tab: "chat" });
+    }
     const coreView = coreSurfaceForKey(entry.key);
     if (coreView) {
       openCoreSurface(coreView);
@@ -5205,6 +5308,9 @@ function WorkspaceApp({
   }
   function openRunningApplication(entry: ApplicationPresentationEntry) {
     setMobileNavOpen(false);
+    if (entry.key === COLLABORATORS_SIDEBAR_KEY) {
+      setCollaboratorView({ collaboratorId: null, tab: "chat" });
+    }
     if (entry.kind === "cognitive") {
       openSidebarEntry(entry);
       return;
@@ -5534,6 +5640,18 @@ function WorkspaceApp({
     onComposeIntent: composeIntent,
     onCompose: applicationCompose,
     onOpen: open,
+    collaboratorId: collaboratorView.collaboratorId,
+    collaboratorTab: collaboratorView.tab,
+    collaboratorCreateTrigger: collaboratorCreateNonce,
+    agentName,
+    onSelectCollaborator: (id, tab = "chat") =>
+      setCollaboratorView({ collaboratorId: id, tab }),
+    onChangeCollaboratorTab: (tab) =>
+      setCollaboratorView((prev) => ({ ...prev, tab })),
+    onLocalToolsCountChange: setDiscoverableToolsCount,
+    onOpenCollaboratorConversation: openCollaboratorConversation,
+    onOpenTask: (taskId) => void open(taskId),
+    onOpenTasks: () => openCoreSurface("inbox"),
     onNotice: setNotice,
     onAssociateProject: (req) =>
       requestProjectAssociation({ appId: "morphz.script-studio", ...req }),
@@ -5675,6 +5793,13 @@ function WorkspaceApp({
                     setChannelOnboarding({});
                     return;
                   }
+                  if (
+                    key === COLLABORATORS_SIDEBAR_KEY &&
+                    actionId === "add-collaborator"
+                  ) {
+                    openCollaboratorsCreate();
+                    return;
+                  }
                   if (key === PROJECTS_SIDEBAR_KEY && actionId === "create-project") {
                     setMobileNavOpen(false);
                     setCreatingProject(true);
@@ -5713,6 +5838,30 @@ function WorkspaceApp({
                             applyActiveChannelAccount(updated);
                           }
                         }}
+                      />
+                    );
+                  }
+                  if (key === COLLABORATORS_SIDEBAR_KEY) {
+                    const collabsAppSelected =
+                      applicationWorkspaceOpen &&
+                      !cognitiveRequested &&
+                      !artifact &&
+                      creating !== "document" &&
+                      activeInstance?.applicationId === collaboratorsApplication.id;
+                    return (
+                      <CollaboratorsSidebarList
+                        collaborators={client.collaborators}
+                        selectedCollaboratorId={
+                          collabsAppSelected
+                            ? collaboratorView.collaboratorId
+                            : null
+                        }
+                        discoverableCount={discoverableToolsCount}
+                        onSelectCollaborator={(collab) =>
+                          openCollaboratorInWorkspace(collab.id, "chat")
+                        }
+                        onOpenDiscovery={openCollaboratorsOverview}
+                        onAddCollaborator={openCollaboratorsCreate}
                       />
                     );
                   }
@@ -5970,7 +6119,9 @@ function WorkspaceApp({
             ) : null
           }
           dialogueControls={
-            dialogueCanvas && conversationVisible && !activeChannelAccount ? (
+            dialogueCanvas &&
+            conversationVisible &&
+            !activeChannelAccount ? (
               <DialogueChannelSwitcher
                 revision={channelListRevision}
                 selectedConversationId={selectedDialogueChannelId}
@@ -5981,7 +6132,9 @@ function WorkspaceApp({
             ) : null
           }
           channelControls={
-            dialogueCanvas && activeChannelAccount && conversationVisible ? (
+            dialogueCanvas &&
+            activeChannelAccount &&
+            conversationVisible ? (
               <ChannelThreadBanner
                 account={activeChannelAccount}
                 revision={channelListRevision}
@@ -6152,6 +6305,17 @@ function WorkspaceApp({
                   }
                   client={client}
                   foreground={!historyVisible && creating !== "document"}
+                  activeAppTitleClickable={
+                    applicationWorkspaceOpen &&
+                    !cognitiveRequested &&
+                    !artifact &&
+                    creating !== "document" &&
+                    activeInstance?.applicationId === collaboratorsApplication.id &&
+                    collaboratorView.collaboratorId !== null
+                  }
+                  onActiveAppTitleClick={() =>
+                    setCollaboratorView({ collaboratorId: null, tab: "chat" })
+                  }
                   workspaceId={project.id}
                   activeId={activeId}
                   recentContentVisits={recentContentVisits}
@@ -6398,9 +6562,19 @@ function WorkspaceApp({
                       options={taskListOptions(prefs.taskList)}
                       onOptions={(taskList) => prefer({ taskList })}
                       onOpen={openUser}
-                      onOpenConversation={(projectId, conversationId) =>
-                        void selectConversation(projectId, conversationId)
-                      }
+                      onOpenConversation={(projectId, conversationId) => {
+                        if (dialogueSpace && projectId === dialogueSpace.id) {
+                          navigate("dialogue");
+                          prefer({
+                            selectedConversations: {
+                              ...prefs.selectedConversations,
+                              [projectId]: conversationId,
+                            },
+                          });
+                          return;
+                        }
+                        void selectConversation(projectId, conversationId);
+                      }}
                       onCreate={() => composeIntent("task")}
                       toolbarTarget={pageToolbarTarget}
                       selectedTaskRequest={selectedInboxTask}
@@ -6570,18 +6744,21 @@ function WorkspaceApp({
                     searchProjectId={project.id}
                     dialogueCanvas={dialogueCanvas}
                     channelDeliveries={
-                      dialogueCanvas && activeChannelAccount
+                      dialogueCanvas &&
+                      activeChannelAccount
                         ? channelDeliveryMap
                         : undefined
                     }
                     onRetryChannelDelivery={
-                      dialogueCanvas && activeChannelAccount
+                      dialogueCanvas &&
+                      activeChannelAccount
                         ? handleRetryChannelDelivery
                         : undefined
                     }
                     retryingDeliveryIds={retryingDeliveryIds}
                     activeChannelName={
-                      dialogueCanvas && activeChannelAccount
+                      dialogueCanvas &&
+                      activeChannelAccount
                         ? CHANNEL_UI_META[activeChannelAccount.channel].name
                         : undefined
                     }
@@ -7186,7 +7363,8 @@ function WorkspaceApp({
                             (!draft.annotation &&
                               !client.boot!.runtime.connected);
                           const channelHintText =
-                            dialogueCanvas && activeChannelAccount
+                            dialogueCanvas &&
+                            activeChannelAccount
                               ? channelComposerHintText(activeChannelAccount)
                               : null;
                           return (

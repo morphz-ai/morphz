@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { MarkdownTable } from "./MarkdownTable.js";
-import { markdownRemarkPlugins } from "./markdown-parsing.js";
+import {
+  markdownRemarkPlugins,
+  normalizeMathDelimiters,
+} from "./markdown-parsing.js";
 import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
+import { markdownMathRehypePlugins } from "./markdown-math-rehype.js";
 import {
   CircleCheck,
   CircleDashed,
@@ -221,14 +225,17 @@ export function TaskSummary({
           <Markdown
             skipHtml
             remarkPlugins={markdownRemarkPlugins}
-            rehypePlugins={[preserveMarkdownLineBreaks]}
+            rehypePlugins={[
+              preserveMarkdownLineBreaks,
+              ...markdownMathRehypePlugins,
+            ]}
             components={{
               table: MarkdownTable,
               a: ({ children }) => <span>{children}</span>,
               img: ({ alt }) => <span>[图片：{alt}]</span>,
             }}
           >
-            {value.description}
+            {normalizeMathDelimiters(value.description)}
           </Markdown>
         ) : (
           <p className="muted">还没有补充说明。</p>

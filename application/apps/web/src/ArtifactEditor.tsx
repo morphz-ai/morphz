@@ -29,6 +29,10 @@ import { CreateTaskFromContentDialog } from "./features/content/CreateTaskFromCo
 import { DocumentRewritePanel } from "./features/content/DocumentRewritePanel.js";
 import { DocumentMarksBar } from "./features/content/DocumentMarksBar.js";
 import {
+  isBuiltinMorphzAgent,
+  isCollaboratorActantId,
+} from "./collaborators/collaborator-helpers.js";
+import {
   DocumentMarkPopover,
   type DocumentMarkPopoverTarget,
 } from "./features/content/DocumentMarkPopover.js";
@@ -1756,8 +1760,7 @@ export function TaskFields({
   projectId: string;
   onChange: (c: TaskContent) => void;
 }) {
-  const assignee = state.actants.find((a) => a.id === value.assigneeId),
-    members = state.projects.find((p) => p.id === projectId)?.members ?? [];
+  const members = state.projects.find((p) => p.id === projectId)?.members ?? [];
   return (
     <div className="task-fields">
       <label className="field wide">
@@ -1789,15 +1792,25 @@ export function TaskFields({
           }
         >
           {state.actants
-            .filter((a) => members.includes(a.principalId))
+            .filter(
+              (a) =>
+                a.id === value.assigneeId ||
+                members.includes(a.principalId) ||
+                isCollaboratorActantId(a.id),
+            )
             .map((a) => (
               <option key={a.id} value={a.id}>
-                {a.name} · {a.kind === "human" ? "人" : "智能体"}
+                {a.name} ·{" "}
+                {isCollaboratorActantId(a.id)
+                  ? "协作"
+                  : a.kind === "human"
+                    ? "人"
+                    : "智能体"}
               </option>
             ))}
         </Select>
       </label>
-      {assignee?.kind === "agent" && (
+      {isBuiltinMorphzAgent(value.assigneeId) && (
         <ModelPicker
           label="执行模型"
           value={value.model ?? ""}
@@ -1889,7 +1902,7 @@ export function TaskFields({
           <option value="cancelled">已取消</option>
         </Select>
       </label>
-      {assignee?.kind === "agent" && (
+      {isBuiltinMorphzAgent(value.assigneeId) && (
         <>
           <label className="field">
             开始时间

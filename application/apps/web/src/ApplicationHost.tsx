@@ -132,6 +132,8 @@ export function ApplicationHost({
   onToggleSidebarPin,
   onToggleDockPin,
   renderProjectHub,
+  activeAppTitleClickable = false,
+  onActiveAppTitleClick,
 }: {
   client: WorkspaceClient;
   workspaceId: string;
@@ -171,6 +173,8 @@ export function ApplicationHost({
   renderProjectHub?: (context: {
     recent: ReturnType<typeof recentContent>;
   }) => ReactNode;
+  activeAppTitleClickable?: boolean;
+  onActiveAppTitleClick?: (appId: string) => void;
 }) {
   const state = client.boot!.workspace;
   const space = state.projects.find((p) => p.id === workspaceId)!;
@@ -313,6 +317,18 @@ export function ApplicationHost({
             )}
           </>
         )
+      ) : activeApp && activeAppTitleClickable && onActiveAppTitleClick ? (
+        <h1 className="toolbar-title">
+          <Button
+            variant="ghost"
+            type="button"
+            className="toolbar-app-back-title h-auto px-1.5 py-0.5 text-base font-semibold leading-[1.3] tracking-[-0.02em] text-ink"
+            title={`返回${activeApp.title}总览`}
+            onClick={() => onActiveAppTitleClick(activeApp.id)}
+          >
+            {activeApp.title}
+          </Button>
+        </h1>
       ) : (
         <h1 className="toolbar-title">
           {activeApp ? activeApp.title : "工作台"}

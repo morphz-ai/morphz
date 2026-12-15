@@ -4,6 +4,9 @@ import { applicationStateSchema } from "../../core/src/applications.js";
 import {
   PlatformStore,
   PlatformStorageError,
+  type ApiTokenRow,
+  type CollaboratorInvocationRow,
+  type CollaboratorRow,
   type ContentDeliveryRow,
   type ContentRow,
   type ConversationRow,
@@ -16,6 +19,14 @@ import {
   type PriorRuntimeObservation,
   type TaskWatchSourceReader,
 } from "../../platform/src/store.js";
+import {
+  collaboratorInvocationStatusSchema,
+  collaboratorStatusSchema,
+  type ApiTokenView,
+  type CollaboratorInvocationView,
+  type CollaboratorView,
+} from "../../core/src/collaborators.js";
+import { toInvocationView } from "./collaborator-invoker.js";
 import type { RuntimeBridge } from "./runtime.js";
 import { morphzAgentAccess } from "../../core/src/model.js";
 import {
@@ -194,6 +205,7 @@ const taskPage = z
   .object({
     projectId: id.optional(),
     owner: z.enum(["mine", "human", "agent", "all"]).optional(),
+    assigneeId: id.optional(),
     view: z.enum(["actionable", "delegated", "all"]).optional(),
     execution: z
       .enum([
@@ -705,6 +717,60 @@ function taskResponseView(row: TaskResponseRow) {
     authorPrincipalId: row.author_principal_id,
     authorActantId: row.author_actant_id,
     createdAt: row.created_at,
+  };
+}
+
+function collaboratorView(row: CollaboratorRow): CollaboratorView {
+  return {
+    id: row.collaborator_id,
+    tenantId: row.tenant_id,
+    ownerPrincipalId: row.owner_principal_id,
+    principalId: row.principal_id,
+    actantId: row.actant_id,
+    conversationId: row.conversation_id,
+    name: row.name,
+    kind: row.kind,
+    role: row.role,
+    status: row.status,
+    scopes: row.scopes,
+    projectAccess: row.project_access,
+    projectIds: row.project_ids,
+    unfiledTaskAccess: row.unfiled_task_access,
+    unfiledDocAccess: row.unfiled_doc_access,
+    contextSharing: row.context_sharing,
+    outboundDriver: row.outbound_driver,
+    outboundEnabled: row.outbound_enabled,
+    outboundPermissionPolicy: row.outbound_permission_policy,
+    outboundAllowBackground: row.outbound_allow_background,
+    outboundDefaultCwd: row.outbound_default_cwd,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    revokedAt: row.revoked_at,
+  };
+}
+
+function collaboratorInvocationView(
+  row: CollaboratorInvocationRow,
+): CollaboratorInvocationView {
+  return toInvocationView(row);
+}
+
+function apiTokenView(row: ApiTokenRow): ApiTokenView {
+  return {
+    id: row.token_id,
+    tenantId: row.tenant_id,
+    ownerPrincipalId: row.owner_principal_id,
+    collaboratorId: row.collaborator_id,
+    collaboratorName: row.collaborator_name,
+    collaboratorKind: row.collaborator_kind,
+    name: row.name,
+    tokenPrefix: row.token_prefix,
+    scopes: row.scopes,
+    status: row.status,
+    expiresAt: row.expires_at,
+    lastUsedAt: row.last_used_at,
+    createdAt: row.created_at,
+    revokedAt: row.revoked_at,
   };
 }
 
@@ -1367,5 +1433,114 @@ export class PlatformWorkService {
 
   contentGraph(actor: PlatformActor, raw: unknown) {
     return this.platform.contentGraph(actor, contentGraphQuery.parse(raw ?? {}));
+  }
+
+  async listCollaborators(actor: PlatformActor, raw: unknown = {}) {
+    const query = z
+      .object({
+        status: collaboratorStatusSchema.optional(),
+        limit: pageSize.optional(),
+        after: z
+          .object({ createdAt: timestamp, collaboratorId: id })
+          .strict()
+          .optional(),
+      })
+      .strict()
+      .parse(raw ?? {});
+    return (await this.platform.listCollaborators(actor, query)).map(
+      collaboratorView,
+    );
+  }
+
+  async getCollaborator(actor: PlatformActor, collaboratorId: string) {
+    return collaboratorView(
+      await this.platform.getCollaborator(actor, id.parse(collaboratorId)),
+    );
+  }
+
+  async createCollaborator(actor: PlatformActor, raw: unknown) {
+    const result = await this.platform.createCollaborator(actor, raw);
+    return {
+      collaborator: collaboratorView(result.collaborator),
+      token: apiTokenView(result.token),
+      plaintext: result.plaintext,
+    };
+  }
+
+  async updateCollaborator(
+    actor: PlatformActor,
+    collaboratorId: string,
+    raw: unknown,
+  ) {
+    return collaboratorView(
+      await this.platform.updateCollaborator(
+        actor,
+        id.parse(collaboratorId),
+        raw,
+      ),
+    );
+  }
+
+  async revokeCollaborator(actor: PlatformActor, collaboratorId: string) {
+    return collaboratorView(
+      await this.platform.revokeCollaborator(actor, id.parse(collaboratorId)),
+    );
+  }
+
+  async listApiTokens(actor: PlatformActor, raw: unknown = {}) {
+    const query = z
+      .object({
+        collaboratorId: id.optional(),
+        limit: pageSize.optional(),
+        after: z
+          .object({ createdAt: timestamp, tokenId: id })
+          .strict()
+          .optional(),
+      })
+      .strict()
+      .parse(raw ?? {});
+    return (await this.platform.listApiTokens(actor, query)).map(apiTokenView);
+  }
+
+  async createApiToken(actor: PlatformActor, raw: unknown) {
+    const result = await this.platform.createApiToken(actor, raw);
+    return {
+      token: apiTokenView(result.token),
+      plaintext: result.plaintext,
+    };
+  }
+
+  async revokeApiToken(actor: PlatformActor, tokenId: string) {
+    return apiTokenView(
+      await this.platform.revokeApiToken(actor, id.parse(tokenId)),
+    );
+  }
+
+  async listCollaboratorInvocations(actor: PlatformActor, raw: unknown = {}) {
+    const query = z
+      .object({
+        collaboratorId: id.optional(),
+        conversationId: id.optional(),
+        status: collaboratorInvocationStatusSchema.optional(),
+        limit: pageSize.optional(),
+        after: z
+          .object({ createdAt: timestamp, invocationId: id })
+          .strict()
+          .optional(),
+      })
+      .strict()
+      .parse(raw ?? {});
+    return (await this.platform.listCollaboratorInvocations(actor, query)).map(
+      collaboratorInvocationView,
+    );
+  }
+
+  async getCollaboratorInvocation(actor: PlatformActor, invocationId: string) {
+    return collaboratorInvocationView(
+      await this.platform.getCollaboratorInvocation(
+        actor,
+        id.parse(invocationId),
+      ),
+    );
   }
 }

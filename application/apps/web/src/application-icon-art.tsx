@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { ApplicationIdentity } from "./application-identity.js";
 
-/** Continuous squircle tile shared by all 11 bundled Morphz applications. */
+/** Continuous squircle tile shared by all 12 bundled Morphz applications. */
 const SQUIRCLE_PATH =
   "M64 0C88 0 100 0 110 5.5C116 8.8 119.2 12 122.5 18C128 28 128 40 128 64S128 100 122.5 110C119.2 116 116 119.2 110 122.5C100 128 88 128 64 128S28 128 18 122.5C12 119.2 8.8 116 5.5 110C0 100 0 88 0 64S0 28 5.5 18C8.8 12 12 8.8 18 5.5C28 0 40 0 64 0Z";
 
@@ -62,6 +62,13 @@ const EMBLEM_SPECS: Record<ApplicationIdentity, EmblemSpec> = {
     meshB: "#9b6df7",
     shadow: "#242c78",
     accent: "#436be0",
+  },
+  collaborators: {
+    field: ["#df6b9e", "#ad3d78"],
+    meshA: "#ffc2df",
+    meshB: "#7a52d4",
+    shadow: "#6e1c4a",
+    accent: "#b84380",
   },
   browser: {
     field: ["#4790e8", "#2b5cb8"],
@@ -388,6 +395,54 @@ function renderForeground(
           <circle cx="91" cy="78" r="3.4" fill="#ffffff" fillOpacity="0.92" />
           <circle cx="64" cy="64" r="7.5" fill="#ffffff" fillOpacity="0.98" />
           <circle cx="64" cy="64" r="3.8" fill={spec.accent} />
+        </>
+      );
+    case "collaborators":
+      return (
+        <>
+          <g filter={lift}>
+            <circle
+              cx="84"
+              cy="44"
+              r="14"
+              fill={glassBack}
+              stroke="#ffffff"
+              strokeOpacity="0.54"
+              strokeWidth="1.2"
+            />
+            <path
+              d="M64 95C64 78.5 72.5 70 84 70C95.5 70 104 78.5 104 95Z"
+              fill={glassBack}
+              stroke="#ffffff"
+              strokeOpacity="0.54"
+              strokeWidth="1.2"
+            />
+          </g>
+          <g filter={lift}>
+            <circle
+              cx="47"
+              cy="43"
+              r="15.5"
+              fill={glassFront}
+              stroke="#ffffff"
+              strokeOpacity="0.78"
+              strokeWidth="1.2"
+            />
+            <path
+              d="M23 98C23 79 33.5 68 47 68C60.5 68 71 79 71 98Z"
+              fill={glassFront}
+              stroke="#ffffff"
+              strokeOpacity="0.78"
+              strokeWidth="1.2"
+            />
+          </g>
+          <path
+            d="M60 44H71"
+            stroke={spec.accent}
+            strokeOpacity="0.72"
+            strokeWidth="3.2"
+          />
+          <circle cx="65.5" cy="44" r="4" fill="#ffffff" fillOpacity="0.96" />
         </>
       );
     case "browser":

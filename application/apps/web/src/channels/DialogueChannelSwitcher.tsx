@@ -1,5 +1,10 @@
 import type { ReactNode } from "react";
-import { Check, ChevronDown, MessageSquare, Plus } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  MessageSquare,
+  Plus,
+} from "lucide-react";
 import type { ChannelAccountView } from "../../../../packages/core/src/channels.js";
 import { ComposerOptions } from "../ComposerOptions.js";
 import { Button } from "../components/ui/index.js";
@@ -34,9 +39,10 @@ function DialogueChannelSwitcherMenu({
   return (
     <>
       <Button
-        unstyled
+        variant="ghost"
+        size="sm"
         type="button"
-        className="dialogue-channel-switcher-item"
+        className="dialogue-channel-switcher-item justify-start"
         data-switcher-main="true"
         aria-current={!selectedConversationId ? "page" : undefined}
         onClick={() => {
@@ -78,10 +84,11 @@ function DialogueChannelSwitcherMenu({
                 : `${account.displayName} · ${status.label}`;
             return (
               <Button
-                unstyled
+                variant="ghost"
+                size="sm"
                 key={account.accountId}
                 type="button"
-                className="dialogue-channel-switcher-item"
+                className="dialogue-channel-switcher-item justify-start"
                 data-switcher-channel-id={account.accountId}
                 data-channel-kind={account.channel}
                 aria-current={active ? "page" : undefined}
@@ -121,7 +128,8 @@ function DialogueChannelSwitcherMenu({
         )}
         {hasMore && (
           <Button
-            unstyled
+            variant="ghost"
+            size="xs"
             type="button"
             className="dialogue-channel-switcher-more"
             disabled={loadingMore}
@@ -133,9 +141,10 @@ function DialogueChannelSwitcherMenu({
       </div>
       <div className="dialogue-channel-switcher-divider" role="separator" />
       <Button
-        unstyled
+        variant="ghost"
+        size="sm"
         type="button"
-        className="dialogue-channel-switcher-item dialogue-channel-switcher-add"
+        className="dialogue-channel-switcher-item dialogue-channel-switcher-add justify-start"
         data-switcher-add-channel="true"
         onClick={() => {
           onClose();

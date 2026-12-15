@@ -83,7 +83,10 @@ import {
   Search,
   SquarePen,
   Image as ImageIcon,
+  Bot,
+  UserRound,
 } from "lucide-react";
+import { isCollaboratorActantId } from "./collaborators/collaborator-helpers.js";
 import {
   scriptOutputKey,
   type ScriptOutput,
@@ -197,8 +200,20 @@ export function Conversation({
   onRetryChannelDelivery,
   retryingDeliveryIds,
   activeChannelName,
+  observationMode = false,
+  observationPartnerName,
+  observationPartnerKind,
+  observationAgentName,
+  unwindowedInputs = false,
+  afterMessages,
 }: {
   dialogueCanvas?: boolean;
+  observationMode?: boolean;
+  observationPartnerName?: string;
+  observationPartnerKind?: "agent" | "human";
+  observationAgentName?: string;
+  unwindowedInputs?: boolean;
+  afterMessages?: ReactNode;
   onPickStarterPrompt?: (prompt: string) => void;
   channelDeliveries?: ReadonlyMap<string, ChannelDeliveryView>;
   onRetryChannelDelivery?: (deliveryId: string) => void | Promise<void>;
@@ -384,12 +399,15 @@ export function Conversation({
   // Window only device-local display rows after the existing authorized focus
   // projection. The viewport and quote/reveal ports retain the original input
   // capture rather than receiving a substituted source of authority.
-  const inputs = windowedConversationInputs(
-    readScope.inputs,
-    client.boot?.localSavedInputIds ?? [],
-    client.boot?.localInputSubmissions ?? {},
-    client.olderHistoryCursor?.createdAt,
-  );
+  const inputs =
+    observationMode || unwindowedInputs
+      ? readScope.inputs
+      : windowedConversationInputs(
+          readScope.inputs,
+          client.boot?.localSavedInputIds ?? [],
+          client.boot?.localInputSubmissions ?? {},
+          client.olderHistoryCursor?.createdAt,
+        );
   const inputById = new Map(inputs.map((input) => [input.id, input]));
   const stateInputById = new Map(
     state.inputs.map((input) => [input.id, input]),
@@ -740,7 +758,12 @@ export function Conversation({
   return (
     <section
       className="conversation"
-      aria-label="当前对话"
+      aria-label={
+        observationMode
+          ? `${observationPartnerName ?? "伙伴"} 与 ${observationAgentName ?? "Morphz"} 的交流记录`
+          : "当前对话"
+      }
+      data-observation={observationMode || undefined}
       tabIndex={-1}
       ref={scroller}
       onScroll={onScroll}
@@ -818,7 +841,7 @@ export function Conversation({
           </Tooltip>,
           searchToolbarTarget,
         )}
-      {timeline.length ? (
+      {timeline.length || afterMessages ? (
         <div
           className="conversation-messages"
           role="log"
@@ -1160,6 +1183,9 @@ export function Conversation({
                 !delivery.retryable &&
                 !item.continuation &&
                 item.author.actantId === client.boot?.actantId;
+              const isCollaboratorAuthor = Boolean(
+                item && isCollaboratorActantId(item.author.actantId),
+              );
               return (
                 <Fragment key={id}>
                   {dateDivider}
@@ -1169,6 +1195,9 @@ export function Conversation({
                       (reply ? " agent-reply " + reply.kind : " human-message")
                     }
                     key={id}
+                    data-author-role={
+                      isCollaboratorAuthor ? "collaborator" : undefined
+                    }
                     data-input-id={item?.id ?? reply?.inputId ?? undefined}
                     data-submission-state={submission?.state}
                     data-message-id={id}
@@ -1230,6 +1259,22 @@ export function Conversation({
                           )
                         }
                       />
+                    )}
+                    {observationMode && item && (
+                      <div className="observation-speaker" data-quote-ignore="true">
+                        {isCollaboratorAuthor &&
+                        observationPartnerKind !== "human" ? (
+                          <Bot size={13} aria-hidden="true" />
+                        ) : (
+                          <UserRound size={13} aria-hidden="true" />
+                        )}
+                        <span>
+                          {isCollaboratorAuthor
+                            ? observationPartnerName ||
+                              actorName(state, item.author.actantId)
+                            : actorName(state, item.author.actantId)}
+                        </span>
+                      </div>
                     )}
                     {item?.continuation && (
                       <Button
@@ -1559,8 +1604,23 @@ export function Conversation({
                       </>
                       );
                     })() : (
-                      <div
-                        className="reply-content"
+                      <>
+                        {observationMode &&
+                          reply?.kind === "reply" &&
+                          (!previous ||
+                            Boolean(previous.input) ||
+                            previous.reply?.kind !== "reply" ||
+                            startsTurn) && (
+                            <div
+                              className="observation-speaker is-agent"
+                              data-quote-ignore="true"
+                            >
+                              <BrandMark />
+                              <span>{observationAgentName || "Morphz"}</span>
+                            </div>
+                          )}
+                        <div
+                          className="reply-content"
                         {...textSource}
                         data-quotable={
                           reply?.kind === "reply" || reply?.kind === "error"
@@ -1628,6 +1688,7 @@ export function Conversation({
                           </>
                         )}
                       </div>
+                      </>
                     )}
                     {item && inspectable && inspectStatus && (
                       <MessageActivityLink
@@ -1877,7 +1938,8 @@ export function Conversation({
                             </span>
                           );
                         })()}
-                        {item &&
+                        {!observationMode &&
+                          item &&
                           item.author.actantId !== client.boot?.actantId && (
                             <span>
                               {actorName(state, item.author.actantId)}
@@ -1982,6 +2044,7 @@ export function Conversation({
               );
             },
           )}
+          {afterMessages}
         </div>
       ) : dialogueCanvas && !focused ? (
         <div

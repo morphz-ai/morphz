@@ -38,7 +38,10 @@ import {
   Application,
   applicationFailure,
   type ApplicationOptions,
+  type SessionAuthContext,
 } from "../../../packages/application/src/application.js";
+import type { AuthenticatedApiToken } from "../../../packages/platform/src/store.js";
+import type { OwnerTokenScope } from "../../../packages/core/src/collaborators.js";
 import type { WorkspaceStore } from "../../../packages/application/src/store.js";
 import type { AgentTools } from "../../../packages/application/src/agent-tools.js";
 import { hostToolValidationFailure } from "../../../packages/application/src/host-tool-validation.js";
@@ -230,12 +233,182 @@ function credentialMatches(actual: string | undefined, expected: string): boolea
   return timingSafeEqual(a, b);
 }
 
+function parseBearerToken(
+  header: string | string[] | undefined,
+): string | null {
+  const value = Array.isArray(header) ? header[0] : header;
+  if (!value) return null;
+  const match = /^Bearer\s+(\S+)$/i.exec(value.trim());
+  return match?.[1] ?? null;
+}
+
+function hasScope(
+  auth: AuthenticatedApiToken,
+  scope: OwnerTokenScope,
+): boolean {
+  return auth.scopes.includes(scope);
+}
+
+function authorizeBearerRoute(
+  method: string,
+  pathname: string,
+  auth: AuthenticatedApiToken,
+): void {
+  const requireScope = (scope: OwnerTokenScope) => {
+    if (!hasScope(auth, scope))
+      throw new DomainError("forbidden", `API 令牌缺少 ${scope} 权限。`);
+  };
+  const requireOwnerScope = (scope: OwnerTokenScope) => {
+    if (auth.collaborator)
+      throw new DomainError("forbidden", "外部协作者无权执行此主人控制操作。");
+    requireScope(scope);
+  };
+
+  if (method === "GET") {
+    if (pathname === "/api/health" || pathname === "/api/platform/whoami")
+      return;
+    if (
+      pathname === "/api/platform/collaborators" ||
+      /^\/api\/platform\/collaborators\/[a-zA-Z0-9_-]+\/invocations$/.test(
+        pathname,
+      )
+    ) {
+      requireOwnerScope("collaborators:admin");
+      return;
+    }
+    if (pathname === "/api/platform/api-tokens") {
+      requireOwnerScope("tokens:admin");
+      return;
+    }
+    if (
+      pathname === "/api/platform/projects" ||
+      /^\/api\/platform\/projects\/[a-zA-Z0-9_-]+$/.test(pathname) ||
+      /^\/api\/platform\/projects\/[a-zA-Z0-9_-]+\/(overview|understanding)$/.test(
+        pathname,
+      )
+    ) {
+      requireScope("projects:read");
+      return;
+    }
+    if (
+      pathname === "/api/platform/tasks" ||
+      pathname === "/api/platform/tasks/counts" ||
+      pathname === "/api/platform/tasks/order" ||
+      /^\/api\/platform\/projects\/[a-zA-Z0-9_-]+\/task-order$/.test(
+        pathname,
+      ) ||
+      /^\/api\/platform\/tasks\/[a-zA-Z0-9_-]+$/.test(pathname) ||
+      /^\/api\/platform\/tasks\/[a-zA-Z0-9_-]+\/(version|versions|responses)$/.test(
+        pathname,
+      )
+    ) {
+      requireScope("tasks:read");
+      return;
+    }
+    if (
+      pathname === "/api/platform/content" ||
+      pathname === "/api/platform/content/counts" ||
+      pathname === "/api/platform/content/resolve" ||
+      /^\/api\/platform\/content\/[a-zA-Z0-9_-]+$/.test(pathname) ||
+      /^\/api\/platform\/objects\/[a-zA-Z0-9_-]+$/.test(pathname) ||
+      /^\/api\/platform\/objects\/[a-zA-Z0-9_-]+\/versions$/.test(pathname) ||
+      /^\/api\/platform\/documents\/[a-zA-Z0-9_-]+$/.test(pathname)
+    ) {
+      requireScope("docs:read");
+      return;
+    }
+    if (
+      pathname === "/api/platform/conversations/navigation" ||
+      /^\/api\/platform\/projects\/[a-zA-Z0-9_-]+\/conversations$/.test(
+        pathname,
+      ) ||
+      /^\/api\/platform\/projects\/[a-zA-Z0-9_-]+\/conversations\/[a-zA-Z0-9_-]+\/(history|stream|search)$/.test(
+        pathname,
+      )
+    ) {
+      requireScope("chat:read");
+      return;
+    }
+    throw new DomainError("forbidden", "该 API 令牌无权访问此接口。");
+  }
+
+  if (method === "POST") {
+    if (
+      pathname === "/api/platform/collaborators" ||
+      /^\/api\/platform\/collaborators\/[a-zA-Z0-9_-]+\/(update|revoke)$/.test(
+        pathname,
+      ) ||
+      /^\/api\/platform\/collaborators\/invocations\/[a-zA-Z0-9_-]+\/cancel$/.test(
+        pathname,
+      )
+    ) {
+      requireOwnerScope("collaborators:admin");
+      return;
+    }
+    if (
+      pathname === "/api/platform/api-tokens" ||
+      /^\/api\/platform\/api-tokens\/[a-zA-Z0-9_-]+\/revoke$/.test(pathname)
+    ) {
+      requireOwnerScope("tokens:admin");
+      return;
+    }
+    if (
+      pathname === "/api/platform/tasks" ||
+      pathname === "/api/platform/tasks/revise"
+    ) {
+      requireScope("tasks:write");
+      return;
+    }
+    if (pathname === "/api/platform/tasks/comment") {
+      requireScope("tasks:comment");
+      return;
+    }
+    if (pathname === "/api/platform/tasks/deliver") {
+      requireScope("tasks:deliver");
+      return;
+    }
+    if (
+      pathname === "/api/platform/tasks/review" ||
+      pathname === "/api/platform/tasks/complete" ||
+      pathname === "/api/platform/tasks/respond" ||
+      pathname === "/api/platform/tasks/run-request" ||
+      pathname === "/api/platform/tasks/reorder" ||
+      pathname === "/api/platform/tasks/reorder-selection"
+    ) {
+      requireOwnerScope("tasks:admin");
+      return;
+    }
+    if (
+      pathname === "/api/platform/documents" ||
+      pathname === "/api/platform/documents/revise" ||
+      pathname === "/api/platform/objects/rename" ||
+      pathname === "/api/platform/objects/annotate"
+    ) {
+      requireScope("docs:write");
+      return;
+    }
+    if (pathname === "/api/platform/messages") {
+      requireScope("chat:send");
+      return;
+    }
+    throw new DomainError("forbidden", "该 API 令牌无权访问此接口。");
+  }
+
+  throw new DomainError("forbidden", "该 API 令牌不支持此请求方法。");
+}
+
+function isJsonContentType(header: string | undefined): boolean {
+  return header?.split(";")[0]?.trim().toLowerCase() === "application/json";
+}
+
 /** Web-only HTTP adapter. Business operations live in the shared package. */
 export function createAppServer(
   store: WorkspaceStore,
   options: ApplicationOptions & {
     port: number;
     webRoot: string;
+    application?: Application;
+    bearerOnly?: boolean;
     devOrigin?: string;
     publicOrigin?: string;
     agentTools?: AgentTools;
@@ -245,7 +418,7 @@ export function createAppServer(
     };
   },
 ) {
-  const application = new Application(store, options);
+  const application = options.application ?? new Application(store, options);
   const token = randomBytes(32).toString("hex");
   const allowCloudOwnerSessionSettings = Boolean(
     options.allowCloudOwnerModelSettings && options.cloudProxyAuth,
@@ -279,7 +452,8 @@ export function createAppServer(
   ]);
   const streams = new Set<() => void>();
   const browserViewers = new BrowserTabViewers();
-  const localTabSocket = !options.cloudProxyAuth && !options.publicOrigin;
+  const localTabSocket =
+    !options.bearerOnly && !options.cloudProxyAuth && !options.publicOrigin;
   const downloads = new SessionFileDownloads();
   const server = createServer(async (req, res) => {
     requestByResponse.set(res, req);
@@ -315,6 +489,16 @@ export function createAppServer(
       ) {
         json(res, 403, { message: "不接受跨站请求。" });
         return;
+      }
+      if (options.bearerOnly) {
+        if (req.headers.origin || req.headers["sec-fetch-site"]) {
+          json(res, 403, { message: "本地 API 网关不接受浏览器来源请求。" });
+          return;
+        }
+        if (!url.pathname.startsWith("/api/")) {
+          json(res, 404, { message: "接口不存在。" });
+          return;
+        }
       }
       if (
         options.cloudProxyAuth &&
@@ -372,16 +556,87 @@ export function createAppServer(
       const needsSharedAuth =
         url.pathname.startsWith("/api/") &&
         !["/api/health", "/api/host-tools/call"].includes(url.pathname);
-      const authentication = needsSharedAuth
-        ? await options.identity?.authenticateShared(req.headers.cookie)
-        : undefined;
-      const access = authentication?.access ?? localAccess,
-        requestToken = cloudProxyCsrf ?? authentication?.csrf ?? token;
+      const bearerToken = parseBearerToken(req.headers.authorization);
+      if (bearerToken && (req.headers.origin || req.headers["sec-fetch-site"])) {
+        json(res, 403, {
+          code: "forbidden",
+          message: "API Token 仅限非浏览器客户端使用。",
+        });
+        return;
+      }
+      const bearerAuth =
+        bearerToken && url.pathname !== "/api/host-tools/call"
+          ? await application.authenticateApiToken(bearerToken)
+          : null;
+      if (bearerToken && url.pathname !== "/api/host-tools/call") {
+        if (!bearerAuth) {
+          json(res, 401, {
+            code: "authentication_required",
+            message: "API 令牌无效、已过期或已吊销。",
+          });
+          return;
+        }
+        authorizeBearerRoute(req.method ?? "GET", url.pathname, bearerAuth);
+      } else if (options.bearerOnly && needsSharedAuth) {
+        json(res, 401, {
+          code: "authentication_required",
+          message: "请提供有效的 Bearer 令牌。",
+        });
+        return;
+      }
+      const authentication =
+        needsSharedAuth && !bearerAuth
+          ? await options.identity?.authenticateShared(req.headers.cookie)
+          : undefined;
+      let access = authentication?.access ?? localAccess;
+      let authContext: SessionAuthContext | undefined;
+      if (bearerAuth) {
+        if (bearerAuth.collaborator) {
+          access = {
+            principalId: bearerAuth.collaborator.principalId,
+            actantId: bearerAuth.collaborator.actantId,
+          };
+        } else if (options.identity) {
+          const ownerIdentity = options.identity.resolveHumanPrincipal(
+            bearerAuth.ownerPrincipalId,
+          );
+          if (!ownerIdentity) {
+            json(res, 401, {
+              code: "authentication_required",
+              message: "令牌所属主人身份不可用。",
+            });
+            return;
+          }
+          access = {
+            principalId: ownerIdentity.principalId,
+            actantId: ownerIdentity.actantId,
+          };
+        } else {
+          if (bearerAuth.ownerPrincipalId !== localAccess.principalId) {
+            json(res, 401, {
+              code: "authentication_required",
+              message: "令牌所属主体与当前单用户工作区不匹配。",
+            });
+            return;
+          }
+          access = localAccess;
+        }
+        authContext = {
+          authMode: "bearer",
+          ...(bearerAuth.collaborator
+            ? { collaborator: bearerAuth.collaborator }
+            : {}),
+          scopes: bearerAuth.scopes,
+          tokenId: bearerAuth.tokenId,
+          tokenPrefix: bearerAuth.tokenPrefix,
+        };
+      }
+      const requestToken = cloudProxyCsrf ?? authentication?.csrf ?? token;
       if (
         options.identity &&
         !authentication &&
-        url.pathname.startsWith("/api/") &&
-        !["/api/health", "/api/host-tools/call"].includes(url.pathname)
+        !bearerAuth &&
+        needsSharedAuth
       ) {
         json(res, 401, {
           code: "authentication_required",
@@ -390,13 +645,14 @@ export function createAppServer(
         return;
       }
       const assertIdentity = () => {
+        if (bearerAuth) return;
         if (
           options.identity &&
           !options.identity.authenticate(req.headers.cookie)
         )
           throw new DomainError("forbidden", "身份已失效，操作未执行。");
       };
-      const business = application.session(access, assertIdentity);
+      const business = application.session(access, assertIdentity, authContext);
       const browserOwner = () => tabOwner(authentication, requestToken);
       if (url.pathname.startsWith("/api/platform/browser-edge/")) {
         if (
@@ -742,6 +998,97 @@ export function createAppServer(
           });
           return;
         }
+        if (url.pathname === "/api/platform/whoami") {
+          platformQuery(url, []);
+          json(res, 200, business.whoami());
+          return;
+        }
+        if (url.pathname === "/api/platform/collaborators") {
+          const query = platformQuery(url, [
+            "status",
+            "limit",
+            "afterCreatedAt",
+            "afterCollaboratorId",
+          ]);
+          const afterCreatedAt = query.value("afterCreatedAt");
+          const afterCollaboratorId = query.value("afterCollaboratorId");
+          json(
+            res,
+            200,
+            await business.listCollaborators({
+              status: query.value("status"),
+              limit: query.number("limit"),
+              ...(afterCreatedAt || afterCollaboratorId
+                ? {
+                    after: {
+                      createdAt: afterCreatedAt,
+                      collaboratorId: afterCollaboratorId,
+                    },
+                  }
+                : {}),
+            }),
+          );
+          return;
+        }
+        const collaboratorInvocationsMatch =
+          /^\/api\/platform\/collaborators\/([a-zA-Z0-9_-]+)\/invocations$/.exec(
+            url.pathname,
+          );
+        if (collaboratorInvocationsMatch) {
+          const query = platformQuery(url, [
+            "status",
+            "limit",
+            "afterCreatedAt",
+            "afterInvocationId",
+          ]);
+          const afterCreatedAt = query.value("afterCreatedAt");
+          const afterInvocationId = query.value("afterInvocationId");
+          json(
+            res,
+            200,
+            await business.listCollaboratorInvocations({
+              collaboratorId: collaboratorInvocationsMatch[1]!,
+              status: query.value("status"),
+              limit: query.number("limit"),
+              ...(afterCreatedAt || afterInvocationId
+                ? {
+                    after: {
+                      createdAt: afterCreatedAt,
+                      invocationId: afterInvocationId,
+                    },
+                  }
+                : {}),
+            }),
+          );
+          return;
+        }
+        if (url.pathname === "/api/platform/api-tokens") {
+          const query = platformQuery(url, [
+            "collaboratorId",
+            "limit",
+            "afterCreatedAt",
+            "afterTokenId",
+          ]);
+          const afterCreatedAt = query.value("afterCreatedAt");
+          const afterTokenId = query.value("afterTokenId");
+          json(
+            res,
+            200,
+            await business.listApiTokens({
+              collaboratorId: query.value("collaboratorId"),
+              limit: query.number("limit"),
+              ...(afterCreatedAt || afterTokenId
+                ? {
+                    after: {
+                      createdAt: afterCreatedAt,
+                      tokenId: afterTokenId,
+                    },
+                  }
+                : {}),
+            }),
+          );
+          return;
+        }
         if (url.pathname === "/api/composer-preferences") {
           platformQuery(url, []);
           json(res, 200, business.readComposerPreferences());
@@ -778,7 +1125,7 @@ export function createAppServer(
         }
         if (url.pathname === "/api/platform/web-search-settings") {
           platformQuery(url, []);
-          if (!applicationTokenMatches(req.headers, requestToken))
+          if (!bearerAuth && !applicationTokenMatches(req.headers, requestToken))
             throw new DomainError("forbidden", "身份已切换，请重新打开设置。");
           json(res, 200, await business.readWebSearchSettings());
           return;
@@ -1121,6 +1468,7 @@ export function createAppServer(
           const query = platformQuery(url, [
             "projectId",
             "owner",
+            "assigneeId",
             "view",
             "execution",
             "includeSnoozed",
@@ -1136,6 +1484,7 @@ export function createAppServer(
             await business.listPlatformTasks({
               projectId: query.value("projectId"),
               owner: query.value("owner"),
+              assigneeId: query.value("assigneeId"),
               view: query.value("view"),
               execution: query.value("execution"),
               ...(includeSnoozedRaw !== undefined
@@ -2456,14 +2805,108 @@ export function createAppServer(
       }
       if (req.method === "POST" && url.pathname.startsWith("/api/")) {
         if (
-          !req.headers.origin ||
-          !origins.has(req.headers.origin) ||
-          !applicationTokenMatches(req.headers, requestToken)
+          !bearerAuth &&
+          (!req.headers.origin ||
+            !origins.has(req.headers.origin) ||
+            !applicationTokenMatches(req.headers, requestToken))
         ) {
           json(res, 403, {
             message: "请求验证已失效，请重新连接后再试。",
             code: "forbidden",
           });
+          return;
+        }
+        if (url.pathname === "/api/platform/collaborators") {
+          if (!isJsonContentType(req.headers["content-type"])) {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          json(
+            res,
+            200,
+            await business.createCollaborator(await jsonBody(req, 32 * 1024)),
+          );
+          return;
+        }
+        const collaboratorUpdateMatch =
+          /^\/api\/platform\/collaborators\/([a-zA-Z0-9_-]+)\/update$/.exec(
+            url.pathname,
+          );
+        if (collaboratorUpdateMatch) {
+          if (!isJsonContentType(req.headers["content-type"])) {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          json(
+            res,
+            200,
+            await business.updateCollaborator(
+              collaboratorUpdateMatch[1]!,
+              await jsonBody(req, 32 * 1024),
+            ),
+          );
+          return;
+        }
+        const collaboratorRevokeMatch =
+          /^\/api\/platform\/collaborators\/([a-zA-Z0-9_-]+)\/revoke$/.exec(
+            url.pathname,
+          );
+        if (collaboratorRevokeMatch) {
+          if (req.headers["content-type"] && !isJsonContentType(req.headers["content-type"])) {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          json(
+            res,
+            200,
+            await business.revokeCollaborator(collaboratorRevokeMatch[1]!),
+          );
+          return;
+        }
+        const collaboratorInvocationCancelMatch =
+          /^\/api\/platform\/collaborators\/invocations\/([a-zA-Z0-9_-]+)\/cancel$/.exec(
+            url.pathname,
+          );
+        if (collaboratorInvocationCancelMatch) {
+          if (req.headers["content-type"] && !isJsonContentType(req.headers["content-type"])) {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          json(
+            res,
+            200,
+            await business.cancelCollaboratorInvocation(
+              collaboratorInvocationCancelMatch[1]!,
+            ),
+          );
+          return;
+        }
+        if (url.pathname === "/api/platform/api-tokens") {
+          if (!isJsonContentType(req.headers["content-type"])) {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          json(
+            res,
+            200,
+            await business.createApiToken(await jsonBody(req, 16 * 1024)),
+          );
+          return;
+        }
+        const apiTokenRevokeMatch =
+          /^\/api\/platform\/api-tokens\/([a-zA-Z0-9_-]+)\/revoke$/.exec(
+            url.pathname,
+          );
+        if (apiTokenRevokeMatch) {
+          if (req.headers["content-type"] && !isJsonContentType(req.headers["content-type"])) {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          json(
+            res,
+            200,
+            await business.revokeApiToken(apiTokenRevokeMatch[1]!),
+          );
           return;
         }
         if (url.pathname === "/api/platform/web-search-settings") {
@@ -2786,7 +3229,7 @@ export function createAppServer(
           return;
         }
         if (url.pathname === "/api/platform/messages") {
-          if (req.headers["content-type"] !== "application/json") {
+          if (!isJsonContentType(req.headers["content-type"])) {
             json(res, 415, { message: "需要 JSON 请求。" });
             return;
           }
@@ -2880,7 +3323,7 @@ export function createAppServer(
           return;
         }
         if (url.pathname === "/api/platform/objects/annotate") {
-          if (req.headers["content-type"] !== "application/json") {
+          if (!isJsonContentType(req.headers["content-type"])) {
             json(res, 415, { message: "需要 JSON 请求。" });
             return;
           }
@@ -2894,7 +3337,7 @@ export function createAppServer(
           return;
         }
         if (url.pathname === "/api/platform/objects/rename") {
-          if (req.headers["content-type"] !== "application/json") {
+          if (!isJsonContentType(req.headers["content-type"])) {
             json(res, 415, { message: "需要 JSON 请求。" });
             return;
           }
@@ -2935,7 +3378,7 @@ export function createAppServer(
           url.pathname === "/api/platform/interactive" ||
           url.pathname === "/api/platform/interactive/revise"
         ) {
-          if (req.headers["content-type"] !== "application/json") {
+          if (!isJsonContentType(req.headers["content-type"])) {
             json(res, 415, { message: "需要 JSON 请求。" });
             return;
           }
@@ -3114,6 +3557,7 @@ export function createAppServer(
           url.pathname === "/api/platform/tasks/revise" ||
           url.pathname === "/api/platform/tasks/respond" ||
           url.pathname === "/api/platform/tasks/comment" ||
+          url.pathname === "/api/platform/tasks/deliver" ||
           url.pathname === "/api/platform/tasks/review" ||
           url.pathname === "/api/platform/tasks/complete" ||
           url.pathname === "/api/platform/tasks/run-request" ||
@@ -3131,7 +3575,7 @@ export function createAppServer(
           url.pathname === "/api/platform/work/relations/update" ||
           url.pathname === "/api/platform/work/relations/unlink"
         ) {
-          if (req.headers["content-type"] !== "application/json") {
+          if (!isJsonContentType(req.headers["content-type"])) {
             json(res, 415, { message: "需要 JSON 请求。" });
             return;
           }
@@ -3152,7 +3596,9 @@ export function createAppServer(
                   ? await business.respondPlatformTask(payload)
                   : url.pathname === "/api/platform/tasks/comment"
                     ? await business.commentPlatformTask(payload)
-                    : url.pathname === "/api/platform/tasks/review"
+                    : url.pathname === "/api/platform/tasks/deliver"
+                      ? await business.deliverPlatformTask(payload)
+                      : url.pathname === "/api/platform/tasks/review"
                       ? await business.reviewPlatformTask(payload)
                       : url.pathname === "/api/platform/tasks/complete"
                     ? await business.completePlatformTask(payload)

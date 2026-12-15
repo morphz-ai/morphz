@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { CollaboratorView } from "../../../../packages/core/src/collaborators.js";
 import type { ScriptGeneration } from "../../../../packages/core/src/script-studio.js";
 import type { ScriptLocation } from "../../../../packages/core/src/script-delivery.js";
 import type { InputIntent } from "../../../../packages/core/src/input-intent.js";
@@ -15,6 +16,7 @@ import {
 import { Terminal } from "../features/terminal/Terminal.js";
 import { ActivityMonitor } from "../features/monitor/ActivityMonitor.js";
 import { CognitionView } from "../features/cognition/CognitionView.js";
+import { CollaboratorsWorkspace } from "../features/collaborators/CollaboratorsWorkspace.js";
 import type { TerminalContext } from "../features/terminal/terminal-context.js";
 import { Reader, type ReadingCompose } from "../Reader.js";
 import type { ReadingContextChange } from "../ReadingContext.js";
@@ -58,6 +60,16 @@ export type BuiltinApplicationOptions = {
   ) => ScriptComposeResult;
   onComposeIntent: (intent: InputIntent) => void;
   onOpen: (id: string) => void;
+  collaboratorId?: string | null;
+  collaboratorTab?: "chat" | "tasks" | "settings";
+  collaboratorCreateTrigger?: number;
+  agentName?: string;
+  onSelectCollaborator?: (collaboratorId: string | null, tab?: "chat" | "tasks" | "settings") => void;
+  onChangeCollaboratorTab?: (tab: "chat" | "tasks" | "settings") => void;
+  onLocalToolsCountChange?: (count: number) => void;
+  onOpenCollaboratorConversation?: (collaborator: CollaboratorView) => void;
+  onOpenTask?: (taskId: string) => void;
+  onOpenTasks?: () => void;
   onNotice: (message: string) => void;
   onAssociateProject?: Parameters<typeof WritingWorkspace>[0]["onAssociateProject"];
   writingTarget?: WritingTarget | null;
@@ -92,6 +104,16 @@ export function createBuiltinApplicationAdapters({
   onCompose,
   onComposeIntent,
   onOpen,
+  collaboratorId,
+  collaboratorTab,
+  collaboratorCreateTrigger,
+  agentName,
+  onSelectCollaborator,
+  onChangeCollaboratorTab,
+  onLocalToolsCountChange,
+  onOpenCollaboratorConversation,
+  onOpenTask,
+  onOpenTasks,
   onNotice,
   onAssociateProject,
   writingTarget,
@@ -154,6 +176,29 @@ export function createBuiltinApplicationAdapters({
         active={activeView}
         onNotice={onNotice}
         toolbarTarget={toolbarTarget}
+      />
+    ) : view === "collaborators" ? (
+      <CollaboratorsWorkspace
+        client={client}
+        active={activeView}
+        toolbarTarget={toolbarTarget}
+        selectedCollaboratorId={collaboratorId}
+        activeTab={collaboratorTab}
+        createTrigger={collaboratorCreateTrigger}
+        agentName={agentName}
+        onSelectCollaborator={(id, tab) => onSelectCollaborator?.(id, tab)}
+        onChangeTab={(tab) => onChangeCollaboratorTab?.(tab)}
+        onLocalToolsChanged={onLocalToolsCountChange}
+        onOpenConversation={(collaborator) => {
+          if (onSelectCollaborator) {
+            onSelectCollaborator(collaborator.id, "chat");
+          } else {
+            onOpenCollaboratorConversation?.(collaborator);
+          }
+        }}
+        onOpenTask={onOpenTask}
+        onOpenTasks={onOpenTasks}
+        onNotice={onNotice}
       />
     ) : view === "writing" ? (
       <WritingWorkspace

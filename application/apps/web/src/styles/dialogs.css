@@ -403,7 +403,13 @@
     margin: 10px 0;
   }
 
-  .app .field :is(input, select, textarea) {
+  .app
+    .field
+    :is(
+      input:not([type="checkbox"], [type="radio"], [type="range"]),
+      select,
+      textarea
+    ) {
     width: 100%;
     color: var(--studio-ink);
   }

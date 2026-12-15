@@ -958,94 +958,130 @@ export function PinnedSidebarNav({
             {runningEntries.map((entry) => {
               const title = presentationTitle(entry);
               const isCurrent = activeRunningKey === entry.key;
+              const capability = sidebarCapabilityForKey(entry.key);
+              const expanded = Boolean(
+                capability?.expandable &&
+                  isSidebarAppExpanded(expandedApps, entry.key),
+              );
               const touchHandlers = runningLongPress({ entry });
               return (
                 <div
                   key={entry.key}
-                  className="sidebar-running-item"
-                  data-sidebar-running-key={entry.key}
-                  data-drag-source={
-                    runningDragPreview?.key === entry.key ? "true" : undefined
-                  }
+                  className="sidebar-running-entry"
+                  data-expanded={expanded && !compact ? "true" : undefined}
                 >
-                  <Button
-                    unstyled
-                    className="sidebar-running-trigger"
-                    data-running="true"
-                    data-app-kind={entry.kind}
-                    aria-current={isCurrent ? "page" : undefined}
-                    aria-pressed={isCurrent || undefined}
-                    aria-label={title}
-                    title={`${title} · 运行中（可拖拽固定到上方）`}
-                    onPointerDown={(event) => {
-                      touchHandlers.onPointerDown(event);
-                      handleRunningPointerDown(event, entry);
-                    }}
-                    onPointerMove={(event) => {
-                      touchHandlers.onPointerMove(event);
-                      handleRunningPointerMove(event);
-                    }}
-                    onPointerUp={(event) => {
-                      touchHandlers.onPointerUp();
-                      handleRunningPointerUp(event);
-                    }}
-                    onPointerCancel={() => {
-                      touchHandlers.onPointerCancel();
-                      cancelDrag();
-                    }}
-                    onLostPointerCapture={() => cancelDrag()}
-                    onClickCapture={(event: MouseEvent<HTMLButtonElement>) => {
-                      touchHandlers.onClickCapture(event);
-                      if (event.defaultPrevented) return;
-                      if (suppressClick.current && event.detail !== 0) {
-                        suppressClick.current = false;
-                        event.preventDefault();
-                        event.stopPropagation();
-                      }
-                    }}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      openMenuForRunningEntry(
-                        entry,
-                        event.clientX,
-                        event.clientY,
-                        event.currentTarget,
-                      );
-                    }}
-                    onClick={() => onOpenRunning?.(entry)}
+                  <div
+                    className="sidebar-running-item"
+                    data-sidebar-running-key={entry.key}
+                    data-drag-source={
+                      runningDragPreview?.key === entry.key ? "true" : undefined
+                    }
                   >
-                    <span
-                      className="sidebar-app-icon-wrap"
-                      data-icon-tone="template"
-                      aria-hidden="true"
-                    >
-                      {renderSidebarTemplateIcon(entry)}
-                    </span>
-                    {!compact && (
-                      <span className="sidebar-nav-label">
-                        {title}
-                        {isExperimentalPresentationEntry(entry) && (
-                          <span className="app-experimental-badge">实验版</span>
-                        )}
-                      </span>
-                    )}
-                  </Button>
-                  {onCloseRunning && (
                     <Button
                       unstyled
-                      className="sidebar-running-close"
-                      aria-label={`关闭应用 ${title}`}
-                      title={`关闭 ${title}`}
-                      disabled={closingKeys?.has(entry.key)}
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onCloseRunning(entry.key);
+                      className="sidebar-running-trigger"
+                      data-running="true"
+                      data-app-kind={entry.kind}
+                      aria-current={isCurrent ? "page" : undefined}
+                      aria-pressed={isCurrent || undefined}
+                      aria-label={title}
+                      title={`${title} · 运行中（可拖拽固定到上方）`}
+                      onPointerDown={(event) => {
+                        touchHandlers.onPointerDown(event);
+                        handleRunningPointerDown(event, entry);
                       }}
+                      onPointerMove={(event) => {
+                        touchHandlers.onPointerMove(event);
+                        handleRunningPointerMove(event);
+                      }}
+                      onPointerUp={(event) => {
+                        touchHandlers.onPointerUp();
+                        handleRunningPointerUp(event);
+                      }}
+                      onPointerCancel={() => {
+                        touchHandlers.onPointerCancel();
+                        cancelDrag();
+                      }}
+                      onLostPointerCapture={() => cancelDrag()}
+                      onClickCapture={(event: MouseEvent<HTMLButtonElement>) => {
+                        touchHandlers.onClickCapture(event);
+                        if (event.defaultPrevented) return;
+                        if (suppressClick.current && event.detail !== 0) {
+                          suppressClick.current = false;
+                          event.preventDefault();
+                          event.stopPropagation();
+                        }
+                      }}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        openMenuForRunningEntry(
+                          entry,
+                          event.clientX,
+                          event.clientY,
+                          event.currentTarget,
+                        );
+                      }}
+                      onClick={() => onOpenRunning?.(entry)}
                     >
-                      <X aria-hidden="true" />
+                      <span
+                        className="sidebar-app-icon-wrap"
+                        data-icon-tone="template"
+                        aria-hidden="true"
+                      >
+                        {renderSidebarTemplateIcon(entry)}
+                      </span>
+                      {!compact && (
+                        <span className="sidebar-nav-label">
+                          {title}
+                          {isExperimentalPresentationEntry(entry) && (
+                            <span className="app-experimental-badge">实验版</span>
+                          )}
+                        </span>
+                      )}
                     </Button>
+                    {(!compact && capability) || onCloseRunning ? (
+                      <div className="sidebar-running-controls">
+                        {!compact && capability && (
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            className="sidebar-app-chevron"
+                            aria-label={`${expanded ? "收起" : "展开"}${title}`}
+                            aria-expanded={expanded}
+                            title={`${expanded ? "收起" : "展开"}${title}`}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onToggleExpanded(entry.key);
+                            }}
+                          >
+                            <ChevronRight aria-hidden="true" />
+                          </Button>
+                        )}
+                        {onCloseRunning && (
+                          <Button
+                            unstyled
+                            className="sidebar-running-close"
+                            aria-label={`关闭应用 ${title}`}
+                            title={`关闭 ${title}`}
+                            disabled={closingKeys?.has(entry.key)}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onCloseRunning(entry.key);
+                            }}
+                          >
+                            <X aria-hidden="true" />
+                          </Button>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                  {!compact && capability?.expandable && expanded && renderChildren && (
+                    <div className="sidebar-app-children">
+                      {renderChildren(entry.key)}
+                    </div>
                   )}
                 </div>
               );

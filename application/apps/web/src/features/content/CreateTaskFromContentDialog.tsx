@@ -4,6 +4,11 @@ import type { WorkspaceClient } from "../../client.js";
 import { actorName } from "../../client.js";
 import { projectDisplayLabel } from "../../project-display-label.js";
 import {
+  isBuiltinMorphzAgent,
+  isCollaboratorActantId,
+  isCollaboratorAssignableToProject,
+} from "../../collaborators/collaborator-helpers.js";
+import {
   Button,
   Dialog,
   DialogBody,
@@ -45,12 +50,18 @@ export function CreateTaskFromContentDialog({
     "";
   const agentActant = state.actants.find(
     (a) =>
-      a.kind === "agent" &&
+      isBuiltinMorphzAgent(a.id) &&
       (!project || project.members.includes(a.principalId)),
+  );
+  const assignableCollaboratorPrincipals = new Set(
+    client.collaborators
+      .filter((c) => isCollaboratorAssignableToProject(c, project))
+      .map((c) => c.principalId),
   );
   const assigneeOptions = state.actants.filter(
     (a) =>
       a.id === currentActantId ||
+      assignableCollaboratorPrincipals.has(a.principalId) ||
       (a.kind === "agent" &&
         (!project || project.members.includes(a.principalId))) ||
       (a.kind === "human" &&
@@ -192,11 +203,24 @@ export function CreateTaskFromContentDialog({
               value={assigneeId}
               onChange={(e) => setAssigneeId(e.target.value)}
             >
-              {assigneeOptions.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {actorName(state, a.id)}
-                </option>
-              ))}
+              {assigneeOptions
+                .filter((a) => !isCollaboratorActantId(a.id))
+                .map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {actorName(state, a.id)}
+                  </option>
+                ))}
+              {assigneeOptions.some((a) => isCollaboratorActantId(a.id)) && (
+                <optgroup label="协作伙伴">
+                  {assigneeOptions
+                    .filter((a) => isCollaboratorActantId(a.id))
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
             </Select>
           </label>
           <label className="field">

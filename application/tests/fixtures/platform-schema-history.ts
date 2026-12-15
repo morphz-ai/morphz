@@ -2,6 +2,10 @@ import { platformSchemaSql } from "../../packages/platform/src/schema.js";
 
 // Historical catalog identities on main. Keep these fixed, so reconstructing
 // a fixture with any future change to historical DDL fails the hash checks.
+export const platformV23Hash =
+  "1640f92831e9016488ce209c0070d8e62b3c6dabaf00d53ff93325ad8ecda4d9";
+export const platformV22Hash =
+  "aeb02f54e98efd75fbf535e10659e0e46c8f4d4e12e04d3869c61ed8e4023879";
 export const platformV21Hash =
   "5c5aa4f852e4940c2e641d24c4f351d1dbd0ef4f5dcd035a255a257119ce2efb";
 export const platformV20Hash =
@@ -21,7 +25,19 @@ export const platformV14Hash =
 export const platformV13Hash =
   "56d23dce974a4ed831b424985a87014ad98113d4cc42262b808f4d9061ab269a";
 
-export const platformV21Sql = platformSchemaSql
+export const platformV23Sql = platformSchemaSql
+  .replace(
+    /\n\n-- BEGIN collaborator-outbound-invocations-v24\n[\s\S]*?-- END collaborator-outbound-invocations-v24\n?$/,
+    "",
+  )
+  .replace(/\n  outbound_driver TEXT[\s\S]*?  outbound_config_json TEXT,/, "");
+
+export const platformV22Sql = platformV23Sql.replace(
+  /\n\n-- BEGIN collaborators-and-api-tokens-v23\n[\s\S]*?-- END collaborators-and-api-tokens-v23\n?$/,
+  "",
+);
+
+export const platformV21Sql = platformV22Sql
   .replace(
     /\n\n-- BEGIN work-relations-graph-v22\n[\s\S]*?-- END work-relations-graph-v22\n?$/,
     "",

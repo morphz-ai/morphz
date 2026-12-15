@@ -58,6 +58,7 @@ import {
   terminalApplication,
   monitorApplication,
   cognitionApplication,
+  collaboratorsApplication,
   scriptStudioApplication,
   writingApplication,
   readerApplication,
@@ -248,13 +249,24 @@ export const browserReferenceSchema = z
     title: z.string().max(500),
   })
   .strict();
+export const inputCollaboratorSnapshotSchema = z
+  .object({
+    id,
+    name: z.string().min(1).max(120),
+    kind: z.enum(["agent", "human"]),
+    role: z.string().min(1).max(64).optional(),
+    outboundDriver: z.string().min(1).max(64).optional(),
+    outboundEnabled: z.boolean(),
+  })
+  .strict();
 export const inputApplicationSchema = z
   .object({
-    instanceId: id,
+    instanceId: z.union([id, z.literal("morphz.collaborators")]),
     id: z.string(),
     version: z.string(),
     harness: z.object({ id: z.string(), version: z.string() }).nullable(),
     terminalId: id.nullable().optional(),
+    collaborator: inputCollaboratorSnapshotSchema.optional(),
   })
   .strict();
 const versionSchema = z
@@ -800,6 +812,7 @@ export const operationSchema = z.discriminatedUnion("type", [
           id: z.string().regex(/^[a-z][a-z0-9.-]{2,80}$/),
           version: z.string().regex(/^\d+\.\d+\.\d+$/),
           terminalId: id.nullable().optional(),
+          collaboratorId: id.nullable().optional(),
         })
         .strict()
         .optional(),
@@ -1031,6 +1044,11 @@ export function applicationFor(
     version === cognitionApplication.version
   )
     return cognitionApplication;
+  if (
+    applicationId === collaboratorsApplication.id &&
+    version === collaboratorsApplication.version
+  )
+    return collaboratorsApplication;
   if (
     applicationId === readerApplication.id &&
     version === readerApplication.version

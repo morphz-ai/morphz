@@ -3,6 +3,9 @@ import type { ReadingMark } from "../../../../../packages/core/src/reader.js";
 import type { WorkspaceClient } from "../../client.js";
 import type { QuoteSelection } from "../../text-quote-dom.js";
 import {
+  WORKSPACE_ACTION_TOAST_DURATION_MS,
+} from "../../WorkspaceNotice.js";
+import {
   documentMarksCache,
   syncWorkspaceCacheScope,
   workspaceCacheScope,
@@ -500,7 +503,10 @@ export function useDocumentMarks({
 
   useEffect(() => {
     if (!undoMark) return;
-    const timer = window.setTimeout(() => setUndoMark(null), 5000);
+    const timer = window.setTimeout(
+      () => setUndoMark(null),
+      WORKSPACE_ACTION_TOAST_DURATION_MS,
+    );
     return () => window.clearTimeout(timer);
   }, [undoMark]);
 

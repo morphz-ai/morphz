@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Archive, CheckCircle2, RotateCcw, X } from "lucide-react";
 import { Button } from "./components/ui/index.js";
+import { WORKSPACE_ACTION_TOAST_DURATION_MS } from "./WorkspaceNotice.js";
 
 export type LibraryUndoNotice =
   | {
@@ -14,8 +15,6 @@ export type LibraryUndoNotice =
       title: string;
       revision: number;
     };
-
-const UNDO_TOAST_DURATION_MS = 3200;
 
 /** Non-blocking undo toast for reversible Library actions.
  * Driven by the countdown bar's onAnimationEnd so dismissal happens immediately
@@ -55,7 +54,7 @@ export function LibraryUndoToast({
     }
     const timer = window.setTimeout(() => {
       onDismissRef.current();
-    }, UNDO_TOAST_DURATION_MS);
+    }, WORKSPACE_ACTION_TOAST_DURATION_MS);
     return () => window.clearTimeout(timer);
   }, [noticeKey, paused, busy]);
 
@@ -75,6 +74,11 @@ export function LibraryUndoToast({
       data-paused={paused || busy ? "true" : undefined}
       role="status"
       aria-live="polite"
+      style={
+        {
+          "--workspace-toast-duration": `${WORKSPACE_ACTION_TOAST_DURATION_MS}ms`,
+        } as CSSProperties
+      }
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onFocus={() => setPaused(true)}

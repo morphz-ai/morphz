@@ -30,6 +30,7 @@ import { formatRuntimeSessionTitle } from "../packages/platform/src/store.js";
 import {
   browserApplication,
   cognitionApplication,
+  collaboratorsApplication,
   monitorApplication,
   objectsApplication,
   readerApplication,
@@ -1113,6 +1114,7 @@ test("纯观测内置应用不附带到新消息，且后端兼容旧失败草�
     scriptStudioApplication,
     monitorApplication,
     cognitionApplication,
+    collaboratorsApplication,
   ];
   for (const app of builtinApps) {
     const ref = inputApplicationReference(

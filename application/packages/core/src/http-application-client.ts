@@ -708,6 +708,7 @@ export class HttpApplicationClient {
           query({
             projectId: p.projectId,
             owner: p.owner,
+            assigneeId: p.assigneeId,
             view: p.view,
             execution: p.execution,
             includeSnoozed: p.includeSnoozed,
@@ -752,8 +753,86 @@ export class HttpApplicationClient {
         path = "/api/platform/tasks/respond";
         post(params);
         break;
+      case "platform.whoami":
+        path = "/api/platform/whoami";
+        break;
+      case "collaborators.list": {
+        const p = fields(params ?? {});
+        const after = p.after ? fields(p.after) : {};
+        path =
+          "/api/platform/collaborators?" +
+          query({
+            status: p.status,
+            limit: p.limit,
+            afterCreatedAt: after.createdAt,
+            afterCollaboratorId: after.collaboratorId,
+          });
+        break;
+      }
+      case "collaborators.create":
+        path = "/api/platform/collaborators";
+        post(params);
+        break;
+      case "collaborators.update": {
+        const { collaboratorId, ...patch } = fields(params ?? {});
+        path = `/api/platform/collaborators/${taskPathId(collaboratorId)}/update`;
+        post(patch);
+        break;
+      }
+      case "collaborators.revoke": {
+        const p = fields(params ?? {});
+        path = `/api/platform/collaborators/${taskPathId(p.collaboratorId)}/revoke`;
+        post({});
+        break;
+      }
+      case "collaborators.invocations.list": {
+        const p = fields(params ?? {});
+        const after = p.after ? fields(p.after) : {};
+        path =
+          `/api/platform/collaborators/${taskPathId(p.collaboratorId)}/invocations?` +
+          query({
+            status: p.status,
+            limit: p.limit,
+            afterCreatedAt: after.createdAt,
+            afterInvocationId: after.invocationId,
+          });
+        break;
+      }
+      case "collaborators.invocations.cancel": {
+        const p = fields(params ?? {});
+        path = `/api/platform/collaborators/invocations/${taskPathId(p.invocationId)}/cancel`;
+        post({});
+        break;
+      }
+      case "api-tokens.list": {
+        const p = fields(params ?? {});
+        const after = p.after ? fields(p.after) : {};
+        path =
+          "/api/platform/api-tokens?" +
+          query({
+            collaboratorId: p.collaboratorId,
+            limit: p.limit,
+            afterCreatedAt: after.createdAt,
+            afterTokenId: after.tokenId,
+          });
+        break;
+      }
+      case "api-tokens.create":
+        path = "/api/platform/api-tokens";
+        post(params);
+        break;
+      case "api-tokens.revoke": {
+        const p = fields(params ?? {});
+        path = `/api/platform/api-tokens/${taskPathId(p.tokenId)}/revoke`;
+        post({});
+        break;
+      }
       case "tasks.comment":
         path = "/api/platform/tasks/comment";
+        post(params);
+        break;
+      case "tasks.deliver":
+        path = "/api/platform/tasks/deliver";
         post(params);
         break;
       case "tasks.review":

@@ -19,6 +19,18 @@ export function inputApplicationReference(
     instance.applicationId === "morphz.cognition"
   )
     return undefined;
+  if (instance.applicationId === "morphz.collaborators") {
+    const collaboratorId =
+      typeof instance.state?.collaboratorId === "string"
+        ? instance.state.collaboratorId.trim()
+        : "";
+    if (!collaboratorId) return undefined;
+    return {
+      id: instance.applicationId,
+      version: instance.applicationVersion,
+      collaboratorId,
+    };
+  }
   return {
     id: instance.applicationId,
     version: instance.applicationVersion,

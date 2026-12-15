@@ -975,3 +975,104 @@ CREATE INDEX content_source_app_pinned_live ON content_entries(tenant_id, source
 CREATE INDEX relations_content_edges_by_updated ON work_relations(tenant_id, updated_at DESC, relation_id DESC) WHERE source_content_id IS NOT NULL AND target_content_id IS NOT NULL;
 CREATE INDEX relations_content_pair ON work_relations(tenant_id, source_content_id, target_content_id, kind, relation_id) WHERE source_content_id IS NOT NULL AND target_content_id IS NOT NULL;
 -- END work-relations-graph-v22
+
+-- BEGIN collaborators-and-api-tokens-v23
+CREATE TABLE collaborators (
+  collaborator_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  owner_principal_id TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  actant_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('human', 'agent')),
+  role TEXT,
+  status TEXT NOT NULL CHECK (status IN ('active', 'disabled', 'revoked')),
+  scopes_json TEXT NOT NULL,
+  project_access TEXT NOT NULL CHECK (project_access IN ('none', 'selected', 'all')),
+  project_ids_json TEXT NOT NULL,
+  unfiled_task_access TEXT NOT NULL CHECK (unfiled_task_access IN ('assigned', 'all', 'none')),
+  unfiled_doc_access TEXT NOT NULL CHECK (unfiled_doc_access IN ('linked', 'read', 'write', 'none')),
+  context_sharing TEXT NOT NULL CHECK (context_sharing IN ('shared', 'isolated')),
+  outbound_driver TEXT CHECK (outbound_driver IS NULL OR outbound_driver IN ('codex','claude-code','agy','gemini-cli','cursor-cli','acp','a2a','custom')),
+  outbound_enabled INTEGER NOT NULL DEFAULT 1 CHECK (outbound_enabled IN (0, 1)),
+  outbound_permission_policy TEXT NOT NULL DEFAULT 'inherit' CHECK (outbound_permission_policy IN ('inherit','readonly','workspace-write')),
+  outbound_allow_background INTEGER NOT NULL DEFAULT 0 CHECK (outbound_allow_background IN (0, 1)),
+  outbound_default_cwd TEXT,
+  outbound_config_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  revoked_at TEXT,
+  PRIMARY KEY (tenant_id, collaborator_id),
+  UNIQUE (tenant_id, principal_id),
+  UNIQUE (tenant_id, actant_id),
+  UNIQUE (tenant_id, conversation_id),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id),
+  FOREIGN KEY (tenant_id, conversation_id) REFERENCES conversations(tenant_id, conversation_id)
+);
+
+CREATE INDEX collaborators_by_owner ON collaborators(tenant_id, owner_principal_id, status, created_at DESC, collaborator_id DESC);
+CREATE INDEX collaborators_by_principal ON collaborators(tenant_id, principal_id);
+CREATE INDEX collaborators_by_conversation ON collaborators(tenant_id, conversation_id);
+
+CREATE TABLE api_tokens (
+  token_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  owner_principal_id TEXT NOT NULL,
+  collaborator_id TEXT,
+  name TEXT NOT NULL,
+  token_prefix TEXT NOT NULL,
+  token_hash TEXT NOT NULL,
+  scopes_json TEXT NOT NULL,
+  expires_at TEXT,
+  last_used_at TEXT,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT,
+  PRIMARY KEY (tenant_id, token_id),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id),
+  FOREIGN KEY (tenant_id, collaborator_id) REFERENCES collaborators(tenant_id, collaborator_id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX api_tokens_by_hash ON api_tokens(token_hash);
+CREATE INDEX api_tokens_by_owner ON api_tokens(tenant_id, owner_principal_id, created_at DESC, token_id DESC);
+CREATE INDEX api_tokens_by_collaborator ON api_tokens(tenant_id, collaborator_id, created_at DESC, token_id DESC);
+-- END collaborators-and-api-tokens-v23
+
+-- BEGIN collaborator-outbound-invocations-v24
+CREATE TABLE collaborator_invocations (
+  invocation_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  owner_principal_id TEXT NOT NULL,
+  collaborator_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  task_id TEXT,
+  initiated_by_input_id TEXT,
+  driver TEXT NOT NULL CHECK (driver IN ('codex','claude-code','agy','gemini-cli','cursor-cli','acp','a2a','custom')),
+  status TEXT NOT NULL CHECK (status IN ('running','completed','failed','cancelled')),
+  prompt TEXT NOT NULL,
+  cwd TEXT NOT NULL,
+  permission_mode TEXT NOT NULL CHECK (permission_mode IN ('readonly','workspace-write','full-access')),
+  external_session_id TEXT,
+  resumed_session_id TEXT,
+  output_text TEXT,
+  progress_text TEXT,
+  error_message TEXT,
+  exit_code INTEGER,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, invocation_id),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id),
+  FOREIGN KEY (tenant_id, collaborator_id) REFERENCES collaborators(tenant_id, collaborator_id) ON DELETE CASCADE,
+  FOREIGN KEY (tenant_id, conversation_id) REFERENCES conversations(tenant_id, conversation_id)
+);
+
+CREATE INDEX collaborator_invocations_by_collaborator
+  ON collaborator_invocations(tenant_id, collaborator_id, created_at DESC, invocation_id DESC);
+CREATE INDEX collaborator_invocations_by_conversation
+  ON collaborator_invocations(tenant_id, conversation_id, created_at DESC, invocation_id DESC);
+CREATE INDEX collaborator_invocations_running
+  ON collaborator_invocations(tenant_id, owner_principal_id, status, updated_at DESC)
+  WHERE status = 'running';
+-- END collaborator-outbound-invocations-v24

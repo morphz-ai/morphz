@@ -6,7 +6,6 @@ import {
   ArrowRight,
   ArrowUpDown,
   CalendarPlus,
-  CheckCircle2,
   ChevronDown,
   Clapperboard,
   FilePlus2,
@@ -78,6 +77,7 @@ import {
   LibraryUndoToast,
   type LibraryUndoNotice,
 } from "./LibraryUndoToast.js";
+import { WorkspaceToast } from "./WorkspaceNotice.js";
 import {
   Badge,
   Button,
@@ -260,11 +260,6 @@ export function ObjectCollection({
     kind: string;
   } | null>(null);
   const [taskCreatedMsg, setTaskCreatedMsg] = useState("");
-  useEffect(() => {
-    if (!taskCreatedMsg) return;
-    const timer = window.setTimeout(() => setTaskCreatedMsg(""), 4000);
-    return () => window.clearTimeout(timer);
-  }, [taskCreatedMsg]);
   const [error, setError] = useState("");
   const [feedbackBanner, setFeedbackBanner] = useState<{
     message: string;
@@ -1353,33 +1348,6 @@ export function ObjectCollection({
           </div>
         )}
 
-        {feedbackBanner && (
-          <div className="library-status-banner is-success" role="status">
-            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span className="flex-1 min-w-0 truncate">{feedbackBanner.message}</span>
-            {feedbackBanner.openId && (
-              <Button
-                variant="link"
-                size="xs"
-                onClick={() => {
-                  const id = feedbackBanner.openId!;
-                  setFeedbackBanner(null);
-                  onOpen(id);
-                }}
-              >
-                立即打开
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => setFeedbackBanner(null)}
-            >
-              知道了
-            </Button>
-          </div>
-        )}
-
         {error && (
           <p role="alert" className="error library-inline-error">
             {error}
@@ -2441,18 +2409,32 @@ export function ObjectCollection({
         />
       )}
 
+      {feedbackBanner && (
+        <WorkspaceToast
+          position="fixed"
+          message={feedbackBanner.message}
+          action={
+            feedbackBanner.openId
+              ? {
+                  label: "立即打开",
+                  onClick: () => {
+                    const id = feedbackBanner.openId!;
+                    setFeedbackBanner(null);
+                    onOpen(id);
+                  },
+                }
+              : undefined
+          }
+          onDismiss={() => setFeedbackBanner(null)}
+        />
+      )}
+
       {taskCreatedMsg && (
-        <div className="library-undo-toast" role="status">
-          <span>{taskCreatedMsg}</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => setTaskCreatedMsg("")}
-          >
-            关闭
-          </Button>
-        </div>
+        <WorkspaceToast
+          position="fixed"
+          message={taskCreatedMsg}
+          onDismiss={() => setTaskCreatedMsg("")}
+        />
       )}
 
       {purgeTargets && (

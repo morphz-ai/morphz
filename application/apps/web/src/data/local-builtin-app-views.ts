@@ -3,6 +3,7 @@ import {
   applicationInstanceSchema,
   browserApplication,
   cognitionApplication,
+  collaboratorsApplication,
   monitorApplication,
   objectsApplication,
   parseApplicationViewState,
@@ -25,6 +26,7 @@ const builtinApplications = [
   terminalApplication,
   monitorApplication,
   cognitionApplication,
+  collaboratorsApplication,
   readerApplication,
   scriptStudioApplication,
 ] as const;

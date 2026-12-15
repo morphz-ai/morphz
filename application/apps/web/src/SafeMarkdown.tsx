@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentPropsWithoutRef,
   type ReactNode,
   type MouseEvent,
 } from "react";
@@ -20,8 +21,12 @@ import {
   type BrowserFilePreview,
 } from "./browser-file-preview.js";
 import { browserNodeId } from "../../../packages/core/src/execution-files.js";
-import { markdownRemarkPlugins } from "./markdown-parsing.js";
+import {
+  markdownRemarkPlugins,
+  normalizeMathDelimiters,
+} from "./markdown-parsing.js";
 import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
+import { markdownMathRehypePlugins } from "./markdown-math-rehype.js";
 import { omitRepeatedDocumentTitle } from "./document-presentation.js";
 import {
   contentLink,
@@ -90,6 +95,67 @@ const MarkdownScope = createContext<{
   resourceScope?: MarkdownResourceScope;
   openRemoteFile?: OpenLinkedFile;
 } | null>(null);
+type MarkdownSpanProps = ComponentPropsWithoutRef<"span"> & {
+  node?: { properties?: Record<string, unknown> };
+};
+
+function StreamTextSpan({
+  children,
+  at,
+  offset,
+  className,
+  ...rest
+}: Omit<MarkdownSpanProps, "node"> & { at: number; offset: number }) {
+  const element = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const elapsed = Date.now() - at;
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const reduced = () =>
+      motion.matches ||
+      document.documentElement.dataset.appMotion === "reduce";
+    if (
+      !element.current ||
+      !Number.isFinite(at) ||
+      elapsed >= STREAM_TEXT_DURATION ||
+      reduced()
+    )
+      return;
+    const animation = element.current.animate(
+      [
+        { opacity: 0.12, filter: "blur(2.4px)" },
+        { opacity: 1, filter: "blur(0px)" },
+      ],
+      { duration: STREAM_TEXT_DURATION, easing: "ease-out", fill: "both" },
+    );
+    // Reconstructed Markdown nodes resume their original reveal; never flash
+    // old text on a formatting change or a concurrent token update.
+    animation.currentTime = Math.max(0, elapsed);
+    const reduce = () => {
+      if (reduced()) animation.cancel();
+    };
+    motion.addEventListener("change", reduce);
+    window.addEventListener("morphz:motion-preference-changed", reduce);
+    return () => {
+      motion.removeEventListener("change", reduce);
+      window.removeEventListener("morphz:motion-preference-changed", reduce);
+      animation.cancel();
+    };
+  }, [at, offset]);
+  const combinedClassName = className
+    ? `${className} stream-text-reveal`
+    : "stream-text-reveal";
+  return (
+    <span
+      {...rest}
+      ref={element}
+      className={combinedClassName}
+      data-stream-at={at}
+    >
+      {children}
+    </span>
+  );
+}
+
 const markdownComponents = {
   pre: function MarkdownPre({ children }: { children?: ReactNode }) {
     const scope = useContext(MarkdownScope)!;
@@ -99,58 +165,25 @@ const markdownComponents = {
       </MarkdownTextBlock>
     );
   },
-  span: function StreamText({
+  span: function MarkdownSpan({
     children,
     node,
-  }: {
-    children?: ReactNode;
-    node?: { properties?: Record<string, unknown> };
-  }) {
-    const element = useRef<HTMLSpanElement>(null);
+    className,
+    ...rest
+  }: MarkdownSpanProps) {
     const at = Number(node?.properties?.["data-stream-at"]);
-    const offset = Number(node?.properties?.["data-stream-offset"]);
-    useLayoutEffect(() => {
-      const elapsed = Date.now() - at;
-      const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-      const reduced = () =>
-        motion.matches ||
-        document.documentElement.dataset.appMotion === "reduce";
-      if (
-        !element.current ||
-        !Number.isFinite(at) ||
-        elapsed >= STREAM_TEXT_DURATION ||
-        reduced()
-      )
-        return;
-      const animation = element.current.animate(
-        [
-          { opacity: 0.12, filter: "blur(2.4px)" },
-          { opacity: 1, filter: "blur(0px)" },
-        ],
-        { duration: STREAM_TEXT_DURATION, easing: "ease-out", fill: "both" },
+    if (!Number.isFinite(at)) {
+      return (
+        <span className={className} {...rest}>
+          {children}
+        </span>
       );
-      // Reconstructed Markdown nodes resume their original reveal; never flash
-      // old text on a formatting change or a concurrent token update.
-      animation.currentTime = Math.max(0, elapsed);
-      const reduce = () => {
-        if (reduced()) animation.cancel();
-      };
-      motion.addEventListener("change", reduce);
-      window.addEventListener("morphz:motion-preference-changed", reduce);
-      return () => {
-        motion.removeEventListener("change", reduce);
-        window.removeEventListener("morphz:motion-preference-changed", reduce);
-        animation.cancel();
-      };
-    }, [at, offset]);
+    }
+    const offset = Number(node?.properties?.["data-stream-offset"]);
     return (
-      <span
-        ref={element}
-        className={Number.isFinite(at) ? "stream-text-reveal" : undefined}
-        data-stream-at={Number.isFinite(at) ? at : undefined}
-      >
+      <StreamTextSpan at={at} offset={offset} className={className} {...rest}>
         {children}
-      </span>
+      </StreamTextSpan>
     );
   },
   table: MarkdownTable,
@@ -862,14 +895,15 @@ const MarkdownBody = memo(function MarkdownBody({
   documentTitle?: string;
   streaming: boolean;
 }) {
+  const source = normalizeMathDelimiters(children);
   const previous = useRef<StreamTextState>({
-    source: children,
+    source,
     active: streaming,
     ranges: [],
   });
   const next = advanceStreamText(
     previous.current,
-    children,
+    source,
     streaming,
     Date.now(),
   );
@@ -885,8 +919,9 @@ const MarkdownBody = memo(function MarkdownBody({
         [omitRepeatedDocumentTitle, { title: documentTitle }],
       ]}
       rehypePlugins={[
-        [streamingTextPlugin, { source: children, ranges: next.ranges }],
+        [streamingTextPlugin, { source, ranges: next.ranges }],
         preserveMarkdownLineBreaks,
+        ...markdownMathRehypePlugins,
       ]}
       urlTransform={(url, key) =>
         webURL(url) ||
@@ -899,7 +934,7 @@ const MarkdownBody = memo(function MarkdownBody({
       }
       components={markdownComponents}
     >
-      {children}
+      {source}
     </Markdown>
   );
 });

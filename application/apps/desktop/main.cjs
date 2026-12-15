@@ -50,6 +50,7 @@ const {
 const { createDesktopRuntimeRequest } = require("./runtime-network.cjs");
 const { createScriptExportSaver } = require("./script-export.cjs");
 const { createMessageImageOutput } = require("./message-images.cjs");
+const { createLocalAgentIntegrations } = require("./local-agent-integrations.cjs");
 const {
   createLocalFileOpener,
   createFileLinkMenu,
@@ -140,6 +141,9 @@ else {
   let preferences;
   let scriptExports;
   let messageImages;
+  const localAgentIntegrations = createLocalAgentIntegrations({
+    appRoot: resolve(__dirname, "..", ".."),
+  });
 
   function createSwitchableConnection(initialTarget) {
     let target = initialTarget;
@@ -191,6 +195,18 @@ else {
   ipcMain.handle("computer:picture", (event) => {
     requireMain(event);
     return require("./computer-picture.cjs").armPicture(event.sender);
+  });
+  ipcMain.handle("collaborators:discover-tools", (event) => {
+    requireMain(event);
+    return localAgentIntegrations.discover();
+  });
+  ipcMain.handle("collaborators:connect-tool", (event, request) => {
+    requireMain(event);
+    return localAgentIntegrations.connect(request);
+  });
+  ipcMain.handle("collaborators:disconnect-tool", (event, request) => {
+    requireMain(event);
+    return localAgentIntegrations.disconnect(request);
   });
   function createWindow() {
     if (window && !window.isDestroyed()) return windowStartup;

@@ -23,6 +23,17 @@ export function workspaceNamespaceTag(namespace: string): string {
  * - Local workspace owner: `morphz:owner:<ns16>`
  * - Team workspace member: `morphz:member:<hash32>`
  */
+export function deriveCollaboratorPrincipalId(
+  namespace: string,
+  platformPrincipalId: string,
+): string {
+  const digest = sha256Hex(`${namespace}:collab:${platformPrincipalId}`).slice(
+    0,
+    32,
+  );
+  return `morphz:collab:${digest}`;
+}
+
 export function deriveRuntimePrincipalId(
   namespace: string,
   platformPrincipalId: string,
@@ -33,6 +44,9 @@ export function deriveRuntimePrincipalId(
   }
   if (platformPrincipalId === localAccess.principalId) {
     return `morphz:owner:${nsTag}`;
+  }
+  if (platformPrincipalId.startsWith("collab_")) {
+    return deriveCollaboratorPrincipalId(namespace, platformPrincipalId);
   }
   const digest = sha256Hex(`${namespace}:member:${platformPrincipalId}`).slice(
     0,
@@ -77,7 +91,7 @@ export function deriveChannelGroupPrincipalId(
 }
 
 export function isMorphzRuntimePrincipalId(value: string): boolean {
-  return /^morphz:(owner|service|member|family|ext|group):[0-9a-f]{16,32}$/.test(
+  return /^morphz:(owner|service|member|collab|family|ext|group):[0-9a-f]{16,32}$/.test(
     value,
   );
 }

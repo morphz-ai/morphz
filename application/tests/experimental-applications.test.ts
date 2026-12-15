@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   browserApplication,
   cognitionApplication,
+  collaboratorsApplication,
   monitorApplication,
   readerApplication,
   scriptStudioApplication,
@@ -48,6 +49,7 @@ test("filterExperimentalPresentationEntries 在关闭时隐藏阅读/写作/剧�
   assert.equal(hiddenIds.has(browserApplication.id), true);
   assert.equal(hiddenIds.has(monitorApplication.id), true);
   assert.equal(hiddenIds.has(cognitionApplication.id), true);
+  assert.equal(hiddenIds.has(collaboratorsApplication.id), true);
 
   const shown = filterExperimentalPresentationEntries(entries, true);
   assert.equal(shown.length, entries.length);

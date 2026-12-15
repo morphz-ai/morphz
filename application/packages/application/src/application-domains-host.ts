@@ -9,6 +9,7 @@ import {
   quotedText,
   type AccessContext,
 } from "../../core/src/model.js";
+import { collaboratorsApplication } from "../../core/src/applications.js";
 import { BrowserStore } from "../../browser/src/store.js";
 import { ObjectsStore } from "../../objects/src/store.js";
 import { ReaderStore } from "../../reader/src/store.js";
@@ -335,11 +336,19 @@ export async function openApplicationDomainsHost(
   const instanceIds = privatePostgres
     ? postgresApplicationInstanceIds(tenantId, privatePostgres)
     : embeddedApplicationInstanceIds(directory, tenantId);
-  const humanIsCurrent = (access: AccessContext) =>
-    identity
+  const humanIsCurrent = async (access: AccessContext) => {
+    if (access.principalId.startsWith("collab_")) {
+      const grant = await platform.getActiveCollaboratorByPrincipal(
+        tenantId,
+        access.principalId,
+      );
+      return Boolean(grant && grant.actantId === access.actantId);
+    }
+    return identity
       ? identity.allowsShared(access)
       : access.principalId === localAccess.principalId &&
         access.actantId === localAccess.actantId;
+  };
   const human = new HumanPlatformAuthority(tenantId, humanIsCurrent);
   const agentFor = (runtime: RuntimeBridge) =>
     new RuntimePlatformAuthority(
@@ -352,6 +361,44 @@ export async function openApplicationDomainsHost(
         claimedHumanActantId,
       ) => {
         if (!runtimeAgentId) return null;
+        if (runtimePrincipalId.startsWith("morphz:collab:")) {
+          let collab = claimedHumanActantId.startsWith("act_collab_")
+            ? await platform.getActiveCollaboratorByActant(
+                tenantId,
+                claimedHumanActantId,
+              )
+            : null;
+          if (!collab || runtime.principalId(collab.principalId) !== runtimePrincipalId) {
+            const all = await platform.listActiveCollaboratorsForTenant(tenantId);
+            collab =
+              all.find((c) => runtime.principalId(c.principalId) === runtimePrincipalId) ??
+              null;
+          }
+          if (!collab || collab.actantId !== claimedHumanActantId) return null;
+          const access = {
+            principalId: collab.principalId,
+            actantId: collab.actantId,
+          };
+          const allowed = await human.withSession(
+            access,
+            () => {},
+            (actor) =>
+              platform.allowsRuntimeProject(
+                actor,
+                projectId,
+                morphzAgentAccess.principalId,
+              ),
+            collab,
+          );
+          if (!allowed) return null;
+          return {
+            tenantId,
+            principalId: access.principalId,
+            humanActantId: access.actantId,
+            agentActantId: morphzAgentAccess.actantId,
+            collaborator: collab,
+          };
+        }
         const humanIdentity = identity
           ? identity.resolveHumanActant(claimedHumanActantId)
           : claimedHumanActantId === localAccess.actantId
@@ -465,6 +512,15 @@ export async function openApplicationDomainsHost(
       if (scopeTenant !== tenantId) return null;
       if (actantId === morphzAgentAccess.actantId)
         return { principalId: morphzAgentAccess.principalId, kind: "agent" };
+      if (actantId.startsWith("act_collab_")) {
+        const collab = await platform.getActiveCollaboratorByActant(
+          tenantId,
+          actantId,
+        );
+        return collab
+          ? { principalId: collab.principalId, kind: collab.kind }
+          : null;
+      }
       if (identity) return identity.resolveHumanActant(actantId);
       return actantId === localAccess.actantId
         ? { principalId: localAccess.principalId, kind: "human" }
@@ -1334,7 +1390,14 @@ export async function openApplicationDomainsHost(
           },
         };
       })(),
-      work: { authority: human, service: work },
+      work: {
+        authority: human,
+        service: work,
+        authenticateApiToken: (plaintext: string) =>
+          platform.authenticateApiToken(tenantId, plaintext),
+        getActiveCollaboratorByPrincipal: (principalId: string) =>
+          platform.getActiveCollaboratorByPrincipal(tenantId, principalId),
+      },
       content: {
         authority: human,
         platform,
@@ -1579,11 +1642,35 @@ export async function openApplicationDomainsHost(
         runtime.bindSessionTitleResolver((targets) =>
           platform.resolveSessionDisplayTitles(tenantId, targets),
         );
+        runtime.setCollaboratorResolver?.({
+          byPrincipal: (principalId) =>
+            platform.getActiveCollaboratorByPrincipal(tenantId, principalId),
+          byConversation: (conversationId) =>
+            platform.getActiveCollaboratorByConversation(tenantId, conversationId),
+          byRuntimePrincipal: async (runtimePrincipalId) => {
+            const all = await platform.listActiveCollaboratorsForTenant(tenantId);
+            return (
+              all.find((c) => runtime.principalId(c.principalId) === runtimePrincipalId) ??
+              null
+            );
+          },
+        });
         runtime.bindPlatformInputAuthority(async (source) => {
           if (!(await humanIsCurrent(source.author)))
             throw new PlatformStorageError(
               "forbidden",
               "消息发起者身份已失效，未发送。",
+            );
+          const authorGrant = source.author.principalId.startsWith("collab_")
+            ? await platform.getActiveCollaboratorByPrincipal(
+                tenantId,
+                source.author.principalId,
+              )
+            : null;
+          if (source.author.principalId.startsWith("collab_") && !authorGrant)
+            throw new PlatformStorageError(
+              "forbidden",
+              "协作者身份已失效，未发送。",
             );
           const route = await human.withSession(
             source.author,
@@ -1653,13 +1740,31 @@ export async function openApplicationDomainsHost(
                     "消息应用与认知原件保存方不一致。",
                   );
               }
-              if (source.application)
-                await platform.authorizeApplicationProject(
-                  actor,
-                  source.application.instanceId,
-                  source.application.id,
-                  source.projectId,
-                );
+              if (source.application) {
+                if (source.application.id === collaboratorsApplication.id) {
+                  if (!source.application.collaborator?.id)
+                    throw new PlatformStorageError(
+                      "invalid",
+                      "消息关联的协作者范围不完整。",
+                    );
+                  const collab = await platform.getCollaborator(
+                    actor,
+                    source.application.collaborator.id,
+                  );
+                  if (source.phase !== "receipt" && collab.status !== "active")
+                    throw new PlatformStorageError(
+                      "forbidden",
+                      "关联的协作者已停用，未发送。",
+                    );
+                } else {
+                  await platform.authorizeApplicationProject(
+                    actor,
+                    source.application.instanceId,
+                    source.application.id,
+                    source.projectId,
+                  );
+                }
+              }
               if (
                 !!source.artifactId !== !!source.artifactRevision ||
                 (!source.artifactId && (source.selection || source.reading)) ||
@@ -1781,6 +1886,7 @@ export async function openApplicationDomainsHost(
               }
               return authorized;
             },
+            authorGrant ?? undefined,
           );
           if (
             source.phase !== "receipt" &&
@@ -1810,10 +1916,22 @@ export async function openApplicationDomainsHost(
           return route;
         }, localFiles);
         runtime.bindPlatformReadAuthority(async (scope, access) => {
+          const readGrant = access.principalId.startsWith("collab_")
+            ? await platform.getActiveCollaboratorByPrincipal(
+                tenantId,
+                access.principalId,
+              )
+            : null;
+          if (access.principalId.startsWith("collab_") && !readGrant)
+            throw new PlatformStorageError(
+              "forbidden",
+              "协作者身份已失效，不能读取对话。",
+            );
           const grant = await human.withSession(
             access,
             () => {},
             (actor) => platform.authorizeConversationRead(actor, scope),
+            readGrant ?? undefined,
           );
           if (grant.contextMode)
             runtime.setProjectContextMode(scope.projectId, grant.contextMode);
@@ -1992,6 +2110,7 @@ export async function openApplicationDomainsHost(
           activeAgent.runtime.bindPlatformAgentScope(undefined);
           activeAgent.runtime.bindMessageAttachments(undefined);
           activeAgent.runtime.bindSessionTitleResolver(undefined);
+          activeAgent.runtime.setCollaboratorResolver?.(undefined);
           activeAgent = undefined;
         }
       },

@@ -13,9 +13,11 @@ import {
 } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
+import vm from "node:vm";
 import { readNativeLocation } from "../packages/core/src/session-target-files.js";
+import { partitionLocalDropFiles } from "../apps/web/src/MessageAttachments.js";
 
 const require = createRequire(import.meta.url);
 const {
@@ -421,4 +423,45 @@ test("native save is limited to app-created blobs and reports interruptions but 
   assert.equal(errors, 0);
   download().item.emit("done", {}, "interrupted");
   assert.equal(errors, 1);
+});
+
+test("transient OS drops (macOS screencaptureui TemporaryItems) are detected and uploaded as attachments", async () => {
+  const preloadSource = await readFile(
+    resolve("apps/desktop/preload.cjs"),
+    "utf8",
+  );
+  const fnMatch = preloadSource.match(
+    /function isTransientLocalDropPath\(filePath\) \{[\s\S]*?\n\}/,
+  );
+  assert.ok(fnMatch, "Expected isTransientLocalDropPath in preload.cjs");
+  const isTransientLocalDropPath = vm.runInNewContext(
+    `(${fnMatch![0]})`,
+  ) as (p: string) => boolean;
+
+  assert.equal(
+    isTransientLocalDropPath(
+      "/private/var/folders/ql/abc123/T/TemporaryItems/NSIRD_screencaptureui_ZVXp3s/截屏2026-12-15 08.44.44.png",
+    ),
+    true,
+  );
+  assert.equal(
+    isTransientLocalDropPath(
+      "/var/folders/ql/abc123/T/TemporaryItems/NSIRD_preview_99/a.pdf",
+    ),
+    true,
+  );
+  assert.equal(
+    isTransientLocalDropPath("/Users/shafreeck/Desktop/截屏2026-12-15 08.44.44.png"),
+    false,
+  );
+  assert.equal(
+    isTransientLocalDropPath("/Users/shafreeck/Codes/Morphz/README.md"),
+    false,
+  );
+
+  const shot = new File(["png"], "截屏.png", { type: "image/png" });
+  const doc = new File(["md"], "README.md", { type: "text/markdown" });
+  const partitioned = partitionLocalDropFiles([shot, doc], (f) => f === shot);
+  assert.deepEqual(partitioned.transient, [shot]);
+  assert.deepEqual(partitioned.persistent, [doc]);
 });

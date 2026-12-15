@@ -1,6 +1,7 @@
 import {
   browserApplication,
   cognitionApplication,
+  collaboratorsApplication,
   monitorApplication,
   terminalApplication,
   readerApplication,
@@ -27,6 +28,7 @@ export function authorizedApplications(
     terminalApplication,
     monitorApplication,
     cognitionApplication,
+    collaboratorsApplication,
   ];
   const builtinKeys = new Set(builtins.map(applicationKey));
   const instances = state.applicationInstances.filter(

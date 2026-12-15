@@ -8,6 +8,7 @@ import {
 import type { TaskRunAdmission } from "../../platform/src/task-run-admission.js";
 import {
   PlatformStorageError,
+  type CollaboratorGrant,
   type PlatformActor,
   type PlatformAuthorityVerifier,
 } from "../../platform/src/store.js";
@@ -17,6 +18,7 @@ export type RuntimePlatformIdentity = {
   principalId: string;
   humanActantId: string;
   agentActantId: string;
+  collaborator?: CollaboratorGrant;
 };
 
 type IssuedSource =
@@ -212,6 +214,7 @@ export class RuntimePlatformAuthority {
               ? issued.source.inputId
               : issued.source.admission.sourceInputId,
           initiatingHumanActantId: current.humanActantId,
+          ...(current.collaborator ? { collaborator: current.collaborator } : {}),
           scopeProjectId:
             issued.source.kind === "input"
               ? issued.source.projectId

@@ -17,6 +17,7 @@ import { localAccess, morphzAgentAccess } from "../packages/core/src/model.js";
 import {
   browserApplication,
   cognitionApplication,
+  collaboratorsApplication,
   monitorApplication,
   scriptStudioApplication,
   writingApplication,
@@ -119,8 +120,12 @@ for (const backend of ["sqlite", "postgres"] as const) {
           action: "applications",
           applications: { action: "list" },
         });
-        assert.equal(headerList.total, 8);
-        for (const builtin of [monitorApplication, cognitionApplication]) {
+        assert.equal(headerList.total, 9);
+        for (const builtin of [
+          monitorApplication,
+          cognitionApplication,
+          collaboratorsApplication,
+        ]) {
           assert.ok(
             headerList.applications.some(
               (app) => app.id === builtin.id && app.version === builtin.version,

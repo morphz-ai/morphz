@@ -21,8 +21,12 @@ import {
   User,
 } from "lucide-react";
 import { MarkdownTable } from "./MarkdownTable.js";
-import { markdownRemarkPlugins } from "./markdown-parsing.js";
+import {
+  markdownRemarkPlugins,
+  normalizeMathDelimiters,
+} from "./markdown-parsing.js";
 import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
+import { markdownMathRehypePlugins } from "./markdown-math-rehype.js";
 import type {
   TaskContent,
   TaskResponseKind,
@@ -52,6 +56,11 @@ import { useTaskArrangement } from "./TaskArrangement.js";
 import { RunningActivityIcon } from "./RunningActivityIcon.js";
 import { TaskRunTraceView } from "./TaskRunTraceView.js";
 import { useObservedRead } from "./useObservedRead.js";
+import {
+  isBuiltinMorphzAgent,
+  isCollaboratorActantId,
+  isCollaboratorAssignableToProject,
+} from "./collaborators/collaborator-helpers.js";
 import {
   Badge,
   Button,
@@ -227,9 +236,11 @@ export function TaskInspectorPanel({
   const isMine =
     isHumanAssignee && content.assigneeId === client.boot?.actantId;
   const isAgentAssignee = assignee?.kind === "agent";
+  const isCollaboratorAssignee = isCollaboratorActantId(content.assigneeId);
+  const isBuiltinAgentAssignee = isBuiltinMorphzAgent(content.assigneeId);
   const project = state.projects.find((p) => p.id === task.projectId);
   const agentActor = state.actants.find(
-    (a) => a.kind === "agent" && project?.members.includes(a.principalId),
+    (a) => isBuiltinMorphzAgent(a.id) && project?.members.includes(a.principalId),
   );
   const ended =
     content.execution === "completed" || content.execution === "cancelled";
@@ -252,7 +263,7 @@ export function TaskInspectorPanel({
     enabled:
       !skipRuntimeRead &&
       client.online &&
-      (isAgentAssignee || content.runRequested > 0),
+      ((isAgentAssignee && isBuiltinAgentAssignee) || content.runRequested > 0),
     revision: taskDomainRevision,
     read: () => api.current.taskRuntime(task.id),
     publish: (view) =>
@@ -339,8 +350,17 @@ export function TaskInspectorPanel({
   if (project && !assignableProjects.some((p) => p.id === project.id)) {
     assignableProjects.push(project);
   }
+  const assignableCollaboratorPrincipals = new Set(
+    client.collaborators
+      .filter((c) => isCollaboratorAssignableToProject(c, project))
+      .map((c) => c.principalId),
+  );
   const assignableActors = state.actants.filter(
-    (a) => !project || project.members.includes(a.principalId),
+    (a) =>
+      a.id === content.assigneeId ||
+      assignableCollaboratorPrincipals.has(a.principalId) ||
+      !project ||
+      project.members.includes(a.principalId),
   );
   const upstreamDeps = content.dependsOnIds
     .map((id) => state.artifacts.find((a) => a.id === id))
@@ -851,14 +871,17 @@ export function TaskInspectorPanel({
                       <Markdown
                         skipHtml
                         remarkPlugins={markdownRemarkPlugins}
-                        rehypePlugins={[preserveMarkdownLineBreaks]}
+                        rehypePlugins={[
+                          preserveMarkdownLineBreaks,
+                          ...markdownMathRehypePlugins,
+                        ]}
                         components={{
                           table: MarkdownTable,
                           a: ({ children }) => <span>{children}</span>,
                           img: ({ alt }) => <span>[图片：{alt}]</span>,
                         }}
                       >
-                        {content.description}
+                        {normalizeMathDelimiters(content.description)}
                       </Markdown>
                     </div>
                   ) : (
@@ -969,7 +992,7 @@ export function TaskInspectorPanel({
                   <CheckCircle2 aria-hidden="true" />
                   <span>通过</span>
                 </Button>
-                {isAgentAssignee && (
+                {isBuiltinAgentAssignee && (
                   <Button
                     variant="secondary"
                     size="sm"
@@ -1029,7 +1052,16 @@ export function TaskInspectorPanel({
 
             {!decisionMode &&
               !ended &&
-              isAgentAssignee &&
+              isCollaboratorAssignee &&
+              content.delivery !== "ready" && (
+                <p className="task-detail-collaborator-note">
+                  由协作伙伴推进并提交交付
+                </p>
+              )}
+
+            {!decisionMode &&
+              !ended &&
+              isBuiltinAgentAssignee &&
               content.delivery !== "ready" && (
                 <div className="task-detail-actions-row">
                   {!runBusy ? (
@@ -1182,11 +1214,24 @@ export function TaskInspectorPanel({
                   })
                 }
               >
-                {assignableActors.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.id === client.boot?.actantId ? "我" : a.name}
-                  </option>
-                ))}
+                {assignableActors
+                  .filter((a) => !isCollaboratorActantId(a.id))
+                  .map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.id === client.boot?.actantId ? "我" : a.name}
+                    </option>
+                  ))}
+                {assignableActors.some((a) => isCollaboratorActantId(a.id)) && (
+                  <optgroup label="协作伙伴">
+                    {assignableActors
+                      .filter((a) => isCollaboratorActantId(a.id))
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
               </Select>
               <ChevronDown className="task-prop-chevron" aria-hidden="true" />
             </span>
@@ -1284,7 +1329,7 @@ export function TaskInspectorPanel({
             </div>
           </div>
 
-          {isAgentAssignee && (
+          {isBuiltinAgentAssignee && (
             <>
               <label className="task-prop-row">
                 <span className="task-prop-label">

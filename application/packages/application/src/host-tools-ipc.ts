@@ -128,6 +128,7 @@ export function prepareLocalHostTools(
   const tools = workToolDefinitions.map((definition) => ({
     ipc_path: endpoint,
     token,
+    transport_timeout_secs: 180,
     ...scope,
     idempotent_requests: hostIdempotentRequests,
     definition,
@@ -201,7 +202,7 @@ export async function listenLocalHostTools(
       return;
     }
     connections.add(socket);
-    socket.setTimeout(20000, () => socket.destroy());
+    socket.setTimeout(185_000, () => socket.destroy());
     socket.on("error", () => {});
     socket.on("close", () => connections.delete(socket));
     let chunks: Buffer[] = [],

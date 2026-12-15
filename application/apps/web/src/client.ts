@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { CollaboratorView } from "../../../packages/core/src/collaborators.js";
 import { interactiveRowEdits } from "../../../packages/core/src/interactive.js";
 import { migrateContentLocalState } from "./content-local-migration.js";
 import { z } from "zod";
@@ -53,6 +54,7 @@ import {
 import {
   PlatformClient,
   scriptLibraryEntrySchema,
+  type HistoryCursor,
   type PlatformContentCount,
   type ScriptOverview,
   type TaskCursor,
@@ -1003,6 +1005,7 @@ export function useWorkspace() {
     [contentCounts, setContentCounts] = useState<PlatformContentCount[]>([]),
     [cognitiveAppCatalog, setCognitiveAppCatalog] =
       useState<CognitiveAppCatalogSnapshot>({ versions: [], connections: [] }),
+    [collaborators, setCollaborators] = useState<CollaboratorView[]>([]),
     [taskCounts, setTaskCounts] = useState<
       import("./platform-client.js").PlatformTaskCount[]
     >([]),
@@ -1228,6 +1231,7 @@ export function useWorkspace() {
     setContentCatalog([]);
     setContentCounts([]);
     setCognitiveAppCatalog({ versions: [], connections: [] });
+    setCollaborators([]);
     setTaskCounts([]);
     setTasksLoaded(false);
     setContentCatalogVersion(0);
@@ -1793,6 +1797,7 @@ export function useWorkspace() {
         setContentCatalog(catalog.contents);
         setContentCounts(catalog.contentCounts);
         setCognitiveAppCatalog(catalog.cognitiveApps);
+        setCollaborators(catalog.collaborators ?? []);
         setTaskCounts(catalog.taskCounts);
         setTasksLoaded(catalog.tasksLoaded);
         setTasksHasMore(Boolean(catalog.tasksHasMore));
@@ -2840,6 +2845,11 @@ export function useWorkspace() {
     activityPage,
     refresh,
     refreshView: refreshAfterMutation,
+    collaborators,
+    refreshCollaborators: async () => {
+      catalogCache.current = null;
+      await refresh();
+    },
     selectHistoryScope: async (scope: HistoryScope) => {
       const pending = pendingInitialHistoryScope.current;
       if (
@@ -2870,6 +2880,30 @@ export function useWorkspace() {
         protectedReadGeneration.current !== generation
       )
         throw new Error("身份或访问范围已变化，请重新查找。");
+      return result;
+    },
+    readConversationHistoryPage: async (
+      projectId: string,
+      conversationId: string,
+      before?: HistoryCursor,
+      signal?: AbortSignal,
+    ) => {
+      const identity = current.current,
+        source = platform.current;
+      const generation = protectedReadGeneration.current;
+      if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
+        throw new Error("身份已变化，请重新读取。");
+      const result = await source.history(
+        projectId,
+        conversationId,
+        before,
+        signal,
+      );
+      if (
+        current.current?.csrfToken !== identity.csrfToken ||
+        protectedReadGeneration.current !== generation
+      )
+        throw new Error("身份或访问范围已变化，请重新读取。");
       return result;
     },
     olderHistoryCursor: conversationHistory.olderCursor,

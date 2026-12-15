@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   browserApplication,
   cognitionApplication,
+  collaboratorsApplication,
   monitorApplication,
   terminalApplication,
   readerApplication,
@@ -33,6 +34,7 @@ const builtins = [
   terminalApplication,
   monitorApplication,
   cognitionApplication,
+  collaboratorsApplication,
   writingApplication,
 ];
 
@@ -52,11 +54,12 @@ test("bundled applications have separate identities independent of host accents"
   assert.equal(applicationIdentity(writingApplication), "writing");
   assert.equal(applicationIdentity(monitorApplication), "monitor");
   assert.equal(applicationIdentity(cognitionApplication), "cognition");
+  assert.equal(applicationIdentity(collaboratorsApplication), "collaborators");
   assert.equal(applicationIdentity(objectsApplication), "objects");
   assert.equal(
     new Set(Object.values(applicationIdentities).map((x) => x.field.join()))
       .size,
-    11,
+    12,
   );
 });
 
@@ -183,6 +186,7 @@ test("bundled images use fresh independent fields and distinct vector silhouette
     terminal: ["#5a6e87", "#35455c"],
     monitor: ["#29adb8", "#1c7b96"],
     cognition: ["#5c6ee0", "#4348bf"],
+    collaborators: ["#df6b9e", "#ad3d78"],
     browser: ["#4790e8", "#2b5cb8"],
     reader: ["#eba049", "#cf7234"],
     studio: ["#ac75e8", "#7948bf"],

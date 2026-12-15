@@ -39,11 +39,12 @@ import {
 } from "../../core/src/document-edits.js";
 import type { MonitorLiveEvent } from "../../core/src/monitor.js";
 import type { MonitorEventsScope } from "../../core/src/workspace-changes.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   browserApplication,
   monitorApplication,
   cognitionApplication,
+  collaboratorsApplication,
   terminalApplication,
   objectsApplication,
   readerApplication,
@@ -56,8 +57,19 @@ import {
   type AccessContext,
   type RecordedInput,
   localAccess,
+  morphzAgentAccess,
   quotedText,
 } from "../../../packages/core/src/model.js";
+import {
+  defaultOwnerTokenScopes,
+  whoamiViewSchema,
+  type OwnerTokenScope,
+  type WhoamiView,
+} from "../../core/src/collaborators.js";
+import type {
+  AuthenticatedApiToken,
+  CollaboratorGrant,
+} from "../../platform/src/store.js";
 import { unconfiguredConnection } from "../../core/src/connection.js";
 import {
   sessionEvaluationScopeSchema,
@@ -75,6 +87,7 @@ import {
   sessionPermissionsUpdateSchema,
 } from "../../core/src/session-permissions.js";
 import { maxMessageAttachmentBytes } from "../../core/src/message-attachment-policy.js";
+import type { CollaboratorInvoker } from "./collaborator-invoker.js";
 import type { LocalRuntimeConnection } from "./runtime-connection.js";
 import { disconnectedRuntime, type ConversationRuntime } from "../../../packages/core/src/conversation.js";
 import { conversationSearchRequestSchema } from "../../../packages/core/src/conversation-search.js";
@@ -285,7 +298,14 @@ export type ApplicationOptions = {
   platformWork?: {
     authority: HumanPlatformAuthority;
     service: PlatformWorkService;
+    authenticateApiToken?: (
+      plaintext: string,
+    ) => Promise<AuthenticatedApiToken | null>;
+    getActiveCollaboratorByPrincipal?: (
+      principalId: string,
+    ) => Promise<CollaboratorGrant | null>;
   };
+  collaboratorInvoker?: CollaboratorInvoker;
   platformDocuments?: {
     authority: HumanPlatformAuthority;
     platform: PlatformStore;
@@ -832,6 +852,14 @@ function bytes(value: unknown, limit: number): Buffer {
     : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
 }
 
+export type SessionAuthContext = {
+  authMode: "session" | "bearer";
+  collaborator?: CollaboratorGrant;
+  scopes?: OwnerTokenScope[];
+  tokenId?: string;
+  tokenPrefix?: string;
+};
+
 /** Plain application logic. No listener, URL router, Electron or transport state. */
 export class Application {
   readonly speechStreams: SpeechStreams;
@@ -867,8 +895,15 @@ export class Application {
       );
     this.speechStreams = new SpeechStreams(options.speech);
   }
-  session(access: AccessContext, assertActive: () => void = () => {}) {
-    return new ApplicationSession(this, access, assertActive);
+  authenticateApiToken(plaintext: string) {
+    return this.options.platformWork?.authenticateApiToken?.(plaintext) ?? null;
+  }
+  session(
+    access: AccessContext,
+    assertActive: () => void = () => {},
+    authContext?: SessionAuthContext,
+  ) {
+    return new ApplicationSession(this, access, assertActive, authContext);
   }
 }
 
@@ -878,6 +913,7 @@ export class ApplicationSession {
     private application: Application,
     private access: AccessContext,
     private assertActive: () => void,
+    private authContext?: SessionAuthContext,
   ) {}
   private get store() {
     return this.application.store;
@@ -887,7 +923,11 @@ export class ApplicationSession {
   }
   private active() {
     this.assertActive();
-    if (this.options.identity && !this.options.identity.allows(this.access))
+    if (
+      !this.authContext?.collaborator &&
+      this.options.identity &&
+      !this.options.identity.allows(this.access)
+    )
       throw new DomainError("forbidden", "身份已失效，操作未执行。");
   }
   /** Parse an independent public request before any asynchronous identity work.
@@ -1669,7 +1709,106 @@ export class ApplicationSession {
       this.access,
       () => this.active(),
       (actor) => operation(domain.service, actor),
+      this.authContext?.collaborator,
     );
+  }
+  whoami(): WhoamiView {
+    this.active();
+    const collab = this.authContext?.collaborator;
+    if (collab) {
+      return whoamiViewSchema.parse({
+        authMode: this.authContext?.authMode ?? "bearer",
+        actorType: "collaborator",
+        tenantId: collab.tenantId,
+        ownerPrincipalId: collab.ownerPrincipalId,
+        principalId: collab.principalId,
+        actantId: collab.actantId,
+        actantKind: collab.kind,
+        name: collab.name,
+        role: collab.role,
+        scopes: this.authContext?.scopes ?? collab.scopes,
+        conversationId: collab.conversationId,
+        projectAccess: collab.projectAccess,
+        projectIds: collab.projectIds,
+        unfiledTaskAccess: collab.unfiledTaskAccess,
+        unfiledDocAccess: collab.unfiledDocAccess,
+        contextSharing: collab.contextSharing,
+        tokenId: this.authContext?.tokenId ?? null,
+        tokenPrefix: this.authContext?.tokenPrefix ?? null,
+      });
+    }
+    const tenantId =
+      this.options.platformWork?.authority.tenantId ?? this.store.identity();
+    return whoamiViewSchema.parse({
+      authMode: this.authContext?.authMode ?? "session",
+      actorType: "owner",
+      tenantId,
+      ownerPrincipalId: this.access.principalId,
+      principalId: this.access.principalId,
+      actantId: this.access.actantId,
+      actantKind: "human",
+      name: this.options.identity?.displayName(this.access) ?? "我",
+      role: null,
+      scopes: this.authContext?.scopes ?? [...defaultOwnerTokenScopes],
+      conversationId: null,
+      projectAccess: "all",
+      projectIds: [],
+      unfiledTaskAccess: "all",
+      unfiledDocAccess: "write",
+      contextSharing: null,
+      tokenId: this.authContext?.tokenId ?? null,
+      tokenPrefix: this.authContext?.tokenPrefix ?? null,
+    });
+  }
+  listCollaborators(raw: unknown = {}) {
+    return this.work((service, actor) => service.listCollaborators(actor, raw));
+  }
+  getCollaborator(collaboratorId: string) {
+    return this.work((service, actor) =>
+      service.getCollaborator(actor, collaboratorId),
+    );
+  }
+  createCollaborator(raw: unknown) {
+    return this.work((service, actor) =>
+      service.createCollaborator(actor, raw),
+    );
+  }
+  updateCollaborator(collaboratorId: string, raw: unknown) {
+    return this.work((service, actor) =>
+      service.updateCollaborator(actor, collaboratorId, raw),
+    );
+  }
+  revokeCollaborator(collaboratorId: string) {
+    return this.work((service, actor) =>
+      service.revokeCollaborator(actor, collaboratorId),
+    );
+  }
+  listCollaboratorInvocations(raw: unknown = {}) {
+    return this.work((service, actor) =>
+      service.listCollaboratorInvocations(actor, raw),
+    );
+  }
+  cancelCollaboratorInvocation(invocationId: string) {
+    return this.work((_service, actor) => {
+      if (!this.options.collaboratorInvoker)
+        throw new DomainError("invalid", "当前宿主尚未启用协作者主动调用。");
+      return this.options.collaboratorInvoker.cancelInvocation(
+        actor,
+        invocationId,
+      );
+    });
+  }
+  listApiTokens(raw: unknown = {}) {
+    return this.work((service, actor) => service.listApiTokens(actor, raw));
+  }
+  createApiToken(raw: unknown) {
+    return this.work((service, actor) => service.createApiToken(actor, raw));
+  }
+  revokeApiToken(tokenId: string) {
+    return this.work((service, actor) => service.revokeApiToken(actor, tokenId));
+  }
+  deliverPlatformTask(raw: unknown) {
+    return this.work((service, actor) => service.deliverTask(actor, raw));
   }
   ensurePlatformSpaces() {
     return this.work((service, actor) => service.ensurePersonalSpaces(actor));
@@ -2522,6 +2661,7 @@ export class ApplicationSession {
       this.access,
       () => this.active(),
       (actor) => operation(domain, actor),
+      this.authContext?.collaborator,
     );
   }
   private async documentOriginal(
@@ -3382,6 +3522,69 @@ export class ApplicationSession {
    */
   async platformMessage(raw: unknown) {
     const runtime = this.runtime();
+    const bearerSimpleSchema = z
+      .object({
+        commandId: identifier.optional(),
+        body: z.string().trim().min(1).max(30_000),
+        projectId: identifier.optional(),
+        conversationId: identifier.optional(),
+        targetActantId: identifier.optional(),
+      })
+      .strict();
+    if (this.authContext?.collaborator) {
+      const collab = this.authContext.collaborator;
+      if (raw && typeof raw === "object" && !("operation" in raw)) {
+        const simple = bearerSimpleSchema.parse(raw);
+        if (simple.conversationId && simple.conversationId !== collab.conversationId)
+          throw new DomainError("forbidden", "协作者只能发送到自己的专属对话。");
+        const convs = await this.work((service, actor) =>
+          service.listAccessibleConversations(actor, { limit: 1 }),
+        );
+        const dialogueProjectId = simple.projectId ?? convs[0]?.projectId;
+        if (!dialogueProjectId)
+          throw new DomainError("not_found", "协作者专属对话不可用。");
+        raw = {
+          commandId: simple.commandId ?? randomUUID(),
+          operation: {
+            type: "record-input",
+            projectId: dialogueProjectId,
+            conversationId: collab.conversationId,
+            targetActantId: simple.targetActantId ?? morphzAgentAccess.actantId,
+            artifactId: null,
+            artifactRevision: null,
+            selection: "",
+            body: simple.body,
+          },
+        };
+      }
+    } else if (
+      this.authContext?.authMode === "bearer" &&
+      raw &&
+      typeof raw === "object" &&
+      !("operation" in raw)
+    ) {
+      const simple = bearerSimpleSchema.parse(raw);
+      let projectId = simple.projectId;
+      let conversationId = simple.conversationId;
+      if (!projectId || !conversationId) {
+        const spaces = await this.ensurePlatformSpaces();
+        projectId = projectId ?? spaces.dialogueId;
+        conversationId = conversationId ?? projectId;
+      }
+      raw = {
+        commandId: simple.commandId ?? randomUUID(),
+        operation: {
+          type: "record-input",
+          projectId,
+          conversationId,
+          targetActantId: simple.targetActantId ?? morphzAgentAccess.actantId,
+          artifactId: null,
+          artifactRevision: null,
+          selection: "",
+          body: simple.body,
+        },
+      };
+    }
     // Snapshot only the new reference; old carriers retain their original
     // optional-field and quote budgets. No accessor may supply the new slot.
     guardCognitiveAppInputCommand(raw);
@@ -3575,12 +3778,42 @@ export class ApplicationSession {
             harness: cognitiveTarget.definition.harness,
           }
         : op.application &&
-            !(
-              (op.application.id === monitorApplication.id &&
-                op.application.version === monitorApplication.version) ||
-              (op.application.id === cognitionApplication.id &&
-                op.application.version === cognitionApplication.version)
-            )
+            op.application.id === collaboratorsApplication.id &&
+            op.application.version === collaboratorsApplication.version
+          ? await (async () => {
+              if (!op.application!.collaboratorId) return undefined;
+              const collab = await this.work((service, actor) =>
+                service.getCollaborator(actor, op.application!.collaboratorId!),
+              );
+              if (collab.status !== "active")
+                throw new DomainError(
+                  "invalid",
+                  "关联的协作者已停用，请先移除关联后再发送；草稿已保留。",
+                );
+              return {
+                instanceId: "morphz_collaborators",
+                id: collaboratorsApplication.id,
+                version: collaboratorsApplication.version,
+                harness: collaboratorsApplication.harness,
+                collaborator: {
+                  id: collab.id,
+                  name: collab.name,
+                  kind: collab.kind,
+                  ...(collab.role ? { role: collab.role } : {}),
+                  ...(collab.outboundDriver
+                    ? { outboundDriver: collab.outboundDriver }
+                    : {}),
+                  outboundEnabled: collab.outboundEnabled,
+                },
+              };
+            })()
+          : op.application &&
+              !(
+                (op.application.id === monitorApplication.id &&
+                  op.application.version === monitorApplication.version) ||
+                (op.application.id === cognitionApplication.id &&
+                  op.application.version === cognitionApplication.version)
+              )
           ? await this.document(async (domain, actor) => {
               const manifest = [
                 objectsApplication,
@@ -6410,6 +6643,64 @@ export function invokeApplication(
       return session.closePlatformAppView(params);
     case "spaces.ensure":
       return session.ensurePlatformSpaces();
+    case "platform.whoami":
+      return session.whoami();
+    case "collaborators.list":
+      return session.listCollaborators(params ?? {});
+    case "collaborators.create":
+      return session.createCollaborator(params);
+    case "collaborators.update": {
+      const { collaboratorId, ...patch } = z
+        .object({ collaboratorId: identifier })
+        .passthrough()
+        .parse(params);
+      return session.updateCollaborator(collaboratorId, patch);
+    }
+    case "collaborators.revoke": {
+      const { collaboratorId } = z
+        .object({ collaboratorId: identifier })
+        .strict()
+        .parse(params);
+      return session.revokeCollaborator(collaboratorId);
+    }
+    case "collaborators.invocations.list": {
+      const parsed = z
+        .object({
+          collaboratorId: identifier.optional(),
+          status: z
+            .enum(["running", "completed", "failed", "cancelled"])
+            .optional(),
+          limit: z.number().int().min(1).max(100).optional(),
+          after: z
+            .object({
+              createdAt: z.string(),
+              invocationId: identifier,
+            })
+            .strict()
+            .optional(),
+        })
+        .strict()
+        .parse(params ?? {});
+      return session.listCollaboratorInvocations(parsed);
+    }
+    case "collaborators.invocations.cancel": {
+      const { invocationId } = z
+        .object({ invocationId: identifier })
+        .strict()
+        .parse(params);
+      return session.cancelCollaboratorInvocation(invocationId);
+    }
+    case "api-tokens.list":
+      return session.listApiTokens(params ?? {});
+    case "api-tokens.create":
+      return session.createApiToken(params);
+    case "api-tokens.revoke": {
+      const { tokenId } = z
+        .object({ tokenId: identifier })
+        .strict()
+        .parse(params);
+      return session.revokeApiToken(tokenId);
+    }
     case "projects.list":
       return session.listPlatformProjects(params);
     case "projects.get":
@@ -6468,6 +6759,8 @@ export function invokeApplication(
       return session.respondPlatformTask(params);
     case "tasks.comment":
       return session.commentPlatformTask(params);
+    case "tasks.deliver":
+      return session.deliverPlatformTask(params);
     case "tasks.review":
       return session.reviewPlatformTask(params);
     case "tasks.responses":

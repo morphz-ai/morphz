@@ -420,6 +420,9 @@ export function useComposerExecutionFiles(
   }
   if (nativeFiles && desktopScope && generation) {
     fileDrop.acceptsDirectories = true;
+    if (nativeFiles.isTransientFile) {
+      fileDrop.isTransientLocalFile = nativeFiles.isTransientFile;
+    }
     fileDrop.addLocal = async (files) => {
       const selected = await nativeFiles.stage(desktopScope, generation, files);
       const references = executionFilesSchema.parse(

@@ -36,6 +36,31 @@ export type BrowserStateFrame = {
   pageId: string | null;
   value: BrowserView | null;
 };
+export type LocalAgentToolId =
+  | "codex"
+  | "claude-code"
+  | "cursor"
+  | "antigravity"
+  | "claude-desktop"
+  | "gemini-cli";
+
+export type LocalAgentToolInfo = {
+  id: LocalAgentToolId;
+  name: string;
+  kind: "agent" | "human";
+  defaultRole: string;
+  description: string;
+  installed: boolean;
+  configured: boolean;
+  configuredTokenPrefix: string | null;
+  configPath: string;
+  method: "cli" | "json";
+  outboundDriver: import("../../../packages/core/src/collaborators.js").CollaboratorOutboundDriver | null;
+  outboundSupported: boolean;
+  outboundCapabilityLabel: "双向协作" | "仅可连入";
+  outboundNote: string;
+};
+
 declare global {
   interface Window {
     morphzDesktop?: {
@@ -127,6 +152,21 @@ declare global {
           pictures: { mime: "image/png"; data: string }[];
         }): Promise<{ status: "saved" | "cancelled"; count: number }>;
       };
+      collaborators?: {
+        discoverTools(): Promise<LocalAgentToolInfo[]>;
+        connectTool(request: {
+          toolId: LocalAgentToolId;
+          token: string;
+          serverUrl?: string;
+        }): Promise<{
+          toolId: LocalAgentToolId;
+          configPath: string;
+          method: "cli" | "file";
+        }>;
+        disconnectTool(request: {
+          toolId: LocalAgentToolId;
+        }): Promise<{ toolId: LocalAgentToolId; configPath: string }>;
+      };
       appearance?: {
         setMode(
           mode: "system" | "light" | "dark",
@@ -141,6 +181,7 @@ declare global {
       ): Promise<FileLinkAction | null>;
       openLocalFile?(path: string, reveal?: boolean): Promise<{ action: "opened" | "revealed" }>;
       composerFiles?: {
+        isTransientFile?(file: File): boolean;
         stage(
           scope: { projectId: string; conversationId: string },
           generation: string,

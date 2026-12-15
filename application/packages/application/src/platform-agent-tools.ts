@@ -66,6 +66,18 @@ import {
 import { liveScriptDraftSchema } from "../../script-studio/src/store.js";
 import { scriptCandidatePageSchema } from "../../core/src/script-editor.js";
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { isAbsolute, resolve, sep } from "node:path";
+import type {
+  CollaboratorInvocationPermissionMode,
+  CollaboratorToolRequest,
+} from "../../core/src/collaborators.js";
+import type { SessionPermissionsSnapshot } from "../../core/src/session-permissions.js";
+import {
+  driverDisplayName,
+  toInvocationView,
+  type CollaboratorInvoker,
+} from "./collaborator-invoker.js";
 import { scriptWorkflowReviewBatchSchema } from "../../core/src/script-tool.js";
 import { searchContent } from "./content-search-service.js";
 import {
@@ -74,6 +86,7 @@ import {
   terminalApplication,
   monitorApplication,
   cognitionApplication,
+  collaboratorsApplication,
   readerApplication,
   readerViewStateSchema,
   scriptStudioApplication,
@@ -189,6 +202,12 @@ export type PlatformAgentDomain = {
   };
   reader?: ReaderService;
   readerOcr?: ReaderOcr;
+  collaboratorInvoker?: CollaboratorInvoker;
+  readSessionPermissions?: (
+    access: AccessContext,
+    projectId: string,
+    conversationId: string,
+  ) => Promise<SessionPermissionsSnapshot>;
 };
 
 /** The same domain commands used by Clients. The Runtime proves the original
@@ -217,6 +236,10 @@ export class PlatformAgentTools {
 
   get supportsReaderOcr() {
     return !!this.domain.reader && !!this.domain.readerOcr;
+  }
+
+  get supportsCollaborators() {
+    return !!this.domain.collaboratorInvoker;
   }
 
   /** Current metadata is separate from the immutable submitted input. Resolve
@@ -824,6 +847,7 @@ export class PlatformAgentTools {
           terminalApplication,
           monitorApplication,
           cognitionApplication,
+          collaboratorsApplication,
           readerApplication,
           scriptStudioApplication,
           writingApplication,
@@ -2560,16 +2584,28 @@ export class PlatformAgentTools {
         const originThreadId = validId(route.thread_id)
           ? route.thread_id
           : null;
+        let resolvedAssigneeId =
+          request.assignee === "agent"
+            ? identity.agentActantId
+            : identity.humanActantId;
+        if (request.assigneeCollaboratorId) {
+          if (Boolean(identity.collaborator) || identity.principalId.startsWith("collab_"))
+            throw new DomainError("forbidden", "外部协作者不能将事项指派给其他协作者。");
+          const collab = await content.platform.getCollaborator(
+            actor,
+            request.assigneeCollaboratorId,
+          );
+          if (collab.status !== "active" || collab.revoked_at !== null)
+            throw new DomainError("conflict", "目标协作者未启用，无法指派事项。");
+          resolvedAssigneeId = collab.actant_id;
+        }
         await work.createTask(actor, {
           commandId: this.commandId(route),
           taskId,
           projectId: targetProjectId,
           title: request.title,
           description: request.description,
-          assigneeId:
-            request.assignee === "agent"
-              ? identity.agentActantId
-              : identity.humanActantId,
+          assigneeId: resolvedAssigneeId,
           ...(request.dueDate !== undefined
             ? { dueDate: normalizeDue(request.dueDate) }
             : {}),
@@ -2658,14 +2694,37 @@ export class PlatformAgentTools {
                       : normalizeTimestamp(request.snoozeUntil),
                 }
               : {}),
-            ...(request.assignee !== undefined
+            ...(request.assigneeCollaboratorId !== undefined
               ? {
-                  assigneeId:
-                    request.assignee === "agent"
-                      ? identity.agentActantId
-                      : identity.humanActantId,
+                  assigneeId: await (async () => {
+                    if (
+                      Boolean(identity.collaborator) ||
+                      identity.principalId.startsWith("collab_")
+                    )
+                      throw new DomainError(
+                        "forbidden",
+                        "外部协作者不能将事项指派给其他协作者。",
+                      );
+                    const collab = await content.platform.getCollaborator(
+                      actor,
+                      request.assigneeCollaboratorId!,
+                    );
+                    if (collab.status !== "active" || collab.revoked_at !== null)
+                      throw new DomainError(
+                        "conflict",
+                        "目标协作者未启用，无法指派事项。",
+                      );
+                    return collab.actant_id;
+                  })(),
                 }
-              : {}),
+              : request.assignee !== undefined
+                ? {
+                    assigneeId:
+                      request.assignee === "agent"
+                        ? identity.agentActantId
+                        : identity.humanActantId,
+                  }
+                : {}),
             ...(request.assignment !== undefined
               ? { assignment: request.assignment }
               : {}),
@@ -3570,6 +3629,281 @@ export class PlatformAgentTools {
         projectId: destinationId,
         catalogRevision: args.revision + 1,
         receipt: { commandId, entityId: contentId },
+      };
+    }
+    if (args.action === "collaborators") {
+      if (Boolean(identity.collaborator) || identity.principalId.startsWith("collab_"))
+        throw new DomainError("forbidden", "外部协作者无权查看或调用其他协作者。");
+      const invoker = this.domain.collaboratorInvoker;
+      if (!invoker)
+        throw new DomainError("invalid", "当前宿主尚未启用协作者主动调用能力。");
+      const request = args.collaborators as CollaboratorToolRequest | undefined;
+      if (!request) throw new DomainError("invalid", "需要协作者操作参数。");
+
+      const resolveCollaborator = async (selector: {
+        collaboratorId?: string;
+        collaboratorName?: string;
+      }) => {
+        if (selector.collaboratorId) {
+          return content.platform.getCollaborator(actor, selector.collaboratorId);
+        }
+        if (selector.collaboratorName) {
+          const query = selector.collaboratorName.trim().toLocaleLowerCase();
+          const all = await content.platform.listCollaborators(actor, {
+            status: "active",
+            limit: 100,
+          });
+          const matches = all.filter(
+            (c) => c.name.trim().toLocaleLowerCase() === query,
+          );
+          if (matches.length === 0)
+            throw new DomainError(
+              "not_found",
+              `未找到名为「${selector.collaboratorName}」的活跃协作者。`,
+            );
+          if (matches.length > 1)
+            throw new DomainError(
+              "conflict",
+              `存在多个名为「${selector.collaboratorName}」的协作者，请改用 collaboratorId 指定。`,
+            );
+          return matches[0]!;
+        }
+        throw new DomainError(
+          "invalid",
+          "请提供 collaboratorId 或 collaboratorName。",
+        );
+      };
+
+      if (request.action === "list") {
+        const rows = await content.platform.listCollaborators(actor, {
+          ...(request.status === "all" ? {} : { status: request.status }),
+          limit: request.limit,
+        });
+        return {
+          ok: true,
+          collaborators: rows.map((row) => {
+            const avail = invoker.driverAvailability(row.outbound_driver);
+            return {
+              id: row.collaborator_id,
+              name: row.name,
+              kind: row.kind,
+              role: row.role,
+              status: row.status,
+              outboundDriver: row.outbound_driver,
+              outboundDriverLabel: row.outbound_driver
+                ? driverDisplayName(row.outbound_driver)
+                : null,
+              outboundEnabled: row.outbound_enabled,
+              outboundAvailable:
+                row.status === "active" && row.outbound_enabled && avail.available,
+              outboundReason: !row.outbound_enabled
+                ? "已在设置中关闭主动调用"
+                : avail.reason,
+              outboundPermissionPolicy: row.outbound_permission_policy,
+              outboundAllowBackground: row.outbound_allow_background,
+              outboundDefaultCwd: row.outbound_default_cwd,
+              conversationId: row.conversation_id,
+            };
+          }),
+        };
+      }
+
+      if (request.action === "invocations") {
+        const target =
+          request.collaboratorId || request.collaboratorName
+            ? await resolveCollaborator(request)
+            : null;
+        const rows = await content.platform.listCollaboratorInvocations(actor, {
+          ...(target ? { collaboratorId: target.collaborator_id } : {}),
+          ...(request.status ? { status: request.status } : {}),
+          limit: request.limit,
+          ...(request.after ? { after: request.after } : {}),
+        });
+        const items = rows.map(toInvocationView);
+        return {
+          ok: true,
+          hasMore: rows.length === request.limit,
+          invocations: items,
+          nextCursor:
+            rows.length === request.limit && items.length
+              ? {
+                  createdAt: items.at(-1)!.createdAt,
+                  invocationId: items.at(-1)!.id,
+                }
+              : null,
+        };
+      }
+
+      if (request.action === "wait") {
+        const result = await invoker.waitInvocation(
+          actor,
+          request.invocationId,
+          request.waitSeconds,
+        );
+        return { ok: true, invocation: result };
+      }
+
+      if (request.action === "cancel") {
+        const result = await invoker.cancelInvocation(actor, request.invocationId);
+        return { ok: true, invocation: result };
+      }
+
+      // action === "invoke"
+      const collaborator = await resolveCollaborator(request);
+      if (collaborator.status !== "active" || collaborator.revoked_at !== null)
+        throw new DomainError(
+          "forbidden",
+          `${collaborator.name} 已暂停或已撤销，不能发起调用。`,
+        );
+      if (platformSource === "task-run" && !collaborator.outbound_allow_background)
+        throw new DomainError(
+          "forbidden",
+          "后台自主任务默认不能主动调用外部协作者，请先在协作者设置中开启后台调用权限。",
+        );
+
+      let session: SessionPermissionsSnapshot | null = null;
+      if (this.domain.readSessionPermissions) {
+        try {
+          session = await this.domain.readSessionPermissions(
+            {
+              principalId: identity.principalId,
+              actantId: identity.humanActantId,
+            },
+            projectId,
+            scope.conversationId ?? projectId,
+          );
+        } catch {
+          session = null;
+        }
+      }
+
+      const rankOf = (mode: CollaboratorInvocationPermissionMode) =>
+        mode === "readonly" ? 0 : mode === "workspace-write" ? 1 : 2;
+      const modeOfRank = (rank: number): CollaboratorInvocationPermissionMode =>
+        rank <= 0 ? "readonly" : rank === 1 ? "workspace-write" : "full-access";
+
+      const morphzCeiling: CollaboratorInvocationPermissionMode = !session
+        ? "readonly"
+        : session.sandboxMode === "danger-full-access"
+          ? "full-access"
+          : "workspace-write";
+      const partnerCap: CollaboratorInvocationPermissionMode =
+        collaborator.outbound_permission_policy === "readonly"
+          ? "readonly"
+          : collaborator.outbound_permission_policy === "workspace-write"
+            ? "workspace-write"
+            : "full-access";
+      const effectiveCeilingRank = Math.min(
+        rankOf(morphzCeiling),
+        rankOf(partnerCap),
+      );
+
+      let permissionMode: CollaboratorInvocationPermissionMode;
+      if (request.permissionMode === "inherit") {
+        permissionMode = modeOfRank(effectiveCeilingRank);
+      } else {
+        const requestedRank = rankOf(request.permissionMode);
+        if (requestedRank > effectiveCeilingRank)
+          throw new DomainError(
+            "forbidden",
+            `请求的权限 ${request.permissionMode} 超出当前会话或协作者允许上限（${modeOfRank(effectiveCeilingRank)}）。`,
+          );
+        permissionMode = request.permissionMode;
+      }
+
+      const accessContext = {
+        principalId: identity.principalId,
+        actantId: identity.humanActantId,
+      };
+      const directoryGrants =
+        this.domain.localFiles?.directories(
+          projectId,
+          scope.conversationId,
+          accessContext,
+        ) ?? [];
+      const candidateRoots = [
+        ...(session?.workspace.ready && session.workspace.workspaceRoot
+          ? [session.workspace.workspaceRoot]
+          : []),
+        ...directoryGrants.map((g) => g.path),
+      ];
+      const allowedRoots: string[] = [];
+      for (const root of candidateRoots) {
+        try {
+          const canonical = realpathSync(resolve(root));
+          if (!allowedRoots.includes(canonical)) allowedRoots.push(canonical);
+        } catch {
+          // Ignore nonexistent roots.
+        }
+      }
+
+      const isInsideAllowed = (targetRealPath: string) =>
+        allowedRoots.some(
+          (root) =>
+            targetRealPath === root || targetRealPath.startsWith(root + sep),
+        );
+
+      const validateWorkingDir = (rawDir: string, label: string): string => {
+        if (!isAbsolute(rawDir))
+          throw new DomainError("invalid", `${label}必须是绝对路径。`);
+        let canonical: string;
+        try {
+          canonical = realpathSync(resolve(rawDir));
+        } catch {
+          throw new DomainError("invalid", `${label}不存在或无法访问：${rawDir}`);
+        }
+        if (!isInsideAllowed(canonical))
+          throw new DomainError(
+            "forbidden",
+            `${label}不在 Morphz 已授权的工作区或本地目录范围内：${rawDir}`,
+          );
+        return canonical;
+      };
+
+      let cwd: string;
+      if (request.workingDirectory) {
+        cwd = validateWorkingDir(request.workingDirectory, "指定的工作目录");
+      } else if (collaborator.outbound_default_cwd) {
+        cwd = validateWorkingDir(
+          collaborator.outbound_default_cwd,
+          "协作者默认工作目录",
+        );
+      } else if (allowedRoots.length > 0) {
+        cwd = allowedRoots[0]!;
+      } else {
+        throw new DomainError(
+          "invalid",
+          "当前会话没有已授权的本地工作目录；请先授权目录或显式指定已授权的 workingDirectory。",
+        );
+      }
+
+      const extraDirs = allowedRoots.filter((root) => root !== cwd);
+      let effectivePrompt = request.prompt;
+      if (request.taskId) {
+        const task = await work.taskVersion(actor, { taskId: request.taskId });
+        effectivePrompt = `[Morphz 关联事项 ID: ${task.taskId}（${task.title}），可通过 morphz MCP 工具查看详情或提交交付]\n\n${request.prompt}`;
+      }
+
+      const result = await invoker.startInvocation(actor, collaborator, {
+        prompt: effectivePrompt,
+        storedPrompt: request.prompt,
+        cwd,
+        extraDirs,
+        permissionMode,
+        taskId: request.taskId ?? null,
+        initiatedByInputId: inputId ?? null,
+        resumeSessionId: request.resumeSessionId ?? null,
+        waitSeconds: request.waitSeconds,
+      });
+
+      return {
+        ok: true,
+        invocation: result,
+        ...(result.status === "running"
+          ? {
+              note: "调用仍在后台运行中；可调用 collaborators.wait(invocationId) 继续等待完成，或通过 collaborators.cancel 取消。",
+            }
+          : {}),
       };
     }
     throw new DomainError(

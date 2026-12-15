@@ -7,6 +7,7 @@ import {
   readFileSync,
   writeFileSync,
   renameSync,
+  unlinkSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -15,6 +16,7 @@ import {
   Application,
   applicationFailure,
 } from "../../packages/application/src/application.js";
+import { createAppServer } from "../service/src/http.js";
 import { LocalApplicationConnection } from "../../packages/application/src/local-connection.js";
 import { privateHostFailureReporter } from "../../packages/application/src/host-diagnostics.js";
 import { WorkspaceStore } from "../../packages/application/src/store.js";
@@ -40,6 +42,7 @@ import {
   prepareLocalHostTools,
 } from "../../packages/application/src/host-tools-ipc.js";
 import { runtimeAgentTools } from "../../packages/application/src/agent-tools.js";
+import { CollaboratorInvoker } from "../../packages/application/src/collaborator-invoker.js";
 import { LocalRuntimeConnection } from "../../packages/application/src/runtime-connection.js";
 import {
   ReaderOcr,
@@ -128,6 +131,21 @@ export async function openEmbeddedApplication(
   let tools: Awaited<ReturnType<typeof listenLocalHostTools>> | undefined;
   let domains:
     Awaited<ReturnType<typeof openApplicationDomainsHost>> | undefined;
+  let localApiServer: ReturnType<typeof createAppServer> | undefined;
+  let localApiUrl: string | null = null;
+  let collaboratorInvoker: CollaboratorInvoker | undefined;
+  const localApiFile = join(directory, "local-api.json");
+  const removeOwnedLocalApiFile = () => {
+    try {
+      if (!existsSync(localApiFile)) return;
+      const saved = JSON.parse(readFileSync(localApiFile, "utf8")) as {
+        pid?: unknown;
+      };
+      if (saved.pid === process.pid) unlinkSync(localApiFile);
+    } catch {
+      // Ignore cleanup errors on shutdown.
+    }
+  };
   try {
     const identity = await loadIdentity(store, directory);
     const config = loadRuntimeConfig(directory);
@@ -151,6 +169,10 @@ export async function openEmbeddedApplication(
       channels: {
         resourcesPath: (process as { resourcesPath?: string }).resourcesPath,
       },
+    });
+    await domains.content.platform.failOrphanedRunningInvocations();
+    collaboratorInvoker = new CollaboratorInvoker({
+      platform: domains.content.platform,
     });
     const browser = new BrowserBroker(
       store,
@@ -183,6 +205,7 @@ export async function openEmbeddedApplication(
       webSearch: domains.webSearch,
       channels: domains.channels,
       platformTaskRuns: domains.taskRuns(runtime),
+      collaboratorInvoker,
     });
     const authentication = authenticationFile(profile, store.identity());
     let cookie = authentication.read();
@@ -204,6 +227,36 @@ export async function openEmbeddedApplication(
       cookie,
       reportFailure,
     );
+    localApiServer = createAppServer(store, {
+      port: 0,
+      webRoot: "",
+      application,
+      identity,
+      bearerOnly: true,
+    });
+    await new Promise<void>((resolveListen, rejectListen) => {
+      localApiServer!.once("error", rejectListen);
+      localApiServer!.listen(0, "127.0.0.1", () => {
+        localApiServer!.off("error", rejectListen);
+        resolveListen();
+      });
+    });
+    const localAddress = localApiServer.address();
+    if (!localAddress || typeof localAddress === "string") {
+      throw new Error("无法获取本地 API 网关监听端口。");
+    }
+    localApiUrl = `http://127.0.0.1:${localAddress.port}`;
+    const localApiTemp = `${localApiFile}.${randomUUID()}`;
+    writeFileSync(
+      localApiTemp,
+      JSON.stringify({
+        url: localApiUrl,
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+      }),
+      { mode: 0o600, flag: "wx" },
+    );
+    renameSync(localApiTemp, localApiFile);
     let manifest = config
       ? prepareLocalHostTools(
           directory,
@@ -231,6 +284,7 @@ export async function openEmbeddedApplication(
             readerOcr: readerOcr,
             bookmarkDomain: bookmarkAgent,
             webSearch: domains.webSearch.service,
+            collaboratorInvoker,
           },
         ),
       );
@@ -281,6 +335,7 @@ export async function openEmbeddedApplication(
                   readerOcr: readerOcr,
                   bookmarkDomain: candidateBookmarks,
                   webSearch: domains!.webSearch.service,
+                  collaboratorInvoker,
                 },
               ),
             );
@@ -326,6 +381,7 @@ export async function openEmbeddedApplication(
         actantId: string;
       }) => runtime?.localFileExecutionNode(access),
       localRuntimeUrl: () => runtime?.runtimeEndpointUrl() ?? null,
+      localApiUrl: () => localApiUrl,
       createLocalEdgePairingCode: (
         access: { principalId: string; actantId: string },
         expiresInSeconds?: number,
@@ -349,8 +405,18 @@ export async function openEmbeddedApplication(
         return (stopping ??= (async () => {
           store.browserControlJournal().tasks.stop();
           connection.close();
+          if (localApiServer) {
+            const closingServer = localApiServer;
+            localApiServer = undefined;
+            closingServer.closeStreams();
+            await new Promise<void>((resolveClose) =>
+              closingServer.close(() => resolveClose()),
+            );
+            removeOwnedLocalApiFile();
+          }
           readerOcr.close();
           application.speechStreams.close();
+          collaboratorInvoker?.dispose();
           await tools?.close();
           await channelRouter?.stop();
           await taskDispatcher?.stop();
@@ -361,7 +427,15 @@ export async function openEmbeddedApplication(
       },
     };
   } catch (error) {
+    if (localApiServer) {
+      localApiServer.closeStreams();
+      await new Promise<void>((resolveClose) =>
+        localApiServer!.close(() => resolveClose()),
+      );
+      removeOwnedLocalApiFile();
+    }
     await tools?.close();
+    collaboratorInvoker?.dispose();
     await runtime?.stop();
     await domains?.close();
     store.close();

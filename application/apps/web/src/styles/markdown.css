@@ -1,3 +1,5 @@
+@import "katex/dist/katex.min.css" layer(base);
+
 @layer components {
   /* =========================================================================
      Markdown Prose, Document Body & Copyable Code Blocks
@@ -306,6 +308,26 @@
   .markdown-table-scroll th {
     font-weight: 600;
     background: var(--studio-control-glass);
+  }
+
+  .markdown-math-display,
+  .katex-display {
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    margin: 0.85em 0;
+    padding: 0.2em 0;
+  }
+
+  .markdown-math-display > .katex-display {
+    margin: 0;
+    padding: 0;
+  }
+
+  .katex {
+    font-size: 1.06em;
+    color: inherit;
+    overflow-wrap: normal;
   }
 
   .markdown-code-block {

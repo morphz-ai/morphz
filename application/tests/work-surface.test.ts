@@ -9,6 +9,7 @@ import {
 } from "../apps/web/src/host/work-surface.js";
 import { initialWorkspace, type Artifact } from "../packages/core/src/model.js";
 import {
+  collaboratorsApplication,
   objectsApplication,
   readerApplication,
   scriptStudioApplication,
@@ -842,4 +843,48 @@ test("dialogue 视图下选中命名通道对话时绑定 dialogueId，切回主
   assert.equal(mainDialogueSurface.dialogueCanvas, true);
   assert.equal(mainDialogueSurface.project?.id, deskId);
   assert.equal(mainDialogueSurface.conversationId, dialogueId);
+});
+
+test("协作应用保持个人悬浮交流面板在用户主对话，并忽略对话视图下残留的协作者会话", () => {
+  const collabConvId = "conv_collab_codex";
+  const collabInstance: ApplicationInstance = {
+    id: "app_collab_1",
+    workspaceId: deskId,
+    applicationId: collaboratorsApplication.id,
+    applicationVersion: collaboratorsApplication.version,
+    revision: 1,
+    state: {},
+    status: "open",
+    createdAt: now,
+    updatedAt: now,
+  };
+  const base = fixture({
+    prefs: preferences({
+      view: "desk",
+      projectId: deskId,
+      projectOpen: false,
+      applications: { [deskId]: collabInstance.id },
+    }),
+  });
+  base.state!.applicationInstances.push(collabInstance);
+
+  const collabSurface = deriveWorkSurface(base);
+  assert.equal(collabSurface.dialogueCanvas, false);
+  assert.equal(collabSurface.applicationWorkspaceOpen, true);
+  assert.equal(collabSurface.project?.id, deskId);
+  assert.equal(collabSurface.conversationProjectId, dialogueId);
+  assert.equal(collabSurface.conversationId, dialogueId);
+
+  // Legacy conv_collab_ entry left in prefs.selectedConversations[dialogueId] must be ignored in dialogue view.
+  const staleDialogueSurface = deriveWorkSurface(
+    fixture({
+      prefs: preferences({
+        view: "dialogue",
+        projectOpen: false,
+        selectedConversations: { [dialogueId]: collabConvId },
+      }),
+    }),
+  );
+  assert.equal(staleDialogueSurface.dialogueCanvas, true);
+  assert.equal(staleDialogueSurface.conversationId, dialogueId);
 });

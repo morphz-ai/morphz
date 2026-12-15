@@ -208,7 +208,7 @@ test("资料首屏零N+1预览、统一命名、置顶、归档撤销、空间�
   expect(Math.abs(badgeBox.width - badgeBox.height)).toBeLessThanOrEqual(2);
   const undoBtn = toast.getByRole("button", { name: "撤销", exact: true });
   expect((await undoBtn.boundingBox())!.height).toBeLessThanOrEqual(28);
-  await expect(toast.locator(".library-undo-progress")).toHaveCSS("animation-duration", "3.2s");
+  await expect(toast.locator(".library-undo-progress")).toHaveCSS("animation-duration", "3s");
   const canvasHeightDuring = (await page.locator(".workspace-canvas").boundingBox())!.height;
   expect(Math.abs(canvasHeightDuring - canvasHeightBefore)).toBeLessThanOrEqual(0.5);
   await undoBtn.click();

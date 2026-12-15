@@ -37,7 +37,7 @@ type ApplicationDomains = Awaited<
   ReturnType<typeof openApplicationDomainsHost>
 >;
 type BrowserDomains = {
-  work: ApplicationDomains["work"];
+  work: Pick<ApplicationDomains["work"], "authority" | "service">;
   content: Pick<
     ApplicationDomains["content"],
     "authority" | "platform" | "objects"

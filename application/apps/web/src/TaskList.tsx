@@ -34,6 +34,7 @@ import { ComposerOptions } from "./ComposerOptions.js";
 import { RunningActivityIcon } from "./RunningActivityIcon.js";
 import { useTaskArrangement } from "./TaskArrangement.js";
 import { TaskInspectorPanel } from "./TaskInspectorPanel.js";
+import { WorkspaceToast } from "./WorkspaceNotice.js";
 import {
   formatDueLabel,
   formatEverySecondsLabel,
@@ -53,6 +54,10 @@ import {
   type TaskListOptions,
 } from "./task-list.js";
 import { useObservedRead } from "./useObservedRead.js";
+import {
+  isBuiltinMorphzAgent,
+  isCollaboratorAssignableToProject,
+} from "./collaborators/collaborator-helpers.js";
 import {
   Badge,
   Button,
@@ -209,11 +214,10 @@ export function TaskList({
     revision: number;
     completed: boolean;
   } | null>(null);
-  const undoButton = useRef<HTMLButtonElement>(null);
   const quickInputRef = useRef<HTMLInputElement>(null);
   const [quickTitle, setQuickTitle] = useState("");
   const [quickFocused, setQuickFocused] = useState(false);
-  const [quickAssignee, setQuickAssignee] = useState<"me" | "agent">("me");
+  const [quickAssignee, setQuickAssignee] = useState<string>("me");
   const [quickSchedule, setQuickSchedule] = useState<string>("");
   const [quickBusy, setQuickBusy] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -254,7 +258,7 @@ export function TaskList({
           .flatMap((group) => group.tasks)
           .filter((task) => {
             if (task.content.runRequested <= 0) return false;
-            if (actors.get(task.content.assigneeId)?.kind !== "agent")
+            if (!isBuiltinMorphzAgent(task.content.assigneeId))
               return false;
             const lr = task.content.latestRun;
             if (!lr) return true;
@@ -417,18 +421,23 @@ export function TaskList({
     (p) => p.id === resolvedQuickProjectId,
   );
   const quickAgentActor = state.actants.find(
-    (a) => a.kind === "agent" && quickProject?.members.includes(a.principalId),
+    (a) => isBuiltinMorphzAgent(a.id) && quickProject?.members.includes(a.principalId),
   );
+  const quickCollaborators = client.collaborators.filter((c) =>
+    isCollaboratorAssignableToProject(c, quickProject),
+  );
+  const isQuickAgentMode = quickAssignee !== "me";
 
   async function createQuickTask() {
     const title = quickTitle.trim();
     if (!title || quickBusy || !resolvedQuickProjectId || !client.online) return;
     setQuickBusy(true);
     setError("");
-    const targetAssigneeId =
-      quickAssignee === "agent" && quickAgentActor
-        ? quickAgentActor.id
-        : client.boot!.actantId;
+    const targetAssigneeId = !isQuickAgentMode
+      ? client.boot!.actantId
+      : quickCollaborators.some((c) => c.actantId === quickAssignee)
+        ? quickAssignee
+        : (quickAgentActor?.id ?? client.boot!.actantId);
     try {
       await client.execute({
         type: "create-artifact",
@@ -656,10 +665,11 @@ export function TaskList({
     const readyForReview = !ended && task.delivery === "ready" && !own;
     const humanDecision =
       !ended && isTaskNeedsDecision(a, client.boot!.principalId, actors);
-    const activeAgentRunning = !own && progress.state === "active";
+    const isBuiltinAgent = isBuiltinMorphzAgent(task.assigneeId);
+    const activeAgentRunning = isBuiltinAgent && progress.state === "active";
     const isLiveRow =
       !ended &&
-      !own &&
+      isBuiltinAgent &&
       (progress.state === "active" ||
         progress.label === "正在确认执行安排" ||
         progress.label === "已排队");
@@ -829,7 +839,7 @@ export function TaskList({
 
         {!ended && (
           <div className="task-row-quick-actions">
-            {!own &&
+            {isBuiltinAgent &&
             !readyForReview &&
             progress.state !== "active" &&
             progress.state !== "waiting" &&
@@ -998,37 +1008,24 @@ export function TaskList({
           )}
 
           {undo && (
-            <div className="task-completion-feedback" role="status">
-              <span>
-                {undo.completed ? "已完成" : "已重新打开"}：{undo.title}
-              </span>
-              <Button
-                variant="secondary"
-                size="xs"
-                ref={undoButton}
-                disabled={busy || !client.online}
-                title="撤销事项状态，不会撤回已产生的后续执行或结果"
-                onClick={() =>
+            <WorkspaceToast
+              position="fixed"
+              message={`${undo.completed ? "已完成" : "已重新打开"}：${undo.title}`}
+              busy={busy}
+              action={{
+                label: "撤销",
+                disabled: busy || !client.online,
+                title: "撤销事项状态，不会撤回已产生的后续执行或结果",
+                onClick: () =>
                   void complete(
                     undo.id,
                     undo.revision,
                     !undo.completed,
                     undo.title,
-                  )
-                }
-              >
-                撤销
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className="icon-button"
-                aria-label="关闭完成提示"
-                onClick={() => setUndo(null)}
-              >
-                <X />
-              </Button>
-            </div>
+                  ),
+              }}
+              onDismiss={() => setUndo(null)}
+            />
           )}
 
           {quickProjects.length > 0 && (
@@ -1057,7 +1054,7 @@ export function TaskList({
                   className="task-quick-compose-input"
                   aria-label="快速新建事项标题"
                   placeholder={
-                    quickAssignee === "agent"
+                    isQuickAgentMode
                       ? "新建事项，指派给智能体…"
                       : "新建我的事项…"
                   }
@@ -1092,18 +1089,25 @@ export function TaskList({
                     <User aria-hidden="true" />
                     <span>我</span>
                   </Button>
-                  {quickAgentActor && (
+                  {(quickAgentActor || quickCollaborators.length > 0) && (
                     <Button
                       variant="ghost"
                       size="xs"
                       type="button"
                       className={
-                        quickAssignee === "agent"
-                          ? activeSegmentClass
-                          : undefined
+                        isQuickAgentMode ? activeSegmentClass : undefined
                       }
-                      aria-pressed={quickAssignee === "agent"}
-                      onClick={() => setQuickAssignee("agent")}
+                      aria-pressed={isQuickAgentMode}
+                      onClick={() => {
+                        setQuickFocused(true);
+                        if (!isQuickAgentMode) {
+                          setQuickAssignee(
+                            quickAgentActor
+                              ? "agent"
+                              : quickCollaborators[0]!.actantId,
+                          );
+                        }
+                      }}
                     >
                       <Bot aria-hidden="true" />
                       <span>智能体</span>
@@ -1153,6 +1157,38 @@ export function TaskList({
                       <span>明天</span>
                     </Button>
                   </div>
+
+                  {isQuickAgentMode && quickCollaborators.length > 0 && (
+                    <span className="task-compose-project-wrap">
+                      <Select
+                        unstyled
+                        aria-label="选择执行智能体"
+                        className="task-compose-project"
+                        value={
+                          quickCollaborators.some(
+                            (c) => c.actantId === quickAssignee,
+                          )
+                            ? quickAssignee
+                            : "agent"
+                        }
+                        disabled={quickBusy || !client.online}
+                        onChange={(e) => setQuickAssignee(e.target.value)}
+                      >
+                        {quickAgentActor && (
+                          <option value="agent">{quickAgentActor.name}</option>
+                        )}
+                        {quickCollaborators.map((c) => (
+                          <option key={c.id} value={c.actantId}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </Select>
+                      <ChevronDown
+                        className="task-compose-project-chevron"
+                        aria-hidden="true"
+                      />
+                    </span>
+                  )}
 
                   {!lockedProjectId && !options.projectId && quickProjects.length > 1 && (
                     <span className="task-compose-project-wrap">

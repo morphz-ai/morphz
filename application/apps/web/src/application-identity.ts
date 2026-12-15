@@ -52,6 +52,13 @@ export const applicationIdentities = {
     foreground: ["#ffffff", "#eef5ff"],
     symbol: ["#436be0", "#6ee8ff"],
   },
+  collaborators: {
+    id: "morphz.collaborators",
+    view: "collaborators",
+    field: ["#df6b9e", "#ad3d78"],
+    foreground: ["#ffffff", "#eef5ff"],
+    symbol: ["#b84380", "#ffc2df"],
+  },
   browser: {
     id: "morphz.browser",
     view: "browser",

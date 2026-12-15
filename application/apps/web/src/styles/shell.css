@@ -135,6 +135,7 @@
         .sidebar-nav-label,
         .sidebar-app-count,
         .sidebar-app-controls,
+        .sidebar-running-controls,
         .sidebar-app-children,
         .sidebar-running-close
       ) {
@@ -476,9 +477,15 @@
     }
 
     .app:not(.sidebar-compact)
-      .sidebar-running-item:is(:hover, :focus-within):has(.sidebar-running-close)
+      .sidebar-running-item:is(:hover, :focus-within):has(.sidebar-running-controls)
       .sidebar-running-trigger {
       padding-inline-end: 34px;
+    }
+
+    .app:not(.sidebar-compact)
+      .sidebar-running-item:is(:hover, :focus-within):has(.sidebar-app-chevron):has(.sidebar-running-close)
+      .sidebar-running-trigger {
+      padding-inline-end: 58px;
     }
   }
 
@@ -632,11 +639,45 @@
     opacity: 0.35;
   }
 
-  .sidebar-running-close {
+  .sidebar-running-entry {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .sidebar-running-controls {
     position: absolute;
-    right: 6px;
+    inset-inline-end: 6px;
     top: 50%;
     transform: translateY(-50%);
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+
+  .sidebar-running-controls .sidebar-app-chevron {
+    width: 22px;
+    min-width: 22px;
+    height: 22px;
+    min-height: 22px;
+    padding: 0;
+    border-radius: 6px;
+    color: var(--studio-muted);
+  }
+
+  .sidebar-running-controls .sidebar-app-chevron svg {
+    width: 14px;
+    height: 14px;
+    transition: transform var(--motion-feedback) ease;
+  }
+
+  .sidebar-running-entry[data-expanded="true"] .sidebar-app-chevron svg {
+    transform: rotate(90deg);
+  }
+
+  .sidebar-running-close {
     width: 22px;
     min-width: 22px;
     height: 22px;
@@ -671,13 +712,14 @@
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .app:not(.sidebar-compact) .sidebar-running-close {
+    .app:not(.sidebar-compact) .sidebar-running-controls {
       opacity: 0;
+      transition: opacity var(--motion-feedback) ease;
     }
 
     .app:not(.sidebar-compact)
       .sidebar-running-item:is(:hover, :focus-within)
-      .sidebar-running-close {
+      .sidebar-running-controls {
       opacity: 1;
     }
   }

@@ -61,7 +61,7 @@ export function platformReaderAuthority(request: {
         actor && {
           tenantId: actor.tenantId,
           principalId: actor.principalId,
-          kind: actor.kind,
+          kind: actor.kind === "collaborator" ? "human" : actor.kind,
           inputId: actor.runtimeInputId,
         }
       );

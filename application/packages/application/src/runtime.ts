@@ -1,4 +1,5 @@
 import type { LocalFiles } from "./local-files.js";
+import type { CollaboratorGrant } from "../../platform/src/store.js";
 import {
   DirectoryLeases,
   directoryLeaseSchema,
@@ -1231,12 +1232,18 @@ export class RuntimeBridge {
   ): Promise<SessionTargetFileResult | SessionTargetFileLocation | SessionTargetFileStream> {
     const request = sessionTargetFileReadSchema.parse(raw);
     active();
-    if (
-      this.isTeamWorkspace &&
-      access.principalId !== "morphz-service" &&
-      !this.identity!.allows(access)
-    )
-      throw new DomainError("forbidden", "Runtime 调用身份已撤销。");
+    if (this.isTeamWorkspace && access.principalId !== "morphz-service") {
+      if (access.principalId.startsWith("collab_")) {
+        const collab = await this.collaboratorResolver?.byPrincipal(
+          access.principalId,
+        );
+        if (!collab)
+          throw new DomainError("forbidden", "协作者身份已失效或已撤销。");
+        this.cachedCollaboratorNames.set(collab.principalId, collab.name);
+      } else if (!this.identity!.allows(access)) {
+        throw new DomainError("forbidden", "Runtime 调用身份已撤销。");
+      }
+    }
     if (this.pendingTrustedGatewayUpgrade)
       await this.completeTrustedGatewayUpgrade();
     const route = await this.permissionScope(
@@ -2388,6 +2395,7 @@ export class RuntimeBridge {
   private retainedHarnesses:
     { id: string; version: string; title?: string }[] | null = null;
   private channelInputFormatSupported = false;
+  private collaboratorInputFormatSupported = false;
   private feeds = new Set<ConversationFeed>();
   private discussionReplyListeners = new Map<string, Set<() => void>>();
   private changedDiscussionReplyOwners = new Set<string>();
@@ -3513,7 +3521,9 @@ export class RuntimeBridge {
     const resolvedName =
       access.principalId === "morphz-service"
         ? undefined
-        : this.identity?.resolveHumanPrincipal(access.principalId)?.name?.trim();
+        : access.principalId.startsWith("collab_")
+          ? this.cachedCollaboratorNames.get(access.principalId)?.trim()
+          : this.identity?.resolveHumanPrincipal(access.principalId)?.name?.trim();
     if (resolvedName && /^[\x20-\x7e]{1,200}$/.test(resolvedName)) {
       headers["X-Morphz-Principal-Name"] = resolvedName;
     }
@@ -3536,7 +3546,7 @@ export class RuntimeBridge {
             true,
           );
         if (!this.isTeamWorkspace) {
-          const access =
+          let access: AccessContext | undefined =
             viewer ??
             (runtimePrincipalId
               ? this.runtimePrincipalMatches(
@@ -3546,6 +3556,19 @@ export class RuntimeBridge {
                 ? localAccess
                 : undefined
               : (this.caller.getStore() ?? localAccess));
+          if (!access && runtimePrincipalId?.startsWith("morphz:collab:")) {
+            const collab =
+              await this.collaboratorResolver?.byRuntimePrincipal(
+                runtimePrincipalId,
+              );
+            if (collab) {
+              this.cachedCollaboratorNames.set(collab.principalId, collab.name);
+              access = {
+                principalId: collab.principalId,
+                actantId: collab.actantId,
+              };
+            }
+          }
           if (!access)
             throw new DomainError(
               "forbidden",
@@ -3564,6 +3587,27 @@ export class RuntimeBridge {
         // Only a signed Runtime invocation supplies this identity. Map it back
         // to a current Host Human, never elevate a gateway to the operator plane
         // or reclaim Session membership as a side effect of reading evidence.
+        if (runtimePrincipalId?.startsWith("morphz:collab:") && !viewer) {
+          const collab =
+            await this.collaboratorResolver?.byRuntimePrincipal(
+              runtimePrincipalId,
+            );
+          if (!collab)
+            throw new DomainError(
+              "forbidden",
+              "原始 Runtime 发起身份不可用或已撤销。",
+            );
+          this.cachedCollaboratorNames.set(collab.principalId, collab.name);
+          return this.request(
+            path,
+            "GET",
+            undefined,
+            { principalId: collab.principalId, actantId: collab.actantId },
+            undefined,
+            "json",
+            true,
+          );
+        }
         const access =
           viewer ??
           (runtimePrincipalId
@@ -3573,7 +3617,11 @@ export class RuntimeBridge {
                   runtimePrincipalId,
               )
             : this.caller.getStore());
-        if (!access || !(await this.identity!.allowsShared(access)))
+        if (
+          !access ||
+          (!access.principalId.startsWith("collab_") &&
+            !(await this.identity!.allowsShared(access)))
+        )
           throw new DomainError(
             "forbidden",
             "原始 Runtime 发起身份不可用或已撤销。",
@@ -4498,14 +4546,14 @@ export class RuntimeBridge {
     for (const [projectId, mode] of entries)
       this.setProjectContextMode(projectId, mode);
   }
-  private contextId(projectId: string) {
+  private contextId(projectId: string, forceIsolated = false) {
     const hash = createHash("sha256")
       .update(projectId)
       .digest("hex")
       .slice(0, 24);
     if (this.teamIdentity)
       return `mw-context-${this.config.namespace}-${hash}`;
-    if (this.projectContextModes.get(projectId) === "isolated")
+    if (forceIsolated || this.projectContextModes.get(projectId) === "isolated")
       return `morphz-context-${this.config.namespace}-${hash}`;
     return `mw-context-${this.config.namespace}`;
   }
@@ -4932,6 +4980,24 @@ export class RuntimeBridge {
   private sessionTitleResolver?: (
     targets: ReadonlyArray<{ projectId: string; conversationId?: string }>,
   ) => Promise<Map<string, string>>;
+  private collaboratorResolver?: {
+    byPrincipal: (principalId: string) => Promise<CollaboratorGrant | null>;
+    byConversation: (conversationId: string) => Promise<CollaboratorGrant | null>;
+    byRuntimePrincipal: (
+      runtimePrincipalId: string,
+    ) => Promise<CollaboratorGrant | null>;
+  };
+  private readonly cachedCollaboratorNames = new Map<string, string>();
+  setCollaboratorResolver(resolver?: {
+    byPrincipal: (principalId: string) => Promise<CollaboratorGrant | null>;
+    byConversation: (conversationId: string) => Promise<CollaboratorGrant | null>;
+    byRuntimePrincipal: (
+      runtimePrincipalId: string,
+    ) => Promise<CollaboratorGrant | null>;
+  }) {
+    this.collaboratorResolver = resolver;
+    if (!resolver) this.cachedCollaboratorNames.clear();
+  }
   private readonly syncedSessionTitles = new Map<string, string>();
   private readonly recentHeadHistory = new Map<
     string,
@@ -7747,12 +7813,18 @@ export class RuntimeBridge {
       );
     if (this.pendingTrustedGatewayUpgrade && !useOperatorAdmin)
       await this.completeTrustedGatewayUpgrade();
-    if (
-      this.isTeamWorkspace &&
-      access.principalId !== "morphz-service" &&
-      !this.identity!.allows(access)
-    )
-      throw new DomainError("forbidden", "Runtime 调用身份已撤销。");
+    if (this.isTeamWorkspace && access.principalId !== "morphz-service") {
+      if (access.principalId.startsWith("collab_")) {
+        const collab = await this.collaboratorResolver?.byPrincipal(
+          access.principalId,
+        );
+        if (!collab)
+          throw new DomainError("forbidden", "协作者身份已失效或已撤销。");
+        this.cachedCollaboratorNames.set(collab.principalId, collab.name);
+      } else if (!this.identity!.allows(access)) {
+        throw new DomainError("forbidden", "Runtime 调用身份已撤销。");
+      }
+    }
     const id = /^\/api\/sessions\/([^/?]+)/.exec(path)?.[1],
       session = id ? this.state.sessions[id] : undefined;
     const headers: Record<string, string> = {
@@ -13750,6 +13822,30 @@ export class RuntimeBridge {
     )
       throw new DomainError("invalid", "补充不能指定另一个认知应用原件。");
     const actor = this.actor();
+    let collabGrant: CollaboratorGrant | null = null;
+    if (actor.principalId.startsWith("collab_")) {
+      collabGrant =
+        (await this.collaboratorResolver?.byPrincipal(actor.principalId)) ?? null;
+      if (!collabGrant)
+        throw new DomainError("forbidden", "协作者身份已失效或已撤销。");
+      this.cachedCollaboratorNames.set(collabGrant.principalId, collabGrant.name);
+      if (discussionId(input) !== collabGrant.conversationId)
+        throw new DomainError("forbidden", "协作者只能发送到自己的专属对话。");
+      if (
+        input.directories?.length ||
+        input.localFile ||
+        input.executionFiles?.length ||
+        input.browser ||
+        input.application?.id === "morphz.collaborators" ||
+        newConversation ||
+        initialEvaluation ||
+        "permissionMode" in input
+      )
+        throw new DomainError(
+          "forbidden",
+          "外部协作者对话不支持该本机或控制操作。",
+        );
+    }
     if (initialEvaluation) {
       if (
         this.teamIdentity ||
@@ -13990,11 +14086,28 @@ export class RuntimeBridge {
           .safeParse(previous.request)
           .data?.message?.format?.version
       : undefined;
-    const prepared = workInputRequest(input, model, undefined, undefined, {
+    const runtimeInput = collabGrant
+      ? (() => {
+          const roleLabel =
+            collabGrant.kind === "agent" ? "外部协作 Agent" : "外部协作者";
+          const roleSuffix = collabGrant.role ? ` · ${collabGrant.role}` : "";
+          const speakerHeader = `[Host 已验证发言身份：${collabGrant.name} (${roleLabel}${roleSuffix}, actant=${collabGrant.actantId})]`;
+          return {
+            ...input,
+            body: input.body.trim()
+              ? `${speakerHeader}\n\n${input.body}`
+              : speakerHeader,
+          };
+        })()
+      : input;
+    const prepared = workInputRequest(runtimeInput, model, undefined, undefined, {
       taskRoots,
       channelFormat: previous
         ? previousFormatVersion === "17"
         : this.channelInputFormatSupported,
+      collaboratorFormat: previous
+        ? previousFormatVersion === "18"
+        : this.collaboratorInputFormatSupported,
     });
     const activation: Record<string, unknown> = { ...prepared.activation };
     if (previous) {
@@ -14435,7 +14548,22 @@ export class RuntimeBridge {
     initialEvaluation?: SessionEvaluationDefaults,
   ) {
     const bindingEntry = this.state.sessions[id];
-    const contextId = this.contextId(bindingEntry!.projectId);
+    const collab = bindingEntry?.conversationId
+      ? await this.collaboratorResolver?.byConversation(
+          bindingEntry.conversationId,
+        )
+      : null;
+    if (collab) {
+      this.cachedCollaboratorNames.set(collab.principalId, collab.name);
+    }
+    const contextId = collab
+      ? collab.contextSharing === "isolated"
+        ? this.contextId(
+            bindingEntry!.conversationId ?? bindingEntry!.projectId,
+            true,
+          )
+        : this.contextId(bindingEntry!.projectId)
+      : this.contextId(bindingEntry!.projectId);
     const resolvedTitleMap = bindingEntry
       ? await this.resolveSessionTitlesMap([
           {
@@ -14563,6 +14691,28 @@ export class RuntimeBridge {
         throw error;
       binding.runtimePrincipalId = null;
       binding.turnControl = false;
+    }
+    if (collab && this.usesTrustedGateway) {
+      const bindPrincipals: AccessContext[] = [
+        { principalId: collab.ownerPrincipalId, actantId: localAccess.actantId },
+        { principalId: collab.principalId, actantId: collab.actantId },
+      ];
+      for (const participant of bindPrincipals) {
+        try {
+          await this.request(
+            `/api/sessions/${id}/principal`,
+            "POST",
+            undefined,
+            participant,
+          );
+        } catch (error) {
+          if (
+            !(error instanceof UpstreamError) ||
+            ![404, 405].includes(error.status)
+          )
+            throw error;
+        }
+      }
     }
     if (binding.permissionInitializationRequired) {
       if (session.permission_mode == null && session.sandbox_mode == null) {
@@ -15369,6 +15519,13 @@ export class RuntimeBridge {
               format.definition.id === "morphz.application.input" &&
               format.definition.version === "17",
           );
+        this.collaboratorInputFormatSupported =
+          io.enabled &&
+          io.formats.some(
+            (format) =>
+              format.definition.id === "morphz.application.input" &&
+              format.definition.version === "18",
+          );
       } catch (error) {
         // A missing endpoint is an older Runtime contract. A timeout or 5xx
         // is not evidence of that: keep the original queued input for retry.
@@ -15381,6 +15538,7 @@ export class RuntimeBridge {
         this.state.commentDiscussions = false;
         this.state.browserEdge = false;
         this.channelInputFormatSupported = false;
+        this.collaboratorInputFormatSupported = false;
         this.loadedHarnesses = null;
         this.retainedHarnesses = null;
       }

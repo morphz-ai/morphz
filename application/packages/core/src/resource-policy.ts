@@ -88,5 +88,7 @@ export const resourceMime: Record<string, string> = {
   ".png": "image/png",
   ".webp": "image/webp",
   ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".woff": "font/woff",
   ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
 };

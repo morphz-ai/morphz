@@ -8,6 +8,7 @@ import {
 import { scriptCommandSchema } from "../../core/src/script-studio.js";
 import { scriptToolSchema } from "../../core/src/script-tool.js";
 import { bookmarkRequestSchema } from "../../core/src/bookmarks.js";
+import { collaboratorToolSchema } from "../../core/src/collaborators.js";
 import { readerToolSchema, readerImportSchema } from "../../core/src/reader.js";
 import { applicationToolSchema } from "../../core/src/application-tool.js";
 import { profileToolSchema } from "../../core/src/profile.js";
@@ -517,6 +518,24 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     "browser",
     "browser",
   );
+  for (const schema of collaboratorToolSchema.options) {
+    const colSchema = schema as z.ZodObject;
+    const action = (colSchema.shape.action as z.ZodLiteral<string>).value;
+    const labels: Record<string, string> = {
+      list: "列出已接入的协作者及其主动调用可用状态",
+      invoke: "主动调用支持命令行协议的外部协作者执行任务或提问",
+      wait: "继续等待正在运行中的外部协作者调用完成",
+      cancel: "取消正在运行中的外部协作者调用",
+      invocations: "分页查看外部协作者主动调用记录",
+    };
+    add(
+      `collaborators.${action}`,
+      labels[action]!,
+      action === "list" || action === "invocations" ? "read" : "execute",
+      withoutAction(colSchema),
+      (params) => ({ action: "collaborators", collaborators: { action, ...params } }),
+    );
+  }
 
   const management = (shape.management as z.ZodOptional<z.ZodObject>).unwrap()
     .shape;

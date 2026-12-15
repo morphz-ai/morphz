@@ -37,6 +37,7 @@ export const DIALOGUE_SIDEBAR_KEY = "morphz.dialogue@1.0.0";
 export const INBOX_SIDEBAR_KEY = "morphz.inbox@1.0.0";
 export const CONTENT_SIDEBAR_KEY = "morphz.objects@1.0.0";
 export const PROJECTS_SIDEBAR_KEY = "morphz.projects@1.0.0";
+export const COLLABORATORS_SIDEBAR_KEY = "morphz.collaborators@1.0.0";
 
 export const DEFAULT_SIDEBAR_APPLICATION_KEYS = [
   DIALOGUE_SIDEBAR_KEY,
@@ -47,6 +48,7 @@ export const DEFAULT_SIDEBAR_APPLICATION_KEYS = [
 
 export const DEFAULT_EXPANDED_SIDEBAR_APPS: Readonly<Record<string, boolean>> = {
   [PROJECTS_SIDEBAR_KEY]: true,
+  [COLLABORATORS_SIDEBAR_KEY]: true,
 };
 
 /** Pinning is presentation, never a grant: non-GUI cognitive apps never belong in the sidebar. */
@@ -139,6 +141,17 @@ export function sidebarCapabilityForKey(
       primaryAction: {
         id: "create-project",
         label: "新建项目",
+        icon: "plus",
+      },
+    };
+  }
+  if (key === COLLABORATORS_SIDEBAR_KEY) {
+    return {
+      expandable: true,
+      maxDepth: 2,
+      primaryAction: {
+        id: "add-collaborator",
+        label: "添加伙伴",
         icon: "plus",
       },
     };

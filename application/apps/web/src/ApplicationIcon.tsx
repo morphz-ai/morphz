@@ -9,6 +9,7 @@ import {
   Globe,
   Layers2,
   SquareTerminal,
+  Users,
 } from "lucide-react";
 import type { ApplicationCatalogEntry } from "../../../packages/core/src/applications.js";
 import {
@@ -87,6 +88,7 @@ export function ApplicationImage({
     terminal: SquareTerminal,
     activity: Activity,
     cognition: Brain,
+    collaborators: Users,
   }[app.icon];
   return <Icon aria-hidden />;
 }

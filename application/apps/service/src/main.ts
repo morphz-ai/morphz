@@ -8,6 +8,7 @@ import { createAppServer } from "./http.js";
 import { loadRuntimeConfig, RuntimeBridge } from "./runtime.js";
 import { loadServiceEnvironment } from "./environment.js";
 import { prepareHostTools, runtimeAgentTools } from "./agent-tools.js";
+import { CollaboratorInvoker } from "../../../packages/application/src/collaborator-invoker.js";
 import { BrowserBroker, platformBrowserPageAuthority } from "./browser.js";
 import { SpeechService } from "./speech.js";
 import {
@@ -235,6 +236,10 @@ const domains = await openApplicationDomainsHost(
   },
 );
 const browser = new BrowserBroker(store, platformBrowserPageAuthority(domains));
+await domains.content.platform.failOrphanedRunningInvocations();
+const collaboratorInvoker = new CollaboratorInvoker({
+  platform: domains.content.platform,
+});
 const bookmarkAgent = runtime ? domains.bindRuntime(runtime) : undefined;
 const hostTools = config
   ? prepareHostTools(
@@ -277,6 +282,7 @@ const server = createAppServer(store, {
   webSearch: domains.webSearch,
   channels: domains.channels,
   platformTaskRuns: domains.taskRuns(runtime),
+  collaboratorInvoker,
   speech: new SpeechService(process.env.DOUBAO_API_KEY),
   agentTools:
     runtime && hostTools && bookmarkAgent
@@ -295,6 +301,7 @@ const server = createAppServer(store, {
             browser: browser,
             bookmarkDomain: bookmarkAgent,
             webSearch: domains.webSearch.service,
+            collaboratorInvoker,
           },
         )
       : undefined,
@@ -325,6 +332,7 @@ function stop() {
   server.close(() => {
     void (async () => {
       await identityReload;
+      collaboratorInvoker.dispose();
       await bookmarkAgent?.channels.stop();
       await bookmarkAgent?.dispatcher.stop();
       await runtime?.stop();

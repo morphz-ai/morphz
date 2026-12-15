@@ -78,6 +78,7 @@ export type WorkSurfaceInput<
   restoredPlace: { artifactId: string | null } | null;
   cognitiveSurface?: CognitiveWorkSurface | null;
   activeChannelConversation?: Workspace["conversations"][number] | null;
+  activeCollaboratorId?: string | null;
 };
 
 /** Derive the visible work surface without changing its objects or routing.
@@ -96,6 +97,7 @@ export function deriveWorkSurface<
   restoredPlace,
   cognitiveSurface,
   activeChannelConversation,
+  activeCollaboratorId,
 }: WorkSurfaceInput<Draft, Script>) {
   const personalSpace = (kind: "desk" | "inbox" | "dialogue") =>
     state?.projects.find(
@@ -118,7 +120,11 @@ export function deriveWorkSurface<
               state?.projects.find((p) => spaceKind(p) === "project") ??
               personalSpace("desk"));
   const selectedDialogueChannelId =
-    prefs.view === "dialogue" && navigationProject?.kind === "dialogue"
+    prefs.view === "dialogue" &&
+    navigationProject?.kind === "dialogue" &&
+    !prefs.selectedConversations?.[navigationProject.id]?.startsWith(
+      "conv_collab_",
+    )
       ? prefs.selectedConversations?.[navigationProject.id]
       : undefined;
   const selectedDialogueChannel =
@@ -200,10 +206,25 @@ export function deriveWorkSurface<
           )?.id ??
           null)
       : null;
-  const activeInstance = state?.applicationInstances.find(
+  const rawActiveInstance = state?.applicationInstances.find(
     (i) =>
       i.id === activeId && i.workspaceId === project?.id && i.status === "open",
   );
+  const collaboratorScopeId =
+    rawActiveInstance?.applicationId === "morphz.collaborators" &&
+    activeCollaboratorId
+      ? activeCollaboratorId
+      : null;
+  const activeInstance =
+    collaboratorScopeId && rawActiveInstance
+      ? {
+          ...rawActiveInstance,
+          state: {
+            ...rawActiveInstance.state,
+            collaboratorId: collaboratorScopeId,
+          },
+        }
+      : rawActiveInstance;
   const immersiveApplication = !!(
     state &&
     activeInstance &&
@@ -264,7 +285,9 @@ export function deriveWorkSurface<
     (cognitiveSurface
       ? "cognitive:" + cognitiveWorkSurfaceKey(cognitiveSurface)
       : (artifact?.id ??
-        activeInstance?.id ??
+        (collaboratorScopeId && rawActiveInstance
+          ? `${rawActiveInstance.id}:collab:${collaboratorScopeId}`
+          : activeInstance?.id) ??
         (navigationProject?.id ?? "") + ":" + prefs.view));
   const exchangeKey =
     conversationId === defaultConversation

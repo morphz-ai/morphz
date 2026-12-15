@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   browserApplication,
   cognitionApplication,
+  collaboratorsApplication,
   monitorApplication,
   objectsApplication,
   readerApplication,
@@ -59,6 +60,7 @@ test("isBuiltinViewApplication recognizes all 8 builtin apps and rejects others"
     terminalApplication,
     monitorApplication,
     cognitionApplication,
+    collaboratorsApplication,
     readerApplication,
     scriptStudioApplication,
   ]) {

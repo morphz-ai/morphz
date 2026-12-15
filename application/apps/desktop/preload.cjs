@@ -26,6 +26,18 @@ async function invokeComposerFiles(channel, ...args) {
   return reply.value;
 }
 
+function isTransientLocalDropPath(filePath) {
+  if (typeof filePath !== "string" || !filePath) return false;
+  const normalized = filePath.replace(/\\/g, "/");
+  return (
+    /(?:^|\/)(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\/TemporaryItems\//i.test(
+      normalized,
+    ) ||
+    /(?:^|\/)TemporaryItems\/NSIRD_[^/]+\//i.test(normalized) ||
+    /(?:^|\/)T\/com\.apple\.screencaptureui(?:\.|\/|$)/i.test(normalized)
+  );
+}
+
 // Explicit methods only: no raw IPC, Node, filesystems, paths or shell execution.
 contextBridge.exposeInMainWorld(
   "morphzDesktop",
@@ -76,6 +88,15 @@ contextBridge.exposeInMainWorld(
           save: (request) => ipcRenderer.invoke("message-images:save", request),
         })
       : undefined,
+    collaborators: hasApplicationBridge
+      ? Object.freeze({
+          discoverTools: () => ipcRenderer.invoke("collaborators:discover-tools"),
+          connectTool: (request) =>
+            ipcRenderer.invoke("collaborators:connect-tool", request),
+          disconnectTool: (request) =>
+            ipcRenderer.invoke("collaborators:disconnect-tool", request),
+        })
+      : undefined,
     appearance: Object.freeze({
       setMode: (mode) => ipcRenderer.invoke("appearance:mode", mode),
       onChange: (callback) => {
@@ -91,6 +112,13 @@ contextBridge.exposeInMainWorld(
     openLocalFile: (path, reveal) => ipcRenderer.invoke("open-local-file", path, reveal === true),
     composerFiles: hasApplicationBridge
       ? Object.freeze({
+          isTransientFile: (file) => {
+            try {
+              return isTransientLocalDropPath(webUtils.getPathForFile(file));
+            } catch {
+              return false;
+            }
+          },
           stage: (scope, generation, files) =>
             invokeComposerFiles(
               "composer-files:stage",
