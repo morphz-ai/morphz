@@ -88,6 +88,9 @@ export function taskSourceRequest(
     activation: {
       mode: "evaluate",
       dispatch_mode: "parallel",
+      ...(destination.kind === "follow-up"
+        ? { initial_posture: "work" as const }
+        : {}),
       model_alias:
         destination.kind === "follow-up" ? admission.request.model_alias : null,
       reasoning_effort:

@@ -182,13 +182,14 @@ export class RuntimeProfileClient {
     const team = this.isTeamWorkspace();
     const cacheKey = `${config.url}\0${config.identityMode}\0${config.namespace}\0${team ? "1" : "0"}\0${access.principalId}`;
     const now = Date.now();
+    // A Host call must verify the invoking Agent against live Runtime
+    // status. Profile screens alone can reuse a short-lived identity.
     const cached = this.identityCache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
-      if (expectedAgentId !== undefined && cached.value.agentId !== expectedAgentId)
-        throw new DomainError("forbidden", "工具调用者不是当前个人智能体。");
+    if (expectedAgentId === undefined && cached && cached.expiresAt > now)
       return cached.value;
-    }
-    let pending = this.identityInFlight.get(cacheKey);
+    const flightKey =
+      expectedAgentId === undefined ? cacheKey : "host\0" + cacheKey;
+    let pending = this.identityInFlight.get(flightKey);
     if (!pending) {
       pending = (async (): Promise<ResolvedRuntimeIdentity> => {
         const status = z
@@ -236,11 +237,11 @@ export class RuntimeProfileClient {
         }
         return resolved;
       })().finally(() => {
-        if (this.identityInFlight.get(cacheKey) === pending) {
-          this.identityInFlight.delete(cacheKey);
+        if (this.identityInFlight.get(flightKey) === pending) {
+          this.identityInFlight.delete(flightKey);
         }
       });
-      this.identityInFlight.set(cacheKey, pending);
+      this.identityInFlight.set(flightKey, pending);
     }
     const resolved = await pending;
     active();

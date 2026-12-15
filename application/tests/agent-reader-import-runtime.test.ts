@@ -398,7 +398,22 @@ for (const [sourceKind, annotations] of [
           JSON.stringify({ catalog, outputs }),
         );
         assert.equal(f.requests.length, 3);
-        assert.deepEqual(f.requests[0]!.tools, f.requests[1]!.tools);
+        if (sourceKind === "workspace") {
+          // Plain text can start in Chat. The controlled provider makes
+          // an admitted direct call and upgrades without an extra turn.
+          const names = (index: number) =>
+            (
+              f.requests[index]!.tools as {
+                function?: { name: string };
+                name?: string;
+              }[]
+            ).map((tool) => tool.function?.name ?? tool.name);
+          assert.ok(names(0).includes("morph"));
+          assert.ok(!names(0).includes("host_morphz"));
+          assert.ok(names(1).includes("host_morphz"));
+        } else {
+          assert.deepEqual(f.requests[0]!.tools, f.requests[1]!.tools);
+        }
         assert.deepEqual(f.requests[1]!.tools, f.requests[2]!.tools);
         for (const request of f.requests) {
           const textFormat = (request.text as { format?: unknown } | undefined)

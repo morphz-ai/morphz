@@ -31,7 +31,10 @@ import {
   hostOperations,
   workToolDefinitions,
 } from "../packages/application/src/agent-tools.js";
-import { profileActualTransportFixture } from "./profile-actual-transport-fixture.js";
+import {
+  profileActualTransportFixture,
+  profileFixtureObservationResult,
+} from "./profile-actual-transport-fixture.js";
 
 test("Agent Profile sparse patch: omission preserves authoring data, null clears, toggles retain text", () => {
   for (const tool of workToolDefinitions)
@@ -690,7 +693,11 @@ function contextCustom(request: {
 }) {
   const context = request.messages
     .map((message) =>
-      typeof message.content === "string" ? message.content : "",
+      typeof message.content === "string"
+        ? message.content
+        : Array.isArray(message.content)
+          ? message.content.map((part) => part?.text ?? "").join("")
+          : "",
     )
     .find((text) => text.includes("(context (protocol "));
   assert.ok(context, "native model request must carry the real Context tree");
@@ -772,30 +779,10 @@ test(
       });
       const resumed = await f.waitRequest(marker, afterTool);
       const commandId = (parameters as { commandId: string }).commandId;
-      const toolReceipt = resumed.messages.find(
-        (message) =>
-          message.role === "tool" &&
-          typeof message.content === "string" &&
-          message.content.includes(commandId),
-      );
-      assert.ok(
-        toolReceipt,
-        "native continuation must contain the actual saved command receipt: " +
-          JSON.stringify(
-            resumed.messages.map((message) => ({
-              role: message.role,
-              text:
-                typeof message.content === "string"
-                  ? message.content.slice(0, 1000)
-                  : typeof message.content,
-            })),
-          ),
-      );
-      assert.ok(
-        String(toolReceipt.content)
-          .replaceAll('\\"', '"')
-          .includes(`"revision":${savedRevision}`),
-      );
+      const toolReceipt = profileFixtureObservationResult(resumed, objectToolName);
+      assert.ok(toolReceipt, "actual saved command receipt required");
+      assert.equal(toolReceipt.commandId, commandId);
+      assert.equal(toolReceipt.revision, savedRevision);
       return waitRevision(revision);
     };
     try {

@@ -761,9 +761,35 @@ export function workInputRequest(
     channelFormat?: boolean;
     collaboratorFormat?: boolean;
     taskRoots?: string[];
+    initialPosture?: "chat" | "work";
+    supportsInitialPosture?: boolean;
   },
 ) {
   const roots = selectedRoots(input.directories ?? [], options?.taskRoots);
+  const directed = isDirectedContinuation(input.continuation);
+  if (
+    options?.initialPosture &&
+    (directed || options.supportsInitialPosture === false)
+  )
+    throw new Error("当前请求不能指定初始工作模式。");
+  // Application bindings and explicit composer intents are trusted routing
+  // hints. Merely viewing an app or mentioning a command is not a binding.
+  const initialPosture =
+    options?.initialPosture ??
+    (options?.supportsInitialPosture !== false &&
+    (input.intent ||
+      input.scriptGeneration ||
+      input.application?.harness ||
+      input.localFile ||
+      input.directories?.length ||
+      input.executionFiles?.length ||
+      input.attachments?.length ||
+      input.cognitiveObject ||
+      input.artifactId ||
+      input.reading ||
+      input.application?.id === "morphz.terminal")
+      ? "work"
+      : undefined);
   return {
     io_version: "1",
     client_message_id: input.id,
@@ -829,6 +855,7 @@ export function workInputRequest(
             // Only an explicit caller choice is a task override. Omission
             // follows live Session defaults at each physical request boundary;
             // supplements retain their original Thread's policy.
+            ...(initialPosture ? { initial_posture: initialPosture } : {}),
             ...(responseAnnotations
               ? { response_annotations: responseAnnotations }
               : {}),

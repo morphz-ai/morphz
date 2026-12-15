@@ -54,7 +54,7 @@ type CapturedRequest = {
 
 /** Read only the Runtime-owned field in the actual Context tree; this is a
  * test request inspector, never an executable protocol parsed from prose. */
-function profileFixtureContext(request: CapturedRequest): any {
+function* profileFixtureRoots(request: CapturedRequest): Generator<any[]> {
   const textOf = (content: unknown): string =>
     typeof content === "string"
       ? content
@@ -99,12 +99,25 @@ function profileFixtureContext(request: CapturedRequest): any {
         : token;
       (stack.at(-1) ?? roots).push(value);
     }
-    const context = roots.find(
-      (node: any) => Array.isArray(node) && node[0] === "context",
-    );
-    if (context) return context;
+    // Delta can put a newer delivery and observation directory after
+    // the Seed. Only inspect the Runtime's top-level evaluation forms.
+    for (const node of roots.reverse()) {
+      if (!Array.isArray(node)) continue;
+      if (node[0] === "context" || node[0] === "context-delta") yield node;
+    }
   }
-  return undefined;
+}
+function profileFixtureContext(request: CapturedRequest): any {
+  for (const node of profileFixtureRoots(request)) {
+    if (
+      node[0] === "context" ||
+      fixtureChild(
+        fixtureChild(node, "evaluation-environment"),
+        "session-io-return",
+      )
+    )
+      return node;
+  }
 }
 const fixtureChild = (node: any, key: string): any =>
   Array.isArray(node)
@@ -201,7 +214,12 @@ export function profileFixtureObservationResult(
       observations.push(node);
     else node.forEach(visit);
   };
-  visit(profileFixtureContext(request));
+  // Each appended observation can live in its own provider message.
+  // The tail may only contain a replacement delivery binding.
+  for (const section of profileFixtureRoots(request)) {
+    visit(section);
+    if (observations.length) break;
+  }
   const latest = observations.sort(
     (a, b) => Number(fixtureValue(b, "seq")) - Number(fixtureValue(a, "seq")),
   )[0];

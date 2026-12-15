@@ -2394,6 +2394,7 @@ export class RuntimeBridge {
     { id: string; version: string; title?: string }[] | null = null;
   private retainedHarnesses:
     { id: string; version: string; title?: string }[] | null = null;
+  private initialPostureSupported?: boolean;
   private channelInputFormatSupported = false;
   private collaboratorInputFormatSupported = false;
   private feeds = new Set<ConversationFeed>();
@@ -14101,6 +14102,9 @@ export class RuntimeBridge {
         })()
       : input;
     const prepared = workInputRequest(runtimeInput, model, undefined, undefined, {
+      // Unknown during startup. Probe only a bound work input, never
+      // ordinary typing, a directed continuation or an admitted retry.
+      supportsInitialPosture: this.initialPostureSupported,
       taskRoots,
       channelFormat: previous
         ? previousFormatVersion === "17"
@@ -14110,7 +14114,32 @@ export class RuntimeBridge {
         : this.collaboratorInputFormatSupported,
     });
     const activation: Record<string, unknown> = { ...prepared.activation };
+    if (
+      !previous &&
+      activation.initial_posture &&
+      this.initialPostureSupported === undefined
+    ) {
+      try {
+        const info = z
+          .object({
+            enabled: z.boolean(),
+            initial_postures: z.array(z.string()).default([]),
+          })
+          .parse(await this.request("/api/session-io/capabilities"));
+        this.initialPostureSupported =
+          info.enabled && info.initial_postures.includes("work");
+      } catch {
+        // The Work hint is optional. Offline input must still be queueable.
+      }
+      if (!this.initialPostureSupported) delete activation.initial_posture;
+      previous ??= this.findDeliveryByInputId(input.id);
+    }
     if (previous) {
+      const previousPosture = (
+        previous.request.activation as Record<string, unknown> | undefined
+      )?.initial_posture;
+      if (previousPosture === undefined) delete activation.initial_posture;
+      else activation.initial_posture = previousPosture;
       // An old admitted command cannot silently acquire a lease on replay.
       if (!requestRoots(previous.request).length) delete activation.write_roots;
       const retained =
@@ -15461,6 +15490,7 @@ export class RuntimeBridge {
           .object({
             enabled: z.boolean(),
             directed_input: z.boolean().default(false),
+            initial_postures: z.array(z.string()).default([]),
             client_metadata: z.boolean().default(false),
             lanes: z.boolean().default(false),
             browser_edge: z.boolean().default(false),
@@ -15512,6 +15542,8 @@ export class RuntimeBridge {
               f.definition.id === "morphz.application.input" &&
               f.definition.version === "4",
           );
+        this.initialPostureSupported =
+          io.enabled && io.initial_postures.includes("work");
         this.channelInputFormatSupported =
           io.enabled &&
           io.formats.some(
@@ -15537,6 +15569,7 @@ export class RuntimeBridge {
         this.state.directedInput = false;
         this.state.commentDiscussions = false;
         this.state.browserEdge = false;
+        this.initialPostureSupported = false;
         this.channelInputFormatSupported = false;
         this.collaboratorInputFormatSupported = false;
         this.loadedHarnesses = null;

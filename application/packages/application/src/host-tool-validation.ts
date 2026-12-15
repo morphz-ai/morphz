@@ -1,7 +1,7 @@
 import type { ZodError } from "zod";
 
 export const hostOperationInvocationGuide =
-  '先调用 {"action":"operations","operations":{"action":"list"}}，再按返回的 operationId 用同样的双层 action 调用 describe／invoke；operations 是单个对象，不是数组，parameters 只承载该操作的 schema 字段。';
+  '已知参数直接 invoke。查找操作用 {"action":"operations","operations":{"action":"list"}}，已知 operationId 可直接 describe；operations 是单个对象，不是数组，parameters 只承载该操作的 schema 字段。';
 
 /** Describe the rejected shape, never echo argument values or a Zod stack.
  * Both Host transports preserve this same bounded, non-executing receipt. */
@@ -11,7 +11,7 @@ export function hostToolValidationFailure(error: ZodError) {
     ok: false as const,
     code: "invalid" as const,
     message:
-      "工具参数不符合已声明契约，未执行操作。请先 list／describe 读取确切 schema。" +
+      "工具参数不符合已声明契约，未执行操作。需要核对参数时可用 list／describe。" +
       hostOperationInvocationGuide,
     issues: error.issues.slice(0, 8).map((issue) => ({
       path: issue.path.slice(0, 8).map(key),

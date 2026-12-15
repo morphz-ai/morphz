@@ -62,7 +62,7 @@
                 "maximum": 50
               }
             },
-            "required": ["action", "query", "offset", "limit"],
+            "required": ["action"],
             "additionalProperties": false
           },
           {
@@ -333,12 +333,7 @@
                           },
                           "customStyleEnabled": { "type": "boolean" }
                         },
-                        "required": [
-                          "name",
-                          "traits",
-                          "speechStyle",
-                          "customStyle"
-                        ],
+                        "required": ["name", "traits", "speechStyle"],
                         "additionalProperties": false
                       }
                     },
@@ -409,7 +404,7 @@
                 "additionalProperties": false
               }
             },
-            "required": ["action", "owner", "query", "limit"],
+            "required": ["action"],
             "additionalProperties": false
           },
           {
@@ -526,7 +521,7 @@
                 }
               }
             },
-            "required": ["action", "title", "description"],
+            "required": ["action", "title"],
             "additionalProperties": false
           },
           {
@@ -589,7 +584,7 @@
                 "additionalProperties": false
               }
             },
-            "required": ["action", "taskId", "limit"],
+            "required": ["action", "taskId"],
             "additionalProperties": false
           },
           {
@@ -889,7 +884,7 @@
                 "maximum": 9007199254740991
               }
             },
-            "required": ["action", "taskId", "limit"],
+            "required": ["action", "taskId"],
             "additionalProperties": false
           },
           {
@@ -1050,7 +1045,7 @@
               "completed": { "default": true, "type": "boolean" },
               "note": { "type": "string", "maxLength": 30000 }
             },
-            "required": ["action", "taskId", "revision", "completed"],
+            "required": ["action", "taskId", "revision"],
             "additionalProperties": false
           },
           {
@@ -1097,7 +1092,7 @@
                 "maximum": 50
               }
             },
-            "required": ["action", "status", "limit"],
+            "required": ["action"],
             "additionalProperties": false
           },
           {
@@ -1147,7 +1142,7 @@
                 "maximum": 150
               }
             },
-            "required": ["action", "prompt", "permissionMode", "waitSeconds"],
+            "required": ["action", "prompt"],
             "additionalProperties": false
           },
           {
@@ -1166,7 +1161,7 @@
                 "maximum": 150
               }
             },
-            "required": ["action", "invocationId", "waitSeconds"],
+            "required": ["action", "invocationId"],
             "additionalProperties": false
           },
           {
@@ -1224,7 +1219,7 @@
                 "additionalProperties": false
               }
             },
-            "required": ["action", "limit"],
+            "required": ["action"],
             "additionalProperties": false
           }
         ]
@@ -1313,7 +1308,7 @@
             "additionalProperties": false
           }
         },
-        "required": ["action", "status", "query", "offset", "limit"],
+        "required": ["action"],
         "additionalProperties": false
       },
       "bookmarks": {
@@ -1337,7 +1332,7 @@
               },
               "deleted": { "default": false, "type": "boolean" }
             },
-            "required": ["action", "offset", "limit", "deleted"],
+            "required": ["action"],
             "additionalProperties": false
           },
           {
@@ -1480,9 +1475,7 @@
                       "revision",
                       "page",
                       "jobId",
-                      "layout",
-                      "download",
-                      "force"
+                      "layout"
                     ],
                     "additionalProperties": false
                   },
@@ -1600,7 +1593,7 @@
                 "additionalProperties": false
               }
             },
-            "required": ["action", "offset", "limit"],
+            "required": ["action"],
             "additionalProperties": false
           },
           {
@@ -1649,7 +1642,7 @@
                 "maximum": 9007199254740991
               }
             },
-            "required": ["action", "artifactId", "deleted", "offset", "limit"],
+            "required": ["action", "artifactId"],
             "additionalProperties": false
           },
           {
@@ -1709,9 +1702,7 @@
               "artifactRevision",
               "location",
               "quote",
-              "kind",
-              "color",
-              "note"
+              "kind"
             ],
             "additionalProperties": false
           },
@@ -1889,7 +1880,6 @@
                     "enum": ["system", "paper", "night"]
                   }
                 },
-                "required": ["fontSize", "font", "theme"],
                 "additionalProperties": false
               },
               "expectedRevision": {
@@ -1930,7 +1920,7 @@
                 "maximum": 50
               }
             },
-            "required": ["action", "query", "offset", "limit"],
+            "required": ["action"],
             "additionalProperties": false
           },
           {
@@ -1974,7 +1964,7 @@
                 "additionalProperties": false
               }
             },
-            "required": ["action", "productionId", "offset", "limit"],
+            "required": ["action", "productionId"],
             "additionalProperties": false
           },
           {
@@ -2106,7 +2096,7 @@
                       }
                     }
                   },
-                  "required": ["targetId", "baseRevision", "references"],
+                  "required": ["targetId", "baseRevision"],
                   "additionalProperties": false
                 }
               },
@@ -2122,10 +2112,6 @@
               "baseRevision",
               "contextRevision",
               "purpose",
-              "references",
-              "maxCandidates",
-              "maxOutputCharacters",
-              "maxReviewPasses",
               "action"
             ],
             "additionalProperties": false
@@ -2173,7 +2159,7 @@
                 "maximum": 50
               }
             },
-            "required": ["action", "offset", "limit"],
+            "required": ["action"],
             "additionalProperties": false
           },
           {
@@ -2205,7 +2191,7 @@
                 "maximum": 9007199254740991
               }
             },
-            "required": ["action", "productionId", "itemId", "limit"],
+            "required": ["action", "productionId", "itemId"],
             "additionalProperties": false
           },
           {
@@ -2237,13 +2223,7 @@
                 "maximum": 24000
               }
             },
-            "required": [
-              "action",
-              "productionId",
-              "candidateId",
-              "offset",
-              "limit"
-            ],
+            "required": ["action", "productionId", "candidateId"],
             "additionalProperties": false
           },
           {
@@ -2269,7 +2249,7 @@
                 "maximum": 24000
               }
             },
-            "required": ["action", "resultId", "offset", "limit"],
+            "required": ["action", "resultId"],
             "additionalProperties": false
           },
           {
@@ -2306,14 +2286,7 @@
                 "maximum": 24000
               }
             },
-            "required": [
-              "action",
-              "productionId",
-              "itemId",
-              "revision",
-              "offset",
-              "limit"
-            ],
+            "required": ["action", "productionId", "itemId", "revision"],
             "additionalProperties": false
           },
           {
@@ -2356,9 +2329,7 @@
               "productionId",
               "itemId",
               "revision",
-              "sourceIndex",
-              "offset",
-              "limit"
+              "sourceIndex"
             ],
             "additionalProperties": false
           },
@@ -2385,7 +2356,7 @@
                 "maximum": 50
               }
             },
-            "required": ["action", "productionId", "offset", "limit"],
+            "required": ["action", "productionId"],
             "additionalProperties": false
           },
           {
@@ -2422,13 +2393,7 @@
                 "maximum": 50
               }
             },
-            "required": [
-              "action",
-              "productionId",
-              "itemIds",
-              "offset",
-              "limit"
-            ],
+            "required": ["action", "productionId", "itemIds"],
             "additionalProperties": false
           },
           {
@@ -3467,7 +3432,7 @@
                 "maximum": 50
               }
             },
-            "required": ["action", "offset", "limit"],
+            "required": ["action"],
             "additionalProperties": false
           },
           {
@@ -3489,7 +3454,7 @@
                 "additionalProperties": { "$ref": "#/$defs/__schema0" }
               }
             },
-            "required": ["action", "appId", "packageVersion", "state"],
+            "required": ["action", "appId", "packageVersion"],
             "additionalProperties": false
           }
         ]
@@ -3523,7 +3488,7 @@
                 "pattern": "^[A-Za-z0-9_-]+$"
               }
             },
-            "required": ["action", "limit"],
+            "required": ["action"],
             "additionalProperties": false
           },
           {
@@ -3903,7 +3868,7 @@
             "new_text": { "type": "string", "maxLength": 500000 },
             "replace_all": { "default": false, "type": "boolean" }
           },
-          "required": ["old_text", "new_text", "replace_all"],
+          "required": ["old_text", "new_text"],
           "additionalProperties": false
         }
       },

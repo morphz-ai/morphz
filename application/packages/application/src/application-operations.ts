@@ -673,14 +673,31 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
       ? { harness: scriptStudioApplication.harness }
       : {}),
   });
+  const byId = new Map(definitions.map((op) => [op.id, op]));
+  if (byId.size !== definitions.length)
+    throw new Error("Duplicate application operation");
+  const byDomain = new Map<string, Definition[]>();
+  for (const op of definitions) {
+    if (!byDomain.has(op.domain)) byDomain.set(op.domain, []);
+    byDomain.get(op.domain)!.push(op);
+  }
   const lookup = (id: string) => {
-    const op = definitions.find((op) => op.id === id);
+    const op = byId.get(id);
     if (!op)
       throw new DomainError("not_found", "操作不存在，请重新发现可用操作。");
     return op;
   };
   return {
-    list: () => definitions.map(summary),
+    list: (domain?: string) =>
+      (domain ? (byDomain.get(domain) ?? []) : definitions).map(summary),
+    find: (id: string) => {
+      const item = byId.get(id);
+      return item && summary(item);
+    },
+    required: (id: string, narrowed?: z.ZodObject) =>
+      Object.entries((narrowed ?? lookup(id).parameters).shape)
+        .filter(([, v]) => !(v as z.ZodType).safeParse(undefined).success)
+        .map(([key]) => key),
     describe: (id: string) => {
       const op = lookup(id);
       return {

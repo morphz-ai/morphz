@@ -603,12 +603,12 @@ test(
       const projectId = "setting_" + randomUUID().replaceAll("-", ""),
         conversationId = "conversation_" + randomUUID().replaceAll("-", "");
       let created = false;
-      const send = async (marker: string) => {
+      const send = async (marker: string, commandId: string) => {
         f.hold(marker);
         await f.client.call(
           "platform.message",
           {
-            commandId: randomUUID(),
+            commandId,
             operation: {
               type: "record-input",
               projectId,
@@ -650,7 +650,8 @@ test(
         f.options,
       );
       const marker = "TEST_SETTING_ACTIVE_" + randomUUID();
-      const activeRequest = await send(marker);
+      const activeInputId = randomUUID();
+      const activeRequest = await send(marker, activeInputId);
       const active = f.sql<{ id: string; response_annotations: string }>(
         "SELECT id,response_annotations FROM threads WHERE root_turn_id = ?",
         profileFixtureCurrentRootId(activeRequest),
@@ -682,7 +683,8 @@ test(
       f.releaseWithText(marker, "TEST ON BODY");
       await settle(active.id);
       const nextMarker = "TEST_SETTING_NEW_OFF_" + randomUUID();
-      const nextRequest = await send(nextMarker);
+      const nextInputId = randomUUID();
+      const nextRequest = await send(nextMarker, nextInputId);
       assert.equal(
         profileFixtureReturnBinding(activeRequest)?.annotations_enabled,
         true,
@@ -703,14 +705,27 @@ test(
       assert.equal(next.response_annotations, "off");
       f.releaseWithText(nextMarker, "TEST OFF BODY");
       await settle(next.id);
-      const modelRows = (await f.client.call(
-        "runtime.navigation",
-        { projectId, conversationId, refreshActivity: true },
-        f.options,
-      )) as { runtime: { activity: ExecutionActivity } };
-      for (const id of [active.id, next.id]) {
-        const recorded = modelRows.runtime.activity.threads.find(
-          (thread) => thread.id === id,
+      // The navigation history only lists Execution threads. A completed
+      // dialogue is still addressable by its immutable input and thread.
+      for (const [id, inputId] of [
+        [active.id, activeInputId],
+        [next.id, nextInputId],
+      ] as const) {
+        const detail = executionSnapshotSchema.parse(
+          await f.client.call(
+            "execution.snapshot",
+            {
+              projectId,
+              conversationId,
+              artifactId: null,
+              threadId: id,
+              inputId,
+            },
+            f.options,
+          ),
+        );
+        const recorded = detail.threads?.find(
+          (t) => t.id === id,
         )?.executionModel;
         assert.ok(
           recorded,
@@ -834,6 +849,7 @@ test(
             artifactRevision: null,
             selection: "",
             body: marker,
+            intent: "task",
             targetActantId: "morphz-agent",
             newConversation: { title: marker },
           },
@@ -1068,11 +1084,12 @@ test(
             { commandId: randomUUID(), projectId, title: "TEST IO Schema" },
             f.options,
           );
+          const inputId = randomUUID();
           f.hold(marker);
           await f.client.call(
             "platform.message",
             {
-              commandId: randomUUID(),
+              commandId: inputId,
               operation: {
                 type: "record-input",
                 ...scope,
@@ -1097,16 +1114,20 @@ test(
               ? body
               : JSON.stringify(value) + (name === "invalid JSON" ? "}" : "");
           f.releaseRawValue(marker, raw);
-          let terminal: any;
+          const threadId = f.sql<{ id: string }>(
+            "SELECT id FROM threads WHERE root_turn_id=?",
+            profileFixtureCurrentRootId(request),
+          )[0]!.id;
+          let terminal;
           for (let attempt = 0; attempt < 300; attempt++) {
-            const navigation: any = await f.client.call(
-              "runtime.navigation",
-              { projectId, conversationId, refreshActivity: true },
-              f.options,
+            const detail = executionSnapshotSchema.parse(
+              await f.client.call(
+                "execution.snapshot",
+                { ...scope, threadId, inputId },
+                f.options,
+              ),
             );
-            terminal = navigation.runtime.activity?.threads.find(
-              (thread: any) => thread.projectId === projectId,
-            );
+            terminal = detail.threads?.find((t) => t.id === threadId);
             if (
               terminal &&
               ["completed", "failed"].includes(terminal.lifecycle)

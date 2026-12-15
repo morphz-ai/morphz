@@ -16,6 +16,7 @@ import { DomainError } from "../../core/src/model.js";
 import {
   type AgentTools,
   workToolDefinitions,
+  registeredHostDefinition,
   hostIdempotentRequests,
 } from "./agent-tools.js";
 import { nativeReadSources } from "./native-resource-read.js";
@@ -131,7 +132,7 @@ export function prepareLocalHostTools(
     transport_timeout_secs: 180,
     ...scope,
     idempotent_requests: hostIdempotentRequests,
-    definition,
+    definition: registeredHostDefinition(definition),
   }));
   writeFileSync(
     temporary,

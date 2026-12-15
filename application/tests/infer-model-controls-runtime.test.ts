@@ -178,6 +178,7 @@ test(
               artifactRevision: null,
               selection: "",
               body: marker,
+              intent: "task", // Keep both sides of the model switch in Work.
               targetActantId: "morphz-agent",
               ...(!sessionId
                 ? {
@@ -280,11 +281,27 @@ test(
           second.reasoning_effort,
           explicit ? "none" : selection.reasoning_effort,
         );
-        assert.deepEqual(
-          second.tools,
-          definitions,
-          "the model switch keeps exactly the original tools",
-        );
+        // Runtime adds the active caller to delegate.model only. This
+        // exception is local to the selected model and never grants it to
+        // schedule_tx or objective_create.
+        const expected = structuredClone(definitions) as Array<{
+          function: {
+            name: string;
+            parameters: { properties: { model: { enum: string[] } } };
+          };
+        }>;
+        if (!explicit) {
+          const delegate = expected.find(
+            (item) => item.function.name === "delegate",
+          )!;
+          assert.deepEqual(delegate.function.parameters.properties.model.enum, [
+            "profile-actual",
+          ]);
+          delegate.function.parameters.properties.model.enum.push(
+            selection.model_alias,
+          );
+        }
+        assert.deepEqual(second.tools, expected);
         f.releaseWithText(marker, "TEST 实时模型继承完成");
         for (
           let i = 0;

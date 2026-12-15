@@ -235,6 +235,23 @@ test("来源root只凭真实Principal和整份不可变IO冻结请求映射原ru
     await assert.rejects(resolve(forged), /未绑定/);
 });
 
+test("来源变更仅在新建工作时请求 Work，定向补充继承原线程", () => {
+  assert.equal(taskSourceRequest(data).activation.initial_posture, "work");
+  const directed = taskSourceRequest({
+    ...data,
+    destination: {
+      kind: "thread",
+      threadId: "source-thread",
+      generation: 1,
+      principalId: data.destination.principalId,
+    },
+  });
+  assert.equal("initial_posture" in directed.activation, false);
+  const altered = structuredClone(source.request) as Record<string, any>;
+  altered.activation.initial_posture = "chat";
+  assert.equal(matchesTaskSourceRequest(source, stored(altered)), false);
+});
+
 test("来源wire完整比较保留registered格式、delivery与空override，额外字段不被解析器抹去", () => {
   assert.equal(matchesTaskSourceRequest(source, stored(source.request)), true);
   const wire = structuredClone(source.request) as Record<string, any>;
