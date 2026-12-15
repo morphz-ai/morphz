@@ -620,11 +620,20 @@ Stable Context protocol / evaluation-profile prefix
 模型、实际缓存传输模式、推理档位、工具顺序或 schema、System Prompt、Context Protocol 或
 Evaluation Profile 改变时会重新分组。Provider 账户和端点仍由各自的 `ProtocolClient` 隔离。
 
-自 2026-12-14 起，全候选均为 Responses 的 Delta 工作请求在上述特征之外，还将已验证的会话合同摘要
-计入分组，涵盖 Agent、Context、Session、发起主体、可用能力和执行节点授权。段首快照会把协议和
-动态内容合成一个闭合块，因此这里使用合并前的协议前缀摘要。重建快照时只要合同不变，工具与系统提示
-仍有复用机会。实际模型、档位、工具和系统提示在最终组装时再次参与散列。具体规则见
-[上下文续接](morphz_context_continuation_v1.md)。对话模式、Full 及其他协议沿用原分组策略。
+自 2026-12-15 起，全候选均为 Responses 的 Delta 工作请求将供应商路由和本地续接分开处理。
+
+- 同一 Agent 和已知发起主体在不同 Session 或 Context 发起工作时，可以复用相同的路由提示。
+  提示绑定模型、系统指令、工具、Custom、工作模式、标注协议、Harness、当前指令和返回格式，
+  包含合并段首快照之前的稳定协议前缀摘要。发起主体或 Agent 身份缺失时沿用会话摘要。
+  不额外发预热请求。供应商仍按实际请求内容决定能否复用前缀。
+- 本地 Seed 准入继续校验完整会话合同，包括 Context、Session、发起主体、执行节点授权、
+  能力绑定和模型策略。路由提示相等不能授权读取另一会话的快照、工具结果或回执。
+  对话模式、Full 及其他协议沿用原分组策略。详见[上下文续接](morphz_context_continuation_v1.md)。
+
+完整读取文件或表格时，Runtime 核验调用和结果的对应关系，保留调用与结果各自的事件引用。
+模型可通过 `read-args` 看到业务参数，通过 `read-ok` 看到正文、版本或校验值和时间。
+`display` 只记录已提交的展示字段及意图，是否接受仍以 Runtime 回执为准。原始调用、展示内容、
+回执和事件不改写。部分页、失败、未知字段及来源不明的结果保留原表达。
 
 不能把 Turn ID、Activation ID、随机请求 ID 或当前时间放进 Cohort Key。任何会改变模型可见
 固定前缀的配置都必须形成新的 Cohort。

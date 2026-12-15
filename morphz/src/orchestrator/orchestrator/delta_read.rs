@@ -369,4 +369,33 @@ mod tests {
             .replace("intent", "extension");
         assert!(compact(&crate::sexpr::parse(&bad).unwrap()).is_none());
     }
+
+    #[test]
+    fn delta_read_call_keeps_business_options_and_intent_independent_of_receipt() {
+        let reference = delta_pair("ref", delta_atom("@e47"));
+        let raw = r#"{"path":"测试.csv","limit":7,"target":"node-a","_morphz":{"execution":{"title":"report","progress":"opening"},"intent":"find errors"}}"#;
+        let args = crate::session_io::native::parse_tool_arguments(raw).unwrap();
+        let source = call_source(&reference, args.clone()).unwrap();
+        assert_eq!(source.get_path(&["ref"]), Some(&delta_atom("@e47")));
+        let actual = source.get_path(&["read-args"]).unwrap();
+        let expected = delta_atom(r#"{"limit":7,"path":"测试.csv","target":"node-a"}"#);
+        assert_eq!(actual, &expected);
+        assert_eq!(
+            source.get_path(&["display", "intent"]),
+            Some(&delta_atom("find errors"))
+        );
+        for name in ["execution.title", "execution.progress"] {
+            assert!(source.to_string().contains(name));
+        }
+        assert!(!source.to_string().contains("accepted"));
+        assert!(call_source(&delta_pair("ref", delta_atom("bad")), args).is_none());
+        for invalid in [
+            raw.replace("progress", "other"),
+            raw.replace("\"opening\"", "true"),
+            raw.replace("_morphz", "x"),
+        ] {
+            let args = crate::session_io::native::parse_tool_arguments(&invalid).unwrap();
+            assert!(call_source(&reference, args).is_none());
+        }
+    }
 }
