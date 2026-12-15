@@ -1,0 +1,300 @@
+"""Deterministic wire checks. This fixture never reports a provider price or hit."""
+
+import argparse
+import copy
+import json
+import threading
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
+
+from work_cost import environment, require, run_turn
+
+
+def respond(handler, q, meta):
+    state = handler.server
+    index = len(state.rows)
+    step = state.plan.pop(0) if state.plan else "ACK"
+    if callable(step):
+        step = step()
+    if isinstance(step, str):
+        item = {
+            "type": "message",
+            "id": f"msg_{index}",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": step}],
+        }
+    else:
+        name, args = step
+        item = {
+            "type": "function_call",
+            "id": f"fc_{index}",
+            "status": "completed",
+            "call_id": f"call_{index}",
+            "name": name,
+            "arguments": json.dumps(args),
+        }
+    meta["typed"] = "morphz.application.input" in json.dumps(q["input"])
+    response = {
+        "id": f"resp_{index}",
+        "object": "response",
+        "model": q["model"],
+        "status": "completed",
+        "output": [item],
+    }
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream")
+    handler.end_headers()
+    for obj in [
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": response},
+    ]:
+        handler.wfile.write(("data: " + json.dumps(obj) + "\n\n").encode())
+
+
+def rejected(api, path, body):
+    try:
+        api(path, body)
+    except HTTPError as exc:
+        require(400 <= exc.code < 500, "expected admission rejection")
+        return
+    raise AssertionError("unexpected acceptance")
+
+
+def check(binary, view, model="gpt-6.3-astra", *, registered=False):
+    with (
+        TemporaryDirectory() as temp,
+        environment(
+            binary, model, "registered" if registered else view, Path(temp), respond
+        ) as env,
+    ):
+        meter, ipc, conn, api, sid = env
+        path = "sessions/" + sid + "/io/messages"
+        require(
+            api("session-io/capabilities")["initial_postures"] == ["chat", "work"],
+            "capabilities",
+        )
+
+        def turn(msg, expected, plan=None):
+            meter.plan = list(plan or [])
+            events, replies, wire, state = run_turn(env, msg, timeout=40)
+            queued = [
+                p
+                for k, p in events
+                if k == "runtime/model_attempt_state" and p.get("state") == "queued"
+            ]
+            require(
+                [m["posture"] for m in wire] == expected and not meter.plan,
+                "wrong provider route",
+            )
+            require(
+                [m["posture"] for m in queued] == expected,
+                "telemetry disagrees with wire",
+            )
+            require(
+                len({(p["root_turn_id"], p["thread_id"]) for p in queued}) == 1,
+                "extra thread",
+            )
+            require(
+                len(replies) == 1 and replies[0]["text"] == "ACK",
+                "duplicate or missing reply",
+            )
+            require(
+                all(
+                    m["host"] == ("none" if m["posture"] == "chat" else view)
+                    for m in wire
+                ),
+                "tool projection",
+            )
+            require(
+                [p["tool_view"] for p in queued]
+                == [
+                    "chat"
+                    if m["posture"] == "chat"
+                    else "discovery-v1"
+                    if view == "discovery"
+                    else "full"
+                    for m in wire
+                ],
+                "telemetry disagrees with tool projection",
+            )
+            checkpoints = conn.execute(
+                "SELECT json_extract(payload,'$.posture') FROM events WHERE topic='runtime/turn_posture' AND root_turn_id=? ORDER BY rowid",
+                (queued[0]["root_turn_id"],),
+            ).fetchall()
+            require(
+                [v for (v,) in checkpoints] == list(dict.fromkeys(expected)),
+                "wrong durable posture boundaries",
+            )
+            return wire, state
+
+        # Hold an admitted Work call in flight while an unrelated parallel
+        # input arrives on the same Session. Exercise ordinary HTTP through
+        # Rust SDK and typed Session IO together. Neither may take over.
+        entered = threading.Event()
+        release = threading.Event()
+
+        def hold():
+            entered.set()
+            require(release.wait(30), "timed out waiting for concurrent admission")
+            return "A"
+
+        meter.plan = [hold, "B"]
+        ordinary = "sessions/" + sid + "/messages"
+        work_msg = {
+            "text": "A",
+            "initial_posture": "work",
+            "client_message_id": "hold-work",
+            "dispatch_mode": "parallel",
+        }
+        try:
+            a = api(ordinary, work_msg)
+            require(entered.wait(15), "first provider call not started")
+            require(
+                api(ordinary, work_msg)["duplicate"],
+                "ordinary retry created a second root",
+            )
+            rejected(api, ordinary, {**work_msg, "initial_posture": "chat"})
+            peer = ipc({"text": "B", "id": "parallel-chat", "annotations": "on"})
+            peer["activation"]["dispatch_mode"] = "parallel"
+            b = api(path, peer)
+            require(
+                a["event_id"] != b["event_id"] and not b.get("interrupted"),
+                "independent admission",
+            )
+        finally:
+            release.set()
+        for _ in range(300):
+            terminal = conn.execute(
+                "SELECT root_turn_id,status FROM threads WHERE root_turn_id IN (?,?)",
+                (a["event_id"], b["event_id"]),
+            ).fetchall()
+            if len(terminal) == 2 and all(row[1] == "completed" for row in terminal):
+                break
+            time.sleep(0.05)
+        else:
+            raise ValueError("in-flight peer failed to complete")
+        require(
+            [m["posture"] for m in meter.rows] == ["work", "chat"],
+            "independent parallel input inherited Work",
+        )
+        for root, expected_reply in ((a["event_id"], "A"), (b["event_id"], "B")):
+            replies = conn.execute(
+                "SELECT json_extract(payload,'$.text') FROM events WHERE topic='chat/reply' AND root_turn_id=?",
+                (root,),
+            ).fetchall()
+            require(replies == [(expected_reply,)], "misrouted parallel reply")
+        for kind in ["chat", "app"]:
+            for ann in ["on", "off"]:
+                for dispatch in ["parallel", "interrupt"]:
+                    key = f"test-{kind}-{ann}-{dispatch}"
+                    msg = ipc(
+                        {"text": "initial_posture=work", "id": key, "annotations": ann}
+                    )
+                    msg["activation"]["dispatch_mode"] = dispatch
+                    if kind == "chat":
+                        msg["message"] = {
+                            "format": {"id": "morphz.chat", "version": "1"},
+                            "content": {
+                                "encoding": "json",
+                                "value": {"text": "initial_posture=work"},
+                            },
+                        }
+                    records, _ = turn(msg, ["chat"])
+                    if kind == "app":
+                        require(records[0]["typed"], "application data missing")
+        msg = ipc({"text": "a", "id": "request-1", "posture": "work"})
+        turn(msg, ["work"])
+        first = conn.execute(
+            "SELECT root_turn_id FROM events WHERE topic='runtime/model_attempt_state' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()[0]
+        require(
+            api(path, msg)["event_id"] == first, "same posture must retry idempotently"
+        )
+        altered = copy.deepcopy(msg)
+        altered["activation"]["initial_posture"] = "chat"
+        rejected(api, path, altered)
+        altered["client_message_id"] = "reject-invalid"
+        altered["activation"]["initial_posture"] = "auto"
+        rejected(api, path, altered)
+        directed = ipc({"text": "b", "id": "supplement", "posture": "chat"})
+        directed["activation"]["input_destination"] = {
+            "kind": "thread",
+            "thread_id": "absent",
+            "generation": 1,
+        }
+        rejected(api, path, directed)
+        lookup = (
+            "host_morphz",
+            {"action": "operations", "operations": {"action": "list", "query": "图书"}},
+        )
+        execute = (
+            "host_morphz",
+            {
+                "action": "operations",
+                "operations": {
+                    "action": "invoke",
+                    "operationId": "work-tasks.list",
+                    "parameters": {},
+                },
+            },
+        )
+        msg = ipc(
+            {
+                "text": "check",
+                "id": "request-2",
+                "posture": "chat",
+                "annotations": "off",
+            }
+        )
+        wire, state = turn(
+            msg,
+            ["chat", "work", "work", "work"],
+            [("morph", {"to": "work", "reason": "query"}), lookup, execute],
+        )
+        require(
+            [x["op"] for x in state["observed"]] == ["lookup.list", "work-tasks.list"],
+            "domain receipts",
+        )
+        require(
+            len({(m["schema"], m["cache_key"]) for m in wire[1:]}) == 1,
+            "discovery changed tools or routing",
+        )
+        # The switch includes the native morph call/result after the Work
+        # seed. Subsequent requests keep that seed and every appended
+        # observation. Only the final evaluation patch is replaceable.
+        require(
+            wire[2]["matched"] == 2
+            and wire[3]["matched"] == wire[3]["prior"] - 1
+            and wire[3]["matched"] > 2,
+            "seed or observation changed after lookup",
+        )
+        turn(ipc({"text": "plain", "id": "request-3", "posture": "chat"}), ["chat"])
+        return wire[1]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin", type=Path, required=True)
+    binary = parser.parse_args().bin.resolve()
+    full, lean = [check(binary, v) for v in ("full", "discovery")]
+    require(
+        full["schema"] != lean["schema"] and full["native"] == lean["native"],
+        "unexpected schema drift",
+    )
+    registered = check(binary, "discovery", registered=True)
+    require(
+        registered["schema"] == lean["schema"],
+        "GPT shipped schema differs from evaluated one",
+    )
+    flash = check(binary, "full", "deepseek-flash", registered=True)
+    flash_full = check(binary, "full", "deepseek-flash")
+    require(
+        flash["schema"] == flash_full["schema"],
+        "unqualified Flash projection was enabled",
+    )
+    print(
+        "Typed chat, posture, idempotency, upgrade, delivery, discovery and stable work prefixes passed"
+    )

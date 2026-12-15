@@ -1,0 +1,123 @@
+name: Context and tool model regression
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "morphz/src/orchestrator/**"
+      - "morphz/src/session_io/**"
+      - "morphz/src/config.rs"
+      - "morphz/src/steering.rs"
+      - "morphz/src/response_annotations*"
+      - "morphz/src/response_annotations/**"
+      - "morphz/src/context*"
+      - "morphz/src/context/**"
+      - "morphz/src/context_economics/**"
+      - "morphz/src/llm.rs"
+      - "morphz/src/model*.rs"
+      - "morphz/src/model_input/**"
+      - "morphz/src/provider.rs"
+      - "morphz/src/provider/**"
+      - "morphz/src/*tool*.rs"
+      - "morphz/src/tool/**"
+      - "morphz/src/tools/**"
+      - "morphz/src/memory/contract/**"
+      - "morphz/src/host_tools/**"
+      - "morphz/src/memory/prompt_cache*"
+      - "morphz/src/memory/prompt_cache_page/**"
+      - "morphz/src/runtime/handles.rs"
+      - "application/harnesses/**"
+      - "application/packages/application/src/*tool*.ts"
+      - "application/packages/application/src/application-operations.ts"
+      - "application/packages/application/src/runtime.ts"
+      - "application/packages/application/src/session-io.ts"
+      - "application/packages/platform/src/task-run*.ts"
+      - "application/scripts/work-cost-host.mjs"
+      - "morphz-evals/tools/*work_cost*.py"
+      - ".github/workflows/context-cost.yml"
+  workflow_dispatch:
+    inputs:
+      long:
+        type: boolean
+        description: Also run both 37-turn 256K audits per model
+        default: true
+
+# PRs always exercise the offline wire checks in Application. Paid calls run
+# on reviewed main only and never use a developer's profile.
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  live:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check availability of a dedicated evaluation route
+        id: route
+        env:
+          MORPHZ_EVAL_BASE_URL: ${{ vars.MORPHZ_EVAL_BASE_URL }}
+          MORPHZ_EVAL_KEY: ${{ secrets.MORPHZ_EVAL_KEY }}
+        run: |
+          if [[ -z "$MORPHZ_EVAL_BASE_URL" || -z "$MORPHZ_EVAL_KEY" ]]; then
+            echo '::warning::Real-model evidence unavailable. Configure MORPHZ_EVAL_BASE_URL and MORPHZ_EVAL_KEY.'
+            echo 'No model calls. Real cost and capabilities are unverified.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "available=1" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.route.outputs.available == '1'
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        if: steps.route.outputs.available == '1'
+        with:
+          toolchain: 1.97.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.route.outputs.available == '1'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.route.outputs.available == '1'
+        with:
+          node-version: 24.13.0
+          cache: npm
+          cache-dependency-path: application/package-lock.json
+      - name: Build exact release Runtime and exercise both views offline
+        if: steps.route.outputs.available == '1'
+        env:
+          MORPHZ_BUILD_GIT_COMMIT: ${{ github.sha }}
+        run: |
+          npm ci --prefix application
+          cargo build --locked --release -p morphz --features remote-store --bin morphz -j 2
+          python3 -B morphz-evals/tools/work_cost_wire.py --bin target/release/morphz
+      - name: Retrieve only an explicitly accepted main baseline
+        if: steps.route.outputs.available == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIOR: ${{ vars.MORPHZ_EVAL_BASELINE_RUN }}
+        run: |
+          if [[ -z "$PRIOR" ]]; then
+            echo '::warning::No previous release selected. This run only checks paired tool views.'
+            exit 0
+          fi
+          test "$(gh run view "$PRIOR" --json headBranch,conclusion,workflowName --jq '[.headBranch,.conclusion,.workflowName]|join("/")')" = 'main/success/Context and tool model regression'
+          gh run download "$PRIOR" -n model-cost-receipts -D "$RUNNER_TEMP/approved"
+      - name: Check delivery, ability, continuity, weighted usage and total cost
+        if: steps.route.outputs.available == '1'
+        env:
+          MORPHZ_EVAL_BASE_URL: ${{ vars.MORPHZ_EVAL_BASE_URL }}
+          MORPHZ_EVAL_KEY: ${{ secrets.MORPHZ_EVAL_KEY }}
+          PRIOR: ${{ vars.MORPHZ_EVAL_BASELINE_RUN }}
+          LONG: ${{ (github.event_name == 'workflow_dispatch' && inputs.long) || (github.event_name == 'push' && vars.MORPHZ_EVAL_LONG == '1') }}
+        run: |
+          flags=(--probe)
+          if [[ "$LONG" == "true" ]]; then flags+=(--long); fi
+          if [[ -n "$PRIOR" ]]; then flags+=(--baseline "$RUNNER_TEMP/approved"); fi
+          python3 -Bu morphz-evals/tools/work_cost_matrix.py --bin target/release/morphz --out "$RUNNER_TEMP/receipts" "${flags[@]}"
+      - uses: ./.github/actions/upload-ci-artifact
+        if: always() && steps.route.outputs.available == '1'
+        with:
+          name: model-cost-receipts
+          path: ${{ runner.temp }}/receipts/*.json
+          if-no-files-found: warn
+          retention-days: 90

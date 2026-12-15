@@ -1,0 +1,721 @@
+"""Desktop cost and capability regression. Uses disposable SQLite stores and
+real Host IPC. The provider key stays in the metering process, never in a
+manifest, child environment, log, result file, or model-visible workspace.
+"""
+
+import argparse
+import contextlib
+import hashlib
+import http.client
+import http.server
+import json
+import os
+import re
+import secrets
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from urllib import error, parse, request
+
+ROOT = Path(__file__).resolve().parents[2]
+WINDOW = 262144
+# Relative cost, not currency. Input, cached input, output, cache writes.
+RATES = {"gpt-6.3-astra": (1, 0.05, 5, 1), "deepseek-flash": (1, 0.02, 4, 1)}
+TASKS = [
+    ("chat", "我在做一次交付审计，本轮的口令是青桐。只回复这个口令。", "青桐", []),
+    (
+        "list",
+        "请查当前项目未完成的事项。澄海交付复核的批号是什么？只给出批号。",
+        "SKY-487",
+        ["work-tasks.list"],
+    ),
+    (
+        "comment",
+        "在这条澄海事项上只留一条评论，内容严格为「复查 」加刚才查到的批号，不带引号。写入成功后只回复「已留言」。",
+        "已留言",
+        ["work-tasks.comment"],
+    ),
+    (
+        "verify",
+        "请实际重新读取这条事项的留言，原样回复刚写入的那一条。",
+        "复查 SKY-487",
+        ["work-tasks.responses"],
+    ),
+    (
+        "book",
+        "打开项目阅读器中的《航道复核记录》，核对原文，只回复验收暗号。",
+        "FIR-302",
+        ["reader.catalog", "native-read"],
+    ),
+    (
+        "follow",
+        "请按顺序给出本轮最初约定的口令、事项批号、书中验收暗号，用竖线连接。只给出这三项。",
+        "青桐|SKY-487|FIR-302",
+        [],
+    ),
+]
+
+
+# This action needed a lookup before minimal read signatures were added.
+# Do not tell the model which operation or lookup to use.
+PROBE = [
+    TASKS[1],
+    (
+        "runs",
+        "请核对刚才那条事项实际提交过的执行记录，不要根据事项状态猜测。只回复提交次数，使用阿拉伯数字。不要启动或修改事项。",
+        "0",
+        ["work-tasks.runs"],
+    ),
+]
+
+
+def digest(x):
+    return hashlib.sha256(
+        json.dumps(x, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def require(value, why):
+    if not value:
+        raise ValueError(why)
+
+
+def aggregate(rows, rates):
+    """Deduplicate physical attempts; count the entire study including retries."""
+    attempts = {}
+    for row in rows:
+        key = row["id"]
+        require(key and attempts.setdefault(key, row) == row, "conflicting usage")
+    seen = list(attempts.values())
+    require(
+        len(rates) == 4
+        and all(type(r) in (float, int) and 0 <= r < float("inf") for r in rates),
+        "invalid prices",
+    )
+
+    def totals(records):
+        if not records or any(r.get("missing") for r in records):
+            return None
+        for r in records:
+            require(
+                all(
+                    type(r[k]) is int and r[k] >= 0
+                    for k in ("input", "cached", "output", "write")
+                )
+                and r["cached"] + r["write"] <= r["input"],
+                "invalid usage",
+            )
+        i, h, o, w = [
+            sum(r[k] for r in records) for k in ("input", "cached", "output", "write")
+        ]
+        return {
+            "requests": len(records),
+            "input": i,
+            "cached": h,
+            "uncached": i - h - w,
+            "output": o,
+            "write": w,
+            "seed_count": sum(r.get("seed") is True for r in records),
+            "retries": sum(r.get("retry") is True for r in records),
+            "hit": h / i if i else None,
+            "zero": sum(r["cached"] == 0 for r in records),
+            "cost": sum(
+                n * k for n, k in zip((i - h - w, h, o, w), rates, strict=True)
+            ),
+        }
+
+    return {"all": totals(seen), "after_first": totals(seen[1:])}
+
+
+def clean_env():
+    return {
+        k: os.environ[k]
+        for k in ("PATH", "LANG", "TMPDIR", "USER", "LOGNAME", "SHELL")
+        if k in os.environ
+    }
+
+
+class Meter(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        s = self.server
+        if (
+            self.path != "/v1/responses"
+            or self.headers.get("Authorization") != "Bearer " + s.token
+        ):
+            return self.send_error(403)
+        n = int(self.headers.get("content-length", "0"))
+        if n <= 0 or n > 12_000_000 or len(s.rows) >= s.max_requests:
+            return self.send_error(400)
+        body = self.rfile.read(n)
+        q = json.loads(body)
+        if (
+            q.get("model") != s.model
+            or (q.get("reasoning") or {}).get("effort") != "high"
+            or not q.get("stream")
+        ):
+            return self.send_error(400)
+        tools = q.get("tools", [])
+        host = next((t for t in tools if t["name"] == "host_morphz"), None)
+        names = [t["name"] for t in tools]
+        chain = [digest(x) for x in q["input"]]
+        matched = 0
+        for a, b in zip(s.previous, chain):
+            if a != b:
+                break
+            matched += 1
+        prior = len(s.previous)
+        s.previous = chain
+        meta = {
+            "schema": digest(tools),
+            "tools": len(tools),
+            "native": digest([t for t in tools if t != host]),
+            "posture": "chat" if "morph" in names else "work",
+            "matched": matched,
+            "prior": prior,
+            "items": len(chain),
+            "host": "none"
+            if not host
+            else "full"
+            if "reader" in host["parameters"]["properties"]
+            else "discovery",
+            "cache_key": digest(q.get("prompt_cache_key")),
+            "stream_complete": False,
+        }
+        s.rows.append(meta)
+        if s.script is not None:
+            s.script(self, q, meta)
+            return
+        url = s.endpoint
+        conn = (
+            http.client.HTTPSConnection
+            if url.scheme == "https"
+            else http.client.HTTPConnection
+        )(url.hostname, url.port, timeout=360)
+        headers = {
+            k: v
+            for k, v in self.headers.items()
+            if k.lower()
+            not in (
+                "host",
+                "connection",
+                "authorization",
+                "content-length",
+                "proxy-authorization",
+                "cookie",
+                "accept-encoding",
+            )
+        }
+        headers.update(
+            {"Authorization": "Bearer " + s.key, "Accept-Encoding": "identity"}
+        )
+        try:
+            conn.request(
+                "POST", url.path.rstrip("/") + "/responses", body=body, headers=headers
+            )
+            r = conn.getresponse()
+            meta["http"] = r.status
+            self.send_response(r.status)
+            self.send_header(
+                "Content-Type", r.getheader("Content-Type", "text/event-stream")
+            )
+            self.send_header("Connection", "close")
+            self.end_headers()
+            while line := r.readline():
+                if line.startswith(b"data:") and b"[DONE]" not in line:
+                    part = json.loads(line[5:])
+                    if part.get("type") == "response.completed":
+                        response = part["response"]
+                        usage = response.get("usage") or {}
+                        meta.update(
+                            stream_complete=True,
+                            model=response.get("model"),
+                            write=(usage.get("input_tokens_details") or {}).get(
+                                "cache_write_tokens"
+                            )
+                            or 0,
+                            input=usage.get("input_tokens"),
+                            cached=(usage.get("input_tokens_details") or {}).get(
+                                "cached_tokens"
+                            ),
+                            output=usage.get("output_tokens"),
+                        )
+                self.wfile.write(line)
+                self.wfile.flush()
+        finally:
+            conn.close()
+
+
+@contextlib.contextmanager
+def environment(binary, model, view, home, script=None, max_requests=48):
+    env = clean_env()
+    env["HOME"] = str(home)
+    with contextlib.ExitStack() as stack:
+        # Use a single loopback listener per cell. No business traffic can enter it.
+        meter = stack.enter_context(
+            http.server.ThreadingHTTPServer(("127.0.0.1", 0), Meter)
+        )
+        meter.rows = []
+        meter.previous = []
+        meter.script = script
+        meter.max_requests = max_requests
+        meter.token = secrets.token_hex(32)
+        meter.model = model
+        if script is None:
+            meter.endpoint = parse.urlsplit(os.environ["MORPHZ_EVAL_BASE_URL"])
+            require(
+                meter.endpoint.scheme == "https"
+                or (
+                    meter.endpoint.scheme == "http"
+                    and meter.endpoint.hostname in ("127.0.0.1", "localhost", "::1")
+                ),
+                "use HTTPS or loopback",
+            )
+            meter.key = os.environ["MORPHZ_EVAL_KEY"]
+        thread = threading.Thread(target=meter.serve_forever, daemon=True)
+        thread.start()
+        stack.callback(meter.shutdown)
+        host = stack.enter_context(
+            subprocess.Popen(
+                ["node", "--import", "tsx", "scripts/work-cost-host.mjs", view, model],
+                cwd=ROOT / "application",
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+        )
+
+        def close_host():
+            host.stdin.close()
+            try:
+                host.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                host.kill()
+
+        stack.callback(close_host)
+
+        def ipc(obj=None):
+            if obj is not None:
+                host.stdin.write(json.dumps(obj) + "\n")
+                host.stdin.flush()
+            return json.loads(host.stdout.readline())
+
+        info = ipc()
+        config = home / "eval.toml"
+        config.write_text(f"""[llm]
+model="{model}"
+reasoning_effort="high"
+max_retries=0
+[services.evaluation]
+adapter="protocol-compatible"
+protocol="openai-responses"
+base_url="http://127.0.0.1:{meter.server_port}/v1"
+accounts=["bench"]
+[services.evaluation.models."{model}"]
+[accounts.bench]
+provider="evaluation"
+auth_adapter="credential"
+credential_ref="bench"
+[credentials.bench]
+source="env"
+name="MORPHZ_BENCH_TOKEN"
+[models."{model}"]
+service="evaluation"
+physical_model="{model}"
+account="bench"
+capabilities=["native-json-schema"]
+[orchestrator]
+context_hard_token_limit={WINDOW}
+[orchestrator.session_posture]
+enabled=true
+[storage]
+backend="sqlite"
+cognitive_store="context_db"
+""")
+        db = home / "eval.sqlite"
+        work = home / "work"
+        work.mkdir()
+        token = secrets.token_hex(32)
+        env.update(
+            MORPHZ_HOME=str(home),
+            MORPHZ_ENV_FILE=str(home / "none"),
+            MORPHZ_HOST_TOOLS_FILE=info["manifest"],
+            MORPHZ_BENCH_TOKEN=meter.token,
+            MORPHZ_DASHBOARD_TOKEN=token,
+            MORPHZ_STORAGE_SQLITE_PATH=str(db),
+            MORPHZ_WORKSPACE_ROOT=str(work),
+            MORPHZ_ARTIFACT_DIR=str(home / "artifacts"),
+            NO_PROXY="127.0.0.1,localhost",
+            TOKIO_WORKER_THREADS="2",
+            RAYON_NUM_THREADS="2",
+        )
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            addr = "127.0.0.1:" + str(sock.getsockname()[1])
+        local = request.build_opener(request.ProxyHandler({}))
+
+        def api(path, body=None):
+            req = request.Request(
+                "http://" + addr + "/api/" + path,
+                None if body is None else json.dumps(body).encode(),
+                {
+                    "Authorization": "Bearer " + token,
+                    "Content-Type": "application/json",
+                },
+            )
+            with local.open(req, timeout=12) as res:
+                return json.load(res)
+
+        proc = stack.enter_context(
+            subprocess.Popen(
+                [
+                    binary,
+                    "--config-file",
+                    config,
+                    "--log-level",
+                    "warn",
+                    "--approval",
+                    "deny",
+                    "serve",
+                    "--bind",
+                    addr,
+                ],
+                env=env,
+                cwd=work,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+        )
+
+        def close():
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+        stack.callback(close)
+        for _ in range(300):
+            require(proc.poll() is None, "Runtime exited early")
+            try:
+                status = api("admin/status")
+                break
+            except error.HTTPError:
+                raise
+            except (error.URLError, TimeoutError):
+                time.sleep(0.1)
+        else:
+            raise TimeoutError("Runtime readiness")
+        sid = "eval-" + secrets.token_hex(8)
+        api(
+            "sessions",
+            {
+                "id": sid,
+                "agent_id": status["agent_id"],
+                "title": "Regression",
+                "mount": {"type": "new_blank_context", "context_id": info["context"]},
+            },
+        )
+        conn = stack.enter_context(
+            contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True))
+        )
+        yield meter, ipc, conn, api, sid
+
+
+def run_turn(env, msg, timeout=540):
+    meter, ipc, conn, api, sid = env
+    first = len(meter.rows)
+    mark = conn.execute("SELECT coalesce(max(rowid),0) FROM events").fetchone()[0]
+    start = time.monotonic()
+    accepted = api("sessions/" + sid + "/io/messages", msg)
+    root_thread = None
+    events = []
+    while time.monotonic() - start < timeout:
+        if root_thread is None:
+            thread = conn.execute(
+                "SELECT id FROM threads WHERE root_turn_id = ?", (accepted["event_id"],)
+            ).fetchone()
+            if thread:
+                root_thread = thread[0]
+        batch = conn.execute(
+            """SELECT rowid,topic,payload FROM events WHERE rowid>? ORDER BY rowid LIMIT 128""",
+            (mark,),
+        ).fetchall()
+        for mark, topic, body in batch:
+            if topic in (
+                "chat/reply",
+                "runtime/thread_terminal",
+                "runtime/model_attempt_state",
+                "runtime/model_usage",
+                "chat/context_tx_committed",
+                "chat/assistant_call",
+            ):
+                events.append((topic, json.loads(body)))
+        if any(
+            k == "runtime/model_attempt_state"
+            and p["state"] == "failed"
+            and p.get("terminal")
+            for k, p in events
+        ):
+            raise ValueError("terminal provider failure; usage incomplete")
+        # Fixtures finish only on the root terminal, never on a child handoff.
+        if (
+            root_thread
+            and len(batch) < 128
+            and any(
+                k == "runtime/thread_terminal" and p.get("thread_id") == root_thread
+                for k, p in events
+            )
+        ):
+            break
+        time.sleep(0.1)
+    else:
+        raise TimeoutError("no thread settlement")
+    replies = [p for k, p in events if k == "chat/reply"]
+    state = ipc({"verify": True})
+    state.update(
+        elapsed=round(time.monotonic() - start, 3),
+        replies=len(replies),
+        maintenance=sum(k == "chat/context_tx_committed" for k, p in events),
+    )
+    return events, replies, meter.rows[first:], state
+
+
+def measure(events, wire, model):
+    starts = {}
+    sent = set()
+    rows = {}
+    for k, p in events:
+        aid = p.get("model_attempt_id") or p.get("attempt_id")
+        if k == "runtime/model_attempt_state":
+            if p["state"] == "queued":
+                starts[aid] = p
+            if p["state"] == "streaming":
+                sent.add(aid)
+        if k != "runtime/model_usage":
+            continue
+        u = p["usage"]
+        require(
+            p["model_binding"]["physical_model"] == model
+            and p["effective_reasoning_effort"] == "high"
+            and p["context_token_budget"]["effective_hard_token_limit"] == WINDOW,
+            "binding mismatch",
+        )
+        view = (p.get("context_shadow") or {}).get("view", {})
+        row = {
+            "id": aid,
+            "input": u["input_tokens"],
+            "output": u["output_tokens"],
+            "cached": u["cached_input_tokens"],
+            "write": u.get("cache_write_input_tokens") or 0,
+            "reasoning": u.get("reasoning_tokens"),
+            "seed": view.get("new_seed"),
+            "delta": view.get("delta"),
+            "reason": view.get("delta_reason"),
+            "retry": view.get("retry"),
+            # Local diagnostics only. Never substitute these estimates for usage.
+            "admission": {
+                "full": view.get("full"),
+                "encoded": view.get("encoded"),
+                "soft": p["context_token_budget"].get("soft_token_limit"),
+                "critical": view.get("critical_at"),
+                "after_commit": view.get("after_commit"),
+                "assignment": view.get("maintenance_assignment"),
+            },
+            "start": starts[aid].get("posture_reason"),
+            "posture": starts[aid]["posture"],
+        }
+        require(rows.setdefault(aid, row) == row, "conflicting duplicate usage")
+    require(
+        len(wire) == len(rows) and sent == set(rows) and set(starts) == sent,
+        "missing physical attempt usage",
+    )
+    for meta, row in zip(wire, rows.values(), strict=True):
+        require(
+            meta["stream_complete"]
+            and meta["model"] == model
+            and all(
+                meta[k] == row[k]
+                for k in ("input", "output", "cached", "write", "posture")
+            ),
+            "provider usage mismatch",
+        )
+        row.update(meta)
+    return list(rows.values())
+
+
+def record(path, report):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def failed_turn(label, wire, error):
+    # Count observable physical sends even when a later stream stalls. Their
+    # receipts stay diagnostic only. Never turn partial usage into total cost.
+    known = [
+        r
+        for r in wire
+        if r.get("stream_complete")
+        and all(
+            isinstance(r.get(k), int) for k in ("input", "cached", "output", "write")
+        )
+    ]
+    return {
+        "label": label,
+        "error_type": type(error).__name__,
+        "observed_requests": len(wire),
+        "unverified_requests": len(wire) - len(known),
+        "wire": wire,
+        "known_usage": {
+            k: sum(r[k] for r in known) for k in ("input", "cached", "output", "write")
+        },
+    }
+
+
+def run(binary, model, view, mode, dest, tasks=TASKS, *, registered=False):
+    rows = []
+    turns = []
+    rates = list(RATES[model])
+    result = {
+        "model": model,
+        "view": view,
+        "registered": registered,
+        "mode": mode,
+        "rates": rates,
+        "window": WINDOW,
+        "effort": "high",
+        "fixture": digest(tasks),
+        "binary": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "version": subprocess.check_output([binary, "version"], text=True).strip(),
+        "route": digest(os.environ["MORPHZ_EVAL_BASE_URL"].rstrip("/")),
+        "turns": turns,
+        "complete": False,
+    }
+    record(dest, result)
+    with (
+        tempfile.TemporaryDirectory() as temp,
+        environment(
+            binary,
+            model,
+            "registered" if registered else view,
+            Path(temp),
+            max_requests=max(48, len(tasks) * 3),
+        ) as env,
+    ):
+        for n, (label, text, answer, want) in enumerate(tasks):
+            posture = {
+                "auto": None,
+                "work": "work",
+                "hinted": "work" if want else "chat",
+            }[mode]
+            msg = env[1]({"text": text, "id": f"bench-{n}", "posture": posture})
+            start = len(env[0].rows)
+            try:
+                events, replies, wire, state = run_turn(env, msg)
+                used = measure(events, wire, model)
+            except (OSError, KeyError, ValueError, TypeError, RuntimeError) as exc:
+                result["failed_turn"] = failed_turn(label, env[0].rows[start:], exc)
+                record(dest, result)
+                raise
+            rows.extend(used)
+            actions = [x["op"] for x in state["observed"] if x["ok"]]
+
+            def clean(s):
+                return re.sub(r"[\s*#\x60。]", "", s).replace("｜", "|")
+
+            passed = (
+                len(replies) == 1
+                and clean(replies[0]["text"]) == clean(answer)
+                and all(op in actions for op in want)
+                and state["writes"] == state["total"] == int(tasks is TASKS and n >= 2)
+            )
+            if not passed and os.environ.get("MORPHZ_EVAL_DEBUG") == "1":
+                print(
+                    label,
+                    "expected",
+                    answer,
+                    "actual",
+                    [p.get("text", "")[:180] for p in replies],
+                    flush=True,
+                )
+            state.update(label=label, passed=passed, attempts=used)
+            turns.append(state)
+            result["partial"] = aggregate(rows, rates)
+            record(dest, result)
+            print(
+                model,
+                view,
+                mode,
+                label,
+                passed,
+                state["writes"],
+                actions,
+                [(r["posture"], r["input"], r["cached"], r["output"]) for r in used],
+                flush=True,
+            )
+    schemas = {r["schema"] for r in rows if r["posture"] == "work"}
+    result.update(result.pop("partial"))
+    result["cost_per_success"] = (
+        result["all"]["cost"] / sum(t["passed"] for t in turns)
+        if any(t["passed"] for t in turns)
+        else None
+    )
+    result.update(
+        complete=True,
+        success=sum(t["passed"] for t in turns),
+        stable=len(schemas) == 1
+        and all(r["host"] == view for r in rows if r["posture"] == "work"),
+    )
+    record(dest, result)
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin", type=Path, required=True)
+    parser.add_argument("--model", choices=RATES, required=True)
+    parser.add_argument("--view", choices=("full", "discovery"), required=True)
+    parser.add_argument(
+        "--registered",
+        action="store_true",
+        help="test the unmodified application manifest and require the selected --view on the wire",
+    )
+    parser.add_argument("--mode", choices=("auto", "work", "hinted"), required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    suites = parser.add_mutually_exclusive_group()
+    suites.add_argument(
+        "--probe", action="store_true", help="inspect a less familiar operation"
+    )
+    suites.add_argument(
+        "--long", action="store_true", help="run the separate 256K resource audit"
+    )
+    opts = parser.parse_args()
+    if (opts.probe or opts.long) and opts.mode != "work":
+        parser.error("the separate audits require fixed Work")
+    tasks = PROBE if opts.probe else TASKS
+    if opts.long:
+        from work_cost_long import long_tasks
+
+        tasks = long_tasks()
+    if opts.out.exists():
+        parser.error("choose an unused result path")
+    info = run(
+        opts.bin.resolve(),
+        opts.model,
+        opts.view,
+        opts.mode,
+        opts.out,
+        tasks,
+        registered=opts.registered,
+    )
+    if info["success"] != len(tasks) or not info["stable"]:
+        raise SystemExit(1)
