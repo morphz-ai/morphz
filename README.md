@@ -94,6 +94,8 @@ Morphz separates four first-class runtime primitives so background work never bl
 - **`Thread`** — an independent causal execution path scheduled via `schedule_tx` with durable dependencies and Thread Groups.
 - **`Objective`** — a supervised multi-turn goal with crash-safe recovery, pause/resume controls, and completion auditing.
 
+Keep the original work while starting again before a particular message, or compare two branches that differ by a single cognitive frame. See [Cognitive Versions, Rewind, and Fork (Chinese)](docs/morphz_cognitive_versioning.md). This opt-in Runtime feature does not undo file changes or external actions.
+
 ### 3. Shared Brain, Distributed Governed Execution
 
 Decisions, cognitive state, and scheduling live in the Morphz service; files, tools, and execution permissions stay on each machine. Devices connect outbound via `morphz-edge` or managed SSH—no peer-to-peer pairing and no primary laptop required.

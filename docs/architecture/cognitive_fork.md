@@ -2,7 +2,7 @@
 
 > 2026-12-14 · 设计与验收契约 · 原行为基线 `906186e0`
 >
-> 状态：`570fb398` 的实现已从 main 撤出，本文保留为需求与设计，不代表当前 Runtime 可用能力。新版独立分支按[实际存储契约与验收记录](cognitive_versions.md#显式普通分身存储和执行边界)评审，未合并、未部署。旧委托存储优化和独立执行工作区不在本轮启用范围。参见[存储重设计评审稿](cognitive_fork_storage_review.md)与[历史复验记录](cognitive_fork_validation.md)。
+> 当前实现：新版已于 `e010c9d4` 合入本地 `main`。先读[认知版本管理总览](../morphz_cognitive_versioning.md)，接口和支持范围以[Runtime 使用和存储契约](cognitive_versions.md)为准。本文保留完整设计目标，独立编程工作区和旧委托存储迁移尚未开放。`570fb398` 已撤出，[旧版复验记录](cognitive_fork_validation.md)和[存储重设计评审稿](cognitive_fork_storage_review.md)不描述当前实现。
 
 阅读路径：使用示例与选择规则见 §3–4，存储和查询见 §5–6，执行与恢复见 §7–8，验收和分阶段交付见 §9–10。
 
@@ -48,10 +48,10 @@
 
 ### 3.1 固定一次
 
-建议增加轻量的 `context_snapshot` 工具，调用 Context Engine 的同名领域操作。首版只允许当前调用者在当前 Context 的当前 Session 捕获；不接受任意 `context_id`、主体或历史时间参数。
+启用认知版本后，Work 阶段的 `context_snapshot` 工具只允许调用者在当前 Context 的当前 Session 捕获；不接受额外的 `scope`、`context_id`、主体或历史时间参数。
 
 ```json
-{"op":"capture","scope":"current_session"}
+{"op":"capture"}
 ```
 
 ```json
@@ -64,17 +64,31 @@
 }
 ```
 
-示例中的 ID、时间和摘要是占位值。捕获点是操作执行时的一次一致性读，不是调用后某次模型请求的时间。模型调用受原 View 可见性约束；如果变更使捕获无法与这份 View 相容，返回 `VIEW_CHANGED`，重新求值后再发新命令。不能静默捕获后来才出现的内容。捕获回执本身不进入刚捕获的快照。
+示例中的 ID、时间和摘要是占位值。宿主主动捕获时以数据库一致性读为准。模型工具调用还受原请求视图的可见性约束；若 Mind 已变化导致捕获失败，应重新求值再发新命令。不能静默捕获后来才出现的内容。捕获回执本身不进入刚捕获的快照。
 
 ```json
 {"op":"list","snapshot_id":"snap_1","collection":"mind","limit":50}
 ```
 
-`list` 分页列出 `mind`、`relations` 或 `inbox`。只返回可选择的 ID、版本、顺序、生命周期等必要元数据；关系列出两个端点和类型。观察使用不可变 Event 身份和内容版本。续页原样传回 `next_cursor` 作为 `cursor`，不往返传正文。用 `release` 显式释放同一 `snapshot_id` 的派生资格。
+`list` 分页列出 `mind`、`relations`、`inbox` 或 `sources`。帧有 ID、修订号、退役和保护状态；观察有事件 ID、序号和保护状态。关系列出两个端点和类型。续页原样传回 `next_cursor` 作为 `cursor`，不往返传正文。用 `release` 显式释放同一 `snapshot_id` 的派生资格。
 
 ### 3.2 从同一快照派生
 
-在 `delegate` 增加两个独立字段：`initial_context` 选择起点，`execution` 选择执行环境。下例用固定的材料版本修复问题；另一组复用相同请求，只把 `exclude` 改成空数组。两次调用有不同的命令身份。
+`delegate` 的 `initial_context` 选择起点，`execution` 选择执行环境。以下密封示例中，两组都只选同一条观察。第二组将 `mind.include` 改成空数组，其他参数不变。两次调用各有独立的命令身份，示例 ID 替换为同一快照清单中的真实 ID。
+
+```json
+{
+  "task": "第二天，门房拿出一封原封未动的信，说是昨晚送错了楼。这封信能否解释她没有赴约？请区分原文事实和推断。",
+  "initial_context": {
+    "snapshot_id": "snap_1",
+    "mind": {"base": "only", "include": ["frame_f"]},
+    "inbox": {"base": "only", "include": ["event_e"]}
+  },
+  "execution": {"profile": "sealed"}
+}
+```
+
+**以下独立工作区是设计示意，当前 Runtime 会拒绝。** 这里保留它是为了说明将来的编程对照要求，不是现有调用示例。
 
 ```json
 {
@@ -94,20 +108,6 @@
 ```
 
 `workspace_ref` 是宿主已授权、已固定版本的材料句柄，不是任意宿主路径或新权限。两组引用同一只读起点，各自得到私有可写层。模型配置不填时按现有委托规则解析；做对照时用同一模型、思考深度和预算，核对实际回执。
-
-纯材料判断则用以下形式，无需工作区：
-
-```json
-{
-  "task": "阅读材料 K，判断结论是否成立并说明依据。",
-  "initial_context": {
-    "snapshot_id":"snap_1",
-    "mind":{"base":"only","include":["frame_f"]},
-    "inbox":{"base":"only","include":[]}
-  },
-  "execution":{"profile":"sealed"}
-}
-```
 
 ### 3.3 解析与兼容
 
@@ -322,7 +322,7 @@ Runtime 只重映射有类型的引用，不修改正文含义。正文、任务
 
 ## 9. 验收
 
-以下是验收要求，实测记录见[验证报告](cognitive_fork_validation.md)。先用无外部副作用的模型替身拦截真实请求构造路径，再验证执行节点。数据库快照正确不能代替模型输入正确。
+以下是验收要求，当前实测范围见[新版回归与性能记录](cognitive_versions.md#回归)。先用无外部副作用的模型替身拦截真实请求构造路径，再验证执行节点。数据库快照正确不能代替模型输入正确。
 
 ### 9.1 四组最小对照
 
