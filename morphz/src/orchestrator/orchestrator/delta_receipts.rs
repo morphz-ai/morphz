@@ -336,8 +336,14 @@ mod tests {
         .unwrap();
         let blocks = [successful(1), successful(3)];
         let original = blocks.clone();
-        let emit = |n, tail: Option<&ModelTextPart>, split| {
-            let wire = encode_delta_message(&seed, blocks[..n].iter(), tail, split).unwrap();
+        let emit = |n, tail: Option<&ModelTextPart>, split: Option<&str>| {
+            let wire = encode_delta_message(
+                &seed,
+                blocks[..n].iter(),
+                tail,
+                split.map(|s| (s, &blocks[..n])),
+            )
+            .unwrap();
             segmented_model_text(&wire).unwrap().parts
         };
         let one = tail(vec![canonical(1)]);
@@ -456,8 +462,14 @@ mod tests {
         let tail = tail(vec![row(1), retry, row(5)]);
         let deltas = [delta(1), delta(3), delta(5)];
         let original = deltas.clone();
-        let emitted = |split| {
-            let wire = encode_delta_message(&seed, deltas.iter(), Some(&tail), split).unwrap();
+        let emitted = |split: Option<&str>| {
+            let wire = encode_delta_message(
+                &seed,
+                deltas.iter(),
+                Some(&tail),
+                split.map(|s| (s, &deltas[..])),
+            )
+            .unwrap();
             segmented_model_text(&wire).unwrap()
         };
         let full = emitted(None);

@@ -3134,6 +3134,7 @@ type ScriptedDeltaHandler = dyn Fn(u64, &[Message], &[ToolDefinition]) -> Respon
 enum DeltaCounter {
     Full,
     Normal,
+    Responses,
     RejectSecondStep,
     Unavailable,
 }
@@ -3147,6 +3148,10 @@ struct ScriptedDeltaCacheClient {
 
 #[async_trait::async_trait]
 impl Client for ScriptedDeltaCacheClient {
+    fn separates_delta_state(&self, _requested_model: &str) -> bool {
+        matches!(self.counter, DeltaCounter::Responses)
+    }
+
     fn prefers_structured_delta_cache_transport(&self, _requested_model: Option<&str>) -> bool {
         !matches!(self.counter, DeltaCounter::Full)
     }
@@ -3583,8 +3588,17 @@ async fn structured_context_delta_isolates_principals_in_shared_context() {
 
 #[tokio::test]
 async fn structured_context_delta_preserves_block_zero_with_response_annotations_enabled() {
+    check_annotated_turns(DeltaCounter::Normal).await;
+}
+
+#[tokio::test]
+async fn responses_delta_preserves_every_tool_item_across_user_followups() {
+    check_annotated_turns(DeltaCounter::Responses).await;
+}
+
+async fn check_annotated_turns(counter: DeltaCounter) {
     let database = TempSqliteDb::new().unwrap();
-    let (runtime, requests) = build_delta_test_runtime(
+    let (runtime, requests) = build_delta_counter_runtime(
         &database,
         false,
         Arc::new(|call, _messages, _tools| match call {
@@ -3621,6 +3635,7 @@ async fn structured_context_delta_preserves_block_zero_with_response_annotations
             2 => text_response("annotated-turn-1-done"),
             _ => text_response("annotated-turn-2-done"),
         }),
+        counter,
     )
     .await;
     let session = runtime
@@ -3674,6 +3689,43 @@ async fn structured_context_delta_preserves_block_zero_with_response_annotations
         .expect("annotated turn 2 timed out")
         .unwrap();
     assert_eq!(r2.payload["text"], "annotated-turn-2-done");
+
+    if matches!(counter, DeltaCounter::Responses) {
+        session
+            .send_as_principal_with_options(
+                "another follow up",
+                "User-Test",
+                runtime.identity().principal_id.clone(),
+                Some("ann-t3".into()),
+                SessionMessageOptions {
+                    response_annotations: Some(crate::response_annotations::Protocol::On),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let r3 = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+            .await
+            .expect("annotated turn 3 timed out")
+            .unwrap();
+        assert_eq!(r3.payload["text"], "annotated-turn-2-done");
+        let captured = requests.lock().unwrap();
+        assert_eq!(captured.len(), 5);
+        let mut prior = Vec::new();
+        for (i, request) in captured.iter().enumerate() {
+            let view = crate::llm::segmented_model_text(&request[1]).unwrap();
+            assert!(view.parts.starts_with(&prior), "lost prefix at request {i}");
+            assert_eq!(view.parts.len() - prior.len(), if i < 3 { 1 } else { 2 });
+            if i > 0 {
+                let last = &view.parts.last().unwrap().text;
+                assert!(last.contains(if i < 3 { "(tool-step " } else { "(input-step " }));
+                assert!(!last.contains("(current-response-annotations "));
+                assert!(!last.contains("(delivery_id "));
+            }
+            prior = view.parts;
+        }
+        return;
+    }
 
     let captured = requests
         .lock()

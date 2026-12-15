@@ -386,9 +386,9 @@ pub(in crate::provider) fn build_openai_responses_request(
                     }));
                 }
             } else if prompt_cache_wire_mode == PromptCacheWireMode::ImplicitContentBoundaries {
-                // A mutable last block in a growing User item can prevent
-                // reuse of the entire item. Keep the closed, append-only
-                // blocks together and replace only the separate current item.
+                // A tool wake, follow-up and explicit evaluation must agree
+                // on every earlier item boundary. Never put a new fact inside
+                // a previously closed item, even when returning to dialogue.
                 let split_tail = crate::llm::is_delta_envelope(message);
                 let split_seed = split_tail && segmented.has_split_seed();
                 // A rebase has no append-only history yet. Keep the receipt
@@ -409,7 +409,7 @@ pub(in crate::provider) fn build_openai_responses_request(
                         continue;
                     }
                     let start_tail = split_tail && !tail && !part.cache_boundary_after;
-                    if (split_seed && index == 1 || (start_tail && !join_receipt))
+                    if (split_tail && !tail && !join_receipt || split_seed && index == 1)
                         && !content.is_empty()
                     {
                         input.push(json!({"role": message.role, "content": content}));

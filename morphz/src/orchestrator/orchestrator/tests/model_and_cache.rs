@@ -5447,7 +5447,7 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
             (kernel (cognitive-clock (tick {i}))
               (current-activation (id x{i}) (trigger (event @e{result}) (kind chat/tool_output)) (signal-batch (signal (kind chat/tool_output) (observation-ref @e{result}))))
               (wake (event @e{result}) (tool read) (visible-in-inbox true) (cause tool-output))
-              (thread-scheduler (threads (thread (id t) (root-turn root) (kind execution) (lifecycle open) (phase running) (revision 3) (execution-target mac))) (thread-groups) (queue))
+              (thread-scheduler (threads (thread (id t) (root-turn root) (kind execution) (lifecycle open) (phase running) (revision 3) (executor self) (delivery none) (supervisor dialogue-router) (supervision (generation 3)) (execution-target mac))) (thread-groups) (queue))
               (turn-control (phase work) (checkpoint-due false) (context-tx-available true) (context-transactions-used 0)))
             (evaluation-environment (model-selection same-as-seed) (local-time (current 2026-12-15T10:20:0{i}+08:00))
               (session-io-return (carrier native_v3) (delivery_id binding{i}) (caller_format (id morphz.chat)) (body_value_schema same-as-seed) (annotations_enabled false) (annotation_observation_refs)))
@@ -5463,7 +5463,7 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
             .replace("(thread (id t)", "(patch-thread (id t)");
         let encode = |chain: &[PromptCacheStructuredDelta], step: &PromptCacheStructuredDelta| {
             let full = split_state_delta_message(&seed, chain, None, "scope", Some(step)).unwrap();
-            append_execution_message(&full, chain).unwrap_or(full)
+            append_execution_message(&full, chain, SessionPosture::Work).unwrap_or(full)
         };
         let msg = encode(&history, &patch);
         assert_eq!(
@@ -5475,7 +5475,9 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
         assert!(parts.starts_with(&prior));
         let text = model_visible_message_text(&msg);
         assert!(!text.contains("(operation set-active-evaluation)"));
-        assert!(text.contains("(continue-execution (thread t) (root-input @e1)"));
+        assert!(text.contains("(execution-binding (thread t) (root-input @e1)"));
+        assert_eq!(text.matches("(step-rule ").count(), 1);
+        assert_eq!(text.matches("(execution-binding ").count(), 1);
         assert!(text.contains(&format!("(tool-step @e{result} 2026-12-15T10:20:0{i}")));
         assert!(text.contains("(thread bogus)"));
         let rebound = replace_context_return_binding(
@@ -5497,6 +5499,68 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
             assert_ne!(m.name.as_deref(), Some(crate::llm::MODEL_APPEND_DELTA_NAME));
             assert!(model_visible_message_text(&m).contains("(operation set-active-evaluation)"));
         };
+        if i == 1 {
+            // The input alone must never be interpreted as a receipt. Exact
+            // matching is checked on the outgoing view after the late rebind.
+            let mut annotated = history.clone();
+            let args =
+                serde_json::json!({"_morphz":{"intent":"read","execution":{"progress":"reading"}}});
+            annotated[0].text = annotated[0].text.replace(
+                "(source (ref @e10))",
+                &format!(
+                    "(source (ref @e10) (tool-call (arguments {})))",
+                    crate::sexpr::SExpr::Atom(args.to_string())
+                ),
+            );
+            let mut enabled = patch.clone();
+            enabled.text = enabled
+                .text
+                .replace("annotations_enabled false", "annotations_enabled true")
+                .replace(
+                    "(annotation_observation_refs)",
+                    "(annotation_observation_refs @e11)",
+                );
+            let project = |receipt: &str| {
+                let tail = ModelTextPart {
+                    text: format!("\n(current-response-annotations {receipt})"),
+                    cache_boundary_after: false,
+                    cache_boundary_candidate_after: false,
+                };
+                let full = split_state_delta_message(
+                    &seed,
+                    &annotated,
+                    Some(&tail),
+                    "scope",
+                    Some(&enabled),
+                )
+                .unwrap();
+                append_execution_message(&full, &annotated, SessionPosture::Work).unwrap_or(full)
+            };
+            let accepted =
+                "(execution t) (generation 3) (accepted-by-source @e10 execution.progress intent)";
+            let compact = project(accepted);
+            assert_eq!(
+                compact.name.as_deref(),
+                Some(crate::llm::MODEL_APPEND_DELTA_NAME)
+            );
+            let stable = segmented_model_text(&compact).unwrap().parts;
+            assert!(!model_visible_message_text(&compact).contains("(accepted-by-source @e10"));
+            for (from, to) in [
+                ("execution t", "execution peer"),
+                ("generation 3", "generation 4"),
+                ("@e10", "@e99"),
+                ("execution.progress intent", "intent"),
+                ("execution.progress intent", "intent execution.progress"),
+                ("accepted-by-source", "unknown"),
+            ] {
+                let expanded = project(&accepted.replace(from, to));
+                assert!(segmented_model_text(&expanded)
+                    .unwrap()
+                    .parts
+                    .starts_with(&stable));
+                fallback(expanded);
+            }
+        }
         for (old, new) in [
             ("(kernel ", "(kernel (context-pressure (level warning)) "),
             ("(kernel ", "(kernel (concurrent-activations peer) "),

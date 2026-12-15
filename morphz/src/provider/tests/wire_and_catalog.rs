@@ -742,14 +742,32 @@ fn structured_delta_cache_opt_in_emits_one_user_item_with_multiple_text_blocks()
                 assert_eq!(prior["input"].as_array().unwrap(), &items[..n]);
                 assert_eq!(prior["prompt_cache_key"], next["prompt_cache_key"]);
             }
-            last = Some(next);
             if n > 0 {
+                // Switching back to a turn with a new explicit evaluation
+                // and no current receipts must not merge any tool items.
+                let mut follow = view.clone();
+                for text in ["previous reply", "new user input", "new evaluation"] {
+                    let fact = text != "new evaluation";
+                    follow.parts.push(ModelTextPart {
+                        text: text.into(),
+                        cache_boundary_after: fact,
+                        cache_boundary_candidate_after: fact,
+                    });
+                }
+                let mut rebound = stream.clone();
+                rebound.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.into());
+                rebound.content = serde_json::to_string(&follow).unwrap();
+                let updated = send(rebound);
+                let follow_items = updated["input"].as_array().unwrap();
+                assert_eq!(follow_items.len(), n + 4);
+                assert_eq!(&follow_items[..items.len()], items.as_slice());
                 stream_parts.parts.push(ModelTextPart {
                     text: format!("result-{n}"),
                     cache_boundary_after: true,
                     cache_boundary_candidate_after: true,
                 });
             }
+            last = Some(next);
         }
         marked.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.to_owned());
         let mut marked_parts = segmented_model_text(&marked).unwrap();
@@ -764,11 +782,16 @@ fn structured_delta_cache_opt_in_emits_one_user_item_with_multiple_text_blocks()
         }
         marked.content = serde_json::to_string(&marked_parts).unwrap();
         let with_receipt = send(marked.clone());
-        assert_eq!(with_receipt["input"].as_array().unwrap().len(), 2);
-        assert_eq!(with_receipt["input"][0], request["input"][0]);
-        assert_eq!(with_receipt["input"][1]["role"], "user");
+        assert_eq!(with_receipt["input"].as_array().unwrap().len(), 3);
+        for i in 0..2 {
+            assert_eq!(
+                with_receipt["input"][i]["content"][0],
+                request["input"][0]["content"][i]
+            );
+        }
+        assert_eq!(with_receipt["input"][2]["role"], "user");
         assert_eq!(
-            with_receipt["input"][1]["content"][1]["text"],
+            with_receipt["input"][2]["content"][1]["text"],
             "temporary receipt"
         );
         assert_eq!(
@@ -788,7 +811,7 @@ fn structured_delta_cache_opt_in_emits_one_user_item_with_multiple_text_blocks()
         assert_ne!(before["input"], rebase["input"]);
         assert_eq!(before["prompt_cache_key"], rebase["prompt_cache_key"]);
         // A second mandatory seed part starts an independent user item.
-        // Growing observations stay with that part, evaluation stays last.
+        // Observations keep their own item even with a split seed.
         let mut long_seed = marked_parts.clone();
         long_seed.parts[0].text = "(context (mind (frame (id old))".into();
         long_seed.parts.insert(
@@ -802,13 +825,14 @@ fn structured_delta_cache_opt_in_emits_one_user_item_with_multiple_text_blocks()
         let mut long = marked.clone();
         long.content = serde_json::to_string(&long_seed).unwrap();
         let continued = send(long.clone());
-        assert_eq!(continued["input"].as_array().unwrap().len(), 3);
+        assert_eq!(continued["input"].as_array().unwrap().len(), 4);
         assert_eq!(
             continued["input"][1]["content"].as_array().unwrap().len(),
-            2
+            1
         );
+        assert_eq!(continued["input"][2], before["input"][1]);
         assert_eq!(
-            continued["input"][2]["content"][0]["text"],
+            continued["input"][3]["content"][0]["text"],
             "next evaluation"
         );
         long_seed.parts.truncate(2);
@@ -844,8 +868,8 @@ fn structured_delta_cache_opt_in_emits_one_user_item_with_multiple_text_blocks()
         marked.content = serde_json::to_string(&marked_parts).unwrap();
         assert_ne!(send(marked)["prompt_cache_key"], rebase["prompt_cache_key"]);
         assert_eq!(next["input"][0], with_receipt["input"][0]);
-        assert_eq!(next["input"][1]["content"].as_array().unwrap().len(), 1);
-        assert_eq!(next["input"][1]["content"][0]["text"], "next evaluation");
+        assert_eq!(next["input"][1], with_receipt["input"][1]);
+        assert_eq!(next["input"][2]["content"][0]["text"], "next evaluation");
         assert_eq!(next["prompt_cache_key"], with_receipt["prompt_cache_key"]);
         assert!(first["prompt_cache_key"]
             .as_str()

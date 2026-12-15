@@ -1562,7 +1562,7 @@ pub(in crate::orchestrator::orchestrator) fn structured_context_delta_message(
     encode_delta_message(context_message, deltas.iter(), receipt_tail, None)
 }
 
-/// Keep the append-only facts in one item for the entire life of the seed.
+/// Keep a separate, immutable item for each fact throughout the seed's life.
 /// The current evaluation replaces sections of the seed, never the previous
 /// evaluation. Remove superseded states *before* resolving thread references.
 /// Doing this from step one avoids changing the prefix at a pressure threshold.
@@ -1580,7 +1580,12 @@ pub(super) fn split_state_delta_message(
             (i + 1 == deltas.len()).then_some(patch.unwrap_or(delta))
         }
     });
-    encode_delta_message(context_message, current, receipt_tail, Some(contract))
+    encode_delta_message(
+        context_message,
+        current,
+        receipt_tail,
+        Some((contract, deltas)),
+    )
 }
 
 /// Compute from the two views already parsed for admission. Never parse a
@@ -1912,8 +1917,9 @@ fn encode_delta_message<'a>(
     context_message: &Message,
     deltas: impl Iterator<Item = &'a PromptCacheStructuredDelta>,
     receipt_tail: Option<&ModelTextPart>,
-    split_contract: Option<&str>,
+    split: Option<(&str, &[PromptCacheStructuredDelta])>,
 ) -> Result<Message, DynError> {
+    let split_contract = split.map(|(contract, _)| contract);
     let context = segmented_model_text(context_message)
         .ok_or("Structured ContextDelta transport requires a segmented Context message")?;
     let mut parts = Vec::with_capacity(2 + deltas.size_hint().0);
@@ -1930,6 +1936,7 @@ fn encode_delta_message<'a>(
     } else {
         parts.push(fixed(context.visible_text()));
     }
+    let seed_parts = parts.len();
     let mut thread_rows = WireThreadRows::default();
     let mut observation_fields = super::projection::ObservationFields::default();
     // A later receipt can change or disappear. Never let its presence
@@ -1967,6 +1974,9 @@ fn encode_delta_message<'a>(
             cache_boundary_after: stable,
             cache_boundary_candidate_after: stable,
         });
+    }
+    if let Some((_, history)) = split {
+        delta_execution::project_steps(&mut parts[seed_parts..], history);
     }
     if let Some(tail) = receipt_tail {
         parts.push(

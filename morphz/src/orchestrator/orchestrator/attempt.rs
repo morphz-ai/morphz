@@ -2166,7 +2166,8 @@ impl Orchestrator {
                     context_message_prefix,
                 })
                 .await?;
-            append_execution = split_state && ordinary_turn && active_posture == SessionPosture::Work
+            append_execution = split_state && ordinary_turn
+                && (active_posture == SessionPosture::Work || thread.kind == ThreadKind::DialogueTurn)
                 && continuation.media.is_empty() && context.concurrent_activations.is_empty()
                 && context.background_tasks.is_empty();
             let encode = |base: &Message, blocks: &[PromptCacheStructuredDelta], patch: Option<&PromptCacheStructuredDelta>| {
@@ -2663,7 +2664,7 @@ impl Orchestrator {
                 && prompt_cache_lineage_step_to_persist.is_some()
                 && full_fallback.is_some() && protocol_messages.len() == 2
             {
-                if let Some(projected) = append_execution_message(&protocol_messages[1], &continuation.structured_deltas) {
+                if let Some(projected) = append_execution_message(&protocol_messages[1], &continuation.structured_deltas, active_posture) {
                     protocol_messages[1] = projected;
                     binding_changed = true;
                 }
