@@ -59,7 +59,6 @@ export type Preferences = InterfacePreferences & {
   exchangeViews?: Record<string, "input" | "recent" | "history">;
   exchangeHeights?: Record<string, number>;
   pinnedInputs?: Record<string, boolean>;
-  pinnedHistories?: Record<string, boolean>;
   selectedConversations?: Record<string, string>;
   localFile?: { projectId: string; reference: LocalFileView["reference"] };
 };

@@ -46,7 +46,6 @@ test("主动收起记录后，鼠标与键盘聚焦、隐藏重开、刷新及�
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "主导航" });
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = await openInput(page);
   const source = await PlatformClient.connect(
     new HttpApplicationClient("http://127.0.0.1:65421"),
@@ -110,9 +109,7 @@ test("主动收起记录后，鼠标与键盘聚焦、隐藏重开、刷新及�
   await input.fill(taskDraft);
   await composerAction(page, "查看交流记录");
   await composerAction(page, "固定输入框");
-  // History and input are now independently pinned; opening history is not
-  // a pin. This scope-isolation phase intentionally preserves both parts.
-  await composerAction(page, "固定交流记录");
+  // The input pin keeps the selected records visible in this scope.
   await expect(page.locator(".primary-panel")).toHaveAttribute(
     "data-interaction",
     "recent",
@@ -190,7 +187,6 @@ test("消息按钮记住选择：选中跟随输入固定和显隐，取消后�
   });
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = await openInput(page);
   const draft = "TEST 消息选择与当前显隐分离，保留草稿，不发送。";
   await input.fill(draft);
@@ -204,8 +200,8 @@ test("消息按钮记住选择：选中跟随输入固定和显隐，取消后�
   ).toHaveAttribute("aria-pressed", "true");
   await composerAction(page, "固定输入框");
   await expect(
-    page.getByRole("button", { name: "固定交流记录", exact: true }),
-  ).toHaveAttribute("aria-pressed", "false");
+    page.getByRole("button", { name: /^(取消)?固定交流记录$/ }),
+  ).toHaveCount(0);
   await input.focus();
   await page.getByRole("heading", { name: "应用", exact: true }).click();
   await expect(panel).toHaveAttribute("data-interaction", "recent");

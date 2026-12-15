@@ -170,7 +170,6 @@ test("查看右栏活动不是固定：未固定交流点击画布收起，执�
 }, info) => {
   const f = await prepare(page);
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = await openInput(page);
   const draft = "TEST 右栏活动不等于固定，收起不丢草稿，不停止工作。";
   await input.fill(draft);
@@ -188,8 +187,8 @@ test("查看右栏活动不是固定：未固定交流点击画布收起，执�
       page.getByRole("button", { name: "固定输入框", exact: true }),
     ).toHaveAttribute("aria-pressed", "false");
     await expect(
-      page.getByRole("button", { name: "固定交流记录", exact: true }),
-    ).toHaveAttribute("aria-pressed", "false");
+      page.getByRole("button", { name: /^(取消)?固定交流记录$/ }),
+    ).toHaveCount(0);
     await outside.click();
     await expect(panel).toHaveAttribute("data-interaction", "hidden");
     await expect(input).toHaveCount(0);
@@ -208,12 +207,12 @@ test("查看右栏活动不是固定：未固定交流点击画布收起，执�
     await expect(reading).toHaveCount(0);
     await composerAction(page, "取消固定输入框");
     await composerAction(page, "查看交流记录");
-    await composerAction(page, "固定交流记录");
-    await outside.click();
+    await composerAction(page, "收起 AI 输入框");
     await expect(input).toHaveCount(0);
-    await expect(reading).toBeVisible();
+    await expect(reading).toHaveCount(0);
     await openInput(page);
-    await composerAction(page, "取消固定交流记录");
+    await expect(reading).toBeVisible();
+    await expect(input).toHaveValue(draft);
     await outside.click();
     await expect(panel).toHaveAttribute("data-interaction", "hidden");
   }

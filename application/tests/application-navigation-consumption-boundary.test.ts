@@ -2139,17 +2139,7 @@ function preferencesWithoutCognitiveLocation(stable: Parsed, type: Node) {
     )
       viewFields.push(node);
   });
-  assert.equal(pinFields.length, 1, "one independent history pin preference");
-  const expectedPin = parse({
-    Field: "type Field = { pinnedHistories?: Record<string, boolean>; };",
-  })
-    .get("Field")!
-    .nodes.find((node) => node.kind === SyntaxKind.PropertySignature)!;
-  assert.deepEqual(
-    scalarSyntax(pinFields[0]!),
-    scalarSyntax(expectedPin),
-    "exact optional scoped boolean history pin",
-  );
+  assert.equal(pinFields.length, 0, "no independent history pin preference");
   assert.equal(
     viewFields.length,
     1,
@@ -2192,7 +2182,7 @@ function preferencesWithoutCognitiveLocation(stable: Parsed, type: Node) {
   );
   const source = stable.source.getFullText();
   let stripped = source;
-  for (const node of [field, pinFields[0]!, viewFields[0]!].sort(
+  for (const node of [field, viewFields[0]!].sort(
     (a, b) => b.getStart() - a.getStart(),
   ))
     stripped = stripped.slice(0, node.getStart()) + stripped.slice(node.end);

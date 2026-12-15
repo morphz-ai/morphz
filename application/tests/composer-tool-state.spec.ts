@@ -177,8 +177,7 @@ test("交流控制选中态独立于悬停和焦点，四主题明暗下可辨�
       await page.keyboard.press("Tab");
       await expect(
         tools.getByRole("button", { name: /^(取消)?固定交流记录$/ }),
-      ).toBeFocused();
-      await page.keyboard.press("Tab");
+      ).toHaveCount(0);
       await expect(pin).toBeFocused();
       await expect(pin).toHaveCSS("outline-width", "2px");
       await page.keyboard.press("Space");

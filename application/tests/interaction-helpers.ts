@@ -167,8 +167,6 @@ export async function composerAction(page: Page, name: string) {
     [
       "固定输入框",
       "取消固定输入框",
-      "固定交流记录",
-      "取消固定交流记录",
       "展开完整记录",
       "返回工作内容",
     ].includes(name)

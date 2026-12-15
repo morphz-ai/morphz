@@ -3,9 +3,7 @@ import {
   afterSend,
   afterLeave,
   exchangeView,
-  readingMode,
   revealInput,
-  withoutInput,
   type InteractionMode,
   type ExchangeView,
 } from "../interaction.js";
@@ -26,10 +24,9 @@ export type ExchangePreferences = {
   interactions?: Record<string, InteractionMode>;
   exchangeViews?: Record<string, "input" | "recent" | "history">;
   pinnedInputs?: Record<string, boolean>;
-  pinnedHistories?: Record<string, boolean>;
   exchangeHeights?: Record<string, number>;
 };
-type ResizePreview = { scope: string; mode: "recent" | "recent-only" } | null;
+type ResizePreview = { scope: string; mode: "recent" } | null;
 
 /** Visibility is a projection of the existing work-surface preferences. The
  * resize preview is transient, not a second persisted interaction model. */
@@ -43,30 +40,23 @@ export function exchangeVisibility(
     layout,
     preferences.exchangeViews?.[surface.exchangeKey],
   );
-  const interaction =
+  const interaction: InteractionMode =
     (preview?.scope === surface.exchangeKey ? preview.mode : undefined) ??
-    (layout === "hidden"
-      ? "hidden"
-      : layout === "recent-only" || layout === "history-only"
-        ? withoutInput(view)
-        : view);
+    (layout === "input" || layout === "recent" || layout === "history"
+      ? view
+      : "hidden");
   return {
     interaction,
     view,
-    inputVisible:
-      surface.dialogueCanvas ||
-      interaction === "input" ||
-      interaction === "recent" ||
-      interaction === "history",
+    inputVisible: surface.dialogueCanvas || interaction !== "hidden",
     conversationVisible:
       surface.dialogueCanvas ||
       !!surface.selectedConversation?.archivedAt ||
-      readingMode(interaction) === "recent" ||
-      readingMode(interaction) === "history",
+      interaction === "recent" ||
+      interaction === "history",
     historyVisible:
-      surface.dialogueCanvas || readingMode(interaction) === "history",
+      surface.dialogueCanvas || interaction === "history",
     inputPinned: !!preferences.pinnedInputs?.[surface.exchangeKey],
-    historyPinned: !!preferences.pinnedHistories?.[surface.exchangeKey],
   };
 }
 
@@ -105,9 +95,8 @@ export function useExchangeController({
     inputVisible,
     conversationVisible,
     inputPinned,
-    historyPinned,
   } = visibility;
-  const collapsed = afterLeave(interaction, inputPinned, historyPinned, view);
+  const collapsed = afterLeave(interaction, inputPinned);
   const keepExchangeOpen = useExchangeFocus({
     root: exchange,
     scope: exchangeKey,
@@ -169,9 +158,8 @@ export function useExchangeController({
       input.current?.blur();
       return;
     }
-    // Preserve the existing collapse shortcut: an unpinned reading preview
-    // follows input collapse. Only explicitly pinned history remains visible.
-    commitInteraction(historyPinned ? withoutInput(interaction) : "hidden");
+    // Explicit collapse overrides the pin without changing the selected view.
+    commitInteraction("hidden");
     if (document.activeElement?.closest("#global-composer")) {
       const origin = document.activeElement;
       const restore = previousFocus.current;
@@ -216,19 +204,15 @@ export function useExchangeController({
     }
     prefer({ pinnedInputs: { [exchangeKey]: !inputPinned } });
   }
-  function toggleHistoryPin() {
-    keepExchangeOpen();
-    prefer({ pinnedHistories: { [exchangeKey]: !historyPinned } });
-  }
   const resize: ExchangeResizeOptions = {
     scope: exchangeKey,
-    mode: readingMode(interaction),
+    mode: interaction,
     height: preferences.exchangeHeights?.[exchangeKey],
     onStart: keepExchangeOpen,
     onPreview: (mode) =>
       setResizePreview((previous) =>
         mode
-          ? { scope: exchangeKey, mode: inputVisible ? mode : "recent-only" }
+          ? { scope: exchangeKey, mode }
           : previous?.scope === exchangeKey
             ? null
             : previous,
@@ -237,9 +221,7 @@ export function useExchangeController({
       keepExchangeOpen();
       clearResizePreview();
       prefer({
-        interactions: {
-          [exchangeKey]: inputVisible ? mode : withoutInput(mode),
-        },
+        interactions: { [exchangeKey]: mode },
         exchangeViews: { [exchangeKey]: exchangeView(mode) },
         ...(mode === "recent"
           ? { exchangeHeights: { [exchangeKey]: height } }
@@ -306,7 +288,6 @@ export function useExchangeController({
     requestSentInputFocus,
     showSentInput,
     toggleInputPin,
-    toggleHistoryPin,
     resize,
     sentInputFocusPending: !!sentInputFocus.current,
     focus,

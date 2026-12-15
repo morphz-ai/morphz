@@ -16,34 +16,24 @@ const surface: Surface = {
   dialogueCanvas: false,
 };
 
-test("exchange visibility projects six layouts and two independent scoped pins", () => {
+test("exchange visibility projects four layouts and one scoped pin", () => {
   for (const interaction of [
     "hidden",
     "input",
     "recent",
     "history",
-    "recent-only",
-    "history-only",
   ] as const) {
     const preferences: ExchangePreferences = {
       interactions: { "surface-A": interaction, "surface-B": "history" },
       pinnedInputs: { "surface-A": false, "surface-B": true },
-      pinnedHistories: { "surface-A": true, "surface-B": false },
     };
     assert.deepEqual(exchangeVisibility(surface, preferences, null), {
       interaction,
       view: exchangeView(interaction),
       inputVisible: ["input", "recent", "history"].includes(interaction),
-      conversationVisible: [
-        "recent",
-        "history",
-        "recent-only",
-        "history-only",
-      ].includes(interaction),
-      historyVisible:
-        interaction === "history" || interaction === "history-only",
+      conversationVisible: ["recent", "history"].includes(interaction),
+      historyVisible: interaction === "history",
       inputPinned: false,
-      historyPinned: true,
     });
     assert.equal(
       exchangeVisibility(surface, preferences, {
@@ -64,6 +54,21 @@ test("exchange visibility projects six layouts and two independent scoped pins",
   assert.equal(exchangeVisibility(surface, {}, null).interaction, "input");
 });
 
+test("legacy reading-only preferences preserve selection without a floating record", () => {
+  for (const view of ["recent", "history"] as const) {
+    const prefs = JSON.parse(JSON.stringify({
+      interactions: { "surface-A": `${view}-only` },
+      pinnedHistories: { "surface-A": true },
+    }));
+    const result = exchangeVisibility(surface, prefs, null);
+    assert.equal(result.interaction, "hidden");
+    assert.equal(result.view, view);
+    assert.equal(result.inputVisible, false);
+    assert.equal(result.conversationVisible, false);
+    assert.equal(result.inputPinned, false);
+  }
+});
+
 test("dialogue remains visible and archived conversations remain readable without a new mode", () => {
   for (const interaction of ["hidden", "input", "recent", "history"] as const) {
     const preferences = { interactions: { "surface-A": interaction } };
@@ -80,7 +85,6 @@ test("dialogue remains visible and archived conversations remain readable withou
         conversationVisible: true,
         historyVisible: true,
         inputPinned: false,
-        historyPinned: false,
       },
     );
     const archived = exchangeVisibility(

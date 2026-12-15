@@ -21,12 +21,12 @@ let control;
 let savedReceipt;
 function Fixture() {
   const [model, setModel] = useState({ exchangeKey: 'surface-A', contextKey: 'conversation-A:object-A', conversationId: 'conversation-A', dialogueCanvas: false, sending: false, suspended: false, holdInput: false, sequence: 0 });
-  const [preferences, setPreferences] = useState({ interactions: { 'surface-A': 'input', 'surface-B': 'input' }, pinnedInputs: { 'surface-A': true, 'surface-B': true }, pinnedHistories: { 'surface-A': false, 'surface-B': false }, exchangeHeights: { 'surface-A': 250, 'surface-B': 180 } });
+  const [preferences, setPreferences] = useState({ interactions: { 'surface-A': 'input', 'surface-B': 'input' }, pinnedInputs: { 'surface-A': true, 'surface-B': true }, exchangeHeights: { 'surface-A': 250, 'surface-B': 180 } });
   const input = useRef(null), exchange = useRef(null), toggle = useRef(null), navigationGeneration = useRef(1);
   generation = navigationGeneration;
   const prefer = change => {
     writes.push(structuredClone(change));
-    setPreferences(previous => ({ ...previous, ...change, ...Object.fromEntries(['interactions','exchangeViews','pinnedInputs','pinnedHistories','exchangeHeights'].filter(key => change[key]).map(key => [key, { ...previous[key], ...change[key] }])) }));
+    setPreferences(previous => ({ ...previous, ...change, ...Object.fromEntries(['interactions','exchangeViews','pinnedInputs','exchangeHeights'].filter(key => change[key]).map(key => [key, { ...previous[key], ...change[key] }])) }));
   };
   controller = useExchangeController({ surface: { ...model, navigationProject: { id: 'project-A' } }, preferences, input, exchange, toggle, navigationGeneration, sending: model.sending, suspended: model.dialogueCanvas || model.suspended, prefer, onShowInput: () => { showCount++; } });
   // Preserve the real Host's ordering seam: owner restoration precedes focus.
@@ -42,7 +42,6 @@ function Fixture() {
     else if (name === 'mode') controller.setInteraction(value);
     else if (name === 'other-mode') controller.setInteraction(value, 'surface-B');
     else if (name === 'pin') controller.toggleInputPin();
-    else if (name === 'history-pin') controller.toggleHistoryPin();
     else if (name === 'preview') controller.resize.onPreview(value);
     else if (name === 'commit') controller.resize.onCommit(value);
     else if (name === 'clear-preview') controller.clearResizePreview();
@@ -71,7 +70,7 @@ function Fixture() {
     <button id="toggle" ref={toggle} onClick={() => controller.showInput()}>Open input</button>
     <div ref={exchange} className="exchange-surface">
       <div className="exchange-panel" data-open={controller.inputVisible || controller.conversationVisible || undefined}>
-        {!model.dialogueCanvas && (controller.inputVisible || controller.conversationVisible) && <ExchangeControls inputVisible={controller.inputVisible} conversationVisible={controller.conversationVisible} readingSelected={controller.view !== 'input'} historyVisible={controller.historyVisible} pinned={controller.inputPinned} historyPinned={controller.historyPinned} unread={false} onInteraction={controller.setInteraction} onPin={controller.toggleInputPin} onHistoryPin={controller.toggleHistoryPin} onHide={controller.hideInput}/>}
+        {!model.dialogueCanvas && (controller.inputVisible || controller.conversationVisible) && <ExchangeControls inputVisible={controller.inputVisible} conversationVisible={controller.conversationVisible} readingSelected={controller.view !== 'input'} historyVisible={controller.historyVisible} pinned={controller.inputPinned} unread={false} onInteraction={controller.setInteraction} onPin={controller.toggleInputPin} onHide={controller.hideInput}/>}
         {controller.conversationVisible && <div id="reading">Reading</div>}
         {controller.inputVisible && !model.holdInput && <div id="global-composer"><textarea id="input" ref={input} disabled={model.sending} defaultValue="untouched draft" onFocus={() => events.push('input:focus')}/><button id="inside">Input tool</button></div>}
       </div>
@@ -533,132 +532,39 @@ scenario(
   },
 );
 
-scenario(
-  "history pin is explicit, scoped, survives receipts and does not pin the composer",
-  async (page) => {
-    await run(page, "pin");
-    await page
-      .getByRole("button", { name: "查看交流记录", exact: true })
-      .click();
-    await page
-      .getByRole("button", { name: "固定交流记录", exact: true })
-      .click();
+for (const view of ["recent", "history"] as const) {
+  scenario(`one pin keeps ${view} with the composer`, async (page) => {
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("查看交流记录").click();
+    if (view === "history") await button("展开完整记录").click();
+    await expect(page.getByRole("button", { name: /固定(交流记录|输入框)$/ })).toHaveCount(1);
     await run(page, "sent");
     await page.locator("#outside").click();
     await frames(page);
-    assert.equal((await report(page)).mode, "recent-only");
-    assert.equal((await report(page)).inputVisible, false);
-    await run(page, "navigate", {
-      exchangeKey: "surface-B",
-      contextKey: "conversation-B:object-B",
-      conversationId: "conversation-B",
-    });
-    await run(page, "pin");
+    assert.equal((await report(page)).mode, view);
+    await button("收起 AI 输入框").click();
+    await expect(page.locator("#reading")).toHaveCount(0);
+    await expect(page.locator("#input")).toHaveCount(0);
+    await run(page, "show");
+    assert.equal((await report(page)).mode, view);
+    await button("取消固定输入框").click();
     await page.locator("#input").focus();
-    await page.locator("#outside").click();
-    await frames(page);
-    assert.equal((await report(page)).mode, "hidden");
-    await run(page, "navigate", {
-      exchangeKey: "surface-A",
-      contextKey: "conversation-A:object-A",
-      conversationId: "conversation-A",
-    });
-    assert.equal((await report(page)).mode, "recent-only");
-    await run(page, "show");
-    assert.equal((await report(page)).mode, "recent");
-    await page.locator("#outside").click();
-    await frames(page);
-    assert.equal((await report(page)).mode, "recent-only");
-    await run(page, "show");
-    await page
-      .getByRole("button", { name: "收起 AI 输入框", exact: true })
-      .click();
-    assert.equal((await report(page)).mode, "recent-only");
-    await page
-      .getByRole("button", { name: "收起交流记录", exact: true })
-      .click();
-    assert.equal((await report(page)).mode, "hidden");
-    await run(page, "show");
-    await page.locator("#outside").click();
-    await frames(page);
-    assert.equal((await report(page)).mode, "hidden");
-  },
-);
-
-for (const inputPin of [false, true]) {
-  for (const historyPin of [false, true]) {
-    scenario(
-      `selected records follow input=${inputPin}, with separate reading pin=${historyPin}`,
-      async (page) => {
-        await run(page, "pin");
-        await page
-          .getByRole("button", { name: "查看交流记录", exact: true })
-          .click();
-        if (inputPin)
-          await page
-            .getByRole("button", { name: "固定输入框", exact: true })
-            .click();
-        if (historyPin)
-          await page
-            .getByRole("button", { name: "固定交流记录", exact: true })
-            .click();
-        await page.locator("#input").focus();
-        await page.locator("#blank-outside").click();
-        await frames(page);
-        const actual = await report(page);
-        assert.equal(actual.inputVisible, inputPin);
-        assert.equal(actual.readingVisible, inputPin || historyPin);
-        assert.equal(
-          actual.mode,
-          inputPin || historyPin
-            ? inputPin
-              ? "recent"
-              : "recent-only"
-            : inputPin
-              ? "input"
-              : "hidden",
-        );
-        assert.equal(actual.preferences.pinnedInputs["surface-A"], inputPin);
-        assert.equal(
-          actual.preferences.pinnedHistories["surface-A"],
-          historyPin,
-        );
-        await run(page, "show");
-        assert.equal(
-          await page.locator("#input").inputValue(),
-          "untouched draft",
-        );
-      },
-    );
-  }
-}
-
-scenario(
-  "unpinning full history restores outside collapse without changing input pin",
-  async (page) => {
-    await run(page, "pin");
-    await page
-      .getByRole("button", { name: "展开完整记录", exact: true })
-      .click();
-    await page
-      .getByRole("button", { name: "固定交流记录", exact: true })
-      .click();
     await page.locator("#blank-outside").click();
     await frames(page);
-    assert.equal((await report(page)).mode, "history-only");
-    await page
-      .getByRole("button", { name: "取消固定交流记录", exact: true })
-      .click();
-    await page.locator("#reading").click();
+    const actual = await report(page);
+    assert.equal(actual.inputVisible, false);
+    assert.equal(actual.readingVisible, false);
+    assert.equal(actual.preferences.pinnedInputs["surface-A"], false);
+    await run(page, "show");
+    assert.equal((await report(page)).mode, view);
+    await expect(page.locator("#input")).toHaveValue("untouched draft");
+    await button("固定输入框").click();
+    await button("收起交流记录").click();
     await page.locator("#outside").click();
     await frames(page);
-    assert.equal((await report(page)).mode, "hidden");
-    assert.equal(
-      (await report(page)).preferences.pinnedInputs["surface-A"],
-      false,
-    );
-  },
-);
+    assert.equal((await report(page)).mode, "input");
+  });
+}
 
 scenario(
   "a receipt preserves unselected records and normal unpinned input collapse",

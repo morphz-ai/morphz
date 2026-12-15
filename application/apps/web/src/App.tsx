@@ -2070,7 +2070,6 @@ function WorkspaceApp({
     conversationVisible,
     historyVisible,
     inputPinned,
-    historyPinned,
     keepExchangeOpen,
     clearResizePreview,
     setInteraction,
@@ -2080,7 +2079,6 @@ function WorkspaceApp({
     requestSentInputFocus,
     showSentInput,
     toggleInputPin,
-    toggleHistoryPin,
     resize: exchangeResize,
   } = exchangeController;
   const {
@@ -6185,13 +6183,7 @@ function WorkspaceApp({
           >
           <div
             className="primary-panel"
-            data-interaction={
-              historyVisible
-                ? "history"
-                : interaction === "recent-only"
-                  ? "recent"
-                  : interaction
-            }
+            data-interaction={historyVisible ? "history" : interaction}
             data-input-pinned={inputPinned || undefined}
             data-dialogue-canvas={dialogueCanvas || undefined}
           >
@@ -6695,11 +6687,9 @@ function WorkspaceApp({
                       readingSelected={exchangeView !== "input"}
                       historyVisible={historyVisible}
                       pinned={inputPinned}
-                      historyPinned={historyPinned}
                       unread={!conversationVisible && unseenReply}
                       onInteraction={setInteraction}
                       onPin={toggleInputPin}
-                      onHistoryPin={toggleHistoryPin}
                       onHide={hideInput}
                     />
                   ) : undefined

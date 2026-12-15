@@ -141,11 +141,9 @@ export function ExchangeControls({
   readingSelected = conversationVisible,
   historyVisible,
   pinned,
-  historyPinned = false,
   unread,
   onInteraction,
   onPin,
-  onHistoryPin,
   onHide,
 }: {
   inputVisible?: boolean;
@@ -153,11 +151,9 @@ export function ExchangeControls({
   readingSelected?: boolean;
   historyVisible: boolean;
   pinned: boolean;
-  historyPinned?: boolean;
   unread: boolean;
   onInteraction: (mode: InteractionMode) => void;
   onPin: () => void;
-  onHistoryPin?: () => void;
   onHide: () => void;
 }) {
   const tools = useRef<HTMLDivElement>(null);
@@ -195,28 +191,8 @@ export function ExchangeControls({
       label: historyVisible ? "返回工作内容" : "展开完整记录",
       iconId: historyVisible ? "minimize" : "maximize",
       pressed: historyVisible,
-      onSelect: () =>
-        onInteraction(
-          historyVisible
-            ? inputVisible
-              ? "recent"
-              : "recent-only"
-            : inputVisible
-              ? "history"
-              : "history-only",
-        ),
+      onSelect: () => onInteraction(historyVisible ? "recent" : "history"),
     },
-    ...(conversationVisible && onHistoryPin
-      ? [
-          {
-            id: "history-pin",
-            label: historyPinned ? "取消固定交流记录" : "固定交流记录",
-            iconId: "pin" as const,
-            pressed: historyPinned,
-            onSelect: onHistoryPin,
-          },
-        ]
-      : []),
     ...(inputVisible
       ? [
           {
@@ -224,7 +200,6 @@ export function ExchangeControls({
             label: pinned ? "取消固定输入框" : "固定输入框",
             iconId: "pin" as const,
             pressed: pinned,
-            groupStart: conversationVisible && !!onHistoryPin,
             onSelect: onPin,
           },
         ]
