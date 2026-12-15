@@ -1182,7 +1182,28 @@ pub(in crate::orchestrator::orchestrator) fn compose_segmented_context_message(
     base: &str,
     overlay: EvaluationContextOverlay<'_>,
 ) -> Result<Message, DynError> {
-    let composed = compose_context_sexpr(base, overlay)?;
+    compose_scheduled_context_message(prefix, base, overlay, false)
+}
+
+pub(super) fn compose_scheduled_context_message(
+    prefix: &str,
+    base: &str,
+    overlay: EvaluationContextOverlay<'_>,
+    defer_warning: bool,
+) -> Result<Message, DynError> {
+    let mut composed = compose_context_sexpr(base, overlay)?;
+    if defer_warning {
+        // The public capacity remains in context-window. Modify only the
+        // current kernel, never a historical observation or the Runtime view.
+        if let Some(SExpr::List(kernel)) = composed.get_path_mut(&["kernel"]) {
+            if let Some(i) = crate::sexpr::find_sub_idx_in_list(kernel, "context-pressure") {
+                if matches!(kernel[i].get_path(&["level"]), Some(SExpr::Atom(l)) if l == "warning")
+                {
+                    kernel.remove(i);
+                }
+            }
+        }
+    }
     let canonical = format!("{prefix}\n{composed}");
     let SExpr::List(context) = &composed else {
         return Err("Composed Context Encoding is not a context List".into());

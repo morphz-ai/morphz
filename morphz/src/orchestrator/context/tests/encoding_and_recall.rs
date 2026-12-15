@@ -1865,7 +1865,7 @@ async fn per_context_token_budget_clamps_requested_limit_to_current_model_capaci
     let automatic = engine.context_token_budget("budget-context").await.unwrap();
     assert_eq!(automatic.requested_hard_token_limit, None);
     assert_eq!(automatic.effective_hard_token_limit, 200_000);
-    assert_eq!(automatic.soft_token_limit, 150_000);
+    assert_eq!(automatic.soft_token_limit, 160_000);
     assert_eq!(automatic.maintenance_reserve_tokens, 25_000);
     assert_eq!(automatic.critical_token_limit, 175_000);
 
@@ -1892,7 +1892,7 @@ async fn per_context_token_budget_clamps_requested_limit_to_current_model_capaci
     let after_model_switch = engine.context_token_budget("budget-context").await.unwrap();
     assert_eq!(after_model_switch.requested_hard_token_limit, Some(240_000));
     assert_eq!(after_model_switch.effective_hard_token_limit, 240_000);
-    assert_eq!(after_model_switch.soft_token_limit, 180_000);
+    assert_eq!(after_model_switch.soft_token_limit, 192_000);
     assert_eq!(after_model_switch.model, "model-b");
 }
 

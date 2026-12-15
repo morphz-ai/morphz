@@ -182,6 +182,8 @@ pub(in crate::orchestrator::orchestrator) struct PromptPressureMeasurement {
 pub(in crate::orchestrator::orchestrator) struct DurablePromptUsageAnchor {
     pub(in crate::orchestrator::orchestrator) calibration_shape: Option<u64>,
     pub(in crate::orchestrator::orchestrator) actual_input_tokens: usize,
+    /// Last measured increase within one calibration shape. In-memory only.
+    pub(super) growth: usize,
     pub(in crate::orchestrator::orchestrator) local_base_estimate_tokens: usize,
     pub(in crate::orchestrator::orchestrator) counter_source: String,
     pub(in crate::orchestrator::orchestrator) attempt_id: String,

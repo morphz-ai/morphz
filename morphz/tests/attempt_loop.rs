@@ -9333,6 +9333,122 @@ async fn assert_partial_provider_failure(native_draft: bool) {
 }
 
 #[tokio::test]
+async fn overlapping_warning_maintenance_is_assigned_before_inference_without_blocking_work() {
+    struct WarningClient {
+        calls: AtomicUsize,
+        warnings: AtomicUsize,
+        entered: tokio::sync::Barrier,
+        committed: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl Client for WarningClient {
+        async fn count_prompt_tokens(
+            &self,
+            _scope: &str,
+            _messages: &[Message],
+            _tools: &[ToolDefinition],
+        ) -> Result<Option<PromptTokenCount>, Box<dyn std::error::Error + Send + Sync>> {
+            let tokens = if self.committed.load(Ordering::SeqCst) {
+                150_000
+            } else {
+                215_000
+            };
+            Ok(Some(PromptTokenCount {
+                tokens,
+                source: "fixture".into(),
+                model: "fixture".into(),
+                accuracy: PromptTokenAccuracy::Exact,
+                base_estimate_tokens: tokens,
+                calibration_key: None,
+                calibration_shape: None,
+            }))
+        }
+
+        async fn create_completion(
+            &self,
+            messages: Vec<Message>,
+            tools: Vec<ToolDefinition>,
+        ) -> Result<Response, Box<dyn std::error::Error + Send + Sync>> {
+            let text = model_visible_message_text(&messages[1]);
+            let alert = text.contains("(context-pressure (level warning)");
+            let index = self.calls.fetch_add(1, Ordering::SeqCst);
+            if index < 2 {
+                // Both Clients must be able to start before either returns.
+                // A non-owner must still be able to record a durable fact.
+                assert!(tools.iter().any(|tool| tool.name == "context_tx"));
+                assert!(text.contains("(context-window (hard-limit 262144))"));
+                self.entered.wait().await;
+            }
+            if alert {
+                self.warnings.fetch_add(1, Ordering::SeqCst);
+                self.committed.store(true, Ordering::SeqCst);
+                return Ok(Response {
+                    content: String::new(),
+                    tool_calls: vec![ToolCallRepr {
+                        id: "warning-maintenance".into(),
+                        r#type: "function".into(),
+                        func_name: "context_tx".into(),
+                        arguments: json!({
+                            "transaction": "(context-tx (base-version 0) (reason \"shared pressure\") (create warning-recovered (status complete)))"
+                        }).to_string(),
+                    }],
+                });
+            }
+            Ok(text_reply_response("continued"))
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("shared-warning.db");
+    let bus = Arc::new(InMemoryEventBus::new());
+    let store = Arc::new(SqliteStore::new(path.to_str().unwrap()).await.unwrap());
+    install_test_session_registry(&bus, &store);
+    let client = Arc::new(WarningClient {
+        calls: AtomicUsize::new(0),
+        warnings: AtomicUsize::new(0),
+        entered: tokio::sync::Barrier::new(2),
+        committed: std::sync::atomic::AtomicBool::new(false),
+    });
+    let config = morphz::config::OrchestratorConfig::default();
+    let engine = Arc::new(
+        ContextEngine::new(Arc::clone(&store) as Arc<dyn EventStore>, config.clone())
+            .with_session_store(Arc::clone(&store) as Arc<dyn SessionStore>),
+    );
+    let registry = Arc::new(Registry::new());
+    registry.register(Arc::new(ContextTxTool::new(Arc::clone(&engine))));
+    let runtime = new_test_orchestrator(
+        Arc::clone(&bus),
+        Arc::clone(&store),
+        client.clone(),
+        registry,
+        config,
+        engine,
+    );
+    Arc::clone(&runtime).start().await.unwrap();
+    tokio::join!(
+        publish_user_in_context(&bus, "warning-context", "warning-a", "first"),
+        publish_user_in_context(&bus, "warning-context", "warning-b", "second"),
+    );
+    for session in ["warning-a", "warning-b"] {
+        let replies = wait_for_topic(&store, "chat/reply", session).await;
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].payload["text"], "continued");
+    }
+    assert_eq!(client.warnings.load(Ordering::SeqCst), 1);
+    assert_eq!(client.calls.load(Ordering::SeqCst), 3);
+    let view = runtime
+        .get_context_encoding("warning-context", "warning-a")
+        .await
+        .unwrap();
+    assert!(view
+        .state
+        .frames
+        .iter()
+        .any(|f| f.id == "warning-recovered"));
+}
+
+#[tokio::test]
 async fn concurrent_context_overflow_has_one_maintenance_owner_and_fresh_retries() {
     let tmp = TempDir::new().unwrap();
     let db_path = tmp.path().join("shared-context-overflow.db");

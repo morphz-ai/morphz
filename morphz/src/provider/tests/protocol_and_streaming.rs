@@ -1410,6 +1410,99 @@ fn native_image_payloads_are_estimated_as_modal_inputs_not_base64_text() {
 }
 
 #[test]
+fn image_budget_tracks_geometry_across_native_codecs_and_preserves_payloads() {
+    fn image(width: u32, height: u32, format: image::ImageFormat) -> ModelAttachment {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(width, height)
+            .write_to(&mut bytes, format)
+            .unwrap();
+        ModelAttachment {
+            name: "frame".into(),
+            media_type: format.to_mime_type().into(),
+            data_base64: base64::engine::general_purpose::STANDARD.encode(bytes.into_inner()),
+        }
+    }
+    let frame = image(1440, 960, image::ImageFormat::Png);
+    for protocol in [
+        ModelProtocol::OpenaiResponses,
+        ModelProtocol::OpenaiChat,
+        ModelProtocol::AnthropicMessages,
+        ModelProtocol::GeminiContent,
+    ] {
+        let request = |files| {
+            build_request(
+                protocol,
+                "m",
+                None,
+                None,
+                &[attachment_message(files).unwrap()],
+                &[],
+            )
+        };
+        let single = request(vec![frame.clone()]);
+        let double = request(vec![frame.clone(), frame.clone()]);
+        let original = double.clone();
+        let cost = serialized_request_token_estimate(&double);
+        assert!((3376..4000).contains(&cost), "{protocol:?} {cost}");
+        let delta = cost - serialized_request_token_estimate(&single);
+        assert!((1688..1900).contains(&delta), "{protocol:?} {delta}");
+        assert_eq!(original, double);
+    }
+    for fmt in [
+        image::ImageFormat::Jpeg,
+        image::ImageFormat::WebP,
+        image::ImageFormat::Gif,
+    ] {
+        let pic = image(410, 950, fmt);
+        let req = build_request(
+            ModelProtocol::OpenaiResponses,
+            "m",
+            None,
+            None,
+            &[attachment_message(vec![pic]).unwrap()],
+            &[],
+        );
+        assert!(
+            (512..1000).contains(&serialized_request_token_estimate(&req)),
+            "{fmt:?}"
+        );
+    }
+}
+
+#[test]
+fn same_resolution_screens_keep_calibration_without_merging_detail_or_opaque_inputs() {
+    let body = |w, h, bright, detail: &str| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let mut rgb = image::RgbImage::new(w, h);
+        if bright {
+            for (x, y, p) in rgb.enumerate_pixels_mut() {
+                *p = image::Rgb([x as u8, y as u8, (x * y) as u8]);
+            }
+        }
+        rgb.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes.into_inner());
+        json!({"input":[{"role":"user","content":[{"type":"input_image",
+            "image_url":format!("data:image/png;base64,{data}"),"detail":detail}]}]})
+    };
+    let shape = |v: &Value| prompt_calibration_shape(ModelProtocol::OpenaiResponses, "m", v);
+    let a = body(512, 512, false, "high");
+    let b = body(512, 512, true, "high");
+    assert!(b.to_string().len() > 65536);
+    assert_eq!(shape(&a), shape(&b));
+    assert_ne!(shape(&a), shape(&body(256, 512, false, "high")));
+    assert_ne!(shape(&a), shape(&body(512, 512, false, "low")));
+    for url in [
+        "https://example.invalid/p.png",
+        "data:image/png;base64,c2hvcnQ=",
+        "data:image/png;base64,???",
+    ] {
+        let req =
+            json!({"input":[{"role":"user","content":[{"type":"input_image","image_url":url}]}]});
+        assert!(serialized_request_token_estimate(&req) >= HEURISTIC_IMAGE_INPUT_TOKENS);
+    }
+}
+
+#[test]
 fn prompt_calibration_shape_separates_visual_input_shapes() {
     let user = Message {
         role: "user".to_string(),

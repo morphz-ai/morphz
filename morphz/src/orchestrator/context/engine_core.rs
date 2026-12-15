@@ -363,10 +363,9 @@ impl ContextEngine {
             .unwrap_or(capacity.prompt_token_limit)
             .min(capacity.prompt_token_limit)
             .max(1);
-        let soft_token_limit = effective_hard_token_limit
-            .saturating_sub(effective_hard_token_limit / 4)
-            .max(1)
-            .min(effective_hard_token_limit);
+        // Warning eligibility begins at ceil(80% of the effective input
+        // capacity). Never borrow from the independent critical reserve.
+        let soft_token_limit = effective_hard_token_limit - effective_hard_token_limit / 5;
         let maintenance_reserve_tokens = effective_hard_token_limit
             .checked_div(8)
             .unwrap_or_default()

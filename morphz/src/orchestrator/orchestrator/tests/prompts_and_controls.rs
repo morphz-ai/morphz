@@ -2641,6 +2641,29 @@ async fn action_group_recovery_converges_from_durable_member_results_without_res
 }
 
 #[test]
+fn deferring_a_warning_keeps_the_window_and_user_text_and_never_hides_critical() {
+    for level in ["warning", "critical"] {
+        let base = format!("(context (protocol (version 35)) (evaluation-profile none) (inbox) (observation-state) (mind (frame (id f1) (note \"(level warning)\"))) (session-directory) (kernel (context-pressure (level {level}) (hard-limit 262144))) (evaluation-environment) (evaluate (root-input test)))");
+        for defer in [true, false] {
+            let message = super::super::prompts::compose_scheduled_context_message(
+                "Runtime Context:",
+                &base,
+                EvaluationContextOverlay::default(),
+                defer,
+            )
+            .unwrap();
+            let text = crate::llm::model_visible_message_text(&message);
+            assert!(text.contains("(context-window (hard-limit 262144))"));
+            assert!(text.contains("(level warning)"));
+            assert_eq!(
+                text.contains(&format!("(context-pressure (level {level})")),
+                !defer || level == "critical"
+            );
+        }
+    }
+}
+
+#[test]
 fn large_mind_emits_candidate_boundary_and_preserves_prefix_on_return_binding_replace() {
     let prefix = "Runtime Context:";
     let long_fact = "shared-memory-entry ".repeat(80);

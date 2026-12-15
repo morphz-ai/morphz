@@ -138,7 +138,11 @@ async fn context_token_budget_http_control_is_revision_fenced_and_reversible() {
         updated_json["budget"]["effective_hard_token_limit"],
         json!(12_000)
     );
-    assert_eq!(updated_json["budget"]["soft_token_limit"], json!(9_000));
+    assert_eq!(updated_json["budget"]["soft_token_limit"], json!(9_600));
+    assert_eq!(
+        updated_json["budget"]["critical_token_limit"],
+        json!(10_500)
+    );
     assert_eq!(
         updated_json["budget"]["maintenance_reserve_tokens"],
         json!(1_500)

@@ -125,6 +125,7 @@ mod attempt;
 mod control_and_context;
 mod helpers_and_vm;
 mod lifecycle;
+mod maintenance;
 mod metrics_and_admission;
 mod model_request;
 mod model_types;
@@ -269,10 +270,8 @@ pub struct Orchestrator {
     pub(in crate::orchestrator::orchestrator) provider_delivery_retries:
         Arc<DurableEventDeliveryQueue>,
     pub(in crate::orchestrator::orchestrator) provider_delivery_wakeup: Arc<Notify>,
-    /// Provider-observed Context overflow may be discovered by many
-    /// Activations at once. Exactly one owner is allowed to run the semantic
-    /// maintenance request; waiters restart from the newer projection after
-    /// the owner commits context_tx.
+    /// One pressure owner per shared Context. Ordinary work never waits for
+    /// it. Critical/overflow waiters restart from the committed projection.
     pub(in crate::orchestrator::orchestrator) context_maintenance_gates:
         DashMap<String, Arc<ContextMaintenanceGate>>,
     /// Concurrent Activations commonly observe the same physical outage. Each

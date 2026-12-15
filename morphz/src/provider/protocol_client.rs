@@ -1147,12 +1147,13 @@ impl ProtocolClient {
         else {
             return;
         };
-        let actual_shape = prompt_calibration_shape(protocol, model, body);
-        if measurement.accuracy == PromptTokenAccuracy::Exact || calibration_shape != actual_shape {
+        if measurement.accuracy == PromptTokenAccuracy::Exact {
             return;
         }
-
-        let base_estimate_tokens = serialized_request_token_estimate(body);
+        let (base_estimate_tokens, actual_shape) = estimate_and_shape(protocol, model, body);
+        if calibration_shape != actual_shape {
+            return;
+        }
         let actual_prompt_tokens = usize::try_from(actual_prompt_tokens).unwrap_or(usize::MAX);
         if let Ok(mut anchors) = self.usage_anchors.lock() {
             anchors.insert(
@@ -1708,8 +1709,7 @@ impl Client for ProtocolClient {
         let messages =
             self.prepare_prompt_cache_messages(&model, messages.to_vec(), tools, None, false)?;
         let body = self.request_for_model(&model, &messages, tools);
-        let base_estimate_tokens = serialized_request_token_estimate(&body);
-        let calibration_shape = prompt_calibration_shape(protocol, &model, &body);
+        let (base_estimate_tokens, calibration_shape) = estimate_and_shape(protocol, &model, &body);
         let calibration_key = prompt_calibration_key(scope, calibration_shape);
         let anchor = self
             .usage_anchors
@@ -1978,10 +1978,7 @@ pub(in crate::provider) fn health_response_schema_valid(
     }
 }
 
-// Vision Providers account native image inputs as modal tokens rather than
-// tokenizing the transport Base64. This deliberately conservative allowance
-// is high enough for large/high-detail images while avoiding the several-
-// hundred-thousand-token fiction produced by counting encoded bytes as text.
+// Fallback for an opaque URL, malformed/unsupported header, or extreme size.
 pub(in crate::provider) const HEURISTIC_IMAGE_INPUT_TOKENS: usize = 16_384;
 
 const HEURISTIC_MEDIA_INPUT_TOKENS: usize = 16_384;
@@ -1990,8 +1987,41 @@ const HEURISTIC_MEDIA_INPUT_TOKENS: usize = 16_384;
 struct ModalInputShape {
     media_type: String,
     encoded_chars: usize,
+    dimensions: Option<(u32, u32)>,
     detail: Option<String>,
     estimated_tokens: usize,
+}
+
+// Decode only a bounded header. Never fetch URLs, decompress pixels or parse
+// data that merely looks like an image inside a tool schema or a text result.
+fn image_header_dimensions(data: &str) -> Option<(u32, u32)> {
+    const PREFIX: usize = 64 * 1024; // multiple of four Base64 characters
+    let prefix = data.get(..data.len().min(PREFIX))?;
+    let header = base64::engine::general_purpose::STANDARD
+        .decode(prefix)
+        .ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(header))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(4 << 20);
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    reader.limits(limits);
+    let (w, h) = reader.into_dimensions().ok()?;
+    (w > 0 && h > 0 && w <= 16_384 && h <= 16_384).then_some((w, h))
+}
+
+// Local forecast, never a price or a provider-reported count. On the observed
+// 1440x960 reads a 32px grid with 25% headroom estimates 1,688 tokens.
+// Round each axis up, leave a floor for small images and keep the existing
+// conservative allowance for large and unmeasurable inputs. Usage anchors
+// continue to correct the estimate separately per model, tools and detail.
+fn image_estimate((width, height): (u32, u32)) -> usize {
+    let cells = width.div_ceil(32) as usize * height.div_ceil(32) as usize;
+    (cells * 5)
+        .div_ceil(4)
+        .clamp(512, HEURISTIC_IMAGE_INPUT_TOKENS)
 }
 
 // Only visit real content parts, never JSON schemas, tool arguments or text.
@@ -2062,11 +2092,17 @@ fn redact_media_part(part: &mut Value, shapes: &mut Vec<ModalInputShape>) {
             None => return,
         },
     };
+    let dimensions = media_type
+        .starts_with("image/")
+        .then(|| image_header_dimensions(data))
+        .flatten();
     let estimated_tokens = match media_type {
         "audio/wav" => media::wav_duration_ms(data)
             .map(|ms| ms.saturating_mul(audio_rate).div_ceil(1000))
             .unwrap_or(HEURISTIC_MEDIA_INPUT_TOKENS),
-        kind if kind.starts_with("image/") => HEURISTIC_IMAGE_INPUT_TOKENS,
+        kind if kind.starts_with("image/") => dimensions
+            .map(image_estimate)
+            .unwrap_or(HEURISTIC_IMAGE_INPUT_TOKENS),
         kind if kind.starts_with("audio/")
             || kind.starts_with("video/")
             || kind == "application/pdf" =>
@@ -2077,7 +2113,10 @@ fn redact_media_part(part: &mut Value, shapes: &mut Vec<ModalInputShape>) {
     };
     shapes.push(ModalInputShape {
         media_type: media_type.to_owned(),
-        encoded_chars: data.len(),
+        // Two frames from the same screen can compress very differently.
+        // Their transport lengths must not invalidate usage calibration.
+        encoded_chars: if dimensions.is_some() { 0 } else { data.len() },
+        dimensions,
         detail,
         estimated_tokens,
     });
@@ -2111,23 +2150,18 @@ fn request_token_estimate_input(body: &Value) -> (Value, Vec<ModalInputShape>) {
     (redacted, shapes)
 }
 
-pub(in crate::provider) fn serialized_request_token_estimate(body: &Value) -> usize {
+// Inspect native parts once so calibration sees exactly the geometry that
+// contributed to this estimate, including inside nested tool results.
+fn estimate_and_shape(protocol: ModelProtocol, model: &str, body: &Value) -> (usize, u64) {
     let (redacted, media) = request_token_estimate_input(body);
     let serialized = serde_json::to_string(&redacted).unwrap_or_default();
     let ascii = serialized.chars().filter(char::is_ascii).count();
     let non_ascii = serialized.chars().count().saturating_sub(ascii);
-    (ascii.saturating_add(3) / 4)
+    let tokens = (ascii.saturating_add(3) / 4)
         .saturating_add(non_ascii)
         .saturating_add(media.iter().fold(0usize, |total, input| {
             total.saturating_add(input.estimated_tokens)
-        }))
-}
-
-pub(in crate::provider) fn prompt_calibration_shape(
-    protocol: ModelProtocol,
-    model: &str,
-    body: &Value,
-) -> u64 {
+        }));
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     protocol.as_str().hash(&mut hasher);
     model.hash(&mut hasher);
@@ -2135,9 +2169,22 @@ pub(in crate::provider) fn prompt_calibration_shape(
         .unwrap_or(&Value::Null)
         .to_string()
         .hash(&mut hasher);
-    let (_, media) = request_token_estimate_input(body);
     media.hash(&mut hasher);
-    hasher.finish()
+    (tokens, hasher.finish())
+}
+
+#[cfg(test)]
+pub(in crate::provider) fn serialized_request_token_estimate(body: &Value) -> usize {
+    estimate_and_shape(ModelProtocol::OpenaiResponses, "", body).0
+}
+
+#[cfg(test)]
+pub(in crate::provider) fn prompt_calibration_shape(
+    protocol: ModelProtocol,
+    model: &str,
+    body: &Value,
+) -> u64 {
+    estimate_and_shape(protocol, model, body).1
 }
 
 pub(in crate::provider) fn prompt_calibration_key(scope: &str, calibration_shape: u64) -> u64 {

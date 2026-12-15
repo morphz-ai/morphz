@@ -460,7 +460,7 @@ impl Default for OrchestratorConfig {
             reasoning_continuation_safety_limit: Some(64),
             max_stalled_reasoning_continuations: 3,
             interrupt_dialogue_on_new_message: true,
-            context_soft_token_limit: 196_608,
+            context_soft_token_limit: 209_716,
             context_hard_token_limit: 262_144,
             context_maintenance_reserve_tokens: 32_768,
             observation_preview_chars: 16_000,

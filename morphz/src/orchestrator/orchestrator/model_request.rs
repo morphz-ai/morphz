@@ -553,10 +553,18 @@ impl Orchestrator {
             if let Ok(value) = serde_json::to_value(decision) {
                 model_input_attributes.push(("context_shadow".into(), value));
             }
-        } else if let Some(reason) = cost_view.and_then(|v| v.delta_reason) {
+        } else if let Some(view) = cost_view {
             // The optional cost monitor can be disabled or busy. The request
             // decision must remain observable without depending on that lock.
-            model_input_attributes.push(("delta_reason".into(), serde_json::json!(reason)));
+            if let Some(reason) = view.delta_reason {
+                model_input_attributes.push(("delta_reason".into(), serde_json::json!(reason)));
+            }
+            if let Some(assignment) = view.maintenance_assignment {
+                model_input_attributes.push((
+                    "maintenance_assignment".into(),
+                    serde_json::json!(assignment),
+                ));
+            }
         }
         persist_model_attempt_state(
             &stream_bus,
@@ -1524,21 +1532,32 @@ impl Orchestrator {
             return;
         };
         let counter_source = local_counter_source(&measurement.source);
-        self.prompt_usage_anchors.insert(
-            (
-                context_id.to_string(),
-                session_id.to_string(),
-                measurement.model.clone(),
-                counter_source.clone(),
-            ),
-            DurablePromptUsageAnchor {
-                calibration_shape: measurement.calibration_shape,
-                actual_input_tokens,
-                local_base_estimate_tokens: measurement.base_estimate_tokens,
-                counter_source,
-                attempt_id: attempt_id.to_string(),
-            },
+        let mut next = DurablePromptUsageAnchor {
+            calibration_shape: measurement.calibration_shape,
+            actual_input_tokens,
+            growth: 0,
+            local_base_estimate_tokens: measurement.base_estimate_tokens,
+            counter_source: counter_source.clone(),
+            attempt_id: attempt_id.to_string(),
+        };
+        let key = (
+            context_id.to_string(),
+            session_id.to_string(),
+            measurement.model.clone(),
+            counter_source,
         );
+        match self.prompt_usage_anchors.entry(key) {
+            dashmap::mapref::entry::Entry::Occupied(mut entry) => {
+                let prior = entry.get();
+                if prior.calibration_shape == next.calibration_shape {
+                    next.growth = actual_input_tokens.saturating_sub(prior.actual_input_tokens);
+                }
+                entry.insert(next);
+            }
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                entry.insert(next);
+            }
+        }
     }
 
     pub(in crate::orchestrator::orchestrator) async fn restore_prompt_usage_anchor(
@@ -1582,6 +1601,7 @@ impl Orchestrator {
                 return None;
             }
             Some(DurablePromptUsageAnchor {
+                growth: 0,
                 calibration_shape: event
                     .payload
                     .get("calibration_shape")

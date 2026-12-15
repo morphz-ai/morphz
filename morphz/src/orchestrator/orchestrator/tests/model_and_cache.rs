@@ -1437,6 +1437,33 @@ fn receipt_delta_measurement_is_an_adoption_gate_not_only_accounting() {
         calibration_shape: Some(7),
     };
     assert!(receipt_delta_candidate_measurement(None, base.clone(), &pressure).is_none());
+    let quiet = PromptTokenCount {
+        tokens: 749,
+        base_estimate_tokens: 749,
+        ..base.clone()
+    };
+    // A small Delta crossing notice can keep the prefix. Warning and
+    // critical remain strict even if Full is just one token below them.
+    let with_tokens = |n| PromptTokenCount {
+        tokens: n,
+        base_estimate_tokens: n,
+        ..base.clone()
+    };
+    assert!(
+        receipt_delta_candidate_measurement(Some(&quiet), with_tokens(751), &pressure).is_some()
+    );
+    assert!(receipt_delta_candidate_measurement(
+        Some(&with_tokens(999)),
+        with_tokens(1_000),
+        &pressure
+    )
+    .is_none());
+    assert!(receipt_delta_candidate_measurement(
+        Some(&with_tokens(1_799)),
+        with_tokens(1_800),
+        &pressure
+    )
+    .is_none());
     let same_bucket = PromptTokenCount {
         tokens: 999,
         base_estimate_tokens: 999,

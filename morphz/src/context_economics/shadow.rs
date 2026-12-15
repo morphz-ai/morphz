@@ -40,6 +40,18 @@ pub enum DeltaReason {
     WorkEscalation,
 }
 
+/// Runtime scheduling fact for the measured request, independent of shadow
+/// cost recommendations. Never sent to the provider.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaintenanceAssignment {
+    Headroom,
+    Peer,
+    Owner,
+    Critical,
+    Ineligible,
+}
+
 #[derive(Debug, Copy, Clone, Default, Serialize, Deserialize)]
 pub struct View {
     pub full: Option<u64>,
@@ -55,6 +67,8 @@ pub struct View {
     /// for historical measurements that did not carry transport diagnostics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delta_reason: Option<DeltaReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance_assignment: Option<MaintenanceAssignment>,
     pub retry: bool,
 }
 

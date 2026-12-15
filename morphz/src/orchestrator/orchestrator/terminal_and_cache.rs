@@ -1051,13 +1051,12 @@ pub(in crate::orchestrator::orchestrator) fn receipt_delta_candidate_measurement
     let critical_at = pressure
         .hard_limit
         .saturating_sub(pressure.maintenance_reserve);
-    let notice_at = pressure.soft_limit.saturating_mul(3) / 4;
+    // Normal and notice are both silent. Crossing between them does not
+    // require new instructions or a new Seed. Preserve both action boundaries.
     let rank = |tokens: usize| {
         if tokens >= critical_at {
-            3
-        } else if tokens >= pressure.soft_limit {
             2
-        } else if tokens >= notice_at {
+        } else if tokens >= pressure.soft_limit {
             1
         } else {
             0
@@ -1066,7 +1065,7 @@ pub(in crate::orchestrator::orchestrator) fn receipt_delta_candidate_measurement
     // The optional transport may not expand Runtime admission/maintenance.
     // If unmeasurable or stricter, retain the already measured Full/FC request.
     // This local estimate is advisory; it never pretends to be Provider proof.
-    if rank(baseline.tokens) == 3 || rank(candidate.tokens) > rank(baseline.tokens) {
+    if baseline.tokens >= critical_at || rank(candidate.tokens) > rank(baseline.tokens) {
         return None;
     }
     Some(candidate)

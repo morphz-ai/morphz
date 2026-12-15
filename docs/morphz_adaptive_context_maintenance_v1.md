@@ -46,9 +46,10 @@
 
 ## 2. 内核负责时机，Agent 负责内容
 
-当前[预算计算](../morphz/src/orchestrator/context/engine_core.rs)取用户上限与物理输入容量的较小值；
+当前[预算计算](../morphz/src/orchestrator/context/engine_core.rs)取用户上限与物理输入容量的较小值，
 未指定时用物理输入容量。按[压力等级](../morphz/src/orchestrator/context/render.rs)，
-有效硬上限的约 75% 是预警，约 87.5% 进入临界维护。预警不等于执行了维护。
+有效硬上限的 80% 开始评估预警，约 87.5% 进入临界维护。
+[增长与并发协调](context_token_budget_v1.md#31-提醒与维护)独立于本文的经济性预测。
 
 新增的是**经济上值得开始维护的时机**。它不改写用户预算、版本号或物理容量，
 不伪造压力等级。每次决策先检查权限、请求完整性、模型容量和维护预留；

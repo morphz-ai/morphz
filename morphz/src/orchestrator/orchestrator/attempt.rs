@@ -1106,6 +1106,8 @@ impl Orchestrator {
             None,
         );
         let context_id = activation.context_id.clone();
+        let maintenance_epoch = self.context_maintenance_gates.get(&context_id)
+            .map_or(0, |gate| gate.completed_epoch.load(Ordering::Acquire));
         // Tool protocol state is activation-local, not a second Context. Read
         // the latest Mind first, then build only the one-shot Provider envelope
         // for the tool batch that triggered this Activation. Earlier settled
@@ -1910,6 +1912,21 @@ impl Orchestrator {
             .iter()
             .map(|tool| tool.name.clone())
             .collect::<HashSet<_>>();
+        let (mut maintenance_assignment, mut maintenance_lease) = self.plan_maintenance(
+            &context,
+            prompt_measurement.as_ref(),
+            allowed_tool_names.contains("context_tx") && !safety_refusal_recovery_active,
+            maintenance_epoch,
+        ).await?;
+        let defer_warning = context.pressure.level == "warning" && maintenance_lease.is_none();
+        // This label belongs solely to the emitted Seed/Delta. Admission and
+        // later tool access continue to use the actual Context pressure.
+        let projected_pressure = if defer_warning { "notice".to_string() } else { context.pressure.level.clone() };
+        if defer_warning {
+            messages[1] = prompts::compose_scheduled_context_message(
+                context_message_prefix, &context.sexpr, request_overlay, true,
+            )?;
+        }
         let mut request_prompt_measurement = if bounded_critical_projection {
             self.count_projected_prompt_tokens(&context, &messages, &tools)
                 .await
@@ -2128,7 +2145,7 @@ impl Orchestrator {
                 context_version: Some(context.state.version),
                 session_directory_fingerprint: Some(session_directory_fingerprint.clone()),
                 observation_state_fingerprint: Some(observation_state_fingerprint.clone()),
-                pressure_level: Some(context.pressure.level.clone()),
+                pressure_level: Some(projected_pressure.to_owned()),
                 seed_max_observation_sequence: context
                     .observations
                     .iter()
@@ -2157,7 +2174,7 @@ impl Orchestrator {
                     context_version: context.state.version,
                     session_directory_fingerprint: &session_directory_fingerprint,
                     observation_state_fingerprint: &observation_state_fingerprint,
-                    pressure_level: &context.pressure.level,
+                    pressure_level: &projected_pressure,
                     retired_observation_ids: &context.state.retired,
                     context_observations: &prompt_cache_context_observations,
                     media: &continuation.media,
@@ -2428,8 +2445,6 @@ impl Orchestrator {
                 .event_sequence_upper_bound
                 .max(continuation.delivered_output_sequence_upper_bound)
         };
-        let mut context_maintenance_owner = None;
-        let mut context_maintenance_gate = None;
         let mut protocol_errors = 0usize;
         let mut safety_refusal_retries = 0usize;
         let mut model_request_index = restored_reasoning.physical_continuations;
@@ -2778,6 +2793,7 @@ impl Orchestrator {
                                 || trigger_event.as_ref().is_some_and(context_tx_output_succeeded)),
                             new_seed: prompt_cache_transport_seed_to_persist.is_some() && request_index == 0,
                             delta_reason: Some(delta_reason),
+                            maintenance_assignment,
                             critical_at: context.pressure.hard_limit.saturating_sub(context.pressure.maintenance_reserve) as u64,
                             // Reclaiming a frozen Activation starts a new physical
                             // attempt even when the local loop restarts at zero.
@@ -2964,25 +2980,11 @@ impl Orchestrator {
                     )
                     .await?;
 
-                    let gate = self
-                        .context_maintenance_gates
-                        .entry(context_id.clone())
-                        .or_insert_with(|| Arc::new(ContextMaintenanceGate::default()))
-                        .clone();
-                    let observed_epoch = gate.completed_epoch.load(Ordering::Acquire);
-                    if context_maintenance_owner.is_none() {
-                        let owner = Arc::clone(&gate.owner).lock_owned().await;
-                        if gate.completed_epoch.load(Ordering::Acquire) != observed_epoch {
-                            // Another Activation repaired this Context while we
-                            // waited. Re-enter from the durable projection;
-                            // reusing this attempt's pre-error messages would
-                            // immediately submit the stale oversized request.
-                            drop(owner);
-                            return Err(Box::new(RefreshContextAfterConcurrentMaintenance));
-                        }
-                        context_maintenance_owner = Some(owner);
-                        context_maintenance_gate = Some(Arc::clone(&gate));
+                    if maintenance_lease.is_none() {
+                        maintenance_lease = self.maintenance_gate(&context_id)
+                            .claim(maintenance_epoch, true).await?;
                     }
+                    maintenance_assignment = Some(crate::context_economics::MaintenanceAssignment::Critical);
 
                     if bounded_critical_projection {
                         if recovery_observation_limit <= 1 {
@@ -3593,10 +3595,11 @@ impl Orchestrator {
                             omit_language_card,
                             posture: SessionPosture::Work,
                         };
-                        compose_segmented_context_message(
+                        prompts::compose_scheduled_context_message(
                             context_message_prefix,
                             &context.sexpr,
                             work_overlay,
+                            defer_warning,
                         )?
                     };
                     base_protocol_messages[0].content = stable_system_prompt.clone();
@@ -3700,7 +3703,7 @@ impl Orchestrator {
                                 context_version: Some(context.state.version),
                                 session_directory_fingerprint: Some(work_session_dir_fp),
                                 observation_state_fingerprint: Some(work_obs_state_fp),
-                                pressure_level: Some(context.pressure.level.clone()),
+                                pressure_level: Some(projected_pressure.to_owned()),
                                 seed_max_observation_sequence: context
                                     .observations
                                     .iter()
@@ -4314,6 +4317,10 @@ impl Orchestrator {
 
         debug_assert_ne!(effective_phase, "final-reply");
 
+        if !response.tool_calls.iter().any(|call| call.func_name == "context_tx") {
+            // Don't keep other threads waiting behind unrelated physical work.
+            drop(maintenance_lease.take());
+        }
         if !response.tool_calls.is_empty() {
             if !response.content.trim().is_empty() {
                 self.publish_progress(session_id, &attempt_id, response.content.clone())
@@ -4395,8 +4402,8 @@ impl Orchestrator {
                 if let (Some(monitor),Some(route))=(self.economics.get(),self.activation_route(&attempt_id)){
                     monitor.committed(&route.thread_id,&route.root_turn_id,route.thread_generation);
                 }
-                if let Some(gate) = context_maintenance_gate.as_ref() {
-                    gate.completed_epoch.fetch_add(1, Ordering::AcqRel);
+                if let Some(lease) = maintenance_lease.take() {
+                    lease.committed();
                     tracing::info!(
                         context_id = %context_id,
                         activation_id = %activation.id,
