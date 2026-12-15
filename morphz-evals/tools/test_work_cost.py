@@ -24,6 +24,7 @@ from work_cost_continuity import analyze, selected
 from work_cost_gate import check_report, compare
 from work_cost_long import long_tasks
 from work_cost_matrix import comparison_summary, matrix
+from work_cost_proxy import audit
 
 MODEL = "gpt-6.3-astra"
 
@@ -334,6 +335,29 @@ class Accounting(unittest.TestCase):
 
 
 class CacheContinuityTests(unittest.TestCase):
+    def test_proxy_can_normalize_roles_without_changing_boundaries(self):
+        first = {
+            "input": [{"role": "system", "content": "private"}],
+            "tools": [],
+            "prompt_cache_key": "private",
+        }
+        second = dict(first, input=first["input"] + [{"role": "user"}])
+        before = [first, second]
+        after = copy.deepcopy(before)
+        for item in after:
+            item["input"][0]["role"] = "developer"
+            item["tools"] = [{"type": "image_generation"}]
+        result = audit(before, after)
+        self.assertEqual(result[1]["common"], result[1]["forwarded_common"])
+        self.assertTrue(all(p["system_to_developer"] and p["same_key"] for p in result))
+        self.assertNotIn("private", json.dumps(result))
+        after[1]["input"][0] = {"role": "user"}
+        after[1]["prompt_cache_key"] = "different"
+        changed = audit(before, after)[1]
+        self.assertFalse(changed["same_key"])
+        self.assertFalse(changed["stable_properties"])
+        self.assertEqual(changed["forwarded_common"], 0)
+
     @staticmethod
     def point(index, items, **overrides):
         q = {"input": items, "prompt_cache_key": "private", "tools": ["private-tool"]}
@@ -363,7 +387,9 @@ class CacheContinuityTests(unittest.TestCase):
         self.assertEqual(append["boundary"], "strict_append")
         self.assertEqual(edit["boundary"], "other_properties_changed")
         self.assertEqual(rotate["boundary"], "key_changed")
-        self.assertEqual(r["reuse_on_growth_with_prior_hits"]["strict_append"]["flat"], 1)
+        self.assertEqual(
+            r["reuse_on_growth_with_prior_hits"]["strict_append"]["flat"], 1
+        )
         self.assertNotIn("private", json.dumps(r))
         self.assertNotIn(a["cache_wire"]["key"], json.dumps(r))
 
@@ -413,12 +439,19 @@ class CacheContinuityTests(unittest.TestCase):
             with closing(sqlite3.connect(path)) as db:
                 db.execute("CREATE TABLE events(topic, payload)")
                 for thread in ["x", "x", "y"]:
-                    p = dict(
-                        thread_id=thread, thread_generation=1, principal_id="owner",
-                        context_id="context", session_id="session", root_turn_id="root",
-                        usage={"input_tokens": 12},
+                    p = {
+                        "thread_id": thread,
+                        "thread_generation": 1,
+                        "principal_id": "owner",
+                        "context_id": "context",
+                        "session_id": "session",
+                        "root_turn_id": "root",
+                        "usage": {"input_tokens": 12},
+                    }
+                    db.execute(
+                        "INSERT INTO events VALUES ('runtime/model_usage', ?)",
+                        (json.dumps(p),),
                     )
-                    db.execute("INSERT INTO events VALUES ('runtime/model_usage', ?)", (json.dumps(p),))
                 db.commit()
             pair = analyze(list(selected(path, [1, 2])))["pairs"][0]
             self.assertEqual(pair["input"], [12, 12])

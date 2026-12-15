@@ -82,12 +82,17 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
         def turn(msg, expected, plan=None):
             meter.plan = list(plan or [])
             events, replies, wire, state = run_turn(env, msg, timeout=40)
-            usage = [p.get("cache_wire") for k, p in events if k == "runtime/model_usage"]
+            usage = [
+                p.get("cache_wire") for k, p in events if k == "runtime/model_usage"
+            ]
             require(len(usage) == len(wire), "absent physical usage")
             for evidence, m in zip(usage, wire, strict=True):
                 if evidence:
                     evidence = {k: v for k, v in evidence.items() if k != "sequence"}
-                require(evidence == m["received"], "stored wire proof differs from HTTP receiver")
+                require(
+                    evidence == m["received"],
+                    "stored wire proof differs from HTTP receiver",
+                )
             queued = [
                 p
                 for k, p in events
@@ -301,7 +306,8 @@ if __name__ == "__main__":
     flash = check(binary, "discovery", "deepseek-flash", registered=True)
     flash_full = check(binary, "full", "deepseek-flash")
     require(
-        flash["schema"] != flash_full["schema"] and flash["native"] == flash_full["native"],
+        flash["schema"] != flash_full["schema"]
+        and flash["native"] == flash_full["native"],
         "Flash must discover actions without changing native tools",
     )
     print(

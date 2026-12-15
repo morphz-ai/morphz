@@ -158,7 +158,8 @@ def check_report(report):
         for r in work:
             if r.get("reason") != "critical_projection":
                 require(
-                    checkpoints(r.get("cache_wire")) and r["cache_wire"]["items"] == r.get("items"),
+                    checkpoints(r.get("cache_wire"))
+                    and r["cache_wire"]["items"] == r.get("items"),
                     "missing or invalid work wire receipt",
                 )
         continuity = analyze(list(study_rows(report)))

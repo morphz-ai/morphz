@@ -6,6 +6,7 @@ Neither observes intermediate proxy rewrites or provider cache contents.
 """
 
 import argparse
+import itertools
 import json
 import sqlite3
 from collections import Counter
@@ -147,7 +148,7 @@ def boundary(pair):
 
 
 def analyze(rows):
-    pairs = [compare(a, b) for a, b in zip(rows, rows[1:])]
+    pairs = [compare(a, b) for a, b in itertools.pairwise(rows)]
     observations = {}
     for pair in pairs:
         pair["boundary"] = boundary(pair)

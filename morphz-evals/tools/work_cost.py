@@ -89,7 +89,9 @@ def received(q):
         return base64.urlsafe_b64encode(h.digest()[:16]).decode().rstrip("=")
 
     def digest(v):
-        return hashlib.sha256(json.dumps(v, ensure_ascii=False, separators=(",", ":")).encode())
+        return hashlib.sha256(
+            json.dumps(v, ensure_ascii=False, separators=(",", ":")).encode()
+        )
 
     chain = hashlib.sha256(b"morphz.responses.prefix.v1")
     n = len(q["input"])
