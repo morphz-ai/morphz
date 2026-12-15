@@ -220,6 +220,7 @@ struct HealthyAfterRestartClient {
 
 struct PartialReasoningProviderFailureClient {
     calls: AtomicUsize,
+    native_draft: bool,
 }
 
 struct ConcurrentContextLimitClient {
@@ -781,6 +782,22 @@ impl Client for PartialReasoningProviderFailureClient {
         let _ = stream.send(ModelStreamEvent::ReasoningSummaryDelta {
             text: "provider emitted useful partial reasoning before disconnect".to_string(),
         });
+        if self.native_draft {
+            let _ = stream.send(ModelStreamEvent::ProviderMessageDelta {
+                index: 0,
+                content_index: 0,
+                text: "已展示的正文".into(),
+            });
+            let _ = stream.send(ModelStreamEvent::ToolCallStarted {
+                index: 1,
+                id: "unfinished".into(),
+                name: "route_probe".into(),
+            });
+            let _ = stream.send(ModelStreamEvent::ToolArgumentsDelta {
+                index: 1,
+                delta: r#"{"value":"never dispatch"#.into(),
+            });
+        }
         let failure = ModelFailure::new(
             ModelFailureKind::TransientNetwork,
             "simulated disconnect after partial reasoning",
@@ -9210,12 +9227,22 @@ async fn shared_provider_outage_requires_three_small_probe_failures_before_openi
 
 #[tokio::test]
 async fn partial_reasoning_before_provider_failure_does_not_retry_business_request() {
+    assert_partial_provider_failure(false).await;
+}
+
+#[tokio::test]
+async fn native_draft_before_provider_failure_preserves_text_and_transport_error() {
+    assert_partial_provider_failure(true).await;
+}
+
+async fn assert_partial_provider_failure(native_draft: bool) {
     let tmp = TempDir::new().unwrap();
     let db_path = tmp.path().join("partial-reasoning-provider-outage.db");
     let bus = Arc::new(InMemoryEventBus::new());
     let store = Arc::new(SqliteStore::new(db_path.to_str().unwrap()).await.unwrap());
     install_test_session_registry(&bus, &store);
     let client = Arc::new(PartialReasoningProviderFailureClient {
+        native_draft,
         calls: AtomicUsize::new(0),
     });
     let config = morphz::config::OrchestratorConfig::default();
@@ -9241,6 +9268,29 @@ async fn partial_reasoning_before_provider_failure_does_not_retry_business_reque
         1
     );
     assert_eq!(client.calls.load(Ordering::SeqCst), 1);
+
+    if native_draft {
+        let events = store
+            .query(QueryFilter {
+                session_id: Some("partial-provider-a".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let drafts: Vec<_> = events
+            .iter()
+            .filter(|event| event.topic == "runtime/model_public_output")
+            .collect();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].payload["text"], "已展示的正文");
+        assert_eq!(drafts[0].payload["complete"], false);
+        assert!(!events.iter().any(|event| matches!(
+            event.topic.as_str(),
+            "runtime/response_protocol_error"
+                | "runtime/tool_calls_selected"
+                | "chat/assistant_call"
+        )));
+    }
 
     // Partial reasoning is useful progress, but a real transport failure is
     // not a reasoning-only boundary. Runtime must not turn it into another

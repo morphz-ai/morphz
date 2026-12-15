@@ -663,8 +663,6 @@ impl Orchestrator {
         // through a mutable route or later provider generation capabilities.
         let legacy_v2_return = crate::session_io::unified::selected(&trace_return_binding)
             .then(|| trace_return_binding.clone());
-        let native_evidence = Arc::new(Mutex::new(None));
-        let forward_native_evidence = Arc::clone(&native_evidence);
         let projected = if internal_return.is_some() {
             None
         } else {
@@ -1076,12 +1074,14 @@ impl Orchestrator {
             if let Some(message) = native_failure {
                 return Err(Box::new(response_annotations::ProtocolError(message)) as DynError);
             }
-            if let Some(native) = &native_stream {
-                *forward_native_evidence.lock().await =
-                    Some(native.evidence().map_err(|error| {
-                        Box::new(response_annotations::ProtocolError(error.to_string())) as DynError
-                    })?);
-            }
+            // Only a successful Provider result requires complete native items.
+            // Persist the already public prefix even when the stream was cut short;
+            // explicit violations detected by push() still fail above.
+            let evidence = native_stream
+                .as_ref()
+                .map(|native| native.evidence())
+                .transpose();
+            let incomplete = evidence.is_err();
             if let Some((_, route)) = projected.as_ref() {
                 persist_model_public_output(
                     &forward_bus,
@@ -1090,7 +1090,7 @@ impl Orchestrator {
                     &forward_attempt_id,
                     route,
                     &forward_projected_accumulator,
-                    false,
+                    incomplete,
                 )
                 .await?;
             }
@@ -1101,7 +1101,7 @@ impl Orchestrator {
                 &forward_attempt_id,
                 &forward_route,
                 &forward_reasoning_summary,
-                false,
+                incomplete,
             )
             .await?;
             persist_model_usage(
@@ -1121,9 +1121,10 @@ impl Orchestrator {
                 &forward_attempt_id,
                 &forward_route,
                 &forward_reasoning_summary,
-                false,
+                incomplete,
             )
-            .await
+            .await?;
+            Ok(evidence)
         });
         let provider_request_started = Instant::now();
         let result = if client.supports_async_cancellation() {
@@ -1380,7 +1381,25 @@ impl Orchestrator {
                 result.as_ref().err().map(|_| "provider_request_failed"),
             );
         }
-        let forward_result = stream_forwarder.await;
+        let forward_result = stream_forwarder.await.map(|forward| {
+            forward.and_then(|evidence| match evidence {
+                Err(error) if result.is_err() => {
+                    // Missing item terminals are expected on disconnect. Keep the
+                    // typed Provider failure for classification and recovery.
+                    tracing::warn!(
+                        event_code = "orchestrator.model_stream.incomplete_native_evidence",
+                        attempt_id = %stream_attempt_id,
+                        %error,
+                        "Provider failed before native message completion"
+                    );
+                    Ok(None)
+                }
+                Err(error) => Err(
+                    Box::new(response_annotations::ProtocolError(error.to_string())) as DynError,
+                ),
+                Ok(evidence) => Ok(evidence),
+            })
+        });
         self.remember_prompt_usage_anchor(
             &stream_context_id,
             &stream_session_id,
@@ -1424,10 +1443,10 @@ impl Orchestrator {
                         .await,
                 )
             }
-            (Ok(response), Ok(Ok(()))) => Ok(ModelCompletion {
+            (Ok(response), Ok(Ok(native_response))) => Ok(ModelCompletion {
                 response,
                 provider_continuation: reasoning_summary.lock().await.provider_continuation.clone(),
-                native_response: native_evidence.lock().await.clone(),
+                native_response,
                 legacy_v2_return,
             }),
         }
