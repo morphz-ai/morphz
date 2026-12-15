@@ -266,7 +266,7 @@ async fn responses_retains_the_entire_fact_prefix_as_visible_receipts_change() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn responses_chat_appends_previous_turns_but_isolates_the_cognitive_receipt() {
+async fn responses_chat_appends_facts_but_replaces_evaluation_and_receipts() {
     check_receipt_continuation(true, true, false).await;
 }
 
@@ -276,7 +276,7 @@ async fn responses_pressure_patch_keeps_receipts_and_resumes_the_original_lineag
 }
 
 async fn check_receipt_continuation(separate_items: bool, chat: bool, pressure_on_second: bool) {
-    let split_state = separate_items && !chat;
+    let split_state = separate_items;
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
         SqliteStore::new(
@@ -582,34 +582,35 @@ async fn check_receipt_continuation(separate_items: bool, chat: bool, pressure_o
                 .iter()
                 .all(|p| !p.cache_boundary_after));
         }
-        if separate_items && chat {
-            let prev = segmented_model_text(&requests[index - 1].messages[1]).unwrap();
-            let next = segmented_model_text(&request.messages[1]).unwrap();
-            assert_eq!(prev.prompt_cache_key, next.prompt_cache_key);
-            assert_eq!(
-                requests[0].messages[1].name.as_deref(),
+        if separate_items {
+            assert_eq!(request.messages[1].name, requests[0].messages[1].name);
+            assert_ne!(
+                request.messages[1].name.as_deref(),
                 Some(morphz::llm::MODEL_SEGMENTED_TEXT_MESSAGE_NAME)
             );
-            assert_ne!(request.messages[1].name, requests[0].messages[1].name);
-            let keep = prev
-                .parts
-                .iter()
-                .take_while(|p| p.cache_boundary_after)
-                .count();
-            assert_eq!(keep, 1 + (index - 1) * 2);
-            assert_eq!(prev.parts[..keep], next.parts[..keep]);
         }
         let (deltas, receipt_tail) = actual_deltas(request, split_state);
         assert_eq!(
             deltas
                 .iter()
                 .any(|node| node.get_path(&["patch-evaluate"]).is_some()),
-            pressure_on_second && index == 1
+            split_state
         );
-        assert_eq!(
-            nodes_named(&receipt_tail, "response-annotation-receipt").len(),
-            index
-        );
+        let accepted = nodes_named(&receipt_tail, "accepted-by-source");
+        let explicit = nodes_named(&receipt_tail, "response-annotation-receipt");
+        if split_state {
+            assert_eq!(accepted.len(), index);
+            assert!(explicit.is_empty());
+            assert_eq!(atom(&receipt_tail, "execution"), thread.id);
+            assert_eq!(
+                atom(&receipt_tail, "generation"),
+                thread.generation.to_string()
+            );
+            assert!(!receipt_tail.to_string().contains("Read synthetic task"));
+        } else {
+            assert_eq!(explicit.len(), index);
+            assert!(accepted.is_empty());
+        }
         let tool_deltas = deltas
             .iter()
             .filter(|delta| delta.get_path(&["source", "tool-call"]).is_some())
@@ -631,7 +632,7 @@ async fn check_receipt_continuation(separate_items: bool, chat: bool, pressure_o
         assert_eq!(
             return_binding_deltas.len(),
             if split_state { 1 } else { index },
-            "Responses work requests keep only the current evaluation, chat retains each step"
+            "Responses keeps only the current evaluation in both work and chat"
         );
         assert_eq!(
             deltas.len(),
@@ -725,47 +726,74 @@ async fn check_receipt_continuation(separate_items: bool, chat: bool, pressure_o
             );
             let reference = format!("@e{}", source.sequence.unwrap());
             assert_eq!(atom(delta_source, "ref"), reference);
-            let sources = nodes_named(&receipt_tail, "source")
-                .into_iter()
-                .filter(|item| atom(item, "ref") == reference)
-                .collect::<Vec<_>>();
-            assert_eq!(sources.len(), 1);
-            let receipts = nodes_named(sources[0], "response-annotation-receipt");
-            assert_eq!(
-                receipts.len(),
-                1,
-                "each visible source has its own request-only receipt"
-            );
-            let receipt = receipts[0];
-            assert_eq!(atom(receipt, "source-event"), source.id);
-            assert_eq!(
-                atom(receipt, "source-seq"),
-                source.sequence.unwrap().to_string()
-            );
-            assert_eq!(atom(receipt, "activation"), source_activation.id);
-            assert_eq!(
-                atom(receipt, "model-attempt"),
-                source.payload["model_attempt_id"].as_str().unwrap()
-            );
-            assert_eq!(atom(receipt, "execution"), thread.id);
-            assert_eq!(atom(receipt, "generation"), thread.generation.to_string());
-            assert_eq!(atom(receipt, "protocol"), "on");
-            assert_eq!(atom(receipt, "state"), "accepted");
-            assert_eq!(atom(receipt, "truncated"), "false");
-            assert!(receipt.to_string().len() <= 2048);
-            let records = nodes_named(receipt.get_path(&["accepted"]).unwrap(), "record");
-            assert!(records
-                .iter()
-                .any(|record| atom(record, "kind") == "execution.progress"));
-            assert!(records.iter().any(
-                |record| atom(record, "kind") == "intent" && atom(record, "call-id") == call_id
-            ));
-            for record in records {
-                assert!(record.get_path(&["value"]).is_none());
-                assert!(record.get_path(&["effective"]).is_none());
-                assert_ne!(atom(record, "kind"), "execution.result");
+            let attempt = source.payload["model_attempt_id"].as_str().unwrap();
+            assert_eq!(atom(delta_source, "attempt"), attempt);
+            if split_state {
+                // The compact proof names the source. Its exact arguments and
+                // accepted fields must still match this execution's bundle.
+                let expected = parse(&format!(
+                    "(accepted-by-source {reference} execution.progress execution.title intent)"
+                ))
+                .unwrap();
+                assert_eq!(accepted[count - 1], &expected);
+                assert_eq!(source.id, format!("call_{attempt}"));
+                assert_eq!(source_activation.id, attempt);
+                assert_eq!(source.payload["thread_id"], thread.id);
+                assert_eq!(source.payload["thread_generation"], thread.generation);
+            } else {
+                let sources = nodes_named(&receipt_tail, "source")
+                    .into_iter()
+                    .filter(|item| atom(item, "ref") == reference)
+                    .collect::<Vec<_>>();
+                assert_eq!(sources.len(), 1);
+                let receipts = nodes_named(sources[0], "response-annotation-receipt");
+                assert_eq!(
+                    receipts.len(),
+                    1,
+                    "each visible source has its own request-only receipt"
+                );
+                let receipt = receipts[0];
+                assert_eq!(atom(receipt, "source-event"), source.id);
+                assert_eq!(
+                    atom(receipt, "source-seq"),
+                    source.sequence.unwrap().to_string()
+                );
+                let fields = if index > 1 {
+                    let common = receipt_tail
+                        .get_path(&["fields-shared-by-each-receipt"])
+                        .unwrap();
+                    assert_eq!(atom(common, "identity-encoding"), "model-attempt is source-event without call_. Omitted activation equals model-attempt.");
+                    assert_eq!(atom(receipt, "source-event"), format!("call_{attempt}"));
+                    assert!(receipt.get_path(&["activation"]).is_none());
+                    assert!(receipt.get_path(&["model-attempt"]).is_none());
+                    assert_eq!(attempt, source_activation.id);
+                    common
+                } else {
+                    assert_eq!(atom(receipt, "activation"), source_activation.id);
+                    assert_eq!(atom(receipt, "model-attempt"), attempt);
+                    receipt
+                };
+                assert_eq!(atom(fields, "execution"), thread.id);
+                assert_eq!(atom(fields, "generation"), thread.generation.to_string());
+                assert_eq!(atom(fields, "protocol"), "on");
+                assert_eq!(atom(receipt, "state"), "accepted");
+                assert_eq!(atom(fields, "truncated"), "false");
+                assert!(receipt.to_string().len() <= 2048);
+                let records = nodes_named(receipt.get_path(&["accepted"]).unwrap(), "record");
+                assert!(records
+                    .iter()
+                    .any(|record| atom(record, "kind") == "execution.progress"));
+                assert!(records
+                    .iter()
+                    .any(|record| atom(record, "kind") == "intent"
+                        && atom(record, "call-id") == call_id));
+                for record in records {
+                    assert!(record.get_path(&["value"]).is_none());
+                    assert!(record.get_path(&["effective"]).is_none());
+                    assert_ne!(atom(record, "kind"), "execution.result");
+                }
+                assert!(!receipt.to_string().contains("Read synthetic task"));
             }
-            assert!(!receipt.to_string().contains("Read synthetic task"));
             let output = tool_outputs
                 .iter()
                 .find(|output| output.payload["tool_call_id"] == call_id)
@@ -774,9 +802,15 @@ async fn check_receipt_continuation(separate_items: bool, chat: bool, pressure_o
                 nodes_named(delta.get_path(&["inbox-append"]).unwrap(), "observation");
             assert_eq!(observations.len(), 1);
             assert_eq!(
-                atom(observations[0], "seq"),
-                output.sequence.unwrap().to_string()
+                atom(observations[0], "ref"),
+                format!("@e{}", output.sequence.unwrap())
             );
+            if observations[0].get_path(&["seq"]).is_some() {
+                assert_eq!(
+                    atom(observations[0], "seq"),
+                    output.sequence.unwrap().to_string()
+                );
+            }
             assert!(output_sequences.insert(output.sequence.unwrap()));
         }
     }
