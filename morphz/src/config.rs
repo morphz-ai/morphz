@@ -2880,18 +2880,28 @@ pub fn save_managed_auto_review_model_at(path: &Path, model: Option<&str>) -> Re
     write_managed_value(path, &root)
 }
 
+// All file readers, including the SDK's read-before-write checks, must
+// normalize persisted settings before decoding the strict API types.
+fn parse_config_layer(contents: &str) -> Result<toml::Value, String> {
+    let mut value = contents.parse::<toml::Value>().map_err(|e| e.to_string())?;
+    canonicalize_primary_config(&mut value)?;
+    Ok(value)
+}
+
+pub(crate) fn parse_managed_catalog(contents: &str) -> Result<AppConfig, String> {
+    parse_config_layer(contents)?
+        .try_into::<AppConfig>()
+        .map_err(|e| e.to_string())
+}
+
 fn read_managed_value(path: &Path) -> Result<toml::Value, String> {
     match std::fs::read_to_string(path) {
-        Ok(content) => {
-            let mut value = content.parse::<toml::Value>().map_err(|error| {
-                format!(
-                    "failed to parse Morphz configuration '{}': {error}",
-                    path.display()
-                )
-            })?;
-            canonicalize_primary_config(&mut value)?;
-            Ok(value)
-        }
+        Ok(content) => parse_config_layer(&content).map_err(|error| {
+            format!(
+                "failed to parse Morphz configuration '{}': {error}",
+                path.display()
+            )
+        }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             Ok(toml::Value::Table(Default::default()))
         }
@@ -3505,14 +3515,13 @@ fn resolve_config_with_homes(
                 ))
             }
         };
-        let mut value = content.parse::<toml::Value>().map_err(|error| {
+        let value = parse_config_layer(&content).map_err(|error| {
             format!(
                 "failed to parse {} configuration '{}': {error}",
                 layer.kind.as_str(),
                 absolute.display()
             )
         })?;
-        canonicalize_primary_config(&mut value)?;
         if layer.kind == ConfigLayerKind::Project {
             validate_project_layer(&value, &absolute)?;
         }

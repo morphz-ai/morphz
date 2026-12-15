@@ -6,7 +6,7 @@ use super::types::OAuthProviderSetup;
 use super::MorphzSdk;
 use super::PendingOAuthProviderSetup;
 use crate::config::{
-    remove_managed_provider_accounts_at, save_managed_auth_account_at,
+    parse_managed_catalog, remove_managed_provider_accounts_at, save_managed_auth_account_at,
     save_managed_auto_review_model_at, save_managed_evaluation_model_policy_at,
     save_managed_model_route_at, save_managed_provider_account_at,
     save_managed_provider_account_models_at, save_managed_provider_catalog_at,
@@ -126,8 +126,8 @@ fn merge_managed_provider_catalog(
     if contents.trim().is_empty() {
         return Ok(());
     }
-    let managed: AppConfig = toml::from_str(&contents)
-        .map_err(|error| SdkError::new(SdkErrorCode::InvalidArgument, error.to_string()))?;
+    let managed = parse_managed_catalog(&contents)
+        .map_err(|error| SdkError::new(SdkErrorCode::InvalidArgument, error))?;
     snapshot
         .provider_instances
         .extend(managed.provider_instances);
@@ -824,8 +824,8 @@ impl MorphzSdk {
         if managed_contents.trim().is_empty() {
             return Ok(0);
         }
-        let managed: AppConfig = toml::from_str(&managed_contents)
-            .map_err(|error| SdkError::new(SdkErrorCode::InvalidArgument, error.to_string()))?;
+        let managed = parse_managed_catalog(&managed_contents)
+            .map_err(|error| SdkError::new(SdkErrorCode::InvalidArgument, error))?;
         let managed_account_ids = managed
             .auth_accounts
             .keys()
@@ -1020,8 +1020,8 @@ impl MorphzSdk {
         }
         let managed_contents =
             std::fs::read_to_string(managed_config_path).map_err(SdkError::internal)?;
-        let managed: AppConfig = toml::from_str(&managed_contents)
-            .map_err(|error| SdkError::new(SdkErrorCode::InvalidArgument, error.to_string()))?;
+        let managed = parse_managed_catalog(&managed_contents)
+            .map_err(|error| SdkError::new(SdkErrorCode::InvalidArgument, error))?;
         if !managed.auth_accounts.contains_key(account_id) {
             return Err(SdkError::new(
                 SdkErrorCode::Conflict,

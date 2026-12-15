@@ -1142,6 +1142,21 @@ async fn account_model_hot_reload_case(scenario: &str) {
         .await
         .unwrap();
     drop(store);
+    if scenario == "old-cache-on-disk" {
+        let mut doc = std::fs::read_to_string(path)
+            .unwrap()
+            .parse::<toml::Value>()
+            .unwrap();
+        doc["services"]["model-service"]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "models".into(),
+                toml::from_str::<toml::Value>("[baseline]\nprompt_cache_strategy = 'auto'")
+                    .unwrap(),
+            );
+        std::fs::write(path, toml::to_string(&doc).unwrap()).unwrap();
+    }
     if scenario == "new-route-on-disk" {
         crate::config::save_managed_model_route_at(path, "new-model", &route_for("new-model"))
             .unwrap();
@@ -1184,6 +1199,10 @@ async fn account_model_hot_reload_case(scenario: &str) {
         let persisted: AppConfig = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert!(persisted.providers.is_empty());
         for providers in [&reopened.provider_instances, &persisted.provider_instances] {
+            assert_eq!(
+                providers["model-service"].models["baseline"].prompt_cache_strategy,
+                crate::config::PromptCacheStrategy::Delta
+            );
             assert_eq!(
                 providers["model-service"].models["new-model"].prompt_cache_strategy,
                 crate::config::PromptCacheStrategy::Delta
@@ -1330,6 +1349,11 @@ async fn account_model_hot_reload_case(scenario: &str) {
 #[tokio::test]
 async fn account_model_hot_reload_fresh_install_and_repeat_save() {
     account_model_hot_reload_case("fresh").await;
+}
+
+#[tokio::test]
+async fn account_model_hot_reload_replaces_retired_strategy_before_first_edit() {
+    account_model_hot_reload_case("old-cache-on-disk").await;
 }
 
 #[tokio::test]
