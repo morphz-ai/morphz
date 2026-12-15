@@ -51,13 +51,14 @@ test('model encoding survives edit and save per model without rewriting transpor
       a: { prompt_cache_strategy: 'delta' },
       b: { prompt_cache_strategy: 'full' },
       c: { prompt_cache_strategy: 'explicit-content-boundaries' },
+      e: { prompt_cache_strategy: 'disabled' },
     },
-    additionallyDiscovered: ['a', 'b', 'c', 'd'],
+    additionallyDiscovered: ['a', 'b', 'c', 'd', 'e'],
   }).map(option => ({ ...option, enabled: true }))
   const strategies = () => buildEnabledModelSelections(options).map(model => model.prompt_cache_strategy)
-  assert.deepEqual(strategies(), ['delta', 'full', 'explicit-content-boundaries', 'auto'])
+  assert.deepEqual(strategies(), ['delta', 'full', 'explicit-content-boundaries', 'delta', 'disabled'])
   options[1].promptCacheStrategy = 'delta'
-  assert.deepEqual(strategies(), ['delta', 'delta', 'explicit-content-boundaries', 'auto'])
+  assert.deepEqual(strategies(), ['delta', 'delta', 'explicit-content-boundaries', 'delta', 'disabled'])
 })
 
 const modelOptions: AccountModelOption[] = [
@@ -240,6 +241,7 @@ test('adding an account preserves route candidates and allocates the next priori
     },
   )
 
+  assert.equal(payload.provider.models['model-new'].prompt_cache_strategy, 'delta')
   assert.equal(payload.route.candidates[0].priority, 7)
   assert.equal(payload.route.candidates[1].priority, 8)
   assert.equal(payload.route.display_alias, 'Existing route')
@@ -292,7 +294,7 @@ test('model editor copies explicit catalog capacities and preserves operator ove
       id: 'model-a',
       enabled: true,
       alias: 'Fast',
-      promptCacheStrategy: 'auto',
+      promptCacheStrategy: 'delta',
       contextWindowTokens: '200000',
       maxInputTokens: '180000',
       maxOutputTokens: '10000',
@@ -304,7 +306,7 @@ test('model editor copies explicit catalog capacities and preserves operator ove
       id: 'model-b',
       enabled: false,
       alias: '',
-      promptCacheStrategy: 'auto',
+      promptCacheStrategy: 'delta',
       contextWindowTokens: '',
       maxInputTokens: '',
       maxOutputTokens: '',
@@ -327,7 +329,7 @@ test('enabled model payload validates physical capacity relationships before the
   assert.deepEqual(buildEnabledModelSelections([valid]), [{
       id: 'model-a',
       alias: 'Fast',
-      prompt_cache_strategy: 'auto',
+      prompt_cache_strategy: 'delta',
     context_window_tokens: 200_000,
     max_input_tokens: 190_000,
     max_output_tokens: 10_000,

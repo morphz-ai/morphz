@@ -1658,9 +1658,8 @@ impl MorphzRuntime {
             generated_at: chrono::Utc::now(),
             oauth_refresh: Some(self.inner.provider_auth_manager.refresh_diagnostics()),
             context_encodings: vec![
-                crate::config::PromptCacheStrategy::Auto,
-                crate::config::PromptCacheStrategy::Full,
                 crate::config::PromptCacheStrategy::Delta,
+                crate::config::PromptCacheStrategy::Full,
             ],
             selected_model_alias: self.model(),
             allowed_evaluation_models: config.llm.allowed_evaluation_models.clone(),

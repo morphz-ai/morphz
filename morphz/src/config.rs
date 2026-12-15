@@ -1055,13 +1055,11 @@ pub enum ModelProtocol {
 
 /// Prompt-cache behavior declared for one physical Provider/model pair.
 ///
-/// Auto prefers Delta for direct Codex OAuth routes and the native full
-/// projection otherwise. A model name cannot identify a gateway's upstream.
+/// Delta is the default for every model. Provider-specific
+/// breakpoint support is independent of the Context encoding.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum PromptCacheStrategy {
-    #[default]
-    Auto,
     Disabled,
     ImplicitPrefix,
     ImplicitContentBoundaries,
@@ -1069,6 +1067,7 @@ pub enum PromptCacheStrategy {
     /// Always use the canonical projection with endpoint-native caching.
     Full,
     /// Prefer bounded structured continuation when the current view permits it.
+    #[default]
     #[serde(alias = "experimental-structured-deltas")]
     Delta,
     ExplicitContentBoundaries,
@@ -3126,6 +3125,15 @@ fn canonicalize_primary_config(root: &mut toml::Value) -> Result<(), String> {
                 .get_mut("models")
                 .and_then(toml::Value::as_table_mut)
                 .is_some_and(|models| {
+                    // Older model catalogs persisted the retired default explicitly.
+                    // Convert only this field at the file boundary, before typed decoding.
+                    for (_, model) in models.iter_mut() {
+                        if let Some(strategy) = model.get_mut("prompt_cache_strategy") {
+                            if strategy.as_str() == Some("auto") {
+                                *strategy = toml::Value::String("delta".into());
+                            }
+                        }
+                    }
                     models.retain(|_, profile| {
                         !profile.as_table().is_some_and(toml::map::Map::is_empty)
                     });
@@ -5344,11 +5352,58 @@ max_input_attachment_total_bytes = 201326592
     }
 
     #[test]
+    fn saved_model_catalog_upgrades_the_retired_cache_setting_to_delta() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("models.toml");
+        std::fs::write(
+            &path,
+            r#"
+            [services.example.models.alpha]
+            prompt_cache_strategy = "auto"
+            max_input_tokens = 1048576
+            [services.example.models.beta]
+            prompt_cache_strategy = "full"
+            [services.example.models.gamma]
+            prompt_cache_strategy = "disabled"
+            [services.example.headers]
+            mode = "auto"
+        "#,
+        )
+        .unwrap();
+        let value = read_managed_value(&path).unwrap();
+        let service = &value["services"]["example"];
+        assert_eq!(
+            service["models"]["alpha"]["prompt_cache_strategy"].as_str(),
+            Some("delta")
+        );
+        assert_eq!(
+            service["models"]["alpha"]["max_input_tokens"].as_integer(),
+            Some(1048576)
+        );
+        assert_eq!(
+            service["models"]["beta"]["prompt_cache_strategy"].as_str(),
+            Some("full")
+        );
+        assert_eq!(
+            service["models"]["gamma"]["prompt_cache_strategy"].as_str(),
+            Some("disabled")
+        );
+        assert_eq!(service["headers"]["mode"].as_str(), Some("auto"));
+        write_managed_value(&path, &value).unwrap();
+        let saved = std::fs::read_to_string(path).unwrap();
+        assert!(saved.contains(r#"prompt_cache_strategy = "delta""#));
+        assert!(!saved.contains(r#"prompt_cache_strategy = "auto""#));
+    }
+
+    #[test]
     fn provider_model_prompt_cache_strategy_is_endpoint_declared() {
         assert_eq!(
             ProviderModelConfig::default().prompt_cache_strategy,
-            PromptCacheStrategy::Auto
+            PromptCacheStrategy::Delta
         );
+        let omitted: ProviderModelConfig = toml::from_str("").unwrap();
+        assert_eq!(omitted.prompt_cache_strategy, PromptCacheStrategy::Delta);
+        assert!(serde_json::from_str::<PromptCacheStrategy>(r#""auto""#).is_err());
         let explicit: ProviderModelConfig =
             toml::from_str(r#"prompt_cache_strategy = "explicit-content-boundaries""#).unwrap();
         assert_eq!(
@@ -5383,11 +5438,7 @@ max_input_attachment_total_bytes = 201326592
             serde_json::to_value(structured_deltas.prompt_cache_strategy).unwrap(),
             "delta"
         );
-        for strategy in [
-            PromptCacheStrategy::Auto,
-            PromptCacheStrategy::Full,
-            PromptCacheStrategy::Delta,
-        ] {
+        for strategy in [PromptCacheStrategy::Full, PromptCacheStrategy::Delta] {
             let encoded = serde_json::to_string(&strategy).unwrap();
             assert_eq!(
                 serde_json::from_str::<PromptCacheStrategy>(&encoded).unwrap(),

@@ -161,6 +161,7 @@ test('provider capacity is copied from catalog fields without speculative copy',
 test('context encodings are offered per model according to Runtime capabilities', () => {
   assert.match(providersSource, /snapshot\.context_encodings \?\? \[\]/)
   assert.match(providersSource, /contextEncodings\.length > 0 &&/)
+  assert.doesNotMatch(providersSource, /promptCacheAutomatic/)
   for (const mode of ['full', 'delta']) {
     assert.ok(providersSource.includes("contextEncodings.includes('" + mode + "') && <option value=\"" + mode + "\""))
   }

@@ -4,9 +4,7 @@
 //! provider+credential input format and the authoritative routed model. Once
 //! normalized, evaluation never consults both representations.
 
-use super::auth::{
-    ProviderAuthManager, CODEX_ADAPTER_ID, CODEX_DEVICE_ADAPTER_ID, CODEX_SUBSCRIPTION_ENDPOINT,
-};
+use super::auth::ProviderAuthManager;
 use super::{resolve_credential, DiscoveredProviderModel, ProtocolClient, ProviderError};
 use crate::config::{
     AppConfig, AuthAccountConfig, CredentialConfig, CredentialSource, LlmConfig, ModelProtocol,
@@ -264,43 +262,26 @@ impl EffectiveProviderCatalog {
         ))
     }
 
-    // The Context is encoded before account selection and may survive failover.
-    // Never infer a gateway's upstream from a model name or a compatible protocol.
+    // Encode before account selection. Every possible destination must permit
+    // the same continuation, including when a request fails over mid-turn.
     fn route_prefers_delta(&self, route: &ModelRouteConfig) -> bool {
         !route.candidates.is_empty()
             && route.candidates.iter().all(|candidate| {
-                let Some(provider) = self.provider_instances.get(&candidate.provider) else {
-                    return false;
-                };
-                let strategy = provider
-                    .models
-                    .get(&candidate.model)
-                    .map(|profile| profile.prompt_cache_strategy)
-                    .unwrap_or_default();
-                if strategy != PromptCacheStrategy::Auto {
-                    return strategy == PromptCacheStrategy::Delta;
-                }
-                let accounts = candidate
-                    .account
-                    .as_ref()
-                    .map(std::slice::from_ref)
-                    .unwrap_or(&provider.accounts);
-                provider.adapter == "openai-codex"
-                    && provider.base_url.trim_end_matches('/') == CODEX_SUBSCRIPTION_ENDPOINT
-                    && !accounts.is_empty()
-                    && accounts.iter().all(|id| {
-                        self.auth_accounts.get(id).is_some_and(|account| {
-                            matches!(
-                                account.auth_adapter.as_str(),
-                                CODEX_ADAPTER_ID | CODEX_DEVICE_ADAPTER_ID
-                            )
-                        })
+                self.provider_instances
+                    .get(&candidate.provider)
+                    .is_some_and(|provider| {
+                        provider
+                            .models
+                            .get(&candidate.model)
+                            .map(|profile| profile.prompt_cache_strategy)
+                            .unwrap_or_default()
+                            == PromptCacheStrategy::Delta
                     })
             })
     }
 
-    // Use the same decision for token measurement and serialization. Keep Auto
-    // in the catalog so that edits, route changes and exports retain user intent.
+    // Keep token counting and serialization aligned with mixed-route fallback.
+    // The saved catalog retains the original choice for single-model routes.
     fn request_profiles(
         &self,
         route_id: &str,
@@ -308,18 +289,15 @@ impl EffectiveProviderCatalog {
         model: &str,
     ) -> BTreeMap<String, crate::config::ProviderModelConfig> {
         let mut profiles = provider.models.clone();
-        if profiles
-            .get(model)
-            .is_none_or(|profile| profile.prompt_cache_strategy == PromptCacheStrategy::Auto)
-            && self
-                .model_routes
-                .get(route_id)
-                .is_some_and(|route| self.route_prefers_delta(route))
+        if !self
+            .model_routes
+            .get(route_id)
+            .is_some_and(|route| self.route_prefers_delta(route))
         {
-            profiles
-                .entry(model.to_string())
-                .or_default()
-                .prompt_cache_strategy = PromptCacheStrategy::Delta;
+            let profile = profiles.entry(model.to_string()).or_default();
+            if profile.prompt_cache_strategy == PromptCacheStrategy::Delta {
+                profile.prompt_cache_strategy = PromptCacheStrategy::Full;
+            }
         }
         profiles
     }
@@ -2679,6 +2657,9 @@ mod tests {
     use crate::config::{CredentialSource, ModelProtocol, ProviderModelConfig};
     use crate::memory::sqlite::SqliteStore;
     use crate::memory::{NewAgent, NewCognitiveContext, SessionDirectoryStore};
+    use crate::provider::auth::{
+        CODEX_ADAPTER_ID, CODEX_DEVICE_ADAPTER_ID, CODEX_SUBSCRIPTION_ENDPOINT,
+    };
     use crate::test_sqlite::TempSqliteDb;
 
     fn routed_config() -> AppConfig {
@@ -3166,7 +3147,7 @@ mod tests {
         assert!(count.tokens > 0);
     }
 
-    fn codex_auto_config() -> AppConfig {
+    fn codex_delta_config() -> AppConfig {
         let mut app = routed_config();
         let provider = app.provider_instances.get_mut("direct").unwrap();
         provider.adapter = "openai-codex".into();
@@ -3177,52 +3158,58 @@ mod tests {
         ] {
             let account = app.auth_accounts.get_mut(id).unwrap();
             account.auth_adapter = adapter.into();
-            account.credential_ref = "MORPHZ_TEST_CODEX_AUTO".into();
+            account.credential_ref = "MORPHZ_TEST_CODEX_DELTA".into();
         }
         app
     }
 
     #[test]
-    fn auto_context_follows_direct_codex_oauth_without_rewriting_the_catalog() {
+    fn default_delta_works_across_endpoints_without_rewriting_the_catalog() {
         use crate::provider::PromptCacheWireMode;
 
-        let mut app = codex_auto_config();
+        let mut app = codex_delta_config();
         let model = "physical-model-alpha";
         let client = RoutedClient::new(&app, "coding".into()).unwrap();
-        let check = |delta| {
+        let check = |delta, mode| {
             assert_eq!(client.prefers_structured_delta_cache_transport(None), delta);
             let counter = client.local_prompt_counter(Some("coding"), "test").unwrap();
             assert_eq!(
                 counter.prefers_structured_delta_cache_transport(None),
                 delta
             );
-            assert_eq!(
-                counter.prompt_cache_wire_mode(model),
-                if delta {
-                    PromptCacheWireMode::ImplicitContentBoundaries
-                } else {
-                    PromptCacheWireMode::ImplicitText
-                }
-            );
+            assert_eq!(counter.prompt_cache_wire_mode(model), mode);
         };
-        check(true);
+        use PromptCacheWireMode::{
+            ImplicitContentBoundaries, ImplicitMessageBoundaries, ImplicitText,
+        };
+        check(true, ImplicitContentBoundaries);
         assert_eq!(
             client.catalog().unwrap().provider_instances["direct"].models[model]
                 .prompt_cache_strategy,
-            PromptCacheStrategy::Auto
+            PromptCacheStrategy::Delta
         );
         let provider = app.provider_instances.get_mut("direct").unwrap();
         provider.models.clear();
         client.replace_provider_catalog(&app).unwrap();
-        check(true);
+        check(true, ImplicitContentBoundaries);
         assert!(client.catalog().unwrap().provider_instances["direct"]
             .models
             .is_empty());
-        for (strategy, delta) in [
-            (PromptCacheStrategy::Full, false),
-            (PromptCacheStrategy::Disabled, false),
-            (PromptCacheStrategy::ImplicitPrefix, false),
-            (PromptCacheStrategy::Auto, true),
+        for (strategy, delta, mode) in [
+            (PromptCacheStrategy::Full, false, ImplicitText),
+            (PromptCacheStrategy::Disabled, false, ImplicitText),
+            (PromptCacheStrategy::ImplicitPrefix, false, ImplicitText),
+            (
+                PromptCacheStrategy::ImplicitContentBoundaries,
+                false,
+                ImplicitContentBoundaries,
+            ),
+            (
+                PromptCacheStrategy::ImplicitMessageBoundaries,
+                false,
+                ImplicitMessageBoundaries,
+            ),
+            (PromptCacheStrategy::Delta, true, ImplicitContentBoundaries),
         ] {
             let provider = app.provider_instances.get_mut("direct").unwrap();
             provider
@@ -3231,7 +3218,7 @@ mod tests {
                 .or_default()
                 .prompt_cache_strategy = strategy;
             client.replace_provider_catalog(&app).unwrap();
-            check(delta);
+            check(delta, mode);
         }
         for url in [
             "http://localhost:8317/v1",
@@ -3240,18 +3227,18 @@ mod tests {
         ] {
             app.provider_instances.get_mut("direct").unwrap().base_url = url.into();
             client.replace_provider_catalog(&app).unwrap();
-            check(false);
+            check(true, ImplicitContentBoundaries);
         }
         let provider = app.provider_instances.get_mut("direct").unwrap();
         provider.base_url = CODEX_SUBSCRIPTION_ENDPOINT.into();
         provider.adapter = "openai-compatible".into();
         client.replace_provider_catalog(&app).unwrap();
-        check(false);
+        check(true, ImplicitContentBoundaries);
     }
 
     #[test]
-    fn auto_context_respects_pinned_accounts_and_mixed_failover() {
-        let mut app = codex_auto_config();
+    fn default_delta_is_independent_of_account_selection() {
+        let mut app = codex_delta_config();
         app.auth_accounts.get_mut("account-b").unwrap().auth_adapter = "api-key".into();
         let mut pinned = app.model_routes["coding-primary"].clone();
         pinned.aliases.clear();
@@ -3263,25 +3250,19 @@ mod tests {
         pinned.candidates.push(fallback);
         app.model_routes.insert("fallback".into(), pinned);
         let client = RoutedClient::new(&app, "coding".into()).unwrap();
-        for (alias, delta) in [("coding", false), ("pinned", true), ("fallback", false)] {
-            assert_eq!(
-                client.prefers_structured_delta_cache_transport(Some(alias)),
-                delta
-            );
+        for alias in ["coding", "pinned", "fallback"] {
+            assert!(client.prefers_structured_delta_cache_transport(Some(alias)));
             let counter = client.local_prompt_counter(Some(alias), "test").unwrap();
-            assert_eq!(
-                counter.prefers_structured_delta_cache_transport(None),
-                delta
-            );
+            assert!(counter.prefers_structured_delta_cache_transport(None));
         }
     }
 
     #[tokio::test]
-    async fn auto_context_codex_oauth_serializes_the_same_blocks_as_local_measurement() {
+    async fn default_delta_codex_oauth_serializes_the_same_blocks_as_local_measurement() {
         use crate::provider::tests::incremental_context_message;
         use crate::secret_store::{HostEnvFileSecretBackend, SecretScopeKind, SecretStore};
 
-        let app = codex_auto_config();
+        let app = codex_delta_config();
         let client = RoutedClient::new(&app, "coding".into()).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let secrets = Arc::new(
@@ -3299,7 +3280,7 @@ mod tests {
         });
         secrets
             .put(
-                "MORPHZ_TEST_CODEX_AUTO",
+                "MORPHZ_TEST_CODEX_DELTA",
                 &token.to_string(),
                 SecretScopeKind::Runtime,
                 None,
@@ -3339,10 +3320,10 @@ mod tests {
     }
 
     #[test]
-    fn routed_structured_delta_transport_requires_every_candidate_to_opt_in() {
+    fn routed_delta_defaults_on_and_respects_each_candidate_override() {
         let public_config = routed_config();
         let public = RoutedClient::new(&public_config, "coding".to_string()).unwrap();
-        assert!(!public.prefers_structured_delta_cache_transport(Some("coding")));
+        assert!(public.prefers_structured_delta_cache_transport(Some("coding")));
 
         let mut declared_implicit_config = public_config;
         declared_implicit_config
@@ -3358,24 +3339,11 @@ mod tests {
         assert!(!declared_implicit.prefers_structured_delta_cache_transport(Some("coding")));
 
         let mut codex_config = routed_config();
-        let provider = codex_config.provider_instances.get_mut("direct").unwrap();
-        provider.adapter = "openai-codex".to_string();
-        provider
-            .models
-            .get_mut("physical-model-alpha")
-            .unwrap()
-            .prompt_cache_strategy = PromptCacheStrategy::Auto;
-        let codex = RoutedClient::new(&codex_config, "coding".to_string()).unwrap();
-        assert!(!codex.prefers_structured_delta_cache_transport(Some("coding")));
-
         codex_config
             .provider_instances
             .get_mut("direct")
             .unwrap()
-            .models
-            .get_mut("physical-model-alpha")
-            .unwrap()
-            .prompt_cache_strategy = PromptCacheStrategy::Delta;
+            .adapter = "openai-codex".into();
         let structured = RoutedClient::new(&codex_config, "coding".to_string()).unwrap();
         assert!(structured.prefers_structured_delta_cache_transport(Some("coding")));
 
@@ -3404,6 +3372,43 @@ mod tests {
             });
         let mixed = RoutedClient::new(&codex_config, "coding".to_string()).unwrap();
         assert!(!mixed.prefers_structured_delta_cache_transport(Some("coding")));
+        assert!(!mixed.separates_delta_state("coding"));
+        let counter = mixed.local_prompt_counter(Some("coding"), "test").unwrap();
+        assert!(!counter.prefers_structured_delta_cache_transport(None));
+        assert_eq!(
+            mixed.catalog().unwrap().provider_instances["direct"].models["physical-model-alpha"]
+                .prompt_cache_strategy,
+            PromptCacheStrategy::Delta
+        );
+        let models = &mut codex_config
+            .provider_instances
+            .get_mut("direct")
+            .unwrap()
+            .models;
+        models.remove("physical-model-alpha");
+        models
+            .get_mut("physical-model-beta")
+            .unwrap()
+            .prompt_cache_strategy = PromptCacheStrategy::Full;
+        mixed.replace_provider_catalog(&codex_config).unwrap();
+        assert!(!mixed.prefers_structured_delta_cache_transport(Some("coding")));
+        assert!(!mixed
+            .local_prompt_counter(Some("coding"), "test")
+            .unwrap()
+            .prefers_structured_delta_cache_transport(None));
+        codex_config
+            .provider_instances
+            .get_mut("direct")
+            .unwrap()
+            .models
+            .remove("physical-model-beta");
+        mixed.replace_provider_catalog(&codex_config).unwrap();
+        assert!(mixed.prefers_structured_delta_cache_transport(Some("coding")));
+        assert!(mixed.separates_delta_state("coding"));
+        assert!(mixed
+            .local_prompt_counter(Some("coding"), "test")
+            .unwrap()
+            .prefers_structured_delta_cache_transport(None));
     }
 
     #[tokio::test]

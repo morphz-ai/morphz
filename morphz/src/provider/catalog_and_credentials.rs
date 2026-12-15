@@ -139,7 +139,7 @@ pub(in crate::provider) fn discovered_model_profile(
         input_modalities: super::media::discovered_modalities(row),
         supported_reasoning_efforts,
         anthropic_thinking: None,
-        prompt_cache_strategy: PromptCacheStrategy::Auto,
+        prompt_cache_strategy: PromptCacheStrategy::default(),
         context_window_tokens,
         max_input_tokens,
         max_output_tokens,

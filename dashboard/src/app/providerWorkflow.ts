@@ -1,5 +1,4 @@
 export type PromptCacheStrategy =
-  | 'auto'
   | 'disabled'
   | 'implicit-prefix'
   | 'implicit-content-boundaries'
@@ -7,6 +6,8 @@ export type PromptCacheStrategy =
   | 'full'
   | 'delta'
   | 'explicit-content-boundaries'
+
+const defaultPromptCacheStrategy: PromptCacheStrategy = 'delta'
 
 export interface ProviderModelProfile {
   input_modalities?: ('image' | 'audio' | 'video' | 'pdf')[]
@@ -221,7 +222,7 @@ export function buildProviderCatalogSetupPayload(
       accounts: Array.from(new Set([...(previousProvider?.accounts ?? []), accountId])),
       models: {
         ...(previousProvider?.models ?? {}),
-        [physicalModel]: previousProfile ?? {},
+        [physicalModel]: previousProfile ?? { prompt_cache_strategy: defaultPromptCacheStrategy },
       },
       headers: previousProvider?.headers ?? {},
       env_headers: previousProvider?.env_headers ?? {},
@@ -310,7 +311,7 @@ export function buildAccountModelOptions(input: {
       ...(supportedReasoningEfforts === undefined ? {} : { supportedReasoningEfforts }),
       alias: aliases.get(id) ?? '',
       promptCacheStrategy:
-        configured?.prompt_cache_strategy ?? provider?.prompt_cache_strategy ?? 'auto',
+        configured?.prompt_cache_strategy ?? provider?.prompt_cache_strategy ?? defaultPromptCacheStrategy,
       contextWindowTokens:
         (configured?.context_window_tokens ?? provider?.context_window_tokens)?.toString() ?? '',
       maxInputTokens:
@@ -365,7 +366,7 @@ export function buildEnabledModelSelections(options: AccountModelOption[]): Enab
       ...(option.inputModalities === undefined ? {} : { input_modalities: option.inputModalities }),
       ...(option.supportedReasoningEfforts === undefined ? {} : { supported_reasoning_efforts: option.supportedReasoningEfforts }),
       alias: option.alias.trim() || undefined,
-      prompt_cache_strategy: option.promptCacheStrategy ?? 'auto',
+      prompt_cache_strategy: option.promptCacheStrategy ?? defaultPromptCacheStrategy,
       context_window_tokens: contextWindow,
       max_input_tokens: maxInput,
       max_output_tokens: maxOutput,

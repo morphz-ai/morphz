@@ -493,87 +493,46 @@ impl ProtocolClient {
             .get(model)
             .map(|profile| profile.prompt_cache_strategy)
             .unwrap_or_default();
-        if self.protocol_for_model(model) == ModelProtocol::AnthropicMessages {
-            // Claude Code upgrades message breakpoints to 1h within the 4-slot
-            // OAuth budget; reserve header slots before emitting message boundaries.
-            if self.adapter == "claude-code" {
-                return match strategy {
-                    PromptCacheStrategy::Disabled | PromptCacheStrategy::ImplicitPrefix => {
-                        PromptCacheWireMode::ImplicitText
-                    }
-                    PromptCacheStrategy::ImplicitContentBoundaries => {
-                        PromptCacheWireMode::ImplicitContentBoundaries
-                    }
-                    PromptCacheStrategy::Auto
-                    | PromptCacheStrategy::Full
-                    | PromptCacheStrategy::ExplicitContentBoundaries
-                    | PromptCacheStrategy::ImplicitMessageBoundaries
-                    | PromptCacheStrategy::Delta => PromptCacheWireMode::ExplicitContentBoundaries,
-                };
-            }
+        let protocol = self.protocol_for_model(model);
+        if protocol == ModelProtocol::AnthropicMessages {
+            // Keep native cache_control on the official endpoint and Claude
+            // Code. Compatible gateways require explicit support for it.
+            let native =
+                self.adapter == "claude-code" || self.base_url == "https://api.anthropic.com/v1";
             return match strategy {
                 PromptCacheStrategy::ExplicitContentBoundaries => {
                     PromptCacheWireMode::ExplicitContentBoundaries
                 }
-                // Unknown compatible gateways only receive cache metadata on
-                // explicit opt-in. Auto uses it on the official Messages API.
-                PromptCacheStrategy::Auto | PromptCacheStrategy::Full
-                    if self.base_url == "https://api.anthropic.com/v1" =>
-                {
+                PromptCacheStrategy::Delta | PromptCacheStrategy::Full if native => {
                     PromptCacheWireMode::ExplicitContentBoundaries
                 }
-                PromptCacheStrategy::ImplicitContentBoundaries => {
+                PromptCacheStrategy::ImplicitMessageBoundaries if self.adapter == "claude-code" => {
+                    PromptCacheWireMode::ExplicitContentBoundaries
+                }
+                PromptCacheStrategy::Delta | PromptCacheStrategy::ImplicitContentBoundaries => {
                     PromptCacheWireMode::ImplicitContentBoundaries
                 }
-                PromptCacheStrategy::Delta => PromptCacheWireMode::ImplicitContentBoundaries,
                 _ => PromptCacheWireMode::ImplicitText,
             };
         }
-        if self.protocol_for_model(model) != ModelProtocol::OpenaiResponses {
-            return if strategy == PromptCacheStrategy::Delta {
-                PromptCacheWireMode::ImplicitContentBoundaries
-            } else {
-                PromptCacheWireMode::ImplicitText
-            };
+        if strategy == PromptCacheStrategy::Delta {
+            return PromptCacheWireMode::ImplicitContentBoundaries;
         }
-        if strategy == PromptCacheStrategy::Disabled {
+        if protocol != ModelProtocol::OpenaiResponses {
             return PromptCacheWireMode::ImplicitText;
         }
-
-        if self.adapter == "openai-codex" {
-            return match strategy {
-                PromptCacheStrategy::ImplicitContentBoundaries
-                | PromptCacheStrategy::ExplicitContentBoundaries => {
-                    PromptCacheWireMode::ImplicitContentBoundaries
-                }
-                PromptCacheStrategy::Delta => PromptCacheWireMode::ImplicitContentBoundaries,
-                PromptCacheStrategy::ImplicitMessageBoundaries => {
-                    PromptCacheWireMode::ImplicitMessageBoundaries
-                }
-                // Routing resolves direct Codex OAuth Auto to Delta. Without
-                // that evidence keep one text item and no public breakpoints.
-                PromptCacheStrategy::Auto
-                | PromptCacheStrategy::Full
-                | PromptCacheStrategy::Disabled
-                | PromptCacheStrategy::ImplicitPrefix => PromptCacheWireMode::ImplicitText,
-            };
-        }
-
         match strategy {
-            PromptCacheStrategy::ImplicitContentBoundaries => {
-                PromptCacheWireMode::ImplicitContentBoundaries
-            }
             PromptCacheStrategy::ImplicitMessageBoundaries => {
                 PromptCacheWireMode::ImplicitMessageBoundaries
             }
-            PromptCacheStrategy::Delta => PromptCacheWireMode::ImplicitContentBoundaries,
-            PromptCacheStrategy::ExplicitContentBoundaries => {
+            PromptCacheStrategy::ExplicitContentBoundaries if self.adapter != "openai-codex" => {
                 PromptCacheWireMode::ExplicitContentBoundaries
             }
-            PromptCacheStrategy::Auto
-            | PromptCacheStrategy::Full
-            | PromptCacheStrategy::Disabled
-            | PromptCacheStrategy::ImplicitPrefix => PromptCacheWireMode::ImplicitText,
+            PromptCacheStrategy::ExplicitContentBoundaries
+            | PromptCacheStrategy::ImplicitContentBoundaries => {
+                PromptCacheWireMode::ImplicitContentBoundaries
+            }
+            _ => PromptCacheWireMode::ImplicitText,
         }
     }
 

@@ -556,9 +556,11 @@ fn configured_codex_message_transport_preserves_context_role_and_text() {
             .all(|item| item["role"] == "user" && item["content"].is_string()));
         let public_context = public_request
             .pointer("/input/1/content")
-            .and_then(Value::as_str)
-            .expect("Auto must preserve canonical Context as one text item")
-            .to_string();
+            .and_then(Value::as_array)
+            .expect("default Delta preserves structured blocks")
+            .iter()
+            .map(|block| block["text"].as_str().unwrap())
+            .collect::<String>();
         let codex_context = codex_request["input"]
             .as_array()
             .unwrap()
@@ -580,19 +582,15 @@ fn configured_codex_message_transport_preserves_context_role_and_text() {
 }
 
 #[test]
-fn structured_delta_cache_transport_requires_explicit_opt_in_on_unknown_endpoints() {
+fn default_delta_works_on_proxies_without_overriding_explicit_transport() {
     let mut provider = ProviderConfig {
         protocol: ModelProtocol::OpenaiResponses,
         base_url: "https://provider.invalid/v1".to_string(),
         ..ProviderConfig::default()
     };
-    provider.models.insert(
-        "auto".to_string(),
-        ProviderModelConfig {
-            prompt_cache_strategy: PromptCacheStrategy::Auto,
-            ..ProviderModelConfig::default()
-        },
-    );
+    provider
+        .models
+        .insert("default".into(), ProviderModelConfig::default());
     provider.models.insert(
         "implicit".to_string(),
         ProviderModelConfig {
@@ -624,23 +622,28 @@ fn structured_delta_cache_transport_requires_explicit_opt_in_on_unknown_endpoint
     let codex = ProtocolClient::new_with_adapter(
         &provider,
         "openai-codex",
-        "auto".to_string(),
+        "default".to_string(),
         None,
         &LlmConfig::default(),
     )
     .unwrap();
-    let public =
-        ProtocolClient::new(&provider, "auto".to_string(), None, &LlmConfig::default()).unwrap();
+    let public = ProtocolClient::new(
+        &provider,
+        "default".to_string(),
+        None,
+        &LlmConfig::default(),
+    )
+    .unwrap();
 
-    assert!(!codex.prefers_structured_delta_cache_transport(Some("auto")));
+    assert!(codex.prefers_structured_delta_cache_transport(Some("default")));
     assert!(!codex.prefers_structured_delta_cache_transport(Some("implicit")));
     assert!(!codex.prefers_structured_delta_cache_transport(Some("explicit")));
     assert!(!codex.prefers_structured_delta_cache_transport(Some("message-blocks")));
-    assert!(!public.prefers_structured_delta_cache_transport(Some("auto")));
+    assert!(public.prefers_structured_delta_cache_transport(Some("default")));
     assert!(!public.prefers_structured_delta_cache_transport(Some("implicit")));
     assert!(codex.prefers_structured_delta_cache_transport(Some("structured-deltas")));
-    // The opt-in is an endpoint declaration, not adapter-name inference;
-    // this also supports an OpenAI-compatible Proxy in front of ChatGPT.
+    assert!(public.prefers_structured_delta_cache_transport(Some("unconfigured")));
+    assert!(codex.separates_delta_state("unconfigured"));
     assert!(public.prefers_structured_delta_cache_transport(Some("structured-deltas")));
 }
 
@@ -668,7 +671,7 @@ fn full_is_available_without_disabling_provider_native_breakpoints() {
 }
 
 #[test]
-fn structured_delta_cache_opt_in_emits_one_user_item_with_multiple_text_blocks() {
+fn structured_delta_cache_emits_one_user_item_with_multiple_text_blocks() {
     let mut provider = ProviderConfig {
         protocol: ModelProtocol::OpenaiResponses,
         base_url: "https://proxy.invalid/v1".to_string(),
@@ -927,18 +930,11 @@ fn structured_delta_cache_preserves_native_text_blocks_across_protocols() {
         ModelProtocol::AnthropicMessages,
         ModelProtocol::GeminiContent,
     ] {
-        let mut provider = ProviderConfig {
+        let provider = ProviderConfig {
             protocol,
             base_url: "https://provider.invalid/v1".to_string(),
             ..ProviderConfig::default()
         };
-        provider.models.insert(
-            "model".to_string(),
-            ProviderModelConfig {
-                prompt_cache_strategy: PromptCacheStrategy::Delta,
-                ..ProviderModelConfig::default()
-            },
-        );
         let client =
             ProtocolClient::new(&provider, "model".to_string(), None, &LlmConfig::default())
                 .unwrap();
@@ -1066,13 +1062,6 @@ fn configured_prompt_cache_strategy_controls_the_physical_endpoint() {
         ..ProviderConfig::default()
     };
     provider.models.insert(
-        "auto-gpt-5.6-sol".to_string(),
-        ProviderModelConfig {
-            prompt_cache_strategy: PromptCacheStrategy::Auto,
-            ..ProviderModelConfig::default()
-        },
-    );
-    provider.models.insert(
         "gpt-5.6-sol".to_string(),
         ProviderModelConfig {
             prompt_cache_strategy: PromptCacheStrategy::ImplicitPrefix,
@@ -1108,17 +1097,21 @@ fn configured_prompt_cache_strategy_controls_the_physical_endpoint() {
         },
     );
 
-    let auto = ProtocolClient::new(
+    let default_request = ProtocolClient::new(
         &provider,
-        "auto-gpt-5.6-sol".to_string(),
+        "default-gpt-5.6-sol".to_string(),
         None,
         &LlmConfig::default(),
     )
     .unwrap()
-    .request_for_model("auto-gpt-5.6-sol", std::slice::from_ref(&context), &[]);
-    assert!(auto.get("prompt_cache_options").is_none());
+    .request_for_model("default-gpt-5.6-sol", std::slice::from_ref(&context), &[]);
+    assert!(default_request.get("prompt_cache_options").is_none());
+    assert!(default_request["input"][0]["content"].is_array());
+    assert!(!default_request
+        .to_string()
+        .contains("prompt_cache_breakpoint"));
     assert_eq!(
-        auto.pointer("/input/0/content"),
+        model_visible_responses_contract(&default_request).pointer("/input/0/content"),
         Some(&json!(
             "stable-system-and-protocol (inbox (observation one)) dynamic-tail"
         ))

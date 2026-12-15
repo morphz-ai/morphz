@@ -1174,12 +1174,19 @@ async fn account_model_hot_reload_case(scenario: &str) {
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
 
         let reopened = runtime.provider_control_snapshot().await.unwrap();
+        assert_eq!(
+            reopened.context_encodings,
+            vec![
+                crate::config::PromptCacheStrategy::Delta,
+                crate::config::PromptCacheStrategy::Full,
+            ]
+        );
         let persisted: AppConfig = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert!(persisted.providers.is_empty());
         for providers in [&reopened.provider_instances, &persisted.provider_instances] {
             assert_eq!(
                 providers["model-service"].models["new-model"].prompt_cache_strategy,
-                crate::config::PromptCacheStrategy::Auto
+                crate::config::PromptCacheStrategy::Delta
             );
         }
         assert_eq!(

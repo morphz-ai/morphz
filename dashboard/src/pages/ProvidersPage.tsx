@@ -1735,9 +1735,8 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
                                 promptCacheStrategy: event.target.value as ProviderModelConfig['prompt_cache_strategy'],
                               })}
                             >
-                              <option value="auto">{t('providers.promptCacheAutomatic')}</option>
-                              {contextEncodings.includes('full') && <option value="full">{t('providers.promptCacheFull')}</option>}
                               {contextEncodings.includes('delta') && <option value="delta">{t('providers.promptCacheStructuredDeltas')}</option>}
+                              {contextEncodings.includes('full') && <option value="full">{t('providers.promptCacheFull')}</option>}
                               {option.promptCacheStrategy && !contextEncodings.includes(option.promptCacheStrategy) && (
                                 <option value={option.promptCacheStrategy}>{option.promptCacheStrategy}</option>
                               )}

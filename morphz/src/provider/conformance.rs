@@ -886,7 +886,7 @@ fn anthropic_cache_rotates_inbox_boundaries_without_mutating_content() {
     for (endpoint, strategy, expected) in [
         (
             "https://api.anthropic.com/v1",
-            PromptCacheStrategy::Auto,
+            PromptCacheStrategy::Delta,
             true,
         ),
         (
@@ -896,7 +896,7 @@ fn anthropic_cache_rotates_inbox_boundaries_without_mutating_content() {
         ),
         (
             "https://anthropic-gateway.example.test/v1",
-            PromptCacheStrategy::Auto,
+            PromptCacheStrategy::Delta,
             false,
         ),
         (
@@ -1124,7 +1124,7 @@ fn claude_oauth_legacy_model_preserves_multi_turn_1h_prefix_before_dynamic_tail(
             models: BTreeMap::from([(
                 model.into(),
                 ProviderModelConfig {
-                    prompt_cache_strategy: PromptCacheStrategy::Auto,
+                    prompt_cache_strategy: PromptCacheStrategy::Delta,
                     ..Default::default()
                 },
             )]),
@@ -1215,7 +1215,7 @@ fn claude_oauth_mid_conversation_system_precedes_dynamic_context_and_stays_cache
             models: BTreeMap::from([(
                 model.into(),
                 ProviderModelConfig {
-                    prompt_cache_strategy: PromptCacheStrategy::Auto,
+                    prompt_cache_strategy: PromptCacheStrategy::Delta,
                     ..Default::default()
                 },
             )]),
