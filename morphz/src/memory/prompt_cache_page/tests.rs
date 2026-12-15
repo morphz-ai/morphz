@@ -137,7 +137,7 @@ async fn sqlite_cache_reads_across_batches_only_with_complete_evidence() {
     }
 }
 
-fn windows() -> [PromptCacheRead<'static>; 6] {
+fn windows() -> [PromptCacheRead<'static>; 7] {
     let read = PromptCacheRead {
         session_id: "sparse",
         max_bytes: 2 * CHUNK_BYTES as usize,
@@ -171,6 +171,14 @@ fn windows() -> [PromptCacheRead<'static>; 6] {
         },
         proof_window(25990),
         proof_window(1),
+        PromptCacheRead {
+            window: PromptCacheWindow::ConcurrentSeed {
+                after: 1,
+                context_version: 1259,
+                contract: "match",
+            },
+            ..read
+        },
     ]
 }
 
@@ -188,7 +196,7 @@ fn proof_window(from: u64) -> PromptCacheRead<'static> {
     }
 }
 
-fn expect() -> [Vec<(i64, Option<i64>)>; 6] {
+fn expect() -> [Vec<(i64, Option<i64>)>; 7] {
     [
         vec![(1, Some(2)), (1, Some(26000))],
         vec![(1, Some(2))],
@@ -196,6 +204,7 @@ fn expect() -> [Vec<(i64, Option<i64>)>; 6] {
         vec![(1, Some(26000))],
         vec![(1, Some(25994))],
         vec![(1, Some(25994))],
+        vec![(1, Some(2))],
     ]
 }
 
@@ -216,7 +225,7 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
         ALTER TABLE events ADD COLUMN context_id TEXT DEFAULT 'shared';
         ALTER TABLE events ADD COLUMN thread_id TEXT DEFAULT 'peer';
         CREATE INDEX idx_events_context_sequence ON events(context_id);
-        UPDATE events SET payload=json_object('prompt_cache_transport_seed',json_object('version',4)) WHERE rowid=2;
+        UPDATE events SET payload=json_object('prompt_cache_transport_seed',json_object('version',4,'context_version',1259,'session_contract_digest','match')) WHERE rowid=2;
         UPDATE events SET type='agent_call', topic='chat/assistant_call',
         context_id=CASE WHEN rowid=25996 THEN 'other' ELSE 'shared' END,
         payload=json_object('principal_id',CASE WHEN rowid=25995 THEN 'other' ELSE 'owner' END,
@@ -232,6 +241,7 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
         "idx_events_session_sequence (session_id=? AND rowid>? AND rowid<?)",
         "idx_events_context_sequence (context_id=? AND rowid>? AND rowid<?)",
         "idx_events_context_sequence (context_id=? AND rowid>? AND rowid<?)",
+        "idx_events_session_topic (session_id=? AND topic=? AND rowid>? AND rowid<?)",
     ]) {
         let mut builder = sqlite_query(read);
         let actual = builder.build().fetch_all(&pool).await.unwrap();
@@ -378,7 +388,7 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         ALTER TABLE events ADD COLUMN context_id TEXT DEFAULT 'shared';
         ALTER TABLE events ADD COLUMN thread_id TEXT DEFAULT 'peer';
         CREATE INDEX idx_pg_events_context_sequence ON events(context_id,sequence);
-        UPDATE events SET payload=jsonb_build_object('prompt_cache_transport_seed',jsonb_build_object('version',4)) WHERE sequence=2;
+        UPDATE events SET payload=jsonb_build_object('prompt_cache_transport_seed',jsonb_build_object('version',4,'context_version',1259,'session_contract_digest','match')) WHERE sequence=2;
         UPDATE events SET type='agent_call', topic='chat/assistant_call',
         context_id=CASE WHEN sequence=25996 THEN 'other' ELSE 'shared' END,
         payload=jsonb_build_object('principal_id',CASE WHEN sequence=25995 THEN 'other' ELSE 'owner' END,
@@ -395,6 +405,7 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         "idx_pg_events_session_sequence",
         "idx_pg_events_context_sequence",
         "idx_pg_events_context_sequence",
+        "idx_pg_events_session_topic_sequence",
     ]) {
         let mut builder = postgres_query(read);
         let actual = builder.build().fetch_all(&mut *connection).await.unwrap();
@@ -438,7 +449,9 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         .unwrap();
     sqlx::query(
         "INSERT INTO events(id,session_id,root_turn_id,type,topic,timestamp,actor,payload)
-        VALUES('later','sparse','root','agent_call',$1,'2026-01-01T00:00:00Z','testing','{}')",
+        VALUES('later','sparse','root','agent_call',$1,'2026-01-01T00:00:00Z','testing',
+            jsonb_build_object('prompt_cache_transport_seed',jsonb_build_object(
+                'version',4,'context_version',1259,'session_contract_digest','match')))",
     )
     .bind(ASSISTANT)
     .execute(&mut *connection)
@@ -449,6 +462,19 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         visibility_snapshot: Some(&snapshot),
         ..windows()[0]
     };
+    for (visibility_snapshot, expected) in [(Some(snapshot.as_str()), 2_i64), (None, 26001)] {
+        let lookup = PromptCacheRead {
+            through: 26001,
+            visibility_snapshot,
+            ..windows()[6]
+        };
+        let row = postgres_query(lookup)
+            .build()
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(row.get::<i64, _>("sequence"), expected);
+    }
     let actual = postgres_query(read)
         .build()
         .fetch_all(&mut *connection)

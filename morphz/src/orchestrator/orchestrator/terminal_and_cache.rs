@@ -1886,21 +1886,14 @@ impl WireThreadRows {
     }
 }
 
-// A rebase often retires early Inbox rows and appends just a few Mind
-// frames. Keep a complete run of older frames in its own Responses item.
-// Round the cut to a *frame* at a repeatable byte boundary: unlike cutting
-// at the last frame, the first item need not move on every write. This is
-// a transport hint only. Every remaining byte still goes in the second item.
-fn long_mind_seed(context: &SegmentedModelText) -> Option<(String, String)> {
-    const STRIDE: usize = 32 * 1024;
-    let [protocol, inbox, observations @ .., state_and_mind, tail] = context.parts.as_slice()
-    else {
-        return None;
-    };
-    if state_and_mind.text.len() < STRIDE
+// A transport stride, never an eligibility limit. Close *whole* serializer
+// rows so that later edits cannot move an earlier boundary.
+const SEED_STRIDE: usize = 32 * 1024;
+
+fn long_mind_parts(state_and_mind: &ModelTextPart) -> Option<(String, String, String)> {
+    if state_and_mind.text.len() < SEED_STRIDE
         || !state_and_mind.cache_boundary_candidate_after
         || state_and_mind.cache_boundary_after
-        || inbox.text != " (inbox"
     {
         return None;
     }
@@ -1928,7 +1921,7 @@ fn long_mind_seed(context: &SegmentedModelText) -> Option<(String, String)> {
         .take_while(|r| form_name(r) == Some("frame"))
     {
         let next = end + 1 + frame.to_string().len();
-        if next / STRIDE > end / STRIDE {
+        if next / SEED_STRIDE > end / SEED_STRIDE {
             cut = next;
         }
         end = next;
@@ -1936,17 +1929,62 @@ fn long_mind_seed(context: &SegmentedModelText) -> Option<(String, String)> {
     if cut == 0 {
         return None;
     }
-    let mut first = protocol.text.clone();
-    first.push_str(&rendered[..cut]);
-    let mut second = rendered[cut..].to_owned();
-    second.push_str(&inbox.text);
-    for observation in observations {
-        second.push_str(&observation.text);
+    Some((
+        rendered[..cut].to_owned(),
+        rendered[cut..].to_owned(),
+        state_text.to_owned(),
+    ))
+}
+
+// Reconstruct from this request's authorized view only. No old row, even
+// one with the same id, can enter a new seed via the segmentation path.
+fn closed_seed_parts(context: &SegmentedModelText) -> Option<Vec<String>> {
+    let [protocol, inbox, rest @ ..] = context.parts.as_slice() else {
+        return None;
+    };
+    if inbox.text != " (inbox" {
+        return None;
     }
-    second.push(')');
-    second.push_str(state_text);
-    second.push_str(&tail.text);
-    Some((first, second))
+    let (observations, remaining) = rest.split_at(
+        rest.iter()
+            .take_while(|p| {
+                p.cache_boundary_candidate_after && p.text.starts_with(" (observation ")
+            })
+            .count(),
+    );
+    let mind = match remaining {
+        [state_and_mind, _] => long_mind_parts(state_and_mind),
+        _ => None,
+    };
+    if mind.is_none() && observations.iter().map(|p| p.text.len()).sum::<usize>() < SEED_STRIDE {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let (mut chunk, tail) = if let Some((head, suffix, state)) = mind {
+        parts.push(format!("{}{head}", protocol.text));
+        (suffix, format!("){state}{}", remaining[1].text))
+    } else {
+        (
+            protocol.text.clone(),
+            remaining
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect::<String>(),
+        )
+    };
+    chunk.push_str(&inbox.text);
+    let mut bytes = 0;
+    for row in observations {
+        chunk.push_str(&row.text);
+        let next = bytes + row.text.len();
+        if next / SEED_STRIDE > bytes / SEED_STRIDE {
+            parts.push(std::mem::take(&mut chunk));
+        }
+        bytes = next;
+    }
+    chunk.push_str(&tail);
+    parts.push(chunk);
+    Some(parts)
 }
 
 fn encode_delta_message<'a>(
@@ -1964,11 +2002,9 @@ fn encode_delta_message<'a>(
         cache_boundary_after: true,
         cache_boundary_candidate_after: false,
     };
-    // The seed is one closed logical Context. Responses can emit a second
-    // mandatory part. Persist the original canonical view.
-    if let Some((head, rest)) = split_contract.and_then(|_| long_mind_seed(&context)) {
-        parts.push(fixed(head));
-        parts.push(fixed(rest));
+    // Physical boundaries are stable for the lifetime of the canonical seed.
+    if let Some(items) = split_contract.and_then(|_| closed_seed_parts(&context)) {
+        parts.extend(items.into_iter().map(fixed));
     } else {
         parts.push(fixed(context.visible_text()));
     }

@@ -5,6 +5,37 @@ pub(super) enum DeltaLookup {
     Start(DeltaReason),
 }
 
+// The requester's first use cannot take over an already bound branch.
+// Restrict the extra lookup to the in-flight interval of an older peer.
+fn overlapping_seed_window<'a>(
+    req: &'a SessionDeltaCacheRequest<'_>,
+    latest: &Event,
+) -> Option<crate::memory::prompt_cache_page::PromptCacheRead<'a>> {
+    use crate::memory::prompt_cache_page::PromptCacheWindow;
+    let peer = latest.payload.get("root_turn_id")?.as_str()?;
+    let version = latest.payload.get("view_version")?.as_u64()?;
+    let after = latest.payload.get("view_through")?.as_u64()?;
+    let end = latest.sequence?;
+    if !req.split_state
+        || !req.allow_cross_turn
+        || peer.is_empty()
+        || peer == req.root_turn_id
+        || version >= req.context_version
+        || after == 0
+        || after.saturating_add(1) >= end
+        || end > req.event_sequence_upper_bound
+    {
+        return None;
+    }
+    let mut read = req.cache_read(PromptCacheWindow::ConcurrentSeed {
+        after,
+        context_version: req.context_version,
+        contract: req.session_contract_digest,
+    });
+    read.through = end - 1;
+    Some(read)
+}
+
 // Only after this root adopted the seed may it ignore later independent
 // turns, and only when their *entire* exchange is absent from the active
 // projection. Incomplete or retired input still goes through the normal
@@ -1968,6 +1999,34 @@ impl Orchestrator {
         Ok(Some((seed_event, seed)))
     }
 
+    async fn concurrent_seed(
+        &self,
+        req: &SessionDeltaCacheRequest<'_>,
+        latest: &Event,
+    ) -> Result<Option<(Event, PromptCacheTransportSeed, DeltaEvaluation)>, DynError> {
+        let Some(read) = overlapping_seed_window(req, latest) else {
+            return Ok(None);
+        };
+        let Some(pointer) = self
+            .store
+            .read_prompt_cache_events(read)
+            .await?
+            .and_then(|mut rows| rows.pop())
+        else {
+            return Ok(None);
+        };
+        let Some((event, seed)) = self.resolve_session_seed_from_call(req, &pointer).await? else {
+            return Ok(None);
+        };
+        if seed.context_version != Some(req.context_version) {
+            return Ok(None);
+        }
+        let Ok((false, forms)) = Self::compatible_seed_evaluation(req, &event, &seed, false) else {
+            return Ok(None);
+        };
+        Ok(Some((event, seed, forms)))
+    }
+
     pub(super) fn compatible_seed_evaluation(
         req: &SessionDeltaCacheRequest<'_>,
         seed_event: &Event,
@@ -2005,7 +2064,8 @@ impl Orchestrator {
         });
         let is_same_root = seed_root == Some(req.root_turn_id);
         let state_changed = advance.is_none()
-            && seed.observation_state_fingerprint.as_deref() != Some(req.observation_state_fingerprint);
+            && seed.observation_state_fingerprint.as_deref()
+                != Some(req.observation_state_fingerprint);
         let check_recalls = state_changed
             && req.split_state
             && seed.observation_state_fingerprint.is_some()
@@ -2085,8 +2145,8 @@ impl Orchestrator {
             return Ok(DeltaLookup::Start(DeltaReason::DirectoryUnavailable));
         };
         // The directory contains pointers only. Try the latest call and, if
-        // needed, the newest cache-bearing call of this root. Never chase a
-        // different Session or read an older sequence of full Contexts.
+        // needed, this root’s newest cache-bearing call. A retired peer may
+        // trigger one extra pointer seek inside its own in-flight interval.
         let mut candidate = None;
         let mut reason = DeltaReason::SeedUnavailable;
         let Some((latest, earlier)) = recent_calls.split_last() else {
@@ -2133,6 +2193,14 @@ impl Orchestrator {
                     Ok(_) => reason = DeltaReason::CrossTurnBlocked,
                     Err(rejected) => reason = rejected,
                 }
+            }
+        }
+        // A late completion may point back through a retirement even though
+        // another request already published a clean seed. A pointer is only
+        // a hint. Apply the same admission, lineage, media and budget checks.
+        if candidate.is_none() && same_root.is_none() && reason == DeltaReason::Retired {
+            if let Some((event, seed, forms)) = self.concurrent_seed(&req, latest).await? {
+                candidate = Some((event, seed, false, forms, None));
             }
         }
         let Some((seed_event, seed, is_same_root, evaluation, bound)) = candidate else {

@@ -94,7 +94,19 @@ pub struct Estimate {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerExposure {
+    pub peers: usize,
+    pub measured: usize,
+    pub cached_input: u64,
+    // Sensitivity only: one repeat with these exact inputs and no cache
+    // reads, at each peer's observed rate. Never a billed amount.
+    pub cold_premium: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Decision {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_exposure: Option<PeerExposure>,
     pub version: u8,
     pub view: View,
     pub ordinal: u32,
@@ -136,6 +148,7 @@ pub struct Segment {
     writes: bool,
     last_full: Option<u64>,
     last_amount: Option<f64>,
+    last_read: Option<(u64, Option<f64>)>,
     forecasts: VecDeque<(u32, [u32; 3])>,
 }
 fn retain<T>(q: &mut VecDeque<T>, v: T, n: usize) {
@@ -215,11 +228,25 @@ impl History {
             s.recent.clear();
             s.last_full = None;
             s.last_amount = None;
+            s.last_read = None;
             return;
         }
         s.count = s.count.saturating_add(1);
         s.last_full = view.full;
         s.last_amount = charge.map(|c| c.amount);
+        s.last_read = Tokens::checked(usage)
+            .filter(|t| t.input > 0 && usage.cached_input_tokens.is_some() && t.write == 0)
+            .map(|t| {
+                let premium = charge
+                    .and_then(|c| {
+                        let r = &c.rates;
+                        let cold = line(t.read, r.input_per_million)?;
+                        let warm = line(t.read, r.cached_input_per_million)?;
+                        Some((cold - warm).max(0.))
+                    })
+                    .filter(|v| v.is_finite());
+                (t.read, premium)
+            });
         if let Some(t) = Tokens::checked(usage)
             .filter(|t| t.input > 0 && usage.cached_input_tokens.is_some() && charge.is_some())
         {
@@ -242,7 +269,20 @@ impl Segment {
         provider: &str,
         model: &str,
     ) -> Decision {
+        self.predict_shared(h, view, pricing, provider, model, None)
+    }
+
+    pub(super) fn predict_shared(
+        &self,
+        h: &History,
+        view: View,
+        pricing: &UsagePricingConfig,
+        provider: &str,
+        model: &str,
+        peer_exposure: Option<PeerExposure>,
+    ) -> Decision {
         let mut d = Decision {
+            peer_exposure,
             calibration: h.calibration(),
             version: 1,
             view,
@@ -366,7 +406,13 @@ impl Segment {
         if view.delta {
             consider(Advice::RebuildEncoding, full, 0.);
         }
-        if h.relief.len() >= 3 {
+        // A local encoding change cannot invalidate other roots. A shared
+        // maintenance proposal must also pay for their potential cold reads.
+        let peer_cost = d
+            .peer_exposure
+            .as_ref()
+            .map_or(Some(0.), |p| p.cold_premium);
+        if let Some(premium) = peer_cost.filter(|_| h.relief.len() >= 3) {
             let mut fractions: Vec<_> = h.relief.iter().map(|p| p.0).collect();
             fractions.sort_by(f64::total_cmp);
             let ratio = fractions[fractions.len() * 3 / 4];
@@ -374,7 +420,7 @@ impl Segment {
             consider(
                 Advice::OfferMaintenance,
                 (full as f64 * ratio).ceil() as u64,
-                cost,
+                cost + premium,
             );
         }
         if let Some(best) = d
@@ -394,6 +440,8 @@ impl Segment {
                 d.advice = Advice::Continue;
                 d.reason = "insufficient_payback".into();
             }
+        } else if peer_cost.is_none() && h.relief.len() >= 3 {
+            d.reason = "unknown_peer_rebuild_cost".into();
         } else {
             d.reason = "no_measured_relief".into();
         }
@@ -417,6 +465,45 @@ struct Window {
     generation: u64,
     live: BTreeMap<Key, (Key, u64, Segment)>,
     histories: BTreeMap<Key, History>,
+}
+
+impl Window {
+    fn exposure(
+        &self,
+        owner: &str,
+        cohort: Key,
+        peers: &[(&str, &str, Option<u64>)],
+    ) -> Option<PeerExposure> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut result = PeerExposure {
+            peers: 0,
+            measured: 0,
+            cached_input: 0,
+            cold_premium: Some(0.),
+        };
+        for &(thread, root, epoch) in peers {
+            if thread == owner || !seen.insert((thread, root)) {
+                continue;
+            }
+            result.peers += 1;
+            let sample = epoch
+                .and_then(|epoch| self.live.get(&key(&[thread, root, &epoch.to_string()])))
+                .filter(|(other, _, s)| *other == cohort && !s.committed)
+                .and_then(|(_, _, s)| s.last_read);
+            let Some((read, premium)) = sample else {
+                result.cold_premium = None;
+                continue;
+            };
+            result.measured += 1;
+            result.cached_input = result.cached_input.saturating_add(read);
+            result.cold_premium = result
+                .cold_premium
+                .zip(premium)
+                .map(|(total, extra)| total + extra)
+                .filter(|v| v.is_finite());
+        }
+        (result.peers > 0).then_some(result)
+    }
 }
 
 #[derive(Debug)]
@@ -448,6 +535,7 @@ impl Monitor {
         b: &crate::llm::ModelAttemptBinding,
         effort: &str,
         mut view: View,
+        peers: &[(&str, &str, Option<u64>)],
     ) -> Option<Ticket> {
         let (thread, root, epoch) = identity;
         if !self.pricing.shadow || thread.is_empty() {
@@ -468,6 +556,7 @@ impl Monitor {
             if view.work { "work" } else { "chat" },
         ]);
         let mut state = self.state.try_lock().ok()?;
+        let exposure = state.exposure(identity.0, cohort, peers);
         state.generation = state.generation.checked_add(1)?;
         let Window {
             generation,
@@ -492,12 +581,13 @@ impl Monitor {
         }
         current.1 = *generation;
         let history = histories.entry(cohort).or_default();
-        let decision = current.2.predict(
+        let decision = current.2.predict_shared(
             history,
             view,
             &self.pricing,
             &b.provider_instance_id,
             &b.physical_model,
+            exposure,
         );
         Some(Ticket {
             monitor: self.clone(),

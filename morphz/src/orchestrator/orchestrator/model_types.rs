@@ -143,6 +143,7 @@ impl<'a> FailedModelRequest<'a> {
 
 #[derive(Debug, Default)]
 pub(in crate::orchestrator::orchestrator) struct ModelReasoningSummaryAccumulator {
+    pub(super) cache_wire: crate::provider::cache_evidence::Attempt,
     pub(super) economics: Option<Arc<crate::context_economics::Monitor>>,
     pub(super) ticket: Option<crate::context_economics::Ticket>,
     pub(in crate::orchestrator::orchestrator) text: String,
@@ -174,6 +175,7 @@ pub(in crate::orchestrator::orchestrator) struct InternalInferReturn<'a> {
 }
 
 pub(in crate::orchestrator::orchestrator) struct ModelCompletionInput<'a> {
+    pub(super) peer_activations: &'a [crate::orchestrator::context::ConcurrentActivationView],
     pub(super) cost_view: Option<crate::context_economics::View>,
     pub(in crate::orchestrator::orchestrator) messages: Vec<Message>,
     pub(in crate::orchestrator::orchestrator) tools: Vec<crate::llm::ToolDefinition>,
@@ -1197,7 +1199,7 @@ pub(in crate::orchestrator::orchestrator) async fn persist_model_usage(
     accumulator: &Arc<Mutex<ModelReasoningSummaryAccumulator>>,
     measurement: Option<&PromptTokenCount>,
 ) -> Result<(), DynError> {
-    let (usage, economics, ticket) = {
+    let (usage, economics, ticket, cache_wire) = {
         let mut accumulator = accumulator.lock().await;
         if accumulator.usage_persist_started || !accumulator.usage.has_usage() {
             return Ok(());
@@ -1207,6 +1209,7 @@ pub(in crate::orchestrator::orchestrator) async fn persist_model_usage(
             accumulator.usage.clone(),
             accumulator.economics.clone(),
             accumulator.ticket.clone(),
+            accumulator.cache_wire.receipt(),
         )
     };
 
@@ -1217,6 +1220,9 @@ pub(in crate::orchestrator::orchestrator) async fn persist_model_usage(
         ("usage".to_string(), serde_json::to_value(&usage)?),
         ("usage_schema_version".to_string(), json!(2)),
     ];
+    if let Some(receipt) = cache_wire {
+        payload.push(("cache_wire".into(), receipt));
+    }
     let model_binding = route
         .iter()
         .find(|(key, _)| key == "model_binding")

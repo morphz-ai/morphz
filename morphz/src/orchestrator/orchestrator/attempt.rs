@@ -2860,6 +2860,7 @@ impl Orchestrator {
                     session_id,
                     &model_attempt_id,
                     ModelCompletionInput {
+                        peer_activations: &context.concurrent_activations,
                         cost_view: Some(crate::context_economics::View {
                             full: if full_fallback.is_some() {full_tokens} else {request_prompt_measurement.as_ref().map(|c|c.tokens as u64)},
                             encoded: request_prompt_measurement.as_ref().map(|c|c.tokens as u64),

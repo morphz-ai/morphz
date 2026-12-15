@@ -281,6 +281,28 @@ fn only_committed_relief_and_comparable_samples_support_a_maintenance_offer() {
     assert_eq!(d.reuse, Some([13, 13, 13]));
     assert_eq!(d.relief_samples, 6);
     assert_eq!(d.candidates[0].target_tokens, 1800);
+    let exposure = PeerExposure {
+        peers: 2,
+        measured: 2,
+        cached_input: 100000,
+        cold_premium: Some(0.15),
+    };
+    let shared = s.predict_shared(&h, v, &p, "direct", "m", Some(exposure.clone()));
+    assert_eq!(shared.advice, Advice::Continue);
+    assert!((shared.candidates[0].upfront - d.candidates[0].upfront - 0.15).abs() < 1e-9);
+    let incomplete = s.predict_shared(
+        &h,
+        v,
+        &p,
+        "direct",
+        "m",
+        Some(PeerExposure {
+            cold_premium: None,
+            ..exposure
+        }),
+    );
+    assert_eq!(incomplete.advice, Advice::Insufficient);
+    assert_eq!(incomplete.reason, "unknown_peer_rebuild_cost");
     h.settle(&mut s, &d, &u, c.as_ref());
     assert_eq!(h.calibration().forecasts, 0);
     let mut write = u.clone();
@@ -319,7 +341,7 @@ fn a_late_or_duplicate_receipt_cannot_extend_the_replacement_or_another_principa
         ..Default::default()
     };
     let start = |principal: &str| {
-        m.begin(("c", principal), ("t", "r", 1), &b, "low", v)
+        m.begin(("c", principal), ("t", "r", 1), &b, "low", v, &[])
             .unwrap()
     };
     let stale = start("a");
@@ -331,7 +353,39 @@ fn a_late_or_duplicate_receipt_cannot_extend_the_replacement_or_another_principa
     let next = start("a");
     assert_eq!(next.decision.as_ref().unwrap().ordinal, 2);
     next.settle(&u, c.as_ref());
+    let peers = |principal: &str, generation| {
+        m.begin(
+            ("c", principal),
+            ("owner", "second", 1),
+            &b,
+            "low",
+            v,
+            &[
+                ("t", "r", generation),
+                ("t", "r", generation),
+                ("owner", "second", Some(1)),
+            ],
+        )
+        .unwrap()
+        .decision
+        .unwrap()
+        .peer_exposure
+        .unwrap()
+    };
+    let known = peers("a", Some(1));
+    assert_eq!(
+        (known.peers, known.measured, known.cached_input),
+        (1, 1, 1000)
+    );
+    assert!((known.cold_premium.unwrap() - 0.0015).abs() < 1e-12);
+    for unknown in [peers("a", None), peers("a", Some(2)), peers("b", Some(1))] {
+        assert_eq!(
+            (unknown.measured, unknown.cached_input, unknown.cold_premium),
+            (0, 0, None)
+        );
+    }
     m.finish("t", "r", 1);
+    assert_eq!(peers("a", Some(1)).measured, 0);
     current.settle(&u, c.as_ref());
     let d = start("a").decision.unwrap();
     assert_eq!((d.ordinal, d.samples), (1, 1));

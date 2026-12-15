@@ -26,6 +26,7 @@ pub(in crate::provider) use std::sync::{Arc, Mutex, RwLock};
 pub(in crate::provider) use std::time::Duration;
 
 pub mod auth;
+pub(crate) mod cache_evidence;
 mod chat_token_limit;
 mod claude_oauth;
 pub mod control;

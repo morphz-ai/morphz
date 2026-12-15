@@ -269,6 +269,7 @@ impl Orchestrator {
         admission_resource: &str,
     ) -> Result<ModelCompletion, ModelCompletionError> {
         let ModelCompletionInput {
+            peer_activations,
             cost_view,
             messages,
             tools,
@@ -540,12 +541,29 @@ impl Orchestrator {
         let ticket = self.economics.get().and_then(|m| {
             let r = trace_route.as_ref()?;
             let principal = r.initiating_principal_id.as_deref().unwrap_or(session_id);
+            let view = cost_view?;
+            // Only this request's authorized concurrent projection. A missing
+            // generation is unknown; never borrow evidence from a prior run.
+            let peers = peer_activations
+                .iter()
+                .map(|p| {
+                    let epoch = self
+                        .activation_routes
+                        .get(&p.activation_id)
+                        .filter(|route| {
+                            route.thread_id == p.thread_id && route.root_turn_id == p.root_turn_id
+                        })
+                        .map(|route| route.thread_generation);
+                    (p.thread_id.as_str(), p.root_turn_id.as_str(), epoch)
+                })
+                .collect::<Vec<_>>();
             m.begin(
                 (&stream_context_id, principal),
                 (&r.thread_id, &r.root_turn_id, r.thread_generation),
                 &model_binding,
                 &configured_reasoning_effort,
-                cost_view?,
+                view,
+                &peers,
             )
         });
         // Audit the prediction at admission, before seeing any provider usage.
@@ -593,7 +611,9 @@ impl Orchestrator {
                 "ok",
             );
         }
+        let cache_wire = crate::provider::cache_evidence::Attempt::default();
         let reasoning_summary = Arc::new(Mutex::new(ModelReasoningSummaryAccumulator {
+            cache_wire: cache_wire.clone(),
             economics: self.economics.get().cloned(),
             ticket,
             ..Default::default()
@@ -1139,7 +1159,7 @@ impl Orchestrator {
             // Protocol-native clients are fully asynchronous. Keeping their
             // future in this task means timeout/cancellation drops the reqwest
             // future itself and therefore closes the underlying HTTP request.
-            let completion = client.create_completion_bound_stream_with_options(
+            let completion = cache_wire.run(client.create_completion_bound_stream_with_options(
                 &model_binding,
                 messages,
                 tools,
@@ -1150,7 +1170,7 @@ impl Orchestrator {
                     output_encoding,
                     tool_choice,
                 },
-            );
+            ));
             if let Some((deadline, seconds)) = model_hard_deadline {
                 match tokio::time::timeout_at(deadline, completion).await {
                     Ok(result) => result,
@@ -1259,17 +1279,19 @@ impl Orchestrator {
                         .build()
                         .map_err(|error| Box::new(error) as DynError)
                         .and_then(|runtime| {
-                            runtime.block_on(client.create_completion_bound_stream_with_options(
-                                &thread_model_binding,
-                                messages,
-                                tools,
-                                prompt_measurement,
-                                stream_tx,
-                                crate::llm::ModelRequestOptions {
-                                    reasoning_effort: Some(request_reasoning_effort),
-                                    output_encoding,
-                                    tool_choice,
-                                },
+                            runtime.block_on(cache_wire.run(
+                                client.create_completion_bound_stream_with_options(
+                                    &thread_model_binding,
+                                    messages,
+                                    tools,
+                                    prompt_measurement,
+                                    stream_tx,
+                                    crate::llm::ModelRequestOptions {
+                                        reasoning_effort: Some(request_reasoning_effort),
+                                        output_encoding,
+                                        tool_choice,
+                                    },
+                                ),
                             ))
                         });
                     let _ = model_tx.send(result);

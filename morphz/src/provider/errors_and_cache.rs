@@ -456,6 +456,7 @@ impl PromptCacheWireAuditStore {
     ) -> PromptCacheWireAudit {
         self.next_sequence = self.next_sequence.saturating_add(1);
         snapshot.sequence = self.next_sequence;
+        super::cache_evidence::observe(cohort_key, &snapshot);
 
         self.recency.retain(|key| key != cohort_key);
         self.recency.push_front(cohort_key.to_string());

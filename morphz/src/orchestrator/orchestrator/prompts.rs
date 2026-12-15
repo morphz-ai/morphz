@@ -1078,9 +1078,12 @@ fn refresh_projected_refs(
         return None;
     }
     let mut expected = old.clone();
-    expected.annotation_observation_refs.clone_from(&next.annotation_observation_refs);
+    expected
+        .annotation_observation_refs
+        .clone_from(&next.annotation_observation_refs);
     let mut projected = old.expression();
-    *projected.get_path_mut(&["body_value_schema"])? = slot.get_path_mut(&["body_value_schema"])?.clone();
+    *projected.get_path_mut(&["body_value_schema"])? =
+        slot.get_path_mut(&["body_value_schema"])?.clone();
     if &expected != next || &projected != slot {
         return None;
     }
@@ -1112,15 +1115,23 @@ pub(super) fn rebind_context_return(
         rebound.name.clone_from(&message.name);
         return Ok(rebound);
     }
-    // A long Delta seed can cross a physical message boundary. Rebind the
-    // entire logical tree, then restore the exact original prefix and cut.
-    let split = crate::llm::is_delta_envelope(message) && segmented.has_split_seed();
-    let head = split.then(|| {
-        let rest = segmented.parts.remove(1);
-        let head = segmented.parts[0].text.clone();
-        segmented.parts[0].text.push_str(&rest.text);
-        head
-    });
+    // Only the initial run of mandatory parts belongs to the seed. Later
+    // candidates, the current evaluation and receipts retain their identities.
+    let count = if crate::llm::is_delta_envelope(message) {
+        segmented
+            .parts
+            .iter()
+            .take_while(|p| p.cache_boundary_after && !p.cache_boundary_candidate_after)
+            .count()
+    } else {
+        0
+    };
+    let heads: Vec<_> = segmented.parts.drain(..count.saturating_sub(1)).collect();
+    if !heads.is_empty() {
+        let mut text: String = heads.iter().map(|p| p.text.as_str()).collect();
+        text.push_str(&segmented.parts[0].text);
+        segmented.parts[0].text = text;
+    }
     // A request-only receipt tail follows the active evaluation in Delta.
     // Rebinding a retry must not rewrite its seed or its receipt evidence.
     let last = segmented
@@ -1183,19 +1194,16 @@ pub(super) fn rebind_context_return(
             .ok_or("ContextDelta seed has no return slot")? = binding.expression();
         first.text = format!("{prefix}\n{tree}");
     }
-    if let Some(head) = head {
-        if !segmented.parts[0].text.starts_with(&head) {
-            return Err("Return binding changed the stable Mind prefix".into());
+    if !heads.is_empty() {
+        let first = &mut segmented.parts[0].text;
+        let mut rest = first.as_str();
+        for part in &heads {
+            rest = rest
+                .strip_prefix(&part.text)
+                .ok_or("Return binding changed a closed Context prefix")?;
         }
-        let rest = segmented.parts[0].text.split_off(head.len());
-        segmented.parts.insert(
-            1,
-            ModelTextPart {
-                text: rest,
-                cache_boundary_after: true,
-                cache_boundary_candidate_after: false,
-            },
-        );
+        *first = first.split_off(first.len() - rest.len());
+        segmented.parts.splice(..0, heads);
     }
     let mut rebound = segmented_text_message("user", segmented)?;
     rebound.name.clone_from(&message.name);

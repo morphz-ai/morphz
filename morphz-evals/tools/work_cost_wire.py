@@ -1,7 +1,9 @@
 """Deterministic wire checks. This fixture never reports a provider price or hit."""
 
 import argparse
+import base64
 import copy
+import hashlib
 import json
 import threading
 import time
@@ -12,7 +14,36 @@ from urllib.error import HTTPError
 from work_cost import environment, require, run_turn
 
 
+def received(q):
+    """Independently fingerprint the parsed HTTP envelope. Never keep the prompt."""
+    if not q.get("prompt_cache_key"):
+        return None
+
+    def tag(h):
+        return base64.urlsafe_b64encode(h.digest()[:16]).decode().rstrip("=")
+
+    def digest(v):
+        return hashlib.sha256(json.dumps(v, ensure_ascii=False, separators=(",", ":")).encode())
+
+    chain = hashlib.sha256(b"morphz.responses.prefix.v1")
+    prefixes = []
+    for item in q["input"]:
+        chain.update(digest(item).digest())
+        prefixes.append(tag(chain))
+    return {
+        "version": 1,
+        "stage": "runtime_responses",
+        "key": tag(hashlib.sha256(q["prompt_cache_key"].encode())),
+        "properties": tag(digest({k: v for k, v in q.items() if k != "input"})),
+        "request": tag(digest(q)),
+        "items": len(prefixes),
+        "stride": 1,
+        "prefixes": prefixes,
+    }
+
+
 def respond(handler, q, meta):
+    meta["received"] = received(q)
     state = handler.server
     index = len(state.rows)
     step = state.plan.pop(0) if state.plan else "ACK"
@@ -43,6 +74,8 @@ def respond(handler, q, meta):
         "model": q["model"],
         "status": "completed",
         "output": [item],
+        # Exercise the usage event without inventing a billable measurement.
+        "usage": {"input_tokens": 0, "output_tokens": 0},
     }
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
@@ -80,6 +113,12 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
         def turn(msg, expected, plan=None):
             meter.plan = list(plan or [])
             events, replies, wire, state = run_turn(env, msg, timeout=40)
+            usage = [p.get("cache_wire") for k, p in events if k == "runtime/model_usage"]
+            require(len(usage) == len(wire), "absent physical usage")
+            for evidence, m in zip(usage, wire, strict=True):
+                if evidence:
+                    evidence = {k: v for k, v in evidence.items() if k != "sequence"}
+                require(evidence == m["received"], "stored wire proof differs from HTTP receiver")
             queued = [
                 p
                 for k, p in events
@@ -272,6 +311,7 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
             "seed or observation changed after lookup",
         )
         turn(ipc({"text": "plain", "id": "request-3", "posture": "chat"}), ["chat"])
+        require(wire[1]["received"] is not None, "missing Work cache identity")
         return wire[1]
 
 

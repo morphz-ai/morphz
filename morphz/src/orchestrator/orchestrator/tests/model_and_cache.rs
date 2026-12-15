@@ -674,6 +674,7 @@ async fn provider_wait_resources_admission_rejection_retains_the_exact_blocked_r
                 "admission-session",
                 "automatic-admission-attempt",
                 super::ModelCompletionInput {
+                    peer_activations: &[],
                     cost_view: None,
                     messages: Vec::new(),
                     tools: Vec::new(),
@@ -5769,5 +5770,217 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
             .replace("tool-status success", "tool-status failed");
         fallback(encode(&failed, &patch));
         fallback(split_state_delta_message(&seed, &history, None, "scope", Some(&patch)).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn delta_new_root_can_reuse_a_clean_seed_hidden_by_a_late_retired_peer() {
+    use crate::orchestrator::orchestrator::activation::DeltaLookup;
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("peer.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let config = crate::config::OrchestratorConfig::default();
+    let worker = Orchestrator::new_test_with_context_engine(
+        Arc::new(InMemoryEventBus::new()),
+        store.clone(),
+        None,
+        store.clone(),
+        Arc::new(NeverCalledClient),
+        Arc::new(Registry::new()),
+        config.clone(),
+        Arc::new(ContextEngine::new(store.clone(), config).with_session_store(store.clone())),
+        Arc::new(TimerEngine::new(store.clone())),
+        None,
+    )
+    .unwrap();
+    let message = |id: u64| {
+        Message {
+        role: "user".into(),
+        content: format!("Context:\n(context (inbox (observation (ref @e{id}))) (observation-state) (mind) (session-directory) (kernel (active-session s)) (evaluation-environment) (evaluate))"),
+        name: None, tool_calls: None, tool_call_id: None,
+    }
+    };
+    let seed = |version: u64, id: u64, root: &str| {
+        prompt_cache_transport_seed(
+            "l".into(),
+            &message(id),
+            BTreeSet::from([format!("ev{id}")]),
+            vec![],
+        )
+        .with_session_metadata(PromptCacheSessionSeedMetadata {
+            session_contract_digest: Some("contract".into()),
+            root_turn_id: Some(root.into()),
+            context_version: Some(version),
+            session_directory_fingerprint: Some("directory".into()),
+            observation_state_fingerprint: Some("state".into()),
+            pressure_level: Some("normal".into()),
+            seed_max_observation_sequence: Some(id),
+        })
+    };
+    for (seq, root, version, frontier, id) in [
+        (10, "old", 1, 3, 1),
+        (20, "maintainer", 2, 16, 2),
+        (30, "late", 1, 12, 1),
+    ] {
+        let mut payload = json!({"session_id":"s","root_turn_id":root,"context_snapshot_version":version,
+            "context_view_manifest":{"event_sequence_upper_bound":frontier}});
+        if seq == 30 {
+            payload["prompt_cache_lineage_step"] = json!({"version":seed(1,1,"old").version,"seed_event_id":"call-10","seed_event_sequence":10,"appended_deltas":[]});
+        } else {
+            payload["prompt_cache_transport_seed"] = json!(seed(version, id, root));
+        }
+        sqlx::query("INSERT INTO events(rowid,id,session_id,root_turn_id,type,topic,timestamp,actor,payload) VALUES(?,?,'s',?,'agent_call','chat/assistant_call','2026-01-01T00:00:00Z','test',?)")
+        .bind(seq).bind(format!("call-{seq}")).bind(root).bind(payload.to_string()).execute(store.pool()).await.unwrap();
+    }
+    let observations = [receipt_delta_test_observation("ev2", 2)];
+    let retired = BTreeSet::from(["ev1".into()]);
+    let req = SessionDeltaCacheRequest {
+        context_id: "c",
+        principal_id: Some("p"),
+        max_bytes: 65536,
+        session_id: "s",
+        root_turn_id: "new",
+        activation_id: "new-act",
+        event_sequence_upper_bound: 31,
+        event_visibility_snapshot: None,
+        legacy_contract_digest: "l",
+        session_contract_digest: "contract",
+        posture: SessionPosture::Work,
+        allow_cross_turn: true,
+        allow_bound_turn: true,
+        split_state: true,
+        context_version: 2,
+        session_directory_fingerprint: "directory",
+        observation_state_fingerprint: "state",
+        pressure_level: "normal",
+        retired_observation_ids: &retired,
+        context_observations: &observations,
+        media: &HashMap::new(),
+        protocol: ResponseAnnotationProtocol::On,
+        current_context_message: &message(2),
+        context_message_prefix: "Context:",
+    };
+    match worker
+        .structured_delta_cache_transport_for_session(SessionDeltaCacheRequest { ..req })
+        .await
+        .unwrap()
+    {
+        DeltaLookup::Reuse(env, _) => {
+            assert_eq!(env.prompt_cache_seed_event_sequence, Some(20));
+            assert!(env
+                .prompt_cache_transport_seed
+                .unwrap()
+                .context_observation_ids
+                .is_disjoint(&retired));
+        }
+        DeltaLookup::Start(reason) => panic!("unexpected rebase: {reason:?}"),
+    }
+    let all_retired = BTreeSet::from(["ev1".into(), "ev2".into()]);
+    let changed = message(3);
+    for denied in [
+        SessionDeltaCacheRequest {
+            allow_cross_turn: false,
+            ..req
+        },
+        SessionDeltaCacheRequest {
+            root_turn_id: "late",
+            ..req
+        },
+        SessionDeltaCacheRequest {
+            root_turn_id: "old",
+            ..req
+        },
+        SessionDeltaCacheRequest {
+            session_contract_digest: "other",
+            ..req
+        },
+        SessionDeltaCacheRequest {
+            retired_observation_ids: &all_retired,
+            ..req
+        },
+        SessionDeltaCacheRequest {
+            context_observations: &[],
+            ..req
+        },
+        SessionDeltaCacheRequest {
+            current_context_message: &changed,
+            ..req
+        },
+        SessionDeltaCacheRequest {
+            pressure_level: "critical",
+            ..req
+        },
+    ] {
+        assert!(matches!(
+            worker
+                .structured_delta_cache_transport_for_session(denied)
+                .await
+                .unwrap(),
+            DeltaLookup::Start(_)
+        ));
+    }
+}
+
+#[test]
+fn delta_inbox_boundaries_preserve_authorized_rows_and_rebind_only_the_tail() {
+    use crate::session_io::response::ReturnBinding;
+    let prefix = "Runtime Context";
+    for mind_len in [0, 36000] {
+        let make = |last: &str| {
+            let body = "核对证据(mind)".repeat(2600);
+            let mind = "a".repeat(mind_len);
+            let text = format!(
+                r#"(context (protocol (version 2)) (evaluation-profile none)
+                (inbox (observation (ref @e1) (text "{body}")) (observation (ref @e2) (text "{body}"))
+                    (observation (ref @e3) (text "{last}")))
+                (observation-state) (mind (frame (id f) (body "{mind}")))
+                (session-directory) (kernel (active-principal (id p))) (evaluation-environment) (evaluate (thread t1)))"#
+            );
+            compose_segmented_context_message(
+                prefix,
+                &text,
+                EvaluationContextOverlay {
+                    return_binding: Some(&ReturnBinding::new("t1", 1, "old", true)),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let before = make("retired-row");
+        let after = make("visible-row");
+        let encode = |m| split_state_delta_message(m, &[], None, "session", None).unwrap();
+        let previous = segmented_model_text(&encode(&before)).unwrap();
+        let now = segmented_model_text(&encode(&after)).unwrap();
+        let n = now.parts.len() - 1;
+        assert_eq!(n, 2 + usize::from(mind_len > 0));
+        assert_eq!(previous.parts[..n], now.parts[..n]);
+        assert_ne!(previous.parts[n], now.parts[n]);
+        assert!(!now.visible_text().contains("retired-row"));
+        assert_eq!(now.prompt_cache_key, previous.prompt_cache_key);
+        let parse =
+            |s: &str| crate::sexpr::parse(s.strip_prefix("Runtime Context\n").unwrap()).unwrap();
+        let canonical = parse(&model_visible_message_text(&after));
+        let physical = parse(&now.visible_text());
+        for name in [
+            "protocol",
+            "inbox",
+            "mind",
+            "observation-state",
+            "evaluation-environment",
+            "evaluate",
+        ] {
+            assert_eq!(physical.get_path(&[name]), canonical.get_path(&[name]));
+        }
+        let mut binding = ReturnBinding::new("t1", 1, "new", true);
+        binding.annotation_observation_refs = vec!["@e3".into()];
+        let rebound = replace_context_return_binding(&encode(&after), prefix, &binding).unwrap();
+        let wire = segmented_model_text(&rebound).unwrap();
+        assert_eq!(wire.parts[..n], now.parts[..n]);
+        assert!(wire.parts[n]
+            .text
+            .contains("(annotation_observation_refs @e3)"));
     }
 }
