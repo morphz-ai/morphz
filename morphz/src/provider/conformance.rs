@@ -901,6 +901,11 @@ fn anthropic_cache_rotates_inbox_boundaries_without_mutating_content() {
         ),
         (
             "https://anthropic-gateway.example.test/v1",
+            PromptCacheStrategy::Full,
+            false,
+        ),
+        (
+            "https://anthropic-gateway.example.test/v1",
             PromptCacheStrategy::ExplicitContentBoundaries,
             true,
         ),
@@ -954,7 +959,15 @@ fn anthropic_cache_rotates_inbox_boundaries_without_mutating_content() {
                     markers.len() + 1
                 );
             } else {
-                assert_eq!(blocks.len(), 1);
+                if strategy == PromptCacheStrategy::Delta {
+                    let parts = segmented_model_text(&original[1]).unwrap().parts;
+                    assert_eq!(blocks.len(), parts.len());
+                    for (block, part) in blocks.iter().zip(parts) {
+                        assert_eq!(block, &json!({"type":"text", "text":part.text}));
+                    }
+                } else {
+                    assert_eq!(blocks.len(), 1);
+                }
                 assert!(!request.to_string().contains("cache_control"));
             }
         }

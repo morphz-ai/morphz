@@ -51,35 +51,29 @@ loopback inside a task container refers to that container. Keep port 8317 closed
 in the public security group and authenticate the proxy with a non-example API
 key.
 
-Prompt-cache capability is frozen per physical endpoint/model. Direct
-`https://api.openai.com/v1` runs select `explicit-content-boundaries` for
-GPT-5.6. Unknown compatible endpoints remain `auto`; after an exact capability
-probe, set `MORPHZ_PROMPT_CACHE_STRATEGY` to `implicit-prefix`,
-`implicit-content-boundaries`, `implicit-message-boundaries`,
-`full`, `delta`, `explicit-content-boundaries`, or `disabled`.
-`implicit-prefix` is the ordinary canonical text path. The
-`full` strategy keeps endpoint-native caching without structured continuation.
-`delta` emits one User message whose first `input_text` block is a complete closed canonical Context and
-whose later blocks are ordered Structured ContextDelta forms. It rebases the seed
-after a Context transaction, Observation retirement, attachment, model/reasoning/phase/System/tool
-contract change, or budget rejection. Unmeasurable requests use Full. `implicit-content-boundaries`
-preserves Planner segments as multiple `input_text` blocks inside the same User
-message without explicit cache fields; `implicit-message-boundaries` emits those
-same segments as consecutive User message items. These two implicit boundary
-strategies are diagnostic controls, not proven optimizations: real
-`git-multibranch` runs stopped at 11,776 cached tokens, and the message-item
-request was not a strict extension because each new Inbox Observation was
-inserted before the canonical closing/state suffix. For CLIProxyAPI `7.2.140`
-forwarding to the ChatGPT Codex backend, keep `auto`/`implicit-prefix` by default.
-A user who deliberately chooses structured continuation must configure
-`delta` for the exact Provider/model; the Runtime does
-not infer this from an Adapter name or Proxy URL. Historical wire-audited
-`cancel-async-tasks` and `git-multibranch` runs both passed their strict verifiers;
-their stable-generation weighted cache hit rates were 91.99% and 88.63%,
-respectively. The latter includes one endpoint-reported zero-cache response for
-an otherwise byte-identical request.
-Public GPT-5.6 endpoints that accept the documented fields should use
-`explicit-content-boundaries`.
+Harbor uses the Runtime default `delta` on both direct and proxied routes.
+Set `MORPHZ_PROMPT_CACHE_STRATEGY` to pin an experiment to `full`, `delta`,
+`implicit-prefix`, `implicit-content-boundaries`, `implicit-message-boundaries`,
+`explicit-content-boundaries` or `disabled`. The run manifest records this choice.
+
+Delta starts with a complete snapshot and appends validated changes. Responses
+can put each new fact in a separate user item and replace the evaluation tail.
+The Runtime falls back to a full view when history cannot be verified or the
+request no longer fits. Full keeps native provider caching available.
+
+Use `implicit-prefix` to measure canonical text, `implicit-content-boundaries`
+for multiple text blocks in one item and `implicit-message-boundaries` for
+separate user items. Explicit breakpoints require a compatible physical endpoint.
+The Codex subscription adapter excludes them.
+
+In earlier wire-audited runs, `cancel-async-tasks` and `git-multibranch`
+passed their strict verifiers. Their token-weighted cache hits during stable
+generation were 91.99% and 88.63%, respectively. The second run included a
+zero-cache response for a byte-identical request. In a separate
+`git-multibranch` test, both implicit boundary strategies plateaued at 11,776
+cached tokens as the Inbox changed ahead of the previous suffix. See the
+[cache experiments](../../docs/morphz_provider_portable_prompt_cache_boundaries_v1.md)
+for the conditions behind those results.
 
 Every OpenAI Responses request carrying a Morphz cache cohort now emits
 `provider.prompt_cache.wire_audit` without prompt contents. It records SHA-256

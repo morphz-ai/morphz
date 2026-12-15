@@ -30,7 +30,6 @@ from benchmarks.harbor.morphz_atif import write_trajectory
 HARNESS_MODE_BOUND = "bound"
 HARNESS_MODE_NONE = "none"
 PROMPT_CACHE_STRATEGIES = {
-    "auto",
     "disabled",
     "implicit-prefix",
     "implicit-content-boundaries",
@@ -142,7 +141,7 @@ class MorphzAgent(BaseAgent):
                 "The frozen benchmark profile requires MORPHZ_REASONING_EFFORT=max"
             )
         prompt_cache_strategy = self._setting(
-            "MORPHZ_PROMPT_CACHE_STRATEGY", "auto"
+            "MORPHZ_PROMPT_CACHE_STRATEGY", "delta"
         )
         if prompt_cache_strategy not in PROMPT_CACHE_STRATEGIES:
             raise ValueError(

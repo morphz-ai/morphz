@@ -44,7 +44,6 @@ RUNTIME_PROBE_IMAGE = (
 )
 DOCKER_NETWORK_CAPACITY_PROBE = 8
 PROMPT_CACHE_STRATEGIES = {
-    "auto",
     "disabled",
     "implicit-prefix",
     "implicit-content-boundaries",
@@ -381,21 +380,14 @@ def provider_ipv4_base_url(base_url: str) -> tuple[str, str, str]:
     return effective, host, address
 
 
-def provider_prompt_cache_strategy(base_url: str, protocol: str) -> str:
-    configured = os.environ.get("MORPHZ_PROMPT_CACHE_STRATEGY", "").strip()
-    if configured:
-        if configured not in PROMPT_CACHE_STRATEGIES:
-            raise RuntimeError(
-                "MORPHZ_PROMPT_CACHE_STRATEGY must be one of: "
-                + ", ".join(sorted(PROMPT_CACHE_STRATEGIES))
-            )
-        return configured
-    host = (urlparse(base_url).hostname or "").lower()
-    if protocol == "openai-responses" and host == "api.openai.com":
-        return "explicit-content-boundaries"
-    # Unknown compatible endpoints retain Runtime auto-detection. Pin either
-    # direction only after probing that exact endpoint/model/revision tuple.
-    return "auto"
+def provider_prompt_cache_strategy() -> str:
+    strategy = os.environ.get("MORPHZ_PROMPT_CACHE_STRATEGY", "").strip() or "delta"
+    if strategy not in PROMPT_CACHE_STRATEGIES:
+        raise RuntimeError(
+            "MORPHZ_PROMPT_CACHE_STRATEGY must be one of: "
+            + ", ".join(sorted(PROMPT_CACHE_STRATEGIES))
+        )
+    return strategy
 
 
 def advertised_model_ids(body: object) -> set[str]:
@@ -832,7 +824,7 @@ def main() -> int:
     if protocol != "openai-responses":
         raise RuntimeError(f"Expected openai-responses, got {protocol}")
     effective_base_url, provider_host, provider_address = provider_ipv4_base_url(base_url)
-    prompt_cache_strategy = provider_prompt_cache_strategy(base_url, protocol)
+    prompt_cache_strategy = provider_prompt_cache_strategy()
     preflight(
         args.binary,
         args.watcher,

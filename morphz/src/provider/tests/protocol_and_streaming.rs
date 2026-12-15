@@ -2190,7 +2190,7 @@ async fn all_protocol_clients_reach_their_native_endpoint() {
 }
 
 #[test]
-fn gpt_5_6_auto_preserves_canonical_text_for_public_and_codex() {
+fn default_delta_and_full_preserve_text_and_cohort_on_public_and_codex() {
     let context = segmented_text_message(
         "user",
         SegmentedModelText {
@@ -2210,86 +2210,58 @@ fn gpt_5_6_auto_preserves_canonical_text_for_public_and_codex() {
         },
     )
     .unwrap();
-    let provider = ProviderConfig {
-        protocol: ModelProtocol::OpenaiResponses,
-        base_url: "https://provider.invalid/v1".to_string(),
-        ..ProviderConfig::default()
-    };
-    let client = ProtocolClient::new_with_adapter(
-        &provider,
-        "openai-codex",
-        "gpt-5.6-sol".to_string(),
-        None,
-        &LlmConfig::default(),
-    )
-    .unwrap();
-
-    let request = client.request_for_model("gpt-5.6-sol", std::slice::from_ref(&context), &[]);
-    assert!(request.get("prompt_cache_options").is_none());
-    assert_eq!(
-        request.get("prompt_cache_key"),
-        Some(&json!("morphz-context-test"))
-    );
-    assert_eq!(
-        request.pointer("/input/0/content"),
-        Some(&json!("stabledynamic"))
-    );
-    assert!(request.pointer("/input/1").is_none());
-    assert!(request
-        .to_string()
-        .find("prompt_cache_breakpoint")
-        .is_none());
-
-    let generic = ProtocolClient::new(
-        &provider,
-        "gpt-5.6-sol".to_string(),
-        None,
-        &LlmConfig::default(),
-    )
-    .unwrap();
-    let generic_request =
-        generic.request_for_model("gpt-5.6-sol", std::slice::from_ref(&context), &[]);
-    assert_eq!(
-        generic_request.pointer("/input/0/content"),
-        Some(&json!("stabledynamic"))
-    );
-    assert!(generic_request.get("prompt_cache_options").is_none());
-    assert!(generic_request
-        .to_string()
-        .find("prompt_cache_breakpoint")
-        .is_none());
-
-    let older = client.request_for_model("gpt-5.5", std::slice::from_ref(&context), &[]);
-    assert_eq!(
-        older.pointer("/input/0/content"),
-        Some(&json!("stabledynamic"))
-    );
-    assert!(older.pointer("/input/1").is_none());
-    assert!(older.get("prompt_cache_options").is_none());
-    assert_eq!(
-        older.get("prompt_cache_key"),
-        Some(&json!("morphz-context-test"))
-    );
-
-    let future = client.request_for_model("gpt-5.7-sol", &[context], &[]);
-    assert_eq!(
-        future.pointer("/input/0/content"),
-        Some(&json!("stabledynamic"))
-    );
-    assert!(future.pointer("/input/1").is_none());
-    assert!(future.to_string().find("prompt_cache_breakpoint").is_none());
-    assert!(future.get("prompt_cache_options").is_none());
-
-    let public_older = generic.request_for_model(
-        "gpt-5.5",
-        std::slice::from_ref(&incremental_context_message("older", &["one"])),
-        &[],
-    );
-    assert_eq!(
-        public_older.pointer("/input/0/content"),
-        Some(&json!(
-            "stable-system-and-protocol (inbox (observation one)) dynamic-tail"
-        ))
-    );
-    assert!(public_older.get("prompt_cache_options").is_none());
+    let blocks = json!([
+        {"type":"input_text","text":"stable"},
+        {"type":"input_text","text":"dynamic"}
+    ]);
+    for adapter in ["openai-compatible", "openai-codex"] {
+        for model in ["gpt-5.5", "gpt-5.6-sol", "gpt-5.7-sol", "deepseek-flash"] {
+            let mut provider = ProviderConfig {
+                protocol: ModelProtocol::OpenaiResponses,
+                base_url: "https://provider.invalid/v1".to_string(),
+                ..ProviderConfig::default()
+            };
+            for full in [false, true] {
+                if full {
+                    provider.models.insert(
+                        model.into(),
+                        ProviderModelConfig {
+                            prompt_cache_strategy: PromptCacheStrategy::Full,
+                            ..Default::default()
+                        },
+                    );
+                }
+                let client = ProtocolClient::new_with_adapter(
+                    &provider,
+                    adapter,
+                    model.into(),
+                    None,
+                    &LlmConfig::default(),
+                )
+                .unwrap();
+                assert_eq!(client.prefers_structured_delta_cache_transport(None), !full);
+                let request = client.request_for_model(model, std::slice::from_ref(&context), &[]);
+                assert_eq!(request["prompt_cache_key"], "morphz-context-test");
+                assert_eq!(request["input"].as_array().unwrap().len(), 1);
+                assert_eq!(request["input"][0]["role"], "user");
+                if full {
+                    assert_eq!(request["input"][0]["content"], "stabledynamic");
+                } else {
+                    assert_eq!(request["input"][0]["content"], blocks);
+                }
+                assert!(request.get("prompt_cache_options").is_none());
+                assert!(!request.to_string().contains("prompt_cache_breakpoint"));
+                let inbox = client.request_for_model(
+                    model,
+                    &[incremental_context_message("older", &["one"])],
+                    &[],
+                );
+                assert_eq!(
+                    model_visible_responses_contract(&inbox)["input"][0]["content"],
+                    "stable-system-and-protocol (inbox (observation one)) dynamic-tail"
+                );
+                assert!(inbox.get("prompt_cache_options").is_none());
+            }
+        }
+    }
 }

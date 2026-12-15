@@ -1,6 +1,6 @@
 # Morphz Provider 可移植 Prompt Cache 边界设计 v1
 
-> 状态：[Full 和 Delta](morphz_context_continuation_v1.md) 已纳入普通构建。Runtime 默认 Auto，直连 Codex OAuth 优先 Delta，其余默认 Full。下文历史实验不能代替当前版本的配对验收。
+> 状态：[Full 和 Delta](morphz_context_continuation_v1.md) 已纳入普通构建。直连和代理均默认使用 Delta，可按模型选择 Full。下文历史实验不能代替当前版本的配对验收。
 > 初版：2026-08-30；编码策略更新：2026-12-14
 > 适用范围：Context Encoding、模型请求封装、Provider Adapter、缓存用量与成本观测
 > 前置设计：[Prefix Cache 友好的 Context Encoding 正式布局 v1](morphz_prefix_cache_context_encoding_layout_v1.md)
@@ -388,7 +388,7 @@ struct ModelTextPart {
 普通的不支持显式断点 Adapter 会先拼接全部 `text`，再按原有普通文本协议发送。Codex
 Responses 默认也发送拼接后的规范文本。`implicit-content-boundaries` 和
 `implicit-message-boundaries` 仍可被显式配置为诊断策略，但真实同题实验没有证明它们产生了
-更深的合格断点，因此不能作为 `auto` 默认值。所有路径中模型看到的拼接字节均与改动前相同。
+更深的合格断点，因此当时未选作默认值。所有路径中模型看到的拼接字节均与改动前相同。
 
 ### 4.2 Renderer 同时给出完整文本和稳定分区
 
@@ -646,7 +646,7 @@ prompt_cache_strategy = "explicit-content-boundaries"
 prompt_cache_strategy = "delta"
 ```
 
-可选值为 `auto`、`disabled`、`implicit-prefix`、`implicit-content-boundaries`、
+可选值为 `disabled`、`implicit-prefix`、`implicit-content-boundaries`、
 `implicit-message-boundaries`、`full`、`delta` 和
 `explicit-content-boundaries`。`implicit-prefix` 发送单个规范文本字符串；
 `implicit-content-boundaries` 在同一条 User Message 内保留多个 `input_text` 块，但不发送
@@ -656,9 +656,9 @@ prompt_cache_strategy = "delta"
 冻结策略。`openai-codex` Adapter 即使配置为 explicit 也拒绝输出显式字段，因为该后端已直接
 验证为 HTTP 400。其他协议不会收到 OpenAI Provider-specific 字段。
 
-Dashboard 根据 Runtime 公布的 `context_encodings` 显示每个模型可用的策略。选择 `full`
-不禁用原生缓存；`delta` 优先续接，在条件不满足时回退。省略策略等同于 `auto`，由 Runtime
-结合实际路由、端点和认证方式决定；不根据代理名或模型名推断隐藏的上游。
+Dashboard 根据 Runtime 公布的 `context_encodings` 提供 Delta 和 Full。
+默认 `delta` 优先续接，历史不完整时使用完整视图。选择 `full` 仍保留原生缓存。
+是否发送显式断点由具体端点和适配器决定。
 
 ### 7.1 九模型真实任务产品基线（2026-08-30）
 
@@ -679,7 +679,7 @@ Structured ContextDelta。下表命中率均为排除各轨迹第一次请求后
 | `grok-4.6` | **77.63%** | 44.11% | -33.53 pp | 当前单 User 多 block 方案不要开启 |
 
 该表是每模型每组一条真实生成轨迹，不是模型总体均值。它说明按物理模型选择编码的必要性，
-不能直接决定当前版本的 Auto 策略；答案质量和统计方差仍需独立多 seed 实验。
+不能直接决定当前版本的默认策略；答案质量和统计方差仍需独立多 seed 实验。
 
 两组全程各 50 次请求。默认组共 1,470,949 tokens、753,168 cached input；delta 组共
 1,455,193 tokens、1,012,116 cached input。总 token 的轻微下降来自两组生成了不同的工具轨迹和
@@ -714,7 +714,7 @@ Gemini 的零值尤其不能按 Morphz 配置名推导上游协议。已知事�
 | DeepSeek / Qwen 自动缓存端点 | 不发送显式断点，继续保持稳定字节前缀 | DeepSeek 官方说明为自动前缀缓存；实际兼容端点仍以配置和 Usage 为准 |
 | Gemini implicit caching | 不发送显式断点，保留稳定前缀并读取 Usage | Morphz→Proxy 的协议不能证明 Proxy→Google 的最终协议；同时核验转换与 Usage 映射 |
 | Gemini explicit caching | 后续映射为独立 Cached Content 资源 | 涉及资源创建、TTL 和生命周期，不纳入第一阶段 |
-| 未知 Responses Provider | `auto` 保留兼容行为；正式实验前必须探测并冻结 | 不从“它是 Proxy”推断支持或不支持 |
+| 未知 Responses Provider | 默认 Delta，省略显式断点；正式实验前必须探测并冻结 | 不从“它是 Proxy”推断支持或不支持 |
 
 官方接口参考：
 
@@ -902,8 +902,8 @@ ME-08 已报告的 Token 和缓存数据是当时完整系统与当时请求封�
   总数不超过四个；
 - 当前只对支持显式字段的 OpenAI Platform Responses GPT-5.6+ 能力边界启用显式断点；
 - ChatGPT Codex OAuth 与 Platform API 是独立能力边界，不能只按模型名合并判断。
-- Runtime 的 Auto 对直连 Codex OAuth 优先使用 Delta，不要求上层应用额外设置；
-- 模型配置可显式覆盖 Auto。Delta 使用一个逻辑 User 上下文、闭合快照和有序增量块。
+- Runtime 默认使用 Delta，直连、登录和代理使用相同的选择规则。
+- 模型配置可显式选择 Full。Delta 使用一个逻辑 User 上下文、闭合快照和有序增量块。
 - 普通 work/soft-checkpoint 内 Provider 可见的 tools 集合、schema 和顺序必须稳定，动态权限由
   Runtime admission 拒绝；critical-maintenance、final-reply 等真实协议边界继续物理裁剪 tools；
 - Delta 不重复携带同一工具的原生回执；快照或增量的来源退休时重建，不追加 tombstone。
@@ -918,8 +918,8 @@ ME-08 已报告的 Token 和缓存数据是当时完整系统与当时请求封�
 ## 14. 建议结论
 
 当前建议分端点处理：所有路线先保持确定性的 tools 合同；支持 GPT-5.6 显式字段的
-Platform/API 路线可使用内容块断点。直连 Codex OAuth 默认优先使用结构化 Delta。
-对无法确定上游的兼容代理，默认使用 Full，必要时可按 Provider/模型显式选择 Delta。
+Platform/API 路线可使用内容块断点。直连和代理默认使用结构化 Delta。
+需要完整视图时按 Provider/模型选择 Full。
 
 该编码不改变 Event Store、Yao、Mind Frame 或 canonical Context 的权威状态；它改变的是模型
 可见求值表示，因此必须保持完整结构化协议、精确 retire/rebase 和可关闭性。历史真实单题已证明

@@ -309,43 +309,17 @@ class HarborCommandTest(unittest.TestCase):
         self.assertEqual(host, "api.openai.com")
         self.assertEqual(address, "104.18.6.192")
 
-    def test_prompt_cache_strategy_is_exact_endpoint_or_operator_declared(self) -> None:
+    def test_prompt_cache_strategy_is_delta_unless_specified(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(
-                provider_prompt_cache_strategy(
-                    "https://api.openai.com/v1", "openai-responses"
-                ),
-                "explicit-content-boundaries",
-            )
-            self.assertEqual(
-                provider_prompt_cache_strategy(
-                    "http://172.17.0.1:8317/v1", "openai-responses"
-                ),
-                "auto",
-            )
-        with patch.dict(
-            os.environ,
-            {"MORPHZ_PROMPT_CACHE_STRATEGY": "implicit-message-boundaries"},
-            clear=True,
-        ):
-            self.assertEqual(
-                provider_prompt_cache_strategy(
-                    "http://172.17.0.1:8317/v1", "openai-responses"
-                ),
-                "implicit-message-boundaries",
-            )
-
-    def test_explicit_context_encoding_overrides_the_endpoint_default(self) -> None:
-        for mode in ("full", "delta"):
+            self.assertEqual(provider_prompt_cache_strategy(), "delta")
+        for mode in ("full", "delta", "explicit-content-boundaries", "implicit-message-boundaries", "disabled"):
             with self.subTest(mode=mode), patch.dict(
                 os.environ, {"MORPHZ_PROMPT_CACHE_STRATEGY": mode}, clear=True
             ):
-                self.assertEqual(
-                    provider_prompt_cache_strategy(
-                        "https://api.openai.com/v1", "openai-responses"
-                    ),
-                    mode,
-                )
+                self.assertEqual(provider_prompt_cache_strategy(), mode)
+        with patch.dict(os.environ, {"MORPHZ_PROMPT_CACHE_STRATEGY": "auto"}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "MORPHZ_PROMPT_CACHE_STRATEGY"):
+                provider_prompt_cache_strategy()
 
     def test_runtime_identity_comes_from_lock(self) -> None:
         self.assertEqual(

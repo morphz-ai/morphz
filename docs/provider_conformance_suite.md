@@ -95,7 +95,7 @@ cargo test --release -p morphz --lib runtime_restart_repairs_completion_receipt
 | 原生思考状态与工具回合续接 | 已覆盖 | `reasoning_content` 已覆盖 | 有签名及交错块已覆盖 | 任意签名 Part 已覆盖 |
 | 原生 JSON Schema 请求字段 | 已覆盖 | 已覆盖 | 模拟 HTTP 线协议已覆盖 | 模拟 HTTP 线协议已覆盖 |
 
-Anthropic 的 `prompt_cache_strategy = "auto"` 在官方 `https://api.anthropic.com/v1` 使用显式断点，兼容地址需显式选择 `explicit-content-boundaries`。工具、system 和 Inbox 共享四个断点；`claude-code` 保留其专用 1h 策略。标准手动思考的 `budget_tokens` 至少为 1024 且小于实际发送的 `max_tokens`；`between_tools` 仅接受默认深度或 `low`、`medium`、`high`。
+Anthropic 的 `prompt_cache_strategy = "delta"` 在官方 `https://api.anthropic.com/v1` 使用显式断点，兼容地址需显式选择 `explicit-content-boundaries`。工具、system 和 Inbox 共享四个断点；`claude-code` 保留其专用 1h 策略。标准手动思考的 `budget_tokens` 至少为 1024 且小于实际发送的 `max_tokens`；`between_tools` 仅接受默认深度或 `low`、`medium`、`high`。
 
 ## 已知边界
 

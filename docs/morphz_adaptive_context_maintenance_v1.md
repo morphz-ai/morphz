@@ -61,7 +61,7 @@
 | 重建编码 | Delta 累积的历史块很贵，当前完整视图仍小 | Runtime 从同一授权视图重建 Full 快照，丢弃旧编码，不增加推理、不改 Mind。 |
 | 提议认知维护 | 当前完整工作集本身过大，减负可能持续受益 | Runtime 在正常求值边界提供维护机会；Agent 决定是否及如何通过 `context_tx` 整理、保留、退役。 |
 
-[上下文续接](morphz_context_continuation_v1.md)的 `auto/full/delta` 约束保持有效。
+[上下文续接](morphz_context_continuation_v1.md)的 `delta/full` 约束保持有效。
 成本优化不能擅自启用 Delta、切换模型，或把旧编码当事实。只重建编码就足够时，
 不应要求 Agent 重新总结。反过来，提交一次事务也不代表工作集一定变小，要测维护后的实际请求。
 
