@@ -417,20 +417,19 @@ impl Tool for ComputerTool {
         ToolDefinition {
             name:TOOL.into(),
             description:concat!(
-                "Use a Mac execution node. status checks permissions. windows lists visible windows (after to continue); displays lists display bounds. ",
-                "launch an installed app by bundle_id without forcing focus. observe(window, cursor?) returns an image and controls. ",
-                "For explicitly delegated multi-step interaction, use access=control on the first observe of the application, with a clear justification. It can offer one task-scoped approval for navigation across this app's windows. Omit access for read-only observation, paging or later frames. Never include window IDs in justification. ",
-                "Prefer background operations by element path: press, show_menu, set_scroll (position 0..1), set_value (whole field). Avoid focusing or using the clipboard. ",
-                "For text editors read_text(element,offset=0,limit=2048) returns a live range in UTF-16 units. Only read what you need. Use next on the same frame. replace_text(element,offset,old_text,text) replaces an exact nonempty range without typing. Recheck any changed text. ",
-                "focus only on explicit need. If foreground_required prevented delivery after approval, observe the intended window and check for user control. If still authorized, focus it, observe again and re-evaluate the action on the new frame. Never replay stale input. move_window (left,top), resize_window (width,height) use global points. ",
-                "Foreground pointer x,y and drag end_x,end_y are window fractions in [0,1). Scroll delta in pixels. After right_click observe again; use menu_item with the observed index for visible menus (menu_next resumes via observe cursor menu.N), or menu_pick by exact application menu_path titles. ",
-                "type up to 256 UTF-16 units. shortcut takes a physical key (lowercase US layout, f1-f12 or navigation) and modifiers. ",
-                "cut/copy/paste use the node clipboard. clipboard_read returns plain text; continue with next offset and revision. clipboard_write replaces its contents. Only use clipboard when needed. ",
-                "Each window input needs window and a fresh observe frame. Verify results by observing. Never retry uncertain input, bypass denial or act during takeover. Finish with release(window) using the original window ID without frame or element."
+                "Mac: status permissions, displays bounds, windows(after?) visible, launch(bundle_id) without focus. ",
+                "observe(window,cursor?) for image/controls. Each input needs window+fresh frame. Verify by observing. Never retry uncertain input, bypass denial or act during takeover. ",
+                "Prefer background element press, show_menu, set_scroll(position), set_value(whole field). ",
+                "UTF-16: read_text(element,offset=0,limit=2048) minimally, next on same frame. replace_text(element,offset,old_text,text) exact nonempty match. Verify changes. type max 256. ",
+                "Focus only if needed. On foreground_required observe, check handback/authority, focus, reobserve and decide afresh. Never replay stale input. ",
+                "Global points for move_window(left,top), resize_window(width,height). Foreground x,y and drag end_x,end_y in [0,1) of window, scroll delta pixels. ",
+                "After right_click observe then menu_item(index) (menu_next via observe cursor menu.N). menu_pick uses exact menu_path titles. ",
+                "shortcut: physical lowercase US key, f1-f12 or navigation plus modifiers. Minimize node clipboard use (cut/copy/paste, clipboard_read text via next offset+revision, clipboard_write replaces). ",
+                "Finish with release(window) on original ID without frame or element."
             ).into(),
             parameters:json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
                 "action":{"type":"string","enum":ACTIONS},
-                "access":{"type":"string","enum":["control"],"description":"Only on the initial observe when the user asked to operate the application."},
+                "access":{"type":"string","enum":["control"],"description":"Initial observe only for explicitly delegated app interaction. Give task justification without IDs for task approval across this app's windows. Omit on read-only, paging and later calls."},
                 "window":{"type":"string","description":"Required for observe, release and all window inputs. Keep the same window ID across handback."},"frame":{"type":"string"},"element":{"type":"string"},
                 "after":{"type":"string"},"cursor":{"type":"string"},"text":{"type":"string"},
                 "bundle_id":{"type":"string"},

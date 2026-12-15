@@ -160,30 +160,12 @@ impl crate::tool::Tool for RunBrowserProgram {
         crate::llm::ToolDefinition {
             name: self.name().into(),
             description: concat!(
-                "Run a JavaScript or WebAssembly program on an authorized Browser Edge node. ",
-                "Input files are opened by their declared names and read locally in chunks. ",
-                "JavaScript has files.size(name), files.read(name, offset, byteLength) returning a Uint8Array, ",
-                "files.write(name, text or Uint8Array) appending to a declared output. ",
-                "JavaScript has TextEncoder, UTF-8 TextDecoder, and async fetch(url, init). ",
-                "The last expression returns JSON or a promise of JSON (for example, an async function invocation). ",
-                "For WebAssembly, supply the binary file as module_path and export run() with no parameters. ",
-                "Optional imports in module morphz: input_size(i32 index) -> i64, ",
-                "read_input(i32 index, i64 offset, i32 ptr, i32 count) -> i32, ",
-                "write_output(i32 index, i32 ptr, i32 count), set_result(i32 ptr, i32 count) for a UTF-8 summary. ",
-                "File indexes are zero-based; export memory with an explicit maximum to use byte I/O. ",
-                "WASM HTTP imports: fetch_open(request_json_ptr,len,body_ptr,len) -> i32 request id; ",
-                "JSON fields are url and optional init (Fetch request options). Yield by returning from run(); ",
-                "export resume() to continue after host operations. fetch_info(id,ptr,capacity) -> metadata JSON byte length ",
-                "(copies it if capacity suffices). fetch_read(id,ptr,capacity) schedules a chunk into memory; yield again, ",
-                "then fetch_bytes_read(id) returns its byte length (zero at EOF). fetch_cancel(id) cancels the response. ",
-                "Network follows the active Execution Permission Profile. If disabled, request it with ",
-                "sandbox_permissions=require_escalated, requested_permissions.network=true, and a justification. ",
-                "HTTP requests originate in the selected browser and follow its native network and CORS behavior. ",
-                "Use Authorization request headers when a task has been given credentials. ",
-                "Limits: 10 seconds, 32 MiB guest memory, ",
-                "1 MiB per read/write, 16 MiB all outputs, and 16 KiB summary. ",
-                "Outputs publish together to a new read-only run directory after success. ",
-                "For multi-file previews use relative URLs in HTML and link to the returned entry file."
+                "Run on authorized Browser Edge. JavaScript last expression returns JSON or Promise thereof. TextEncoder, UTF-8 TextDecoder, async fetch(url,init). ",
+                "Declared files: files.size(name), files.read(name,offset,byteLength) -> Uint8Array, files.write(name,text or Uint8Array) appends. ",
+                "WASM exports run(), memory with explicit max for I/O. Optional morphz imports (i32 unless marked, zero-based i): input_size(i)->i64, read_input(i,i64 offset,ptr,count)->i32, write_output(i,ptr,count), set_result(ptr,count) UTF-8. ",
+                "fetch_open(request_json_ptr,len,body_ptr,len)->id (url, optional init). Return to yield, export resume(). fetch_info(id,ptr,capacity) returns metadata JSON byte length and copies if fits. fetch_read(id,ptr,capacity) schedules chunk. Yield then fetch_bytes_read(id), 0 EOF. fetch_cancel(id). ",
+                "Browser network/CORS apply. Use Authorization headers only for credentials supplied for the destination. For missing network request sandbox_permissions=require_escalated, requested_permissions.network=true and justification. ",
+                "10s, 32 MiB guest, 1 MiB/read or write, 16 MiB outputs, 16 KiB summary. Success publishes a new read-only directory atomically. Use relative preview URLs and link returned entry."
             )
             .into(),
             parameters: serde_json::json!({
