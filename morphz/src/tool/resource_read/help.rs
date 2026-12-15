@@ -17,13 +17,13 @@ pub(in crate::tool) const USAGE: &str = r#"read --help (native call: {"help":tru
 
 Read one authorized resource. Supply exactly one:
 - path: file or directory on the active execution node; also accepts a morphz://attachment/... URI from this Session.
-- url: public HTTP(S) URL; no cookies or login. HTML returns extracted text, not raw HTML.
+- url (alias uri): public HTTP(S) URL or morphz://attachment/... URI; no cookies or login. HTML returns extracted text, not raw HTML.
 - ref: {"source":"…","id":"…","revision":"…"}; reuse an observed revision unchanged. Sources: file, workspace:<node-id>, attachment, url, or a registered host:* namespace. An ID is not a grant.
 
 Choose view and select for the resource:
 - Text/code: text or auto; legacy path reads support query and start_line/end_line. JSON: json with pointer.
-- Web: text with an optional exact heading. PDF: text or image with page. DOCX: text by paragraph; PPTX: text with page.
-- Image: image with crop [x,y,width,height] or original:true. OCR: ocr with optional language where installed; PDF OCR also takes page.
+- Web: text with an optional exact heading. PDF: text or image with page.
+- Image: image with crop [x,y,width,height] or original:true (inspect text in images directly with image/crop). OCR: optional view only where listed in metadata available_views. DOCX: text by paragraph; PPTX: text with page.
 - CSV/TSV/XLSX: rows with limit and optional columns [first,last]; XLSX also accepts sheet.
 - Registered tables: rows with optional select.query and select.sort {column_id,descending}. Books: entries for a contents page, text with select.entry for an exact section or select.page for its 1-based number.
 - Directory or archive: entries. ZIP/TAR: select.entry for an exact member. Use bytes for a small byte window, where supported.

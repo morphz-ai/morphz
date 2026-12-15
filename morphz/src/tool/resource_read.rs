@@ -5,6 +5,7 @@ mod documents;
 pub(crate) mod help;
 mod local;
 mod media;
+mod pdf;
 
 pub(crate) use decoders::Decoders;
 pub use decoders::{DecodeInput, DecodePage, ReadDecoder};
@@ -206,6 +207,7 @@ impl ReadSelection {
 pub(crate) struct ReadRequest {
     path: Option<String>,
     url: Option<String>,
+    uri: Option<String>,
     #[serde(rename = "ref")]
     reference: Option<ResourceRef>,
     pub cursor: Option<String>,
@@ -234,6 +236,7 @@ impl ReadRequest {
         if [
             input.path.is_some(),
             input.url.is_some(),
+            input.uri.is_some(),
             input.reference.is_some(),
         ]
         .into_iter()
@@ -241,7 +244,7 @@ impl ReadRequest {
         .count()
             != 1
         {
-            return Err("read requires exactly one of path, url or ref".into());
+            return Err("read requires exactly one of path, url, uri or ref".into());
         }
         let reference = input.reference();
         if reference.id.trim().is_empty()
@@ -325,8 +328,11 @@ impl ReadRequest {
             }
             return reference;
         }
-        if let Some(url) = &self.url {
-            return ResourceRef::new("url", url);
+        if let Some(target) = self.url.as_deref().or(self.uri.as_deref()) {
+            if crate::model_input::parse_attachment_uri(target).is_some() {
+                return ResourceRef::new("attachment", target.trim());
+            }
+            return ResourceRef::new("url", target);
         }
         let path = self.path.as_deref().expect("validated read input");
         if crate::model_input::parse_attachment_uri(path).is_some() {
@@ -775,6 +781,7 @@ where
 
 pub(super) use local::LocalReader;
 pub(super) use media::image_dimensions;
+pub(in crate::tool) use media::ocr_available;
 mod sources;
 #[cfg(test)]
 pub(crate) mod tests;

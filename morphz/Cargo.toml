@@ -54,6 +54,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 dom_smoothie = "0.20.0"
 csv = "1.4"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+hayro = "0.10.0"
 quick-xml = "0.41"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 encoding_rs = "0.8"

@@ -38,6 +38,7 @@ async fn native_read_help_accepts_only_the_standalone_flag() {
         r#"{"help":true,"target":"target-default"}"#,
         r#"{"help":true,"path":"report.pdf"}"#,
         r#"{"help":true,"url":"https://example.com/"}"#,
+        r#"{"help":true,"uri":"morphz://attachment/event/aid"}"#,
         r#"{"help":true,"select":{}}"#,
     ] {
         assert_eq!(reader.execution_class_for_arguments(invalid), PhysicalJob);
@@ -617,7 +618,7 @@ async fn registered_host_source_is_reauthorized_every_page_and_never_accepts_hos
 }
 
 #[tokio::test]
-#[ignore = "requires locally installed, isolated Poppler and FFmpeg decoders"]
+#[ignore = "requires locally installed, isolated FFmpeg decoders"]
 async fn real_decoders_read_pdf_pages_and_vfr_frames_with_nonzero_origin_and_rotation() {
     let root = tempfile::tempdir().unwrap();
     let tool = tool(root.path());
@@ -783,4 +784,273 @@ async fn image_ocr_extracts_real_text_from_pixels_and_marks_it_derived() {
         .contains("second page"));
     assert_eq!(decoded["content"]["location"]["derived"], true);
     assert_eq!(decoded["content"]["location"]["page"], 2);
+}
+
+#[tokio::test]
+async fn uri_and_url_attachment_reads_route_through_image_crop_pipeline() {
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(16, 16, image::Rgba([220, 40, 20, 255]));
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+
+    for call in [
+        json!({
+            "uri": "morphz://attachment/event/shot",
+            "view": "image",
+            "select": {"crop": [2, 2, 8, 6]}
+        }),
+        json!({
+            "url": "morphz://attachment/event/shot",
+            "view": "image",
+            "select": {"crop": [2, 2, 8, 6]}
+        }),
+    ] {
+        let args = crate::tool::parse_file_read_args(&call.to_string()).unwrap();
+        assert_eq!(args.path, "morphz://attachment/event/shot");
+        let result = crate::tool::format_read_bytes_result(
+            &args,
+            "shot.png",
+            png.clone(),
+            1024 * 1024,
+            None,
+            Decoders::default(),
+        )
+        .await
+        .unwrap();
+        let body: Value = serde_json::from_str(&result.text).unwrap();
+        assert_eq!(body["kind"], "resource_read");
+        assert_eq!(body["view"], "image");
+        assert_eq!(body["ref"]["source"], "attachment");
+        assert_eq!(body["ref"]["id"], "morphz://attachment/event/shot");
+        assert_eq!(result.model_attachments.len(), 1);
+        assert_eq!(result.model_attachments[0].media_type, "image/png");
+        let cropped = STANDARD
+            .decode(&result.model_attachments[0].data_base64)
+            .unwrap();
+        let cropped_img = image::load_from_memory(&cropped).unwrap();
+        assert_eq!((cropped_img.width(), cropped_img.height()), (8, 6));
+    }
+}
+
+fn single_page_pdf_fixture(stream_content: &str, encrypt_dict: bool) -> Vec<u8> {
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 280 120] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{stream_content}\nendstream",
+            stream_content.len()
+        ),
+    ];
+    if encrypt_dict {
+        objects.push(
+            "<< /Filter /Standard /V 1 /R 2 /O (01234567890123456789012345678901) /U (01234567890123456789012345678901) /P -4 >>"
+                .to_owned(),
+        );
+    }
+    let mut offsets = vec![];
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        writeln!(out, "{} 0 obj\n{object}\nendobj", index + 1).unwrap();
+    }
+    let table = out.len();
+    writeln!(out, "xref\n0 {}\n0000000000 65535 f ", offsets.len() + 1).unwrap();
+    for offset in offsets {
+        writeln!(out, "{offset:010} 00000 n ").unwrap();
+    }
+    let encrypt_entry = if encrypt_dict { " /Encrypt 6 0 R" } else { "" };
+    writeln!(
+        out,
+        "trailer\n<< /Size {} /Root 1 0 R{encrypt_entry} >>\nstartxref\n{table}\n%%EOF",
+        objects.len() + 1
+    )
+    .unwrap();
+    out
+}
+
+#[tokio::test]
+async fn builtin_pdf_reads_metadata_paginated_text_and_rendered_page_images_without_poppler() {
+    let root = tempfile::tempdir().unwrap();
+    let reader = tool(root.path());
+    std::fs::write(root.path().join("evidence.pdf"), pdf_fixture()).unwrap();
+
+    let meta = observation(&reader, json!({"path":"evidence.pdf","view":"metadata"})).await;
+    assert_eq!(meta["content"]["kind"], "pdf");
+    assert_eq!(meta["content"]["pages"], 2);
+    let views = meta["content"]["available_views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect::<Vec<_>>();
+    for required in ["metadata", "text", "image", "bytes"] {
+        assert!(views.contains(&required), "{views:?}");
+    }
+    assert_eq!(views.contains(&"ocr"), super::ocr_available());
+
+    let first = observation(&reader, json!({"path":"evidence.pdf"})).await;
+    let first_text = first["content"]["text"].as_str().unwrap();
+    assert!(first_text.contains("Only the first page"), "{first_text}");
+    assert!(!first_text.contains("Second"), "{first_text}");
+    assert_eq!(first["content"]["status"], "extracted");
+    assert_eq!(first["complete"], false);
+
+    let second = observation(&reader, first["next"].clone()).await;
+    let second_text = second["content"]["text"].as_str().unwrap();
+    assert!(second_text.contains("Second page evidence"), "{second_text}");
+    assert_eq!(second["complete"], true);
+
+    let oob = reader
+        .execute_result(r#"{"path":"evidence.pdf","view":"text","select":{"page":3}}"#)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(oob.contains("READ_RANGE"), "{oob}");
+
+    let picture = reader
+        .execute_result(r#"{"path":"evidence.pdf","view":"image","select":{"page":2}}"#)
+        .await
+        .unwrap();
+    let pic_meta: Value = serde_json::from_str(&picture.text).unwrap();
+    assert_eq!(pic_meta["content"]["derived_from"], "pdf_render");
+    assert_eq!(pic_meta["content"]["page"], 2);
+    assert_eq!(picture.model_attachments.len(), 1);
+    assert_eq!(picture.model_attachments[0].media_type, "image/png");
+    let png = STANDARD
+        .decode(&picture.model_attachments[0].data_base64)
+        .unwrap();
+    let luma = image::load_from_memory(&png).unwrap().into_luma8();
+    assert!(luma.pixels().any(|p| p.0[0] < 60));
+    assert!(luma.pixels().any(|p| p.0[0] > 240));
+
+    std::fs::write(
+        root.path().join("blank.pdf"),
+        single_page_pdf_fixture("", false),
+    )
+    .unwrap();
+    let blank = observation(&reader, json!({"path":"blank.pdf"})).await;
+    assert_eq!(blank["content"]["text"], "");
+    assert_eq!(
+        blank["content"]["status"],
+        if super::ocr_available() {
+            "no_text_layer_try_image_or_ocr"
+        } else {
+            "no_text_layer_try_image"
+        }
+    );
+
+    std::fs::write(root.path().join("corrupt.pdf"), b"%PDF-1.4\nnot-a-valid-pdf").unwrap();
+    let corrupt_err = reader
+        .execute_result(r#"{"path":"corrupt.pdf","view":"text"}"#)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(corrupt_err.contains("READ_DECODE_FAILED"), "{corrupt_err}");
+
+    std::fs::write(
+        root.path().join("encrypted.pdf"),
+        single_page_pdf_fixture("BT /F1 12 Tf 20 50 Td (Secret) Tj ET", true),
+    )
+    .unwrap();
+    let encrypted_err = reader
+        .execute_result(r#"{"path":"encrypted.pdf","view":"text"}"#)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(encrypted_err.contains("READ_FORBIDDEN"), "{encrypted_err}");
+
+    std::fs::write(
+        root.path().join("fill_stroke.pdf"),
+        single_page_pdf_fixture("BT /F1 18 Tf 2 Tr 20 50 Td (StrokedOnce) Tj ET", false),
+    )
+    .unwrap();
+    let stroked = observation(&reader, json!({"path":"fill_stroke.pdf"})).await;
+    let stroked_text = stroked["content"]["text"].as_str().unwrap();
+    assert_eq!(stroked_text.matches("StrokedOnce").count(), 1, "{stroked_text}");
+}
+
+#[tokio::test]
+async fn ocr_availability_is_reflected_honestly_in_schema_metadata_and_error_guidance() {
+    let root = tempfile::tempdir().unwrap();
+    let reader = tool(root.path());
+    let has_ocr = super::ocr_available();
+
+    let def = reader.definition();
+    let view_enum = def.parameters["properties"]["view"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(view_enum.contains(&"ocr"), has_ocr, "{view_enum:?}");
+    let select_props = def.parameters["properties"]["select"]["properties"]
+        .as_object()
+        .unwrap();
+    assert_eq!(select_props.contains_key("language"), has_ocr);
+
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 255, 255, 255]));
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let img_path = root.path().join("sample.png");
+    std::fs::write(&img_path, &png).unwrap();
+
+    let local_meta = observation(&reader, json!({"path":"sample.png","view":"metadata"})).await;
+    let local_views = local_meta["content"]["available_views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(local_views.contains(&"ocr"), has_ocr, "{local_views:?}");
+
+    let att_args = crate::tool::parse_file_read_args(
+        r#"{"path":"morphz://attachment/event/img","view":"metadata"}"#,
+    )
+    .unwrap();
+    let att_meta_res = crate::tool::format_read_bytes_result(
+        &att_args,
+        "sample.png",
+        png.clone(),
+        1024 * 1024,
+        None,
+        Decoders::default(),
+    )
+    .await
+    .unwrap();
+    let att_meta: Value = serde_json::from_str(&att_meta_res.text).unwrap();
+    let att_views = att_meta["content"]["available_views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(att_views.contains(&"ocr"), has_ocr, "{att_views:?}");
+
+    if !has_ocr {
+        let img_ocr_err = reader
+            .execute_result(r#"{"path":"sample.png","view":"ocr"}"#)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            img_ocr_err.contains("READ_DECODER_UNAVAILABLE") && img_ocr_err.contains("view \"image\""),
+            "{img_ocr_err}"
+        );
+
+        std::fs::write(root.path().join("evidence.pdf"), pdf_fixture()).unwrap();
+        let pdf_ocr_err = reader
+            .execute_result(r#"{"path":"evidence.pdf","view":"ocr","select":{"page":1}}"#)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            pdf_ocr_err.contains("READ_DECODER_UNAVAILABLE") && pdf_ocr_err.contains("view \"image\""),
+            "{pdf_ocr_err}"
+        );
+    }
 }

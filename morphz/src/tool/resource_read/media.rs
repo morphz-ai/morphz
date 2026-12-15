@@ -19,6 +19,52 @@ const MAX_TICK: u64 = 86_400_000;
 const PROBE_BYTES: usize = 1024 * 1024;
 const CHILD_DEADLINE: Duration = Duration::from_secs(9);
 
+pub(in crate::tool) fn ocr_available() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        Path::new("/usr/bin/sandbox-exec").is_file() && trusted_binary("tesseract").is_ok()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        trusted_binary("bwrap").is_ok()
+            && trusted_binary("tesseract")
+                .is_ok_and(|path| path.starts_with("/usr/bin") || path.starts_with("/usr/local/bin"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
+pub(super) fn ensure_ocr_available() -> Result<(), ReadError> {
+    if ocr_available() {
+        Ok(())
+    } else {
+        Err(
+            "READ_DECODER_UNAVAILABLE: OCR is not installed on this execution node; use view \"image\" (with select.crop for images or select.page for PDFs) to read visual content directly"
+                .into(),
+        )
+    }
+}
+
+pub(super) fn image_available_views() -> Vec<&'static str> {
+    let mut views = vec!["metadata", "image"];
+    if ocr_available() {
+        views.push("ocr");
+    }
+    views.push("bytes");
+    views
+}
+
+pub(super) fn pdf_available_views() -> Vec<&'static str> {
+    let mut views = vec!["metadata", "text", "image"];
+    if ocr_available() {
+        views.push("ocr");
+    }
+    views.push("bytes");
+    views
+}
+
 pub(super) fn read(
     reference: &ResourceRef,
     name: &str,
@@ -29,13 +75,7 @@ pub(super) fn read(
 ) -> Result<Box<ToolExecutionResult>, ReadError> {
     match format {
         Format::Image => image_read(reference, name, bytes, request, limit),
-        Format::Pdf => pdf(
-            reference,
-            request,
-            &IsolatedInput::new(bytes)?,
-            bytes.len() as u64,
-            limit,
-        ),
+        Format::Pdf => super::pdf::read(reference, request, bytes.to_vec(), bytes.len() as u64, limit),
         Format::Audio | Format::Video => av(
             reference,
             format,
@@ -70,9 +110,8 @@ pub(super) fn read_local(
         file,
         size,
     } = source;
-    let input = IsolatedInput::from_file(file, format)?;
+    let input = IsolatedInput::from_file(file)?;
     match format {
-        Format::Pdf => pdf(reference, request, &input, size, limit),
         Format::Video | Format::Audio => av(
             reference,
             format,
@@ -82,7 +121,7 @@ pub(super) fn read_local(
             size,
             limit,
         ),
-        _ => unreachable!("local seekable decoders are PDF/audio/video"),
+        _ => unreachable!("local seekable decoders are audio/video"),
     }
 }
 
@@ -136,7 +175,7 @@ fn image_read(
                 reference,
                 "metadata",
                 json!({"kind":"image","name":name,"media_type":mime,"width":width,"height":height,
-                "size_bytes":bytes.len(),"available_views":["metadata","image","ocr","bytes"]}),
+                "size_bytes":bytes.len(),"available_views":image_available_views()}),
                 None,
             ))
         }
@@ -151,6 +190,9 @@ fn image_read(
                 return Err(
                     "READ_INVALID_SELECTION: original and crop are mutually exclusive".into(),
                 );
+            }
+            if request.view == ReadView::Ocr {
+                ensure_ocr_available()?;
             }
             if request.view != ReadView::Ocr
                 && selector.crop.is_none()
@@ -210,138 +252,20 @@ fn image_read(
                 vec![attach("image-preview.png".into(), "image/png", png)],
             )
         }
-        _ => Err("READ_UNSUPPORTED_VIEW: images support metadata, image, OCR and bytes".into()),
+        _ => Err(
+            "READ_UNSUPPORTED_VIEW: images support metadata, image and bytes (plus OCR where installed)"
+                .into(),
+        ),
     }
 }
 
-fn pdf(
-    reference: &ResourceRef,
-    request: &ReadRequest,
-    input: &IsolatedInput,
-    size: u64,
-    limit: usize,
-) -> Result<Box<ToolExecutionResult>, ReadError> {
-    let select = &request.select;
-    if request.view == ReadView::Metadata {
-        select.only(&[])?;
-        let info = input.command("pdfinfo", &["input"], PROBE_BYTES)?.stdout;
-        let info = String::from_utf8(info)?;
-        let pages = info
-            .lines()
-            .find_map(|line| line.strip_prefix("Pages:")?.trim().parse::<u32>().ok())
-            .ok_or("READ_DECODE_FAILED: PDF page count was unavailable")?;
-        return result(observation(
-            reference,
-            "metadata",
-            json!({"kind":"pdf","pages":pages,"size_bytes":size,
-            "available_views":["metadata","text","image","ocr","bytes"]}),
-            None,
-        ));
-    }
-    let page = select.page.unwrap_or(1);
-    let index = page.to_string();
-    match request.view {
-        ReadView::Auto | ReadView::Text => {
-            select.only(&["page", "offset", "limit"])?;
-            let extracted = input
-                .command(
-                    "pdftotext",
-                    &[
-                        "-f", &index, "-l", &index, "-layout", "-enc", "UTF-8", "input", "-",
-                    ],
-                    TEXT_BUDGET,
-                )?
-                .stdout;
-            let text = std::str::from_utf8(&extracted)?.trim();
-            let offset = select.offset.unwrap_or(0);
-            let (body, end, whole) = window(text, offset, select.limit(8000, 12000))?;
-            let next = if !whole {
-                Some(continuation(
-                    reference,
-                    "text",
-                    json!({"page":page,"offset":end,"limit":select.limit(8000,12000)}),
-                ))
-            } else {
-                // pdfinfo reads the page tree, not the text or rendered pixels.
-                let info = input.command("pdfinfo", &["input"], PROBE_BYTES)?.stdout;
-                std::str::from_utf8(&info)?
-                    .lines()
-                    .find_map(|line| line.strip_prefix("Pages:")?.trim().parse::<u32>().ok())
-                    .filter(|total| page < *total)
-                    .map(|_| {
-                        continuation(
-                            reference,
-                            "text",
-                            json!({"page":page+1,"limit":select.limit(8000,12000)}),
-                        )
-                    })
-            };
-            result(observation(
-                reference,
-                "text",
-                json!({"page":page,"text":body,"offset":offset,"end":end,
-                "status":if text.is_empty() {"no_text_layer_try_image_or_ocr"} else {"extracted"}}),
-                next,
-            ))
-        }
-        ReadView::Image | ReadView::Ocr => {
-            select.only(if request.view == ReadView::Ocr {
-                &["page", "language", "offset", "limit"]
-            } else {
-                &["page"]
-            })?;
-            let cap = if request.view == ReadView::Ocr {
-                OUTPUT_MEDIA_BUDGET
-            } else {
-                limit
-            };
-            let pixels = input
-                .command(
-                    "pdftoppm",
-                    &[
-                        "-f",
-                        &index,
-                        "-l",
-                        &index,
-                        "-scale-to",
-                        "1536",
-                        "-singlefile",
-                        "-png",
-                        "input",
-                    ],
-                    cap,
-                )?
-                .stdout;
-            let (width, height) = image_dimensions(&pixels)?;
-            if request.view == ReadView::Ocr {
-                return ocr(
-                    reference,
-                    &pixels,
-                    select,
-                    json!({"page":page,"derived":true}),
-                );
-            }
-            with_media(
-                observation(
-                    reference,
-                    "image",
-                    json!({"page":page,"width":width,"height":height,
-                "derived_from":"pdf_render","media_type":"image/png"}),
-                    None,
-                ),
-                vec![attach(format!("page-{page}.png"), "image/png", pixels)],
-            )
-        }
-        _ => Err("READ_UNSUPPORTED_VIEW: PDF supports metadata, text, image and OCR".into()),
-    }
-}
-
-fn ocr(
+pub(super) fn ocr(
     reference: &ResourceRef,
     png: &[u8],
     select: &ReadSelection,
     location: Value,
 ) -> Result<Box<ToolExecutionResult>, ReadError> {
+    ensure_ocr_available()?;
     let input = IsolatedInput::new(png)?;
     let language = select.language.as_deref().unwrap_or("eng");
     let text = input
@@ -854,9 +778,7 @@ impl IsolatedInput {
             file: None,
         })
     }
-    fn from_file(file: &File, format: Format) -> Result<Self, ReadError> {
-        #[cfg(not(target_os = "macos"))]
-        let _ = format;
+    fn from_file(file: &File) -> Result<Self, ReadError> {
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = file;
@@ -868,10 +790,6 @@ impl IsolatedInput {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let directory = tempfile::Builder::new().prefix("morphz-read-").tempdir()?;
-            #[cfg(target_os = "macos")]
-            if format == Format::Pdf {
-                std::os::unix::fs::symlink("/dev/fd/0", directory.path().join("input"))?;
-            }
             #[cfg(target_os = "linux")]
             std::os::unix::fs::symlink("/proc/self/fd/0", directory.path().join("input"))?;
             Ok(Self {
@@ -1159,7 +1077,7 @@ mod tests {
             wav.resize(44 + 1600, 0);
             let mut file = tempfile::tempfile()?;
             std::io::Write::write_all(&mut file, &wav)?;
-            let input = IsolatedInput::from_file(&file, Format::Audio)?;
+            let input = IsolatedInput::from_file(&file)?;
             assert!(!input.directory.path().join("input").is_symlink());
             assert_eq!(input.av_source(), ("fd", "fd:"));
             assert_eq!(IsolatedInput::new(&wav)?.av_source(), ("file", "input"));

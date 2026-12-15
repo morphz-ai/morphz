@@ -88,6 +88,12 @@ impl Decoders {
         matches!(detected, Format::Text | Format::Unknown) && self.0.contains_key(&extension(name))
     }
 
+    pub(in crate::tool) fn supports_view(&self, view: ReadView) -> bool {
+        self.0
+            .values()
+            .any(|decoder| decoder.views().contains(&view))
+    }
+
     pub(super) fn read(
         &self,
         reference: &ResourceRef,

@@ -315,8 +315,15 @@ export function summarizeToolCall(name: string, rawArguments: string, t: TFuncti
   const lines = range ? t('toolCall.lines', { range }) : ''
 
   switch (name) {
-    case 'read':
-      return { title: t('toolCall.read'), target: `${path || t('toolCall.unspecifiedFile')}${lines ? ` · ${lines}` : ''}`, detail: name }
+    case 'read': {
+      const refValue = argumentsValue.ref
+      const refId =
+        refValue && typeof refValue === 'object' && !Array.isArray(refValue)
+          ? stringField(refValue as Record<string, unknown>, 'id')
+          : ''
+      const readTarget = path || stringField(argumentsValue, 'url', 'uri') || refId
+      return { title: t('toolCall.read'), target: `${readTarget || t('toolCall.unspecifiedFile')}${lines ? ` · ${lines}` : ''}`, detail: name }
+    }
     case 'write':
       return { title: t('toolCall.write'), target: path || t('toolCall.unspecifiedFile'), detail: name }
     case 'edit':

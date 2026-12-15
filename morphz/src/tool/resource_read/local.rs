@@ -546,7 +546,7 @@ fn regular(
             reference,
             "metadata",
             json!({"kind":"image","name":name,"media_type":mime,
-            "width":width,"height":height,"size_bytes":size,"available_views":["image","ocr","bytes"]}),
+            "width":width,"height":height,"size_bytes":size,"available_views":super::media::image_available_views()}),
             None,
         ));
     }
@@ -589,7 +589,23 @@ fn regular(
                 .then(|| continuation(reference, "text", json!({"byte_offset":end,"limit":limit}))),
         ));
     }
-    if matches!(kind, Format::Pdf | Format::Video | Format::Audio) {
+    if kind == Format::Pdf {
+        if size > super::pdf::LOCAL_PDF_INPUT_BUDGET as u64 {
+            return Err("READ_INPUT_LIMIT: native PDF reader has a 64 MiB source limit; use bytes view for larger files".into());
+        }
+        let bytes = read_span(file, 0, super::pdf::LOCAL_PDF_INPUT_BUDGET + 1)?;
+        if bytes.len() > super::pdf::LOCAL_PDF_INPUT_BUDGET {
+            return Err("READ_INPUT_LIMIT: native PDF reader has a 64 MiB source limit; use bytes view for larger files".into());
+        }
+        return super::pdf::read(
+            reference,
+            request,
+            bytes,
+            size,
+            max_attachment.min(OUTPUT_MEDIA_BUDGET),
+        );
+    }
+    if matches!(kind, Format::Video | Format::Audio) {
         if size > 2 * 1024 * 1024 * 1024 {
             return Err("READ_INPUT_LIMIT: seekable native document/media readers have a 2 GiB source limit".into());
         }

@@ -379,7 +379,6 @@ async fn supported_encodings_deliver_the_same_chinese_body() {
 }
 
 #[tokio::test]
-#[ignore = "requires locally installed, isolated Poppler utilities"]
 async fn direct_pdf_url_reuses_the_page_decoder_and_pins_remote_bytes() {
     let server = TestServer::spawn().await;
     let tool = server.tool();
@@ -541,6 +540,59 @@ fn arguments_select_the_backend_without_mixing_file_or_web_fields() {
         r#"{"path":"main.rs","cursor":"not-a-cursor","offset":1}"#,
     ] {
         assert!(tool.execution_routing_for_arguments(raw).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn uri_alias_routes_public_urls_and_attachment_uris_without_weakening_validation() {
+    let tool = ReadFileTool::default();
+    let public_uri = format!(r#"{{"uri":"{ORIGIN}/docs"}}"#);
+    assert_eq!(
+        tool.execution_routing_for_arguments(&public_uri).unwrap(),
+        ToolExecutionRouting::PublicWebRead
+    );
+    assert!(web_args(&public_uri).unwrap().is_some());
+    assert!(crate::tool::parse_file_read_args(&public_uri).is_none());
+
+    for attachment_call in [
+        r#"{"uri":"morphz://attachment/event/aid","view":"image","select":{"crop":[770,380,410,260]}}"#,
+        r#"{"url":"morphz://attachment/event/aid","view":"image"}"#,
+    ] {
+        assert_eq!(
+            tool.execution_routing_for_arguments(attachment_call)
+                .unwrap(),
+            ToolExecutionRouting::ResourceHost,
+            "{attachment_call}"
+        );
+        assert!(
+            tool.approval_requirement(attachment_call)
+                .unwrap()
+                .is_none(),
+            "{attachment_call}"
+        );
+        assert!(web_args(attachment_call).unwrap().is_none());
+        let parsed = crate::tool::parse_file_read_args(attachment_call).unwrap();
+        assert_eq!(parsed.path, "morphz://attachment/event/aid");
+    }
+
+    for invalid in [
+        r#"{"uri":"http://localhost/"}"#,
+        r#"{"uri":"file:///public/readme.txt"}"#,
+        r#"{"uri":"https://username:password@example.com/"}"#,
+        r#"{"uri":"morphz://attachment/../secret"}"#,
+        r#"{"uri":"main.rs"}"#,
+        r#"{"uri":"https://example.com/","url":"https://example.com/"}"#,
+        r#"{"uri":"morphz://attachment/event/aid","path":"main.rs"}"#,
+        r#"{"uri":"morphz://attachment/event/aid","ref":{"source":"attachment","id":"morphz://attachment/event/aid"}}"#,
+        r#"{"uri":"morphz://attachment/event/aid","headers":{"Cookie":"secret"}}"#,
+        r#"{"uri":"morphz://attachment/event/aid","start_line":2}"#,
+    ] {
+        assert!(
+            tool.execution_routing_for_arguments(invalid).is_err(),
+            "{invalid}"
+        );
+        assert!(tool.approval_requirement(invalid).is_err(), "{invalid}");
+        assert!(crate::tool::parse_file_read_args(invalid).is_none(), "{invalid}");
     }
 }
 

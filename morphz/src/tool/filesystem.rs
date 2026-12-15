@@ -453,6 +453,55 @@ impl Tool for ReadFileTool {
     }
 
     fn definition(&self) -> ToolDefinition {
+        let has_ocr = super::resource_read::ocr_available()
+            || self
+                .local
+                .decoders
+                .supports_view(super::resource_read::ReadView::Ocr);
+        let mut views = vec![
+            "auto",
+            "metadata",
+            "text",
+            "image",
+        ];
+        if has_ocr {
+            views.push("ocr");
+        }
+        views.extend([
+            "frames",
+            "clip",
+            "transcript",
+            "rows",
+            "entries",
+            "json",
+            "bytes",
+        ]);
+        let mut select_properties = serde_json::Map::from_iter([
+            ("page".into(), serde_json::json!({"type":"integer","minimum":1})),
+            ("offset".into(), serde_json::json!({"type":"integer","minimum":0})),
+            ("byte_offset".into(), serde_json::json!({"type":"integer","minimum":0})),
+            ("limit".into(), serde_json::json!({"type":"integer","minimum":1,"maximum":12000})),
+            ("at_ms".into(), serde_json::json!({"type":"integer","minimum":0})),
+            ("start_ms".into(), serde_json::json!({"type":"integer","minimum":0})),
+            ("end_ms".into(), serde_json::json!({"type":"integer","minimum":1})),
+            ("max_frames".into(), serde_json::json!({"type":"integer","minimum":1,"maximum":6})),
+            ("track".into(), serde_json::json!({"type":"integer","minimum":0})),
+            ("columns".into(), serde_json::json!({"type":"array","items":{"type":"integer"},"minItems":2,"maxItems":2})),
+            ("query".into(), serde_json::json!({"type":"string","maxLength":500,"description":"Filter registered table rows"})),
+            ("sort".into(), serde_json::json!({"type":"object","properties":{"column_id":{"type":"string"},"descending":{"type":"boolean"}},"required":["column_id","descending"],"additionalProperties":false})),
+            ("sheet".into(), serde_json::json!({"type":"string"})),
+            ("entry".into(), serde_json::json!({"type":"string"})),
+            ("pointer".into(), serde_json::json!({"type":"string"})),
+            ("heading".into(), serde_json::json!({"type":"string","description":"Exact visible heading for public HTML"})),
+            ("crop".into(), serde_json::json!({"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4,"description":"Image crop [x,y,width,height] in pixels"})),
+            ("original".into(), serde_json::json!({"type":"boolean","description":"Return the original image within the byte budget"})),
+        ]);
+        if has_ocr {
+            select_properties.insert(
+                "language".into(),
+                serde_json::json!({"type":"string","description":"Installed OCR language, default eng"}),
+            );
+        }
         let params_json = serde_json::json!({
             "type": "object",
             "properties": {
@@ -461,7 +510,7 @@ impl Tool for ReadFileTool {
                 "url": {
                     "type": "string",
                     "maxLength": super::web_read::MAX_URL_BYTES,
-                    "description": "Public HTTP(S) URL; no credentials, login or target selector"
+                    "description": "Public HTTP(S) URL or Runtime attachment URI; no credentials, login or target selector"
                 },
                 "cursor": {
                     "type": "string",
@@ -477,28 +526,10 @@ impl Tool for ReadFileTool {
                     },
                     "required": ["source", "id"]
                 },
-                "view": { "type":"string", "enum":["auto","metadata","text","image","ocr","frames","clip","transcript","rows","entries","json","bytes"] },
+                "view": { "type":"string", "enum": views },
                 "select": {
                     "type":"object", "description":"Only selectors appropriate to the chosen view; follow the exact next request. Pages and columns are 1-based, offsets and milliseconds 0-based; intervals end-exclusive.",
-                    "properties": {
-                        "page":{"type":"integer","minimum":1},
-                        "offset":{"type":"integer","minimum":0},
-                        "byte_offset":{"type":"integer","minimum":0},
-                        "limit":{"type":"integer","minimum":1,"maximum":12000},
-                        "at_ms":{"type":"integer","minimum":0},
-                        "start_ms":{"type":"integer","minimum":0},
-                        "end_ms":{"type":"integer","minimum":1},
-                        "max_frames":{"type":"integer","minimum":1,"maximum":6},
-                        "track":{"type":"integer","minimum":0},
-                        "columns":{"type":"array","items":{"type":"integer"},"minItems":2,"maxItems":2},
-                        "query":{"type":"string","maxLength":500,"description":"Filter registered table rows"},
-                        "sort":{"type":"object","properties":{"column_id":{"type":"string"},"descending":{"type":"boolean"}},"required":["column_id","descending"],"additionalProperties":false},
-                        "sheet":{"type":"string"},"entry":{"type":"string"},"pointer":{"type":"string"},
-                        "heading":{"type":"string","description":"Exact visible heading for public HTML"},
-                        "crop":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4,"description":"Image crop [x,y,width,height] in pixels"},
-                        "language":{"type":"string","description":"Installed OCR language, default eng"},
-                        "original":{"type":"boolean","description":"Return the original image within the byte budget"}
-                    }
+                    "properties": select_properties
                 },
                 "offset": {
                     "type": "integer",

@@ -129,6 +129,18 @@ test('tool summaries expose the physical target without rendering raw argument b
     { title: 'Read file', target: 'src/runtime.rs · lines 20–40', detail: 'read' },
   )
   assert.deepEqual(
+    summarizeToolCall('read', JSON.stringify({ uri: 'morphz://attachment/event/aid', view: 'image' }), t),
+    { title: 'Read file', target: 'morphz://attachment/event/aid', detail: 'read' },
+  )
+  assert.deepEqual(
+    summarizeToolCall('read', JSON.stringify({ url: 'https://example.com/docs' }), t),
+    { title: 'Read file', target: 'https://example.com/docs', detail: 'read' },
+  )
+  assert.deepEqual(
+    summarizeToolCall('read', JSON.stringify({ ref: { source: 'attachment', id: 'morphz://attachment/event/aid' } }), t),
+    { title: 'Read file', target: 'morphz://attachment/event/aid', detail: 'read' },
+  )
+  assert.deepEqual(
     summarizeToolCall('exec', JSON.stringify({ command: 'cargo test -p morphz' }), t),
     { title: 'Run command', target: 'cargo test -p morphz', detail: 'exec' },
   )
