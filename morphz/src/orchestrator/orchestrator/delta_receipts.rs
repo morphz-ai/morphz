@@ -10,6 +10,7 @@ use crate::response_annotations::{
 pub(super) struct Sources {
     by_ref: HashMap<String, Option<Call>>,
     explained: bool,
+    read_explained: bool,
 }
 
 struct Call {
@@ -79,6 +80,7 @@ impl Sources {
         if !self.observe(delta, tree) || reference_result(tree, delta.source_sequence).is_none() {
             return false;
         }
+        super::delta_read::project(tree, &mut self.read_explained);
         if !self.explained {
             let SExpr::List(fields) = tree else {
                 unreachable!()

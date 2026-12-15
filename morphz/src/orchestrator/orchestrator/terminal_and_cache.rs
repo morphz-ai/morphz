@@ -8,6 +8,9 @@ pub(super) use delta_mind::MindAdditions;
 mod delta_refresh;
 pub(super) use delta_refresh::{seed_turn_permissions, LateInbox};
 
+#[path = "delta_read.rs"]
+mod delta_read;
+
 #[path = "delta_receipts.rs"]
 mod delta_receipts;
 
