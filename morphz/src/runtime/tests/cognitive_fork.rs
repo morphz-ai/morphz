@@ -159,7 +159,12 @@ fn args(s: &str, e: bool, f: bool, task: &str) -> Value {
 async fn wait(rt: &MorphzRuntime, id: &str, status: DelegationStatus) -> Result<(), RuntimeError> {
     let row = tokio::time::timeout(std::time::Duration::from_secs(12), async {
         loop {
-            let r = rt.get_delegation(id).await.unwrap().unwrap();
+            let Some(r) = rt.get_delegation(id).await.unwrap() else {
+                // Legacy detached requests return before the bus consumer
+                // creates its durable delegation. The outer timeout remains.
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                continue;
+            };
             if !matches!(
                 r.status,
                 DelegationStatus::Queued | DelegationStatus::Running
@@ -1359,34 +1364,54 @@ async fn scaling(
     }
     for round in 0..3 {
         core_samples(rt, pg, "idle", round, 80).await?;
-        let task = |worker: usize| {
-            let runtime = rt.clone();
-            let snapshot_id = snap.snapshot_id.clone();
-            tokio::spawn(async move {
-                let rt = &runtime;
-                for i in 0..4 {
-                    let mut spec = args(&snapshot_id, false, true, "concurrent");
-                    spec["execution"] = json!({"profile":"normal"});
-                    let result: Value = serde_json::from_str(
-                        &send(rt, &format!("parallel-{round}-{worker}-{i}"), spec).await?,
-                    )?;
-                    wait(
-                        rt,
-                        result["delegation_id"].as_str().unwrap(),
-                        DelegationStatus::Completed,
-                    )
-                    .await?;
-                }
-                Ok::<_, RuntimeError>(())
-            })
-        };
-        let (core, first, second) =
-            tokio::join!(core_samples(rt, pg, "busy", round, 80), task(0), task(1));
-        core?;
-        first??;
-        second??;
+        // Compare ordinary delegate in the same database, with the same
+        // model stub and count. Reverse order to expose warm-up effects.
+        for label in if round % 2 == 0 {
+            ["busy", "legacy"]
+        } else {
+            ["legacy", "busy"]
+        } {
+            let simultaneous = Arc::new(tokio::sync::Barrier::new(2));
+            let task = |worker: usize| {
+                let barrier = simultaneous.clone();
+                let runtime = rt.clone();
+                let snapshot_id = snap.snapshot_id.clone();
+                tokio::spawn(async move {
+                    let rt = &runtime;
+                    barrier.wait().await;
+                    let mut issued = std::collections::HashSet::new();
+                    for i in 0..4 {
+                        let mut spec = args(&snapshot_id, false, true, "concurrent");
+                        spec["execution"] = json!({"profile":"normal"});
+                        if label == "legacy" {
+                            spec = json!({"task":"concurrent","success_when":"SECRET_JUDGE","mode":"detached","context_scope":"mind_only"});
+                        }
+                        let result: Value = serde_json::from_str(
+                            &send(rt, &format!("parallel-{round}-{worker}-{i}"), spec).await?,
+                        )?;
+                        assert!(
+                            issued.insert(result["delegation_id"].as_str().unwrap().to_string())
+                        );
+                        wait(
+                            rt,
+                            result["delegation_id"].as_str().unwrap(),
+                            DelegationStatus::Completed,
+                        )
+                        .await?;
+                    }
+                    Ok::<_, RuntimeError>(issued)
+                })
+            };
+            let (core, first, second) =
+                tokio::join!(core_samples(rt, pg, label, round, 80), task(0), task(1));
+            core?;
+            let one = first??;
+            let two = second??;
+            assert!(one.is_disjoint(&two));
+        }
         core_samples(rt, pg, "idle_after", round, 80).await?;
     }
+    v.test_bytes().await?;
     for s in warmups {
         a.release_snapshot_as_principal(&rt.identity().principal_id, &s.snapshot_id)
             .await?;
