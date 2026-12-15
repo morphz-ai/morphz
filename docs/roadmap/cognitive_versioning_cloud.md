@@ -1,4 +1,4 @@
-# 认知版本管理：云端接入与官网演示提案
+# 认知版本管理（Cognitive Versioning）：云端接入与官网演示提案
 
 > 2026-12-15 · 产品提案，非上线说明。依据本地 Runtime `e010c9d4`、[机制总览](../morphz_cognitive_versioning.md)和[当前存储与接口契约](../architecture/cognitive_versions.md)。这里的交互名称、云端操作和发布顺序均为建议。
 

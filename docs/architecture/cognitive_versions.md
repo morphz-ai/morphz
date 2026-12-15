@@ -1,4 +1,4 @@
-# Runtime 认知版本、回退与分叉：使用和存储契约
+# Runtime 认知版本管理（Cognitive Versioning）：使用和存储契约
 
 > 初次了解请读[认知版本管理总览](../morphz_cognitive_versioning.md)。这里记录 Runtime 接口、启用成本和回归证据。新版分叉已于 `e010c9d4` 合入本地 `main`，默认关闭。[云端产品方案](../roadmap/cognitive_versioning_cloud.md)另列，不是当前 HTTP 接口。
 

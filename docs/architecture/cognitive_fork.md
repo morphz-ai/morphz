@@ -1,8 +1,10 @@
 # Morphz Runtime 认知分叉设计（Cognitive Fork）
 
+认知分叉是[认知版本管理（Cognitive Versioning）](../morphz_cognitive_versioning.md)中从同一快照派生多个分身的能力。
+
 > 2026-12-14 · 设计与验收契约 · 原行为基线 `906186e0`
 >
-> 当前实现：新版已于 `e010c9d4` 合入本地 `main`。先读[认知版本管理总览](../morphz_cognitive_versioning.md)，接口和支持范围以[Runtime 使用和存储契约](cognitive_versions.md)为准。本文保留完整设计目标，独立编程工作区和旧委托存储迁移尚未开放。`570fb398` 已撤出，[旧版复验记录](cognitive_fork_validation.md)和[存储重设计评审稿](cognitive_fork_storage_review.md)不描述当前实现。
+> 当前实现：新版已于 `e010c9d4` 合入本地 `main`。接口和支持范围以[Runtime 使用和存储契约](cognitive_versions.md)为准。本文保留完整设计目标，独立编程工作区和旧委托存储迁移尚未开放。`570fb398` 已撤出，[旧版复验记录](cognitive_fork_validation.md)和[存储重设计评审稿](cognitive_fork_storage_review.md)不描述当前实现。
 
 阅读路径：使用示例与选择规则见 §3–4，存储和查询见 §5–6，执行与恢复见 §7–8，验收和分阶段交付见 §9–10。
 
