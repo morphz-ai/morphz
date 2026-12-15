@@ -1364,30 +1364,40 @@ async fn scaling(
     }
     for round in 0..3 {
         core_samples(rt, pg, "idle", round, 80).await?;
+        // Keep both the open-loop stress case and an equal-work comparison.
+        // Each gated batch overlaps exactly 20 core cycles and two delegates.
         // Compare ordinary delegate in the same database, with the same
         // model stub and count. Reverse order to expose warm-up effects.
         for label in if round % 2 == 0 {
-            ["busy", "legacy"]
+            ["busy", "legacy", "paired_fork", "paired_legacy"]
         } else {
-            ["legacy", "busy"]
+            ["legacy", "busy", "paired_legacy", "paired_fork"]
         } {
-            let simultaneous = Arc::new(tokio::sync::Barrier::new(2));
+            let paired = label.starts_with("paired");
+            let simultaneous = Arc::new(tokio::sync::Barrier::new(if paired { 3 } else { 2 }));
+            let started = std::time::Instant::now();
             let task = |worker: usize| {
                 let barrier = simultaneous.clone();
                 let runtime = rt.clone();
                 let snapshot_id = snap.snapshot_id.clone();
                 tokio::spawn(async move {
                     let rt = &runtime;
-                    barrier.wait().await;
+                    if !paired {
+                        barrier.wait().await;
+                    }
                     let mut issued = std::collections::HashSet::new();
                     for i in 0..4 {
                         let mut spec = args(&snapshot_id, false, true, "concurrent");
                         spec["execution"] = json!({"profile":"normal"});
-                        if label == "legacy" {
+                        if paired {
+                            barrier.wait().await;
+                        }
+                        if label.ends_with("legacy") {
                             spec = json!({"task":"concurrent","success_when":"SECRET_JUDGE","mode":"detached","context_scope":"mind_only"});
                         }
                         let result: Value = serde_json::from_str(
-                            &send(rt, &format!("parallel-{round}-{worker}-{i}"), spec).await?,
+                            &send(rt, &format!("parallel-{label}-{round}-{worker}-{i}"), spec)
+                                .await?,
                         )?;
                         assert!(
                             issued.insert(result["delegation_id"].as_str().unwrap().to_string())
@@ -1402,12 +1412,21 @@ async fn scaling(
                     Ok::<_, RuntimeError>(issued)
                 })
             };
+            let gate = paired.then_some(simultaneous.clone());
             let (core, first, second) =
-                tokio::join!(core_samples(rt, pg, label, round, 80), task(0), task(1));
+                tokio::time::timeout(std::time::Duration::from_secs(45), async {
+                    tokio::join!(
+                        measure_core(rt, pg, label, round, 80, gate),
+                        task(0),
+                        task(1)
+                    )
+                })
+                .await?;
             core?;
             let one = first??;
             let two = second??;
             assert!(one.is_disjoint(&two));
+            eprintln!("fork_scaling pg={pg} finished={label} round={round} cycles=80 delegated=8 elapsed_us={}",started.elapsed().as_micros());
         }
         core_samples(rt, pg, "idle_after", round, 80).await?;
     }
@@ -1453,6 +1472,16 @@ async fn core_samples(
     round: usize,
     samples: usize,
 ) -> Result<(), RuntimeError> {
+    measure_core(rt, pg, label, round, samples, None).await
+}
+async fn measure_core(
+    rt: &MorphzRuntime,
+    pg: bool,
+    label: &str,
+    round: usize,
+    samples: usize,
+    gate: Option<Arc<tokio::sync::Barrier>>,
+) -> Result<(), RuntimeError> {
     let mut heads = Vec::new();
     let mut loads = Vec::new();
     let mut commits = Vec::new();
@@ -1464,7 +1493,14 @@ async fn core_samples(
         .await?
         .unwrap()
         .revision;
-    for _ in 0..samples {
+    let mut cycles = Vec::new();
+    for i in 0..samples {
+        if let Some(sync) = &gate {
+            if i % 20 == 0 {
+                sync.wait().await;
+            }
+        }
+        let cycle = std::time::Instant::now();
         let t = std::time::Instant::now();
         let h = rt
             .inner
@@ -1488,6 +1524,7 @@ async fn core_samples(
         let t = std::time::Instant::now();
         let done=rt.apply_context_transaction("core-load","core-probe",&format!("(context-tx (base-version {revision}) (reason probe) (revise probe (fact sample{revision})))")).await?;
         commits.push(t.elapsed().as_micros());
+        cycles.push(cycle.elapsed().as_micros());
         revision += 1;
         assert_eq!(done.after_version, revision);
     }
@@ -1496,6 +1533,7 @@ async fn core_samples(
         ("load", loads),
         ("view", views),
         ("commit", commits),
+        ("cycle", cycles),
     ] {
         samples.sort_unstable();
         let n = samples.len();
