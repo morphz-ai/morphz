@@ -2554,8 +2554,12 @@ impl Orchestrator {
             return Ok(DeltaLookup::Start(DeltaReason::ObservationChanged));
         }
 
-        // One final current-state block for *every* continuation, including
-        // a tool step under the same root, whether annotations are on or off.
+        // Preserve a full logical step for recovery, even when the model
+        // only receives a tool observation. A previous warning can belong
+        // to a step rather than the seed itself.
+        if req.split_state && matches!(req.pressure_level, "normal" | "notice") {
+            acknowledge_pressure_recovery(&mut forms, &deltas[..persisted_delta_count]);
+        }
         let anchor_sequence = req
             .context_observations
             .iter()

@@ -374,6 +374,17 @@ pub(in crate::provider) fn build_openai_responses_request(
                             })
                         }),
                 );
+            } else if prompt_cache_wire_mode == PromptCacheWireMode::ImplicitContentBoundaries
+                && message.name.as_deref() == Some(crate::llm::MODEL_APPEND_DELTA_NAME)
+            {
+                // Keep the exact input_text shape of the original seed. No
+                // previous item, including the last, grows on continuation.
+                for part in segmented.parts {
+                    input.push(json!({
+                        "role": message.role,
+                        "content": [{"type":"input_text","text":part.text}]
+                    }));
+                }
             } else if prompt_cache_wire_mode == PromptCacheWireMode::ImplicitContentBoundaries {
                 // A mutable last block in a growing User item can prevent
                 // reuse of the entire item. Keep the closed, append-only

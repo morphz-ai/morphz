@@ -1769,9 +1769,7 @@ async fn check_physical_batch(delta: bool) {
             );
             for state in [&second, &third] {
                 let last = crate::sexpr::parse(state.parts.last().unwrap().text.trim()).unwrap();
-                assert!(last
-                    .get_path(&["kernel", "context-pressure", "estimated-tokens"])
-                    .is_some());
+                assert!(last.get_path(&["kernel", "context-pressure"]).is_none());
                 assert!(last
                     .get_path(&["evaluation-environment", "session-io-return"])
                     .is_some());

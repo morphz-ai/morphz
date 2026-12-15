@@ -175,9 +175,27 @@ fn strip_only_derived_metadata_not_embedded_data() {
     assert!(text.contains("(recall-count-total 3)"));
 }
 
-/// Diagnostics stay in ContextView. Preserve dates, signal causality, accuracy,
-/// headroom, authority and deadlines used to decide what to do next.
+/// Admission, calibration and accounting still use the unprojected ContextView.
+/// Normal and notice require the same action. Keep alert details and fail
+/// visible on a new or malformed level. Only inspect the direct kernel field.
 pub(super) fn omit_diagnostics(view: &mut SExpr) {
+    if let Some(SExpr::List(kernel)) = view.get_path_mut(&["kernel"]) {
+        if let Some(i) = crate::sexpr::find_sub_idx_in_list(kernel, "context-pressure") {
+            // The configured window is useful even in a quiet session.
+            // It must not disappear or be mistaken for current usage.
+            let capacity = kernel[i].get_path(&["hard-limit"]).cloned();
+            if matches!(kernel[i].get_path(&["level"]), Some(SExpr::Atom(l)) if matches!(l.as_str(), "normal" | "notice"))
+            {
+                kernel.remove(i);
+            }
+            if let Some(limit) = capacity {
+                kernel.push(SExpr::List(vec![
+                    SExpr::Atom("context-window".into()),
+                    SExpr::List(vec![SExpr::Atom("hard-limit".into()), limit]),
+                ]));
+            }
+        }
+    }
     for (group, hidden) in [
         (
             "context-pressure",
@@ -192,8 +210,40 @@ pub(super) fn omit_diagnostics(view: &mut SExpr) {
 }
 
 #[test]
+fn pressure_is_silent_until_actionable_and_does_not_edit_observations() {
+    for (level, visible) in [
+        ("normal", false),
+        ("notice", false),
+        ("warning", true),
+        ("critical", true),
+        ("unrecognized", true),
+    ] {
+        let mut view = parse(&format!("(context (kernel (context-pressure (level {level}) (hard-limit 262144) (estimated-tokens 700)) (wake (cause tool-output))) (mind (frame (body (context-pressure (level normal))))) (evaluation-environment (local-time (current today))))")).unwrap();
+        let original = view.clone();
+        omit_diagnostics(&mut view);
+        assert_eq!(
+            view.get_path(&["kernel", "context-pressure"]).is_some(),
+            visible
+        );
+        assert_eq!(
+            view.get_path(&["kernel", "context-window", "hard-limit"]),
+            original.get_path(&["kernel", "context-pressure", "hard-limit"])
+        );
+        assert_eq!(
+            view.get_path(&["kernel", "context-pressure", "estimated-tokens"])
+                .is_some(),
+            visible
+        );
+        for key in ["mind", "evaluation-environment"] {
+            assert_eq!(view.get_path(&[key]), original.get_path(&[key]));
+        }
+        assert!(view.get_path(&["kernel", "wake"]).is_some());
+    }
+}
+
+#[test]
 fn dates_and_pressure_actions_survive_reduction() {
     let mut view=parse("(context (kernel (context-pressure (token-model m) (token-source s) (token-scope detailed) (token-accuracy exact) (level warning) (hard-limit 24000)) (cognitive-clock (tick 41) (last-advanced-by b)) (wake (due 10:00))) (evaluation-environment (local-time (current today) (time-zone local))))").unwrap();
     omit_diagnostics(&mut view);
-    assert_eq!(view.to_string(),"(context (kernel (context-pressure (token-accuracy exact) (level warning) (hard-limit 24000)) (cognitive-clock (tick 41)) (wake (due 10:00))) (evaluation-environment (local-time (current today) (time-zone local))))");
+    assert_eq!(view.to_string(),"(context (kernel (context-pressure (token-accuracy exact) (level warning) (hard-limit 24000)) (cognitive-clock (tick 41)) (wake (due 10:00)) (context-window (hard-limit 24000))) (evaluation-environment (local-time (current today) (time-zone local))))");
 }

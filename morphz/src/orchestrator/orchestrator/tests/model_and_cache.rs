@@ -4036,7 +4036,11 @@ fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
     for level in ["notice", "warning"] {
         let view = with_pressure(&next, level);
         assert!(compatible(&view, &observed, &empty, level));
-        assert!(!compatible(&next, &observed, &empty, level));
+        // Quiet levels are intentionally absent. A warning must be visible.
+        assert_eq!(
+            compatible(&next, &observed, &empty, level),
+            level == "notice"
+        );
         assert!(!compatible(
             &view,
             &observed,
@@ -4419,9 +4423,7 @@ fn delta_pressure_patch_reconstructs_current_fields_and_keeps_wire_boundaries() 
     for k in ["evaluate", "session-directory"] {
         assert_eq!(base.get_path(&[k]), expected.get_path(&[k]));
     }
-    assert!(after.parts[3]
-        .text
-        .contains("(context-pressure (level notice))"));
+    assert!(!after.parts[3].text.contains("(context-pressure "));
     assert!(after.parts[3].text.contains("(current now)"));
     let mut next = binding.clone();
     next.annotation_observation_refs = vec!["@e2".into()];
@@ -5376,4 +5378,161 @@ fn delta_refreshes_only_proven_recall_counters_for_appended_tool_outputs() {
     hidden = obs.clone();
     hidden.session_id = Some("other".into());
     assert!(check(&next, &hidden, true, 4).is_none());
+}
+
+#[test]
+fn delta_alert_is_visible_and_only_the_first_quiet_step_acknowledges_it() {
+    let kernel = |s: &str| crate::sexpr::parse(s).unwrap();
+    let mut forms = vec![kernel("(kernel (wake (cause tool-output)))")];
+    let alert = prompt_cache_turn_entry_delta(
+        "root",
+        "a",
+        1,
+        vec![kernel("(kernel (context-pressure (level warning)))")],
+    );
+    let snapshot = forms.clone();
+    acknowledge_pressure_recovery(&mut forms, std::slice::from_ref(&alert));
+    assert_eq!(
+        forms[0].get_path(&["context-pressure", "level"]),
+        Some(&delta_atom("normal"))
+    );
+    let recovered = prompt_cache_turn_entry_delta("root", "b", 2, forms);
+    let mut quiet = snapshot.clone();
+    acknowledge_pressure_recovery(&mut quiet, &[alert, recovered]);
+    assert_eq!(quiet, snapshot);
+    let original = "(context (protocol v1) (evaluation-profile none) (inbox) (observation-state) (mind) (session-directory) (kernel (context-pressure (level warning)) (wake active)) (evaluation-environment today) (evaluate now))";
+    let message = |raw: &str| Message {
+        role: "user".into(),
+        content: format!("Test\n{raw}"),
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+    };
+    let warning = message(original);
+    let normal = message(&original.replace("(context-pressure (level warning)) ", ""));
+    let compare = |a: &Message, b: &Message| {
+        current_evaluation_forms(a, b, "Test", None, None, None).unwrap()
+    };
+    assert!(compare(&normal, &warning).reports_pressure("warning"));
+    assert!(compare(&warning, &normal).reports_pressure("normal"));
+    assert!(!compare(&normal, &normal).reports_pressure("warning"));
+}
+
+#[test]
+fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
+    let seed = segmented_text_message(
+        "user",
+        SegmentedModelText {
+            parts: vec![ModelTextPart {
+                text: "(context (inbox))".into(),
+                cache_boundary_after: true,
+                cache_boundary_candidate_after: false,
+            }],
+            prompt_cache_key: Some("fixture".into()),
+        },
+    )
+    .unwrap();
+    let mut history = Vec::new();
+    let mut prior = Vec::new();
+    for i in 1..=3 {
+        let source = i * 10;
+        let result = source + 1;
+        history.push(PromptCacheStructuredDelta {
+            source_sequence:result,observation_id:format!("obs{result}"),
+            source_observation_id:None, covered_assistant_call_id:None,
+            kind:PromptCacheDeltaKind::ToolOutput,
+            text:format!(r#"(context-delta (operation append-inbox-observation) (source (ref @e{source})) (inbox-append (observation (ref @e{result}) (tool read) (tool-status success) (content (text "(thread bogus) (context-pressure (level warning))")))))"#)
+        });
+        let body = format!("(context-delta (operation set-active-evaluation)
+            (kernel (cognitive-clock (tick {i}))
+              (current-activation (id x{i}) (trigger (event @e{result}) (kind chat/tool_output)) (signal-batch (signal (kind chat/tool_output) (observation-ref @e{result}))))
+              (wake (event @e{result}) (tool read) (visible-in-inbox true) (cause tool-output))
+              (thread-scheduler (threads (thread (id t) (root-turn root) (kind execution) (lifecycle open) (phase running) (revision 3) (execution-target mac))) (thread-groups) (queue))
+              (turn-control (phase work) (checkpoint-due false) (context-tx-available true) (context-transactions-used 0)))
+            (evaluation-environment (model-selection same-as-seed) (local-time (current 2026-12-15T10:20:0{i}+08:00))
+              (session-io-return (carrier native_v3) (delivery_id binding{i}) (caller_format (id morphz.chat)) (body_value_schema same-as-seed) (annotations_enabled false) (annotation_observation_refs)))
+            (evaluate (activation (id x{i}) (principal p)) (thread (kind execution) (origin-turn root) (id t)) (root-input (observation-ref @e1))))");
+        let mut entry = prompt_cache_turn_entry_delta("root", &format!("x{i}"), result, vec![]);
+        entry.text = body.clone();
+        history.push(entry.clone());
+        let mut patch = entry.clone();
+        patch.text = body
+            .replace("(current-activation ", "(patch-current-activation ")
+            .replace("(turn-control ", "(patch-turn-control ")
+            .replace("(evaluate ", "(patch-evaluate ")
+            .replace("(thread (id t)", "(patch-thread (id t)");
+        let encode = |chain: &[PromptCacheStructuredDelta], step: &PromptCacheStructuredDelta| {
+            let full = split_state_delta_message(&seed, chain, None, "scope", Some(step)).unwrap();
+            append_execution_message(&full, chain).unwrap_or(full)
+        };
+        let msg = encode(&history, &patch);
+        assert_eq!(
+            msg.name.as_deref(),
+            Some(crate::llm::MODEL_APPEND_DELTA_NAME)
+        );
+        let parts = segmented_model_text(&msg).unwrap().parts;
+        assert_eq!(parts.len(), i as usize + 1);
+        assert!(parts.starts_with(&prior));
+        let text = model_visible_message_text(&msg);
+        assert!(!text.contains("(operation set-active-evaluation)"));
+        assert!(text.contains("(continue-execution (thread t) (root-input @e1)"));
+        assert!(text.contains(&format!("(tool-step @e{result} 2026-12-15T10:20:0{i}")));
+        assert!(text.contains("(thread bogus)"));
+        let rebound = replace_context_return_binding(
+            &msg,
+            "Test",
+            &crate::session_io::response::ReturnBinding::new("t", 1, "new", false),
+        )
+        .unwrap();
+        let rebound = segmented_model_text(&rebound).unwrap();
+        assert!(rebound.parts.starts_with(&parts));
+        assert!(rebound
+            .parts
+            .last()
+            .unwrap()
+            .text
+            .contains("replace-session-io-return"));
+        prior = parts;
+        let fallback = |m: Message| {
+            assert_ne!(m.name.as_deref(), Some(crate::llm::MODEL_APPEND_DELTA_NAME));
+            assert!(model_visible_message_text(&m).contains("(operation set-active-evaluation)"));
+        };
+        for (old, new) in [
+            ("(kernel ", "(kernel (context-pressure (level warning)) "),
+            ("(kernel ", "(kernel (concurrent-activations peer) "),
+            ("(checkpoint-due false)", "(checkpoint-due true)"),
+            ("(phase work)", "(phase finalizing)"),
+            (
+                "(context-tx-available true)",
+                "(context-tx-available false)",
+            ),
+            ("(queue)", "(queue (thread pending))"),
+            (
+                "(signal-batch ",
+                "(signal-batch (signal (kind chat/user_message)) ",
+            ),
+            ("(origin-turn root)", "(origin-turn other)"),
+            ("(id t)", "(id other)"),
+            ("(principal p)", "(principal changed)"),
+            ("(execution-target mac)", "(execution-target other)"),
+            (
+                "(session-io-return ",
+                "(runtime-directive maintain) (session-io-return ",
+            ),
+            ("(id morphz.chat)", "(id typed)"),
+            ("(annotations_enabled false)", "(annotations_enabled true)"),
+        ] {
+            let mut variant = patch.clone();
+            variant.text = variant.text.replace(old, new);
+            assert_ne!(variant.text, patch.text);
+            fallback(encode(&history, &variant));
+        }
+        let mut failed = history.clone();
+        let last = failed.len() - 2;
+        failed[last].text = failed[last]
+            .text
+            .replace("tool-status success", "tool-status failed");
+        fallback(encode(&failed, &patch));
+        fallback(split_state_delta_message(&seed, &history, None, "scope", Some(&patch)).unwrap());
+    }
 }

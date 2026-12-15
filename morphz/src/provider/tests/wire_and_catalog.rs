@@ -720,6 +720,37 @@ fn structured_delta_cache_opt_in_emits_one_user_item_with_multiple_text_blocks()
         };
         let first = send(snapshot);
         let mut marked = message.clone();
+        let mut stream = message.clone();
+        stream.name = Some(crate::llm::MODEL_APPEND_DELTA_NAME.into());
+        let mut stream_parts = segmented_model_text(&stream).unwrap();
+        stream_parts.prompt_cache_key = Some("morphz-delta-v1-tool-run".into());
+        let mut last = None;
+        for n in 0..=5 {
+            let mut view = stream_parts.clone();
+            if n == 0 {
+                view.parts.truncate(1);
+                stream.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.into());
+            } else {
+                stream.name = Some(crate::llm::MODEL_APPEND_DELTA_NAME.into());
+            }
+            stream.content = serde_json::to_string(&view).unwrap();
+            let next = send(stream.clone());
+            let items = next["input"].as_array().unwrap();
+            assert_eq!(items.len(), n + 1);
+            if let Some(prior) = last.as_ref() {
+                let prior: &serde_json::Value = prior;
+                assert_eq!(prior["input"].as_array().unwrap(), &items[..n]);
+                assert_eq!(prior["prompt_cache_key"], next["prompt_cache_key"]);
+            }
+            last = Some(next);
+            if n > 0 {
+                stream_parts.parts.push(ModelTextPart {
+                    text: format!("result-{n}"),
+                    cache_boundary_after: true,
+                    cache_boundary_candidate_after: true,
+                });
+            }
+        }
         marked.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.to_owned());
         let mut marked_parts = segmented_model_text(&marked).unwrap();
         let request = send(message);

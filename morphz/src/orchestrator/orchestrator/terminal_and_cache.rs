@@ -14,6 +14,10 @@ mod delta_receipts;
 #[path = "delta_state.rs"]
 mod delta_state;
 
+#[path = "delta_execution.rs"]
+mod delta_execution;
+pub(super) use delta_execution::append_execution_message;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) enum TerminalDecision {
     Deliver(String),
@@ -1248,10 +1252,46 @@ pub(super) struct DeltaEvaluation {
 
 impl DeltaEvaluation {
     pub(super) fn reports_pressure(&self, current: &str) -> bool {
-        self.forms.iter().any(|form| {
-            form_name(form) == Some("kernel")
-                && matches!(form.get_path(&["context-pressure", "level"]), Some(SExpr::Atom(level)) if level == current)
-        })
+        self.forms
+            .iter()
+            .find(|form| form_name(form) == Some("kernel"))
+            .is_some_and(|kernel| match named_form(kernel, "context-pressure") {
+                None => matches!(current, "normal" | "notice"),
+                Some(row) => matches!(row.get_path(&["level"]), Some(SExpr::Atom(level))
+                    if level == current || (level == "normal" && current == "notice")),
+            })
+    }
+}
+
+pub(super) fn acknowledge_pressure_recovery(
+    forms: &mut [SExpr],
+    history: &[PromptCacheStructuredDelta],
+) {
+    let Some(previous) = history
+        .iter()
+        .rev()
+        .find(|d| d.kind == PromptCacheDeltaKind::TurnEntry)
+    else {
+        return;
+    };
+    if !previous.text.contains("(level warning)") {
+        return;
+    }
+    let Ok(last) = crate::sexpr::parse(&previous.text) else {
+        return;
+    };
+    if last.get_path(&["kernel", "context-pressure", "level"]) != Some(&delta_atom("warning")) {
+        return;
+    }
+    if let Some(kernel) = forms.iter_mut().find(|f| form_name(f) == Some("kernel")) {
+        if named_form(kernel, "context-pressure").is_none() {
+            if let SExpr::List(fields) = kernel {
+                fields.push(delta_list(
+                    "context-pressure",
+                    vec![delta_pair("level", delta_atom("normal"))],
+                ));
+            }
+        }
     }
 }
 
@@ -1342,6 +1382,15 @@ pub(super) fn current_evaluation_forms(
     for field in old_fields.iter().skip(1) {
         let name = form_name(field)?;
         if named_form(new, name).is_none() {
+            // An alert in the immutable seed must not stay in force after
+            // recovery. Other quiet evaluations omit the field entirely.
+            if name == "context-pressure" && field.get_path(&["level"])? == &delta_atom("warning") {
+                changed.push(delta_list(
+                    name,
+                    vec![delta_pair("level", delta_atom("normal"))],
+                ));
+                continue;
+            }
             if !matches!(name, "concurrent-activations" | "background-tasks") {
                 return None;
             }

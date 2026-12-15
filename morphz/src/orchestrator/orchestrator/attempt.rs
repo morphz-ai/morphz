@@ -2041,6 +2041,7 @@ impl Orchestrator {
         } else {
             DeltaReason::UnsupportedShape
         };
+        let mut append_execution = false;
         if transport_shape_is_safe {
             let legacy_contract_digest = prompt_cache_transport_contract_digest_with_custom(
                 &initial_request_policy.model_alias,
@@ -2165,6 +2166,9 @@ impl Orchestrator {
                     context_message_prefix,
                 })
                 .await?;
+            append_execution = split_state && ordinary_turn && active_posture == SessionPosture::Work
+                && continuation.media.is_empty() && context.concurrent_activations.is_empty()
+                && context.background_tasks.is_empty();
             let encode = |base: &Message, blocks: &[PromptCacheStructuredDelta], patch: Option<&PromptCacheStructuredDelta>| {
                 if split_state {
                     split_state_delta_message(base, blocks, receipt_tail.as_ref(), &session_contract_digest, patch)
@@ -2651,6 +2655,18 @@ impl Orchestrator {
                     if let Some(mut route) = self.activation_routes.get_mut(key) { route.return_binding = physical_binding.clone(); }
                 }
                 return_binding = physical_binding;
+            }
+            // Only now has Runtime verified which tool results are eligible
+            // for annotations. Keep the original retry base, audit records
+            // and fallback intact. Remeasure the actual outgoing envelope.
+            if append_execution && request_index == 0 && protocol_errors == 0
+                && prompt_cache_lineage_step_to_persist.is_some()
+                && full_fallback.is_some() && protocol_messages.len() == 2
+            {
+                if let Some(projected) = append_execution_message(&protocol_messages[1], &continuation.structured_deltas) {
+                    protocol_messages[1] = projected;
+                    binding_changed = true;
+                }
             }
             // Returning a receipt or adding a correction/reasoning suffix can
             // change admission *after* the original Context was measured.
