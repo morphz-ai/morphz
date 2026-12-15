@@ -649,10 +649,11 @@ impl Tool for DelegateTool {
         let suffix = if let Some((_, _, key, _)) = &fork {
             sealed::suffix(&parent_context_id, &parent_session_id, key)?
         } else {
-            chrono::Utc::now()
-                .timestamp_nanos_opt()
-                .unwrap_or(0)
-                .to_string()
+            // A clock tick is not unique across parallel delegate calls (or
+            // processes). Keep decimal suffixes for the original routes.
+            let mut nonce = [0u8; 16];
+            getrandom::fill(&mut nonce).map_err(|_| "could not allocate delegation id")?;
+            u128::from_be_bytes(nonce).to_string()
         };
         let delegation_id = format!("delegation_{suffix}");
         let child = if fork
