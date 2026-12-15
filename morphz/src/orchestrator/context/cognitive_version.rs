@@ -1,5 +1,5 @@
 //! Per-admission versions. Only the Runtime builder can attach a recorder.
-//! No version table, reader or background task is needed for the default store.
+//! Disabled or unsupported stores do not open a ledger or start a recorder.
 use super::*;
 use crate::memory::MessageClaim;
 use schema::{scope, Dialect};

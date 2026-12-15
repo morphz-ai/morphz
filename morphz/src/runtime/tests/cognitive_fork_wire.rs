@@ -66,7 +66,7 @@ pub(super) async fn exercise_wire(pg: bool, responses: bool) -> Result<(), Runti
 
     let tmp = tempfile::tempdir()?;
     let mut c = AppConfig::default();
-    c.storage.cognitive_versions = true;
+    c.storage.cognitive_versions = Some(true);
     c.permissions.workspace_root = tmp.path().to_string_lossy().into_owned();
     c.background_task.artifact_dir = tmp.path().join("artifacts").to_string_lossy().into_owned();
     c.storage.sqlite.path = tmp.path().join("wire.db").to_string_lossy().into_owned();

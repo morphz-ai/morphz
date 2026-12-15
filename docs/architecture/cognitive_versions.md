@@ -1,19 +1,21 @@
 # Runtime 认知版本管理（Cognitive Versioning）：使用和存储契约
 
-> 初次了解请读[认知版本管理总览](../morphz_cognitive_versioning.md)。这里记录 Runtime 接口、启用成本和回归证据。新版分叉已于 `e010c9d4` 合入本地 `main`，默认关闭。[云端产品方案](../roadmap/cognitive_versioning_cloud.md)另列，不是当前 HTTP 接口。
+> 初次了解请读[认知版本管理总览](../morphz_cognitive_versioning.md)。这里记录 Runtime 接口、启用成本和回归证据。[云端产品方案](../roadmap/cognitive_versioning_cloud.md)另列，不是当前 HTTP 接口。
 
 这是 Runtime 的可选原生存储能力。**版本不是撤销操作**：不改当前 Mind，不删除消息，不回滚文件，不派生 Agent，不触发推理。它回答某次用户输入进入会话前，Runtime 能验证的共享 Mind 和该会话的有序活跃观察引用是什么。
 
 ## 开启与使用
 
-在已有 `[storage]` 中加入一项；省略时为 false。嵌入方也可在构建前设置 `config.storage.cognitive_versions = true`。
+**不指定配置时，Runtime 内建的文件型 SQLite 和 PostgreSQL 默认记录输入前版本。** 这也适用于没有写该配置的旧部署。首次启用需要迁移权限，升级前请核对[数据库变更和备份](#实际数据库影响)。只记录启用后的新输入，不补录旧消息。若要暂缓迁移或停止记录，在已有 `[storage]` 中显式关闭：
 
 ```toml
 [storage]
-cognitive_versions = true
+cognitive_versions = false
 ```
 
-只适用于 Runtime 内建的文件 SQLite 或 PostgreSQL。显式开启时不接受 `:memory:` 和注入式/远程 Store。首次开启要有迁移权限，并应在维护窗口进行；默认关闭不安装结构、不启动工作任务、不做额外的捕获查询。关闭不是卸载：已经安装的字段、索引、触发器及清单仍保留，已安装的失效守卫继续使权限变化生效，后台回收在重新启用后恢复。不要手工改 Fence 或删除主线数据。
+Runtime 按构建时实际选用的存储判断。SQLite `:memory:` 和注入式/远程 Store 默认不记录，显式设置 `true` 时拒绝启动。Rust 嵌入方的 `config.storage.cognitive_versions` 为 `Option<bool>`：保留 `None` 使用上述默认策略，`Some(true)` 要求存储支持，`Some(false)` 关闭。
+
+关闭时不安装版本结构、不启动版本工作任务、不做额外的捕获查询。关闭不是卸载：已经安装的字段、索引、触发器及清单仍保留，已安装的失效守卫继续使权限变化生效，后台回收在重新启用后恢复。不要手工改 Fence 或删除主线数据。
 
 通过受信任宿主的 `SessionHandle` 读取。普通消息用原回执的两个键；Session IO 用原请求的 `client_message_id` 和已接受事件的 `id`。下例中 receipt 是之前完成的受理回执，不代表后台已经落盘。
 

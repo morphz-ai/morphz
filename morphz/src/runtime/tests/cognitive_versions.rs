@@ -1,6 +1,27 @@
 use super::*;
 use crate::memory::{SessionMountKind, SessionStatus};
 
+#[tokio::test]
+async fn memory_override_skips_default_versions_but_rejects_explicit_requirement() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = AppConfig::default();
+    config.permissions.workspace_root = dir.path().to_string_lossy().into_owned();
+    config.storage.sqlite.path = dir.path().join("unused.db").to_string_lossy().into_owned();
+    config.storage.sqlite.max_connections = 1;
+    let build = |config| {
+        MorphzRuntime::builder(config, Arc::new(ReplyClient))
+            .database_path(":memory:")
+            .build()
+    };
+    let rt = build(config.clone()).await.unwrap();
+    assert!(rt.cognitive_version_counts().is_none());
+    assert!(rt.inner.registry.get("context_snapshot").is_none());
+    assert!(!dir.path().join("unused.db.versions.sqlite").exists());
+    config.storage.cognitive_versions = Some(true);
+    let err = build(config).await.err().unwrap();
+    assert!(err.to_string().contains("native file-backed"));
+}
+
 fn session(rt: &MorphzRuntime, id: &str) -> NewSession {
     NewSession {
         id: id.into(),
@@ -14,7 +35,7 @@ fn session(rt: &MorphzRuntime, id: &str) -> NewSession {
 async fn build(
     dir: &std::path::Path,
     pg: bool,
-    enabled: bool,
+    enabled: Option<bool>,
 ) -> Result<MorphzRuntime, RuntimeError> {
     let mut config = AppConfig::default();
     config.permissions.workspace_root = dir.to_string_lossy().into_owned();
@@ -54,10 +75,11 @@ async fn wait_point(rt: &MorphzRuntime, n: u64) -> Result<(), RuntimeError> {
 pub(super) async fn exercise(pg: bool) -> Result<(), RuntimeError> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
-    let legacy = build(dir, pg, false).await?;
+    let legacy = build(dir, pg, Some(false)).await?;
     legacy.start().await?;
     let a = legacy.ensure_session(session(&legacy, "history-a")).await?;
     assert!(legacy.cognitive_version_counts().is_none());
+    assert!(legacy.inner.registry.get("context_snapshot").is_none());
     let original = a.send("earlier", "User", Some("old".into())).await?;
     // This scenario reopens the store in the same Tokio runtime. Wait
     // for the corresponding durable turn, not just the input receipt:
@@ -69,8 +91,10 @@ pub(super) async fn exercise(pg: bool) -> Result<(), RuntimeError> {
     assert!(!dir.join("version.db.versions.sqlite").exists());
     drop(a);
     drop(legacy);
-    let live = build(dir, pg, true).await?;
+    let live = build(dir, pg, None).await?;
     live.start().await?;
+    assert!(live.cognitive_version_counts().is_some());
+    assert!(live.inner.registry.get("context_snapshot").is_some());
     let a = live.session("history-a");
     assert!(a
         .cognitive_version("old", &original.event_id)
@@ -244,7 +268,7 @@ pub(super) async fn exercise(pg: bool) -> Result<(), RuntimeError> {
         .await?;
     drop((a, b, live));
 
-    let rt = build(dir, pg, true).await?;
+    let rt = build(dir, pg, None).await?;
     rt.start().await?;
     let a = rt.session("history-a");
     assert!(
@@ -364,7 +388,7 @@ async fn postgres_cognitive_versions() {
 async fn sqlite_cognitive_versions_quota_and_pairing() -> Result<(), RuntimeError> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
-    let live = build(dir, false, true).await?;
+    let live = build(dir, false, Some(true)).await?;
     live.start().await?;
     let a = live.ensure_session(session(&live, "failure-case")).await?;
     let saved = a.send("initial", "User", Some("initial".into())).await?;
@@ -449,8 +473,8 @@ async fn sqlite_cognitive_versions_quota_and_pairing() -> Result<(), RuntimeErro
         .execute(&db)
         .await?;
     db.close().await;
-    assert!(build(dir, false, true).await.is_err());
-    let off = build(dir, false, false).await?;
+    assert!(build(dir, false, None).await.is_err());
+    let off = build(dir, false, Some(false)).await?;
     assert!(off.cognitive_version_counts().is_none());
     Ok(())
 }

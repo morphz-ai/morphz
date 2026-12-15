@@ -11,6 +11,10 @@ dist/
 *.db-journal
 *.db-shm
 *.db-wal
+*.versions.sqlite
+*.versions.sqlite-journal
+*.versions.sqlite-shm
+*.versions.sqlite-wal
 
 # Environment config
 .env

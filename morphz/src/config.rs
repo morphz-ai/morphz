@@ -806,8 +806,10 @@ impl Default for PostgresStorageConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
-    /// Record bounded before-input versions. Opt in only on a native store.
-    pub cognitive_versions: bool,
+    /// Record bounded before-input versions. Omitted enables native file-backed
+    /// SQLite and PostgreSQL; explicit true requires a supported store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cognitive_versions: Option<bool>,
     pub backend: StorageBackend,
     pub cognitive_store: CognitiveStoreBackend,
     pub sqlite: SqliteStorageConfig,
@@ -4770,6 +4772,33 @@ mod tests {
             assert_eq!(
                 std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
                 0o600
+            );
+        }
+    }
+
+    #[test]
+    fn cognitive_versions_preserve_default_and_explicit_policy() {
+        for source in [
+            "",
+            "[storage]\nbackend = 'sqlite'",
+            "[storage]\nbackend = 'postgres'",
+        ] {
+            let cfg: AppConfig = toml::from_str(source).unwrap();
+            assert_eq!(cfg.storage.cognitive_versions, None);
+            assert!(!toml::to_string(&cfg.storage)
+                .unwrap()
+                .contains("cognitive_versions"));
+        }
+        for enabled in [true, false] {
+            let cfg: AppConfig =
+                toml::from_str(&format!("[storage]\ncognitive_versions = {enabled}")).unwrap();
+            assert_eq!(cfg.storage.cognitive_versions, Some(enabled));
+            let saved = toml::to_string(&cfg.storage).unwrap();
+            assert_eq!(
+                toml::from_str::<StorageConfig>(&saved)
+                    .unwrap()
+                    .cognitive_versions,
+                Some(enabled)
             );
         }
     }

@@ -209,7 +209,6 @@ async fn exercise_fixture(
     let mut c = AppConfig::default();
     c.permissions.workspace_root = tmp.path().to_string_lossy().into_owned();
     c.background_task.artifact_dir = tmp.path().join("artifacts").to_string_lossy().into_owned();
-    c.storage.cognitive_versions = true;
     c.storage.sqlite.path = tmp.path().join("fork.db").to_string_lossy().into_owned();
     if pg {
         c.storage.backend = StorageBackend::Postgres;
@@ -224,7 +223,7 @@ async fn exercise_fixture(
         // Install it explicitly in this isolated test database before the
         // version migration. Exercise its native per-engine manifest.
         let mut cold = c.clone();
-        cold.storage.cognitive_versions = false;
+        cold.storage.cognitive_versions = Some(false);
         // Drop the entire cold executor before reopening its DB. Otherwise
         // spawned work can survive the last public handle and skew timings.
         let cold_dir = tmp.path().to_path_buf();
@@ -1006,7 +1005,7 @@ impl Client for Wire {
 async fn cognitive_fork_native_attached_return() -> Result<(), RuntimeError> {
     let dir = tempfile::tempdir()?;
     let mut c = AppConfig::default();
-    c.storage.cognitive_versions = true;
+    c.storage.cognitive_versions = Some(true);
     c.permissions.workspace_root = dir.path().to_string_lossy().into_owned();
     c.background_task.artifact_dir = dir.path().join("artifacts").to_string_lossy().into_owned();
     c.storage.sqlite.path = dir.path().join("wire.db").to_string_lossy().into_owned();
@@ -1079,7 +1078,7 @@ pub(super) fn restart_case(pg: bool, uncertain: bool) -> Result<(), RuntimeError
     {
         let tmp = tempfile::tempdir()?;
         let mut c = AppConfig::default();
-        c.storage.cognitive_versions = true;
+        c.storage.cognitive_versions = Some(true);
         c.permissions.workspace_root = tmp.path().to_string_lossy().into_owned();
         c.background_task.artifact_dir =
             tmp.path().join("artifacts").to_string_lossy().into_owned();

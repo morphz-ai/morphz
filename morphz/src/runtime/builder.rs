@@ -190,21 +190,25 @@ impl MorphzRuntimeBuilder {
             .database_path
             .unwrap_or_else(|| self.config.storage.sqlite.path.clone());
         let mut permission_config = self.config.permissions.clone();
-        let record = self.config.storage.cognitive_versions;
+        // Resolve after database_path and store overrides. Hosts supplying their
+        // own store must never accidentally open an unrelated native ledger.
+        let native_sqlite = self.store.is_none()
+            && self.config.storage.backend == StorageBackend::Sqlite
+            && database_path != ":memory:";
+        let supports_versions = native_sqlite
+            || (self.store.is_none() && self.config.storage.backend == StorageBackend::Postgres);
+        let record = self
+            .config
+            .storage
+            .cognitive_versions
+            .unwrap_or(supports_versions);
         let mut versions = None;
-        if record
-            && (self.store.is_some()
-                || (self.config.storage.backend == StorageBackend::Sqlite
-                    && database_path == ":memory:"))
-        {
+        if record && !supports_versions {
             return Err(
                 "Cognitive versions require a native file-backed SQLite or PostgreSQL store".into(),
             );
         }
-        if self.store.is_none()
-            && self.config.storage.backend == StorageBackend::Sqlite
-            && database_path != ":memory:"
-        {
+        if native_sqlite {
             let database_path = absolute_runtime_path(&database_path);
             let mut paths = vec![
                 database_path.clone(),

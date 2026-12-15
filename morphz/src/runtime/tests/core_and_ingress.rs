@@ -1625,6 +1625,19 @@ async fn runtime_builder_accepts_one_injected_complete_store() {
 
     assert_eq!(runtime.storage_label(), "sqlite:injected-test");
     assert_eq!(runtime.sqlite_database_path(), None);
+    assert!(runtime.cognitive_version_counts().is_none());
+    assert!(runtime.inner.registry.get("context_snapshot").is_none());
+    let mut required = AppConfig::default();
+    required.storage.cognitive_versions = Some(true);
+    let result = MorphzRuntime::builder(required, Arc::new(ReplyClient))
+        .store("sqlite:injected-test", sqlite.clone())
+        .build()
+        .await;
+    assert!(result
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("native file-backed"));
     runtime
         .ensure_agent(NewAgent {
             id: "injected-agent".to_string(),
