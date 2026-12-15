@@ -46,7 +46,7 @@ fn retained_read_requires_the_physical_owner_and_current_generation() {
         }))
         .unwrap(),
     );
-    let eligible = |e| owned_image_read(e, &current, "thread").is_some();
+    let eligible = |e: &Event| owned_image_read(e, &current, "thread").is_some();
     assert!(eligible(&output));
     for (field, other) in [
         ("tool_name", json!("computer_use")),

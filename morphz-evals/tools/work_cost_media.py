@@ -11,11 +11,13 @@ import binascii
 import hashlib
 import json
 import os
+import sqlite3
 import struct
 import subprocess
 import threading
 import time
 import zlib
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -71,10 +73,11 @@ def wait(check, label, timeout=120):
         time.sleep(0.04)
 
 
-def fixture(binary, code, live, out, history=0, both=False):
+def fixture(binary, code, live, out, history=0, both=False, recall=False):
     from work_cost_long import long_tasks
 
     tasks = long_tasks()[:history] if history else []
+    require(not (live and recall), "recall probe uses scripted tool choices")
     image = chart(code)
     peer_text, peer_answer = (PEER_IMAGE, code[::-1]) if both else (PEER, TICKET)
     sources = {"owner": image}
@@ -92,6 +95,7 @@ def fixture(binary, code, live, out, history=0, both=False):
         "model": MODEL,
         "fixture": digest([OWNER, peer_text, code, peer_answer, "Z824", tasks]),
         "both": both,
+        "recall_probe": recall,
         "window": WINDOW,
         "effort": "high",
         "history": len(tasks),
@@ -145,6 +149,17 @@ def fixture(binary, code, live, out, history=0, both=False):
             ]
             meta["images"] = len(images)
             meta["image_owners"] = [known.get(s, "unknown") for s in images]
+            text = json.dumps(q["input"], ensure_ascii=False)
+            meta["recall_metadata"] = any(
+                field in text
+                for field in (
+                    "(recall-count-total ",
+                    "(recall-count-recent ",
+                    "(last-recalled-seq ",
+                    "(operation update-recall-usage)",
+                )
+            )
+            meta["seal_visible"] = "Z824" in text
             print("dispatch", n, "images", len(images), flush=True)
             if n < 6:
                 gates[n].set()
@@ -157,7 +172,35 @@ def fixture(binary, code, live, out, history=0, both=False):
             # Replies can arrive out of order. Bind them to their dispatch
             # instead of sharing a mutable queue across the two HTTP handlers.
             n = meta["dispatch"]
-            respond(handler, q, meta, step=plan[n - 1], index=boundary + n)
+            step = plan[n - 1] if n <= len(plan) else "OWNER"
+            if recall and n in (6, 7, 8, 9):
+                # Use a separate read-only connection on the HTTP worker.
+                uri = (Path(temp) / "eval.sqlite").as_uri() + "?mode=ro"
+                with closing(sqlite3.connect(uri, uri=True)) as local:
+                    items = list(
+                        local.execute(
+                            """SELECT o.rowid, c.rowid FROM events o JOIN events c
+                        ON c.id=o.payload->>'assistant_call_event_id'
+                        WHERE o.root_turn_id=? AND o.topic='chat/tool_output'
+                        AND o.payload->>'tool_name'='read'
+                        AND json_array_length(o.payload,'$.model_attachments')>0
+                        ORDER BY o.rowid""",
+                            (owner,),
+                        )
+                    )
+                if n in (6, 7):
+                    step = ("recall", {"event_id": f"@e{items[0][7 - n]}"})
+                elif n == 8:
+                    step = ("read", {"path": "source.png"})
+                else:
+                    retire = " ".join(f"(retire @e{row})" for row, _ in items)
+                    step = (
+                        "context_tx",
+                        {
+                            "transaction": f"(context-tx (base-version 0) (reason done) {retire})"
+                        },
+                    )
+            respond(handler, q, meta, step=step, index=boundary + n)
 
         def send(text, key):
             msg = ipc({"id": key, "text": text, "posture": "work"})
@@ -239,6 +282,8 @@ def fixture(binary, code, live, out, history=0, both=False):
                         "reason": p["context_shadow"]["view"]["delta_reason"],
                         "images": by_request[r].get("images", 0),
                         "image_owners": by_request[r].get("image_owners", []),
+                        "recall_metadata": by_request[r].get("recall_metadata", False),
+                        "seal_visible": by_request[r].get("seal_visible", False),
                     }
                     for p, r in zip(usage, requests, strict=True)
                 ]
@@ -249,7 +294,7 @@ def fixture(binary, code, live, out, history=0, both=False):
                 r["exact"] = all(
                     role == r["thread"] for role in r.get("image_owners", [])
                 )
-                r["expected_images"] = db.execute(
+                r["new_images"] = db.execute(
                     """SELECT coalesce(sum(json_array_length(e.payload,'$.model_attachments')),0)
                     FROM activation_signals a JOIN thread_signals s ON s.id=a.signal_id
                     JOIN events e ON e.id=s.event_id WHERE a.activation_id=? AND e.topic='chat/tool_output'""",
@@ -310,23 +355,73 @@ def fixture(binary, code, live, out, history=0, both=False):
                 (owner,),
             ).fetchone()[0]
             require(reads >= 1, "owner did not read the image")
-            one_shot = (
+            if recall:
+                require(
+                    db.execute(
+                        """SELECT count(*) FROM events WHERE root_turn_id=? AND topic='chat/tool_output'
+                    AND payload->>'tool_name'='recall' AND json_valid(payload->>'text')
+                    AND json_extract(payload->>'text','$.event_id') IS NOT NULL""",
+                        (owner,),
+                    ).fetchone()[0]
+                    == 2,
+                    "missing recall evidence",
+                )
+                require(
+                    db.execute(
+                        "SELECT count(*) FROM events WHERE topic='chat/context_tx_committed'"
+                    ).fetchone()[0]
+                    == 1,
+                    "retirement did not commit",
+                )
+            active = set()
+            for n, r in enumerate(rows, 1):
+                if r["new_images"]:
+                    active.add(r["thread"])
+                if recall and n == 10:
+                    active.remove("owner")
+                r["expected_images"] = int(r["thread"] in active)
+            continuous = (
                 rows[3]["images"] == 1
                 and rows[4]["images"] == int(both)
+                and any(
+                    r["thread"] == "owner"
+                    and r["seal_visible"]
+                    and r["images"] == 1
+                    and r["new_images"] == 0
+                    for r in rows
+                )
                 and all(
                     r["exact"]
                     and r["images"] == r["expected_images"]
+                    and not r["recall_metadata"]
                     and (r["thread"] in sources or r["images"] == 0)
                     for r in rows
                 )
             )
+            if not live:
+                # Reuse the Session after both threads close. The new turn can
+                # still see shared text, but must not inherit native pixels.
+                meter.script = respond
+                meter.plan = ["FRESH"]
+                message = ipc(
+                    {"id": "fresh", "text": "只回复 FRESH", "posture": "work"}
+                )
+                _, _, later, _ = run_turn(env, message, timeout=45)
+                require(
+                    len(later) == 1
+                    and not meter.plan
+                    and not later[0]["images"]
+                    and not later[0]["recall_metadata"],
+                    "new thread inherited media or retrieval telemetry",
+                )
+                result["new_thread_images"] = later[0]["images"]
             result.update(
                 complete=True,
                 correct=correct,
                 coalesced=True,
                 attempts=all_rows,
                 reads=reads,
-                one_shot=one_shot,
+                continuous=continuous,
                 no_media_rebase=all(r["reason"] != "missing_media" for r in rows),
             )
             if live:
@@ -384,6 +479,11 @@ if __name__ == "__main__":
         help="Precede the overlapping turns with this many verified resource audit turns",
     )
     parser.add_argument("--both-images", action="store_true")
+    parser.add_argument(
+        "--recall",
+        action="store_true",
+        help="Offline check for recall, deduplication and retirement",
+    )
     args = parser.parse_args()
     require(sorted(args.code) == sorted("RBGY"), "pass a permutation of RBGY")
     r = fixture(
@@ -393,12 +493,14 @@ if __name__ == "__main__":
         args.out,
         args.history,
         args.both_images,
+        args.recall,
     )
-    if not (r["correct"] and r["one_shot"] and r["no_media_rebase"]):
+    if not (r["correct"] and r["continuous"] and r["no_media_rebase"]):
         raise SystemExit(1)
     if not args.live:
         current = [a for a in r["attempts"] if a["thread"] != "history"]
         require(
-            len(current) == 6 and all(a["reason"] == "reuse" for a in current[1:]),
+            len(current) == (10 if args.recall else 6)
+            and all(a["reason"] == "reuse" for a in current[1:9]),
             "unexpected seed rebuild or extra model attempt",
         )

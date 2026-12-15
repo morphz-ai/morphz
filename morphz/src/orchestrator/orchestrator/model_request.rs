@@ -496,10 +496,39 @@ impl Orchestrator {
                 .is_err()
             })
         {
-            messages.drain(2..2 + retained_images.len());
+            let history = messages
+                .drain(2..2 + retained_images.len())
+                .collect::<Vec<_>>();
             let current = crate::model_input::inspect_model_input_messages(&messages)
                 .map_err(ModelCompletionError::internal)?;
-            usage = bound_usage(&messages, current);
+            let mut occupied =
+                bound_usage(&messages, current).map_err(ModelCompletionError::internal)?;
+            let mut keep = Vec::new();
+            for image in history.into_iter().rev() {
+                // Each retained message is one image. Reserve space for all
+                // new outputs first, then take the newest images that fit.
+                let one = std::slice::from_ref(&image);
+                let raw = crate::model_input::inspect_model_input_messages(one)
+                    .map_err(ModelCompletionError::internal)?;
+                let Ok(item) = bound_usage(one, raw) else {
+                    continue;
+                };
+                let mut next = occupied;
+                if item.attachment_count == 1
+                    && next.add(item.total_bytes).is_ok()
+                    && crate::model_input::validate_model_input_usage(
+                        next,
+                        effective_model_input_limits,
+                        "image history",
+                    )
+                    .is_ok()
+                {
+                    keep.push(image);
+                    occupied = next;
+                }
+            }
+            messages.splice(2..2, keep.into_iter().rev());
+            usage = Ok(occupied);
             // Don't calibrate future prompts against the pre-trim envelope.
             prompt_measurement = None;
             if let Some(view) = cost_view.as_mut() {
