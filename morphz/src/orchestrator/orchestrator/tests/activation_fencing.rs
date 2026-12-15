@@ -1359,3 +1359,64 @@ async fn resume_scheduled_execution(store: &Arc<SqliteStore>, input: &Event) {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn delivery_snapshot_does_not_substitute_new_pending_threads() {
+    let (_dir, store, first, _) = group_wait_scope_fixture(ResponseAnnotationProtocol::Off).await;
+    let worker = worker(&store);
+    let row = worker
+        .claim_thread_activation(&input(&store).await)
+        .await
+        .unwrap()
+        .unwrap()
+        .record;
+    let second = store
+        .get_thread_by_root(&row.root_turn_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut route = completion_route(&second, &row);
+    route.thread_kind = "delivery";
+    let snapshot = |ids: Vec<String>| {
+        let mut r = route.clone();
+        r.delivery_thread_ids = ids;
+        worker.activation_routes.insert(row.id.clone(), r);
+    };
+    let current = || worker.delivery_snapshot_is_current("group-session", &row.id);
+    sqlx::query("UPDATE threads SET delivery_status='pending' WHERE id IN (?,?)")
+        .bind(&first.id)
+        .bind(&second.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    snapshot(vec![first.id.clone()]);
+    assert!(current().await.unwrap());
+    sqlx::query("UPDATE threads SET delivery_status='delivered' WHERE id=?")
+        .bind(&first.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(!current().await.unwrap());
+    snapshot(vec![first.id.clone(), second.id.clone()]);
+    assert!(!current().await.unwrap());
+    let batch = [first.id.clone(), second.id.clone()];
+    assert!(!worker
+        .superseded_delivery("group-session", &batch, "other")
+        .await
+        .unwrap());
+    sqlx::query("UPDATE threads SET delivery_event_id='winning-reply' WHERE id=?")
+        .bind(&first.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(!worker
+        .superseded_delivery("group-session", &batch, "winning-reply")
+        .await
+        .unwrap());
+    assert!(worker
+        .superseded_delivery("group-session", &batch, "other")
+        .await
+        .unwrap());
+    snapshot(vec![second.id.clone()]);
+    assert!(current().await.unwrap());
+}
