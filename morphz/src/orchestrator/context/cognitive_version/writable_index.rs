@@ -10,7 +10,7 @@ pub(super) type Entries = BTreeMap<String, Vec<String>>;
 const MAX_DOCS: usize = 4096 + 768;
 const MAX_TERMS: usize = 65536;
 const MAX_INDEX: usize = 16 * 1024 * 1024;
-const SHARDS: usize = 64;
+const SHARDS: usize = 16;
 #[derive(Serialize, Deserialize)]
 pub(super) struct Directory {
     pub(super) shards: BTreeMap<usize, Manifest>,
@@ -28,6 +28,7 @@ pub(super) struct Indexed {
     pub(super) retired: bool,
     pub(super) sequence: u64,
     pub(super) text: Manifest,
+    pub(super) slot: usize,
 }
 pub(super) fn bucket(term: &str) -> usize {
     Sha256::digest(term.as_bytes())[0] as usize % SHARDS
@@ -98,7 +99,7 @@ impl Built {
         let mut remaining = MAX_INDEX;
         let mut pack = Pack::default();
         let mut shards = BTreeMap::<usize, Entries>::new();
-        let mut entries = BTreeMap::<usize, Vec<Indexed>>::new();
+        let mut batches = BTreeMap::<usize, Vec<_>>::new();
         let mut terms = 0;
         for d in docs {
             let canonical = crate::memory::canonicalize_recall_document(d.clone());
@@ -142,16 +143,53 @@ impl Built {
                     .ok_or("fork posting budget")?;
                 postings.push(id.clone());
             }
-            let text = pack.value(scope, &json!([rendered, canonical.preview]))?;
-            entries.entry(bucket(&id)).or_default().push(Indexed {
+            batches.entry(bucket(&id)).or_default().push((
                 id,
-                revision: d.revision,
-                retired: d.retired,
-                sequence: d.updated_sequence,
-                text,
-            });
+                d.revision,
+                d.retired,
+                d.updated_sequence,
+                rendered,
+                canonical.preview,
+            ));
         }
-
+        let mut entries = BTreeMap::new();
+        for (shard, mut items) in batches {
+            items.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            let mut list = Vec::with_capacity(items.len());
+            let mut rest = items.as_slice();
+            while !rest.is_empty() {
+                let mut bytes = 0;
+                let count = rest
+                    .iter()
+                    .take(32)
+                    .take_while(|(_, _, _, _, text, preview)| {
+                        bytes += text.len() + preview.len() + 8;
+                        bytes <= 48 * 1024
+                    })
+                    .count()
+                    .max(1);
+                let (group, tail) = rest.split_at(count);
+                let text = pack.value(
+                    scope,
+                    &group
+                        .iter()
+                        .map(|(_, _, _, _, text, preview)| (text, preview))
+                        .collect::<Vec<_>>(),
+                )?;
+                for (slot, (id, revision, retired, sequence, _, _)) in group.iter().enumerate() {
+                    list.push(Indexed {
+                        id: id.clone(),
+                        revision: *revision,
+                        retired: *retired,
+                        sequence: *sequence,
+                        slot,
+                        text: text.clone(),
+                    });
+                }
+                rest = tail;
+            }
+            entries.insert(shard, list);
+        }
         let shards = shards
             .into_iter()
             .map(|(k, v)| Ok((k, pack.value(scope, &v)?)))

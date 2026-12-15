@@ -729,6 +729,25 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
             .iter()
             .any(|r| r.document_id == "fact_a"));
     }
+    // group1/group2 have the same low four bits of SHA256's first byte.
+    // They share a physical page; both ID and term must select the right slot.
+    rt.apply_context_transaction_strict(
+        &twin_ctx,twin_sid,
+        "(context-tx (base-version 1) (reason batch) (create group1 (fact orchidone)) (create group2 (fact saffrontwo)))",
+    ).await?;
+    for (key, marker, other) in [
+        ("group1", "orchidone", "saffrontwo"),
+        ("group2", "saffrontwo", "orchidone"),
+    ] {
+        for term in [key, marker] {
+            let results = engine.search_recall_documents(&twin_ctx, term, 8).await?;
+            let hit = results
+                .iter()
+                .find(|hit| hit.document_id == key)
+                .expect("grouped document");
+            assert!(hit.preview.contains(marker) && !hit.preview.contains(other));
+        }
+    }
     let denied: Value =
         serde_json::from_str(&send(&rt, "deny", args(id, false, false, "denied")).await?)?;
     wait(

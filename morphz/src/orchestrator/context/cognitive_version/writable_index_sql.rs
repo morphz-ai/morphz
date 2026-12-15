@@ -280,21 +280,24 @@ pub(crate) async fn branch_candidates(
     if limit == 0 {
         return Ok(vec![]);
     }
+    let mut cache = BTreeMap::<String, Vec<(String, String)>>::new();
+    let mut seen = BTreeSet::new();
     'batches: for chunk in selected.chunks(8) {
         let mut pages = BTreeSet::new();
         let mut bytes = 0;
         for (doc, _) in chunk {
-            if doc.text.pages.len() > 256 {
+            if doc.text.pages.is_empty() || doc.text.pages.len() > 256 {
                 return Err("fork lexical manifest budget".into());
             }
-            remaining = remaining
-                .checked_sub(doc.text.bytes)
-                .ok_or("fork lexical read budget")?;
-            bytes += doc.text.bytes;
-            pages.extend(doc.text.pages.iter().cloned());
+            let key = rewind::digest(&doc.text)?;
+            if seen.insert(key) {
+                remaining = remaining
+                    .checked_sub(doc.text.bytes)
+                    .ok_or("fork lexical read budget")?;
+                bytes += doc.text.bytes;
+                pages.extend(doc.text.pages.iter().cloned());
+            }
         }
-        // Read only the next bounded candidate batch and authenticate
-        // each manifest independently, including repeated identical pages.
         let blocks = read_pages(
             &mut tx,
             ctx,
@@ -306,7 +309,21 @@ pub(crate) async fn branch_candidates(
         )
         .await?;
         for (d, e) in chunk {
-            let text = d.text.value(&blocks)?;
+            let key = rewind::digest(&d.text)?;
+            let group = match cache.entry(key) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let docs: Vec<(String, String)> = d.text.value(&blocks)?;
+                    if docs.len() > 32 {
+                        return Err("invalid fork search batch".into());
+                    }
+                    entry.insert(docs)
+                }
+            };
+            let text = group
+                .get(d.slot)
+                .cloned()
+                .ok_or("missing fork search entry")?;
             if let Some(hit) = lexical::candidate(d, e.as_ref(), text, terms, phrase, query) {
                 out.push(hit);
                 if out.len() == limit {
