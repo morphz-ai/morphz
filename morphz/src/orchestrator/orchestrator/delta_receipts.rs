@@ -74,8 +74,9 @@ impl Sources {
         if delta.kind != PromptCacheDeltaKind::ToolOutput {
             return false;
         }
-        self.observe(delta, tree);
-        if reference_result(tree, delta.source_sequence).is_none() {
+        // Protocol-off blocks have no source reference. Keep them literal
+        // rather than charging for a receipt rule they cannot use.
+        if !self.observe(delta, tree) || reference_result(tree, delta.source_sequence).is_none() {
             return false;
         }
         if !self.explained {
@@ -92,12 +93,12 @@ impl Sources {
 
     // Observe only typed, direct children during the existing append pass.
     // An assistant call with several outputs is intentionally ambiguous.
-    fn observe(&mut self, delta: &PromptCacheStructuredDelta, tree: &SExpr) {
+    fn observe(&mut self, delta: &PromptCacheStructuredDelta, tree: &SExpr) -> bool {
         let Some(source) = unique(tree, "source") else {
-            return;
+            return false;
         };
         let Some(reference) = atom(source, "ref") else {
-            return;
+            return false;
         };
         let call = || {
             let attempt = atom(source, "attempt")?;
@@ -118,7 +119,8 @@ impl Sources {
         self.by_ref
             .entry(reference.to_owned())
             .and_modify(|value| *value = None)
-            .or_insert_with(call);
+            .or_insert_with(call)
+            .is_some()
     }
 
     // Rebuild the receipt from the abbreviated fields alone. The typed
@@ -383,6 +385,8 @@ mod tests {
         let d = successful(1);
         let mut index = Sources::default();
         for (from, to) in [
+            ("(ref @e1)", ""),
+            ("attempt work_1", "attempt work_other"),
             ("caused-by id_1", "caused-by id_2"),
             ("tool read", "tool write"),
             ("name read", "name read) (name write"),

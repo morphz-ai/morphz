@@ -2214,24 +2214,28 @@ impl Orchestrator {
                 delta_reason = if count.is_none() { DeltaReason::MissingMeasurement } else { DeltaReason::Budget };
                 let mut measured = count.and_then(|value|
                     receipt_delta_candidate_measurement(baseline, value, &context.pressure));
-                if measured.is_none() && oversized {
-                    let compact = if split_state {
-                        if let Some(patch) = patch.as_ref().filter(|_| !established) {
-                            pressure_rescue = true;
-                            Some(encode(&seed.context_message, &structured.structured_deltas, Some(patch))?)
-                        } else {
-                            None
-                        }
-                    } else if active_posture == SessionPosture::Chat {
-                        None
+                // The first step can already refer to the seed. Measure the
+                // ordinary representation first to distinguish a saving from
+                // a pressure rescue. Never turn a rejected step into a larger
+                // request, and retain an admitted original if unsure.
+                if let Some(first) = patch.as_ref().filter(|_| !established && (measured.is_some() || oversized)) {
+                    pressure_rescue = measured.is_none();
+                    let short = encode(&seed.context_message, &structured.structured_deltas, Some(first))?;
+                    let original = std::mem::replace(&mut candidate_messages[1], short);
+                    let smaller = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
+                        &initial_request_policy.model_alias, baseline).await
+                        .filter(|m| DeltaFallback::fits_rescue_budget(pressure_rescue, baseline, m))
+                        .filter(|m| measured.as_ref().is_none_or(|prior| m.tokens < prior.tokens));
+                    if smaller.is_some() {
+                        measured = smaller;
                     } else {
-                        compact_delta_message(&seed.context_message, &structured.structured_deltas, receipt_tail.as_ref())?
-                    };
-                    if let Some(compact) = compact {
+                        candidate_messages[1] = original;
+                    }
+                } else if measured.is_none() && oversized && !split_state && active_posture != SessionPosture::Chat {
+                    if let Some(compact) = compact_delta_message(&seed.context_message, &structured.structured_deltas, receipt_tail.as_ref())? {
                         candidate_messages[1] = compact;
                         measured = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
-                            &initial_request_policy.model_alias, baseline).await
-                            .filter(|m| DeltaFallback::fits_rescue_budget(pressure_rescue, baseline, m));
+                            &initial_request_policy.model_alias, baseline).await;
                     }
                 }
                 if let Some(measured) = measured {
@@ -2620,8 +2624,8 @@ impl Orchestrator {
                 physical_binding.annotation_observation_refs.sort();
                 physical_binding.annotation_observation_refs.dedup();
                 if physical_binding.annotation_observation_refs != return_binding.annotation_observation_refs {
-                    protocol_messages[1] = replace_context_return_binding(
-                        &protocol_messages[1], context_message_prefix, &physical_binding,
+                    protocol_messages[1] = super::prompts::rebind_context_return(
+                        &protocol_messages[1], context_message_prefix, &physical_binding, Some(&return_binding),
                     )?;
                     if let Some(step) = prompt_cache_lineage_step_to_persist.as_mut() {
                         let last = step.appended_deltas.last_mut()

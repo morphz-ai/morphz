@@ -5189,3 +5189,65 @@ fn delta_live_fields_round_trip_from_the_seed_without_an_earlier_tail() {
         );
     }
 }
+#[test]
+fn delta_projected_schema_survives_only_verified_ref_updates() {
+    use crate::orchestrator::orchestrator::prompts::rebind_context_return;
+    use crate::session_io::response::ReturnBinding;
+    let old = ReturnBinding::new("t", 1, "act", true).with_native_output();
+    let mut slot = old.expression();
+    slot.set_path(&["body_value_schema"], SExpr::Atom("same-as-seed".into()))
+        .unwrap();
+    let part = |text| ModelTextPart {
+        text,
+        cache_boundary_after: false,
+        cache_boundary_candidate_after: false,
+    };
+    let parts = vec![
+        part(format!(
+            "Context:\n(context (evaluation-environment {}))",
+            old.expression()
+        )),
+        part(format!(
+            "\n(context-delta (operation set-active-evaluation) (evaluation-environment {slot}))"
+        )),
+        part("\n(current-response-annotations (source (ref @e2)))".into()),
+    ];
+    let mut message = segmented_text_message(
+        "user",
+        SegmentedModelText {
+            parts: parts.clone(),
+            prompt_cache_key: None,
+        },
+    )
+    .unwrap();
+    message.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.into());
+    let mut next = old.clone();
+    next.annotation_observation_refs.push("@e7".into());
+    let check = |prior: Option<&ReturnBinding>, binding: &ReturnBinding, expected: &SExpr| {
+        let new = rebind_context_return(&message, "Context:", binding, prior).unwrap();
+        assert_eq!(message.name, new.name);
+        let updated = segmented_model_text(&new).unwrap();
+        assert_eq!(updated.parts[0], parts[0]);
+        assert_eq!(updated.parts[2], parts[2]);
+        let tree = crate::sexpr::parse(updated.parts[1].text.trim()).unwrap();
+        assert_eq!(
+            tree.get_path(&["evaluation-environment", "session-io-return"]),
+            Some(expected)
+        );
+    };
+    let mut projected = next.expression();
+    projected
+        .set_path(&["body_value_schema"], SExpr::Atom("same-as-seed".into()))
+        .unwrap();
+    check(Some(&old), &next, &projected);
+    check(None, &next, &next.expression());
+    let mut changed = next.clone();
+    changed.body_value_schema = Some(serde_json::json!({"type":"number"}));
+    check(Some(&old), &changed, &changed.expression());
+    changed = next.clone();
+    changed.delivery_id = "retry".into();
+    check(Some(&old), &changed, &changed.expression());
+    changed = old.clone();
+    changed.annotation_observation_refs = vec!["@e6".into()];
+    check(Some(&changed), &next, &next.expression());
+}

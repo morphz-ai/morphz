@@ -1038,6 +1038,41 @@ pub(in crate::orchestrator::orchestrator) fn replace_context_return_binding(
     prefix: &str,
     binding: &crate::session_io::response::ReturnBinding,
 ) -> Result<Message, DynError> {
+    rebind_context_return(message, prefix, binding, None)
+}
+
+fn refresh_projected_refs(
+    slot: &mut SExpr,
+    old: &crate::session_io::response::ReturnBinding,
+    next: &crate::session_io::response::ReturnBinding,
+) -> Option<()> {
+    if !old.is_native()
+        || old.format.id != "morphz.chat"
+        || slot.get_path(&["body_value_schema"])? != &SExpr::Atom("same-as-seed".into())
+    {
+        return None;
+    }
+    let mut expected = old.clone();
+    expected.annotation_observation_refs.clone_from(&next.annotation_observation_refs);
+    let mut projected = old.expression();
+    *projected.get_path_mut(&["body_value_schema"])? = slot.get_path_mut(&["body_value_schema"])?.clone();
+    if &expected != next || &projected != slot {
+        return None;
+    }
+    let refs = ["annotation_observation_refs"];
+    *slot.get_path_mut(&refs)? = next.expression().get_path_mut(&refs)?.clone();
+    Some(())
+}
+
+/// Only a verified annotation-only change can carry forward a schema
+/// reference. A general rebind (including a retry with a new contract)
+/// always writes the whole new binding.
+pub(super) fn rebind_context_return(
+    message: &Message,
+    prefix: &str,
+    binding: &crate::session_io::response::ReturnBinding,
+    previous: Option<&crate::session_io::response::ReturnBinding>,
+) -> Result<Message, DynError> {
     let mut segmented = segmented_model_text(message)
         .ok_or("Return binding requires the actual segmented Runtime Context")?;
     // A long Delta seed can cross a physical message boundary. Rebind the
@@ -1068,7 +1103,9 @@ pub(in crate::orchestrator::orchestrator) fn replace_context_return_binding(
         let trimmed = last.text.trim_start();
         let mut tree = crate::sexpr::parse(trimmed)?;
         if let Some(slot) = tree.get_path_mut(&["evaluation-environment", "session-io-return"]) {
-            *slot = binding.expression();
+            if !previous.is_some_and(|old| refresh_projected_refs(slot, old, binding).is_some()) {
+                *slot = binding.expression();
+            }
             let lead = if last.text.starts_with('\n') {
                 "\n"
             } else {
