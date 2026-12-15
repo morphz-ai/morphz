@@ -2079,7 +2079,7 @@ impl Orchestrator {
                 )
             };
             let (current_context_message, receipt_tail) = delta_context_projection(&messages[1])?;
-            let session_contract_digest = session_delta_contract_digest(&SessionDeltaContractInputs {
+            let contract_inputs = SessionDeltaContractInputs {
                 legacy_contract_digest: &legacy_contract_digest,
                 agent_id: &thread.agent_id,
                 context_id: &context_id,
@@ -2096,7 +2096,8 @@ impl Orchestrator {
                 execution_targets: &context.execution_targets,
                 execution_target_access: &context.execution_target_access,
                 evaluation_model_policy: &context.evaluation_model_policy,
-            });
+            };
+            let session_contract_digest = session_delta_contract_digest(&contract_inputs);
             let session_contract_digest = bind_user_text_projection(
                 session_contract_digest, &context.observations, &mut prompt_cache_context_observations,
             );
@@ -2187,9 +2188,10 @@ impl Orchestrator {
                 && (active_posture == SessionPosture::Work || thread.kind == ThreadKind::DialogueTurn)
                 && continuation.media.is_empty() && context.concurrent_activations.is_empty()
                 && context.background_tasks.is_empty();
+            let routing_scope = split_state.then(|| delta_provider_scope(&contract_inputs, &session_contract_digest));
             let encode = |base: &Message, blocks: &[PromptCacheStructuredDelta], patch: Option<&PromptCacheStructuredDelta>| {
-                if split_state {
-                    split_state_delta_message(base, blocks, receipt_tail.as_ref(), &session_contract_digest, patch)
+                if let Some(scope) = &routing_scope {
+                    split_state_delta_message(base, blocks, receipt_tail.as_ref(), scope, patch)
                 } else {
                     if active_posture == SessionPosture::Chat {
                         if let Some(current) = compact_delta_message(base, blocks, receipt_tail.as_ref())? {
@@ -3627,33 +3629,33 @@ impl Orchestrator {
                                 &receipt_cache_owner_binding(&thread),
                             )
                         };
-                        let work_session_digest =
-                            session_delta_contract_digest(&SessionDeltaContractInputs {
-                                legacy_contract_digest: &work_legacy_digest,
-                                agent_id: &thread.agent_id,
-                                context_id: &context_id,
-                                session_id,
-                                initiating_principal_id: thread
-                                    .initiating_principal_id
-                                    .as_deref(),
-                                posture: SessionPosture::Work,
-                                omit_language_card,
-                                response_annotations,
-                                harness_profile: harness_context
-                                    .as_ref()
-                                    .map(|item| item.profile.as_str()),
-                                harness_binding: harness_context
-                                    .as_ref()
-                                    .map(|item| item.binding.as_str()),
-                                runtime_directive: model_directive
-                                    .as_ref()
-                                    .map(|(phase, prompt)| (phase.as_str(), *prompt)),
-                                return_binding: &return_binding,
-                                capability_bindings: &context.capability_bindings,
-                                execution_targets: &context.execution_targets,
-                                execution_target_access: &context.execution_target_access,
-                                evaluation_model_policy: &context.evaluation_model_policy,
-                            });
+                        let work_inputs = SessionDeltaContractInputs {
+                            legacy_contract_digest: &work_legacy_digest,
+                            agent_id: &thread.agent_id,
+                            context_id: &context_id,
+                            session_id,
+                            initiating_principal_id: thread
+                                .initiating_principal_id
+                                .as_deref(),
+                            posture: SessionPosture::Work,
+                            omit_language_card,
+                            response_annotations,
+                            harness_profile: harness_context
+                                .as_ref()
+                                .map(|item| item.profile.as_str()),
+                            harness_binding: harness_context
+                                .as_ref()
+                                .map(|item| item.binding.as_str()),
+                            runtime_directive: model_directive
+                                .as_ref()
+                                .map(|(phase, prompt)| (phase.as_str(), *prompt)),
+                            return_binding: &return_binding,
+                            capability_bindings: &context.capability_bindings,
+                            execution_targets: &context.execution_targets,
+                            execution_target_access: &context.execution_target_access,
+                            evaluation_model_policy: &context.evaluation_model_policy,
+                        };
+                        let work_session_digest = session_delta_contract_digest(&work_inputs);
                         let work_session_dir_fp =
                             session_directory_structural_fingerprint(&context.sessions, session_id);
                         let work_obs_state_fp = context_section_fingerprint(
@@ -3663,7 +3665,8 @@ impl Orchestrator {
                         )?;
                         let (work_base, work_receipts) = delta_context_projection(&work_seed_msg)?;
                         let work_delta_msg = if split_state {
-                            split_state_delta_message(&work_base, &[], work_receipts.as_ref(), &work_session_digest, None)?
+                            let scope = delta_provider_scope(&work_inputs, &work_session_digest);
+                            split_state_delta_message(&work_base, &[], work_receipts.as_ref(), &scope, None)?
                         } else {
                             structured_context_delta_message(&work_base, &[], work_receipts.as_ref())?
                         };

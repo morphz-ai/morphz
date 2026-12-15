@@ -913,6 +913,43 @@ pub(in crate::orchestrator::orchestrator) struct SessionDeltaContractInputs<'a> 
         &'a crate::orchestrator::context::EvaluationModelPolicy,
 }
 
+/// Provider routing only. Seed admission, local history, target access and
+/// generation checks must always use the full session digest below. A fresh
+/// session need not evict the identical tools and system instructions of
+/// this agent and principal. No prompt content or local ID is sent as a key.
+pub(super) fn delta_provider_scope(
+    inputs: &SessionDeltaContractInputs<'_>,
+    session_digest: &str,
+) -> String {
+    let Some(principal) = inputs.initiating_principal_id.filter(|id| !id.is_empty()) else {
+        return session_digest.to_owned();
+    };
+    if inputs.agent_id.is_empty() || inputs.posture != SessionPosture::Work {
+        return session_digest.to_owned();
+    }
+    // legacy_contract_digest binds model, effort, phase, system, tools and
+    // Custom. The encoder also binds the stable protocol prefix, and the
+    // provider hashes the final model, instructions and native definitions.
+    let scope = (
+        "morphz.responses.routing.v1",
+        inputs.legacy_contract_digest,
+        inputs.agent_id,
+        principal,
+        inputs.posture.as_str(),
+        inputs.omit_language_card,
+        inputs.response_annotations,
+        inputs.harness_profile,
+        inputs.harness_binding,
+        inputs.runtime_directive,
+        &inputs.return_binding.format.id,
+        &inputs.return_binding.format.version,
+        &inputs.return_binding.format.encoding,
+        inputs.return_binding.annotations_enabled,
+    );
+    let bytes = serde_json::to_vec(&scope).expect("Delta provider routing scope serializes");
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
 /// Fences every security, posture, harness, principal, and capability invariant
 /// required to reuse a canonical Context seed across user turns in one Session.
 pub(in crate::orchestrator::orchestrator) fn session_delta_contract_digest(
@@ -1569,7 +1606,7 @@ pub(super) fn split_state_delta_message(
     context_message: &Message,
     deltas: &[PromptCacheStructuredDelta],
     receipt_tail: Option<&ModelTextPart>,
-    contract: &str,
+    routing_scope: &str,
     patch: Option<&PromptCacheStructuredDelta>,
 ) -> Result<Message, DynError> {
     let current = deltas.iter().enumerate().filter_map(|(i, delta)| {
@@ -1583,7 +1620,7 @@ pub(super) fn split_state_delta_message(
         context_message,
         current,
         receipt_tail,
-        Some((contract, deltas)),
+        Some((routing_scope, deltas)),
     )
 }
 
@@ -1985,7 +2022,7 @@ fn encode_delta_message<'a>(
         );
     }
     // Replacing a seed changes its Inbox, not its routing cohort. Bind the
-    // hint to the verified Session/Principal contract and the canonical
+    // hint to the verified provider routing scope and the canonical
     // protocol prefix. This hint is never consulted for lineage admission.
     let prompt_cache_key = match split_contract {
         Some(contract) => {

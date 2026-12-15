@@ -3153,7 +3153,7 @@ fn session_delta_contract_digest_fences_principal_posture_annotations_harness_an
         matching_scopes: vec![],
     };
 
-    let baseline = session_delta_contract_digest(&SessionDeltaContractInputs {
+    let mut inputs = SessionDeltaContractInputs {
         legacy_contract_digest: "sha256:legacy",
         agent_id: "agent-a",
         context_id: "ctx",
@@ -3170,7 +3170,29 @@ fn session_delta_contract_digest_fences_principal_posture_annotations_harness_an
         execution_targets: &[],
         execution_target_access: &[],
         evaluation_model_policy: &policy,
-    });
+    };
+    let baseline = session_delta_contract_digest(&inputs);
+    let route = |inputs: &SessionDeltaContractInputs<'_>| {
+        delta_provider_scope(inputs, &session_delta_contract_digest(inputs))
+    };
+    assert_eq!(route(&inputs), baseline, "chat keeps its original scope");
+    inputs.posture = SessionPosture::Work;
+    let work = route(&inputs);
+    let local = session_delta_contract_digest(&inputs);
+    inputs.session_id = "different session";
+    inputs.context_id = "different context";
+    assert_ne!(local, session_delta_contract_digest(&inputs));
+    assert_eq!(work, route(&inputs));
+    inputs.initiating_principal_id = Some("bob");
+    assert_ne!(work, route(&inputs));
+    inputs.initiating_principal_id = Some("alice");
+    inputs.agent_id = "agent-b";
+    assert_ne!(work, route(&inputs));
+    inputs.agent_id = "agent-a";
+    inputs.legacy_contract_digest = "changed-custom";
+    assert_ne!(work, route(&inputs));
+    inputs.initiating_principal_id = None;
+    assert_eq!(route(&inputs), session_delta_contract_digest(&inputs));
     // Delivery identity and observation refs live inside TurnEntry/ReturnBinding
     // delta blocks and must NOT invalidate the session seed contract.
     assert_eq!(
