@@ -499,6 +499,12 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
     let normal: Value = serde_json::from_str(&send(&rt, "normal", plain.clone()).await?)?;
     let normal_id = normal["delegation_id"].as_str().unwrap();
     wait(&rt, normal_id, DelegationStatus::Completed).await?;
+    assert!(
+        send(&rt, "normal", args(id, false, true, "normal-work"))
+            .await
+            .is_err(),
+        "same call changed profile"
+    );
     let normal_child = rt.session(normal["child_session_id"].as_str().unwrap());
     let normal_view = normal_child.inspect_context_view().await?;
     assert!(normal_view.sexpr.contains("correction"));

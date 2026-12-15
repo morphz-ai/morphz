@@ -15,7 +15,8 @@ pub(crate) struct Work {
 }
 impl Work {
     pub(super) fn prepare(s: &Start, p: &Projection, version: &str, agent: &str) -> ResultOf<Self> {
-        let suffix = s.command.strip_prefix("delegation_").ok_or("bad route")?;
+        let call = s.command.strip_prefix("delegation_").ok_or("bad route")?;
+        let suffix = super::sealed::writable_suffix(call)?;
         let ctx = format!("delegate-context-{suffix}");
         let session = format!("delegate-session-{suffix}");
         let mut state = p.mind.clone();
@@ -128,7 +129,7 @@ impl Work {
             effort: s.effort.clone(),
             budget_revision: 0,
         };
-        let root = format!("fork_work_{suffix}");
+        let root = format!("fork_work_{call}");
         let thread = crate::memory::NewThread {
             id: crate::memory::stable_thread_id(&root),
             agent_id: agent.into(),

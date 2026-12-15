@@ -645,13 +645,9 @@ impl Tool for DelegateTool {
         let parent_context_id = CURRENT_CONTEXT_ID
             .try_with(Clone::clone)
             .map_err(|_| "delegate is missing the current Context route")?;
-        let suffix = if let Some((_, spec, key, _)) = &fork {
-            let id = sealed::suffix(&parent_context_id, &parent_session_id, key)?;
-            if spec.execution.profile == "normal" {
-                id.replacen("sealed_", "cow_", 1)
-            } else {
-                id
-            }
+        // Profiles change the storage route, never the durable call identity.
+        let suffix = if let Some((_, _, key, _)) = &fork {
+            sealed::suffix(&parent_context_id, &parent_session_id, key)?
         } else {
             chrono::Utc::now()
                 .timestamp_nanos_opt()
@@ -659,8 +655,16 @@ impl Tool for DelegateTool {
                 .to_string()
         };
         let delegation_id = format!("delegation_{suffix}");
-        let child_context_id = format!("delegate-context-{suffix}");
-        let child_session_id = format!("delegate-session-{suffix}");
+        let child = if fork
+            .as_ref()
+            .is_some_and(|(_, spec, _, _)| spec.execution.profile == "normal")
+        {
+            sealed::writable_suffix(&suffix)?
+        } else {
+            suffix.clone()
+        };
+        let child_context_id = format!("delegate-context-{child}");
+        let child_session_id = format!("delegate-session-{child}");
         let mut payload = vec![
             (
                 "model_alias".to_string(),

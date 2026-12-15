@@ -938,6 +938,14 @@ impl Versions {
         Err("fork round limit reached".into())
     }
 }
+pub(crate) fn writable_suffix(command: &str) -> ResultOf<String> {
+    Ok(format!(
+        "cow_{}",
+        command
+            .strip_prefix("sealed_")
+            .ok_or("invalid fork command")?
+    ))
+}
 pub(crate) fn suffix(ctx: &str, session: &str, call: &str) -> ResultOf<String> {
     Ok(format!(
         "sealed_{}",
