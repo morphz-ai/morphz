@@ -249,15 +249,34 @@ impl SqliteStore {
 
         let now_instant = Utc::now();
         let now = now_instant.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-        let mut tx = self.begin_context_write_transaction().await?;
-        let (committed_head, packed) = match if writable::is_branch(&mutation_plan.context_id) {
-            branch::commit_branch(
-                &mut tx,
+        let prepared = if writable::is_branch(&mutation_plan.context_id) {
+            match branch::prepare_branch(
+                &self.pool,
                 mutation_plan,
                 next_state,
                 next_commitment,
                 &event.id,
                 now_instant,
+            )
+            .await
+            {
+                Ok(p) => Some(p),
+                Err(crate::context_db::ContextDbError::Conflict { actual, .. }) => {
+                    return Ok(ContextStateCommit::Conflict {
+                        current_revision: Some(actual),
+                    })
+                }
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            None
+        };
+        let mut tx = self.begin_context_write_transaction().await?;
+        let (committed_head, packed) = match if let Some(p) = prepared {
+            branch::commit_branch(
+                &mut tx,
+                mutation_plan,
+                p,
                 context_transaction_requires_snapshot(event, mutation_plan.next_revision),
             )
             .await

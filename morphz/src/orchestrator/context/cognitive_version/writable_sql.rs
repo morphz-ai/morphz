@@ -22,6 +22,9 @@ async fn pin_pages(c: &mut Conn, context: &str, pack: &Pack, snapshot: bool) -> 
     if !cow::is_branch(context) || pack.blocks.len() > 5000 {
         return Err("invalid writable fork ownership".into());
     }
+    if pack.blocks.is_empty() {
+        return Ok(());
+    }
     quota(c, 0, 0).await?;
     let pin = slot(context)?;
     let keys = pack.blocks.keys().collect::<Vec<_>>();
@@ -81,6 +84,18 @@ async fn pin_pages(c: &mut Conn, context: &str, pack: &Pack, snapshot: bool) -> 
     Ok(())
 }
 
+fn page_read_query() -> String {
+    let key_sql = if D.sqlite() {
+        "SELECT value FROM json_each($1)"
+    } else {
+        "SELECT value FROM jsonb_array_elements_text(CAST($1 AS jsonb)) AS t(value)"
+    };
+    format!("SELECT p.owner,p.body FROM mz_fork_records p
+            WHERE p.owner IN ({key_sql}) AND p.kind='directory' AND p.ordinal=0 AND p.expires_at=9223372036854775807
+            AND EXISTS(SELECT 1 FROM mz_fork_records r WHERE r.owner=p.owner AND r.kind='start'
+            AND r.ordinal=$2 AND r.context_id=$3 AND r.expires_at=9223372036854775807) LIMIT 8")
+}
+
 async fn read_pages(
     c: &mut Conn,
     context: &str,
@@ -88,17 +103,9 @@ async fn read_pages(
 ) -> ResultOf<BTreeMap<String, String>> {
     let mut blocks = BTreeMap::new();
     let pin = slot(context)?;
-    let key_sql = if D.sqlite() {
-        "SELECT value FROM json_each($1)"
-    } else {
-        "SELECT value FROM jsonb_array_elements_text(CAST($1 AS jsonb)) AS t(value)"
-    };
+    let q = page_read_query();
     let mut remaining = m.bytes;
     for chunk in m.pages.chunks(8) {
-        let q=format!("SELECT p.owner,p.body FROM mz_fork_records p
-            WHERE p.owner IN ({key_sql}) AND p.kind='directory' AND p.ordinal=0 AND p.expires_at=9223372036854775807
-            AND EXISTS(SELECT 1 FROM mz_fork_records r WHERE r.owner=p.owner AND r.kind='start'
-            AND r.ordinal=$2 AND r.context_id=$3 AND r.expires_at=9223372036854775807) LIMIT 8");
         for (id, body) in sqlx::query_as::<_, (String, String)>(&q)
             .bind(serde_json::to_string(chunk)?)
             .bind(pin)
@@ -106,11 +113,11 @@ async fn read_pages(
             .fetch_all(&mut *c)
             .await?
         {
-            if !blocks.contains_key(&id) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = blocks.entry(id) {
                 remaining = remaining
                     .checked_sub(body.len())
                     .ok_or("fork page budget")?;
-                blocks.insert(id, body);
+                entry.insert(body);
             }
         }
     }
@@ -286,26 +293,30 @@ async fn install_root(c: &mut Conn, head: &ContextStateHead, root: &Root) -> Res
     Ok(())
 }
 
-pub(crate) async fn commit_branch(
-    c: &mut Conn,
+pub(crate) struct PreparedBranch {
+    previous: Root,
+    previous_hash: String,
+    head: ContextStateHead,
+    root: Root,
+    pack: Pack,
+    index: lexical::Built,
+}
+// Prepare all CPU-heavy data against a consistent read snapshot, then
+// release the reader before taking the shared quota/SQLite writer lock.
+// Recheck both the logical fence and physical root under the writer.
+pub(crate) async fn prepare_branch(
+    pool: &Pool,
     plan: &ContextMutationPlan,
     next: &MindState,
     commit: &ContextStateCommitment,
     event: &str,
     at: DateTime<Utc>,
-    snapshot: bool,
-) -> Result<(ContextStateHead, serde_json::Value), ContextDbError> {
+) -> Result<PreparedBranch, ContextDbError> {
     let ctx = &plan.context_id;
     let corruption = |e: DynError| ContextDbError::Corrupt(e.to_string());
-    if !D.sqlite() {
-        sqlx::query(
-            "SELECT context_id FROM contextdb_runtime_heads WHERE context_id=$1 FOR UPDATE",
-        )
-        .bind(ctx)
-        .fetch_one(&mut *c)
-        .await?;
-    }
-    let (old, current) = read_root(c, ctx).await.map_err(corruption)?;
+    let mut tx = begin_read(pool).await.map_err(corruption)?;
+    let (old, current) = read_root(&mut tx, ctx).await.map_err(corruption)?;
+    tx.commit().await?;
     if current.revision != plan.expected_revision || current.state_hash != plan.expected_state_hash
     {
         return Err(ContextDbError::Conflict {
@@ -314,6 +325,15 @@ pub(crate) async fn commit_branch(
             actual: current.revision,
         });
     }
+    let previous_hash = physical_node(
+        ctx,
+        &old,
+        &current.state_hash,
+        &current.head_event_id,
+        current.updated_at,
+    )
+    .map_err(corruption)?
+    .2;
     let head = ContextStateHead {
         context_id: ctx.clone(),
         revision: next.version,
@@ -325,12 +345,6 @@ pub(crate) async fn commit_branch(
     let mut pack = Pack::default();
     let m = pack.pack(&old.data.scope, next).map_err(corruption)?;
     let root = Root::bind(ctx, &root_slot(next.version), m).map_err(corruption)?;
-    pin_pages(c, ctx, &pack, snapshot)
-        .await
-        .map_err(corruption)?;
-    release_superseded(c, ctx, &old.data, &root.data)
-        .await
-        .map_err(corruption)?;
     let index = lexical::Built::create(
         &root.data.scope,
         ctx,
@@ -338,6 +352,64 @@ pub(crate) async fn commit_branch(
         &all_frame_recall_documents(ctx, next),
     )
     .map_err(corruption)?;
+    Ok(PreparedBranch {
+        previous: old,
+        previous_hash,
+        head,
+        root,
+        pack,
+        index,
+    })
+}
+
+pub(crate) async fn commit_branch(
+    c: &mut Conn,
+    plan: &ContextMutationPlan,
+    prepared: PreparedBranch,
+    snapshot: bool,
+) -> Result<(ContextStateHead, serde_json::Value), ContextDbError> {
+    let PreparedBranch {
+        previous: old,
+        previous_hash,
+        head,
+        root,
+        mut pack,
+        index,
+    } = prepared;
+    let ctx = &plan.context_id;
+    let corruption = |e: DynError| ContextDbError::Corrupt(e.to_string());
+    let lock = if D.sqlite() {
+        ""
+    } else {
+        " FOR UPDATE OF h,d,n"
+    };
+    let current=sqlx::query_as::<_,(i64,String,String,String)>(&format!("SELECT h.revision,h.state_hash,d.root_hash,n.subtree_hash FROM contextdb_runtime_heads h
+        JOIN contextdb_contexts d ON d.context_id=h.context_id JOIN contextdb_nodes n ON n.context_id=h.context_id AND n.node_id=d.root_node_id
+        WHERE h.context_id=$1 AND d.root_node_id=$2{lock}")).bind(ctx).bind(WRITE_ROOT).fetch_one(&mut *c).await?;
+    let actual = u64::try_from(current.0)
+        .map_err(|_| ContextDbError::Corrupt("invalid fork head revision".into()))?;
+    if actual != plan.expected_revision || current.1 != plan.expected_state_hash {
+        return Err(ContextDbError::Conflict {
+            context_id: ctx.clone(),
+            expected: plan.expected_revision,
+            actual,
+        });
+    }
+    if current.2 != previous_hash || current.3 != previous_hash {
+        return Err(ContextDbError::Corrupt(
+            "writable root changed without revision".into(),
+        ));
+    }
+    if !snapshot {
+        let existing = old.data.pages.iter().collect::<BTreeSet<_>>();
+        pack.blocks.retain(|key, _| !existing.contains(key));
+    }
+    pin_pages(c, ctx, &pack, snapshot)
+        .await
+        .map_err(corruption)?;
+    release_superseded(c, ctx, &old.data, &root.data)
+        .await
+        .map_err(corruption)?;
     publish_index(c, ctx, "frame", &index, false)
         .await
         .map_err(corruption)?;

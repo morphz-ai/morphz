@@ -150,6 +150,29 @@ pub(super) async fn check_store(db: &Pool) -> ResultOf<()> {
     let sum="SELECT bytes,entries FROM mz_fork_records WHERE owner='!fork-account' AND kind='quota' AND ordinal=0";
     let before: (i64, i64) = sqlx::query_as(sum).fetch_one(&mut *tx).await?;
     assert!(before.0 > 0 && before.1 > 0);
+    // The immutable page survives the first release. The final release
+    // must remove both the page and its byte/row charges, not just its pin.
+    let a = format!("delegate-context-cow_{}", "b".repeat(64));
+    let b = format!("delegate-context-cow_{}", "c".repeat(64));
+    let mut shared = Pack::default();
+    let m = shared.value(&"a".repeat(64), &"only here")?;
+    assert_eq!(m.pages.len(), 1);
+    pin_pages(&mut tx, &a, &shared, false).await?;
+    pin_pages(&mut tx, &b, &shared, false).await?;
+    let pinned: (i64, i64) = sqlx::query_as(sum).fetch_one(&mut *tx).await?;
+    assert_eq!(
+        pinned,
+        (before.0 + i64::try_from(m.bytes)? + 2, before.1 + 3)
+    );
+    release_pins(&mut tx, &a, &m.pages).await?;
+    assert!(read_pages(&mut tx, &a, &m).await?.is_empty());
+    assert_eq!(
+        m.value::<String>(&read_pages(&mut tx, &b, &m).await?)?,
+        "only here"
+    );
+    release_pins(&mut tx, &b, &m.pages).await?;
+    let reclaimed: (i64, i64) = sqlx::query_as(sum).fetch_one(&mut *tx).await?;
+    assert_eq!(reclaimed, before);
     assert!(quota(&mut tx, CAP, 1).await.is_err());
     assert!(quota(&mut tx, 1, MAX_RECORDS).await.is_err());
     sqlx::query(
@@ -169,6 +192,35 @@ pub(super) async fn check_store(db: &Pool) -> ResultOf<()> {
     sqlx::query("ANALYZE mz_fork_records")
         .execute(&mut *tx)
         .await?;
+    let explain = if D.sqlite() {
+        "EXPLAIN QUERY PLAN"
+    } else {
+        "EXPLAIN"
+    };
+    let rows = sqlx::query(&format!("{explain} {}", page_read_query()))
+        .bind(serde_json::to_string(&m.pages)?)
+        .bind(slot(&b)?)
+        .bind(&b)
+        .fetch_all(&mut *tx)
+        .await?;
+    let plan = rows
+        .iter()
+        .map(|r| r.get::<String, _>(if D.sqlite() { 3usize } else { 0usize }))
+        .collect::<Vec<_>>()
+        .join(" ");
+    eprintln!("fork plan: pages {plan}");
+    assert!(
+        (if D.sqlite() {
+            plan.contains("SEARCH p ")
+                && plan.contains("SEARCH r ")
+                && plan.matches("owner=? AND kind=? AND ordinal=?").count() == 2
+        } else {
+            plan.matches("Index Cond:").count() >= 2
+        }) && !plan.contains("Seq Scan")
+            && !plan.contains("SCAN p")
+            && !plan.contains("SCAN r"),
+        "{plan}"
+    );
     for (stmt,key) in [
         ("SELECT expires_at,owner,kind,ordinal FROM mz_fork_records WHERE expires_at<=3999999999999 ORDER BY expires_at,owner,kind,ordinal LIMIT 16","mz_fork_expiry"),
         ("SELECT body FROM mz_fork_records WHERE owner='history' AND kind='audit' AND ordinal=11999","mz_fork_records")

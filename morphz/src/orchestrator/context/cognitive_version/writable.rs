@@ -116,7 +116,14 @@ impl Pack {
         // prefix, then split only oversized buckets.
         split_metadata(self, &mut m, &meta)?;
         self.push(&mut m, "null".into())?;
-        self.bucket(&mut m, &bodies.into_iter().collect::<Vec<_>>(), 5)?;
+        // Never let an update to a small Mind repack the entire body set.
+        // Keep a stable six-bit prefix even below a page, and refine only
+        // oversized groups. Skip the "!cow:" key namespace.
+        let bodies = bodies.into_iter().collect::<Vec<_>>();
+        let prefix = |id: &str| u8::from_str_radix(&id[5..7], 16).unwrap() >> 2;
+        for chunk in bodies.chunk_by(|a, b| prefix(&a.0) == prefix(&b.0)) {
+            self.bucket(&mut m, chunk, 6)?;
+        }
         Ok(m)
     }
     fn bucket(
@@ -409,6 +416,20 @@ mod tests {
             .sum();
         assert!(extra < source.frames.len() * 6000 / 3, "{extra}");
         assert_eq!(m.unpack(&pack.blocks)?, source);
+        let mut small = source.clone();
+        small.frames.truncate(10);
+        let base = pack.pack(&scope, &small)?;
+        small.frames[0].body = "(fact changed)".to_owned();
+        let derived = pack.pack(&scope, &small)?;
+        assert!(
+            derived
+                .pages
+                .iter()
+                .filter(|id| base.pages.contains(id))
+                .count()
+                >= 5
+        );
+        assert_eq!(derived.unpack(&pack.blocks)?, small);
         let k = &remapped.pages[0];
         pack.blocks.get_mut(k).unwrap().push(' ');
         assert!(remapped.unpack(&pack.blocks).is_err());

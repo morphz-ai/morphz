@@ -43,8 +43,23 @@ impl Client for Probe {
         _scope: &str,
         _model: Option<&str>,
         messages: &[Message],
-        _tools: &[ToolDefinition],
+        tools: &[ToolDefinition],
     ) -> Result<Option<crate::llm::PromptTokenCount>, RuntimeError> {
+        if messages.iter().any(|m| m.content.contains("budget_normal")) {
+            assert!(tools.iter().any(|t| t.name == "delegate"));
+            assert!(!messages[0]
+                .content
+                .starts_with("Complete the task autonomously."));
+            return Ok(Some(crate::llm::PromptTokenCount {
+                tokens: usize::MAX,
+                source: "counter".into(),
+                model: "test".into(),
+                accuracy: Default::default(),
+                base_estimate_tokens: 0,
+                calibration_key: None,
+                calibration_shape: None,
+            }));
+        }
         if messages
             .get(2)
             .is_some_and(|m| m.content.contains("\"task\":\"hold_preflight\""))
@@ -159,13 +174,13 @@ async fn wait(rt: &MorphzRuntime, id: &str, status: DelegationStatus) -> Result<
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "release scaling benchmark; synthetic fixture"]
 async fn sqlite_fork_scaling() -> Result<(), RuntimeError> {
     Box::pin(exercise_case(false, true)).await
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "release scaling benchmark; private PostgreSQL schema"]
 async fn postgres_fork_scaling() {
     isolated_storage_builder_case(
@@ -192,23 +207,46 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
     if bench {
         c.orchestrator.frame_retirement.cooling_ticks = 0;
     }
-    if !bench {
+    {
         // Fresh databases do not opt in to the Session IO writer fence.
         // Install it explicitly in this isolated test database before the
         // version migration. Exercise its native per-engine manifest.
         let mut cold = c.clone();
         cold.storage.cognitive_versions = false;
-        let raw = MorphzRuntime::builder(cold, probe.clone())
-            .secret_store(Arc::new(SecretStore::new(
-                tmp.path().join("cold.json"),
-                Arc::new(crate::secret_store::HostEnvFileSecretBackend::new(
-                    tmp.path().join("cold.env"),
-                )),
-            )?))
-            .build()
-            .await?;
-        drop(raw);
-        if pg {
+        // Drop the entire cold executor before reopening its DB. Otherwise
+        // spawned work can survive the last public handle and skew timings.
+        let cold_dir = tmp.path().to_path_buf();
+        let cold_probe = probe.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), RuntimeError> {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .enable_all()
+                .build()?
+                .block_on(async move {
+                    let raw = MorphzRuntime::builder(cold, cold_probe)
+                        .secret_store(Arc::new(SecretStore::new(
+                            cold_dir.join("cold.json"),
+                            Arc::new(crate::secret_store::HostEnvFileSecretBackend::new(
+                                cold_dir.join("cold.env"),
+                            )),
+                        )?))
+                        .build()
+                        .await?;
+                    if bench {
+                        assert!(raw.inner.versions.is_none());
+                        raw.start().await?;
+                        prepare_core(&raw).await?;
+                        core_samples(&raw, pg, "warm_off", 0, 10).await?;
+                        for round in 0..3 {
+                            core_samples(&raw, pg, "disabled", round, 80).await?;
+                        }
+                    }
+                    drop(raw);
+                    Ok(())
+                })
+        })
+        .await??;
+        if !bench && pg {
             let url = std::env::var("MORPHZ_TEST_POSTGRES_URL")?;
             if !url.contains("search_path%3Dbuilder_") {
                 return Err("expected isolated schema".into());
@@ -219,7 +257,7 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
                     .installed
             );
             crate::session_io::fence::install_postgres(&url).await?;
-        } else {
+        } else if !bench {
             let path = tmp.path().join("fork.db");
             assert!(
                 !crate::session_io::fence::sqlite_status(&path)
@@ -252,6 +290,10 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
         })
         .await?;
     if bench {
+        core_samples(&rt, pg, "warm_on", 0, 10).await?;
+        for round in 0..3 {
+            core_samples(&rt, pg, "enabled", round, 80).await?;
+        }
         Box::pin(scaling(&rt, &a, pg, tmp.path())).await?;
         return Ok(());
     }
@@ -445,6 +487,13 @@ pub(super) async fn exercise_case(pg: bool, bench: bool) -> Result<(), RuntimeEr
     }
     let snap = a.capture_context().await?;
     let id = &snap.snapshot_id;
+    let mut oversized = args(id, false, true, "budget_normal");
+    oversized["execution"] = json!({"profile":"normal"});
+    let before = rt.inner.versions.as_ref().unwrap().test_bytes().await?;
+    let denied = send(&rt, "normal-retry", oversized).await.unwrap_err();
+    assert!(denied.to_string().contains("INPUT_TOO_LARGE"), "{denied}");
+    let after = rt.inner.versions.as_ref().unwrap().test_bytes().await?;
+    assert_eq!((before.0, before.1), (after.0, after.1));
     let mut plain = args(id, false, true, "normal-work");
     plain["execution"] = json!({"profile":"normal"});
     let normal: Value = serde_json::from_str(&send(&rt, "normal", plain.clone()).await?)?;
@@ -714,8 +763,13 @@ async fn sqlite_cognitive_fork_wire() -> Result<(), RuntimeError> {
 #[tokio::test]
 #[ignore = "requires private PostgreSQL schema"]
 async fn postgres_cognitive_fork_wire() {
-    for scenario in ["fork-wire-chat", "fork-wire-responses"] {
-        if let Ok(selected) = std::env::var("MORPHZ_TEST_WIRE_CASE") {
+    const CASES: [&str; 2] = ["fork-wire-chat", "fork-wire-responses"];
+    let child = std::env::var("MORPHZ_STORAGE_BUILDER_TEST_CHILD").as_deref()
+        == Ok("runtime::tests::cognitive_fork::postgres_cognitive_fork_wire");
+    for scenario in CASES {
+        if child {
+            let selected = std::env::var("MORPHZ_TEST_WIRE_CASE").unwrap();
+            assert!(CASES.contains(&selected.as_str()));
             if selected != scenario {
                 continue;
             }
@@ -874,9 +928,16 @@ fn cognitive_fork_restart_retains_step_but_never_repeats_uncertain_dispatch(
 #[tokio::test]
 #[ignore = "requires private PostgreSQL schema"]
 async fn postgres_cognitive_fork_restart() {
-    for scenario in ["fork-restart-saved", "fork-restart-uncertain"] {
-        if std::env::var("MORPHZ_TEST_WIRE_CASE").is_ok_and(|selected| selected != scenario) {
-            continue;
+    const CASES: [&str; 2] = ["fork-restart-saved", "fork-restart-uncertain"];
+    let child = std::env::var("MORPHZ_STORAGE_BUILDER_TEST_CHILD").as_deref()
+        == Ok("runtime::tests::cognitive_fork::postgres_cognitive_fork_restart");
+    for scenario in CASES {
+        if child {
+            let selected = std::env::var("MORPHZ_TEST_WIRE_CASE").unwrap();
+            assert!(CASES.contains(&selected.as_str()));
+            if selected != scenario {
+                continue;
+            }
         }
         isolated_storage_builder_case(
             "runtime::tests::cognitive_fork::postgres_cognitive_fork_restart",
@@ -1011,7 +1072,7 @@ async fn scaling(
             let key = format!("dense_{batch}_{i}");
             tx.push_str(&format!(
                 " (create {key} (fact {})) (retire {key})",
-                "x".repeat(6000)
+                format_args!("{batch:02}_{i}_{}", "x".repeat(5995))
             ));
         }
         tx.push(')');
@@ -1094,9 +1155,180 @@ async fn scaling(
     }
     stats("admission", latency);
     stats("first_audit_page", cold);
+    core_samples(rt, pg, "warm", 0, 10).await?;
+    let before = v.test_bytes().await?;
+    let initial = dbsize();
+    let mut admissions = vec![];
+    let mut reads = vec![];
+    let mut writes = vec![];
+    let mut restores = vec![];
+    let mut previous: Option<(i64, i64)> = None;
+    for n in 1_i64..=100 {
+        let mut spec = args(&snap.snapshot_id, false, true, "normal-storage");
+        spec["execution"] = json!({"profile":"normal"});
+        if n > 1 {
+            spec["initial_context"]["patch"] = json!([{"op":"replace_frame","id":"dense_0_0","expected_revision":1,"body":format!("(fact changed_{n})")}]);
+        }
+        let t = Instant::now();
+        let result: Value = serde_json::from_str(&send(rt, &format!("writable-{n}"), spec).await?)?;
+        admissions.push(t.elapsed().as_micros());
+        let id = result["delegation_id"].as_str().unwrap();
+        wait(rt, id, DelegationStatus::Completed).await?;
+        let sid = result["child_session_id"].as_str().unwrap();
+        let ctx = rt.get_session(sid).await?.unwrap().context_id;
+        let t = Instant::now();
+        let state = rt.inner.store.get_context_state(&ctx).await?.unwrap();
+        reads.push(t.elapsed().as_micros());
+        assert_eq!(state.state.frames.len(), 160);
+        let t = Instant::now();
+        rt.apply_context_transaction(&ctx,sid,&format!("(context-tx (base-version 0) (reason measurement) (create extra (fact local_{n})) (checkpoint private))")).await?;
+        writes.push(t.elapsed().as_micros());
+        let t = Instant::now();
+        assert!(rt.audit_mind_projection(&ctx).await?.matches);
+        restores.push(t.elapsed().as_micros());
+        if matches!(n, 1 | 10 | 100) {
+            let now = v.test_bytes().await?;
+            eprintln!("fork_scaling pg={pg} writable={n} private={} records={} db_physical_delta={} dir_delta={}",now.0-before.0,now.1-before.1,now.2-before.2,dbsize() as i64-initial as i64);
+            if let Some((prev, count)) = previous {
+                assert!(
+                    (now.0 - prev) < (n - count) * 480_000,
+                    "unchanged bodies were copied"
+                );
+            }
+            previous = Some((now.0, n));
+        }
+    }
+    for (label, t) in [
+        ("normal_admit", admissions),
+        ("normal_read", reads),
+        ("normal_write_checkpoint", writes),
+        ("normal_audit", restores),
+    ] {
+        stats(label, t)
+    }
+    for round in 0..3 {
+        core_samples(rt, pg, "idle", round, 80).await?;
+        let task = |worker: usize| {
+            let runtime = rt.clone();
+            let snapshot_id = snap.snapshot_id.clone();
+            tokio::spawn(async move {
+                let rt = &runtime;
+                for i in 0..4 {
+                    let mut spec = args(&snapshot_id, false, true, "concurrent");
+                    spec["execution"] = json!({"profile":"normal"});
+                    let result: Value = serde_json::from_str(
+                        &send(rt, &format!("parallel-{round}-{worker}-{i}"), spec).await?,
+                    )?;
+                    wait(
+                        rt,
+                        result["delegation_id"].as_str().unwrap(),
+                        DelegationStatus::Completed,
+                    )
+                    .await?;
+                }
+                Ok::<_, RuntimeError>(())
+            })
+        };
+        let (core, first, second) =
+            tokio::join!(core_samples(rt, pg, "busy", round, 80), task(0), task(1));
+        core?;
+        first??;
+        second??;
+        core_samples(rt, pg, "idle_after", round, 80).await?;
+    }
     for s in warmups {
         a.release_snapshot_as_principal(&rt.identity().principal_id, &s.snapshot_id)
             .await?;
+    }
+    Ok(())
+}
+
+async fn prepare_core(rt: &MorphzRuntime) -> Result<(), RuntimeError> {
+    rt.create_context(crate::memory::NewCognitiveContext {
+        id: "core-load".into(),
+        agent_id: rt.identity().agent_id.clone(),
+        title: "probe".into(),
+    })
+    .await?;
+    rt.ensure_session(NewSession {
+        id: "core-probe".into(),
+        context_id: "core-load".into(),
+        title: "probe".into(),
+        agent_id: rt.identity().agent_id.clone(),
+        parent_session_id: None,
+        mount_kind: SessionMountKind::ExistingContext,
+    })
+    .await?;
+    rt.apply_context_transaction(
+        "core-load",
+        "core-probe",
+        "(context-tx (base-version 0) (reason probe) (create probe (fact initial)))",
+    )
+    .await?;
+    Ok(())
+}
+
+// A native non-fork Context sharing only the Runtime and database. Each
+// block repeats identical point reads and a one-frame native mutation.
+async fn core_samples(
+    rt: &MorphzRuntime,
+    pg: bool,
+    label: &str,
+    round: usize,
+    samples: usize,
+) -> Result<(), RuntimeError> {
+    let mut heads = Vec::new();
+    let mut loads = Vec::new();
+    let mut commits = Vec::new();
+    let mut views = Vec::new();
+    let mut revision = rt
+        .inner
+        .store
+        .get_context_state_head("core-load")
+        .await?
+        .unwrap()
+        .revision;
+    for _ in 0..samples {
+        let t = std::time::Instant::now();
+        let h = rt
+            .inner
+            .store
+            .get_context_state_head("core-load")
+            .await?
+            .unwrap();
+        heads.push(t.elapsed().as_micros());
+        let t = std::time::Instant::now();
+        let m = rt
+            .inner
+            .store
+            .get_context_state("core-load")
+            .await?
+            .unwrap();
+        loads.push(t.elapsed().as_micros());
+        assert_eq!(h.state_hash, m.state_hash);
+        let t = std::time::Instant::now();
+        rt.session("core-probe").inspect_context_view().await?;
+        views.push(t.elapsed().as_micros());
+        let t = std::time::Instant::now();
+        let done=rt.apply_context_transaction("core-load","core-probe",&format!("(context-tx (base-version {revision}) (reason probe) (revise probe (fact sample{revision})))")).await?;
+        commits.push(t.elapsed().as_micros());
+        revision += 1;
+        assert_eq!(done.after_version, revision);
+    }
+    for (op, mut samples) in [
+        ("head", heads),
+        ("load", loads),
+        ("view", views),
+        ("commit", commits),
+    ] {
+        samples.sort_unstable();
+        let n = samples.len();
+        eprintln!(
+            "fork_scaling pg={pg} core={label} round={round} op={op} n={n} p50={} p95={} p99={}",
+            samples[n / 2],
+            samples[(n * 95).div_ceil(100) - 1],
+            samples[(n * 99).div_ceil(100) - 1]
+        );
     }
     Ok(())
 }

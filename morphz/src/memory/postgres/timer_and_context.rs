@@ -447,15 +447,34 @@ impl PostgresStore {
 
         let now = now_text();
         let now_instant = parse_time(&now)?;
-        let mut tx = self.pool.begin().await?;
-        let (committed_head, packed) = match if writable::is_branch(&mutation_plan.context_id) {
-            branch::commit_branch(
-                &mut tx,
+        let prepared = if writable::is_branch(&mutation_plan.context_id) {
+            match branch::prepare_branch(
+                &self.pool,
                 mutation_plan,
                 next_state,
                 next_commitment,
                 &event.id,
                 now_instant,
+            )
+            .await
+            {
+                Ok(p) => Some(p),
+                Err(crate::context_db::ContextDbError::Conflict { actual, .. }) => {
+                    return Ok(ContextStateCommit::Conflict {
+                        current_revision: Some(actual),
+                    })
+                }
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            None
+        };
+        let mut tx = self.pool.begin().await?;
+        let (committed_head, packed) = match if let Some(p) = prepared {
+            branch::commit_branch(
+                &mut tx,
+                mutation_plan,
+                p,
                 requires_snapshot(event, mutation_plan.next_revision),
             )
             .await

@@ -141,9 +141,25 @@ impl Orchestrator {
             deadline: Utc::now().timestamp_millis() + i64::from(spec.execution.timeout_secs) * 1000,
             intent: intent(request, spec)?,
         };
+        let native = if spec.execution.profile == "normal" {
+            Some(format_posture_system_prompt(
+                configured_system_prompt()?.0,
+                SessionPosture::Work,
+                None,
+            )?)
+        } else {
+            None
+        };
         tokio::time::timeout(
             Duration::from_secs(spec.execution.timeout_secs.into()),
-            v.preflight(start, &self.context_engine, self.client.as_ref()),
+            v.preflight(
+                start,
+                &self.context_engine,
+                self.client.as_ref(),
+                native
+                    .as_deref()
+                    .map(|s| (s, self.tool_definitions.as_slice())),
+            ),
         )
         .await?
     }

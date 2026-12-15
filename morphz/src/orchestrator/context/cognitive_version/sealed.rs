@@ -505,12 +505,19 @@ impl Versions {
         s: Start,
         engine: &ContextEngine,
         client: &dyn Client,
+        native: Option<(&str, &[ToolDefinition])>,
     ) -> ResultOf<Admission> {
         let s = &s;
         let b = self.prepare(s, false).await?;
-        let first = b.local.messages(s, 1)?;
+        let mut first = b.local.messages(s, 1)?;
         let binding = bind(client, s, 1).await?;
-        measure(client, s, engine, &first).await?;
+        if s.spec.execution.profile == "normal" {
+            let (system, definitions) = native.ok_or("missing normal work budget")?;
+            first[0].content = system.to_owned();
+            measure(client, s, engine, &first, definitions, 1000).await?;
+        } else {
+            measure(client, s, engine, &first, &tools(), 256).await?;
+        }
         let projection = &b.local.projection;
         let log = s.owner.record(
             s.id("start", 0),
@@ -694,6 +701,8 @@ async fn measure(
     s: &Start,
     engine: &ContextEngine,
     messages: &[Message],
+    tools: &[ToolDefinition],
+    reserve: usize,
 ) -> ResultOf<Option<crate::llm::PromptTokenCount>> {
     let capacity = engine
         .context_token_budget_for_model(&s.owner.context, s.model.as_deref())
@@ -702,9 +711,8 @@ async fn measure(
         .effective_hard_token_limit
         .saturating_sub(capacity.maintenance_reserve_tokens)
         .min(capacity.physical_prompt_token_limit);
-    let tools = tools();
     let estimate =
-        estimate_text_tokens(&serde_json::to_string(&(messages, &tools))?).saturating_add(256);
+        estimate_text_tokens(&serde_json::to_string(&(messages, tools))?).saturating_add(reserve);
     if estimate > limit {
         return Err("INPUT_TOO_LARGE".into());
     }
@@ -713,10 +721,18 @@ async fn measure(
             "cognitive_run",
             s.model.as_deref(),
             messages,
-            &tools,
+            tools,
         )
         .await?;
-    if count.as_ref().is_some_and(|m| m.tokens > limit) {
+    if count.as_ref().is_some_and(|m| {
+        m.tokens
+            .saturating_add(if s.spec.execution.profile == "normal" {
+                reserve
+            } else {
+                0
+            })
+            > limit
+    }) {
         return Err("INPUT_TOO_LARGE".into());
     }
     Ok(count)
@@ -812,7 +828,7 @@ impl Versions {
             }
             self.check(&b.point, Some(&s.command)).await?;
             let messages = b.local.messages(s, n)?;
-            let count = measure(client, s, engine, &messages).await?;
+            let count = measure(client, s, engine, &messages, &tools(), 256).await?;
             let binding = bind(client, s, n).await?;
             if log["route"] != fingerprint(&binding)? {
                 return Err("fork route changed".into());
