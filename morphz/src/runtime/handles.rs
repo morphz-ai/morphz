@@ -7,6 +7,39 @@ pub struct SessionHandle {
 }
 
 impl SessionHandle {
+    /// Verify the exact pre-input state for an existing receipt. This never
+    /// replays a message or substitutes another point when one is absent.
+    pub async fn cognitive_version(
+        &self,
+        client_message_id: &str,
+        event_id: &str,
+    ) -> Result<CognitiveVersion, RuntimeError> {
+        self.cognitive_version_as_principal(
+            &self.runtime.identity().principal_id,
+            client_message_id,
+            event_id,
+        )
+        .await
+    }
+    /// The host supplies its authenticated principal, not a model argument.
+    pub async fn cognitive_version_as_principal(
+        &self,
+        principal: &str,
+        client: &str,
+        event: &str,
+    ) -> Result<CognitiveVersion, RuntimeError> {
+        let versions = self
+            .runtime
+            .inner
+            .versions
+            .as_ref()
+            .ok_or("cognitive versions disabled")?;
+        crate::sdk::MorphzSdk::new(self.runtime.clone())
+            .authorize_session(principal, &self.id)
+            .await?;
+        versions.open(&self.id, principal, client, event).await
+    }
+
     /// Accept a typed message through the existing atomic Event/Signal ingress.
     /// Retry lookup precedes registry/default resolution; the winning Event owns
     /// the exact contract even when a concurrent retry used a newer registry.
@@ -894,12 +927,20 @@ impl SessionHandle {
             Some(&self.id),
         );
         let claim_started = std::time::Instant::now();
-        let claim = self
-            .runtime
-            .inner
-            .store
-            .claim_message(&self.id, &client_message_id, &event, dispatch_mode)
-            .await;
+        let pending = self.runtime.inner.store.claim_message(
+            &self.id,
+            &client_message_id,
+            &event,
+            dispatch_mode,
+        );
+        let claim = match &self.runtime.inner.versions {
+            Some(versions) if !event.payload.contains_key("lane") => {
+                versions
+                    .admit(&self.id, &principal_id, &client_message_id, pending)
+                    .await
+            }
+            _ => pending.await,
+        };
         let claim_duration = claim_started.elapsed();
         let claim_outcome = if claim.is_ok() { "ok" } else { "error" };
         self.runtime.inner.observability.record_storage_command(

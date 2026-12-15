@@ -1,0 +1,196 @@
+//! Per-admission versions. Only the Runtime builder can attach a recorder.
+//! No version table, reader or background task is needed for the default store.
+use super::*;
+use crate::memory::MessageClaim;
+use schema::{scope, Dialect};
+use sqlx::Row;
+mod schema;
+mod storage;
+type ResultOf<T> = Result<T, DynError>;
+const QUOTA: i64 = 256 * 1024 * 1024;
+const SLOTS: usize = 32;
+const MAX_PACK: usize = 48 * 1024;
+const MAX_READS: usize = 1024;
+const MAX_KEY: usize = 512;
+const MAX_LIVE: usize = 512;
+const MAX_EVENT_BYTES: usize = 128 * 1024;
+const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_BASE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ANCHOR_BYTES: usize = 4096;
+const MIND_TOPIC: &str = "chat/context_tx_committed";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cut {
+    format: u32,
+    generation: String,
+    session: String,
+    context: String,
+    agent: String,
+    principal: String,
+    binding: String,
+    input: String,
+    client: String,
+    sharing: String,
+    revision: u64,
+    hash: Option<String>,
+    head: Option<String>,
+    base_id: Option<String>,
+    last: Option<String>,
+    through: i64,
+    members: i64,
+    visibility: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Request<'a> {
+    principal: &'a str,
+    session: &'a str,
+    client: &'a str,
+    event: &'a str,
+
+    generation: &'a str,
+}
+#[derive(Debug)]
+struct Draft {
+    session: String,
+    principal: String,
+    born: std::time::Instant,
+    event: String,
+    client: String,
+    raw: String,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Ledger {
+    stored: u64,
+    unavailable: u64,
+    gc: u64,
+    runs: u64,
+    retries: u64,
+    stale: u64,
+    highwater: usize,
+    batches: u64,
+    max_begin_us: u64,
+    max_batch: usize,
+}
+
+#[derive(Default)]
+struct Budget {
+    count: usize,
+    bytes: usize,
+    sources: BTreeMap<String, String>,
+}
+
+/// Verified historical state; observations are ordered references, never a
+/// permission to fetch the source after the current authorization expires.
+pub struct CognitiveVersion {
+    pub context_id: String,
+    pub session_id: String,
+    pub input_event_id: String,
+    pub mind_hash: String,
+    pub mind: MindState,
+    pub inbox: BTreeMap<i64, String>,
+}
+
+macro_rules! backend {
+    ($module:ident,$sql:ty,$dialect:expr) => {
+        mod $module {
+            use super::*;
+            type Conn = <$sql as sqlx::Database>::Connection;
+            type Pool = sqlx::Pool<$sql>;
+            type LifeTx = sqlx::Transaction<'static, $sql>;
+            const D: Dialect = $dialect;
+            include!("cognitive_version/reader.rs");
+            include!("cognitive_version/points.rs");
+            include!("cognitive_version/worker.rs");
+            include!("cognitive_version/migration.rs");
+        }
+    };
+}
+backend!(sqlite, sqlx::Sqlite, Dialect::Sqlite);
+backend!(pg, sqlx::Postgres, Dialect::Postgres);
+
+enum Reader {
+    Sqlite(sqlx::SqlitePool),
+    Pg(sqlx::PgPool),
+}
+struct Producer {
+    sql: Arc<str>,
+    tx: tokio::sync::mpsc::Sender<Draft>,
+    wake: tokio::sync::watch::Sender<u64>,
+    _worker: tokio::task::JoinHandle<ResultOf<Ledger>>,
+    progress: tokio::sync::watch::Receiver<Ledger>,
+}
+pub(crate) struct Versions {
+    writer: Producer,
+    reader: Reader,
+}
+impl Versions {
+    pub(crate) fn invalidate(&self) {
+        self.writer.wake.send_modify(|v| *v = v.wrapping_add(1));
+    }
+    pub(crate) async fn admit<F>(
+        &self,
+        session: &str,
+        principal: &str,
+        client: &str,
+        claim: F,
+    ) -> ResultOf<MessageClaim>
+    where
+        F: std::future::Future<Output = ResultOf<MessageClaim>>,
+    {
+        use crate::memory::version_capture::{Capture, CURRENT};
+        let Ok(slot) = self.writer.tx.try_reserve() else {
+            tracing::warn!("Cognitive version queue unavailable");
+            return claim.await;
+        };
+        CURRENT
+            .scope(
+                Capture {
+                    sql: self.writer.sql.clone(),
+                    data: Default::default(),
+                },
+                async move {
+                    let receipt = claim.await?;
+                    if let MessageClaim::Accepted { event, .. } = &receipt {
+                        if let Some(raw) = CURRENT.with(|s| s.data.take()) {
+                            slot.send(Draft {
+                                session: session.to_owned(),
+                                principal: principal.to_owned(),
+                                client: client.to_owned(),
+                                event: event.id.clone(),
+                                born: std::time::Instant::now(),
+                                raw,
+                            });
+                        }
+                    }
+                    Ok(receipt)
+                },
+            )
+            .await
+    }
+    pub(crate) async fn open(
+        &self,
+        session: &str,
+        principal: &str,
+        client: &str,
+        event: &str,
+    ) -> ResultOf<CognitiveVersion> {
+        let r = Request {
+            session,
+            principal,
+            client,
+            event,
+            generation: "morphz-v1",
+        };
+        match &self.reader {
+            Reader::Sqlite(db) => sqlite::open_from(db, &r, Utc::now()).await,
+            Reader::Pg(db) => pg::open_from(db, &r, Utc::now()).await,
+        }
+    }
+    pub(crate) fn counts(&self) -> (u64, u64, u64) {
+        let x = *self.writer.progress.borrow();
+        (x.stored, x.unavailable, x.gc)
+    }
+}

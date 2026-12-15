@@ -3,6 +3,7 @@ pub mod product_page;
 pub mod prompt_cache_page;
 pub(crate) mod recovery;
 pub mod stage_index;
+pub(crate) mod version_capture;
 pub use recovery::{
     SchedulerRecoveryLocator, SchedulerRecoverySource, TransferProjectionCandidate,
     TransferProjectionSource,

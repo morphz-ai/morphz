@@ -152,6 +152,12 @@ impl MorphzRuntime {
         let previous = self.inner.store.get_session(id).await?;
         let updated = self.inner.store.update_session(id, update).await?;
         if let (Some(previous), Some(current)) = (previous.as_ref(), updated.as_ref()) {
+            if previous.status != current.status
+                || previous.permission_mode != current.permission_mode
+                || previous.sandbox_mode != current.sandbox_mode
+            {
+                self.invalidate_cognitive_versions();
+            }
             self.inner
                 .permissions
                 .set_session_permission_mode(&current.id, current.permission_mode);
@@ -179,10 +185,15 @@ impl MorphzRuntime {
         id: &str,
         sharing: SessionContextSharing,
     ) -> Result<Option<SessionRecord>, RuntimeError> {
-        self.inner
+        let updated = self
+            .inner
             .store
             .set_session_context_sharing(id, sharing)
-            .await
+            .await?;
+        if updated.is_some() {
+            self.invalidate_cognitive_versions();
+        }
+        Ok(updated)
     }
 
     pub async fn touch_session(

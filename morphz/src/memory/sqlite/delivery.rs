@@ -215,6 +215,9 @@ impl DeliveryIngressStore for SqliteStore {
                 principal_id: event_principal_id.to_string(),
             });
         }
+        if crate::memory::version_capture::active() {
+            crate::memory::version_capture::sqlite(&mut tx, session_id, event_principal_id).await?;
+        }
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let result = sqlx::query(
             "INSERT OR IGNORE INTO session_message_requests (session_id, client_message_id, event_id, request_fingerprint, created_at) VALUES (?, ?, ?, ?, ?)",

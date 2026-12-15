@@ -806,6 +806,8 @@ impl Default for PostgresStorageConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
+    /// Record bounded before-input versions. Opt in only on a native store.
+    pub cognitive_versions: bool,
     pub backend: StorageBackend,
     pub cognitive_store: CognitiveStoreBackend,
     pub sqlite: SqliteStorageConfig,

@@ -1802,7 +1802,10 @@ impl DeliveryIngressStore for PostgresStore {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        if dispatch_mode == MessageDispatchMode::Parallel
+        // A version requires the post-lock read snapshot, never a pre-lock CTE.
+        let capture = crate::memory::version_capture::active();
+        if !capture
+            && dispatch_mode == MessageDispatchMode::Parallel
             && !event
                 .payload
                 .contains_key(crate::permission::write_roots::KEY)
@@ -1826,7 +1829,8 @@ impl DeliveryIngressStore for PostgresStore {
         }
         // Both ordered fast-path entry points use Session-wide predecessor
         // semantics. An exact client handle must stay in the scoped transaction.
-        let ordered_fast_path = crate::session_io::interruption::handle(event).is_none()
+        let ordered_fast_path = !capture
+            && crate::session_io::interruption::handle(event).is_none()
             && !event
                 .payload
                 .contains_key(crate::permission::write_roots::KEY)
@@ -1987,6 +1991,9 @@ impl DeliveryIngressStore for PostgresStore {
             }
         }
 
+        if capture {
+            crate::memory::version_capture::pg(&mut tx, session_id, event_principal_id).await?;
+        }
         let inserted = sqlx::query(
             r#"INSERT INTO session_message_requests
                (session_id, client_message_id, event_id, request_fingerprint, created_at)

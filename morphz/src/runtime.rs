@@ -188,6 +188,8 @@ pub use self::types::{
     RuntimeToolPolicy, ThreadDetail, ThreadFamily, ThreadFamilyMember, ThreadInputSource,
     ThreadInputSourceView, ThreadInspectionView,
 };
+pub use crate::orchestrator::context::cognitive_version::CognitiveVersion;
+use crate::orchestrator::context::cognitive_version::Versions;
 
 pub(in crate::runtime) use self::handles::{absolute_runtime_path, env_flag_enabled};
 #[cfg(test)]
@@ -212,6 +214,7 @@ pub(in crate::runtime) use self::types::{
 };
 
 pub(in crate::runtime) struct RuntimeInner {
+    versions:Option<Versions>,
     pub(in crate::runtime) computer: Arc<crate::computer_use::Computer>,
     pub(in crate::runtime) terminals: Arc<crate::terminal::TerminalManager>,
     pub(in crate::runtime) session_io: crate::session_io::Registry,

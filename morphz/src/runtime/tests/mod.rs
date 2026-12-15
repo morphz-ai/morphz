@@ -10,6 +10,7 @@ pub(in crate::runtime::tests) use crate::test_sqlite::TempSqliteDb;
 pub(in crate::runtime::tests) use tempfile::NamedTempFile;
 
 mod approvals_and_delivery;
+mod cognitive_versions;
 mod computer_approval;
 mod core_and_ingress;
 mod economics;
@@ -46,6 +47,10 @@ async fn runtime_builder_keeps_sqlite_when_only_postgres_url_is_present() {
 async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     const CHILD_ENV: &str = "MORPHZ_STORAGE_BUILDER_TEST_CHILD";
     if std::env::var(CHILD_ENV).as_deref() == Ok(test_name) {
+        if scenario == "versions" {
+            cognitive_versions::exercise(true).await.unwrap();
+            return;
+        }
         let directory = tempfile::tempdir().unwrap();
         let mut config = AppConfig::default();
         config.permissions.workspace_root = directory.path().to_string_lossy().into_owned();

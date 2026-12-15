@@ -190,16 +190,35 @@ impl MorphzRuntimeBuilder {
             .database_path
             .unwrap_or_else(|| self.config.storage.sqlite.path.clone());
         let mut permission_config = self.config.permissions.clone();
+        let record = self.config.storage.cognitive_versions;
+        let mut versions = None;
+        if record
+            && (self.store.is_some()
+                || (self.config.storage.backend == StorageBackend::Sqlite
+                    && database_path == ":memory:"))
+        {
+            return Err(
+                "Cognitive versions require a native file-backed SQLite or PostgreSQL store".into(),
+            );
+        }
         if self.store.is_none()
             && self.config.storage.backend == StorageBackend::Sqlite
             && database_path != ":memory:"
         {
             let database_path = absolute_runtime_path(&database_path);
-            for protected in [
+            let mut paths = vec![
                 database_path.clone(),
                 PathBuf::from(format!("{}-wal", database_path.to_string_lossy())),
                 PathBuf::from(format!("{}-shm", database_path.to_string_lossy())),
-            ] {
+            ];
+            // Continue protecting old ledgers even while recording is disabled.
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                paths.push(PathBuf::from(format!(
+                    "{}.versions.sqlite{suffix}",
+                    database_path.to_string_lossy()
+                )));
+            }
+            for protected in paths {
                 let protected = protected.to_string_lossy().into_owned();
                 if !permission_config.protected_paths.contains(&protected) {
                     permission_config.protected_paths.push(protected);
@@ -244,6 +263,15 @@ impl MorphzRuntimeBuilder {
                         true,
                     )
                     .await?;
+                    if record {
+                        versions = Some(
+                            Versions::sqlite(
+                                sqlite_store.pool(),
+                                std::path::Path::new(&database_path),
+                            )
+                            .await?,
+                        );
+                    }
                     (
                         Arc::new(sqlite_store),
                         Some(database_path.clone()),
@@ -270,6 +298,9 @@ impl MorphzRuntimeBuilder {
                         true,
                     )
                     .await?;
+                    if record {
+                        versions = Some(Versions::postgres(store.pool()).await?);
+                    }
                     (
                         Arc::new(store),
                         None,
@@ -1008,6 +1039,7 @@ impl MorphzRuntimeBuilder {
         thread_control.bind(&orchestrator);
         let runtime = MorphzRuntime {
             inner: Arc::new(RuntimeInner {
+                versions,
                 default_response_annotations: std::sync::Mutex::new(
                     self.config.orchestrator.response_annotations,
                 ),

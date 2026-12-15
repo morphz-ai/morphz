@@ -57,6 +57,7 @@ pub(in crate::orchestrator::context) use tokio::sync::{Mutex, OwnedMutexGuard};
 pub(in crate::orchestrator::context) type DynError = Box<dyn std::error::Error + Send + Sync>;
 
 mod attribution;
+pub(crate) mod cognitive_version;
 mod encoding;
 mod engine_core;
 mod exec_receipt;

@@ -194,7 +194,6 @@ pub(in crate::memory::sqlite) fn sqlite_has_wal_page_size_fix(version: &str) -> 
 }
 
 impl SqliteStore {
-    #[cfg(test)]
     pub(crate) fn pool(&self) -> &SqlitePool {
         &self.pool
     }
