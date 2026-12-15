@@ -27,15 +27,11 @@ const namespace = randomUUID();
 const context = "mw-context-" + namespace;
 const host = prepareLocalHostTools(home, namespace);
 const manifest = JSON.parse(readFileSync(host.path, "utf8"));
-// Only the disposable paired trial may expand the candidate cohort.
-// The registered check runs the actual shipping manifest unchanged.
-if (view !== "registered") {
+// The candidate and registered cases both exercise the shipping recipe.
+// Only the full control needs a modified, disposable manifest.
+if (view === "full") {
   const tool = manifest.tools.find((t) => t.definition.name === "host_morphz");
-  if (view === "full") delete tool.definition.model_projection;
-  else
-    tool.definition.model_projection.models = [
-      { protocol: "openai-responses", model: physicalModel },
-    ];
+  delete tool.definition.model_projection;
   writeFileSync(host.path, JSON.stringify(manifest));
 }
 const fixture = await agentDomainFixture();

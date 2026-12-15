@@ -11,7 +11,7 @@
 
 ### 对照组
 
-完整组与按需组使用同一个 Runtime 二进制、同一个应用 Host 和同一份业务定义。完整组只在隔离清单中去掉 `definition.model_projection`。按需组在一次性项目中指定待评测的物理模型。另用未改动的正式清单验证默认启用范围与两组工具定义的对应关系。双方都保留操作目录、通用工具、统一的权限检查和同一套短说明。完整组不会绕过目录和执行器直接向数据库取答案。
+完整组与按需组使用同一个 Runtime 二进制、同一个应用 Host 和同一份业务定义。完整组只在隔离清单中去掉 `definition.model_projection`。按需组使用应用的默认注册清单。另用未改动的正式清单验证默认启用范围与两组工具定义的对应关系。双方都保留操作目录、通用工具、统一的权限检查和同一套短说明。完整组不会绕过目录和执行器直接向数据库取答案。
 
 首先把每次请求固定为 Work，比较两种工具视图。再为两种视图分别测省略偏好和调用方明确指定起点。后者只在首轮和最后的记忆追问从 Chat 开始。省略时让 Runtime 和模型自行选择。两类问题分开统计。
 
@@ -42,13 +42,13 @@ python3 -Bu morphz-evals/tools/work_cost_matrix.py \
 
 省略 `--long` 只验应用任务和执行记录。可使用 `--model deepseek-flash` 或 `--model gpt-6.3-astra` 单独跑一方。单独审计某个用例时用 `work_cost.py --help` 查看组合。零命中保留在内，无额外预热。不要删除失败样本或用重复调用制造热启动。
 
-检查正式清单时用 `--registered`，传入的 `--view` 是期望看到的定义。首版用下面两条命令确认应用启动时的实际选择。每条命令都会请求真实模型，证据与候选对照分开保留。
+检查正式清单时用 `--registered`，传入的 `--view` 是期望看到的定义。用下面两条命令确认应用启动时的实际选择。每条命令都会请求真实模型，证据与候选对照分开保留。
 
 ```sh
 python3 -B morphz-evals/tools/work_cost.py --bin target/release/morphz --registered \
   --model gpt-6.3-astra --view discovery --mode work --probe --out /tmp/morphz-live-gpt.json
 python3 -B morphz-evals/tools/work_cost.py --bin target/release/morphz --registered \
-  --model deepseek-flash --view full --mode work --probe --out /tmp/morphz-live-flash.json
+  --model deepseek-flash --view discovery --mode work --probe --out /tmp/morphz-live-flash.json
 ```
 
 复算无需模型。上次通过的人审结果放在独立目录，不能用本次结果自行覆盖。首次运行省略 `--baseline` 只检查同版对照。跨版本两种视图都要与各自的上次结果比较，以便发现同时影响双方的退化。
@@ -117,8 +117,13 @@ python3 -B morphz-evals/tools/work_cost_gate.py \
 
 预算检查会比较完整输入和候选 Delta 的估算，且要保持同等压力边界。复测观察到重建一侧的完整估算为 209,460，软上限为 209,716。仅凭这两个值无法确定被拒的候选超出多少，不能据此上调水位。首次报警仍然有效，不能用一次复测覆盖。Flash 的长任务收益尚不稳定。
 
-### 启用范围
+### 首次实验的启用范围（历史记录）
 
 首批仅对 Responses 上的 `gpt-6.3-astra` 启用事项和 Reader 的按需参数。Flash、未验证路线以及含未验证候选的混合路线保留完整定义。两套工具均共享权限、调用和请求级起点。扩大范围前按原条件重跑，保留全部试验及失败记录。后续重点看相同历史下触发预算重建的频率和代价。
 
 在主对照之后增加了按真实模型及协议启用的条件。最终构建用受控响应分别核对两种模型在完整、按需、正式注册三种状态下的工具定义。六次采集的工具数量、全量工具摘要、原生工具摘要均与对应的实跑凭证相同。正式清单命中 GPT 按需组和 Flash 完整组。这里验证的是出站工具的一致性，主对照的费用仍归于当时的二进制。
+
+
+### 当前默认策略
+
+事项与 Reader 的参数对所有模型和协议按需展示，Desktop 清单不再限定物理模型。受控出站测试在同一模型内比较正式清单与完整对照，确认变化只涉及 Host 参数。保留 Flash 两次长任务实测和首次报警，继续按模型记录失败、维护频次、命中量和全程成本。默认启用不代表每种模型都已实测节省。

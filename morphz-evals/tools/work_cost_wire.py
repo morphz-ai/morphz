@@ -289,11 +289,11 @@ if __name__ == "__main__":
         registered["schema"] == lean["schema"],
         "GPT shipped schema differs from evaluated one",
     )
-    flash = check(binary, "full", "deepseek-flash", registered=True)
+    flash = check(binary, "discovery", "deepseek-flash", registered=True)
     flash_full = check(binary, "full", "deepseek-flash")
     require(
-        flash["schema"] == flash_full["schema"],
-        "unqualified Flash projection was enabled",
+        flash["schema"] != flash_full["schema"] and flash["native"] == flash_full["native"],
+        "Flash must discover actions without changing native tools",
     )
     print(
         "Typed chat, posture, idempotency, upgrade, delivery, discovery and stable work prefixes passed"

@@ -829,9 +829,7 @@ export const workToolDefinitions = [workToolDefinition];
 // discard unrecognized ToolDefinition keys and retain the complete contract.
 export const workModelProjection = {
   version: 1,
-  // Promote a model/protocol only after both the application and long
-  // maintenance tasks pass. Unknown and mixed routes keep the full schema.
-  models: [{ protocol: "openai-responses", model: "gpt-6.3-astra" }],
+  // Keep the same discovery surface across models, protocols and failover routes.
   omit_properties: ["reader", "workTask"],
   exclude_enum_values: { action: ["reader", "work-task"] },
   discovery: { property: "operations", domains: ["reader", "work-tasks"] },

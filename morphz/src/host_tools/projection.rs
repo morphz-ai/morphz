@@ -8,13 +8,24 @@ use crate::llm::ProjectionModel;
 #[serde(try_from = "WireDefinition")]
 pub(super) struct HostDefinition {
     pub full: ToolDefinition,
-    projected: Option<(Vec<ProjectionModel>, ToolDefinition)>,
+    projected: Option<Projection>,
+}
+
+#[derive(Clone)]
+struct Projection {
+    models: Option<Vec<ProjectionModel>>,
+    view: ToolDefinition,
 }
 
 impl HostDefinition {
     pub(super) fn for_models(&self, candidates: &[ProjectionModel]) -> Option<&ToolDefinition> {
-        let (tested, view) = self.projected.as_ref()?;
-        (!candidates.is_empty() && candidates.iter().all(|m| tested.contains(m))).then_some(view)
+        let projection = self.projected.as_ref()?;
+        if let Some(allowed) = &projection.models {
+            if candidates.is_empty() || candidates.iter().any(|m| !allowed.contains(m)) {
+                return None;
+            }
+        }
+        Some(&projection.view)
     }
 }
 
@@ -47,10 +58,22 @@ struct WireDefinition {
 #[serde(deny_unknown_fields)]
 struct Recipe {
     version: u32,
-    models: Vec<ProjectionModel>,
+    // An omitted list applies to every route. Never widen a malformed explicit scope.
+    #[serde(default, deserialize_with = "specified_models")]
+    models: Option<Vec<ProjectionModel>>,
     omit_properties: Vec<String>,
     exclude_enum_values: BTreeMap<String, Vec<String>>,
     discovery: Discovery,
+}
+
+fn specified_models<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<ProjectionModel>>, D::Error> {
+    let models = Vec::<ProjectionModel>::deserialize(input)?;
+    if models.is_empty() || models.iter().any(|m| m.model.trim().is_empty()) {
+        return Err(serde::de::Error::custom("invalid model projection scope"));
+    }
+    Ok(Some(models))
 }
 
 #[derive(Deserialize)]
@@ -77,18 +100,13 @@ impl TryFrom<WireDefinition> for HostDefinition {
 }
 
 impl Recipe {
-    fn compile(
-        self,
-        full: &ToolDefinition,
-    ) -> Result<(Vec<ProjectionModel>, ToolDefinition), &'static str> {
+    fn compile(self, full: &ToolDefinition) -> Result<Projection, &'static str> {
         // v1 supports object discriminators with independent optional fields.
         // Fail registration on an incompatible recipe instead of silently
         // losing an action or weakening root validation.
         let mut view = full.clone();
         let root = &mut view.parameters;
         if self.version != 1
-            || self.models.is_empty()
-            || self.models.iter().any(|m| m.model.trim().is_empty())
             || self.omit_properties.is_empty()
             || self.omit_properties.len() != self.discovery.domains.len()
             || self.discovery.domains.iter().any(|s| s.is_empty())
@@ -166,7 +184,10 @@ impl Recipe {
             return Err("missing discovery action");
         }
         prune_definitions(root)?;
-        Ok((self.models, view))
+        Ok(Projection {
+            models: self.models,
+            view,
+        })
     }
 }
 
@@ -285,9 +306,48 @@ mod tests {
     }
 
     #[test]
+    fn omitted_scope_projects_for_all_protocols_mixed_and_unresolved_routes() {
+        use crate::config::ModelProtocol::*;
+        let mut data = manifest();
+        data["model_projection"]
+            .as_object_mut()
+            .unwrap()
+            .remove("models");
+        let host: HostDefinition = serde_json::from_value(data.clone()).unwrap();
+        let expected = host.for_models(&[]).unwrap();
+        assert!(expected.parameters["properties"].get("reader").is_none());
+        let routes = [
+            OpenaiResponses,
+            OpenaiChat,
+            GeminiContent,
+            AnthropicMessages,
+        ]
+        .map(|protocol| ProjectionModel {
+            protocol,
+            model: "arbitrary".into(),
+        });
+        for route in &routes {
+            assert_eq!(
+                host.for_models(std::slice::from_ref(route))
+                    .unwrap()
+                    .parameters,
+                expected.parameters
+            );
+        }
+        assert_eq!(
+            host.for_models(&routes).unwrap().parameters,
+            expected.parameters
+        );
+        data.as_object_mut().unwrap().remove("model_projection");
+        let full: HostDefinition = serde_json::from_value(data).unwrap();
+        assert!(full.for_models(&routes).is_none());
+    }
+
+    #[test]
     fn discovery_rejects_contract_changes_or_missing_paths() {
         for (pointer, value) in [
             ("/model_projection/version", json!(2)),
+            ("/model_projection/models", Value::Null),
             ("/model_projection/models", json!([])),
             ("/model_projection/models/0/model", json!(" ")),
             ("/parameters/required", json!(["action", "reader"])),

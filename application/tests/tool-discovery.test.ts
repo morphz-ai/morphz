@@ -71,6 +71,7 @@ test("all folded branches have a discoverable input contract, including defaulte
   const p = workToolDefinition.parameters as Record<string, any>;
   const view = registeredHostDefinition(workToolDefinition);
   assert.ok("model_projection" in view);
+  assert.equal(Object.hasOwn(view.model_projection, "models"), false);
   assert.deepEqual(p.properties.operations.oneOf[0].required, ["action"]);
   for (const [domain, field, count] of [
     ["reader", "reader", 8],

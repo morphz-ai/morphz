@@ -2,7 +2,7 @@
 
 2026-12-16 · 首版已实现。验证方法、实测结果和适用范围见[能力与成本回归](work_cost_regression.md)。配套设计见 [Morph to Work 的请求级选择](morph_to_work.md)。
 
-默认投放范围根据[完整工具对照](work_cost_regression.md)确定。事项与 Reader 的精简声明先在通过验证的物理模型与协议组合中启用。其他路线仍可使用完整工具和同一套发现接口。
+事项与 Reader 在全部模型、协议和混合回退路线上默认按需展示参数。模型切换不改变可用操作、授权或业务校验。各模型的[能力与成本对照](work_cost_regression.md)分开记录。
 
 **Work 启动时就能使用获准的能力。模型知道操作和参数时直接调用，缺什么再查什么。** 详细参数只在需要时进入当前工作上下文。一次查询不会改变后续请求的工具数组，不会切换线程，也不会导致相邻用户或其他 Agent 获得新权限。
 
@@ -67,7 +67,6 @@ TypeScript 在完整 `definition` 中附带 `model_projection` 规则。规则�
 {
   "model_projection": {
     "version": 1,
-    "models": [{"protocol": "openai-responses", "model": "gpt-6.3-astra"}],
     "omit_properties": ["reader", "workTask"],
     "exclude_enum_values": {"action": ["reader", "work-task"]},
     "discovery": {"property": "operations", "domains": ["reader", "work-tasks"]}
@@ -75,7 +74,7 @@ TypeScript 在完整 `definition` 中附带 `model_projection` 规则。规则�
 }
 ```
 
-`models` 由应用在注册时声明，限定这份展示规则已经验证过的物理模型和协议。[路由解析](../../morphz/src/provider/routing.rs)先解析别名。除非全部候选都匹配，否则使用完整工具，包括未知客户端、未验证协议、混合回退路线。Runtime 不按品牌、当前任务长度或模型回复切换展示。应用可以通过发布注册清单增加或撤回组合。聊天升级、领域权限和 Delta 开关独立生效。
+省略 `models` 时，这份展示规则适用于所有模型，包括未知客户端和混合回退路线。Desktop 使用这个默认值。其他 Host 可用非空的 `models` 数组显式限定物理模型与协议，此时全部候选都匹配才使用精简说明。空列表和 null 注册失败。省略整个 `model_projection` 时保留完整声明。聊天升级、领域权限和 Delta 开关独立生效。
 
 规则中的字段名都相对该工具的根参数对象。注册时检查枚举成员和可选字段确实存在，验证剩余分支不依赖这些字段，并通过构建期的业务映射测试核对发现路径。短说明按注册版本确定，不能包含当前用户姓名、对象、应用安装列表或最近一次调用。真正可见的操作在查询时由 Host 计算。
 
