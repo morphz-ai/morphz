@@ -5032,3 +5032,160 @@ fn delta_volatile_state_only_inherits_exact_seed_fields_and_keeps_the_live_bindi
         .contains("(model-selection (default other)"));
     assert!(!changed.to_string().contains("patch-current-activation"));
 }
+
+#[test]
+fn delta_live_fields_round_trip_from_the_seed_without_an_earlier_tail() {
+    let base = "(context (inbox) (observation-state)
+        (session-directory (session (id s) (last-activity before) (active-activations a)))
+        (kernel (active-session s)
+            (current-activation (id a) (principal p) (root-turn old) (trigger start) (signal-batch (signal start)) (model m))
+            (thread-scheduler (threads (thread (id t) (root-turn root) (session s) (kind dialogue_turn)
+                (lifecycle open) (phase running) (revision 1) (executor self) (delivery none)
+                (supervision (generation 1)) (supervisor router))) (thread-groups) (queue))
+            (context-pressure (level normal) (estimated-tokens 700) (token-accuracy heuristic)
+                (soft-limit 800) (hard-limit 1000) (active-frames 1) (active-observations 1))
+            (turn-control (attempt 1) (checkpoint-interval 2) (attempts-until-checkpoint 1)
+                (checkpoint-due false) (context-transactions-used 0) (context-transactions-limit 2)
+                (context-tx-available true) (phase work)))
+        (evaluation-environment (local-time (current then))
+            (session-io-return (carrier native_v3) (delivery_id old)
+            (caller_format (id morphz.chat) (version 1) (encoding json))
+            (body_value_schema (object (type string) (description ordinary)))
+            (annotations_enabled true) (annotation_observation_refs) (output native_message)))
+        (evaluate (activation a) (thread t) (root-input @e1) (mode user-request)
+            (identity-boundary keep-the-current-principal-and-session)))";
+    let current = base
+        .replace("before", "now")
+        .replace("(current then)", "(current today)")
+        .replace("(delivery_id old)", "(delivery_id new)")
+        .replace(
+            "(annotation_observation_refs)",
+            "(annotation_observation_refs @e7)",
+        )
+        .replace("(root-turn old)", "(root-turn next)")
+        .replace("dialogue_turn", "execution")
+        .replace("revision 1", "revision 3")
+        .replace(
+            "(supervisor router)",
+            "(supervisor router) (execution-target mac)",
+        )
+        .replace("normal", "warning")
+        .replace("700", "850")
+        .replace("heuristic", "actual")
+        .replace("active-observations 1", "active-observations 2")
+        .replace("attempt 1", "attempt 2")
+        .replace("until-checkpoint 1", "until-checkpoint 0")
+        .replace("checkpoint-due false", "checkpoint-due true");
+    let message = |text: &str| Message {
+        role: "user".into(),
+        name: None,
+        tool_calls: None,
+        tool_call_id: None,
+        content: format!("Context:\n{text}"),
+    };
+    let encode = |next: &str| {
+        let view = current_evaluation_forms(
+            &message(base),
+            &message(next),
+            "Context:",
+            Some(0),
+            None,
+            None,
+        )
+        .unwrap();
+        let step = prompt_cache_turn_entry_delta("root", "now", 2, view.forms);
+        let patch = compact_split_evaluation(view.patch.unwrap(), &step).unwrap();
+        assert!(step.text.contains("(hard-limit ") && step.text.contains("(delivery_id new)"));
+        assert!(patch.text.len() < step.text.len());
+        crate::sexpr::parse(&patch.text).unwrap()
+    };
+    let short = encode(&current);
+    let wire = short.to_string();
+    for v in [
+        "(delivery_id new)",
+        "(annotation_observation_refs @e7)",
+        "(current today)",
+        "(body_value_schema same-as-seed)",
+        "(execution-target mac)",
+        "(root-turn next)",
+        "(level warning)",
+        "(checkpoint-due true)",
+    ] {
+        assert!(wire.contains(v), "{v}");
+    }
+    let seed = crate::sexpr::parse(base).unwrap();
+    let full = crate::sexpr::parse(&current).unwrap();
+    for path in [
+        &["kernel", "context-pressure"][..],
+        &["kernel", "turn-control"],
+        &["kernel", "current-activation"],
+        &["kernel", "thread-scheduler", "threads", "thread"],
+    ] {
+        let mut keys = path.to_vec();
+        let tag = format!("patch-{}", path.last().unwrap());
+        *keys.last_mut().unwrap() = &tag;
+        let SExpr::List(patch) = short.get_path(&keys).unwrap() else {
+            panic!()
+        };
+        let mut restored = seed.get_path(path).unwrap().clone();
+        for field in &patch[1..] {
+            let SExpr::List(items) = field else { panic!() };
+            let SExpr::Atom(key) = &items[0] else {
+                panic!()
+            };
+            if let Some(slot) = restored.get_path_mut(&[key]) {
+                *slot = field.clone();
+            } else {
+                assert_eq!(key, "execution-target");
+                let SExpr::List(row) = &mut restored else {
+                    panic!()
+                };
+                row.push(field.clone());
+            }
+        }
+        assert_eq!(Some(&restored), full.get_path(path));
+    }
+    for (from, to, absent) in [
+        ("generation 1", "generation 2", "patch-thread"),
+        ("delivery none", "delivery pending", "patch-thread"),
+        ("(id t)", "(id p2)", "patch-thread"),
+        ("(supervisor router)", "(supervisor peer)", "patch-thread"),
+        (
+            "(thread (id t)",
+            "(thread (id peer)) (thread (id t)",
+            "patch-thread",
+        ),
+        (
+            "(hard-limit 1000)",
+            "(hard-limit 900)",
+            "patch-context-pressure",
+        ),
+        (
+            "(checkpoint-interval 2)",
+            "(checkpoint-interval 3)",
+            "patch-turn-control",
+        ),
+        (
+            "(type string)",
+            "(type number)",
+            "body_value_schema same-as-seed",
+        ),
+        (
+            "(annotations_enabled true)",
+            "(annotations_enabled false)",
+            "body_value_schema same-as-seed",
+        ),
+        (
+            "(version 1)",
+            "(version 2)",
+            "body_value_schema same-as-seed",
+        ),
+        ("(principal p)", "(principal q)", "patch-current-activation"),
+    ] {
+        let other = encode(&current.replace(from, to)).to_string();
+        assert!(
+            !other.contains(absent) && other.contains(to),
+            "{to} => {other}"
+        );
+    }
+}

@@ -11,6 +11,9 @@ pub(super) use delta_refresh::{seed_turn_permissions, LateInbox};
 #[path = "delta_receipts.rs"]
 mod delta_receipts;
 
+#[path = "delta_state.rs"]
+mod delta_state;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) enum TerminalDecision {
     Deliver(String),
@@ -1527,6 +1530,7 @@ pub(super) struct EvaluationPatch {
     evaluation: SExpr,
     activation: Option<SExpr>,
     same_model_selection: bool,
+    live: delta_state::LiveFields,
 }
 
 fn activity_patch(base: &SExpr, view: &SExpr) -> Option<SExpr> {
@@ -1600,6 +1604,16 @@ fn evaluation_patch(
                 "patch-current-activation",
                 &["id", "trigger", "signal-batch"],
             )
+            .or_else(|| {
+                // Across turns the root changes too. Keep the new root literal
+                // and require the same principal, model and supervision.
+                seed_field_patch(
+                    old,
+                    new,
+                    "patch-current-activation",
+                    &["id", "root-turn", "trigger", "signal-batch"],
+                )
+            })
         });
     let selection = |tree| {
         named_form(tree, "evaluation-environment")
@@ -1611,6 +1625,7 @@ fn evaluation_patch(
         evaluation,
         activation,
         same_model_selection,
+        live: delta_state::LiveFields::between(base, view),
     })
 }
 
@@ -1636,6 +1651,7 @@ pub(super) fn compact_split_evaluation(
         *step.get_path_mut(&["evaluation-environment", "model-selection"])? =
             delta_pair("model-selection", delta_atom("same-as-seed"));
     }
+    patch.live.apply(&mut step);
     let SExpr::List(fields) = &mut step else {
         return None;
     };
@@ -1646,7 +1662,7 @@ pub(super) fn compact_split_evaluation(
     }
     fields[evaluate] = patch.evaluation;
     fields.insert(1, delta_pair("patch-encoding", delta_atom(
-        "patch-X updates only listed fields of seed X (session by id, current-activation in kernel). same-as-seed copies the whole matching field.",
+        "patch-X overrides only listed fields of seed X (session and thread by id). same-as-seed copies that seed field.",
     )));
     let text = step.to_string();
     if text.len() >= candidate.text.len() {
