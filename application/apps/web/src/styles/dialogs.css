@@ -1749,4 +1749,8 @@
     font-size: var(--text-xs);
     color: var(--studio-ink-secondary);
   }
+
+  .app .create-project-dialog .project-advanced-options:not([open]) {
+    padding-block: 3px;
+  }
 }

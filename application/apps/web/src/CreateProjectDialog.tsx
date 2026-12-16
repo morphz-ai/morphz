@@ -82,18 +82,18 @@ export function CreateProjectDialog({
 
   return (
     <Dialog
-      className="project-dialog"
+      className="project-dialog create-project-dialog"
       busy={busy}
       onClose={onClose}
       aria-label="新建项目"
       size="sm"
     >
-      <form className="flex flex-col gap-3 flex-1 min-h-0" onSubmit={submit}>
+      <form className="flex flex-col gap-2 flex-1 min-h-0" onSubmit={submit}>
         <DialogHeader>
           <DialogTitle>新建项目</DialogTitle>
           <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
         </DialogHeader>
-        <DialogBody className="gap-2.5">
+        <DialogBody className="gap-2">
           <Field>
             项目名称
             <Input
@@ -165,7 +165,7 @@ export function CreateProjectDialog({
           </details>
           {error && <FieldError>{error}</FieldError>}
         </DialogBody>
-        <DialogFooter className="pt-2">
+        <DialogFooter>
           <Button
             type="button"
             variant="secondary"
