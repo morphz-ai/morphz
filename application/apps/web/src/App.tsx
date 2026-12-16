@@ -14,6 +14,7 @@ import {
   useMemo,
   type CSSProperties,
 } from "react";
+import { z } from "zod";
 import { flushSync } from "react-dom";
 import {
   Home,
@@ -94,6 +95,7 @@ import { CollaboratorsSidebarList } from "./collaborators/CollaboratorsSidebarLi
 import { CodeAddProjectDialog } from "./features/code/CodeAddProjectDialog.js";
 import { CodeSidebarList } from "./features/code/CodeSidebarList.js";
 import { useCodeWorkspaceController } from "./features/code/useCodeWorkspaceController.js";
+import { createCodeAppPrivateStore } from "./host/code-sdk-host.js";
 import {
   CODE_INSPECTOR_PANEL_ID,
   createCodeInspectorContribution,
@@ -1810,6 +1812,60 @@ function WorkspaceApp({
     accountId: activeChannelAccount?.accountId ?? null,
     revision: channelListRevision,
   });
+  const codeProjectStore = useMemo(
+    () =>
+      createCodeAppPrivateStore(
+        client.boot!.centerId,
+        client.boot!.principalId,
+      ),
+    [client.boot!.centerId, client.boot!.principalId],
+  );
+  const lastCodeProjectSchema = useMemo(
+    () => z.object({ projectId: z.string().min(1).max(128) }).strict(),
+    [],
+  );
+  const pinnedCodeProjectsSchema = useMemo(
+    () => z.array(z.string().min(1).max(128)).max(64),
+    [],
+  );
+  const [selectedCodeProjectId, setSelectedCodeProjectId] = useState<string | null>(
+    () => {
+      const lastId =
+        codeProjectStore.get("last-code-project", lastCodeProjectSchema)
+          ?.projectId ?? null;
+      if (!lastId) return null;
+      const pinned =
+        codeProjectStore.get("pinned-code-projects", pinnedCodeProjectsSchema) ??
+        [];
+      return pinned.includes(lastId) ? lastId : null;
+    },
+  );
+  useEffect(() => {
+    const lastId =
+      codeProjectStore.get("last-code-project", lastCodeProjectSchema)
+        ?.projectId ?? null;
+    const pinned =
+      codeProjectStore.get("pinned-code-projects", pinnedCodeProjectsSchema) ??
+      [];
+    setSelectedCodeProjectId(
+      lastId && pinned.includes(lastId) ? lastId : null,
+    );
+  }, [codeProjectStore, lastCodeProjectSchema, pinnedCodeProjectsSchema]);
+  const selectCodeProject = useCallback(
+    (nextId: string | null) => {
+      setSelectedCodeProjectId(nextId);
+      if (nextId) {
+        codeProjectStore.set(
+          "last-code-project",
+          { projectId: nextId },
+          lastCodeProjectSchema,
+        );
+      } else {
+        codeProjectStore.remove("last-code-project");
+      }
+    },
+    [codeProjectStore, lastCodeProjectSchema],
+  );
   const workSurface = deriveWorkSurface({
     state,
     prefs,
@@ -1820,6 +1876,7 @@ function WorkspaceApp({
     conversationDrafts,
     activeChannelConversation,
     activeCollaboratorId: selectedActiveCollaborator?.id ?? null,
+    activeCodeProjectId: selectedCodeProjectId,
     restoredPlace,
     cognitiveSurface,
   });
@@ -1827,6 +1884,7 @@ function WorkspaceApp({
     navigationProject,
     deliveredScript,
     project,
+    codeProject,
     sharedDefault,
     defaultConversation,
     applicationWorkspaceOpen,
@@ -1842,6 +1900,7 @@ function WorkspaceApp({
     contextKey,
     dialogueCanvas,
   } = workSurface;
+  const codeActiveProject = codeProject ?? project;
   const [openingHint, setOpeningHint] = useState<{
     id?: string;
     title: string;
@@ -4540,7 +4599,7 @@ function WorkspaceApp({
   const { send, supplement } = createExchangeSubmissionCommands({
     lastOrdinaryInput,
     render: {
-      project,
+      project: codeActiveProject,
       selectedConversation,
       selectedDraft,
       draft: mergedComposerDraft,
@@ -5322,19 +5381,16 @@ function WorkspaceApp({
     [inspectorOpen, selectSubjectView],
   );
 
-  const openCodeApplication = useCallback(() => {
-    void launchDockApplication(codeAppManifest).catch((error) =>
-      setNotice(error instanceof Error ? error.message : "Code 应用暂时无法打开。"),
-    );
-  }, [launchDockApplication]);
-
-  const openCodeInProject = useCallback(
-    async (targetProjectId: string, targetConversationId?: string) => {
+  const openCodeWithProject = useCallback(
+    async (targetProjectId: string | null) => {
       try {
+        selectCodeProject(targetProjectId);
+        const deskId = personalSpace("desk")?.id;
+        if (!deskId) return;
         const existing = state?.applicationInstances.find(
           (i) =>
             i.status === "open" &&
-            i.workspaceId === targetProjectId &&
+            i.workspaceId === deskId &&
             i.applicationId === codeAppManifest.id &&
             i.applicationVersion === codeAppManifest.version,
         );
@@ -5343,39 +5399,56 @@ function WorkspaceApp({
           (
             await client.execute({
               type: "launch-application",
-              workspaceId: targetProjectId,
+              workspaceId: deskId,
               applicationId: codeAppManifest.id,
               applicationVersion: codeAppManifest.version,
             })
           ).entityId;
         prefer({
-          view: "projects",
-          projectId: targetProjectId,
-          projectOpen: true,
+          view: "desk",
+          projectId: deskId,
+          projectOpen: false,
           artifactId: null,
           artifactRevision: null,
           scriptLocation: null,
           cognitiveLocation: null,
           readerMode: false,
-          ...(targetConversationId
-            ? {
-                selectedConversations: {
-                  ...prefs.selectedConversations,
-                  [targetProjectId]: targetConversationId,
-                },
-              }
-            : {}),
           applications: {
             ...prefs.applications,
-            [targetProjectId]: instanceId,
+            [deskId]: instanceId,
           },
         });
+        const legacyProjectCodeInstances = openRunningInstances.filter(
+          (i) =>
+            i.applicationId === codeAppManifest.id &&
+            i.applicationVersion === codeAppManifest.version &&
+            i.workspaceId !== deskId,
+        );
+        for (const legacy of legacyProjectCodeInstances) {
+          void client
+            .execute({
+              type: "close-application",
+              instanceId: legacy.id,
+              expectedRevision: legacy.revision,
+            })
+            .catch(() => {});
+        }
       } catch (error) {
         setNotice(error instanceof Error ? error.message : "Code 应用暂时无法打开。");
       }
     },
-    [client, prefs.applications, prefs.selectedConversations, state?.applicationInstances],
+    [
+      selectCodeProject,
+      client,
+      prefs.applications,
+      state?.applicationInstances,
+      openRunningInstances,
+    ],
   );
+
+  const openCodeApplication = useCallback(() => {
+    void openCodeWithProject(selectedCodeProjectId);
+  }, [openCodeWithProject, selectedCodeProjectId]);
 
   const openTerminalApplication = useCallback(() => {
     void launchDockApplication(terminalAppManifest).catch((error) =>
@@ -5385,9 +5458,10 @@ function WorkspaceApp({
 
   const codeWorkspace = useCodeWorkspaceController({
     client,
-    projectId: project?.id ?? conversationProjectId,
+    projectId: codeProject?.id ?? project?.id ?? conversationProjectId,
+    activeProjectTitle: codeProject?.title ?? null,
     conversationId,
-    isProjectWorkspace: Boolean(project && spaceKind(project) === "project"),
+    isProjectWorkspace: Boolean(codeProject),
     messages: replies,
     knownGrants:
       directoryState.scope === directoryScope && directoryState.ready
@@ -5403,10 +5477,14 @@ function WorkspaceApp({
     onSwitchWorkspace: (target) => {
       setMobileNavOpen(false);
       if (target.kind === "quick") {
-        openCodeApplication();
-        return;
+        return openCodeWithProject(null);
       }
-      return openCodeInProject(target.projectId, target.conversationId);
+      return openCodeWithProject(target.projectId);
+    },
+    onCodeProjectRemoved: (removedProjectId, nextProjectId) => {
+      if (removedProjectId === selectedCodeProjectId) {
+        selectCodeProject(nextProjectId);
+      }
     },
     onDirectoriesChanged: () => {
       setDirectoryState((prev) => ({ ...prev, ready: false }));
@@ -5503,49 +5581,22 @@ function WorkspaceApp({
               projectStatus(p) === "active",
           ),
       );
-    const deskId = personalSpace("desk")?.id;
-    let targetProjectId: string | undefined;
-    let targetConversationId: string | undefined;
-    if (isActiveProject(codeWorkspace.lastProjectId)) {
-      targetProjectId = codeWorkspace.lastProjectId!;
-      const ws = codeWorkspace.workspaces.find(
-        (w) => w.kind === "project" && w.projectId === targetProjectId,
-      );
-      targetConversationId = ws?.conversationId ?? targetProjectId;
+    let targetProjectId: string | null = null;
+    if (
+      selectedCodeProjectId &&
+      codeWorkspace.pinnedProjectIds.includes(selectedCodeProjectId) &&
+      isActiveProject(selectedCodeProjectId)
+    ) {
+      targetProjectId = selectedCodeProjectId;
     } else {
-      const runningProjectInstance = openRunningInstances.find(
-        (i) =>
-          i.applicationId === codeAppManifest.id &&
-          i.applicationVersion === codeAppManifest.version &&
-          i.workspaceId !== deskId &&
-          isActiveProject(i.workspaceId),
+      const pinned = codeWorkspace.pinnedProjectIds.find((id) =>
+        isActiveProject(id),
       );
-      if (runningProjectInstance) {
-        targetProjectId = runningProjectInstance.workspaceId;
-        targetConversationId = targetProjectId;
-      } else {
-        const ws = codeWorkspace.workspaces.find(
-          (w) => w.kind === "project" && isActiveProject(w.projectId),
-        );
-        if (ws) {
-          targetProjectId = ws.projectId;
-          targetConversationId = ws.conversationId;
-        } else {
-          const pinned = codeWorkspace.pinnedProjectIds.find((id) =>
-            isActiveProject(id),
-          );
-          if (pinned) {
-            targetProjectId = pinned;
-            targetConversationId = pinned;
-          }
-        }
+      if (pinned) {
+        targetProjectId = pinned;
       }
     }
-    if (targetProjectId) {
-      void openCodeInProject(targetProjectId, targetConversationId);
-      return;
-    }
-    openCodeApplication();
+    void openCodeWithProject(targetProjectId);
   }
   function openSidebarEntry(entry: ApplicationPresentationEntry) {
     if (entry.key === CODE_SIDEBAR_KEY) {
@@ -8314,14 +8365,14 @@ function WorkspaceApp({
                             onExecutionSelection={onExecutionSelection}
                             onResolvedReasoningChange={handleResolvedReasoningChange}
                             continuation={!!draft.continuation}
-                            sessionScope={
-                              selectedDraft
-                                ? undefined
-                                : {
-                                    projectId: project.id,
-                                    conversationId,
+                                  sessionScope={
+                                    selectedDraft
+                                      ? undefined
+                                      : {
+                                          projectId: (codeProject ?? project).id,
+                                          conversationId,
+                                        }
                                   }
-                            }
                             directoryCount={
                               directoryState.scope === directoryScope
                                 ? directoryState.grants.length
@@ -8363,7 +8414,7 @@ function WorkspaceApp({
                                 <AgentDirectories
                                   variant="settings"
                                   key={`${client.boot!.csrfToken}:${directoryScope}`}
-                                  projectId={project.id}
+                                  projectId={(codeProject ?? project).id}
                                   conversationId={conversationId}
                                   identity={client.boot!.csrfToken}
                                   previewTarget={null}
@@ -8552,7 +8603,7 @@ function WorkspaceApp({
                   <AgentDirectories
                     variant="settings"
                     key={`inspector:${client.boot!.csrfToken}:${directoryScope}`}
-                    projectId={project.id}
+                    projectId={(codeProject ?? project).id}
                     conversationId={conversationId}
                     identity={client.boot!.csrfToken}
                     previewTarget={null}

@@ -37,7 +37,6 @@ import { isFileOperation } from "./code-timeline.js";
 const selectedGrantStoreSchema = z.object({ grantId: z.string().min(1).max(128) }).strict();
 const reviewedPathsStoreSchema = z.array(z.string().min(1).max(1024)).max(200);
 const pinnedCodeProjectsSchema = z.array(z.string().min(1).max(128)).max(64);
-const lastCodeProjectSchema = z.object({ projectId: z.string().min(1).max(128) }).strict();
 
 export type CodePaneTarget = {
   kind: "diff" | "file";
@@ -69,7 +68,8 @@ export type CodeWorkspaceController = {
   openAddProjectDialog: (tab?: "create" | "existing") => void;
   closeAddProjectDialog: () => void;
   pinnedProjectIds: readonly string[];
-  lastProjectId: string | null;
+  activeProjectTitle: string | null;
+  removeCodeProject: (targetProjectId: string, projectTitle?: string) => void;
   addProjectDirectory: (targetProjectId: string) => Promise<DirectoryGrant[]>;
   addProjectToCode: (
     params:
@@ -196,6 +196,7 @@ function extractFilePathsFromTool(
 export function useCodeWorkspaceController(options: {
   client: WorkspaceClient;
   projectId: string;
+  activeProjectTitle?: string | null;
   conversationId?: string;
   isProjectWorkspace?: boolean;
   messages: readonly LiveMessage[];
@@ -214,10 +215,12 @@ export function useCodeWorkspaceController(options: {
   }) => void | Promise<void>;
   onDirectoriesChanged?: () => void;
   onProjectAdded?: (projectId: string) => void;
+  onCodeProjectRemoved?: (removedProjectId: string, nextProjectId: string | null) => void;
 }): CodeWorkspaceController {
   const {
     client,
     projectId,
+    activeProjectTitle = null,
     conversationId,
     isProjectWorkspace = false,
     messages,
@@ -232,6 +235,7 @@ export function useCodeWorkspaceController(options: {
     onSwitchWorkspace,
     onDirectoriesChanged,
     onProjectAdded,
+    onCodeProjectRemoved,
   } = options;
 
   const [addProjectDialogOpen, setAddProjectDialogOpen] = useState(false);
@@ -286,34 +290,22 @@ export function useCodeWorkspaceController(options: {
     },
     [privateStore],
   );
-  const [lastProjectId, setLastProjectId] = useState<string | null>(() => {
-    return (
-      privateStore.get("last-code-project", lastCodeProjectSchema)?.projectId ??
-      null
-    );
-  });
-  useEffect(() => {
-    setLastProjectId(
-      privateStore.get("last-code-project", lastCodeProjectSchema)?.projectId ??
-        null,
-    );
-  }, [privateStore]);
-  const rememberCodeProject = useCallback(
-    (targetProjectId: string) => {
-      setLastProjectId(targetProjectId);
-      privateStore.set(
-        "last-code-project",
-        { projectId: targetProjectId },
-        lastCodeProjectSchema,
+  const removeCodeProject = useCallback(
+    (targetProjectId: string, targetTitle?: string) => {
+      const remaining = pinnedProjectIds.filter((id) => id !== targetProjectId);
+      setPinnedProjectIds(remaining);
+      privateStore.set("pinned-code-projects", remaining, pinnedCodeProjectsSchema);
+      if (targetProjectId === projectId) {
+        onCodeProjectRemoved?.(targetProjectId, remaining[0] ?? null);
+      }
+      onNotice?.(
+        targetTitle
+          ? `已将项目「${targetTitle}」从 Code 移除（原项目与目录保留）。`
+          : "已将项目从 Code 移除（原项目与目录保留）。",
       );
     },
-    [privateStore],
+    [pinnedProjectIds, privateStore, projectId, onCodeProjectRemoved, onNotice],
   );
-  useEffect(() => {
-    if (codeActive && isProjectWorkspace && projectId) {
-      rememberCodeProject(projectId);
-    }
-  }, [codeActive, isProjectWorkspace, projectId, rememberCodeProject]);
   const invalidationBus = useMemo(() => createAppInvalidationBus(), []);
   const capability = useMemo(
     () =>
@@ -359,6 +351,13 @@ export function useCodeWorkspaceController(options: {
     return list;
   }, [supported, projectId, conversationId, cacheKey]);
 
+  const [workspaces, setWorkspaces] = useState<CodeWorkspaceEntry[]>([]);
+  const workspacesRef = useRef<CodeWorkspaceEntry[]>([]);
+  workspacesRef.current = workspaces;
+  const [workspacesLoading, setWorkspacesLoading] = useState(false);
+  const wsAbortRef = useRef<AbortController | null>(null);
+  const wsLoadedRef = useRef(false);
+
   const hasVisibleConsumer = codeActive || sidebarExpanded || inspectorCodeVisible;
   const dirLoadedRef = useRef<string>("");
 
@@ -371,15 +370,26 @@ export function useCodeWorkspaceController(options: {
       setGrants(cached);
       return;
     }
+    const matchingWorkspace = workspacesRef.current.find(
+      (w) =>
+        w.projectId === projectId &&
+        (w.kind === "project" || !conversationId || w.conversationId === conversationId),
+    );
+    setGrants(
+      matchingWorkspace
+        ? matchingWorkspace.grants.map((g) => ({
+            grantId: g.grantId,
+            name: g.name,
+            path: g.path,
+            access: "read-write" as const,
+            ...(g.scope === "project" ? { scope: "project" as const } : {}),
+          }))
+        : [],
+    );
     void refreshDirectories().catch(() => {
       dirLoadedRef.current = "";
     });
-  }, [hasVisibleConsumer, supported, cacheKey, refreshDirectories]);
-
-  const [workspaces, setWorkspaces] = useState<CodeWorkspaceEntry[]>([]);
-  const [workspacesLoading, setWorkspacesLoading] = useState(false);
-  const wsAbortRef = useRef<AbortController | null>(null);
-  const wsLoadedRef = useRef(false);
+  }, [hasVisibleConsumer, supported, cacheKey, projectId, conversationId, refreshDirectories]);
 
   const refreshWorkspaces = useCallback(async (): Promise<CodeWorkspaceEntry[]> => {
     if (!supported) {
@@ -408,6 +418,12 @@ export function useCodeWorkspaceController(options: {
   }, [supported]);
 
   useEffect(() => () => wsAbortRef.current?.abort(), []);
+
+  useEffect(() => {
+    if (addProjectDialogOpen && supported && !wsLoadedRef.current) {
+      void refreshWorkspaces();
+    }
+  }, [addProjectDialogOpen, supported, refreshWorkspaces]);
 
   const prevVisibleRef = useRef(false);
   useEffect(() => {
@@ -502,9 +518,6 @@ export function useCodeWorkspaceController(options: {
         entry.kind === "quick"
           ? `${entry.projectId}:${entry.conversationId}`
           : `${entry.projectId}:${entry.conversationId || entry.projectId}`;
-      if (entry.kind === "project") {
-        rememberCodeProject(entry.projectId);
-      }
       if (nextGrantId) {
         privateStore.set(
           `selected-grant:${targetScopeKey}`,
@@ -526,7 +539,6 @@ export function useCodeWorkspaceController(options: {
       selectGrant(nextGrantId);
     },
     [
-      rememberCodeProject,
       privateStore,
       projectId,
       conversationId,
@@ -911,14 +923,12 @@ export function useCodeWorkspaceController(options: {
       await client.refresh?.();
       const updatedWorkspaces = await refreshWorkspaces();
       pinCodeProject(targetProjectId);
-      rememberCodeProject(targetProjectId);
       onDirectoriesChanged?.();
 
       const existingProjectEntry = updatedWorkspaces.find(
         (w) => w.kind === "project" && w.projectId === targetProjectId,
       );
-      const alreadyInCode =
-        Boolean(existingProjectEntry) || pinnedProjectIds.includes(targetProjectId);
+      const alreadyInCode = pinnedProjectIds.includes(targetProjectId);
       const firstGrantId =
         granted[0]?.grantId ?? existingProjectEntry?.grants[0]?.grantId ?? null;
       if (firstGrantId) {
@@ -960,7 +970,6 @@ export function useCodeWorkspaceController(options: {
       privateStore,
       pinnedProjectIds,
       pinCodeProject,
-      rememberCodeProject,
       refreshWorkspaces,
       onDirectoriesChanged,
       onSwitchWorkspace,
@@ -991,7 +1000,7 @@ export function useCodeWorkspaceController(options: {
       directoriesListCache.lists.clear();
       await client.refresh?.();
       await refreshWorkspaces();
-      rememberCodeProject(res.projectId);
+      pinCodeProject(res.projectId);
       onDirectoriesChanged?.();
       privateStore.set(
         `selected-grant:${res.projectId}:${res.conversationId}`,
@@ -1014,8 +1023,8 @@ export function useCodeWorkspaceController(options: {
       capability,
       client,
       privateStore,
+      pinCodeProject,
       refreshWorkspaces,
-      rememberCodeProject,
       onDirectoriesChanged,
       onSwitchWorkspace,
       selectGrant,
@@ -1209,7 +1218,6 @@ export function useCodeWorkspaceController(options: {
       await refreshWorkspaces();
       if (params.mode === "fork" && res.newProjectId && res.newConversationId) {
         pinCodeProject(res.newProjectId);
-        rememberCodeProject(res.newProjectId);
         if (res.newGrantId) {
           privateStore.set(
             `selected-grant:${res.newProjectId}:${res.newConversationId}`,
@@ -1247,7 +1255,6 @@ export function useCodeWorkspaceController(options: {
       client,
       privateStore,
       pinCodeProject,
-      rememberCodeProject,
       refreshWorkspaces,
       onSwitchWorkspace,
       selectGrant,
@@ -1320,7 +1327,8 @@ export function useCodeWorkspaceController(options: {
     openAddProjectDialog,
     closeAddProjectDialog,
     pinnedProjectIds,
-    lastProjectId,
+    activeProjectTitle,
+    removeCodeProject,
     addProjectDirectory,
     addProjectToCode,
     grants,

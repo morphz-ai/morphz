@@ -6,6 +6,7 @@ import {
   GitBranch,
   Plus,
   Trash2,
+  X,
 } from "lucide-react";
 import type {
   CodeWorkspaceEntry,
@@ -86,66 +87,76 @@ export function CodeSidebarList({
   const [promoteError, setPromoteError] = useState("");
 
   const fallbackEntries: CodeWorkspaceEntry[] = useMemo(() => {
-    const base: CodeWorkspaceEntry[] =
-      controller.workspaces.length > 0
-        ? [...controller.workspaces]
-        : controller.grants.length > 0
-          ? [
-              {
-                kind:
-                  controller.conversationId &&
-                  controller.conversationId !== controller.projectId
-                    ? "quick"
-                    : "project",
-                projectId: controller.projectId,
-                projectTitle: controller.grants[0]!.name,
-                contextMode: "shared",
-                conversationId: controller.conversationId ?? controller.projectId,
-                grants: controller.grants.map((g) => ({
-                  grantId: g.grantId,
-                  name: g.name,
-                  path: g.path,
-                  scope: g.scope ?? "project",
-                  projectId: controller.projectId,
-                  conversationId: controller.conversationId ?? null,
-                })),
-              },
-            ]
-          : [];
-    const existingProjectIds = new Set(
-      base.filter((entry) => entry.kind === "project").map((entry) => entry.projectId),
+    const workspaceByProjectId = new Map(
+      controller.workspaces
+        .filter((entry) => entry.kind === "project")
+        .map((entry) => [entry.projectId, entry]),
     );
     const projectById = new Map(availableProjects.map((p) => [p.id, p]));
+    const result: CodeWorkspaceEntry[] = [];
+    const seenProjectIds = new Set<string>();
+
     for (const pinnedId of controller.pinnedProjectIds) {
-      if (existingProjectIds.has(pinnedId)) continue;
+      if (seenProjectIds.has(pinnedId)) continue;
       const meta = projectById.get(pinnedId);
-      if (!meta) continue;
-      existingProjectIds.add(pinnedId);
-      base.push({
-        kind: "project",
-        projectId: meta.id,
-        projectTitle: meta.title,
-        contextMode: meta.contextMode ?? "shared",
-        conversationId: meta.id,
-        grants:
-          pinnedId === controller.projectId && controller.grants.length > 0
+      const ws = workspaceByProjectId.get(pinnedId);
+      if (availableProjects.length > 0 && !meta) continue;
+      if (!meta && !ws) continue;
+      seenProjectIds.add(pinnedId);
+      const grants =
+        ws?.grants && ws.grants.length > 0
+          ? ws.grants
+          : pinnedId === controller.projectId && controller.grants.length > 0
             ? controller.grants.map((g) => ({
                 grantId: g.grantId,
                 name: g.name,
                 path: g.path,
                 scope: g.scope ?? "project",
-                projectId: meta.id,
-                conversationId: controller.conversationId ?? meta.id,
+                projectId: pinnedId,
+                conversationId: controller.conversationId ?? pinnedId,
               }))
-            : [],
+            : [];
+      result.push({
+        kind: "project",
+        projectId: pinnedId,
+        projectTitle: meta?.title ?? ws!.projectTitle,
+        contextMode: meta?.contextMode ?? ws?.contextMode ?? "shared",
+        conversationId: pinnedId,
+        grants,
       });
     }
-    return base;
+
+    const quickEntries = controller.workspaces.filter((entry) => entry.kind === "quick");
+    if (quickEntries.length > 0) {
+      result.push(...quickEntries);
+    } else if (
+      !controller.isProjectWorkspace &&
+      controller.workspaces.length === 0 &&
+      controller.grants.length > 0
+    ) {
+      result.push({
+        kind: "quick",
+        projectId: controller.projectId,
+        projectTitle: controller.grants[0]!.name,
+        contextMode: "shared",
+        conversationId: controller.conversationId ?? controller.projectId,
+        grants: controller.grants.map((g) => ({
+          grantId: g.grantId,
+          name: g.name,
+          path: g.path,
+          scope: g.scope ?? "project",
+          projectId: controller.projectId,
+          conversationId: controller.conversationId ?? null,
+        })),
+      });
+    }
+    return result;
   }, [
     controller.workspaces,
     controller.grants,
     controller.projectId,
     controller.conversationId,
+    controller.isProjectWorkspace,
     controller.pinnedProjectIds,
     availableProjects,
   ]);
@@ -317,6 +328,21 @@ export function CodeSidebarList({
                   onClick={() => void controller.addProjectDirectory(entry.projectId)}
                 >
                   <Plus size={12} aria-hidden="true" />
+                </Button>
+              )}
+
+              {entry.kind === "project" && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  type="button"
+                  title="从 Code 移除（保留原项目）"
+                  aria-label={`从 Code 移除 ${entry.projectTitle}`}
+                  onClick={() =>
+                    controller.removeCodeProject(entry.projectId, entry.projectTitle)
+                  }
+                >
+                  <X size={12} aria-hidden="true" />
                 </Button>
               )}
 

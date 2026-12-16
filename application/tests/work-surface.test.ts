@@ -9,6 +9,7 @@ import {
 } from "../apps/web/src/host/work-surface.js";
 import { initialWorkspace, type Artifact } from "../packages/core/src/model.js";
 import {
+  codeApplication,
   collaboratorsApplication,
   objectsApplication,
   readerApplication,
@@ -887,4 +888,102 @@ test("协作应用保持个人悬浮交流面板在用户主对话，并忽略�
   );
   assert.equal(staleDialogueSurface.dialogueCanvas, true);
   assert.equal(staleDialogueSurface.conversationId, dialogueId);
+});
+
+test("项目视图始终忽略历史遗留的 morphz.code 实例，确保打开项目不进入 Code", () => {
+  const legacyCodeInstance: ApplicationInstance = {
+    id: "app_code_legacy_proj",
+    workspaceId: projectId,
+    applicationId: codeApplication.id,
+    applicationVersion: codeApplication.version,
+    revision: 1,
+    state: {},
+    status: "open",
+    createdAt: now,
+    updatedAt: now,
+  };
+  const input = fixture({
+    prefs: preferences({
+      view: "projects",
+      projectId,
+      projectOpen: true,
+      applications: { [projectId]: legacyCodeInstance.id },
+    }),
+  });
+  input.state!.applicationInstances.push(legacyCodeInstance);
+
+  const surface = deriveWorkSurface(input);
+  assert.equal(surface.project?.id, projectId);
+  assert.equal(surface.applicationWorkspaceOpen, true);
+  assert.equal(surface.activeId, null);
+  assert.equal(surface.activeInstance, undefined);
+  assert.equal(surface.codeProject, null);
+});
+
+test("Code 仅运行于 desk 并按 activeCodeProjectId 派生项目作用域与独立草稿 contextKey", () => {
+  const codeInstance: ApplicationInstance = {
+    id: "app_code_desk",
+    workspaceId: deskId,
+    applicationId: codeApplication.id,
+    applicationVersion: codeApplication.version,
+    revision: 1,
+    state: { harnessEnabled: true },
+    status: "open",
+    createdAt: now,
+    updatedAt: now,
+  };
+  const isolatedProjectId = "isolated-code-proj";
+  const input = fixture({
+    prefs: preferences({
+      view: "desk",
+      projectId: deskId,
+      projectOpen: false,
+      applications: { [deskId]: codeInstance.id },
+    }),
+    activeCodeProjectId: otherProjectId,
+  });
+  input.state!.applicationInstances.push(codeInstance);
+  input.state!.projects.push({
+    id: isolatedProjectId,
+    title: "独立 Code 项目",
+    members: [principalId, "morphz-service"],
+    createdAt: now,
+    kind: "project",
+    contextMode: "isolated",
+  });
+  input.state!.conversations.push({
+    id: isolatedProjectId,
+    projectId: isolatedProjectId,
+    title: "独立 Code 项目",
+    revision: 1,
+    archivedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const sharedSurface = deriveWorkSurface(input);
+  assert.equal(sharedSurface.project?.id, deskId);
+  assert.equal(sharedSurface.codeProject?.id, otherProjectId);
+  assert.equal(sharedSurface.conversationId, dialogueId);
+  assert.equal(sharedSurface.directoryScope, `${otherProjectId}:${dialogueId}`);
+  assert.equal(
+    sharedSurface.contextKey,
+    `${dialogueId}:${codeInstance.id}:code:${otherProjectId}`,
+  );
+
+  const isolatedSurface = deriveWorkSurface({
+    ...input,
+    activeCodeProjectId: isolatedProjectId,
+  });
+  assert.equal(isolatedSurface.project?.id, deskId);
+  assert.equal(isolatedSurface.codeProject?.id, isolatedProjectId);
+  assert.equal(isolatedSurface.conversationId, isolatedProjectId);
+  assert.equal(
+    isolatedSurface.directoryScope,
+    `${isolatedProjectId}:${isolatedProjectId}`,
+  );
+  assert.equal(
+    isolatedSurface.contextKey,
+    `${isolatedProjectId}:${codeInstance.id}:code:${isolatedProjectId}`,
+  );
 });

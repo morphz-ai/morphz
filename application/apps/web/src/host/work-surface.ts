@@ -79,6 +79,7 @@ export type WorkSurfaceInput<
   cognitiveSurface?: CognitiveWorkSurface | null;
   activeChannelConversation?: Workspace["conversations"][number] | null;
   activeCollaboratorId?: string | null;
+  activeCodeProjectId?: string | null;
 };
 
 /** Derive the visible work surface without changing its objects or routing.
@@ -98,6 +99,7 @@ export function deriveWorkSurface<
   cognitiveSurface,
   activeChannelConversation,
   activeCollaboratorId,
+  activeCodeProjectId,
 }: WorkSurfaceInput<Draft, Script>) {
   const personalSpace = (kind: "desk" | "inbox" | "dialogue") =>
     state?.projects.find(
@@ -175,15 +177,11 @@ export function deriveWorkSurface<
             ["dialogue", "inbox"].includes(navigationProject.kind ?? "")
           ? personalSpace("desk")
           : navigationProject));
-  const projectIsolated =
-    !teamAuthentication &&
-    !!navigationProject &&
-    spaceKind(navigationProject) === "project" &&
-    navigationProject.contextMode === "isolated";
-  const sharedDefault = !teamAuthentication && !projectIsolated;
-  const defaultConversation = sharedDefault
-    ? personalSpace("dialogue")?.id
-    : navigationProject?.id;
+  const isViewEligibleInstance = (
+    i: Workspace["applicationInstances"][number],
+  ) =>
+    i.status === "open" &&
+    !(prefs.view === "projects" && i.applicationId === "morphz.code");
   const applicationWorkspaceOpen =
     !cognitiveSurface &&
     (!!deliveredScript ||
@@ -199,17 +197,36 @@ export function deriveWorkSurface<
             (i) =>
               i.id === prefs.applications?.[project.id] &&
               i.workspaceId === project.id &&
-              i.status === "open",
+              isViewEligibleInstance(i),
           )?.id ??
           state?.applicationInstances.find(
-            (i) => i.workspaceId === project.id && i.status === "open",
+            (i) => i.workspaceId === project.id && isViewEligibleInstance(i),
           )?.id ??
           null)
       : null;
   const rawActiveInstance = state?.applicationInstances.find(
     (i) =>
-      i.id === activeId && i.workspaceId === project?.id && i.status === "open",
+      i.id === activeId && i.workspaceId === project?.id && isViewEligibleInstance(i),
   );
+  const codeTargetProject =
+    rawActiveInstance?.applicationId === "morphz.code" && activeCodeProjectId
+      ? state?.projects.find(
+          (p) =>
+            p.id === activeCodeProjectId &&
+            spaceKind(p) === "project" &&
+            projectStatus(p) === "active",
+        )
+      : undefined;
+  const effectiveConversationProject = codeTargetProject ?? navigationProject;
+  const projectIsolated =
+    !teamAuthentication &&
+    !!effectiveConversationProject &&
+    spaceKind(effectiveConversationProject) === "project" &&
+    effectiveConversationProject.contextMode === "isolated";
+  const sharedDefault = !teamAuthentication && !projectIsolated;
+  const defaultConversation = sharedDefault
+    ? personalSpace("dialogue")?.id
+    : effectiveConversationProject?.id;
   const collaboratorScopeId =
     rawActiveInstance?.applicationId === "morphz.collaborators" &&
     activeCollaboratorId
@@ -272,13 +289,19 @@ export function deriveWorkSurface<
       ? pendingConversation
       : undefined;
   const conversationId =
-    selectedDraft?.id ?? selectedConversation?.id ?? project?.id ?? "";
+    selectedDraft?.id ??
+    selectedConversation?.id ??
+    (codeTargetProject ? defaultConversation : undefined) ??
+    project?.id ??
+    "";
   const conversationProjectId =
     selectedDraft?.projectId ??
     selectedConversation?.projectId ??
+    codeTargetProject?.id ??
     project?.id ??
     "";
-  const directoryScope = `${project?.id}:${conversationId}`;
+  const directoryProject = codeTargetProject ?? project;
+  const directoryScope = `${directoryProject?.id}:${conversationId}`;
   const contextKey =
     conversationId +
     ":" +
@@ -287,7 +310,9 @@ export function deriveWorkSurface<
       : (artifact?.id ??
         (collaboratorScopeId && rawActiveInstance
           ? `${rawActiveInstance.id}:collab:${collaboratorScopeId}`
-          : activeInstance?.id) ??
+          : codeTargetProject && rawActiveInstance
+            ? `${rawActiveInstance.id}:code:${codeTargetProject.id}`
+            : activeInstance?.id) ??
         (navigationProject?.id ?? "") + ":" + prefs.view));
   const exchangeKey =
     conversationId === defaultConversation
@@ -310,6 +335,7 @@ export function deriveWorkSurface<
     navigationProject,
     deliveredScript,
     project,
+    codeProject: codeTargetProject ?? null,
     sharedDefault,
     defaultConversation,
     applicationWorkspaceOpen,

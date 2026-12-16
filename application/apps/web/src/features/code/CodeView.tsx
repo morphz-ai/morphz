@@ -525,12 +525,31 @@ export function CodeView({
               >
                 <FolderOpen size={13} aria-hidden="true" />
                 <span>
-                  {workspace.selectedGrant.name}
+                  {workspace.activeProjectTitle &&
+                  workspace.activeProjectTitle !== workspace.selectedGrant.name
+                    ? `${workspace.activeProjectTitle} · ${workspace.selectedGrant.name}`
+                    : workspace.selectedGrant.name}
                   {workspace.gitStatus?.branch
                     ? ` · ${workspace.gitStatus.branch}`
                     : ""}
                 </span>
               </Button>
+            ) : workspace?.isProjectWorkspace && workspace?.activeProjectTitle ? (
+              <div className="code-run-heading">
+                <Badge variant="default">{workspace.activeProjectTitle}</Badge>
+                {workspace.canChooseDirectory && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    type="button"
+                    disabled={workspace.choosingDirectory}
+                    onClick={() => void workspace.chooseDirectory()}
+                  >
+                    <FolderOpen size={13} aria-hidden="true" />
+                    <span>添加目录</span>
+                  </Button>
+                )}
+              </div>
             ) : workspace?.canChooseDirectory ? (
               <Button
                 variant="ghost"

@@ -80,12 +80,12 @@ export function CodeProjectPickerList({
       if (!map.has(p.id)) map.set(p.id, p);
     }
     return [...map.values()].sort((a, b) => {
-      const aInCode = codeWorkspaceById.has(a.id) || pinnedSet.has(a.id) ? 1 : 0;
-      const bInCode = codeWorkspaceById.has(b.id) || pinnedSet.has(b.id) ? 1 : 0;
+      const aInCode = pinnedSet.has(a.id) ? 1 : 0;
+      const bInCode = pinnedSet.has(b.id) ? 1 : 0;
       if (aInCode !== bInCode) return aInCode - bInCode;
       return 0;
     });
-  }, [projects, codeWorkspaceById, pinnedSet]);
+  }, [projects, pinnedSet]);
 
   const titleCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -146,7 +146,7 @@ export function CodeProjectPickerList({
         >
           {filtered.map((project) => {
             const existingEntry = codeWorkspaceById.get(project.id);
-            const isPinnedOnly = !existingEntry && pinnedSet.has(project.id);
+            const isInCode = pinnedSet.has(project.id);
             const selected = selectedId === project.id;
             const duplicateTitle = (titleCounts.get(project.title.trim()) ?? 0) > 1;
             const dateText = formatShortDate(project.createdAt ?? project.updatedAt);
@@ -183,15 +183,16 @@ export function CodeProjectPickerList({
                         独立
                       </Badge>
                     )}
-                    {existingEntry ? (
+                    {isInCode && (
+                      <Badge variant="default" className="shrink-0 text-[11px]">
+                        已在 Code
+                      </Badge>
+                    )}
+                    {existingEntry && (
                       <Badge variant="default" className="shrink-0 text-[11px]">
                         已挂 {existingEntry.grants.length} 目录
                       </Badge>
-                    ) : isPinnedOnly ? (
-                      <Badge variant="default" className="shrink-0 text-[11px]">
-                        已加入
-                      </Badge>
-                    ) : null}
+                    )}
                   </div>
                   {metaText && (
                     <p className="truncate text-[11px] text-ink-secondary">
@@ -229,15 +230,6 @@ export function CodeAddProjectDialog({
   const batchesRef = useRef<PickedBatch[]>([]);
   batchesRef.current = batches;
 
-  const codeWorkspaceById = useMemo(
-    () =>
-      new Map(
-        controller.workspaces
-          .filter((w) => w.kind === "project")
-          .map((w) => [w.projectId, w]),
-      ),
-    [controller.workspaces],
-  );
   const pinnedSet = useMemo(
     () => new Set(controller.pinnedProjectIds),
     [controller.pinnedProjectIds],
@@ -249,12 +241,12 @@ export function CodeAddProjectDialog({
       if (!map.has(p.id)) map.set(p.id, p);
     }
     return [...map.values()].sort((a, b) => {
-      const aInCode = codeWorkspaceById.has(a.id) || pinnedSet.has(a.id) ? 1 : 0;
-      const bInCode = codeWorkspaceById.has(b.id) || pinnedSet.has(b.id) ? 1 : 0;
+      const aInCode = pinnedSet.has(a.id) ? 1 : 0;
+      const bInCode = pinnedSet.has(b.id) ? 1 : 0;
       if (aInCode !== bInCode) return aInCode - bInCode;
       return 0;
     });
-  }, [availableProjects, codeWorkspaceById, pinnedSet]);
+  }, [availableProjects, pinnedSet]);
 
   const pickedItems = useMemo(
     () => batches.flatMap((batch) => batch.items),
@@ -393,8 +385,7 @@ export function CodeAddProjectDialog({
   }
 
   const selectedAlreadyInCode = Boolean(
-    selectedProjectId &&
-      (codeWorkspaceById.has(selectedProjectId) || pinnedSet.has(selectedProjectId)),
+    selectedProjectId && pinnedSet.has(selectedProjectId),
   );
   const submitDisabled =
     submitting ||

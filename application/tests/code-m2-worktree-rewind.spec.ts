@@ -66,16 +66,19 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
   const webDir = join(rootTmp, "svc-web");
   const refDir1 = join(rootTmp, "ref-one");
   const refDir2 = join(rootTmp, "ref-two");
+  const unaddedDir = join(rootTmp, "unadded-dir");
   mkdirSync(join(repoDir, "src"), { recursive: true });
   mkdirSync(join(repoDir, "dist"), { recursive: true });
   mkdirSync(apiDir, { recursive: true });
   mkdirSync(webDir, { recursive: true });
   mkdirSync(refDir1, { recursive: true });
   mkdirSync(refDir2, { recursive: true });
+  mkdirSync(unaddedDir, { recursive: true });
   writeFileSync(join(apiDir, "package.json"), '{"name":"svc-api"}\n');
   writeFileSync(join(webDir, "package.json"), '{"name":"svc-web"}\n');
   writeFileSync(join(refDir1, "README.md"), "# Ref One\n");
   writeFileSync(join(refDir2, "README.md"), "# Ref Two\n");
+  writeFileSync(join(unaddedDir, "README.md"), "# Unadded Dir\n");
 
   const pendingPickSelections = new Map<string, Map<string, string>>();
   const pickQueue: string[][] = [[apiDir, webDir]];
@@ -115,7 +118,9 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     localAccess,
   );
 
-  // Also pre-create a separate active project to ensure multi-project list works
+  // Also pre-create a separate active project (0 dirs) and an unadded project (with 1 dir)
+  // to verify: 1) unadded projects with directories never auto-pollute Code sidebar;
+  // 2) existing project picker shows directory badges without treating them as "已在 Code".
   await invokeApplication(
     messageHost.session(),
     "projects.create",
@@ -127,6 +132,26 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     },
     identityGen,
     new AbortController().signal,
+  );
+  await invokeApplication(
+    messageHost.session(),
+    "projects.create",
+    {
+      commandId: randomUUID(),
+      projectId: "proj-unadded-m2",
+      title: "Unadded Dir Project",
+      contextMode: "shared",
+    },
+    identityGen,
+    new AbortController().signal,
+  );
+  await messageHost.session().directoryScope({
+    projectId: "proj-unadded-m2",
+  });
+  messageHost.localFiles!.authorizeProjectDirectory(
+    unaddedDir,
+    "proj-unadded-m2",
+    localAccess,
   );
 
   const svc = new WorkspaceCodeService();
@@ -515,6 +540,8 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     const codeSidebar = page.getByRole("region", { name: "Code 工作区" });
     await expect(codeSidebar).toBeVisible();
     await expect(codeSidebar.getByText("m2-repo")).toBeVisible();
+    // Pre-existing project that already has a directory grant MUST NOT auto-appear in Code
+    await expect(codeSidebar.getByText("Unadded Dir Project")).toHaveCount(0);
 
     // 1. Quick Folder -> 关联到项目 (default shared inside 高级选项; expand to test isolated)
     await codeSidebar.getByRole("button", { name: "关联" }).click();
@@ -672,7 +699,9 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     expect(readFileSync(join(repoDir, "src", "counter.ts"), "utf8")).toBe(
       "export const count = 2;\n",
     );
-    await expect(codeSidebar.getByText(/fork-in-m2-1/)).toBeVisible();
+    await expect(
+      codeSidebar.getByRole("button", { name: "fork-in-m2-1 独立" }),
+    ).toBeVisible();
 
     // 5b. Unified 「+ 添加项目」: default shared context under 高级选项 + create multi-directory project
     await codeSidebar.getByRole("button", { name: "添加项目", exact: true }).click();
@@ -711,6 +740,15 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
       name: "选择已有项目",
     });
     await expect(projectListbox).toBeVisible();
+    // Unadded Dir Project shows its 1 dir badge, is NOT tagged as 已在 Code, and primary action stays 添加到 Code
+    const unaddedOption = projectListbox.getByRole("option", {
+      name: /Unadded Dir Project/,
+    });
+    await expect(unaddedOption).toContainText("已挂 1 目录");
+    await expect(unaddedOption).not.toContainText("已在 Code");
+    await unaddedOption.click();
+    await expect(addProjectDialog.getByRole("button", { name: "添加到 Code" })).toBeVisible();
+
     const refOption = projectListbox.getByRole("option", {
       name: /Existing Reference Project/,
     });
@@ -825,6 +863,27 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     await addProjectDialog.getByRole("button", { name: "在 Code 中打开" }).click();
     await expect(addProjectDialog).toHaveCount(0);
     expect(chooseCallCount).toBe(2);
+
+    // 5d. Strict Project <-> Code isolation: clicking a project under 左侧栏「项目」opens ProjectHub, NEVER Code!
+    const projectSidebarList = page.locator(".sidebar .sidebar-project-list");
+    await projectSidebarList.getByRole("button", { name: "M2 Code Project", exact: true }).click();
+    await expect(codeView).toHaveCount(0);
+    await expect(page.locator(".topbar .toolbar-title")).toHaveText("M2 Code Project");
+    // Returning to Code restores the Code workspace & active project intact
+    await codeRunningTrigger.click();
+    await expect(codeView).toBeVisible();
+    await expect(codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" })).toBeVisible();
+
+    // Remove Existing Reference Project from Code sidebar (original project under 项目 stays intact)
+    await codeSidebar
+      .getByRole("button", { name: "从 Code 移除 Existing Reference Project", exact: true })
+      .click();
+    await expect(
+      codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" }),
+    ).toHaveCount(0);
+    await expect(
+      projectSidebarList.getByRole("button", { name: "Existing Reference Project", exact: true }),
+    ).toBeVisible();
     await page.waitForTimeout(400);
 
     // 6. Healthy idle zero polling & Hidden Code zero I/O
