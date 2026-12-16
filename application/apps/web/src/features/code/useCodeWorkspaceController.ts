@@ -36,7 +36,41 @@ import { isFileOperation } from "./code-timeline.js";
 
 const selectedGrantStoreSchema = z.object({ grantId: z.string().min(1).max(128) }).strict();
 const reviewedPathsStoreSchema = z.array(z.string().min(1).max(1024)).max(200);
+const reviewedHunksStoreSchema = z.array(z.string().min(1).max(1200)).max(500);
+const reviewAnnotationsStoreSchema = z
+  .array(
+    z
+      .object({
+        id: z.string().min(1).max(128),
+        path: z.string().min(1).max(1024),
+        startLine: z.number().int().min(1),
+        endLine: z.number().int().min(1),
+        excerpt: z.string().max(1000),
+        comment: z.string().min(1).max(2000),
+        createdAt: z.string().min(1).max(64),
+      })
+      .strict(),
+  )
+  .max(50);
+const codingOnlyFilterStoreSchema = z.object({ enabled: z.boolean() }).strict();
 const pinnedCodeProjectsSchema = z.array(z.string().min(1).max(128)).max(64);
+
+export type CodeReviewAnnotation = z.infer<typeof reviewAnnotationsStoreSchema>[number];
+export type CodeVerifyCommand = {
+  id: string;
+  label: string;
+  command: string;
+  source: string;
+};
+export type CodeVerifyResult = {
+  command: string;
+  ok: boolean;
+  exitCode: number | null;
+  durationMs: number;
+  outputTail: string;
+  truncated: boolean;
+  ranAt: string;
+};
 
 export type CodePaneTarget = {
   kind: "diff" | "file";
@@ -144,6 +178,22 @@ export type CodeWorkspaceController = {
   touchedPathsForFocusedThread: ReadonlySet<string>;
   reviewedPaths: ReadonlySet<string>;
   toggleReviewed: (path: string) => void;
+  reviewedHunks: ReadonlySet<string>;
+  toggleReviewedHunk: (path: string, hunkIndex: number) => void;
+  reviewAnnotations: readonly CodeReviewAnnotation[];
+  addReviewAnnotation: (item: Omit<CodeReviewAnnotation, "id" | "createdAt">) => void;
+  removeReviewAnnotation: (id: string) => void;
+  clearReviewAnnotations: () => void;
+  codingOnlyFilter: boolean;
+  toggleCodingOnlyFilter: () => void;
+  verifyCommands: readonly CodeVerifyCommand[];
+  verifyLoading: boolean;
+  verifyRunning: boolean;
+  lastVerifyResult: CodeVerifyResult | null;
+  detectVerifyCommands: () => Promise<void>;
+  runVerifyCommand: (command: string) => Promise<void>;
+  revertFile: (path: string) => Promise<void>;
+  revertHunk: (path: string, hunkIndex: number, expectedSha256?: string) => Promise<void>;
   openedPane: CodePaneTarget | null;
   openDiff: (path: string, mode?: WorkspaceGitDiffMode, checkpointId?: string) => void;
   openFile: (path: string) => void;
@@ -582,6 +632,177 @@ export function useCodeWorkspaceController(options: {
       });
     },
     [privateStore, selectedGrantId],
+  );
+
+  const [reviewedHunkList, setReviewedHunkList] = useState<string[]>([]);
+  useEffect(() => {
+    if (!selectedGrantId) {
+      setReviewedHunkList([]);
+      return;
+    }
+    setReviewedHunkList(
+      privateStore.get(`reviewed-hunks:${selectedGrantId}`, reviewedHunksStoreSchema) ?? [],
+    );
+  }, [privateStore, selectedGrantId]);
+
+  const reviewedHunks = useMemo(() => new Set(reviewedHunkList), [reviewedHunkList]);
+
+  const toggleReviewedHunk = useCallback(
+    (path: string, hunkIndex: number) => {
+      if (!selectedGrantId) return;
+      const key = `${path}::${hunkIndex}`;
+      setReviewedHunkList((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        const bounded = [...next].slice(0, 500);
+        privateStore.set(
+          `reviewed-hunks:${selectedGrantId}`,
+          bounded,
+          reviewedHunksStoreSchema,
+        );
+        return bounded;
+      });
+    },
+    [privateStore, selectedGrantId],
+  );
+
+  const [reviewAnnotations, setReviewAnnotations] = useState<CodeReviewAnnotation[]>([]);
+  useEffect(() => {
+    if (!selectedGrantId) {
+      setReviewAnnotations([]);
+      return;
+    }
+    setReviewAnnotations(
+      privateStore.get(`review-annotations:${selectedGrantId}`, reviewAnnotationsStoreSchema) ?? [],
+    );
+  }, [privateStore, selectedGrantId]);
+
+  const addReviewAnnotation = useCallback(
+    (item: Omit<CodeReviewAnnotation, "id" | "createdAt">) => {
+      if (!selectedGrantId) return;
+      const entry: CodeReviewAnnotation = {
+        ...item,
+        id: crypto.randomUUID(),
+        createdAt: new Date().toISOString(),
+      };
+      setReviewAnnotations((prev) => {
+        const next = [...prev, entry].slice(-50);
+        privateStore.set(
+          `review-annotations:${selectedGrantId}`,
+          next,
+          reviewAnnotationsStoreSchema,
+        );
+        return next;
+      });
+    },
+    [privateStore, selectedGrantId],
+  );
+
+  const removeReviewAnnotation = useCallback(
+    (id: string) => {
+      if (!selectedGrantId) return;
+      setReviewAnnotations((prev) => {
+        const next = prev.filter((item) => item.id !== id);
+        privateStore.set(
+          `review-annotations:${selectedGrantId}`,
+          next,
+          reviewAnnotationsStoreSchema,
+        );
+        return next;
+      });
+    },
+    [privateStore, selectedGrantId],
+  );
+
+  const clearReviewAnnotations = useCallback(() => {
+    if (!selectedGrantId) return;
+    setReviewAnnotations([]);
+    privateStore.remove(`review-annotations:${selectedGrantId}`);
+  }, [privateStore, selectedGrantId]);
+
+  // Scheme A filter defaults OFF so general debugging remains effortless; user may enable anytime.
+  const [codingOnlyFilter, setCodingOnlyFilter] = useState<boolean>(() => {
+    return (
+      privateStore.get("coding-only-filter", codingOnlyFilterStoreSchema)?.enabled ??
+      false
+    );
+  });
+  const toggleCodingOnlyFilter = useCallback(() => {
+    setCodingOnlyFilter((prev) => {
+      const next = !prev;
+      privateStore.set(
+        "coding-only-filter",
+        { enabled: next },
+        codingOnlyFilterStoreSchema,
+      );
+      return next;
+    });
+  }, [privateStore]);
+
+  const [verifyCommands, setVerifyCommands] = useState<readonly CodeVerifyCommand[]>([]);
+  const [verifyLoading, setVerifyLoading] = useState(false);
+  const [verifyRunning, setVerifyRunning] = useState(false);
+  const [lastVerifyResult, setLastVerifyResult] = useState<CodeVerifyResult | null>(null);
+  const verifyLoadedGrantRef = useRef<string>("");
+
+  const detectVerifyCommands = useCallback(async () => {
+    if (!supported || !selectedGrantId || !capability.detectVerifyCommands) {
+      setVerifyCommands([]);
+      return;
+    }
+    setVerifyLoading(true);
+    try {
+      const detected = await capability.detectVerifyCommands({ grantId: selectedGrantId });
+      setVerifyCommands(detected);
+      verifyLoadedGrantRef.current = selectedGrantId;
+    } catch {
+      setVerifyCommands([]);
+    } finally {
+      setVerifyLoading(false);
+    }
+  }, [supported, selectedGrantId, capability]);
+
+  useEffect(() => {
+    if (!codeActive || !selectedGrantId || !supported) return;
+    if (verifyLoadedGrantRef.current !== selectedGrantId) {
+      void detectVerifyCommands();
+    }
+  }, [codeActive, selectedGrantId, supported, detectVerifyCommands]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !codeActive) return;
+    try {
+      if (selectedGrant?.path) {
+        window.sessionStorage.setItem("morphz:code-active-cwd", selectedGrant.path);
+      } else {
+        window.sessionStorage.removeItem("morphz:code-active-cwd");
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [codeActive, selectedGrant?.path]);
+
+  const runVerifyCommand = useCallback(
+    async (command: string) => {
+      if (!supported || !selectedGrantId || !capability.runVerifyCommand) return;
+      setVerifyRunning(true);
+      try {
+        const res = await capability.runVerifyCommand({
+          grantId: selectedGrantId,
+          command,
+        });
+        setLastVerifyResult({ command, ...res });
+        if (!res.ok) {
+          onNotice?.(`验证命令失败（退出码 ${res.exitCode ?? 1}）：${command}`);
+        }
+      } catch (err) {
+        onNotice?.(err instanceof Error ? err.message : "运行验证命令失败。");
+      } finally {
+        setVerifyRunning(false);
+      }
+    },
+    [supported, selectedGrantId, capability, onNotice],
   );
 
   const [gitStatus, setGitStatus] = useState<WorkspaceGitStatus | null>(null);
@@ -1312,6 +1533,64 @@ export function useCodeWorkspaceController(options: {
     [invalidationBus, projectId, selectedGrantId, refreshWorkspaceStatus],
   );
 
+  const revertFile = useCallback(
+    async (path: string) => {
+      if (!selectedGrantId || !capability.revertFile) return;
+      await capability.revertFile({
+        grantId: selectedGrantId,
+        relativePath: path,
+        commandId: crypto.randomUUID(),
+      });
+      invalidationBus.publish({
+        reason: "workspace-changed",
+        domains: ["workspace-code"],
+        projectId,
+        grantId: selectedGrantId,
+        paths: [path],
+        accessChanged: false,
+        at: new Date().toISOString(),
+      });
+      await refreshWorkspaceStatus();
+      setOpenedPane((prev) =>
+        prev && prev.path === path
+          ? { ...prev, revision: prev.revision + 1 }
+          : prev,
+      );
+      onNotice?.(`已还原文件 ${path} 的未提交改动。`);
+    },
+    [selectedGrantId, capability, invalidationBus, projectId, refreshWorkspaceStatus, onNotice],
+  );
+
+  const revertHunk = useCallback(
+    async (path: string, hunkIndex: number, expectedSha256?: string) => {
+      if (!selectedGrantId || !capability.revertHunk) return;
+      await capability.revertHunk({
+        grantId: selectedGrantId,
+        relativePath: path,
+        hunkIndex,
+        ...(expectedSha256 ? { expectedSha256 } : {}),
+        commandId: crypto.randomUUID(),
+      });
+      invalidationBus.publish({
+        reason: "workspace-changed",
+        domains: ["workspace-code"],
+        projectId,
+        grantId: selectedGrantId,
+        paths: [path],
+        accessChanged: false,
+        at: new Date().toISOString(),
+      });
+      await refreshWorkspaceStatus();
+      setOpenedPane((prev) =>
+        prev && prev.path === path
+          ? { ...prev, revision: prev.revision + 1 }
+          : prev,
+      );
+      onNotice?.(`已撤销 ${path} 第 #${hunkIndex + 1} 处代码块改动。`);
+    },
+    [selectedGrantId, capability, invalidationBus, projectId, refreshWorkspaceStatus, onNotice],
+  );
+
   return {
     projectId,
     conversationId,
@@ -1368,6 +1647,22 @@ export function useCodeWorkspaceController(options: {
     touchedPathsForFocusedThread,
     reviewedPaths,
     toggleReviewed,
+    reviewedHunks,
+    toggleReviewedHunk,
+    reviewAnnotations,
+    addReviewAnnotation,
+    removeReviewAnnotation,
+    clearReviewAnnotations,
+    codingOnlyFilter,
+    toggleCodingOnlyFilter,
+    verifyCommands,
+    verifyLoading,
+    verifyRunning,
+    lastVerifyResult,
+    detectVerifyCommands,
+    runVerifyCommand,
+    revertFile,
+    revertHunk,
     openedPane,
     openDiff,
     openFile,

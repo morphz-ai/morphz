@@ -166,9 +166,23 @@
 .code-sidebar-item-row{display:flex;align-items:center;gap:4px;min-width:0}
 .code-sidebar-worktrees{display:flex;flex-direction:column;gap:2px;margin-left:14px;padding-left:8px;border-left:1px solid var(--studio-hairline)}
 .code-sidebar-worktree-row{display:flex;align-items:center;gap:2px;min-width:0}
-.code-sidebar-worktree-btn{flex:1;min-width:0;justify-content:flex-start;gap:6px;text-align:left;color:var(--ink-secondary)}
+.code-sidebar-worktree-btn{flex:1;min-width:0;justify-content:flex-start;gap:6px;text-align:left;color:var(--studio-ink-secondary)}
 .code-sidebar-worktree-btn.is-selected{background:var(--nav-selected);color:var(--ink);font-weight:500;box-shadow:var(--nav-selected-outline)}
-.code-sidebar-new-wt{justify-content:flex-start;gap:6px;color:var(--ink-secondary)}
+.code-sidebar-new-wt{justify-content:flex-start;gap:6px;color:var(--studio-ink-secondary)}
+
+/* M3 Diff Hunk 审阅、批量批注抽屉与验证命令栏 */
+.code-diff-hunk-header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.code-diff-hunk-actions{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
+.code-diff-split-cell{cursor:pointer;text-align:left;background:transparent;border:0}
+.code-diff-split-cell.is-selected{background:var(--studio-selection)}
+.code-review-annotation-box{margin-top:8px;padding:8px 10px;border:1px solid var(--studio-hairline);border-radius:var(--radius-control);background:var(--studio-surface-subtle);display:flex;flex-direction:column;gap:6px}
+.code-review-drawer{margin-top:12px;border:1px solid var(--studio-hairline);border-radius:var(--radius-control);background:var(--studio-surface-subtle);padding:8px 10px;display:flex;flex-direction:column;gap:8px}
+.code-review-drawer-header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.code-review-drawer-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.code-review-drawer-item{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--studio-hairline);border-radius:var(--radius-xs);background:var(--studio-surface)}
+.code-verify-bar{display:inline-flex;align-items:center;gap:4px}
+.code-verify-output{margin:8px 14px 0;padding:8px 10px;border:1px solid var(--studio-hairline);border-radius:var(--radius-control);background:var(--studio-code-surface);font-family:var(--font-mono);font-size:var(--text-xs);max-height:180px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.code-preview-links{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}
 
 .code-checkpoint-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:12px;padding:6px 10px;border:1px solid var(--studio-hairline);border-radius:var(--radius-control);background:var(--studio-surface-subtle)}
 .code-checkpoint-meta,.code-checkpoint-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}

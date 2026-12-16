@@ -8,12 +8,14 @@ import {
 import { createPortal } from "react-dom";
 import {
   ArrowRight,
+  ExternalLink,
   FolderOpen,
   GitBranch,
   History,
   ListTree,
   MessageSquareReply,
   PanelRight,
+  Play,
   RotateCcw,
   ShieldCheck,
   Terminal,
@@ -45,7 +47,13 @@ import {
 } from "./CodeThreadStrip.js";
 import { CodeRewindDialog } from "./CodeRewindDialog.js";
 import { CodeWorkspacePane } from "./CodeWorkspacePane.js";
-import { operationCounts, workItems, type WorkItem } from "./code-work.js";
+import {
+  extractPreviewUrls,
+  isCodingWorkItem,
+  operationCounts,
+  workItems,
+  type WorkItem,
+} from "./code-work.js";
 import { isFileOperation, type CodeStream } from "./code-timeline.js";
 import type { CodeWorkspaceController } from "./useCodeWorkspaceController.js";
 
@@ -373,6 +381,8 @@ export function CodeView({
   const [following, setFollowing] = useState(true);
   const [narrowPane, setNarrowPane] = useState(false);
   const [undoingRewind, setUndoingRewind] = useState(false);
+  const [selectedVerifyIdx, setSelectedVerifyIdx] = useState(0);
+  const [verifyOutputOpen, setVerifyOutputOpen] = useState(false);
   const [rewindModal, setRewindModal] = useState<{
     checkpoint: CodeTurnCheckpoint;
     mode: CodeRewindMode;
@@ -384,10 +394,20 @@ export function CodeView({
   const list = useRef<HTMLDivElement>(null);
 
   const boot = client.boot;
-  const model =
+  const rawModel =
     active && stream && boot
       ? workItems(stream, boot.runtime, client.online)
       : undefined;
+  const model = useMemo(() => {
+    if (!rawModel) return undefined;
+    if (!workspace?.codingOnlyFilter) return rawModel;
+    const filteredRecent = rawModel.recent.filter((item) => isCodingWorkItem(item));
+    return {
+      ...rawModel,
+      recent: filteredRecent,
+      preferred: filteredRecent[0] ?? rawModel.preferred,
+    };
+  }, [rawModel, workspace?.codingOnlyFilter]);
 
   const selectedThread =
     selectionMode === "overview"
@@ -505,11 +525,27 @@ export function CodeView({
     );
   }, [boot?.runtime.activity?.threads, stream, model?.recent]);
 
+  const previewUrls = useMemo(() => {
+    const texts: string[] = [];
+    if (workspace?.lastVerifyResult?.outputTail) {
+      texts.push(workspace.lastVerifyResult.outputTail);
+    }
+    if (work) {
+      for (const reply of work.replies) {
+        if (reply.text) texts.push(reply.text);
+        if (reply.tool?.result) texts.push(reply.tool.result);
+      }
+    }
+    return extractPreviewUrls(texts.join("\n"));
+  }, [workspace?.lastVerifyResult?.outputTail, work]);
+
   if (!active || !boot || !stream || !model) return null;
 
   const hasPane = Boolean(workspace?.openedPane);
   const showNarrowPaneOnly = hasPane && narrowPane;
   const dirtyCount = workspace?.gitStatus?.entries.length ?? 0;
+  const verifyCommands = workspace?.verifyCommands ?? [];
+  const activeVerifyCmd = verifyCommands[selectedVerifyIdx] ?? verifyCommands[0] ?? null;
 
   const topbarNode =
     active && toolbarTarget
@@ -604,11 +640,73 @@ export function CodeView({
               </Button>
             )}
 
+            {workspace && verifyCommands.length > 0 && activeVerifyCmd && (
+              <div className="code-verify-bar">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  type="button"
+                  disabled={workspace.verifyRunning}
+                  title={`运行 ${activeVerifyCmd.command}`}
+                  onClick={() => void workspace.runVerifyCommand(activeVerifyCmd.command)}
+                >
+                  <Play size={12} aria-hidden="true" />
+                  <span>{workspace.verifyRunning ? "验证中…" : activeVerifyCmd.label}</span>
+                </Button>
+                {verifyCommands.length > 1 && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    type="button"
+                    aria-label="切换验证命令"
+                    onClick={() =>
+                      setSelectedVerifyIdx((prev) => (prev + 1) % verifyCommands.length)
+                    }
+                  >
+                    <span>
+                      {(selectedVerifyIdx % verifyCommands.length) + 1}/{verifyCommands.length}
+                    </span>
+                  </Button>
+                )}
+                {workspace.lastVerifyResult && (
+                  <Button
+                    variant={workspace.lastVerifyResult.ok ? "secondary" : "destructive"}
+                    size="xs"
+                    type="button"
+                    onClick={() => setVerifyOutputOpen((v) => !v)}
+                  >
+                    <span>
+                      {workspace.lastVerifyResult.ok ? "通过" : "失败"}{" "}
+                      {workspace.lastVerifyResult.durationMs}ms
+                    </span>
+                  </Button>
+                )}
+              </div>
+            )}
+
+            {workspace && (
+              <Button
+                variant={workspace.codingOnlyFilter ? "secondary" : "ghost"}
+                size="xs"
+                type="button"
+                aria-pressed={workspace.codingOnlyFilter}
+                title="切换是否仅显示编码相关对话轮次"
+                onClick={workspace.toggleCodingOnlyFilter}
+              >
+                <span>仅编码</span>
+              </Button>
+            )}
+
             {onOpenTerminal && (
               <Button
                 variant="ghost"
                 size="xs"
                 type="button"
+                title={
+                  workspace?.selectedGrant
+                    ? `在终端打开 (${workspace.selectedGrant.path})`
+                    : "打开终端"
+                }
                 onClick={onOpenTerminal}
               >
                 <Terminal size={13} aria-hidden="true" />
@@ -663,6 +761,33 @@ export function CodeView({
         atLatest={following && !picked && selectionMode !== "overview"}
         onLatest={latest}
       />
+
+      {verifyOutputOpen && workspace?.lastVerifyResult && (
+        <div className="code-verify-output" role="region" aria-label="验证输出">
+          <div>
+            <strong>{workspace.lastVerifyResult.command}</strong> ·{" "}
+            {workspace.lastVerifyResult.ok ? "通过" : `失败 (退出码 ${workspace.lastVerifyResult.exitCode ?? 1})`}
+          </div>
+          <pre className="m-0 whitespace-pre-wrap">{workspace.lastVerifyResult.outputTail}</pre>
+        </div>
+      )}
+
+      {previewUrls.length > 0 && (
+        <div className="code-preview-links px-3.5" role="region" aria-label="本地预览地址">
+          {previewUrls.map((url) => (
+            <Button
+              key={url}
+              variant="ghost"
+              size="xs"
+              type="button"
+              onClick={() => window.open(url, "_blank", "noopener,noreferrer")}
+            >
+              <ExternalLink size={12} aria-hidden="true" />
+              <span>预览 {url}</span>
+            </Button>
+          ))}
+        </div>
+      )}
 
       <div className={cn("code-main-body", hasPane && !narrowPane && "has-split")}>
         {!showNarrowPaneOnly && (

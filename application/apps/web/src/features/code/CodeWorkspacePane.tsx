@@ -77,6 +77,11 @@ export function CodeWorkspacePane({
     end: number;
     text: string;
   } | null>(null);
+  const [confirmRevertFile, setConfirmRevertFile] = useState(false);
+  const [revertingAction, setRevertingAction] = useState(false);
+  const [annotationDraftOpen, setAnnotationDraftOpen] = useState(false);
+  const [annotationComment, setAnnotationComment] = useState("");
+  const [drawerExpanded, setDrawerExpanded] = useState(true);
 
   const abortRef = useRef<AbortController | null>(null);
 
@@ -90,6 +95,9 @@ export function CodeWorkspacePane({
     setEditing(false);
     setSaveError("");
     setLineSelection(null);
+    setConfirmRevertFile(false);
+    setAnnotationDraftOpen(false);
+    setAnnotationComment("");
 
     try {
       if (target.kind === "diff") {
@@ -180,6 +188,75 @@ export function CodeWorkspacePane({
       },
       point: rect ? { x: rect.left, y: rect.bottom } : { x: 24, y: 24 },
     });
+  }
+
+  function saveLineAnnotation() {
+    if (!lineSelection || !target) return;
+    const trimmed = annotationComment.trim();
+    if (!trimmed) return;
+    controller.addReviewAnnotation({
+      path: target.path,
+      startLine: lineSelection.start,
+      endLine: lineSelection.end,
+      excerpt: lineSelection.text.slice(0, 900),
+      comment: trimmed,
+    });
+    setAnnotationComment("");
+    setAnnotationDraftOpen(false);
+    setLineSelection(null);
+  }
+
+  function sendAllAnnotationsToComposer(anchorEl?: HTMLElement | null) {
+    if (!textQuotes || controller.reviewAnnotations.length === 0) return;
+    const compiled = controller.reviewAnnotations
+      .map((item, idx) => {
+        const range =
+          item.startLine === item.endLine
+            ? `${item.path}:L${item.startLine}`
+            : `${item.path}:L${item.startLine}-${item.endLine}`;
+        return `${idx + 1}. \`${range}\`\n> ${item.excerpt.split("\n")[0] ?? ""}\n批注：${item.comment}`;
+      })
+      .join("\n\n");
+    const rect = anchorEl?.getBoundingClientRect();
+    textQuotes.comment({
+      quote: {
+        id: crypto.randomUUID(),
+        source: {
+          kind: "surface",
+          projectId: controller.projectId,
+          title: `代码审阅批注（${controller.reviewAnnotations.length} 处）`,
+        },
+        text: compiled,
+        comment: "",
+      },
+      point: rect ? { x: rect.left, y: rect.bottom } : { x: 24, y: 24 },
+    });
+    controller.clearReviewAnnotations();
+  }
+
+  async function handleRevertFile() {
+    if (!target) return;
+    if (!confirmRevertFile) {
+      setConfirmRevertFile(true);
+      return;
+    }
+    setRevertingAction(true);
+    try {
+      await controller.revertFile(target.path);
+      setConfirmRevertFile(false);
+    } finally {
+      setRevertingAction(false);
+    }
+  }
+
+  async function handleRevertHunk(hunkIndex: number) {
+    if (!target) return;
+    setRevertingAction(true);
+    try {
+      await controller.revertHunk(target.path, hunkIndex);
+    } finally {
+      setRevertingAction(false);
+    }
   }
 
   async function loadMoreFileLines() {
@@ -280,15 +357,25 @@ export function CodeWorkspacePane({
 
         <div className="code-workspace-pane-actions">
           {lineSelection && textQuotes && (
-            <Button
-              variant="primary"
-              size="xs"
-              type="button"
-              onClick={(e) => sendQuoteToComposer(e.currentTarget)}
-            >
-              <MessageSquarePlus size={12} aria-hidden="true" />
-              <span>引用到对话</span>
-            </Button>
+            <>
+              <Button
+                variant="primary"
+                size="xs"
+                type="button"
+                onClick={(e) => sendQuoteToComposer(e.currentTarget)}
+              >
+                <MessageSquarePlus size={12} aria-hidden="true" />
+                <span>引用到对话</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="xs"
+                type="button"
+                onClick={() => setAnnotationDraftOpen((v) => !v)}
+              >
+                <span>加入批注</span>
+              </Button>
+            </>
           )}
 
           {target.kind === "diff" ? (
@@ -338,6 +425,17 @@ export function CodeWorkspacePane({
                 />
                 <span>已审阅</span>
               </label>
+              {target.diffMode === "uncommitted" && controller.capability.revertFile && (
+                <Button
+                  variant={confirmRevertFile ? "destructive" : "ghost"}
+                  size="xs"
+                  type="button"
+                  disabled={revertingAction}
+                  onClick={() => void handleRevertFile()}
+                >
+                  <span>{confirmRevertFile ? "确认还原" : "还原文件"}</span>
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 size="xs"
@@ -439,10 +537,37 @@ export function CodeWorkspacePane({
               {diffData.truncated && (
                 <p className="code-pane-warning">Diff 过长，已按 256 KiB 安全预算截断显示。</p>
               )}
-              {hunks.map((hunk, hunkIdx) =>
-                diffLayout === "unified" ? (
+              {hunks.map((hunk, hunkIdx) => {
+                const hunkReviewed = controller.reviewedHunks.has(`${target.path}::${hunkIdx}`);
+                const hunkHeaderNode = (
+                  <div className="code-diff-hunk-header">
+                    <span>{hunk.header}</span>
+                    <div className="code-diff-hunk-actions">
+                      <label className="code-reviewed-toggle">
+                        <Checkbox
+                          aria-label={`标记第 ${hunkIdx + 1} 块已审阅`}
+                          checked={hunkReviewed}
+                          onChange={() => controller.toggleReviewedHunk(target.path, hunkIdx)}
+                        />
+                        <span>已阅</span>
+                      </label>
+                      {target.diffMode === "uncommitted" && controller.capability.revertHunk && (
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          type="button"
+                          disabled={revertingAction}
+                          onClick={() => void handleRevertHunk(hunkIdx)}
+                        >
+                          撤销此块
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+                return diffLayout === "unified" ? (
                   <div key={hunkIdx} className="code-diff-hunk">
-                    <div className="code-diff-hunk-header">{hunk.header}</div>
+                    {hunkHeaderNode}
                     {hunk.lines.map((line, lineIdx) => {
                       const lineNum = line.newLine ?? line.oldLine ?? lineIdx + 1;
                       const isLineSelected =
@@ -481,44 +606,74 @@ export function CodeWorkspacePane({
                   </div>
                 ) : (
                   <div key={hunkIdx} className="code-diff-hunk">
-                    <div className="code-diff-hunk-header">{hunk.header}</div>
-                    {buildSplitDiffRows(hunk.lines).map((row, rowIdx) => (
-                      <div key={rowIdx} className="code-diff-split-row">
-                        <div
-                          className={cn(
-                            "code-diff-split-cell",
-                            row.left?.kind === "removed" && "is-removed",
-                          )}
-                        >
-                          <span className="code-diff-ln">{row.left?.oldLine ?? ""}</span>
-                          <code className="code-diff-code">
-                            {row.left ? (
-                              <HighlightedCodeLine text={row.left.text} language={lang} />
-                            ) : (
-                              " "
+                    {hunkHeaderNode}
+                    {buildSplitDiffRows(hunk.lines).map((row, rowIdx) => {
+                      const leftNum = row.left?.oldLine ?? rowIdx + 1;
+                      const rightNum = row.right?.newLine ?? rowIdx + 1;
+                      const leftSelected = Boolean(
+                        row.left &&
+                          lineSelection &&
+                          leftNum >= lineSelection.start &&
+                          leftNum <= lineSelection.end,
+                      );
+                      const rightSelected = Boolean(
+                        row.right &&
+                          lineSelection &&
+                          rightNum >= lineSelection.start &&
+                          rightNum <= lineSelection.end,
+                      );
+                      return (
+                        <div key={rowIdx} className="code-diff-split-row">
+                          <button
+                            type="button"
+                            className={cn(
+                              "code-diff-split-cell",
+                              row.left?.kind === "removed" && "is-removed",
+                              leftSelected && "is-selected",
                             )}
-                          </code>
-                        </div>
-                        <div
-                          className={cn(
-                            "code-diff-split-cell",
-                            row.right?.kind === "added" && "is-added",
-                          )}
-                        >
-                          <span className="code-diff-ln">{row.right?.newLine ?? ""}</span>
-                          <code className="code-diff-code">
-                            {row.right ? (
-                              <HighlightedCodeLine text={row.right.text} language={lang} />
-                            ) : (
-                              " "
+                            onClick={() => {
+                              if (row.left) {
+                                selectCodeLine(leftNum, row.left.text, false);
+                              }
+                            }}
+                          >
+                            <span className="code-diff-ln">{row.left?.oldLine ?? ""}</span>
+                            <code className="code-diff-code">
+                              {row.left ? (
+                                <HighlightedCodeLine text={row.left.text} language={lang} />
+                              ) : (
+                                " "
+                              )}
+                            </code>
+                          </button>
+                          <button
+                            type="button"
+                            className={cn(
+                              "code-diff-split-cell",
+                              row.right?.kind === "added" && "is-added",
+                              rightSelected && "is-selected",
                             )}
-                          </code>
+                            onClick={(e) => {
+                              if (row.right) {
+                                selectCodeLine(rightNum, row.right.text, e.shiftKey);
+                              }
+                            }}
+                          >
+                            <span className="code-diff-ln">{row.right?.newLine ?? ""}</span>
+                            <code className="code-diff-code">
+                              {row.right ? (
+                                <HighlightedCodeLine text={row.right.text} language={lang} />
+                              ) : (
+                                " "
+                              )}
+                            </code>
+                          </button>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
-                ),
-              )}
+                );
+              })}
             </div>
           )
         )}
@@ -578,6 +733,84 @@ export function CodeWorkspacePane({
               )}
             </div>
           )
+        )}
+
+        {annotationDraftOpen && lineSelection && (
+          <div className="code-review-annotation-box" role="region" aria-label="添加行锚定审阅批注">
+            <span className="text-[12px] font-mono">
+              {target.path}:L{lineSelection.start}
+              {lineSelection.end !== lineSelection.start ? `-${lineSelection.end}` : ""}
+            </span>
+            <Textarea
+              aria-label="批注内容"
+              value={annotationComment}
+              onChange={(e) => setAnnotationComment(e.target.value)}
+              rows={2}
+              placeholder="输入对这几行代码的修改意见或批注…"
+            />
+            <div className="code-workspace-pane-actions">
+              <Button variant="primary" size="xs" type="button" onClick={saveLineAnnotation}>
+                保存批注
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                type="button"
+                onClick={() => setAnnotationDraftOpen(false)}
+              >
+                取消
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {controller.reviewAnnotations.length > 0 && (
+          <div className="code-review-drawer" role="region" aria-label="待发送审阅批注">
+            <div className="code-review-drawer-header">
+              <Button
+                variant="ghost"
+                size="xs"
+                type="button"
+                onClick={() => setDrawerExpanded((v) => !v)}
+              >
+                <span>待发送审阅批注 ({controller.reviewAnnotations.length})</span>
+              </Button>
+              {textQuotes && (
+                <Button
+                  variant="primary"
+                  size="xs"
+                  type="button"
+                  onClick={(e) => sendAllAnnotationsToComposer(e.currentTarget)}
+                >
+                  打包发送到对话
+                </Button>
+              )}
+            </div>
+            {drawerExpanded && (
+              <ul className="code-review-drawer-list">
+                {controller.reviewAnnotations.map((item) => (
+                  <li key={item.id} className="code-review-drawer-item">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-mono text-[11px]">
+                        {item.path}:L{item.startLine}
+                        {item.endLine !== item.startLine ? `-${item.endLine}` : ""}
+                      </div>
+                      <div className="text-[12px]">{item.comment}</div>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      type="button"
+                      aria-label="删除此条批注"
+                      onClick={() => controller.removeReviewAnnotation(item.id)}
+                    >
+                      <X size={12} />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
       </div>
     </aside>

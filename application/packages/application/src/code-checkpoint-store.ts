@@ -132,6 +132,8 @@ export class CodeCheckpointStore {
         ON code_turn_checkpoints(project_id, conversation_id, created_at DESC, checkpoint_id DESC);
       CREATE INDEX IF NOT EXISTS idx_code_cp_grant
         ON code_turn_checkpoints(grant_root, created_at DESC, checkpoint_id DESC);
+      CREATE INDEX IF NOT EXISTS idx_code_cp_created
+        ON code_turn_checkpoints(created_at ASC, checkpoint_id ASC);
       CREATE UNIQUE INDEX IF NOT EXISTS idx_code_cp_input_grant
         ON code_turn_checkpoints(input_id, grant_id);
 
@@ -153,6 +155,8 @@ export class CodeCheckpointStore {
       );
       CREATE INDEX IF NOT EXISTS idx_code_backup_grant
         ON code_rewind_backups(grant_root, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_code_backup_created
+        ON code_rewind_backups(created_at ASC, backup_id ASC);
     `);
   }
 
@@ -364,6 +368,154 @@ export class CodeCheckpointStore {
     this.db
       .prepare("UPDATE code_rewind_backups SET undone_at = ? WHERE backup_id = ? AND undone_at IS NULL")
       .run(undoneAt, backupId);
+  }
+
+  pruneOldEntries(options?: {
+    grantRoot?: string;
+    maxKeepRefs?: number;
+    maxAgeDays?: number;
+    now?: string;
+  }): {
+    prunedCheckpoints: CodeTurnCheckpointRow[];
+    prunedBackups: CodeRewindBackupRow[];
+  } {
+    const maxKeepRefs = Math.min(Math.max(Math.trunc(options?.maxKeepRefs ?? 50), 1), 500);
+    const maxAgeDays = Math.min(Math.max(Math.trunc(options?.maxAgeDays ?? 14), 1), 365);
+    const nowMs = Date.parse(options?.now ?? new Date().toISOString());
+    const cutoffIso = new Date(
+      (Number.isFinite(nowMs) ? nowMs : Date.now()) - maxAgeDays * 86_400_000,
+    ).toISOString();
+    const batchCap = 200;
+
+    const cpToDelete = new Map<string, CodeTurnCheckpointRow>();
+    const backupToDelete = new Map<string, CodeRewindBackupRow>();
+
+    if (options?.grantRoot) {
+      const excessCps = this.db
+        .prepare(
+          `SELECT * FROM code_turn_checkpoints
+           WHERE grant_root = ?
+           ORDER BY created_at DESC, checkpoint_id DESC
+           LIMIT ? OFFSET ?`,
+        )
+        .all(options.grantRoot, batchCap, maxKeepRefs) as Record<string, unknown>[];
+      for (const row of excessCps) {
+        const decoded = decodeCheckpointRow(row);
+        cpToDelete.set(decoded.checkpointId, decoded);
+      }
+
+      const expiredCps = this.db
+        .prepare(
+          `SELECT * FROM code_turn_checkpoints
+           WHERE grant_root = ? AND created_at < ?
+           ORDER BY created_at ASC, checkpoint_id ASC
+           LIMIT ?`,
+        )
+        .all(options.grantRoot, cutoffIso, batchCap) as Record<string, unknown>[];
+      for (const row of expiredCps) {
+        const decoded = decodeCheckpointRow(row);
+        cpToDelete.set(decoded.checkpointId, decoded);
+      }
+
+      const excessBackups = this.db
+        .prepare(
+          `SELECT * FROM code_rewind_backups
+           WHERE grant_root = ?
+           ORDER BY created_at DESC, backup_id DESC
+           LIMIT ? OFFSET ?`,
+        )
+        .all(options.grantRoot, batchCap, maxKeepRefs) as Record<string, unknown>[];
+      for (const row of excessBackups) {
+        const decoded = decodeBackupRow(row);
+        backupToDelete.set(decoded.backupId, decoded);
+      }
+
+      const expiredBackups = this.db
+        .prepare(
+          `SELECT * FROM code_rewind_backups
+           WHERE grant_root = ? AND created_at < ?
+           ORDER BY created_at ASC, backup_id ASC
+           LIMIT ?`,
+        )
+        .all(options.grantRoot, cutoffIso, batchCap) as Record<string, unknown>[];
+      for (const row of expiredBackups) {
+        const decoded = decodeBackupRow(row);
+        backupToDelete.set(decoded.backupId, decoded);
+      }
+    } else {
+      const excessCps = this.db
+        .prepare(
+          `SELECT * FROM code_turn_checkpoints
+           ORDER BY created_at DESC, checkpoint_id DESC
+           LIMIT ? OFFSET ?`,
+        )
+        .all(batchCap, maxKeepRefs) as Record<string, unknown>[];
+      for (const row of excessCps) {
+        const decoded = decodeCheckpointRow(row);
+        cpToDelete.set(decoded.checkpointId, decoded);
+      }
+
+      const expiredCps = this.db
+        .prepare(
+          `SELECT * FROM code_turn_checkpoints
+           WHERE created_at < ?
+           ORDER BY created_at ASC, checkpoint_id ASC
+           LIMIT ?`,
+        )
+        .all(cutoffIso, batchCap) as Record<string, unknown>[];
+      for (const row of expiredCps) {
+        const decoded = decodeCheckpointRow(row);
+        cpToDelete.set(decoded.checkpointId, decoded);
+      }
+
+      const excessBackups = this.db
+        .prepare(
+          `SELECT * FROM code_rewind_backups
+           ORDER BY created_at DESC, backup_id DESC
+           LIMIT ? OFFSET ?`,
+        )
+        .all(batchCap, maxKeepRefs) as Record<string, unknown>[];
+      for (const row of excessBackups) {
+        const decoded = decodeBackupRow(row);
+        backupToDelete.set(decoded.backupId, decoded);
+      }
+
+      const expiredBackups = this.db
+        .prepare(
+          `SELECT * FROM code_rewind_backups
+           WHERE created_at < ?
+           ORDER BY created_at ASC, backup_id ASC
+           LIMIT ?`,
+        )
+        .all(cutoffIso, batchCap) as Record<string, unknown>[];
+      for (const row of expiredBackups) {
+        const decoded = decodeBackupRow(row);
+        backupToDelete.set(decoded.backupId, decoded);
+      }
+    }
+
+    const prunedCheckpoints = Array.from(cpToDelete.values()).slice(0, batchCap);
+    const prunedBackups = Array.from(backupToDelete.values()).slice(0, batchCap);
+
+    if (prunedCheckpoints.length > 0 || prunedBackups.length > 0) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        const delCp = this.db.prepare("DELETE FROM code_turn_checkpoints WHERE checkpoint_id = ?");
+        for (const cp of prunedCheckpoints) {
+          delCp.run(cp.checkpointId);
+        }
+        const delBackup = this.db.prepare("DELETE FROM code_rewind_backups WHERE backup_id = ?");
+        for (const bk of prunedBackups) {
+          delBackup.run(bk.backupId);
+        }
+        this.db.exec("COMMIT");
+      } catch (err) {
+        this.db.exec("ROLLBACK");
+        throw err;
+      }
+    }
+
+    return { prunedCheckpoints, prunedBackups };
   }
 
   explainScopeQuery(projectId: string, conversationId: string): string {

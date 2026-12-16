@@ -35,6 +35,7 @@ import {
 } from "../../cognitive-app-sdk/src/in-process.js";
 import { DomainError } from "../../core/src/model.js";
 import type { WorkspaceDirectoryGrant } from "./local-files.js";
+import type { CodeCheckpointStore } from "./code-checkpoint-store.js";
 
 const GIT_TIMEOUT_MS = 5000;
 const GIT_SNAPSHOT_TIMEOUT_MS = 15_000;
@@ -239,6 +240,7 @@ export const listDirRequestSchema = z
     relativePath: z.string().max(4096).optional().default(""),
     cursor: z.string().max(512).optional(),
     limit: z.number().int().min(1).max(inProcessSdkLimits.maxDirEntriesPerPage).optional(),
+    targetId: z.string().min(1).max(200).optional(),
   })
   .strict();
 
@@ -251,6 +253,7 @@ export const readFileRequestSchema = z
     startLine: z.number().int().min(1).optional().default(1),
     maxLines: z.number().int().min(1).max(inProcessSdkLimits.maxFileLinesPerRead).optional().default(300),
     maxBytes: z.number().int().min(1024).max(inProcessSdkLimits.maxFileBytesPerRead).optional().default(inProcessSdkLimits.maxFileBytesPerRead),
+    targetId: z.string().min(1).max(200).optional(),
   })
   .strict();
 
@@ -262,6 +265,7 @@ export const writeFileRequestSchema = z
     relativePath: z.string().min(1).max(4096),
     content: z.string(),
     expectedSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    targetId: z.string().min(1).max(200).optional(),
   })
   .strict();
 
@@ -272,6 +276,7 @@ export const gitStatusRequestSchema = z
     grantId: z.uuid(),
     cursor: z.string().max(4096).optional(),
     limit: z.number().int().min(1).max(inProcessSdkLimits.maxGitStatusEntriesPerPage).optional(),
+    targetId: z.string().min(1).max(200).optional(),
   })
   .strict();
 
@@ -285,6 +290,7 @@ export const gitDiffRequestSchema = z
     baseBranch: z.string().min(1).max(255).optional(),
     checkpointId: identifier.optional(),
     maxBytes: z.number().int().min(1024).max(inProcessSdkLimits.maxDiffBytesPerRead).optional().default(inProcessSdkLimits.maxDiffBytesPerRead),
+    targetId: z.string().min(1).max(200).optional(),
   })
   .strict();
 
@@ -293,6 +299,7 @@ export const listWorktreesRequestSchema = z
     projectId: identifier,
     conversationId: identifier.optional(),
     grantId: z.uuid(),
+    targetId: z.string().min(1).max(200).optional(),
   })
   .strict();
 
@@ -317,6 +324,7 @@ export const createWorktreeRequestSchema = z
     baseRef: z.string().trim().min(1).max(255).optional(),
     destinationPath: z.string().trim().min(1).max(4096).optional(),
     fromCommitRef: z.string().trim().min(1).max(255).optional(),
+    targetId: z.string().min(1).max(200).optional(),
   })
   .strict();
 
@@ -327,6 +335,7 @@ export const removeWorktreeRequestSchema = z
     grantId: z.uuid(),
     worktreeId: z.string().min(1).max(64),
     force: z.boolean().optional(),
+    targetId: z.string().min(1).max(200).optional(),
   })
   .strict();
 
@@ -337,6 +346,7 @@ export const listTurnCheckpointsRequestSchema = z
     grantId: z.uuid().optional(),
     cursor: z.string().max(256).optional(),
     limit: z.number().int().min(1).max(50).optional(),
+    targetId: z.string().min(1).max(200).optional(),
   })
   .strict();
 
@@ -348,6 +358,7 @@ export const turnDiffFilesRequestSchema = z
     checkpointId: identifier,
     cursor: z.string().max(4096).optional(),
     limit: z.number().int().min(1).max(inProcessSdkLimits.maxGitStatusEntriesPerPage).optional(),
+    targetId: z.string().min(1).max(200).optional(),
   })
   .strict();
 
@@ -361,6 +372,7 @@ export const rewindTurnRequestSchema = z
     commandId: z.uuid(),
     forkBranch: z.string().trim().min(1).max(255).optional(),
     forkDestinationPath: z.string().trim().min(1).max(4096).optional(),
+    targetId: z.string().min(1).max(200).optional(),
   })
   .strict();
 
@@ -368,6 +380,60 @@ export const undoRewindRequestSchema = z
   .object({
     backupId: identifier,
     commandId: z.uuid(),
+  })
+  .strict();
+
+export const revertFileRequestSchema = z
+  .object({
+    projectId: identifier,
+    conversationId: identifier.optional(),
+    grantId: z.uuid(),
+    relativePath: z.string().min(1).max(4096),
+    commandId: z.uuid(),
+    targetId: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+export const revertHunkRequestSchema = z
+  .object({
+    projectId: identifier,
+    conversationId: identifier.optional(),
+    grantId: z.uuid(),
+    relativePath: z.string().min(1).max(4096),
+    hunkIndex: z.number().int().min(0).max(500),
+    expectedSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    commandId: z.uuid(),
+    targetId: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+export const detectVerifyCommandsRequestSchema = z
+  .object({
+    projectId: identifier,
+    conversationId: identifier.optional(),
+    grantId: z.uuid(),
+    targetId: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+export const runVerifyCommandRequestSchema = z
+  .object({
+    projectId: identifier,
+    conversationId: identifier.optional(),
+    grantId: z.uuid(),
+    command: z.string().trim().min(1).max(500),
+    timeoutMs: z.number().int().min(1000).max(60_000).optional(),
+    targetId: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+export const cleanupCheckpointsRequestSchema = z
+  .object({
+    projectId: identifier,
+    conversationId: identifier.optional(),
+    grantId: z.uuid().optional(),
+    maxKeepRefs: z.number().int().min(1).max(500).optional(),
+    maxAgeDays: z.number().int().min(1).max(365).optional(),
   })
   .strict();
 
@@ -1597,6 +1663,359 @@ export class WorkspaceCodeService {
       removedPath: target.path,
     };
   }
+
+  async revertFile(
+    grant: WorkspaceDirectoryGrant,
+    params: { relativePath: string; commandId: string },
+  ): Promise<{ reverted: boolean; backupId: string }> {
+    const { target } = resolveContainedTarget(grant.root, params.relativePath, false);
+    const relPath = normalizeWorkspaceRelativePath(params.relativePath, false);
+    const repo = await checkIsGitWorkTree(grant.root);
+    if (!repo.isGitRepo) {
+      throw new DomainError("invalid", "非 Git 目录不支持单文件基线回退。");
+    }
+
+    const backupId = `file_${params.commandId}`;
+    const backupRef = `${BACKUP_REF_PREFIX}${backupId}`;
+    await this.captureShadowSnapshot(grant.root, backupRef);
+
+    const trackedRes = await runGit(grant.root, ["ls-files", "--error-unmatch", "--", relPath]);
+    if (trackedRes.ok) {
+      const checkoutRes = await runGit(grant.root, ["checkout", "--", relPath]);
+      if (!checkoutRes.ok) {
+        throw new DomainError("invalid", `还原文件失败：${checkoutRes.stderr.trim() || "未知错误"}`);
+      }
+      return { reverted: true, backupId };
+    }
+
+    try {
+      const st = lstatSync(target);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new DomainError("forbidden", "仅支持安全清理普通未跟踪文件。");
+      }
+      unlinkSync(target);
+    } catch (err) {
+      if (err instanceof DomainError) throw err;
+      throw new DomainError("not_found", "待还原文件不存在。");
+    }
+    return { reverted: true, backupId };
+  }
+
+  async revertHunk(
+    grant: WorkspaceDirectoryGrant,
+    params: { relativePath: string; hunkIndex: number; expectedSha256?: string },
+  ): Promise<{ reverted: boolean; afterSha256: string }> {
+    const { target } = resolveContainedTarget(grant.root, params.relativePath, false);
+    const relPath = normalizeWorkspaceRelativePath(params.relativePath, false);
+    const repo = await checkIsGitWorkTree(grant.root);
+    if (!repo.isGitRepo) {
+      throw new DomainError("invalid", "非 Git 目录不支持按代码块撤销。");
+    }
+
+    if (params.expectedSha256) {
+      const currentBytes = readBoundedRegularBytes(target, MAX_HASHABLE_FILE_BYTES);
+      const currentSha = currentBytes !== null ? sha256Hex(currentBytes) : "";
+      if (currentSha !== params.expectedSha256) {
+        throw new DomainError("conflict", "文件内容已变化，请刷新后再撤销此代码块。");
+      }
+    }
+
+    const diffRes = await runGit(grant.root, ["diff", "--no-color", "-U3", "--", relPath], 2 * 1024 * 1024);
+    if (!diffRes.ok || !diffRes.stdout.trim()) {
+      throw new DomainError("conflict", "目标代码块已变化或不存在。");
+    }
+
+    const parsed = parseDiffHeaderAndHunks(diffRes.stdout);
+    const chosenHunk = parsed.hunks[params.hunkIndex];
+    if (!parsed.header || !chosenHunk) {
+      throw new DomainError("conflict", "目标代码块索引超出当前差异范围。");
+    }
+
+    const patchText = `${parsed.header}\n${chosenHunk}\n`;
+    const applyRes = await runGit(
+      grant.root,
+      ["apply", "--reverse", "--whitespace=nowarn", "-"],
+      1024 * 1024,
+      patchText,
+    );
+    if (!applyRes.ok) {
+      throw new DomainError("conflict", `撤销代码块失败：${applyRes.stderr.trim() || "上下文冲突"}`);
+    }
+
+    const updatedBytes = readBoundedRegularBytes(target, MAX_HASHABLE_FILE_BYTES);
+    const afterSha256 = updatedBytes !== null ? sha256Hex(updatedBytes) : "";
+    return { reverted: true, afterSha256 };
+  }
+
+  async detectVerifyCommands(
+    grant: WorkspaceDirectoryGrant,
+  ): Promise<readonly { id: string; label: string; command: string; source: string }[]> {
+    const candidates: { id: string; label: string; command: string; source: string }[] = [];
+    const seen = new Set<string>();
+    const addCandidate = (id: string, label: string, command: string, source: string) => {
+      if (candidates.length >= 8 || seen.has(command)) return;
+      seen.add(command);
+      candidates.push({ id, label, command, source });
+    };
+
+    const pkgBytes = readBoundedRegularBytes(resolve(grant.root, "package.json"), 64 * 1024);
+    if (pkgBytes) {
+      try {
+        const pkg = JSON.parse(pkgBytes.toString("utf8")) as { scripts?: Record<string, unknown> };
+        const scripts = pkg.scripts ?? {};
+        const runner = fileExistsRegular(resolve(grant.root, "pnpm-lock.yaml"))
+          ? "pnpm"
+          : fileExistsRegular(resolve(grant.root, "yarn.lock"))
+            ? "yarn"
+            : "npm";
+        for (const name of ["typecheck", "test", "lint", "check", "build"]) {
+          if (typeof scripts[name] === "string" && scripts[name]!.trim()) {
+            const cmd = runner === "yarn" ? `yarn ${name}` : `${runner} run ${name}`;
+            addCandidate(`pkg:${name}`, name, cmd, "package.json");
+          }
+        }
+      } catch {
+        // Ignore malformed package.json
+      }
+    }
+
+    if (fileExistsRegular(resolve(grant.root, "Cargo.toml"))) {
+      addCandidate("cargo:check", "cargo check", "cargo check", "Cargo.toml");
+      addCandidate("cargo:test", "cargo test", "cargo test", "Cargo.toml");
+    }
+
+    if (fileExistsRegular(resolve(grant.root, "pyproject.toml"))) {
+      addCandidate("python:pytest", "pytest", "pytest", "pyproject.toml");
+    }
+
+    const mkBytes = readBoundedRegularBytes(resolve(grant.root, "Makefile"), 64 * 1024);
+    if (mkBytes) {
+      const mkText = mkBytes.toString("utf8");
+      for (const targetName of ["test", "check", "lint"]) {
+        if (new RegExp(`^${targetName}:`, "m").test(mkText)) {
+          addCandidate(`make:${targetName}`, `make ${targetName}`, `make ${targetName}`, "Makefile");
+        }
+      }
+    }
+
+    return candidates;
+  }
+
+  async runVerifyCommand(
+    grant: WorkspaceDirectoryGrant,
+    params: { command: string; timeoutMs?: number },
+  ): Promise<{
+    ok: boolean;
+    exitCode: number | null;
+    durationMs: number;
+    outputTail: string;
+    truncated: boolean;
+    ranAt: string;
+  }> {
+    const raw = params.command.trim();
+    if (!raw || raw.length > 500 || /[;&|`$><\r\n\0]/.test(raw)) {
+      throw new DomainError("invalid", "验证命令包含不允许的字符或 Shell 控制符。");
+    }
+    const tokens = splitSimpleCommandTokens(raw);
+    if (tokens.length === 0) {
+      throw new DomainError("invalid", "验证命令不能为空。");
+    }
+    const [bin, ...args] = tokens as [string, ...string[]];
+    const allowedBins = new Set([
+      "npm",
+      "pnpm",
+      "yarn",
+      "npx",
+      "cargo",
+      "pytest",
+      "python3",
+      "go",
+      "make",
+      "node",
+    ]);
+    if (!allowedBins.has(bin)) {
+      throw new DomainError("forbidden", `验证命令可执行程序不受支持：${bin}`);
+    }
+
+    const startedAt = Date.now();
+    const timeout = Math.min(Math.max(params.timeoutMs ?? 30_000, 1000), 60_000);
+    const result = await new Promise<{ exitCode: number | null; combined: string }>((resolvePromise) => {
+      execFile(
+        bin,
+        args,
+        {
+          cwd: grant.root,
+          timeout,
+          maxBuffer: 512 * 1024,
+          shell: false,
+          windowsHide: true,
+        },
+        (error, stdout, stderr) => {
+          const combined = [String(stdout ?? ""), String(stderr ?? "")]
+            .filter(Boolean)
+            .join(stdout && stderr ? "\n" : "");
+          if (!error) {
+            resolvePromise({ exitCode: 0, combined });
+            return;
+          }
+          const err = error as { code?: number | string | null; message?: string };
+          const exitCode = typeof err.code === "number" ? err.code : 1;
+          resolvePromise({
+            exitCode,
+            combined: combined || err.message || "验证命令执行失败。",
+          });
+        },
+      );
+    });
+
+    const MAX_TAIL_CHARS = 16_384;
+    const truncated = result.combined.length > MAX_TAIL_CHARS;
+    const outputTail = truncated
+      ? result.combined.slice(-MAX_TAIL_CHARS)
+      : result.combined;
+
+    return {
+      ok: result.exitCode === 0,
+      exitCode: result.exitCode,
+      durationMs: Math.max(0, Date.now() - startedAt),
+      outputTail,
+      truncated,
+      ranAt: new Date().toISOString(),
+    };
+  }
+
+  async cleanupCheckpoints(
+    checkpointStore: CodeCheckpointStore,
+    params: { grantRoot?: string; maxKeepRefs?: number; maxAgeDays?: number },
+  ): Promise<{ prunedRefs: number; prunedBackups: number; prunedRows: number }> {
+    const { prunedCheckpoints, prunedBackups } = checkpointStore.pruneOldEntries({
+      grantRoot: params.grantRoot,
+      maxKeepRefs: params.maxKeepRefs,
+      maxAgeDays: params.maxAgeDays,
+    });
+
+    let prunedRefs = 0;
+    const deletions: Array<{ root: string; ref: string }> = [];
+    for (const cp of prunedCheckpoints) {
+      if (cp.preRef && cp.preRef !== "none") {
+        deletions.push({ root: cp.grantRoot, ref: cp.preRef });
+      }
+      if (cp.postRef && cp.postRef !== "none") {
+        deletions.push({ root: cp.grantRoot, ref: cp.postRef });
+      }
+    }
+    for (const bk of prunedBackups) {
+      if (bk.backupRef && bk.backupRef !== "none") {
+        deletions.push({ root: bk.grantRoot, ref: bk.backupRef });
+      }
+    }
+
+    for (const item of deletions) {
+      try {
+        assertSafeMorphzRef(item.ref);
+        const delRes = await runGit(item.root, ["update-ref", "-d", item.ref]);
+        if (delRes.ok) prunedRefs += 1;
+      } catch {
+        // Ignore missing/unreadable worktree refs during background pruning
+      }
+    }
+
+    return {
+      prunedRefs,
+      prunedBackups: prunedBackups.length,
+      prunedRows: prunedCheckpoints.length + prunedBackups.length,
+    };
+  }
+}
+
+function fileExistsRegular(targetPath: string): boolean {
+  try {
+    const st = lstatSync(targetPath);
+    return st.isFile() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function readBoundedRegularBytes(targetPath: string, maxBytes: number): Buffer | null {
+  let fd: number | undefined;
+  try {
+    const st = lstatSync(targetPath);
+    if (!st.isFile() || st.isSymbolicLink() || st.size > maxBytes) return null;
+    fd = openSync(targetPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > maxBytes) return null;
+    const buf = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < buf.byteLength) {
+      const n = readSync(fd, buf, offset, buf.byteLength - offset, offset);
+      if (n === 0) break;
+      offset += n;
+    }
+    return buf.subarray(0, offset);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function parseDiffHeaderAndHunks(patch: string): { header: string; hunks: string[] } {
+  const lines = patch.replaceAll("\r\n", "\n").split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  const headerLines: string[] = [];
+  const hunks: string[] = [];
+  let currentHunk: string[] | null = null;
+  for (const line of lines) {
+    if (line.startsWith("@@ ")) {
+      if (currentHunk) hunks.push(currentHunk.join("\n"));
+      currentHunk = [line];
+    } else if (currentHunk) {
+      currentHunk.push(line);
+    } else {
+      headerLines.push(line);
+    }
+  }
+  if (currentHunk) hunks.push(currentHunk.join("\n"));
+  return { header: headerLines.join("\n"), hunks };
+}
+
+function splitSimpleCommandTokens(raw: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = "";
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (quote !== null) {
+    throw new DomainError("invalid", "验证命令存在未闭合的引号。");
+  }
+  if (current.length > 0) tokens.push(current);
+  return tokens;
 }
 
 function assertSafeMorphzRef(refName: string): void {

@@ -119,3 +119,56 @@ export function operationCounts(names: string[]) {
   }
   return Array.from(counts);
 }
+
+const CODING_TOOL_NAMES = new Set([
+  "apply_patch",
+  "write",
+  "write_file",
+  "edit",
+  "edit_file",
+  "git_status",
+  "git_diff",
+  "git_log",
+  "diagnostics",
+  "dev_server",
+  "exec",
+  "exec/background",
+  "exec_command",
+  "terminal",
+  "read",
+  "read_file",
+  "list_files",
+  "search",
+]);
+
+export function isCodingWorkItem(
+  item: Pick<WorkItem, "input" | "replies" | "status">,
+  codeApplicationId = "morphz.code",
+): boolean {
+  if (item.input.application?.id === codeApplicationId) return true;
+  if (item.status) return true;
+  return item.replies.some(
+    (msg) =>
+      Boolean(msg.tool) &&
+      (isFileOperation(msg.tool!) || CODING_TOOL_NAMES.has(msg.tool!.name)),
+  );
+}
+
+export function extractPreviewUrls(text: string): string[] {
+  if (!text) return [];
+  const matches = text.match(
+    /https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{2,5})?(?:\/[^\s"'<>)\]]*)?/gi,
+  );
+  if (!matches) return [];
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of matches) {
+    const trimmed = raw.replace(/[.,;!?]+$/, "");
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      unique.push(trimmed);
+      if (unique.length >= 8) break;
+    }
+  }
+  return unique;
+}

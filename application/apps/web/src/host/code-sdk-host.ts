@@ -313,6 +313,77 @@ export function createWorkspaceCodeCapability(options: {
         { signal },
       ) as Promise<CodeUndoRewindResult>;
     },
+    revertFile({ grantId, relativePath, targetId, commandId, signal }) {
+      return call(
+        "workspace-code.revert-file",
+        {
+          ...baseScope,
+          grantId,
+          relativePath,
+          commandId,
+          ...(targetId !== undefined ? { targetId } : {}),
+        },
+        { signal },
+      ) as Promise<{ reverted: boolean; backupId: string }>;
+    },
+    revertHunk({ grantId, relativePath, hunkIndex, expectedSha256, targetId, commandId, signal }) {
+      return call(
+        "workspace-code.revert-hunk",
+        {
+          ...baseScope,
+          grantId,
+          relativePath,
+          hunkIndex,
+          commandId,
+          ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+          ...(targetId !== undefined ? { targetId } : {}),
+        },
+        { signal },
+      ) as Promise<{ reverted: boolean; afterSha256: string }>;
+    },
+    detectVerifyCommands({ grantId, targetId, signal }) {
+      return call(
+        "workspace-code.detect-verify-commands",
+        {
+          ...baseScope,
+          grantId,
+          ...(targetId !== undefined ? { targetId } : {}),
+        },
+        { signal },
+      ) as Promise<readonly { id: string; label: string; command: string; source: string }[]>;
+    },
+    runVerifyCommand({ grantId, command, targetId, timeoutMs, signal }) {
+      return call(
+        "workspace-code.run-verify-command",
+        {
+          ...baseScope,
+          grantId,
+          command,
+          ...(targetId !== undefined ? { targetId } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        },
+        { signal },
+      ) as Promise<{
+        ok: boolean;
+        exitCode: number | null;
+        durationMs: number;
+        outputTail: string;
+        truncated: boolean;
+        ranAt: string;
+      }>;
+    },
+    cleanupCheckpoints(params) {
+      return call(
+        "workspace-code.cleanup-checkpoints",
+        {
+          ...baseScope,
+          ...(params?.grantId !== undefined ? { grantId: params.grantId } : {}),
+          ...(params?.maxKeepRefs !== undefined ? { maxKeepRefs: params.maxKeepRefs } : {}),
+          ...(params?.maxAgeDays !== undefined ? { maxAgeDays: params.maxAgeDays } : {}),
+        },
+        { signal: params?.signal },
+      ) as Promise<{ prunedRefs: number; prunedBackups: number; prunedRows: number }>;
+    },
   };
 }
 

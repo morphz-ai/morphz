@@ -96,7 +96,9 @@ import { conversationSearchRequestSchema } from "../../../packages/core/src/conv
 import {
   BACKUP_REF_PREFIX,
   WorkspaceCodeService,
+  cleanupCheckpointsRequestSchema,
   createWorktreeRequestSchema,
+  detectVerifyCommandsRequestSchema,
   gitDiffRequestSchema,
   gitStatusRequestSchema,
   listDirRequestSchema,
@@ -105,7 +107,10 @@ import {
   promoteToProjectRequestSchema,
   readFileRequestSchema,
   removeWorktreeRequestSchema,
+  revertFileRequestSchema,
+  revertHunkRequestSchema,
   rewindTurnRequestSchema,
+  runVerifyCommandRequestSchema,
   turnDiffFilesRequestSchema,
   undoRewindRequestSchema,
   writeFileRequestSchema,
@@ -4671,8 +4676,20 @@ export class ApplicationSession {
     projectId: string;
     conversationId?: string;
     grantId: string;
+    targetId?: string;
   }) {
     this.active();
+    if (request.targetId && this.options.runtime) {
+      const bootTarget = await this.options.runtime
+        .localFileExecutionNode?.(this.access)
+        .catch(() => null);
+      if (bootTarget && bootTarget !== request.targetId) {
+        throw new DomainError(
+          "invalid",
+          "远端节点目录操作需要切换到对应连接节点后重试。",
+        );
+      }
+    }
     const files = this.options.localFiles;
     if (!files)
       throw new DomainError("invalid", "工作区文件访问仅在本机桌面应用可用。");
@@ -5448,6 +5465,65 @@ export class ApplicationSession {
       backupId: backup.backupId,
       grantId: backup.grantId,
     };
+  }
+  async workspaceCodeRevertFile(raw: unknown) {
+    this.assertForegroundHuman();
+    const request = revertFileRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    const res = await this.workspaceCodeService.revertFile(grant, {
+      relativePath: request.relativePath,
+      commandId: request.commandId,
+    });
+    this.options.runtime?.notifyCodeWorkspaceChange?.();
+    return res;
+  }
+  async workspaceCodeRevertHunk(raw: unknown) {
+    this.assertForegroundHuman();
+    const request = revertHunkRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    const res = await this.workspaceCodeService.revertHunk(grant, {
+      relativePath: request.relativePath,
+      hunkIndex: request.hunkIndex,
+      expectedSha256: request.expectedSha256,
+    });
+    this.options.runtime?.notifyCodeWorkspaceChange?.();
+    return res;
+  }
+  async workspaceCodeDetectVerifyCommands(raw: unknown) {
+    const request = detectVerifyCommandsRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    return this.workspaceCodeService.detectVerifyCommands(grant);
+  }
+  async workspaceCodeRunVerifyCommand(raw: unknown) {
+    this.assertForegroundHuman();
+    const request = runVerifyCommandRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    return this.workspaceCodeService.runVerifyCommand(grant, {
+      command: request.command,
+      timeoutMs: request.timeoutMs,
+    });
+  }
+  async workspaceCodeCleanupCheckpoints(raw: unknown) {
+    this.assertForegroundHuman();
+    const request = cleanupCheckpointsRequestSchema.parse(raw);
+    let grantRoot: string | undefined;
+    if (request.grantId) {
+      const grant = await this.resolveWorkspaceCodeGrant({
+        projectId: request.projectId,
+        conversationId: request.conversationId,
+        grantId: request.grantId,
+      });
+      grantRoot = grant.root;
+    } else {
+      await this.work((service, actor) =>
+        service.authorizeLocalFileProject(actor, request.projectId, false),
+      );
+    }
+    return this.workspaceCodeService.cleanupCheckpoints(this.codeCheckpoints, {
+      grantRoot,
+      maxKeepRefs: request.maxKeepRefs,
+      maxAgeDays: request.maxAgeDays,
+    });
   }
   async localFiles(raw: unknown, revoke = false) {
     this.active();
@@ -7900,6 +7976,16 @@ export function invokeApplication(
       return session.workspaceCodeRewindTurn(params);
     case "workspace-code.undo-rewind":
       return session.workspaceCodeUndoRewind(params);
+    case "workspace-code.revert-file":
+      return session.workspaceCodeRevertFile(params);
+    case "workspace-code.revert-hunk":
+      return session.workspaceCodeRevertHunk(params);
+    case "workspace-code.detect-verify-commands":
+      return session.workspaceCodeDetectVerifyCommands(params);
+    case "workspace-code.run-verify-command":
+      return session.workspaceCodeRunVerifyCommand(params);
+    case "workspace-code.cleanup-checkpoints":
+      return session.workspaceCodeCleanupCheckpoints(params);
     case "app-private-store.get":
       return session.appPrivateStoreGet(params);
     case "app-private-store.set":
