@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname } from "node:path";
@@ -1278,6 +1279,11 @@ function normalizeContentRow(
 /** Platform-owned relations only. No App body, user file bytes or Runtime Session. */
 export class PlatformStore {
   private gate: Promise<unknown> = Promise.resolve();
+  private readonly activeTransaction = new AsyncLocalStorage<{
+    q: Query;
+    mode: "read" | "write";
+    closed: boolean;
+  }>();
   private readonly sqlChanges: SqlChangeSource;
   private constructor(
     private readonly backend: Backend,
@@ -3376,6 +3382,13 @@ export class PlatformStore {
     work: (q: Query) => Promise<T>,
     mode: "read" | "write" = "write",
   ): Promise<T> {
+    const active = this.activeTransaction.getStore();
+    if (active && !active.closed) {
+      if (mode === "read") {
+        return work(active.q);
+      }
+      throw new Error("禁止在已有事务内重入写事务。");
+    }
     if (this.backend.kind === "sqlite") {
       const database = this.backend.database;
       const writeGateKey = this.backend.writeGateKey;
@@ -3385,7 +3398,13 @@ export class PlatformStore {
           database.exec(mode === "read" ? "BEGIN" : "BEGIN IMMEDIATE");
           try {
             const q = sqliteQuery(database);
-            const result = await work(q);
+            const frame = { q, mode, closed: false };
+            let result: T;
+            try {
+              result = await this.activeTransaction.run(frame, () => work(q));
+            } finally {
+              frame.closed = true;
+            }
             database.exec("COMMIT");
             publishSqlCommit(q, this.sqlChanges);
             return result;
@@ -3419,7 +3438,13 @@ export class PlatformStore {
         `${beginSql}; SET LOCAL search_path TO "${this.backend.schema}", pg_catalog`,
       );
       const q = postgresQuery(client);
-      const result = await work(q);
+      const frame = { q, mode, closed: false };
+      let result: T;
+      try {
+        result = await this.activeTransaction.run(frame, () => work(q));
+      } finally {
+        frame.closed = true;
+      }
       await prepareSqlCommit(q, this.sqlChanges);
       await client.query("COMMIT");
       publishSqlCommit(q, this.sqlChanges);
@@ -3445,6 +3470,10 @@ export class PlatformStore {
         (q) => q.all<T>(buildSql((name) => name), values),
         "read",
       );
+    }
+    const active = this.activeTransaction.getStore();
+    if (active && !active.closed) {
+      return active.q.all<T>(buildSql((name) => name), values);
     }
     const schema = this.backend.schema;
     const sql = buildSql((name) => `"${schema}"."${name}"`);
