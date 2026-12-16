@@ -11,6 +11,7 @@ import type {
   CodeTurnCheckpoint,
   CodeTurnDiffFile,
   CodeWorkspaceEntry,
+  CodeWorkspaceList,
   WorkspaceCodeCapability,
   WorkspaceGitDiffMode,
   WorkspaceGitEntry,
@@ -35,6 +36,8 @@ import { isFileOperation } from "./code-timeline.js";
 
 const selectedGrantStoreSchema = z.object({ grantId: z.string().min(1).max(128) }).strict();
 const reviewedPathsStoreSchema = z.array(z.string().min(1).max(1024)).max(200);
+const pinnedCodeProjectsSchema = z.array(z.string().min(1).max(128)).max(64);
+const lastCodeProjectSchema = z.object({ projectId: z.string().min(1).max(128) }).strict();
 
 export type CodePaneTarget = {
   kind: "diff" | "file";
@@ -65,6 +68,8 @@ export type CodeWorkspaceController = {
   addProjectDialogTab: "create" | "existing";
   openAddProjectDialog: (tab?: "create" | "existing") => void;
   closeAddProjectDialog: () => void;
+  pinnedProjectIds: readonly string[];
+  lastProjectId: string | null;
   addProjectDirectory: (targetProjectId: string) => Promise<DirectoryGrant[]>;
   addProjectToCode: (
     params:
@@ -208,6 +213,7 @@ export function useCodeWorkspaceController(options: {
     conversationId: string;
   }) => void | Promise<void>;
   onDirectoriesChanged?: () => void;
+  onProjectAdded?: (projectId: string) => void;
 }): CodeWorkspaceController {
   const {
     client,
@@ -225,6 +231,7 @@ export function useCodeWorkspaceController(options: {
     onOpenInspectorWorkspace,
     onSwitchWorkspace,
     onDirectoriesChanged,
+    onProjectAdded,
   } = options;
 
   const [addProjectDialogOpen, setAddProjectDialogOpen] = useState(false);
@@ -258,6 +265,55 @@ export function useCodeWorkspaceController(options: {
     () => createCodeAppPrivateStore(centerId, principalId),
     [centerId, principalId],
   );
+  const [pinnedProjectIds, setPinnedProjectIds] = useState<string[]>(() => {
+    return (
+      privateStore.get("pinned-code-projects", pinnedCodeProjectsSchema) ?? []
+    );
+  });
+  useEffect(() => {
+    setPinnedProjectIds(
+      privateStore.get("pinned-code-projects", pinnedCodeProjectsSchema) ?? [],
+    );
+  }, [privateStore]);
+  const pinCodeProject = useCallback(
+    (targetProjectId: string) => {
+      setPinnedProjectIds((prev) => {
+        if (prev.includes(targetProjectId)) return prev;
+        const next = [targetProjectId, ...prev].slice(0, 64);
+        privateStore.set("pinned-code-projects", next, pinnedCodeProjectsSchema);
+        return next;
+      });
+    },
+    [privateStore],
+  );
+  const [lastProjectId, setLastProjectId] = useState<string | null>(() => {
+    return (
+      privateStore.get("last-code-project", lastCodeProjectSchema)?.projectId ??
+      null
+    );
+  });
+  useEffect(() => {
+    setLastProjectId(
+      privateStore.get("last-code-project", lastCodeProjectSchema)?.projectId ??
+        null,
+    );
+  }, [privateStore]);
+  const rememberCodeProject = useCallback(
+    (targetProjectId: string) => {
+      setLastProjectId(targetProjectId);
+      privateStore.set(
+        "last-code-project",
+        { projectId: targetProjectId },
+        lastCodeProjectSchema,
+      );
+    },
+    [privateStore],
+  );
+  useEffect(() => {
+    if (codeActive && isProjectWorkspace && projectId) {
+      rememberCodeProject(projectId);
+    }
+  }, [codeActive, isProjectWorkspace, projectId, rememberCodeProject]);
   const invalidationBus = useMemo(() => createAppInvalidationBus(), []);
   const capability = useMemo(
     () =>
@@ -335,7 +391,11 @@ export function useCodeWorkspaceController(options: {
     wsAbortRef.current = ac;
     setWorkspacesLoading(true);
     try {
-      const list = await capability.listWorkspaces({ signal: ac.signal });
+      const list = (await applicationCall(
+        "workspace-code.list-workspaces",
+        undefined,
+        { signal: ac.signal },
+      )) as CodeWorkspaceList;
       if (ac.signal.aborted) return [];
       setWorkspaces(list.workspaces);
       wsLoadedRef.current = true;
@@ -345,22 +405,43 @@ export function useCodeWorkspaceController(options: {
     } finally {
       if (!ac.signal.aborted) setWorkspacesLoading(false);
     }
-  }, [supported, capability]);
+  }, [supported]);
 
+  useEffect(() => () => wsAbortRef.current?.abort(), []);
+
+  const prevVisibleRef = useRef(false);
   useEffect(() => {
     if (!hasVisibleConsumer || !supported) {
+      prevVisibleRef.current = false;
       wsAbortRef.current?.abort();
       wsAbortRef.current = null;
       return;
     }
-    if (!wsLoadedRef.current) {
+    const becameVisible = !prevVisibleRef.current;
+    prevVisibleRef.current = true;
+    if (!wsLoadedRef.current || becameVisible) {
       void refreshWorkspaces();
     }
-    return () => {
-      wsAbortRef.current?.abort();
-      wsAbortRef.current = null;
-    };
   }, [hasVisibleConsumer, supported, refreshWorkspaces]);
+
+  const knownGrantsKey =
+    knownGrants === undefined
+      ? null
+      : knownGrants.map((g) => g.grantId).join(",");
+  const prevKnownGrantsKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (knownGrantsKey === null) return;
+    const prev = prevKnownGrantsKeyRef.current;
+    prevKnownGrantsKeyRef.current = knownGrantsKey;
+    if (
+      hasVisibleConsumer &&
+      supported &&
+      prev !== null &&
+      knownGrantsKey !== prev
+    ) {
+      void refreshWorkspaces();
+    }
+  }, [hasVisibleConsumer, supported, knownGrantsKey, refreshWorkspaces]);
 
   const [selectedGrantId, setSelectedGrantId] = useState<string | null>(() => {
     return (
@@ -421,6 +502,9 @@ export function useCodeWorkspaceController(options: {
         entry.kind === "quick"
           ? `${entry.projectId}:${entry.conversationId}`
           : `${entry.projectId}:${entry.conversationId || entry.projectId}`;
+      if (entry.kind === "project") {
+        rememberCodeProject(entry.projectId);
+      }
       if (nextGrantId) {
         privateStore.set(
           `selected-grant:${targetScopeKey}`,
@@ -441,7 +525,15 @@ export function useCodeWorkspaceController(options: {
       }
       selectGrant(nextGrantId);
     },
-    [privateStore, projectId, conversationId, codeActive, onSwitchWorkspace, selectGrant],
+    [
+      rememberCodeProject,
+      privateStore,
+      projectId,
+      conversationId,
+      codeActive,
+      onSwitchWorkspace,
+      selectGrant,
+    ],
   );
 
   const [focusedThreadId, setFocusedThreadId] = useState<string | null>(null);
@@ -813,16 +905,22 @@ export function useCodeWorkspaceController(options: {
       let granted: DirectoryGrant[] = [];
       if (params.selections && params.selections.length > 0 && dirs?.commitSelection) {
         granted = await dirs.commitSelection(params.selections, targetProjectId, null);
-      } else if (dirs?.choose) {
-        granted = (await dirs.choose(targetProjectId, null)) ?? [];
       }
 
       directoriesListCache.lists.clear();
       await client.refresh?.();
-      await refreshWorkspaces();
+      const updatedWorkspaces = await refreshWorkspaces();
+      pinCodeProject(targetProjectId);
+      rememberCodeProject(targetProjectId);
       onDirectoriesChanged?.();
 
-      const firstGrantId = granted[0]?.grantId ?? null;
+      const existingProjectEntry = updatedWorkspaces.find(
+        (w) => w.kind === "project" && w.projectId === targetProjectId,
+      );
+      const alreadyInCode =
+        Boolean(existingProjectEntry) || pinnedProjectIds.includes(targetProjectId);
+      const firstGrantId =
+        granted[0]?.grantId ?? existingProjectEntry?.grants[0]?.grantId ?? null;
       if (firstGrantId) {
         privateStore.set(
           `selected-grant:${targetProjectId}:${targetProjectId}`,
@@ -839,6 +937,7 @@ export function useCodeWorkspaceController(options: {
       } else if (firstGrantId) {
         selectGrant(firstGrantId);
       }
+      onProjectAdded?.(targetProjectId);
       invalidationBus.publish({
         reason: "access-changed",
         domains: ["workspace-code"],
@@ -850,17 +949,23 @@ export function useCodeWorkspaceController(options: {
       onNotice?.(
         params.mode === "create"
           ? `已创建项目「${targetTitle}」并加入 Code。`
-          : `已将项目「${targetTitle}」添加到 Code。`,
+          : alreadyInCode
+            ? `已在 Code 中打开项目「${targetTitle}」。`
+            : `已将项目「${targetTitle}」添加到 Code。`,
       );
       return { projectId: targetProjectId, grantId: firstGrantId };
     },
     [
       client,
       privateStore,
+      pinnedProjectIds,
+      pinCodeProject,
+      rememberCodeProject,
       refreshWorkspaces,
       onDirectoriesChanged,
       onSwitchWorkspace,
       selectGrant,
+      onProjectAdded,
       invalidationBus,
       onNotice,
     ],
@@ -886,6 +991,7 @@ export function useCodeWorkspaceController(options: {
       directoriesListCache.lists.clear();
       await client.refresh?.();
       await refreshWorkspaces();
+      rememberCodeProject(res.projectId);
       onDirectoriesChanged?.();
       privateStore.set(
         `selected-grant:${res.projectId}:${res.conversationId}`,
@@ -909,6 +1015,7 @@ export function useCodeWorkspaceController(options: {
       client,
       privateStore,
       refreshWorkspaces,
+      rememberCodeProject,
       onDirectoriesChanged,
       onSwitchWorkspace,
       selectGrant,
@@ -1101,6 +1208,8 @@ export function useCodeWorkspaceController(options: {
       }
       await refreshWorkspaces();
       if (params.mode === "fork" && res.newProjectId && res.newConversationId) {
+        pinCodeProject(res.newProjectId);
+        rememberCodeProject(res.newProjectId);
         if (res.newGrantId) {
           privateStore.set(
             `selected-grant:${res.newProjectId}:${res.newConversationId}`,
@@ -1137,6 +1246,8 @@ export function useCodeWorkspaceController(options: {
       capability,
       client,
       privateStore,
+      pinCodeProject,
+      rememberCodeProject,
       refreshWorkspaces,
       onSwitchWorkspace,
       selectGrant,
@@ -1208,6 +1319,8 @@ export function useCodeWorkspaceController(options: {
     addProjectDialogTab,
     openAddProjectDialog,
     closeAddProjectDialog,
+    pinnedProjectIds,
+    lastProjectId,
     addProjectDirectory,
     addProjectToCode,
     grants,

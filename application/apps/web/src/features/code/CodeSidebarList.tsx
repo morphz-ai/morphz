@@ -28,7 +28,6 @@ import {
 } from "../../components/ui/index.js";
 import { cn } from "../../lib/utils.js";
 import {
-  CodeAddProjectDialog,
   CodeProjectPickerList,
   type CodeAvailableProject,
 } from "./CodeAddProjectDialog.js";
@@ -58,7 +57,7 @@ export function CodeSidebarList({
   controller: CodeWorkspaceController;
   codeAppSelected: boolean;
   availableProjects?: ReadonlyArray<CodeAvailableProject>;
-  onSelectWorkspace: (grantId: string) => void;
+  onSelectWorkspace: (grantId: string | null) => void;
 }) {
   const [createWtTarget, setCreateWtTarget] = useState<{
     grantId: string;
@@ -87,30 +86,68 @@ export function CodeSidebarList({
   const [promoteError, setPromoteError] = useState("");
 
   const fallbackEntries: CodeWorkspaceEntry[] = useMemo(() => {
-    if (controller.workspaces.length > 0) return controller.workspaces;
-    if (controller.grants.length === 0) return [];
-    return [
-      {
-        kind: controller.conversationId && controller.conversationId !== controller.projectId ? "quick" : "project",
-        projectId: controller.projectId,
-        projectTitle: controller.grants[0]!.name,
-        contextMode: "shared",
-        conversationId: controller.conversationId ?? controller.projectId,
-        grants: controller.grants.map((g) => ({
-          grantId: g.grantId,
-          name: g.name,
-          path: g.path,
-          scope: g.scope ?? "project",
-          projectId: controller.projectId,
-          conversationId: controller.conversationId ?? null,
-        })),
-      },
-    ];
+    const base: CodeWorkspaceEntry[] =
+      controller.workspaces.length > 0
+        ? [...controller.workspaces]
+        : controller.grants.length > 0
+          ? [
+              {
+                kind:
+                  controller.conversationId &&
+                  controller.conversationId !== controller.projectId
+                    ? "quick"
+                    : "project",
+                projectId: controller.projectId,
+                projectTitle: controller.grants[0]!.name,
+                contextMode: "shared",
+                conversationId: controller.conversationId ?? controller.projectId,
+                grants: controller.grants.map((g) => ({
+                  grantId: g.grantId,
+                  name: g.name,
+                  path: g.path,
+                  scope: g.scope ?? "project",
+                  projectId: controller.projectId,
+                  conversationId: controller.conversationId ?? null,
+                })),
+              },
+            ]
+          : [];
+    const existingProjectIds = new Set(
+      base.filter((entry) => entry.kind === "project").map((entry) => entry.projectId),
+    );
+    const projectById = new Map(availableProjects.map((p) => [p.id, p]));
+    for (const pinnedId of controller.pinnedProjectIds) {
+      if (existingProjectIds.has(pinnedId)) continue;
+      const meta = projectById.get(pinnedId);
+      if (!meta) continue;
+      existingProjectIds.add(pinnedId);
+      base.push({
+        kind: "project",
+        projectId: meta.id,
+        projectTitle: meta.title,
+        contextMode: meta.contextMode ?? "shared",
+        conversationId: meta.id,
+        grants:
+          pinnedId === controller.projectId && controller.grants.length > 0
+            ? controller.grants.map((g) => ({
+                grantId: g.grantId,
+                name: g.name,
+                path: g.path,
+                scope: g.scope ?? "project",
+                projectId: meta.id,
+                conversationId: controller.conversationId ?? meta.id,
+              }))
+            : [],
+      });
+    }
+    return base;
   }, [
     controller.workspaces,
     controller.grants,
     controller.projectId,
     controller.conversationId,
+    controller.pinnedProjectIds,
+    availableProjects,
   ]);
 
   if (!controller.supported) {
@@ -200,16 +237,19 @@ export function CodeSidebarList({
       aria-label="Code 工作区"
     >
       {fallbackEntries.map((entry) => {
+        const primaryGrant = entry.grants[0];
         const isEntryScope =
           entry.projectId === controller.projectId &&
-          entry.grants.some((g) => g.grantId === controller.selectedGrantId);
-        const primaryGrant = entry.grants[0];
-        if (!primaryGrant) return null;
+          (entry.kind === "project" ||
+            entry.grants.length === 0 ||
+            entry.grants.some((g) => g.grantId === controller.selectedGrantId));
 
         const isGitActive =
-          isEntryScope && controller.gitStatus?.isGitRepo === true;
+          Boolean(primaryGrant) && isEntryScope && controller.gitStatus?.isGitRepo === true;
         const dirtyCount =
-          isEntryScope && controller.gitStatus?.grantId === primaryGrant.grantId
+          primaryGrant &&
+          isEntryScope &&
+          controller.gitStatus?.grantId === primaryGrant.grantId
             ? controller.gitStatus.entries.length
             : 0;
         const worktreesForEntry = isEntryScope ? controller.worktrees : [];
@@ -226,7 +266,7 @@ export function CodeSidebarList({
 
         return (
           <div
-            key={`${entry.kind}:${entry.projectId}:${primaryGrant.grantId}`}
+            key={`${entry.kind}:${entry.projectId}:${primaryGrant?.grantId ?? "empty"}`}
             className="code-sidebar-group"
           >
             <div className="code-sidebar-item-row">
@@ -243,10 +283,10 @@ export function CodeSidebarList({
                     "bg-[var(--nav-selected)] font-medium text-ink [box-shadow:var(--nav-selected-outline)] hover:bg-[var(--nav-selected)]",
                 )}
                 onClick={() => {
-                  controller.selectWorkspace(entry, primaryGrant.grantId);
-                  onSelectWorkspace(primaryGrant.grantId);
+                  controller.selectWorkspace(entry, primaryGrant?.grantId);
+                  onSelectWorkspace(primaryGrant?.grantId ?? null);
                 }}
-                title={primaryGrant.path}
+                title={primaryGrant?.path ?? entry.projectTitle}
               >
                 {isGitActive ? (
                   <FolderGit2 size={14} className="shrink-0" aria-hidden="true" />
@@ -280,7 +320,7 @@ export function CodeSidebarList({
                 </Button>
               )}
 
-              {entry.kind === "quick" && (
+              {entry.kind === "quick" && primaryGrant && (
                 <Button
                   variant="ghost"
                   size="xs"
@@ -353,7 +393,7 @@ export function CodeSidebarList({
                               aria-label={`删除 Worktree ${matchedWt.branch ?? grant.name}`}
                               onClick={() => {
                                 setDeleteWtTarget({
-                                  grantId: controller.selectedGrantId ?? primaryGrant.grantId,
+                                  grantId: controller.selectedGrantId ?? primaryGrant!.grantId,
                                   worktree: matchedWt,
                                 });
                                 setDeleteForce(false);
@@ -411,7 +451,7 @@ export function CodeSidebarList({
                               aria-label={`删除 Worktree ${branchLabel}`}
                               onClick={() => {
                                 setDeleteWtTarget({
-                                  grantId: primaryGrant.grantId,
+                                  grantId: primaryGrant!.grantId,
                                   worktree: wt,
                                 });
                                 setDeleteForce(false);
@@ -424,7 +464,7 @@ export function CodeSidebarList({
                         </div>
                       );
                     })}
-                {isGitActive && (
+                {isGitActive && primaryGrant && (
                   <Button
                     variant="ghost"
                     size="xs"
@@ -465,11 +505,6 @@ export function CodeSidebarList({
         <Plus size={14} className="shrink-0" aria-hidden="true" />
         <span className="truncate">添加项目</span>
       </Button>
-
-      <CodeAddProjectDialog
-        controller={controller}
-        availableProjects={availableProjects}
-      />
 
       {/* Create Worktree Dialog */}
       <Dialog

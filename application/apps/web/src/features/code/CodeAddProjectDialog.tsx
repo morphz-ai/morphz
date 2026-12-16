@@ -47,6 +47,7 @@ function formatShortDate(iso?: string): string {
 export function CodeProjectPickerList({
   projects,
   workspaces,
+  pinnedProjectIds = [],
   selectedId,
   disabled = false,
   onSelect,
@@ -54,6 +55,7 @@ export function CodeProjectPickerList({
 }: {
   projects: ReadonlyArray<CodeAvailableProject>;
   workspaces: CodeWorkspaceController["workspaces"];
+  pinnedProjectIds?: readonly string[];
   selectedId: string;
   disabled?: boolean;
   onSelect: (project: CodeAvailableProject) => void;
@@ -70,6 +72,7 @@ export function CodeProjectPickerList({
       ),
     [workspaces],
   );
+  const pinnedSet = useMemo(() => new Set(pinnedProjectIds), [pinnedProjectIds]);
 
   const uniqueProjects = useMemo(() => {
     const map = new Map<string, CodeAvailableProject>();
@@ -77,12 +80,12 @@ export function CodeProjectPickerList({
       if (!map.has(p.id)) map.set(p.id, p);
     }
     return [...map.values()].sort((a, b) => {
-      const aInCode = codeWorkspaceById.has(a.id) ? 1 : 0;
-      const bInCode = codeWorkspaceById.has(b.id) ? 1 : 0;
+      const aInCode = codeWorkspaceById.has(a.id) || pinnedSet.has(a.id) ? 1 : 0;
+      const bInCode = codeWorkspaceById.has(b.id) || pinnedSet.has(b.id) ? 1 : 0;
       if (aInCode !== bInCode) return aInCode - bInCode;
       return 0;
     });
-  }, [projects, codeWorkspaceById]);
+  }, [projects, codeWorkspaceById, pinnedSet]);
 
   const titleCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -108,7 +111,7 @@ export function CodeProjectPickerList({
     return (
       <EmptyState
         title="还没有可用项目"
-        description="请切换为「新建项目」快速创建并绑定目录。"
+        description="请切换为「新建项目」快速创建并加入 Code。"
       />
     );
   }
@@ -143,14 +146,18 @@ export function CodeProjectPickerList({
         >
           {filtered.map((project) => {
             const existingEntry = codeWorkspaceById.get(project.id);
+            const isPinnedOnly = !existingEntry && pinnedSet.has(project.id);
             const selected = selectedId === project.id;
             const duplicateTitle = (titleCounts.get(project.title.trim()) ?? 0) > 1;
             const dateText = formatShortDate(project.createdAt ?? project.updatedAt);
-            const metaText = project.description?.trim()
-              ? project.description.trim()
-              : duplicateTitle
-                ? `${dateText ? `创建于 ${dateText} · ` : ""}#${project.id.slice(-6)}`
-                : "";
+            const grantNames = existingEntry?.grants.map((g) => g.name).join("、") ?? "";
+            const metaText = grantNames
+              ? `目录：${grantNames}`
+              : project.description?.trim()
+                ? project.description.trim()
+                : duplicateTitle
+                  ? `${dateText ? `创建于 ${dateText} · ` : ""}#${project.id.slice(-6)}`
+                  : "";
             return (
               <Button
                 key={project.id}
@@ -176,11 +183,15 @@ export function CodeProjectPickerList({
                         独立
                       </Badge>
                     )}
-                    {existingEntry && (
+                    {existingEntry ? (
                       <Badge variant="default" className="shrink-0 text-[11px]">
                         已挂 {existingEntry.grants.length} 目录
                       </Badge>
-                    )}
+                    ) : isPinnedOnly ? (
+                      <Badge variant="default" className="shrink-0 text-[11px]">
+                        已加入
+                      </Badge>
+                    ) : null}
                   </div>
                   {metaText && (
                     <p className="truncate text-[11px] text-ink-secondary">
@@ -227,6 +238,10 @@ export function CodeAddProjectDialog({
       ),
     [controller.workspaces],
   );
+  const pinnedSet = useMemo(
+    () => new Set(controller.pinnedProjectIds),
+    [controller.pinnedProjectIds],
+  );
 
   const uniqueProjects = useMemo(() => {
     const map = new Map<string, CodeAvailableProject>();
@@ -234,12 +249,12 @@ export function CodeAddProjectDialog({
       if (!map.has(p.id)) map.set(p.id, p);
     }
     return [...map.values()].sort((a, b) => {
-      const aInCode = codeWorkspaceById.has(a.id) ? 1 : 0;
-      const bInCode = codeWorkspaceById.has(b.id) ? 1 : 0;
+      const aInCode = codeWorkspaceById.has(a.id) || pinnedSet.has(a.id) ? 1 : 0;
+      const bInCode = codeWorkspaceById.has(b.id) || pinnedSet.has(b.id) ? 1 : 0;
       if (aInCode !== bInCode) return aInCode - bInCode;
       return 0;
     });
-  }, [availableProjects, codeWorkspaceById]);
+  }, [availableProjects, codeWorkspaceById, pinnedSet]);
 
   const pickedItems = useMemo(
     () => batches.flatMap((batch) => batch.items),
@@ -252,8 +267,11 @@ export function CodeAddProjectDialog({
       window.morphzDesktop?.directories?.commitSelection,
   );
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (!controller.addProjectDialogOpen) return;
+    const opening = controller.addProjectDialogOpen && !wasOpenRef.current;
+    wasOpenRef.current = controller.addProjectDialogOpen;
+    if (!opening) return;
     setMode(controller.addProjectDialogTab);
     setTitle("");
     setIsolated(false);
@@ -263,6 +281,12 @@ export function CodeAddProjectDialog({
     setSubmitting(false);
     setError("");
   }, [controller.addProjectDialogOpen, controller.addProjectDialogTab, uniqueProjects]);
+
+  useEffect(() => {
+    if (controller.addProjectDialogOpen && !selectedProjectId && uniqueProjects[0]) {
+      setSelectedProjectId(uniqueProjects[0].id);
+    }
+  }, [controller.addProjectDialogOpen, selectedProjectId, uniqueProjects]);
 
   function handleClose() {
     if (submitting) return;
@@ -326,12 +350,15 @@ export function CodeAddProjectDialog({
   async function handleSubmit() {
     setSubmitting(true);
     setError("");
-    const selections = batches
-      .map((batch) => ({
-        selectionId: batch.selectionId,
-        itemIds: batch.items.map((item) => item.id),
-      }))
-      .filter((entry) => entry.itemIds.length > 0);
+    const selections =
+      mode === "create"
+        ? batches
+            .map((batch) => ({
+              selectionId: batch.selectionId,
+              itemIds: batch.items.map((item) => item.id),
+            }))
+            .filter((entry) => entry.itemIds.length > 0)
+        : [];
     try {
       if (mode === "create") {
         await controller.addProjectToCode({
@@ -346,11 +373,14 @@ export function CodeAddProjectDialog({
           setError("请选择要添加到 Code 的已有项目。");
           return;
         }
+        const unconsumedIds = batchesRef.current.map((b) => b.selectionId);
+        if (unconsumedIds.length > 0) {
+          void window.morphzDesktop?.directories?.discardSelection?.(unconsumedIds);
+        }
         await controller.addProjectToCode({
           mode: "existing",
           projectId: target.id,
           projectTitle: target.title,
-          selections,
         });
       }
       setBatches([]);
@@ -362,6 +392,10 @@ export function CodeAddProjectDialog({
     }
   }
 
+  const selectedAlreadyInCode = Boolean(
+    selectedProjectId &&
+      (codeWorkspaceById.has(selectedProjectId) || pinnedSet.has(selectedProjectId)),
+  );
   const submitDisabled =
     submitting ||
     picking ||
@@ -382,7 +416,7 @@ export function CodeAddProjectDialog({
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <DialogTitle>添加项目到 Code</DialogTitle>
           <DialogDescription className="code-dialog-description">
-            创建新项目或接入已有项目，支持绑定多个本地代码目录。
+            新建项目或直接接入已有项目，随时在工作区里增删本地目录。
           </DialogDescription>
         </div>
         <DialogClose onClick={handleClose} disabled={submitting} />
@@ -432,6 +466,97 @@ export function CodeAddProjectDialog({
                 maxLength={180}
               />
             </Field>
+
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium text-ink">
+                  工作目录（可选）{pickedItems.length > 0 ? ` · ${pickedItems.length}` : ""}
+                </span>
+                {controller.canChooseDirectory && hasMultiPick && pickedItems.length > 0 && (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    type="button"
+                    disabled={picking || submitting}
+                    onClick={() => void handlePickDirectories()}
+                  >
+                    <FolderPlus size={13} aria-hidden="true" />
+                    <span>{picking ? "选择中…" : "继续添加"}</span>
+                  </Button>
+                )}
+              </div>
+
+              {controller.canChooseDirectory && hasMultiPick && (
+                pickedItems.length === 0 ? (
+                  <div className="code-dir-picker-empty">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[13px] font-medium text-ink">选择本地代码目录</p>
+                      <p className="text-[12px] text-ink-secondary">
+                        支持一次多选，也可创建后再添加
+                      </p>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      type="button"
+                      disabled={picking || submitting}
+                      onClick={() => void handlePickDirectories()}
+                    >
+                      <FolderPlus size={13} aria-hidden="true" />
+                      <span>{picking ? "选择中…" : "选择目录…"}</span>
+                    </Button>
+                  </div>
+                ) : (
+                  <ul className="code-picked-dir-list" aria-label="已选工作目录">
+                    {batches.flatMap((batch) =>
+                      batch.items.map((item) => (
+                        <li key={item.id} className="code-picked-dir-item">
+                          <Folder size={14} className="shrink-0 text-ink-secondary" aria-hidden="true" />
+                          <div className="min-w-0 flex-1">
+                            <span className="block truncate text-[13px] font-medium text-ink">
+                              {item.name}
+                            </span>
+                            <p className="truncate font-mono text-[11px] text-ink-secondary" title={item.path}>
+                              {item.path}
+                            </p>
+                          </div>
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            type="button"
+                            aria-label={`移除目录 ${item.name}`}
+                            disabled={submitting}
+                            onClick={() => removePickedItem(batch.selectionId, item.id)}
+                          >
+                            <Trash2 size={12} aria-hidden="true" />
+                          </Button>
+                        </li>
+                      )),
+                    )}
+                  </ul>
+                )
+              )}
+            </div>
+
+            <details className="project-advanced-options">
+              <summary>高级选项</summary>
+              <div className="project-advanced-body">
+                <label className="project-option-row">
+                  <Checkbox
+                    aria-label="使用独立上下文"
+                    checked={isolated}
+                    disabled={submitting}
+                    onChange={(e) => setIsolated(e.target.checked)}
+                  />
+                  <span className="project-option-copy">
+                    <strong>使用独立上下文</strong>
+                    <small>
+                      默认与主对话共享上下文；仅在需要隔离记忆与版本线时开启。
+                    </small>
+                  </span>
+                </label>
+              </div>
+            </details>
           </>
         ) : (
           <div className="flex flex-col gap-1.5">
@@ -439,111 +564,13 @@ export function CodeAddProjectDialog({
             <CodeProjectPickerList
               projects={uniqueProjects}
               workspaces={controller.workspaces}
+              pinnedProjectIds={controller.pinnedProjectIds}
               selectedId={selectedProjectId}
               disabled={submitting}
               onSelect={(project) => setSelectedProjectId(project.id)}
               ariaLabel="选择已有项目"
             />
           </div>
-        )}
-
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[13px] font-medium text-ink">
-              工作目录{pickedItems.length > 0 ? `（${pickedItems.length}）` : ""}
-            </span>
-            {controller.canChooseDirectory && hasMultiPick && pickedItems.length > 0 && (
-              <Button
-                variant="secondary"
-                size="xs"
-                type="button"
-                disabled={picking || submitting}
-                onClick={() => void handlePickDirectories()}
-              >
-                <FolderPlus size={13} aria-hidden="true" />
-                <span>{picking ? "选择中…" : "继续添加"}</span>
-              </Button>
-            )}
-          </div>
-
-          {!controller.canChooseDirectory ? (
-            <p className="text-[12px] text-ink-secondary">
-              当前环境不支持选择本机目录，请在桌面端打开后添加。
-            </p>
-          ) : !hasMultiPick ? (
-            <p className="text-[12px] text-ink-secondary">
-              确认后将打开系统目录选择器，可一次性多选目录授权给该项目。
-            </p>
-          ) : pickedItems.length === 0 ? (
-            <div className="code-dir-picker-empty">
-              <div className="min-w-0 flex-1">
-                <p className="text-[13px] font-medium text-ink">选择本地代码目录</p>
-                <p className="text-[12px] text-ink-secondary">
-                  支持多选并归入同一项目工作区
-                </p>
-              </div>
-              <Button
-                variant="secondary"
-                size="xs"
-                type="button"
-                disabled={picking || submitting}
-                onClick={() => void handlePickDirectories()}
-              >
-                <FolderPlus size={13} aria-hidden="true" />
-                <span>{picking ? "选择中…" : "选择目录…"}</span>
-              </Button>
-            </div>
-          ) : (
-            <ul className="code-picked-dir-list" aria-label="已选工作目录">
-              {batches.flatMap((batch) =>
-                batch.items.map((item) => (
-                  <li key={item.id} className="code-picked-dir-item">
-                    <Folder size={14} className="shrink-0 text-ink-secondary" aria-hidden="true" />
-                    <div className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] font-medium text-ink">
-                        {item.name}
-                      </span>
-                      <p className="truncate font-mono text-[11px] text-ink-secondary" title={item.path}>
-                        {item.path}
-                      </p>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      type="button"
-                      aria-label={`移除目录 ${item.name}`}
-                      disabled={submitting}
-                      onClick={() => removePickedItem(batch.selectionId, item.id)}
-                    >
-                      <Trash2 size={12} aria-hidden="true" />
-                    </Button>
-                  </li>
-                )),
-              )}
-            </ul>
-          )}
-        </div>
-
-        {mode === "create" && (
-          <details className="project-advanced-options">
-            <summary>高级选项</summary>
-            <div className="project-advanced-body">
-              <label className="project-option-row">
-                <Checkbox
-                  aria-label="使用独立上下文"
-                  checked={isolated}
-                  disabled={submitting}
-                  onChange={(e) => setIsolated(e.target.checked)}
-                />
-                <span className="project-option-copy">
-                  <strong>使用独立上下文</strong>
-                  <small>
-                    默认与主对话共享上下文；仅在需要隔离记忆与版本线时开启。
-                  </small>
-                </span>
-              </label>
-            </div>
-          </details>
         )}
 
         {error && <FieldError role="alert">{error}</FieldError>}
@@ -570,7 +597,9 @@ export function CodeAddProjectDialog({
             ? "处理中…"
             : mode === "create"
               ? "创建并打开"
-              : "添加到 Code"}
+              : selectedAlreadyInCode
+                ? "在 Code 中打开"
+                : "添加到 Code"}
         </Button>
       </DialogFooter>
     </Dialog>

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import type { Locator } from "@playwright/test";
 import {
   existsSync,
   mkdirSync,
@@ -77,8 +78,10 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
   writeFileSync(join(refDir2, "README.md"), "# Ref Two\n");
 
   const pendingPickSelections = new Map<string, Map<string, string>>();
-  const pickQueue: string[][] = [[apiDir, webDir], [refDir1]];
-  const chooseQueue: string[][] = [[refDir2]];
+  const pickQueue: string[][] = [[apiDir, webDir]];
+  const chooseQueue: string[][] = [[refDir1], [refDir2]];
+  let pickCallCount = 0;
+  let chooseCallCount = 0;
 
   const prevWorktreesDir = process.env.MORPHZ_WORKTREES_DIR;
   process.env.MORPHZ_WORKTREES_DIR = worktreesBase;
@@ -365,6 +368,7 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
   });
 
   await page.exposeBinding("__codeM2PickDirectories", () => {
+    pickCallCount += 1;
     const paths = pickQueue.shift();
     if (!paths || paths.length === 0) return null;
     const selectionId = randomUUID();
@@ -413,6 +417,7 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
   await page.exposeBinding(
     "__codeM2ChooseDirectories",
     (_src, projectId: string, conversationId?: string | null) => {
+      chooseCallCount += 1;
       const paths = chooseQueue.shift();
       if (!paths || paths.length === 0) return null;
       return messageHost.localFiles!.selectDirectories(
@@ -695,10 +700,13 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     await expect(codeSidebar.getByRole("button", { name: "svc-web" })).toBeVisible();
     await codeSidebar.getByRole("button", { name: "svc-web" }).click();
 
-    // Bind an existing project ("Existing Reference Project") using Morphz searchable picker + append 2nd directory
+    // Bind an existing project ("Existing Reference Project") using Morphz searchable picker WITHOUT forced directory chooser
     await codeSidebar.getByRole("button", { name: "添加项目", exact: true }).click();
     await expect(addProjectDialog).toBeVisible();
     await addProjectDialog.getByRole("button", { name: "已有项目" }).click();
+    await expect(
+      addProjectDialog.getByRole("button", { name: "选择目录…" }),
+    ).toHaveCount(0);
     const projectListbox = addProjectDialog.getByRole("listbox", {
       name: "选择已有项目",
     });
@@ -708,12 +716,6 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     });
     await refOption.click();
     await expect(refOption).toHaveAttribute("aria-selected", "true");
-    await addProjectDialog.getByRole("button", { name: "选择目录…" }).click();
-    await expect(
-      addProjectDialog
-        .getByRole("list", { name: "已选工作目录" })
-        .getByText("ref-one", { exact: true }),
-    ).toBeVisible();
     await page.screenshot({
       path: join(
         ARTIFACT_SCREENSHOTS_DIR,
@@ -722,14 +724,107 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     });
     await addProjectDialog.getByRole("button", { name: "添加到 Code" }).click();
     await expect(addProjectDialog).toHaveCount(0);
+    expect(pickCallCount).toBe(1);
+    expect(chooseCallCount).toBe(0);
     await expect(
       codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" }),
     ).toBeVisible();
+    await expect(
+      codeSidebar.getByRole("button", { name: "Multi Dir Workspace", exact: true }),
+    ).toBeVisible();
+
+    // 5c. Drag Code from Running area -> Pinned area -> click/switch -> drag back to Running area:
+    // added projects (both directory-backed & 0-directory pinned) MUST remain and Code MUST NOT kick back to desk.
+    const dragBetween = async (from: Locator, to: { x: number; y: number }) => {
+      const box = (await from.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(to.x, to.y, { steps: 12 });
+      await page.mouse.up();
+    };
+    const mainNav = page.getByRole("navigation", { name: "主导航", exact: true });
+    const runningList = page.getByRole("region", { name: "运行中的应用", exact: true });
+    const codeRunningTrigger = runningList.locator(
+      '[data-sidebar-running-key="morphz.code@1.0.0"] .sidebar-running-trigger',
+    );
+    await expect(codeRunningTrigger).toBeVisible();
+    const pinnedLast = mainNav.locator("[data-sidebar-key]").last();
+    const pinnedLastBox = (await pinnedLast.boundingBox())!;
+    await dragBetween(codeRunningTrigger, {
+      x: pinnedLastBox.x + pinnedLastBox.width / 2,
+      y: pinnedLastBox.y + pinnedLastBox.height - 2,
+    });
+
+    const codePinnedTrigger = mainNav.locator('[data-sidebar-key="morphz.code@1.0.0"]');
+    await expect(codePinnedTrigger).toBeVisible();
+    await expect(
+      runningList.locator('[data-sidebar-running-key="morphz.code@1.0.0"]'),
+    ).toHaveCount(0);
+    await expect(
+      codeSidebar.getByRole("button", { name: "Multi Dir Workspace", exact: true }),
+    ).toBeVisible();
+    await expect(
+      codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" }),
+    ).toBeVisible();
+
+    // Clicking pinned Code or returning from 对话 keeps the active project instead of kicking back to desk
+    await codePinnedTrigger.click();
+    await expect(codeView).toBeVisible();
+    await expect(codeView.getByRole("button", { name: "添加项目" })).toHaveCount(0);
+    await mainNav.getByRole("button", { name: "对话", exact: true }).click();
+    await codePinnedTrigger.click();
+    await expect(codeView).toBeVisible();
+    await expect(
+      codeSidebar.getByRole("button", { name: "Multi Dir Workspace", exact: true }),
+    ).toBeVisible();
+    await expect(
+      codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" }),
+    ).toBeVisible();
+
+    // Drag pinned Code back out below mainNav (unpin back to Running)
+    const navBox = (await mainNav.boundingBox())!;
+    await dragBetween(codePinnedTrigger, {
+      x: navBox.x + navBox.width / 2,
+      y: navBox.y + navBox.height + 48,
+    });
+    await expect(codePinnedTrigger).toHaveCount(0);
+    await expect(codeRunningTrigger).toBeVisible();
+    await expect(
+      codeSidebar.getByRole("button", { name: "Multi Dir Workspace", exact: true }),
+    ).toBeVisible();
+    await expect(
+      codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" }),
+    ).toBeVisible();
+
+    await mainNav.getByRole("button", { name: "对话", exact: true }).click();
+    await codeRunningTrigger.click();
+    await expect(codeView).toBeVisible();
+    await expect(
+      codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" }),
+    ).toBeVisible();
+
+    // Append 2 directories to Existing Reference Project via row '+' action, then re-open via 已有项目 with 0 extra pickers
     await codeSidebar
       .getByRole("button", { name: "为 Existing Reference Project 添加目录" })
       .click();
+    await codeSidebar
+      .getByRole("button", { name: "为 Existing Reference Project 添加目录" })
+      .click();
+    expect(chooseCallCount).toBe(2);
     await expect(codeSidebar.getByRole("button", { name: "ref-one" })).toBeVisible();
     await expect(codeSidebar.getByRole("button", { name: "ref-two" })).toBeVisible();
+
+    await codeSidebar.getByRole("button", { name: "添加项目", exact: true }).click();
+    await expect(addProjectDialog).toBeVisible();
+    await addProjectDialog.getByRole("button", { name: "已有项目" }).click();
+    const reopenedRefOption = addProjectDialog
+      .getByRole("listbox", { name: "选择已有项目" })
+      .getByRole("option", { name: /Existing Reference Project/ });
+    await expect(reopenedRefOption).toContainText("目录：ref-one、ref-two");
+    await reopenedRefOption.click();
+    await addProjectDialog.getByRole("button", { name: "在 Code 中打开" }).click();
+    await expect(addProjectDialog).toHaveCount(0);
+    expect(chooseCallCount).toBe(2);
     await page.waitForTimeout(400);
 
     // 6. Healthy idle zero polling & Hidden Code zero I/O

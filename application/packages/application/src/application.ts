@@ -4705,9 +4705,6 @@ export class ApplicationSession {
       this.work((service, actor) => service.listProjects(actor, { limit: 64 })),
     ]);
     this.active();
-    this.options.runtime?.syncProjectContextModes(
-      projects.map((item) => [item.id, item.contextMode ?? "shared"] as const),
-    );
     const allGrants = files.allDirectoriesForPrincipal(this.access);
     const byProject = new Map<string, typeof allGrants>();
     for (const grant of allGrants) {
@@ -4716,8 +4713,34 @@ export class ApplicationSession {
       byProject.set(grant.projectId, list);
     }
 
+    const knownIds = new Set(projects.map((p) => p.id));
+    const missingIds = [...byProject.keys()]
+      .filter((id) => id !== spaces.deskId && !knownIds.has(id))
+      .slice(0, 32);
+    const extraProjects: (typeof projects)[number][] = [];
+    if (missingIds.length > 0) {
+      const lookups = await Promise.allSettled(
+        missingIds.map((projectId) =>
+          this.work((service, actor) =>
+            service.getProject(actor, { projectId }),
+          ),
+        ),
+      );
+      this.active();
+      for (const result of lookups) {
+        if (result.status !== "fulfilled") continue;
+        const p = result.value;
+        if (p.kind !== "project" || p.archivedAt || p.deletedAt) continue;
+        extraProjects.push(p);
+      }
+    }
+    const allProjects = [...projects, ...extraProjects];
+    this.options.runtime?.syncProjectContextModes(
+      allProjects.map((item) => [item.id, item.contextMode ?? "shared"] as const),
+    );
+
     const workspaces: CodeWorkspaceEntry[] = [];
-    for (const p of projects) {
+    for (const p of allProjects) {
       if (p.kind !== "project" || p.archivedAt || p.deletedAt) continue;
       const grants = (byProject.get(p.id) ?? []).slice(0, 32);
       if (grants.length === 0) continue;

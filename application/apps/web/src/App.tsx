@@ -91,6 +91,7 @@ import {
 } from "./channels/useChannels.js";
 import type { CollaboratorView } from "../../../packages/core/src/collaborators.js";
 import { CollaboratorsSidebarList } from "./collaborators/CollaboratorsSidebarList.js";
+import { CodeAddProjectDialog } from "./features/code/CodeAddProjectDialog.js";
 import { CodeSidebarList } from "./features/code/CodeSidebarList.js";
 import { useCodeWorkspaceController } from "./features/code/useCodeWorkspaceController.js";
 import {
@@ -5260,9 +5261,42 @@ function WorkspaceApp({
     !artifact &&
     creating !== "document" &&
     activeInstance?.applicationId === codeAppManifest.id;
+  const codeInSidebar =
+    visibleSidebarApps.some((e) => e.key === CODE_SIDEBAR_KEY) ||
+    sidebarUnpinnedRunningEntries.some((e) => e.key === CODE_SIDEBAR_KEY);
   const codeSidebarExpanded =
-    (prefs.sidebar || mobileNavOpen) &&
+    codeInSidebar &&
+    ((prefs.sidebar && !leftSidebar.compact) || mobileNavOpen) &&
     isSidebarAppExpanded(prefs.sidebarExpandedApps, CODE_SIDEBAR_KEY);
+  const codeAvailableProjects = useMemo(
+    () =>
+      Array.from(
+        (state?.projects ?? [])
+          .filter(
+            (p) =>
+              spaceKind(p) === "project" && projectStatus(p) === "active",
+          )
+          .reduce(
+            (map, p) => (map.has(p.id) ? map : map.set(p.id, p)),
+            new Map<string, NonNullable<typeof state>["projects"][number]>(),
+          )
+          .values(),
+      )
+        .sort(
+          (a, b) =>
+            projectActivityAt(b).localeCompare(projectActivityAt(a)) ||
+            a.title.localeCompare(b.title, "zh-CN"),
+        )
+        .map((p) => ({
+          id: p.id,
+          title: p.title,
+          ...(p.description ? { description: p.description } : {}),
+          contextMode: p.contextMode ?? "shared",
+          createdAt: p.createdAt,
+          updatedAt: projectActivityAt(p),
+        })),
+    [state?.projects],
+  );
   const codeContributionEligible =
     codeAppForeground &&
     ownerPanel !== "monitor" &&
@@ -5377,6 +5411,16 @@ function WorkspaceApp({
     onDirectoriesChanged: () => {
       setDirectoryState((prev) => ({ ...prev, ready: false }));
     },
+    onProjectAdded: () => {
+      if (!isSidebarAppExpanded(prefs.sidebarExpandedApps, CODE_SIDEBAR_KEY)) {
+        prefer({
+          sidebarExpandedApps: {
+            ...(prefs.sidebarExpandedApps ?? {}),
+            [CODE_SIDEBAR_KEY]: true,
+          },
+        });
+      }
+    },
   });
 
   useEffect(() => {
@@ -5446,7 +5490,68 @@ function WorkspaceApp({
     setManageApplicationsTrigger((n) => n + 1);
     if (message) setNotice(message);
   }
+  function activateCodeApplication() {
+    setMobileNavOpen(false);
+    if (codeAppForeground) return;
+    const isActiveProject = (targetId: string | null | undefined) =>
+      Boolean(
+        targetId &&
+          state?.projects.some(
+            (p) =>
+              p.id === targetId &&
+              spaceKind(p) === "project" &&
+              projectStatus(p) === "active",
+          ),
+      );
+    const deskId = personalSpace("desk")?.id;
+    let targetProjectId: string | undefined;
+    let targetConversationId: string | undefined;
+    if (isActiveProject(codeWorkspace.lastProjectId)) {
+      targetProjectId = codeWorkspace.lastProjectId!;
+      const ws = codeWorkspace.workspaces.find(
+        (w) => w.kind === "project" && w.projectId === targetProjectId,
+      );
+      targetConversationId = ws?.conversationId ?? targetProjectId;
+    } else {
+      const runningProjectInstance = openRunningInstances.find(
+        (i) =>
+          i.applicationId === codeAppManifest.id &&
+          i.applicationVersion === codeAppManifest.version &&
+          i.workspaceId !== deskId &&
+          isActiveProject(i.workspaceId),
+      );
+      if (runningProjectInstance) {
+        targetProjectId = runningProjectInstance.workspaceId;
+        targetConversationId = targetProjectId;
+      } else {
+        const ws = codeWorkspace.workspaces.find(
+          (w) => w.kind === "project" && isActiveProject(w.projectId),
+        );
+        if (ws) {
+          targetProjectId = ws.projectId;
+          targetConversationId = ws.conversationId;
+        } else {
+          const pinned = codeWorkspace.pinnedProjectIds.find((id) =>
+            isActiveProject(id),
+          );
+          if (pinned) {
+            targetProjectId = pinned;
+            targetConversationId = pinned;
+          }
+        }
+      }
+    }
+    if (targetProjectId) {
+      void openCodeInProject(targetProjectId, targetConversationId);
+      return;
+    }
+    openCodeApplication();
+  }
   function openSidebarEntry(entry: ApplicationPresentationEntry) {
+    if (entry.key === CODE_SIDEBAR_KEY) {
+      activateCodeApplication();
+      return;
+    }
     setMobileNavOpen(false);
     if (entry.key === COLLABORATORS_SIDEBAR_KEY) {
       setCollaboratorView({ collaboratorId: null, tab: "chat" });
@@ -5608,6 +5713,10 @@ function WorkspaceApp({
     prefer({ dockApplications: next });
   }
   function openRunningApplication(entry: ApplicationPresentationEntry) {
+    if (entry.key === CODE_SIDEBAR_KEY) {
+      activateCodeApplication();
+      return;
+    }
     setMobileNavOpen(false);
     if (entry.key === COLLABORATORS_SIDEBAR_KEY) {
       setCollaboratorView({ collaboratorId: null, tab: "chat" });
@@ -6200,36 +6309,10 @@ function WorkspaceApp({
                       <CodeSidebarList
                         controller={codeWorkspace}
                         codeAppSelected={codeAppForeground}
-                        availableProjects={Array.from(
-                          state.projects
-                            .filter(
-                              (p) =>
-                                spaceKind(p) === "project" &&
-                                projectStatus(p) === "active",
-                            )
-                            .reduce(
-                              (map, p) => (map.has(p.id) ? map : map.set(p.id, p)),
-                              new Map<string, (typeof state.projects)[number]>(),
-                            )
-                            .values(),
-                        )
-                          .sort(
-                            (a, b) =>
-                              projectActivityAt(b).localeCompare(
-                                projectActivityAt(a),
-                              ) || a.title.localeCompare(b.title, "zh-CN"),
-                          )
-                          .map((p) => ({
-                            id: p.id,
-                            title: p.title,
-                            ...(p.description ? { description: p.description } : {}),
-                            contextMode: p.contextMode ?? "shared",
-                            createdAt: p.createdAt,
-                            updatedAt: projectActivityAt(p),
-                          }))}
+                        availableProjects={codeAvailableProjects}
                         onSelectWorkspace={(grantId) => {
                           setMobileNavOpen(false);
-                          codeWorkspace.selectGrant(grantId);
+                          if (grantId) codeWorkspace.selectGrant(grantId);
                         }}
                       />
                     );
@@ -8787,6 +8870,10 @@ function WorkspaceApp({
           onQuote={prepareSearchQuote}
         />
       )}
+      <CodeAddProjectDialog
+        controller={codeWorkspace}
+        availableProjects={codeAvailableProjects}
+      />
       {ambientBackdropMode && (
         <CosmicButterflyBackdrop
           enabled

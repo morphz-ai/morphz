@@ -177,6 +177,7 @@ export function PinnedSidebarNav({
   const gesture = useRef<InternalGesture | null>(null);
   const runningGesture = useRef<RunningGesture | null>(null);
   const suppressClick = useRef(false);
+  const suppressClickTimer = useRef<number | null>(null);
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const [runningDragPreview, setRunningDragPreview] =
     useState<RunningDragPreview | null>(null);
@@ -216,7 +217,16 @@ export function PinnedSidebarNav({
     ) {
       previousRunning.element.releasePointerCapture(previousRunning.pointerId);
     }
-    if (previous?.moved || previousRunning?.moved) suppressClick.current = true;
+    if (previous?.moved || previousRunning?.moved) {
+      suppressClick.current = true;
+      if (suppressClickTimer.current !== null) {
+        window.clearTimeout(suppressClickTimer.current);
+      }
+      suppressClickTimer.current = window.setTimeout(() => {
+        suppressClick.current = false;
+        suppressClickTimer.current = null;
+      }, 0);
+    }
     if (update) {
       setDragPreview(null);
       setRunningDragPreview(null);
@@ -237,6 +247,10 @@ export function PinnedSidebarNav({
     return () => {
       document.removeEventListener("keydown", onEscape, true);
       window.removeEventListener("blur", onBlur);
+      if (suppressClickTimer.current !== null) {
+        window.clearTimeout(suppressClickTimer.current);
+        suppressClickTimer.current = null;
+      }
       cancelDrag(false);
     };
   }, []);
@@ -497,6 +511,10 @@ export function PinnedSidebarNav({
     event: PointerEvent<HTMLButtonElement>,
     entry: ApplicationPresentationEntry,
   ) {
+    if (suppressClickTimer.current !== null) {
+      window.clearTimeout(suppressClickTimer.current);
+      suppressClickTimer.current = null;
+    }
     suppressClick.current = false;
     if (
       !latest.current.onPinRunning ||
@@ -573,6 +591,10 @@ export function PinnedSidebarNav({
     event: PointerEvent<HTMLButtonElement>,
     entry: ApplicationPresentationEntry,
   ) {
+    if (suppressClickTimer.current !== null) {
+      window.clearTimeout(suppressClickTimer.current);
+      suppressClickTimer.current = null;
+    }
     suppressClick.current = false;
     if (
       latest.current.mobile ||
