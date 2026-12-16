@@ -194,6 +194,30 @@ pub(crate) fn classify(event: &Event, sequence: i64) -> Option<TimelineMutation>
                 event.timestamp,
             )
         }
+        "context/projected_observation"
+            if has_text && string(event, "projection") == Some("cognitive_rewind_v1") =>
+        {
+            let source_topic = string(event, "source_topic").unwrap_or("");
+            let visible_at = string(event, "source_timestamp")
+                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                .map(|time| time.with_timezone(&Utc))
+                .unwrap_or(event.timestamp);
+            let (kind, display_kind) = match source_topic {
+                "chat/user_message" | "chat/steering" => (MutationKind::Input, "input"),
+                "chat/reply" | "chat/outbound_message" => (MutationKind::Final, "reply"),
+                "chat/runtime_error" | "session/io_state" | "runtime/response_protocol_fused" => {
+                    (MutationKind::Final, "error")
+                }
+                _ => (MutationKind::Progress, "progress"),
+            };
+            (
+                kind,
+                display_kind,
+                event.id.clone(),
+                event.id.as_str(),
+                visible_at,
+            )
+        }
         _ => return None,
     };
     Some(TimelineMutation {

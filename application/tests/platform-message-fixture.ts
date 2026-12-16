@@ -130,6 +130,20 @@ export async function platformMessageFixture(
         JSON.stringify({ error: "No Runtime session has been executed" }),
       );
     } else if (
+      (request.method === "GET" &&
+        /^\/api\/sessions\/[^/?]+\/cognitive-versions(?:\/[^/?]+)?(?:\?.*)?$/.test(
+          request.url ?? "",
+        )) ||
+      (request.method === "POST" &&
+        /^\/api\/sessions\/[^/?]+\/cognitive-rewind(?:\?.*)?$/.test(
+          request.url ?? "",
+        ))
+    ) {
+      response.writeHead(404);
+      response.end(
+        JSON.stringify({ error: "No Runtime session has been executed" }),
+      );
+    } else if (
       request.method === "GET" &&
       /^\/api\/sessions\/[^/]+\/timeline(?:\?.*)?$/.test(request.url ?? "")
     ) {

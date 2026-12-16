@@ -266,6 +266,29 @@ pub(crate) struct UpdateContextRequest {
     pub(crate) status: Option<SessionStatus>,
 }
 
+#[derive(Default, serde::Deserialize)]
+pub(super) struct CognitiveVersionsQuery {
+    pub(super) before_created: Option<String>,
+    pub(super) before_event_id: Option<String>,
+    pub(super) limit: Option<usize>,
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct CognitiveVersionInspectQuery {
+    pub(super) client_message_id: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct CognitiveRewindRequest {
+    pub(super) client_message_id: String,
+    pub(super) event_id: String,
+    pub(super) command_id: String,
+    #[serde(default)]
+    pub(super) title: Option<String>,
+    #[serde(default)]
+    pub(super) summarize_external_material: bool,
+}
+
 #[derive(serde::Deserialize)]
 pub(super) struct UpdateContextTokenBudgetRequest {
     pub(super) requested_hard_token_limit: Option<u64>,

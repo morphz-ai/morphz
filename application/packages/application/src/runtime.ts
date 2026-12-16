@@ -1,4 +1,7 @@
 import type { LocalFiles } from "./local-files.js";
+import type { CodeCheckpointStore } from "./code-checkpoint-store.js";
+import { SHADOW_REF_PREFIX, type WorkspaceCodeService } from "./workspace-code-service.js";
+import type { CodeConflictingThread } from "../../cognitive-app-sdk/src/in-process.js";
 import type { CollaboratorGrant } from "../../platform/src/store.js";
 import {
   DirectoryLeases,
@@ -859,8 +862,18 @@ const storedSchema = z.object({
       sharedDefault: z.boolean().default(false),
       platform: z.boolean().default(false),
     }),
+      contextId: z.string().optional(),
   ),
   deliveries: z.array(
+  rewoundRoutes: z
+    .record(
+      z.string(),
+      z.object({
+        sessionId: z.string(),
+        contextId: z.string(),
+      }),
+    )
+    .default({}),
     deliverySchema.safeExtend({
       sessionId: z.string(),
       rootId: z.string().nullable(),
@@ -1663,7 +1676,10 @@ export class RuntimeBridge {
     if (
       session.id !== route.id ||
       session.context_id !==
-        this.contextId(route.shared ? scope.conversationId : scope.projectId)
+        this.sessionContextId(
+          route.id,
+          route.shared ? scope.conversationId : scope.projectId,
+        )
     )
       throw new DomainError(
         "forbidden",
@@ -2273,7 +2289,10 @@ export class RuntimeBridge {
     if (
       session.id !== route.id ||
       session.context_id !==
-        this.contextId(route.shared ? scope.conversationId : scope.projectId)
+        this.sessionContextId(
+          route.id,
+          route.shared ? scope.conversationId : scope.projectId,
+        )
     )
       throw new DomainError(
         "forbidden",
@@ -3744,7 +3763,8 @@ export class RuntimeBridge {
     );
     if (
       session.id !== admission.sessionId ||
-      session.context_id !== this.contextId(admission.projectId)
+      session.context_id !==
+        this.sessionContextId(admission.sessionId, admission.projectId)
     )
       throw new DomainError(
         "conflict",
@@ -3849,7 +3869,10 @@ export class RuntimeBridge {
         undefined,
       ),
     );
-    if (session.context_id !== this.contextId(admission.projectId))
+    if (
+      session.context_id !==
+      this.sessionContextId(admission.sessionId, admission.projectId)
+    )
       throw new DomainError("conflict", "来源关注的 Session 已不属于原项目。");
     const detail = z
       .object({
@@ -4103,7 +4126,8 @@ export class RuntimeBridge {
     );
     if (
       session.id !== admission.sessionId ||
-      session.context_id !== this.contextId(admission.projectId)
+      session.context_id !==
+        this.sessionContextId(admission.sessionId, admission.projectId)
     )
       throw new DomainError("conflict", "执行会话已不属于原项目。");
     let status = await this.taskRunStatusReader().inspect(
@@ -4182,7 +4206,8 @@ export class RuntimeBridge {
     );
     if (
       session.id !== admission.sessionId ||
-      session.context_id !== this.contextId(admission.projectId)
+      session.context_id !==
+        this.sessionContextId(admission.sessionId, admission.projectId)
     )
       throw new DomainError("conflict", "执行会话已不属于原项目。");
     let observation = await this.taskRunStatusReader().inspect(
@@ -4253,7 +4278,7 @@ export class RuntimeBridge {
     );
     if (
       session.id !== ref.sessionId ||
-      session.context_id !== this.contextId(projectId)
+      session.context_id !== this.sessionContextId(ref.sessionId, projectId)
     )
       throw new DomainError("conflict", "执行会话与事项项目不一致。");
     const additionalRoot = sourceForExecution
@@ -4534,6 +4559,40 @@ export class RuntimeBridge {
   }
   private projectContextModes = new Map<string, "shared" | "isolated">();
   setProjectContextMode(
+  private codeCheckpoints?: CodeCheckpointStore;
+  private workspaceCodeService?: WorkspaceCodeService;
+  private pendingPreSnapshots = new Map<
+    string,
+    Array<{
+      checkpointId: string;
+      grantId: string;
+      grantRoot: string;
+      isGitRepo: boolean;
+      preRef: string | null;
+      preTreeOid: string | null;
+      createdAt: string;
+    }>
+  >();
+
+  attachCodeCheckpoints(
+    codeCheckpoints: CodeCheckpointStore,
+    workspaceCodeService: WorkspaceCodeService,
+  ) {
+    this.codeCheckpoints = codeCheckpoints;
+    this.workspaceCodeService = workspaceCodeService;
+  }
+
+  private sessionContextId(
+    sessionId: string | undefined,
+    projectId: string,
+    forceIsolated = false,
+  ) {
+    if (sessionId) {
+      const explicit = this.state.sessions[sessionId]?.contextId;
+      if (explicit) return explicit;
+    }
+    return this.contextId(projectId, forceIsolated);
+  }
     projectId: string,
     contextMode: "shared" | "isolated",
   ) {
@@ -4752,7 +4811,7 @@ export class RuntimeBridge {
         sessions: () =>
           this.activeSessions().map((session) => ({
             id: session.id,
-            contextId: this.contextId(session.projectId),
+            contextId: this.sessionContextId(session.id, session.projectId),
           })),
         headers: () =>
           this.hasOwnerOperatorAdmin
@@ -4785,7 +4844,8 @@ export class RuntimeBridge {
               plan.activity &&
               (topic !== "runtime/observer_scope_added" ||
                 this.activityPublishedScopes.has(
-                  this.contextId(
+                  this.sessionContextId(
+                    sessionId,
                     this.state.sessions[sessionId]?.projectId ?? "",
                   ),
                 ) ||
@@ -5080,6 +5140,7 @@ export class RuntimeBridge {
           threadBindings: {},
           sessions: {},
           deliveries: [],
+          rewoundRoutes: {},
         };
     if (saved) store.adoptValidatedRuntimeEvents(saved, this.state);
     const isOneWayPersonalUpgrade =
@@ -5805,7 +5866,8 @@ export class RuntimeBridge {
       const session = this.state.sessions[scope.runtime.sessionId];
       if (
         !session?.platform ||
-        this.contextId(session.projectId) !== scope.runtime.contextId
+        this.sessionContextId(scope.runtime.sessionId, session.projectId) !==
+          scope.runtime.contextId
       )
         throw new DomainError("forbidden", "当前身份无权读取这条执行记录。");
     };
@@ -5854,7 +5916,8 @@ export class RuntimeBridge {
         if (
           binding.sessionId !== scope.runtime.sessionId ||
           binding.rootId !== thread.root_turn_id ||
-          this.contextId(binding.projectId) !== scope.runtime.contextId
+          this.sessionContextId(binding.sessionId, binding.projectId) !==
+            scope.runtime.contextId
         )
           throw new DomainError("forbidden", "执行记录的关联范围已变化。");
         addAssociation(binding.projectId, binding.conversationId);
@@ -5913,7 +5976,10 @@ export class RuntimeBridge {
         const grant = await this.authorizePlatformRead(association, access);
         if (
           !grant.projectIds.includes(association.projectId) ||
-          this.contextId(association.projectId) !== scope.runtime.contextId ||
+          this.sessionContextId(
+            scope.runtime.sessionId,
+            association.projectId,
+          ) !== scope.runtime.contextId ||
           this.objectSessionId(
             association.projectId,
             association.conversationId,
@@ -6078,7 +6144,8 @@ export class RuntimeBridge {
     const binding = this.state.sessions[record.parent_session_id];
     if (
       !binding?.platform ||
-      this.contextId(binding.projectId) !== record.parent_context_id
+      this.sessionContextId(record.parent_session_id, binding.projectId) !==
+        record.parent_context_id
     )
       throw new DomainError("forbidden", "子任务不属于已登记的工作对话。");
     const event =
@@ -6149,7 +6216,8 @@ export class RuntimeBridge {
       !source ||
       !inputId ||
       source.sharedDefault !== binding.sharedDefault ||
-      this.contextId(source.projectId) !== record.parent_context_id ||
+      this.sessionContextId(record.parent_session_id, source.projectId) !==
+        record.parent_context_id ||
       this.objectSessionId(
         source.projectId,
         source.conversationId,
@@ -6684,7 +6752,7 @@ export class RuntimeBridge {
         source.conversationId !== conversation.conversationId ||
         source.author.principalId !== access.principalId ||
         source.author.actantId !== access.actantId ||
-        this.contextId(source.projectId) !== row.contextId ||
+        this.sessionContextId(row.sessionId, source.projectId) !== row.contextId ||
         this.objectSessionId(
           source.projectId,
           source.conversationId,
@@ -8163,6 +8231,10 @@ export class RuntimeBridge {
       }
       this.save(delivery);
       return true;
+      this.commitPreTurnSnapshots(delivery, eventId);
+      if (terminalOutcome) {
+        this.capturePostTurnCheckpointsForDelivery(delivery);
+      }
     }
     if (
       delivery.rootId === eventId &&
@@ -8175,6 +8247,7 @@ export class RuntimeBridge {
         terminalOutcome.state === "failed" ? terminalOutcome.error : null;
       this.save(delivery);
       return true;
+      this.capturePostTurnCheckpointsForDelivery(delivery);
     }
     return false;
   }
@@ -13275,11 +13348,28 @@ export class RuntimeBridge {
       conversationId,
       sharedDefault,
     );
+  private routeKey(
+    projectId: string,
+    conversationId: string,
+    sharedDefault: boolean,
+  ): string {
+    if (sharedDefault) projectId = conversationId;
+    return JSON.stringify(
+      sharedDefault
+        ? ["shared-default", conversationId]
+        : conversationId === projectId
+          ? [projectId, null]
+          : [projectId, null, conversationId],
+    );
+  }
     if (sharedDefault) projectId = conversationId;
     // Reuse the original project-level route when possible. Object routes remain
     // in the ledger and are still polled; no in-flight delivery is rewritten.
     this.state.sessions[sessionId] ??= {
       id: sessionId,
+    const rKey = this.routeKey(projectId, conversationId, sharedDefault);
+    const overridden = this.state.rewoundRoutes?.[rKey]?.sessionId;
+    if (overridden) return overridden;
       projectId,
       conversationId,
       artifactId: null,
@@ -13295,6 +13385,427 @@ export class RuntimeBridge {
     };
     this.state.sessions[sessionId]!.scope = "workspace";
     if (sharedDefault) this.state.sessions[sessionId]!.sharedDefault = true;
+  resolveSessionRoute(
+    projectId: string,
+    conversationId: string,
+    sharedDefault: boolean,
+  ): { sessionId: string; contextId: string } {
+    const rKey = this.routeKey(projectId, conversationId, sharedDefault);
+    const overridden = this.state.rewoundRoutes?.[rKey];
+    if (overridden) {
+      return { sessionId: overridden.sessionId, contextId: overridden.contextId };
+    }
+    const sessionId = this.objectSessionId(projectId, conversationId, sharedDefault);
+    const effectiveProject = sharedDefault ? conversationId : projectId;
+    return {
+      sessionId,
+      contextId: this.sessionContextId(sessionId, effectiveProject),
+    };
+  }
+  adoptRewoundSession(params: {
+    projectId: string;
+    conversationId: string;
+    sharedDefault: boolean;
+    sessionId: string;
+    contextId: string;
+  }) {
+    const rKey = this.routeKey(params.projectId, params.conversationId, params.sharedDefault);
+    const canonicalProjectId = params.sharedDefault ? params.conversationId : params.projectId;
+    this.state.rewoundRoutes ??= {};
+    this.state.rewoundRoutes[rKey] = {
+      sessionId: params.sessionId,
+      contextId: params.contextId,
+    };
+    this.state.sessions[params.sessionId] ??= {
+      id: params.sessionId,
+      projectId: canonicalProjectId,
+      conversationId: params.conversationId,
+      artifactId: null,
+      scope: "workspace",
+      sharedDefault: params.sharedDefault,
+      platform: true,
+      contextId: params.contextId,
+      cursor: 0,
+      events: [],
+      runtimePrincipalId: null,
+      turnControl: false,
+      schedules: false,
+      hasWork: false,
+    };
+    this.state.sessions[params.sessionId]!.contextId = params.contextId;
+    this.state.sessions[params.sessionId]!.platform = true;
+    this.save();
+    this.syncExecutionObserverSessions();
+    this.publishWorkspaceChange();
+  }
+  restoreRewoundRoute(params: {
+    projectId: string;
+    conversationId: string;
+    sharedDefault: boolean;
+    previousSessionId: string;
+    previousContextId: string;
+  }) {
+    const rKey = this.routeKey(params.projectId, params.conversationId, params.sharedDefault);
+    this.state.rewoundRoutes ??= {};
+    const defaultId = (() => {
+      const p = params.sharedDefault ? params.conversationId : params.projectId;
+      const hash = createHash("sha256")
+        .update(
+          JSON.stringify(
+            params.sharedDefault
+              ? ["shared-default", params.conversationId]
+              : params.conversationId === p
+                ? [p, null]
+                : [p, null, params.conversationId],
+          ),
+        )
+        .digest("hex")
+        .slice(0, 24);
+      return `mw-${this.config.namespace.slice(0, 8)}-${hash}`;
+    })();
+    if (params.previousSessionId === defaultId) {
+      delete this.state.rewoundRoutes[rKey];
+    } else {
+      this.state.rewoundRoutes[rKey] = {
+        sessionId: params.previousSessionId,
+        contextId: params.previousContextId,
+      };
+    }
+    this.save();
+    this.syncExecutionObserverSessions();
+    this.publishWorkspaceChange();
+  }
+  async listSessionCognitiveVersions(
+    sessionId: string,
+    access: AccessContext,
+    options: { beforeCreated?: string; beforeEventId?: string; limit?: number } = {},
+  ): Promise<{
+    items: Array<{
+      event_id: string;
+      client_message_id: string;
+      created_at: string;
+      mind_revision: number;
+      live_count: number;
+      available: boolean;
+      unavailable_reason?: string | null;
+    }>;
+    next_before_created?: string | null;
+    next_before_event_id?: string | null;
+    window_days: number;
+    window_points: number;
+  }> {
+    const qs = new URLSearchParams();
+    qs.set("limit", String(Math.max(1, Math.min(64, options.limit ?? 50))));
+    if (options.beforeCreated) qs.set("before_created", options.beforeCreated);
+    if (options.beforeEventId) qs.set("before_event_id", options.beforeEventId);
+    const raw = await this.request(
+      `/api/sessions/${encodeURIComponent(sessionId)}/cognitive-versions?${qs.toString()}`,
+      "GET",
+      undefined,
+      access,
+      undefined,
+      "json",
+      true,
+    );
+    return z
+      .object({
+        items: z.array(
+          z.object({
+            event_id: z.string(),
+            client_message_id: z.string(),
+            created_at: z.string(),
+            mind_revision: z.number(),
+            live_count: z.number(),
+            available: z.boolean(),
+            unavailable_reason: z.string().nullable().optional(),
+          }),
+        ),
+        next_before_created: z.string().nullable().optional(),
+        next_before_event_id: z.string().nullable().optional(),
+        window_days: z.number().default(30),
+        window_points: z.number().default(256),
+      })
+      .parse(raw);
+  }
+  async inspectSessionCognitiveVersion(
+    sessionId: string,
+    access: AccessContext,
+    clientMessageId: string,
+    eventId: string,
+  ) {
+    const qs = new URLSearchParams({ client_message_id: clientMessageId });
+    const raw = await this.request(
+      `/api/sessions/${encodeURIComponent(sessionId)}/cognitive-versions/${encodeURIComponent(eventId)}?${qs.toString()}`,
+      "GET",
+      undefined,
+      access,
+      undefined,
+      "json",
+      true,
+    );
+    return z
+      .object({
+        event_id: z.string(),
+        client_message_id: z.string(),
+        created_at: z.string(),
+        mind_revision: z.number(),
+        live_count: z.number(),
+        available: z.boolean(),
+        unavailable_reason: z.string().nullable().optional(),
+      })
+      .parse(raw);
+  }
+  async rewindSessionCognitiveVersion(
+    sessionId: string,
+    access: AccessContext,
+    body: {
+      clientMessageId: string;
+      eventId: string;
+      commandId: string;
+      title?: string;
+      summarizeExternalMaterial?: boolean;
+    },
+  ): Promise<{
+    session_id: string;
+    context_id: string;
+    source_context_id: string;
+    source_context_version: number;
+    projected_hash: string;
+    duplicate: boolean;
+  }> {
+    const raw = await this.request(
+      `/api/sessions/${encodeURIComponent(sessionId)}/cognitive-rewind`,
+      "POST",
+      {
+        client_message_id: body.clientMessageId,
+        event_id: body.eventId,
+        command_id: body.commandId,
+        ...(body.title ? { title: body.title } : {}),
+        summarize_external_material: body.summarizeExternalMaterial ?? true,
+      },
+      access,
+    );
+    return z
+      .object({
+        session_id: z.string(),
+        context_id: z.string(),
+        source_context_id: z.string(),
+        source_context_version: z.number(),
+        projected_hash: z.string(),
+        duplicate: z.boolean(),
+      })
+      .parse(raw);
+  }
+  detectConcurrentWorkspaceWriters(
+    grantRoot: string,
+    target: {
+      checkpointId: string;
+      projectId: string;
+      conversationId: string;
+      inputId: string;
+      createdAt: string;
+    },
+  ): CodeConflictingThread[] {
+    const conflicts: CodeConflictingThread[] = [];
+    const seen = new Set<string>();
+    const addConflict = (entry: CodeConflictingThread) => {
+      if (seen.has(entry.inputId)) return;
+      seen.add(entry.inputId);
+      conflicts.push(entry);
+    };
+
+    for (const delivery of this.activeDeliveries()) {
+      if (!["queued", "sending", "running"].includes(delivery.state)) continue;
+      if (delivery.inputId === target.inputId) continue;
+      const dirs = delivery.platformSource?.directories ?? [];
+      if (dirs.some((d) => d.path === grantRoot)) {
+        addConflict({
+          inputId: delivery.inputId,
+          threadId:
+            this.state.activity?.threads.find((t) => t.inputId === delivery.inputId)
+              ?.id ?? null,
+          title:
+            (delivery.platformSource?.body ?? "运行中对话").slice(0, 80) ||
+            "运行中对话",
+          status: "running",
+        });
+      }
+    }
+
+    for (const thread of this.state.activity?.threads ?? []) {
+      if (
+        thread.lifecycle === "open" &&
+        thread.projectId === target.projectId &&
+        (thread.conversationId ?? thread.projectId) === target.conversationId &&
+        thread.inputId &&
+        thread.inputId !== target.inputId
+      ) {
+        addConflict({
+          inputId: thread.inputId,
+          threadId: thread.id,
+          title: thread.title || "并发执行线程",
+          status: "running",
+        });
+      }
+    }
+
+    if (this.codeCheckpoints) {
+      const later = this.codeCheckpoints.listLaterChangesOnGrantRoot({
+        grantRoot,
+        afterCreatedAt: target.createdAt,
+        targetCheckpointId: target.checkpointId,
+        excludingInputId: target.inputId,
+      });
+      for (const row of later) {
+        const matchedThread = this.state.activity?.threads.find(
+          (t) => t.inputId === row.inputId,
+        );
+        const delivery = this.findDeliveryByInputId(row.inputId);
+        addConflict({
+          inputId: row.inputId,
+          threadId: matchedThread?.id ?? null,
+          title:
+            matchedThread?.title ??
+            delivery?.platformSource?.body?.slice(0, 80) ??
+            "后续写入轮次",
+          status: "completed",
+        });
+      }
+    }
+
+    return conflicts.slice(0, 16);
+  }
+  notifyCodeWorkspaceChange() {
+    this.publishWorkspaceChange(true);
+  }
+  hasActiveThreadsOnRoot(grantRoot: string): boolean {
+    for (const delivery of this.activeDeliveries()) {
+      if (!["queued", "sending", "running"].includes(delivery.state)) continue;
+      if (delivery.platformSource?.directories?.some((d) => d.path === grantRoot)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  private async capturePreTurnSnapshots(delivery: StoredDelivery): Promise<void> {
+    if (
+      !this.codeCheckpoints ||
+      !this.workspaceCodeService ||
+      !delivery.platformSource ||
+      isDirectedContinuation(delivery.platformSource.continuation) ||
+      !delivery.platformSource.directories?.length
+    ) {
+      return;
+    }
+    try {
+      const seen = new Set<string>();
+      const captured: Array<{
+        checkpointId: string;
+        grantId: string;
+        grantRoot: string;
+        isGitRepo: boolean;
+        preRef: string | null;
+        preTreeOid: string | null;
+        createdAt: string;
+      }> = [];
+      const now = new Date().toISOString();
+      for (const dir of delivery.platformSource.directories) {
+        if (seen.has(dir.grantId)) continue;
+        seen.add(dir.grantId);
+        const refName = `${SHADOW_REF_PREFIX}${delivery.inputId}/${dir.grantId}/pre`;
+        const snap = await this.workspaceCodeService
+          .captureShadowSnapshot(dir.path, refName)
+          .catch(() => null);
+        if (!snap) continue;
+        captured.push({
+          checkpointId: `cp-${delivery.inputId}-${dir.grantId.slice(0, 8)}`,
+          grantId: dir.grantId,
+          grantRoot: dir.path,
+          isGitRepo: snap.isGitRepo,
+          preRef: snap.ref,
+          preTreeOid: snap.treeOid,
+          createdAt: now,
+        });
+      }
+      if (captured.length > 0) {
+        this.pendingPreSnapshots.set(delivery.inputId, captured);
+      }
+    } catch {
+      // Checkpoint capture never blocks user input admission.
+    }
+  }
+  private commitPreTurnSnapshots(delivery: StoredDelivery, rootId: string): void {
+    if (!this.codeCheckpoints || !delivery.platformSource) return;
+    const captured = this.pendingPreSnapshots.get(delivery.inputId);
+    if (!captured) return;
+    this.pendingPreSnapshots.delete(delivery.inputId);
+    const contextId = this.sessionContextId(
+      delivery.sessionId,
+      delivery.platformSource.sharedDefault
+        ? delivery.platformSource.conversationId
+        : delivery.platformSource.projectId,
+    );
+    try {
+      for (const entry of captured) {
+        this.codeCheckpoints.recordPreTurn({
+          checkpointId: entry.checkpointId,
+          projectId: delivery.platformSource.projectId,
+          conversationId: delivery.platformSource.conversationId,
+          sessionId: delivery.sessionId,
+          contextId,
+          inputId: delivery.inputId,
+          rootId,
+          grantId: entry.grantId,
+          grantRoot: entry.grantRoot,
+          isGitRepo: entry.isGitRepo,
+          preRef: entry.preRef,
+          preTreeOid: entry.preTreeOid,
+          createdAt: entry.createdAt,
+        });
+      }
+    } catch {
+      // Non-fatal checkpoint storage error
+    }
+  }
+  private capturePostTurnCheckpointsForDelivery(delivery: StoredDelivery): void {
+    if (!this.codeCheckpoints || !this.workspaceCodeService) return;
+    const store = this.codeCheckpoints;
+    const svc = this.workspaceCodeService;
+    const rows = store.listByInput(delivery.inputId);
+    if (!rows.length) return;
+    void (async () => {
+      let updated = false;
+      for (const row of rows) {
+        if (!row.isGitRepo || !row.preRef || row.postTreeOid) continue;
+        try {
+          const postRefName = `${SHADOW_REF_PREFIX}${row.inputId}/${row.grantId}/post`;
+          const snap = await svc.captureShadowSnapshot(row.grantRoot, postRefName);
+          if (!snap.isGitRepo) continue;
+          const stats =
+            row.preTreeOid && snap.treeOid === row.preTreeOid
+              ? { filesChanged: 0, addedLines: 0, removedLines: 0 }
+              : await svc.diffSnapshotStats(row.grantRoot, row.preRef, snap.ref);
+          store.recordPostTurn({
+            inputId: row.inputId,
+            grantId: row.grantId,
+            postRef: snap.ref,
+            postTreeOid: snap.treeOid,
+            filesChanged: stats.filesChanged,
+            addedLines: stats.addedLines,
+            removedLines: stats.removedLines,
+            updatedAt: new Date().toISOString(),
+          });
+          await svc.pruneShadowRefs(row.grantRoot).catch(() => {});
+          updated = true;
+        } catch {
+          // Preserve pre-turn snapshot even if post-turn capture fails
+        }
+      }
+      if (updated) {
+        this.publishWorkspaceChange();
+      }
+    })();
+  }
     return sessionId;
   }
   private platformTaskSessionId(projectId: string) {
@@ -14585,14 +15096,16 @@ export class RuntimeBridge {
     if (collab) {
       this.cachedCollaboratorNames.set(collab.principalId, collab.name);
     }
-    const contextId = collab
-      ? collab.contextSharing === "isolated"
-        ? this.contextId(
-            bindingEntry!.conversationId ?? bindingEntry!.projectId,
-            true,
-          )
-        : this.contextId(bindingEntry!.projectId)
-      : this.contextId(bindingEntry!.projectId);
+    const contextId = bindingEntry?.contextId
+      ? bindingEntry.contextId
+      : collab
+        ? collab.contextSharing === "isolated"
+          ? this.contextId(
+              bindingEntry!.conversationId ?? bindingEntry!.projectId,
+              true,
+            )
+          : this.contextId(bindingEntry!.projectId)
+        : this.contextId(bindingEntry!.projectId);
     const resolvedTitleMap = bindingEntry
       ? await this.resolveSessionTitlesMap([
           {
@@ -15884,6 +16397,7 @@ export class RuntimeBridge {
                 delivery.writeLease = null;
                 this.directoryLeases.index(delivery);
               }
+            await this.capturePreTurnSnapshots(delivery);
               throw error;
             }
           };
@@ -15931,6 +16445,7 @@ export class RuntimeBridge {
               const source = delivery.platformSource;
               const target = source?.continuation;
               if (source && target) {
+            this.commitPreTurnSnapshots(delivery, receipt.event_id);
                 try {
                   await this.as(source.author, () =>
                     this.validatePlatformContinuation(
@@ -16199,6 +16714,7 @@ export class RuntimeBridge {
       } catch {
         // Preserve the original failure and all delivery/receipt semantics.
       }
+          this.capturePostTurnCheckpointsForDelivery(delivery);
       this.state.connected = false;
       this.state.error =
         error instanceof UpstreamError

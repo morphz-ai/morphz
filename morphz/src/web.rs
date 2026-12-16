@@ -1028,6 +1028,18 @@ impl Server {
                 get(handle_get_session_message_by_client_id),
             )
             .route(
+                "/api/sessions/:session_id/cognitive-versions",
+                get(handle_list_cognitive_versions),
+            )
+            .route(
+                "/api/sessions/:session_id/cognitive-versions/:event_id",
+                get(handle_inspect_cognitive_version),
+            )
+            .route(
+                "/api/sessions/:session_id/cognitive-rewind",
+                post(handle_cognitive_rewind),
+            )
+            .route(
                 "/api/sessions/:session_id/threads/:thread_id",
                 get(handle_get_session_thread),
             )

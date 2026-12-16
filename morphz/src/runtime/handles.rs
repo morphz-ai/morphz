@@ -113,6 +113,24 @@ impl SessionHandle {
         event: &str,
         command: &str,
     ) -> Result<CognitiveRewindReceipt, RuntimeError> {
+        self.cognitive_rewind_with_options_as_principal(
+            principal,
+            client,
+            event,
+            command,
+            crate::runtime::RewindOptions::default(),
+        )
+        .await
+    }
+
+    pub async fn cognitive_rewind_with_options_as_principal(
+        &self,
+        principal: &str,
+        client: &str,
+        event: &str,
+        command: &str,
+        options: crate::runtime::RewindOptions,
+    ) -> Result<CognitiveRewindReceipt, RuntimeError> {
         let versions = self
             .runtime
             .inner
@@ -123,12 +141,13 @@ impl SessionHandle {
             .authorize_session(principal, &self.id)
             .await?;
         let receipt = versions
-            .rewind(
+            .rewind_with_options(
                 &session,
                 principal,
                 client,
                 event,
                 command,
+                &options,
                 &self.runtime.inner.context_engine,
             )
             .await?;
@@ -152,6 +171,42 @@ impl SessionHandle {
             inner.store.committed_event_hint();
         }
         Ok(receipt)
+    }
+
+    pub async fn list_cognitive_versions_as_principal(
+        &self,
+        principal: &str,
+        before: Option<(&str, &str)>,
+        limit: usize,
+    ) -> Result<crate::runtime::CognitiveVersionPage, RuntimeError> {
+        let versions = self
+            .runtime
+            .inner
+            .versions
+            .as_ref()
+            .ok_or("cognitive versions disabled")?;
+        crate::sdk::MorphzSdk::new(self.runtime.clone())
+            .authorize_session(principal, &self.id)
+            .await?;
+        versions.list_points(&self.id, principal, before, limit).await
+    }
+
+    pub async fn inspect_cognitive_version_as_principal(
+        &self,
+        principal: &str,
+        client: &str,
+        event: &str,
+    ) -> Result<crate::runtime::CognitiveVersionSummary, RuntimeError> {
+        let versions = self
+            .runtime
+            .inner
+            .versions
+            .as_ref()
+            .ok_or("cognitive versions disabled")?;
+        crate::sdk::MorphzSdk::new(self.runtime.clone())
+            .authorize_session(principal, &self.id)
+            .await?;
+        versions.inspect_point(&self.id, principal, client, event).await
     }
 
     /// Verify the exact pre-input state for an existing receipt. This never

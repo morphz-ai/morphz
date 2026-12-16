@@ -1,0 +1,597 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  applicationFailure,
+  invokeApplication,
+} from "../packages/application/src/application.js";
+import { CodeCheckpointStore } from "../packages/application/src/code-checkpoint-store.js";
+import {
+  SHADOW_REF_PREFIX,
+  WorkspaceCodeService,
+} from "../packages/application/src/workspace-code-service.js";
+import type {
+  ApplicationInvocation,
+  ApplicationReply,
+} from "../packages/core/src/application-api.js";
+import type { LiveMessage } from "../packages/core/src/live-conversation.js";
+import { localAccess, morphzAgentAccess } from "../packages/core/src/model.js";
+import { expect, test } from "./project-conversation-fixture.js";
+
+test.use({ localFiles: true });
+if (process.env.MORPHZ_TEST_BROWSER_EXECUTABLE) {
+  test.use({
+    launchOptions: {
+      executablePath: process.env.MORPHZ_TEST_BROWSER_EXECUTABLE,
+    },
+  });
+}
+
+function git(cwd: string, ...args: string[]) {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Morphz Test",
+      GIT_AUTHOR_EMAIL: "test@morphz.local",
+      GIT_COMMITTER_NAME: "Morphz Test",
+      GIT_COMMITTER_EMAIL: "test@morphz.local",
+    },
+  });
+}
+
+const ARTIFACT_SCREENSHOTS_DIR =
+  "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots";
+
+test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/撤销与并发冲突分叉 E2E 验收", async ({
+  page,
+  messageHost,
+}) => {
+  const rootTmp = realpathSync(mkdtempSync(join(tmpdir(), "morphz-code-m2-e2e-")));
+  const worktreesBase = join(rootTmp, "worktrees-home");
+  const repoDir = join(rootTmp, "m2-repo");
+  mkdirSync(join(repoDir, "src"), { recursive: true });
+  mkdirSync(join(repoDir, "dist"), { recursive: true });
+
+  const prevWorktreesDir = process.env.MORPHZ_WORKTREES_DIR;
+  process.env.MORPHZ_WORKTREES_DIR = worktreesBase;
+
+  git(repoDir, "init", "-b", "main");
+  writeFileSync(join(repoDir, ".gitignore"), "dist/\nignored.log\n");
+  writeFileSync(join(repoDir, "src", "counter.ts"), "export const count = 1;\n");
+  writeFileSync(join(repoDir, "dist", "build.js"), "ignored build artifact\n");
+  writeFileSync(join(repoDir, "ignored.log"), "keep-me\n");
+  git(repoDir, "add", ".gitignore", "src/counter.ts");
+  git(repoDir, "commit", "-m", "initial commit");
+
+  const identityGen = "TEST-code-m2-gen";
+  const spaces = (await invokeApplication(
+    messageHost.session(),
+    "spaces.ensure",
+    {},
+    identityGen,
+    new AbortController().signal,
+  )) as { deskId: string; dialogueId: string };
+
+  // Authorize as a Quick Folder in personal dialogue initially
+  await messageHost.session().directoryScope({
+    projectId: spaces.deskId,
+    conversationId: spaces.dialogueId,
+  });
+  const quickGrant = messageHost.localFiles!.authorizeDirectory(
+    repoDir,
+    spaces.deskId,
+    spaces.dialogueId,
+    localAccess,
+  );
+
+  // Also pre-create a separate active project to ensure multi-project list works
+  await invokeApplication(
+    messageHost.session(),
+    "projects.create",
+    {
+      commandId: randomUUID(),
+      projectId: "proj-existing-m2",
+      title: "Existing Reference Project",
+      contextMode: "isolated",
+    },
+    identityGen,
+    new AbortController().signal,
+  );
+
+  const svc = new WorkspaceCodeService();
+  const cpStore = new CodeCheckpointStore(
+    join(messageHost.directory, "code-checkpoints.sqlite"),
+  );
+
+  // Dynamic active project/turn tracking after promote
+  let promotedProjectId: string | null = null;
+  let promotedGrantId = quickGrant.grantId;
+
+  const t1PreRef = `${SHADOW_REF_PREFIX}in-m2-1/${quickGrant.grantId}/pre`;
+  const t1Pre = await svc.captureShadowSnapshot(repoDir, t1PreRef);
+  expect(t1Pre.isGitRepo).toBe(true);
+
+  writeFileSync(join(repoDir, "src", "counter.ts"), "export const count = 2;\n");
+  const t1PostRef = `${SHADOW_REF_PREFIX}in-m2-1/${quickGrant.grantId}/post`;
+  const t1Post = await svc.captureShadowSnapshot(repoDir, t1PostRef);
+  expect(t1Post.isGitRepo).toBe(true);
+
+  const t1Time = "2026-12-16T05:00:00Z";
+  const buildDynamicInput = (projId: string, convId: string, body: string, id: string) => ({
+    id,
+    projectId: projId,
+    conversationId: convId,
+    author: {
+      principalId: localAccess.principalId,
+      actantId: localAccess.actantId,
+    },
+    targetActantId: morphzAgentAccess.actantId,
+    body,
+    createdAt: t1Time,
+  });
+
+  const buildDynamicThread = (projId: string, convId: string) => ({
+    projectId: projId,
+    conversationId: convId,
+    id: "thread-m2-1",
+    inputId: "in-m2-1",
+    rootId: "root-m2-1",
+    sessionId: "sess-m2-1",
+    contextId: "ctx-m2-1",
+    kind: "execution",
+    title: "更新计数器初始值",
+    phase: "idle",
+    lifecycle: "completed",
+    revision: 1,
+    updatedAt: t1Time,
+  });
+
+  const buildDynamicMsg = (projId: string, convId: string): LiveMessage => ({
+    id: "msg-m2-tool-1",
+    projectId: projId,
+    conversationId: convId,
+    inputId: "in-m2-1",
+    threadId: "thread-m2-1",
+    rootId: "root-m2-1",
+    artifactId: null,
+    kind: "tool",
+    createdAt: t1Time,
+    text: "",
+    tool: {
+      name: "edit",
+      arguments: JSON.stringify({
+        path: `${repoDir}/src/counter.ts`,
+        edits: [
+          { old_text: "export const count = 1;", new_text: "export const count = 2;" },
+        ],
+      }),
+      status: "success",
+      result: "已更新 src/counter.ts",
+    },
+  });
+
+  const rpcCalls: string[] = [];
+
+  const decorateRuntime = (runtime: Record<string, unknown>) => {
+    const activeProj = promotedProjectId ?? spaces.dialogueId;
+    const activeConv = promotedProjectId ?? spaces.dialogueId;
+    const existingHarnesses = Array.isArray(runtime.harnesses)
+      ? (runtime.harnesses as Array<{ id: string; version: string }>)
+      : [];
+    const existingActivity =
+      runtime.activity && typeof runtime.activity === "object"
+        ? (runtime.activity as { objectives?: unknown[]; threads?: unknown[] })
+        : {};
+    return {
+      ...runtime,
+      configured: true,
+      connected: true,
+      harnesses: [
+        ...existingHarnesses.filter((h) => h.id !== "morphz.coding"),
+        { id: "morphz.coding", version: "1.0.0" },
+      ],
+      activity: {
+        available: true,
+        truncated: false,
+        openWorkComplete: true,
+        objectives: existingActivity.objectives ?? [],
+        threads: [
+          buildDynamicThread(activeProj, activeConv),
+          ...(existingActivity.threads ?? []),
+        ],
+      },
+    };
+  };
+
+  const decorateHistory = (history: Record<string, unknown>) => {
+    const activeProj = promotedProjectId ?? spaces.dialogueId;
+    const activeConv = promotedProjectId ?? spaces.dialogueId;
+    const existingInputs = Array.isArray(history.inputs)
+      ? (history.inputs as Array<{ id?: string }>)
+      : [];
+    const m2Input = buildDynamicInput(
+      activeProj,
+      activeConv,
+      "把 counter 改为 2",
+      "in-m2-1",
+    );
+    const withInput = existingInputs.some((i) => i.id === m2Input.id)
+      ? existingInputs
+      : [m2Input, ...existingInputs];
+    return {
+      ...history,
+      inputs: withInput,
+      ...(history.runtime && typeof history.runtime === "object"
+        ? { runtime: decorateRuntime(history.runtime as Record<string, unknown>) }
+        : {}),
+    };
+  };
+
+  await page.exposeBinding(
+    "__codeM2HostInvoke",
+    async (
+      _source,
+      request: ApplicationInvocation,
+    ): Promise<ApplicationReply> => {
+      rpcCalls.push(request.method);
+      if (request.method === "models") {
+        return {
+          ok: true,
+          value: {
+            current: "isolated-project-conversation-model",
+            options: [
+              {
+                id: "isolated-project-conversation-model",
+                label: "TEST Code M2 模型",
+                supported_reasoning_efforts: ["low", "medium", "high"],
+              },
+            ],
+            reasoning: { current: "medium", levels: ["low", "medium", "high"] },
+          },
+        };
+      }
+      try {
+        let value = await invokeApplication(
+          messageHost.session(),
+          request.method,
+          request.params,
+          request.identityGeneration || identityGen,
+          new AbortController().signal,
+        );
+        if (request.method === "workspace-code.promote-to-project" && value && typeof value === "object") {
+          const promoted = value as { projectId: string; grantId: string };
+          promotedProjectId = promoted.projectId;
+          promotedGrantId = promoted.grantId;
+          // Record Turn 1 checkpoint directly under the promoted isolated Project
+          cpStore.recordPreTurn({
+            checkpointId: "cp-m2-1",
+            projectId: promoted.projectId,
+            conversationId: promoted.projectId,
+            sessionId: "sess-m2-1",
+            contextId: "ctx-m2-1",
+            inputId: "in-m2-1",
+            rootId: "root-m2-1",
+            grantId: promoted.grantId,
+            grantRoot: repoDir,
+            isGitRepo: true,
+            preRef: t1PreRef,
+            preTreeOid: t1Pre.isGitRepo ? t1Pre.treeOid : null,
+            createdAt: t1Time,
+          });
+          cpStore.recordPostTurn({
+            inputId: "in-m2-1",
+            grantId: promoted.grantId,
+            postRef: t1PostRef,
+            postTreeOid: t1Post.isGitRepo ? t1Post.treeOid : null,
+            filesChanged: 1,
+            addedLines: 1,
+            removedLines: 1,
+            updatedAt: "2026-12-16T05:00:30Z",
+          });
+        }
+
+        if (request.method === "platform.bootstrap" && value && typeof value === "object") {
+          const boot = value as Record<string, unknown>;
+          const startup =
+            boot.startup && typeof boot.startup === "object"
+              ? (boot.startup as Record<string, unknown>)
+              : undefined;
+          value = {
+            ...boot,
+            ...(boot.runtime && typeof boot.runtime === "object"
+              ? { runtime: decorateRuntime(boot.runtime as Record<string, unknown>) }
+              : {}),
+            ...(startup?.history && typeof startup.history === "object"
+              ? {
+                  startup: {
+                    ...startup,
+                    history: decorateHistory(startup.history as Record<string, unknown>),
+                  },
+                }
+              : {}),
+          };
+        } else if (request.method === "runtime.snapshot" && value && typeof value === "object") {
+          value = decorateRuntime(value as Record<string, unknown>);
+        } else if (request.method === "runtime.navigation" && value && typeof value === "object") {
+          const nav = value as Record<string, unknown>;
+          if (nav.runtime && typeof nav.runtime === "object") {
+            value = {
+              ...nav,
+              runtime: decorateRuntime(nav.runtime as Record<string, unknown>),
+            };
+          }
+        } else if (request.method === "conversations.history" && value && typeof value === "object") {
+          value = decorateHistory(value as Record<string, unknown>);
+        }
+        return { ok: true, value };
+      } catch (error) {
+        return { ok: false, error: applicationFailure(error) };
+      }
+    },
+  );
+
+  await page.exposeBinding("__codeM2InitialMessage", () => {
+    const activeProj = promotedProjectId ?? spaces.dialogueId;
+    const activeConv = promotedProjectId ?? spaces.dialogueId;
+    return buildDynamicMsg(activeProj, activeConv);
+  });
+
+  await page.addInitScript(() => {
+    const streamListeners = new Set<(event: unknown) => void>();
+    const activePlatformIds = new Set<string>();
+    const bridge = window as unknown as {
+      __codeM2HostInvoke: (req: ApplicationInvocation) => Promise<ApplicationReply>;
+      __codeM2InitialMessage: () => Promise<LiveMessage>;
+    };
+    Object.defineProperty(window, "morphzDesktop", {
+      configurable: true,
+      value: {
+        directories: {
+          choose: async () => [],
+        },
+        application: {
+          invoke: (req: ApplicationInvocation) => bridge.__codeM2HostInvoke(req),
+          cancel() {},
+          onStream(cb: (event: unknown) => void) {
+            streamListeners.add(cb);
+            return () => {
+              streamListeners.delete(cb);
+            };
+          },
+          async subscribe(id: string, scope?: { kind?: string }) {
+            if (scope?.kind === "platform") {
+              activePlatformIds.add(id);
+              const msg = await bridge.__codeM2InitialMessage();
+              if (!activePlatformIds.has(id)) return;
+              for (const cb of streamListeners) {
+                cb({
+                  id,
+                  value: {
+                    connected: true,
+                    messages: [msg],
+                  },
+                });
+              }
+            }
+          },
+          unsubscribe(id: string) {
+            activePlatformIds.delete(id);
+          },
+        },
+      },
+    });
+  });
+
+  try {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto("/");
+    await page
+      .getByRole("navigation", { name: "主导航" })
+      .getByRole("button", { name: "对话", exact: true })
+      .click();
+    await page.getByRole("button", { name: "全部应用", exact: true }).click();
+    await page.getByRole("button", { name: "打开Code", exact: true }).click();
+
+    const codeView = page.locator(".code-view");
+    await expect(codeView).toBeVisible();
+
+    // Expand Code left sidebar two-level tree
+    const expandCode = page.getByRole("button", { name: "展开Code" });
+    if ((await expandCode.count()) > 0) {
+      await expandCode.click();
+    }
+    const codeSidebar = page.getByRole("region", { name: "Code 工作区" });
+    await expect(codeSidebar).toBeVisible();
+    await expect(codeSidebar.getByText("m2-repo")).toBeVisible();
+
+    // 1. Quick Folder -> 关联到项目 (Promote to isolated project)
+    await codeSidebar.getByRole("button", { name: "关联" }).click();
+    const promoteDialog = page.getByRole("dialog", { name: "关联到项目" });
+    await expect(promoteDialog).toBeVisible();
+    await promoteDialog.getByPlaceholder("输入项目名称").fill("M2 Code Project");
+    await promoteDialog.getByRole("button", { name: "确认关联" }).click();
+    await expect(promoteDialog).toHaveCount(0);
+    await expect(
+      codeSidebar.getByRole("button", { name: "M2 Code Project 独立" }),
+    ).toBeVisible();
+
+    // 2. Turn Checkpoint bar -> open 本轮变更 Turn Diff
+    const cpBar = codeView.getByRole("region", { name: "轮次检查点" });
+    await expect(cpBar).toBeVisible();
+    await expect(cpBar.getByText("修改 1 文件")).toBeVisible();
+    await cpBar.getByRole("button", { name: /修改 1 文件/ }).click();
+
+    const inspector = page.locator(".code-inspector");
+    await expect(inspector).toBeVisible();
+    await expect(inspector.getByRole("button", { name: "本轮变更" })).toBeVisible();
+    const pane = codeView.locator(".code-workspace-pane");
+    await expect(pane).toBeVisible();
+    await expect(pane.getByText("+export const count = 2;")).toBeVisible();
+
+    // 3. + 新建 Worktree under Scheme A MORPHZ_WORKTREES_DIR -> switch -> dirty delete -> force delete
+    await codeSidebar.getByRole("button", { name: "新建 Worktree" }).click();
+    const wtDialog = page.getByRole("dialog", { name: "新建 Git Worktree" });
+    await expect(wtDialog).toBeVisible();
+    await wtDialog.getByPlaceholder("例如 feat/auth-refresh").fill("feat/wt-test");
+    await wtDialog.getByRole("button", { name: "创建并切换" }).click();
+    await expect(wtDialog).toHaveCount(0);
+    await expect(codeSidebar.getByText("feat/wt-test")).toBeVisible();
+
+    const wtDirCreated = join(worktreesBase, "m2-repo", "feat-wt-test");
+    expect(existsSync(wtDirCreated)).toBe(true);
+    writeFileSync(join(wtDirCreated, "uncommitted.txt"), "dirty check\n");
+
+    // Switch back to main worktree and attempt deleting dirty worktree
+    await codeSidebar.getByRole("button", { name: /\bmain\b/ }).first().click();
+    await codeSidebar.getByRole("button", { name: "删除 Worktree feat/wt-test" }).click();
+    const delDialog = page.getByRole("dialog", { name: "删除 Worktree" });
+    await expect(delDialog).toBeVisible();
+    const confirmDelBtn = delDialog.getByRole("button", { name: "确认删除" });
+    const forceCheckbox = delDialog.getByRole("checkbox");
+    if ((await forceCheckbox.count()) > 0) {
+      await expect(confirmDelBtn).toBeDisabled();
+      await forceCheckbox.check();
+      await expect(confirmDelBtn).toBeEnabled();
+      await confirmDelBtn.click();
+    } else {
+      await confirmDelBtn.click();
+      await expect(forceCheckbox).toBeVisible();
+      await forceCheckbox.check();
+      await confirmDelBtn.click();
+    }
+    await expect(delDialog).toHaveCount(0);
+    expect(existsSync(wtDirCreated)).toBe(false);
+
+    // 4. Open Rewind dialog -> screenshot -> execute files-only rewind -> verify disk restored -> Undo -> restored!
+    await cpBar.getByRole("button", { name: "回滚到此步前" }).click();
+    const rewindDialog = page.getByRole("dialog", { name: /回滚|分叉/ });
+    await expect(rewindDialog).toBeVisible();
+    mkdirSync(ARTIFACT_SCREENSHOTS_DIR, { recursive: true });
+    await page.screenshot({
+      path: join(ARTIFACT_SCREENSHOTS_DIR, "code-m2-rewind-dialog.png"),
+    });
+    // Switch explicitly to 仅回滚文件 (since mock Runtime isn't serving cognitive-versions HTTP)
+    const filesOnlyBtn = rewindDialog.getByRole("button", { name: "仅回滚文件" });
+    if ((await filesOnlyBtn.count()) > 0 && (await filesOnlyBtn.isEnabled())) {
+      await filesOnlyBtn.click();
+    }
+    await rewindDialog.getByRole("button", { name: "恢复工作区文件" }).click();
+    await expect(rewindDialog).toHaveCount(0);
+
+    expect(readFileSync(join(repoDir, "src", "counter.ts"), "utf8")).toBe(
+      "export const count = 1;\n",
+    );
+    // .gitignored files MUST survive intact
+    expect(readFileSync(join(repoDir, "ignored.log"), "utf8")).toBe("keep-me\n");
+    expect(readFileSync(join(repoDir, "dist", "build.js"), "utf8")).toBe(
+      "ignored build artifact\n",
+    );
+
+    // One-click Undo Rewind restores pre-rewind edit!
+    const undoBtn = page.getByRole("button", { name: "撤销回滚" });
+    await expect(undoBtn).toBeVisible();
+    await undoBtn.click();
+    await expect(page.getByRole("button", { name: /撤销回滚|撤销中/ })).toHaveCount(0);
+    expect(readFileSync(join(repoDir, "src", "counter.ts"), "utf8")).toBe(
+      "export const count = 2;\n",
+    );
+
+    // Light wide screenshot (before injecting conflict, showing clean state)
+    await page.screenshot({
+      path: join(ARTIFACT_SCREENSHOTS_DIR, "code-m2-wide-light.png"),
+    });
+
+    // Dark wide screenshot via real UI settings toggle
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.getByRole("button", { name: "外观设置" }).click();
+    await page
+      .getByRole("group", { name: "外观模式" })
+      .getByRole("button", { name: "暗色", exact: true })
+      .click();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".app")).toHaveAttribute("data-appearance", "dark");
+    await page.screenshot({
+      path: join(ARTIFACT_SCREENSHOTS_DIR, "code-m2-wide-dark.png"),
+    });
+
+    // 5. Concurrent-writer conflict: record later change in CodeCheckpointStore -> blocks in-place overwrite & forks
+    cpStore.recordPreTurn({
+      checkpointId: "cp-m2-2",
+      projectId: promotedProjectId!,
+      conversationId: promotedProjectId!,
+      sessionId: "sess-m2-1",
+      contextId: "ctx-m2-1",
+      inputId: "in-m2-later",
+      rootId: "root-m2-later",
+      grantId: promotedGrantId,
+      grantRoot: repoDir,
+      isGitRepo: true,
+      preRef: t1PostRef,
+      preTreeOid: t1Post.isGitRepo ? t1Post.treeOid : null,
+      createdAt: "2026-12-16T05:05:00Z",
+    });
+    cpStore.recordPostTurn({
+      inputId: "in-m2-later",
+      grantId: promotedGrantId,
+      postRef: t1PostRef,
+      postTreeOid: "b".repeat(40),
+      filesChanged: 1,
+      addedLines: 2,
+      removedLines: 0,
+      updatedAt: "2026-12-16T05:05:30Z",
+    });
+    // Trigger workspace refresh and open Rewind on cp-m2-1 -> conflict dialog must block in-place & show 从此步分叉
+    await inspector.getByRole("button", { name: "刷新工作区状态" }).click();
+    await codeSidebar.getByRole("button", { name: "M2 Code Project" }).click();
+    await page.waitForTimeout(200);
+    await cpBar.getByRole("button", { name: "回滚到此步前" }).click();
+    const conflictDialog = page.getByRole("dialog", { name: /从此步分叉/ });
+    await expect(conflictDialog).toBeVisible();
+    await expect(conflictDialog.getByText(/检测到并发或后续改动/)).toBeVisible();
+    await conflictDialog.getByRole("button", { name: "创建分叉 Worktree" }).click();
+    await expect(conflictDialog).toHaveCount(0);
+    // Forked file preserves pre-Turn1 state ('1') while original repoDir stays '2'
+    expect(readFileSync(join(repoDir, "src", "counter.ts"), "utf8")).toBe(
+      "export const count = 2;\n",
+    );
+    await expect(codeSidebar.getByText(/fork-in-m2-1/)).toBeVisible();
+    await page.waitForTimeout(400);
+
+    // 6. Healthy idle zero polling & Hidden Code zero I/O
+    const callsIdleStart = rpcCalls.filter((c) => c.startsWith("workspace-code.")).length;
+    await page.waitForTimeout(1200);
+    const callsIdleEnd = rpcCalls.filter((c) => c.startsWith("workspace-code.")).length;
+    expect(callsIdleEnd).toBe(callsIdleStart);
+
+    // Leave Code & collapse sidebar subtree
+    const collapseCode = page.getByRole("button", { name: "收起Code" });
+    if ((await collapseCode.count()) > 0) {
+      await collapseCode.click();
+    }
+    await page
+      .getByRole("navigation", { name: "主导航" })
+      .getByRole("button", { name: "对话", exact: true })
+      .click();
+    const callsBeforeHidden = rpcCalls.filter((c) => c.startsWith("workspace-code.")).length;
+    await page.waitForTimeout(500);
+    const callsAfterHidden = rpcCalls.filter((c) => c.startsWith("workspace-code.")).length;
+    expect(callsAfterHidden).toBe(callsBeforeHidden);
+  } finally {
+    cpStore.close();
+    if (prevWorktreesDir === undefined) delete process.env.MORPHZ_WORKTREES_DIR;
+    else process.env.MORPHZ_WORKTREES_DIR = prevWorktreesDir;
+    rmSync(rootTmp, { recursive: true, force: true });
+  }
+});

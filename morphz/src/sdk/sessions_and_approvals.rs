@@ -1,6 +1,6 @@
 use super::errors::{
-    classify_message_attachment_stage_error, classify_session_approval_error, SdkError,
-    SdkErrorCode, SdkResult,
+    classify_cognitive_version_error, classify_message_attachment_stage_error,
+    classify_session_approval_error, SdkError, SdkErrorCode, SdkResult,
 };
 use super::types::{
     CreateMessageAttachmentStageCommand, RetryDialogueTurnCommand, SendMessageCommand,
@@ -554,5 +554,66 @@ impl MorphzSdk {
             inner: self.runtime.subscribe("*", capacity),
             session_id: session_id.to_string(),
         })
+    }
+
+    pub async fn list_cognitive_versions(
+        &self,
+        principal_id: &str,
+        session_id: &str,
+        before_created: Option<&str>,
+        before_event_id: Option<&str>,
+        limit: usize,
+    ) -> SdkResult<crate::runtime::CognitiveVersionPage> {
+        let before = match (before_created, before_event_id) {
+            (Some(c), Some(e)) => Some((c, e)),
+            (None, None) => None,
+            _ => {
+                return Err(SdkError::new(
+                    SdkErrorCode::InvalidArgument,
+                    "before_created and before_event_id must be paired",
+                ));
+            }
+        };
+        self.runtime
+            .session(session_id)
+            .list_cognitive_versions_as_principal(principal_id, before, limit)
+            .await
+            .map_err(classify_cognitive_version_error)
+    }
+
+    pub async fn inspect_cognitive_version(
+        &self,
+        principal_id: &str,
+        session_id: &str,
+        client_message_id: &str,
+        event_id: &str,
+    ) -> SdkResult<crate::runtime::CognitiveVersionSummary> {
+        self.runtime
+            .session(session_id)
+            .inspect_cognitive_version_as_principal(principal_id, client_message_id, event_id)
+            .await
+            .map_err(classify_cognitive_version_error)
+    }
+
+    pub async fn cognitive_rewind(
+        &self,
+        principal: &PrincipalAssertion,
+        session_id: &str,
+        client_message_id: &str,
+        event_id: &str,
+        command_id: &str,
+        options: crate::runtime::RewindOptions,
+    ) -> SdkResult<crate::runtime::CognitiveRewindReceipt> {
+        self.runtime
+            .session(session_id)
+            .cognitive_rewind_with_options_as_principal(
+                &principal.principal_id,
+                client_message_id,
+                event_id,
+                command_id,
+                options,
+            )
+            .await
+            .map_err(classify_cognitive_version_error)
     }
 }

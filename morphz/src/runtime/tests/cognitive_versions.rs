@@ -478,3 +478,187 @@ async fn sqlite_cognitive_versions_quota_and_pairing() -> Result<(), RuntimeErro
     assert!(off.cognitive_version_counts().is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn non_root_blank_context_captures_versions_and_rewinds_with_options() -> Result<(), RuntimeError>
+{
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let rt = build(dir, false, Some(true)).await?;
+    rt.start().await?;
+    let blank_ctx = "mw-context-non-root-code-m2";
+    rt.inner
+        .store
+        .ensure_context(crate::memory::NewCognitiveContext {
+            id: blank_ctx.to_string(),
+            agent_id: rt.identity().agent_id.clone(),
+            title: "Code Blank Context".to_string(),
+        })
+        .await?;
+    let s = rt
+        .ensure_session(NewSession {
+            id: "code-blank-sess".to_string(),
+            agent_id: rt.identity().agent_id.clone(),
+            context_id: blank_ctx.to_string(),
+            title: "Code Blank".to_string(),
+            parent_session_id: None,
+            mount_kind: SessionMountKind::NewBlankContext,
+        })
+        .await?;
+    rt.inner
+        .store
+        .update_session(
+            s.id(),
+            crate::memory::SessionUpdate {
+                default_target_id: Some(Some("edge-code-target".to_string())),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let principal = rt.identity().principal_id.clone();
+
+    let first = s.send("turn 1 prompt", "User", Some("c-turn-1".into())).await?;
+    wait_point(&rt, 1).await?;
+    let _ = rt
+        .wait_for_turn_reply(s.id(), &first.event_id, std::time::Duration::from_secs(8))
+        .await?;
+
+    let second = s
+        .send("turn 2 prompt", "User", Some("c-turn-2".into()))
+        .await?;
+    wait_point(&rt, 2).await?;
+    let _ = rt
+        .wait_for_turn_reply(s.id(), &second.event_id, std::time::Duration::from_secs(8))
+        .await?;
+
+    let page1 = s
+        .list_cognitive_versions_as_principal(&principal, None, 1)
+        .await?;
+    assert_eq!(page1.items.len(), 1);
+    let cursor = (
+        page1.next_before_created.as_deref().unwrap(),
+        page1.next_before_event_id.as_deref().unwrap(),
+    );
+    let page2 = s
+        .list_cognitive_versions_as_principal(&principal, Some(cursor), 1)
+        .await?;
+    assert_eq!(page2.items.len(), 1);
+    assert_ne!(page1.items[0].event_id, page2.items[0].event_id);
+
+    // Verify SQLite EXPLAIN QUERY PLAN uses index seek without table scan or temp B-tree
+    let ledger = sqlx::SqlitePool::connect(dir.join("version.db.versions.sqlite").to_str().unwrap()).await?;
+    let plan_rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+        "EXPLAIN QUERY PLAN SELECT created,event_id,lease,manifest,checksum FROM mz_version_points WHERE session_id=?1 AND (created,event_id)<(?2,?3) ORDER BY created DESC,event_id DESC LIMIT 2",
+    )
+    .bind(s.id())
+    .bind(cursor.0)
+    .bind(cursor.1)
+    .fetch_all(&ledger)
+    .await?;
+    let plan_detail = plan_rows
+        .iter()
+        .map(|row| row.3.as_str())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(
+        plan_detail.contains("SEARCH mz_version_points"),
+        "expected index SEARCH, got: {plan_detail}"
+    );
+    assert!(
+        !plan_detail.contains("SCAN") && !plan_detail.contains("TEMP B-TREE"),
+        "unexpected full scan or temp sort in plan: {plan_detail}"
+    );
+    ledger.close().await;
+
+    let inspected = s
+        .inspect_cognitive_version_as_principal(&principal, "c-turn-2", &second.event_id)
+        .await?;
+    assert!(inspected.available, "expected version point to be available");
+
+    // Inject an external attachment message before turn 2 so summarize_external_material=false fails closed
+    // while summarize_external_material=true succeeds and produces a safe plain-text summary.
+    let ext_msg_id = "ext-msg-1";
+    let mut ext_payload = serde_json::Map::new();
+    ext_payload.insert("session_id".into(), serde_json::json!(s.id()));
+    ext_payload.insert("context_id".into(), serde_json::json!(blank_ctx));
+    ext_payload.insert("principal_id".into(), serde_json::json!(principal));
+    ext_payload.insert("client_message_id".into(), serde_json::json!("ext-client-1"));
+    ext_payload.insert("text".into(), serde_json::json!("Check attached screenshot"));
+    ext_payload.insert(
+        "attachments".into(),
+        serde_json::json!([{"asset_id": "deadbeef", "name": "shot.png"}]),
+    );
+    let mut ext_event = crate::event::Event::new(
+        ext_msg_id.to_string(),
+        "User-API".to_string(),
+        crate::event::TYPE_USER_MESSAGE.to_string(),
+        "chat/user_message".to_string(),
+        ext_payload.into_iter().collect(),
+    );
+    ext_event.timestamp = chrono::Utc::now();
+    rt.inner.store.append(ext_event).await?;
+
+    let third = s
+        .send("turn 3 prompt", "User", Some("c-turn-3".into()))
+        .await?;
+    wait_point(&rt, 3).await?;
+
+    assert!(s
+        .cognitive_rewind_with_options_as_principal(
+            &principal,
+            "c-turn-3",
+            &third.event_id,
+            "cmd-fail-closed",
+            crate::runtime::RewindOptions::default(),
+        )
+        .await
+        .is_err());
+
+    let receipt = s
+        .cognitive_rewind_with_options_as_principal(
+            &principal,
+            "c-turn-3",
+            &third.event_id,
+            "cmd-summarize-ok",
+            crate::runtime::RewindOptions {
+                title: Some("Code Fork".to_string()),
+                summarize_external_material: true,
+            },
+        )
+        .await?;
+    assert!(!receipt.duplicate);
+
+    let rewound_session = rt.get_session(&receipt.session_id).await?.unwrap();
+    assert_eq!(rewound_session.title, "Code Fork");
+    assert_eq!(
+        rewound_session.default_target_id.as_deref(),
+        Some("edge-code-target")
+    );
+
+    let timeline = rt
+        .query_session_timeline(&receipt.session_id, None, 32)
+        .await?;
+    assert!(
+        !timeline.is_empty(),
+        "rewound session timeline must project historical observations"
+    );
+    assert!(
+        timeline.iter().any(|item| {
+            item.display_kind == "input"
+                && item
+                    .event
+                    .payload
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|text| {
+                        text.contains("[历史外部附件/引用已省略，请以当前工作区状态为准]")
+                    })
+        }),
+        "expected summarized external attachment in timeline, got: {timeline:#?}"
+    );
+    assert!(
+        timeline.iter().any(|item| item.display_kind == "reply"),
+        "expected projected assistant reply in timeline"
+    );
+    Ok(())
+}

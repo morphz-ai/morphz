@@ -317,6 +317,14 @@ export const applicationMethods = [
   "workspace-code.git-status",
   "workspace-code.git-diff",
   "workspace-code.list-worktrees",
+  "workspace-code.list-workspaces",
+  "workspace-code.promote-to-project",
+  "workspace-code.create-worktree",
+  "workspace-code.remove-worktree",
+  "workspace-code.list-turn-checkpoints",
+  "workspace-code.turn-diff-files",
+  "workspace-code.rewind-turn",
+  "workspace-code.undo-rewind",
 ] as const;
 export type ApplicationMethod = (typeof applicationMethods)[number];
 export type ApplicationFailure = {

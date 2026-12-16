@@ -5294,6 +5294,55 @@ function WorkspaceApp({
     );
   }, [launchDockApplication]);
 
+  const openCodeInProject = useCallback(
+    async (targetProjectId: string, targetConversationId?: string) => {
+      try {
+        const existing = state?.applicationInstances.find(
+          (i) =>
+            i.status === "open" &&
+            i.workspaceId === targetProjectId &&
+            i.applicationId === codeAppManifest.id &&
+            i.applicationVersion === codeAppManifest.version,
+        );
+        const instanceId =
+          existing?.id ??
+          (
+            await client.execute({
+              type: "launch-application",
+              workspaceId: targetProjectId,
+              applicationId: codeAppManifest.id,
+              applicationVersion: codeAppManifest.version,
+            })
+          ).entityId;
+        prefer({
+          view: "projects",
+          projectId: targetProjectId,
+          projectOpen: true,
+          artifactId: null,
+          artifactRevision: null,
+          scriptLocation: null,
+          cognitiveLocation: null,
+          readerMode: false,
+          ...(targetConversationId
+            ? {
+                selectedConversations: {
+                  ...prefs.selectedConversations,
+                  [targetProjectId]: targetConversationId,
+                },
+              }
+            : {}),
+          applications: {
+            ...prefs.applications,
+            [targetProjectId]: instanceId,
+          },
+        });
+      } catch (error) {
+        setNotice(error instanceof Error ? error.message : "Code 应用暂时无法打开。");
+      }
+    },
+    [client, prefs.applications, prefs.selectedConversations, state?.applicationInstances],
+  );
+
   const openTerminalApplication = useCallback(() => {
     void launchDockApplication(terminalAppManifest).catch((error) =>
       setNotice(error instanceof Error ? error.message : "终端应用暂时无法打开。"),
@@ -5316,6 +5365,17 @@ function WorkspaceApp({
     onNotice: setNotice,
     onOpenCodeApp: openCodeApplication,
     onOpenInspectorWorkspace: () => handleSelectAppContribution(CODE_INSPECTOR_PANEL_ID),
+    onSwitchWorkspace: (target) => {
+      setMobileNavOpen(false);
+      if (target.kind === "quick") {
+        openCodeApplication();
+        return;
+      }
+      return openCodeInProject(target.projectId, target.conversationId);
+    },
+    onDirectoriesChanged: () => {
+      setDirectoryState((prev) => ({ ...prev, ready: false }));
+    },
   });
 
   useEffect(() => {
@@ -6139,10 +6199,16 @@ function WorkspaceApp({
                       <CodeSidebarList
                         controller={codeWorkspace}
                         codeAppSelected={codeAppForeground}
+                        availableProjects={state.projects
+                          .filter(
+                            (p) =>
+                              spaceKind(p) === "project" &&
+                              projectStatus(p) === "active",
+                          )
+                          .map((p) => ({ id: p.id, title: p.title }))}
                         onSelectWorkspace={(grantId) => {
                           setMobileNavOpen(false);
                           codeWorkspace.selectGrant(grantId);
-                          openCodeApplication();
                         }}
                       />
                     );

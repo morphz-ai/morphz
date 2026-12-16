@@ -145,6 +145,9 @@ export class LocalFiles {
       this.saved = { version: 1, centerId, grants: [] };
     }
   }
+  get storagePath(): string {
+    return this.file;
+  }
   private save() {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     const temporary = this.file + "." + randomUUID();
@@ -446,6 +449,40 @@ export class LocalFiles {
       projectId: grant.projectId,
       ...(grant.conversationId ? { conversationId: grant.conversationId } : {}),
     };
+  }
+  allDirectoriesForPrincipal(access: AccessContext): WorkspaceDirectoryGrant[] {
+    const result: WorkspaceDirectoryGrant[] = [];
+    for (const g of this.saved.grants) {
+      if (
+        g.principalId !== access.principalId ||
+        g.access !== "read-write" ||
+        !g.directory
+      ) {
+        continue;
+      }
+      try {
+        const info = lstatSync(g.root);
+        if (
+          info.isSymbolicLink() ||
+          realpathSync(g.root) !== g.root ||
+          info.dev !== g.device ||
+          info.ino !== g.inode
+        ) {
+          continue;
+        }
+        result.push({
+          grantId: g.id,
+          root: g.root,
+          name: basename(g.root) || g.root,
+          scope: g.projectScope ? "project" : "conversation",
+          projectId: g.projectId,
+          ...(g.conversationId ? { conversationId: g.conversationId } : {}),
+        });
+      } catch {
+        // Skip deleted or inaccessible grants gracefully
+      }
+    }
+    return result;
   }
   private resolveFile(
     id: string,

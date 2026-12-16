@@ -161,5 +161,25 @@
 .code-file-editor{display:flex;flex-direction:column;gap:8px;height:100%}
 .code-file-textarea{font-family:var(--font-mono);font-size:var(--text-sm);min-height:360px}
 
+/* M2 左侧两级树、轮次检查点条与回滚弹窗 */
+.code-sidebar-group{display:flex;flex-direction:column;gap:2px}
+.code-sidebar-item-row{display:flex;align-items:center;gap:4px;min-width:0}
+.code-sidebar-worktrees{display:flex;flex-direction:column;gap:2px;margin-left:14px;padding-left:8px;border-left:1px solid var(--studio-hairline)}
+.code-sidebar-worktree-row{display:flex;align-items:center;gap:2px;min-width:0}
+.code-sidebar-worktree-btn{flex:1;min-width:0;justify-content:flex-start;gap:6px;text-align:left;color:var(--ink-secondary)}
+.code-sidebar-worktree-btn.is-selected{background:var(--nav-selected);color:var(--ink);font-weight:500;box-shadow:var(--nav-selected-outline)}
+.code-sidebar-new-wt{justify-content:flex-start;gap:6px;color:var(--ink-secondary)}
+
+.code-checkpoint-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:12px;padding:6px 10px;border:1px solid var(--studio-hairline);border-radius:var(--radius-control);background:var(--studio-surface-subtle)}
+.code-checkpoint-meta,.code-checkpoint-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.code-checkpoint-label{font-size:var(--text-xs);color:var(--studio-muted)}
+.code-rewind-summary-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.code-rewind-notice{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--studio-hairline);border-radius:var(--radius-control);background:var(--studio-surface-subtle);font-size:var(--text-sm);color:var(--studio-ink-secondary)}
+.code-rewind-notice strong{display:block;color:var(--studio-ink);margin-bottom:2px}
+.code-rewind-notice p{margin:0}
+.code-rewind-notice.is-warning{border-color:color-mix(in srgb,var(--studio-approval-ink) 45%,var(--studio-hairline));background:color-mix(in srgb,var(--studio-approval-ink) 10%,transparent)}
+.code-conflict-list{margin:6px 0 0;padding-left:16px;display:flex;flex-direction:column;gap:4px;font-size:var(--text-xs)}
+.code-conflict-list li{display:flex;align-items:center;justify-content:space-between;gap:8px}
+
 @container (max-width:510px){.code-list{padding-inline:10px}.code-payload{margin-left:4px;padding-left:8px}.code-status{max-width:72px}.code-step>summary{gap:5px;padding-inline:3px}.code-prompt{max-width:100%}}
 }

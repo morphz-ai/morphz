@@ -97,6 +97,7 @@ export function CodeWorkspacePane({
           grantId: controller.selectedGrantId,
           relativePath: target.path,
           mode: target.diffMode,
+          ...(target.checkpointId ? { checkpointId: target.checkpointId } : {}),
           signal: ac.signal,
         });
         if (!ac.signal.aborted) {
@@ -293,15 +294,27 @@ export function CodeWorkspacePane({
           {target.kind === "diff" ? (
             <>
               <div className="code-segmented-pair" role="group" aria-label="Diff 模式">
-                {(["uncommitted", "branch"] as WorkspaceGitDiffMode[]).map((mode) => (
+                {(
+                  target.checkpointId || controller.selectedCheckpointId
+                    ? (["turn", "uncommitted", "branch"] as WorkspaceGitDiffMode[])
+                    : (["uncommitted", "branch"] as WorkspaceGitDiffMode[])
+                ).map((mode) => (
                   <Button
                     key={mode}
                     variant={target.diffMode === mode ? "secondary" : "ghost"}
                     size="xs"
                     type="button"
-                    onClick={() => controller.openDiff(target.path, mode)}
+                    onClick={() =>
+                      controller.openDiff(
+                        target.path,
+                        mode,
+                        mode === "turn"
+                          ? (target.checkpointId ?? controller.selectedCheckpointId ?? undefined)
+                          : undefined,
+                      )
+                    }
                   >
-                    {mode === "uncommitted" ? "未提交" : "分支"}
+                    {mode === "turn" ? "本轮" : mode === "uncommitted" ? "未提交" : "分支"}
                   </Button>
                 ))}
               </div>
@@ -415,9 +428,11 @@ export function CodeWorkspacePane({
             <p className="code-pane-status">二进制文件不支持文本 Diff 预览。</p>
           ) : hunks.length === 0 ? (
             <p className="code-pane-status">
-              {target.diffMode === "branch"
-                ? "相对基准分支暂无差异（或尚未发现基准分支）。"
-                : "当前工作区该文件暂无未提交差异。"}
+              {target.diffMode === "turn"
+                ? "本轮未对该文件产生文本差异。"
+                : target.diffMode === "branch"
+                  ? "相对基准分支暂无差异（或尚未发现基准分支）。"
+                  : "当前工作区该文件暂无未提交差异。"}
             </p>
           ) : (
             <div className="code-diff-view">

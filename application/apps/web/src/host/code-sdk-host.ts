@@ -6,6 +6,14 @@ import {
   type AppInvalidationEvent,
   type AppInvalidationListener,
   type AppPrivateStore,
+  type CodeCreateWorktreeResult,
+  type CodePromoteToProjectResult,
+  type CodeRemoveWorktreeResult,
+  type CodeRewindTurnResult,
+  type CodeTurnCheckpointPage,
+  type CodeTurnDiffFilesPage,
+  type CodeUndoRewindResult,
+  type CodeWorkspaceList,
   type WorkspaceCodeCapability,
   type WorkspaceDirPage,
   type WorkspaceFileSlice,
@@ -175,7 +183,7 @@ export function createWorkspaceCodeCapability(options: {
         { signal },
       ) as Promise<WorkspaceGitStatus>;
     },
-    gitDiff({ grantId, relativePath, mode, baseBranch, maxBytes, signal }) {
+    gitDiff({ grantId, relativePath, mode, baseBranch, checkpointId, maxBytes, signal }) {
       return call(
         "workspace-code.git-diff",
         {
@@ -184,6 +192,7 @@ export function createWorkspaceCodeCapability(options: {
           relativePath,
           mode,
           ...(baseBranch !== undefined ? { baseBranch } : {}),
+          ...(checkpointId !== undefined ? { checkpointId } : {}),
           ...(maxBytes !== undefined ? { maxBytes } : {}),
         },
         { signal },
@@ -198,6 +207,111 @@ export function createWorkspaceCodeCapability(options: {
         },
         { signal },
       ) as Promise<WorkspaceWorktreeList>;
+    },
+    listWorkspaces(params) {
+      return call(
+        "workspace-code.list-workspaces",
+        undefined,
+        { signal: params?.signal },
+      ) as Promise<CodeWorkspaceList>;
+    },
+    promoteToProject({ grantId, mode, title, projectId, contextMode, signal }) {
+      return call(
+        "workspace-code.promote-to-project",
+        {
+          ...baseScope,
+          grantId,
+          mode,
+          ...(title !== undefined ? { title } : {}),
+          ...(projectId !== undefined ? { targetProjectId: projectId } : {}),
+          ...(contextMode !== undefined ? { contextMode } : {}),
+        },
+        { signal },
+      ) as Promise<CodePromoteToProjectResult>;
+    },
+    createWorktree({ grantId, branch, baseRef, destinationPath, fromCommitRef, signal }) {
+      return call(
+        "workspace-code.create-worktree",
+        {
+          ...baseScope,
+          grantId,
+          branch,
+          ...(baseRef !== undefined ? { baseRef } : {}),
+          ...(destinationPath !== undefined ? { destinationPath } : {}),
+          ...(fromCommitRef !== undefined ? { fromCommitRef } : {}),
+        },
+        { signal },
+      ) as Promise<CodeCreateWorktreeResult>;
+    },
+    removeWorktree({ grantId, worktreeId, force, signal }) {
+      return call(
+        "workspace-code.remove-worktree",
+        {
+          ...baseScope,
+          grantId,
+          worktreeId,
+          ...(force !== undefined ? { force } : {}),
+        },
+        { signal },
+      ) as Promise<CodeRemoveWorktreeResult>;
+    },
+    listTurnCheckpoints(params) {
+      return call(
+        "workspace-code.list-turn-checkpoints",
+        {
+          ...baseScope,
+          ...(params?.grantId !== undefined ? { grantId: params.grantId } : {}),
+          ...(params?.cursor !== undefined ? { cursor: params.cursor } : {}),
+          ...(params?.limit !== undefined ? { limit: params.limit } : {}),
+        },
+        { signal: params?.signal },
+      ) as Promise<CodeTurnCheckpointPage>;
+    },
+    turnDiffFiles({ grantId, checkpointId, cursor, limit, signal }) {
+      return call(
+        "workspace-code.turn-diff-files",
+        {
+          ...baseScope,
+          grantId,
+          checkpointId,
+          ...(cursor !== undefined ? { cursor } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        },
+        { signal },
+      ) as Promise<CodeTurnDiffFilesPage>;
+    },
+    rewindTurn({
+      grantId,
+      checkpointId,
+      mode,
+      commandId,
+      forkBranch,
+      forkDestinationPath,
+      signal,
+    }) {
+      return call(
+        "workspace-code.rewind-turn",
+        {
+          ...baseScope,
+          grantId,
+          checkpointId,
+          mode,
+          commandId,
+          ...(forkBranch !== undefined ? { forkBranch } : {}),
+          ...(forkDestinationPath !== undefined ? { forkDestinationPath } : {}),
+        },
+        { signal },
+      ) as Promise<CodeRewindTurnResult>;
+    },
+    undoRewind({ backupId, commandId, signal }) {
+      return call(
+        "workspace-code.undo-rewind",
+        {
+          backupId,
+          commandId,
+        },
+        { signal },
+      ) as Promise<CodeUndoRewindResult>;
     },
   };
 }

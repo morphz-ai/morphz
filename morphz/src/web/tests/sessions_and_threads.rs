@@ -4270,3 +4270,174 @@ async fn thread_inspection_records_http_accepts_numeric_limit_and_returns_jobs()
 
     server.shutdown(Duration::from_secs(1)).await;
 }
+
+#[tokio::test]
+async fn cognitive_version_http_routes_paginate_inspect_and_rewind_idempotently() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = AppConfig::default();
+    config.storage.cognitive_versions = Some(true);
+    let db_path = temp.path().join("cognitive_http.sqlite");
+    config.storage.sqlite.path = db_path.to_string_lossy().into_owned();
+    config.background_task.artifact_dir = temp
+        .path()
+        .join("artifacts")
+        .to_string_lossy()
+        .into_owned();
+    config.permissions.workspace_root = temp.path().to_string_lossy().into_owned();
+    let (_state, runtime) =
+        test_state_at_with_config_auth_and_secrets(&db_path, true, config, None, None).await;
+    runtime.start().await.unwrap();
+
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let addr = format!("127.0.0.1:{port}");
+    let base_url = format!("http://{addr}");
+    let server = Server::new(
+        runtime.clone(),
+        ServerDefaults {
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+        },
+    )
+    .with_identity(ServerIdentityConfig {
+        mode: ServerIdentityMode::TrustedGateway,
+        provider_id: "cog-http-test".into(),
+        service_token_env: "MORPHZ_COG_HTTP_TEST".into(),
+    });
+    server
+        .start_with_auth_tokens(
+            &addr,
+            Some("dash-secret-token".into()),
+            Some("gw-secret-token".into()),
+        )
+        .await
+        .unwrap();
+
+    let sess = runtime
+        .ensure_session(NewSession {
+            id: "http-cog-session".to_string(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "HTTP Cognitive Version".to_string(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let turn1 = sess
+        .send("http prompt one", "User", Some("http-c-1".into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while runtime.cognitive_version_counts().unwrap().0 < 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let _ = runtime
+        .wait_for_turn_reply(sess.id(), &turn1.event_id, Duration::from_secs(8))
+        .await
+        .unwrap();
+    let turn2 = sess
+        .send("http prompt two", "User", Some("http-c-2".into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while runtime.cognitive_version_counts().unwrap().0 < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // Unauthenticated fails closed
+    let unauth = client
+        .get(format!("{base_url}/api/sessions/{}/cognitive-versions", sess.id()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Mismatched principal header fails closed
+    let bad_principal = client
+        .get(format!("{base_url}/api/sessions/{}/cognitive-versions", sess.id()))
+        .bearer_auth("gw-secret-token")
+        .header("x-morphz-principal", "foreign-principal")
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        bad_principal.status() == StatusCode::FORBIDDEN
+            || bad_principal.status() == StatusCode::NOT_FOUND
+    );
+
+    // Paginated list
+    let list_res = client
+        .get(format!(
+            "{base_url}/api/sessions/{}/cognitive-versions?limit=1",
+            sess.id()
+        ))
+        .bearer_auth("dash-secret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list_res.status(), StatusCode::OK);
+    let page1: serde_json::Value = list_res.json().await.unwrap();
+    assert_eq!(page1["items"].as_array().unwrap().len(), 1);
+    assert!(page1["next_before_created"].is_string());
+    assert!(page1["next_before_event_id"].is_string());
+
+    // Point inspection
+    let inspect_res = client
+        .get(format!(
+            "{base_url}/api/sessions/{}/cognitive-versions/{}?client_message_id=http-c-2",
+            sess.id(), turn2.event_id
+        ))
+        .bearer_auth("dash-secret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(inspect_res.status(), StatusCode::OK);
+    let summary: serde_json::Value = inspect_res.json().await.unwrap();
+    assert_eq!(summary["available"], json!(true));
+    assert_eq!(summary["event_id"], json!(turn2.event_id));
+
+    // Rewind + idempotent replay
+    let body = json!({
+        "client_message_id": "http-c-2",
+        "event_id": turn2.event_id,
+        "command_id": "cmd-http-rewind-1",
+        "title": "HTTP Fork Title",
+        "summarize_external_material": true
+    });
+    let rw1 = client
+        .post(format!("{base_url}/api/sessions/{}/cognitive-rewind", sess.id()))
+        .bearer_auth("dash-secret-token")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rw1.status(), StatusCode::OK);
+    let r1: serde_json::Value = rw1.json().await.unwrap();
+    assert_eq!(r1["duplicate"], json!(false));
+
+    let rw2 = client
+        .post(format!("{base_url}/api/sessions/{}/cognitive-rewind", sess.id()))
+        .bearer_auth("dash-secret-token")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rw2.status(), StatusCode::OK);
+    let r2: serde_json::Value = rw2.json().await.unwrap();
+    assert_eq!(r2["duplicate"], json!(true));
+    assert_eq!(r2["session_id"], r1["session_id"]);
+    assert_eq!(r2["context_id"], r1["context_id"]);
+
+    server.shutdown(Duration::from_secs(1)).await;
+}

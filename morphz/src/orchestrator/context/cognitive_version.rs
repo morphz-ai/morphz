@@ -19,7 +19,7 @@ pub(crate) use snapshot::SnapshotTool;
 pub use snapshot::{CognitiveSnapshotRef, SnapshotCollection, SnapshotPage};
 mod schema;
 mod storage;
-pub use rewind::CognitiveRewindReceipt;
+pub use rewind::{CognitiveRewindReceipt, RewindOptions};
 
 // Private: public CognitiveVersion values and caller-supplied projections
 // must never serve as proof of a valid source.
@@ -117,6 +117,31 @@ pub struct CognitiveVersion {
     pub mind_hash: String,
     pub mind: MindState,
     pub inbox: BTreeMap<i64, String>,
+}
+
+/// Compact pre-input cognitive version metadata for bounded pagination & UI checks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CognitiveVersionSummary {
+    pub event_id: String,
+    pub client_message_id: String,
+    pub created_at: String,
+    pub mind_revision: u64,
+    pub live_count: usize,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+}
+
+/// Keyset-paginated cognitive version metadata page for a single Session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CognitiveVersionPage {
+    pub items: Vec<CognitiveVersionSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_before_created: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_before_event_id: Option<String>,
+    pub window_days: u32,
+    pub window_points: usize,
 }
 
 macro_rules! backend {
@@ -250,6 +275,43 @@ impl Versions {
             generation: "morphz-v1",
         };
         Ok(self.read_point(&r, false).await?.version)
+    }
+    pub(crate) async fn list_points(
+        &self,
+        session: &str,
+        principal: &str,
+        before: Option<(&str, &str)>,
+        limit: usize,
+    ) -> ResultOf<CognitiveVersionPage> {
+        let now = Utc::now();
+        match &self.reader {
+            Reader::Sqlite { ledger, .. } => {
+                sqlite::list_from(ledger, session, principal, before, limit, now).await
+            }
+            Reader::Pg { ledger, .. } => {
+                pg::list_from(ledger, session, principal, before, limit, now).await
+            }
+        }
+    }
+    pub(crate) async fn inspect_point(
+        &self,
+        session: &str,
+        principal: &str,
+        client: &str,
+        event: &str,
+    ) -> ResultOf<CognitiveVersionSummary> {
+        let r = Request {
+            session,
+            principal,
+            client,
+            event,
+            generation: "morphz-v1",
+        };
+        let now = Utc::now();
+        match &self.reader {
+            Reader::Sqlite { ledger, .. } => sqlite::inspect_from(ledger, &r, now).await,
+            Reader::Pg { ledger, .. } => pg::inspect_from(ledger, &r, now).await,
+        }
     }
     async fn read_point(&self, r: &Request<'_>, materialize: bool) -> ResultOf<Verified> {
         match &self.reader {

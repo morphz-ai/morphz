@@ -40,6 +40,7 @@ import {
 import type { MonitorLiveEvent } from "../../core/src/monitor.js";
 import type { MonitorEventsScope } from "../../core/src/workspace-changes.js";
 import { createHash, randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 import {
   browserApplication,
   monitorApplication,
@@ -93,14 +94,35 @@ import type { LocalRuntimeConnection } from "./runtime-connection.js";
 import { disconnectedRuntime, type ConversationRuntime } from "../../../packages/core/src/conversation.js";
 import { conversationSearchRequestSchema } from "../../../packages/core/src/conversation-search.js";
 import {
+  BACKUP_REF_PREFIX,
   WorkspaceCodeService,
+  createWorktreeRequestSchema,
   gitDiffRequestSchema,
   gitStatusRequestSchema,
   listDirRequestSchema,
+  listTurnCheckpointsRequestSchema,
   listWorktreesRequestSchema,
+  promoteToProjectRequestSchema,
   readFileRequestSchema,
+  removeWorktreeRequestSchema,
+  rewindTurnRequestSchema,
+  turnDiffFilesRequestSchema,
+  undoRewindRequestSchema,
   writeFileRequestSchema,
 } from "./workspace-code-service.js";
+import { CodeCheckpointStore } from "./code-checkpoint-store.js";
+import type {
+  CodeCreateWorktreeResult,
+  CodePromoteToProjectResult,
+  CodeRemoveWorktreeResult,
+  CodeRewindTurnResult,
+  CodeConflictingThread,
+  CodeTurnCheckpoint,
+  CodeTurnCheckpointPage,
+  CodeUndoRewindResult,
+  CodeWorkspaceEntry,
+  CodeWorkspaceList,
+} from "../../cognitive-app-sdk/src/in-process.js";
 import {
   executionScopeSchema,
   executionReadScopeSchema,
@@ -296,6 +318,7 @@ export type ApplicationOptions = {
   browser?: BrowserBroker;
   speech?: SpeechProvider;
   localFiles?: LocalFiles;
+  codeCheckpoints?: CodeCheckpointStore;
   connectionSetup?: LocalRuntimeConnection;
   allowCloudOwnerModelSettings?: boolean;
   /** Hosted workspace opt-in; plain Web and embedded Desktop keep their
@@ -873,6 +896,8 @@ export type SessionAuthContext = {
 /** Plain application logic. No listener, URL router, Electron or transport state. */
 export class Application {
   readonly speechStreams: SpeechStreams;
+  readonly workspaceCodeService = new WorkspaceCodeService();
+  readonly codeCheckpoints: CodeCheckpointStore;
   private composerPreferenceObservers = new Map<string, Set<() => void>>();
   observeComposerPreferences(principal: string, observer: () => void) {
     const existing = this.composerPreferenceObservers.get(principal);
@@ -904,6 +929,17 @@ export class Application {
         "多人工作空间需要 trusted_gateway Runtime 连接，不能使用单用户管理令牌。",
       );
     this.speechStreams = new SpeechStreams(options.speech);
+    this.codeCheckpoints =
+      options.codeCheckpoints ??
+      new CodeCheckpointStore(
+        options.localFiles
+          ? join(dirname(options.localFiles.storagePath), "code-checkpoints.sqlite")
+          : ":memory:",
+      );
+    options.runtime?.attachCodeCheckpoints?.(
+      this.codeCheckpoints,
+      this.workspaceCodeService,
+    );
   }
   authenticateApiToken(plaintext: string) {
     return this.options.platformWork?.authenticateApiToken?.(plaintext) ?? null;
@@ -4520,7 +4556,42 @@ export class ApplicationSession {
       this.access,
     );
   }
-  private readonly workspaceCodeService = new WorkspaceCodeService();
+  private get workspaceCodeService() {
+    return this.application.workspaceCodeService;
+  }
+  private get codeCheckpoints() {
+    return this.application.codeCheckpoints;
+  }
+  private assertForegroundHuman() {
+    this.active();
+    if (
+      this.authContext?.collaborator ||
+      this.authContext?.authMode === "bearer"
+    ) {
+      throw new DomainError(
+        "forbidden",
+        "仅本机前台人类成员可执行该工作区或认知回滚操作。",
+      );
+    }
+  }
+  private async revokeGrantInScope(
+    grantId: string,
+    projectId: string,
+    files: LocalFiles,
+  ) {
+    if (this.options.runtime) {
+      await this.options.runtime.removeDirectorySelection(
+        grantId,
+        this.access,
+        () => {
+          this.active();
+          files.revoke(grantId, projectId, this.access, true);
+        },
+      );
+    } else {
+      files.revoke(grantId, projectId, this.access, true);
+    }
+  }
   private async resolveWorkspaceCodeGrant(request: {
     projectId: string;
     conversationId?: string;
@@ -4587,6 +4658,29 @@ export class ApplicationSession {
   async workspaceCodeGitDiff(raw: unknown) {
     const request = gitDiffRequestSchema.parse(raw);
     const grant = await this.resolveWorkspaceCodeGrant(request);
+    if (request.mode === "turn") {
+      if (!request.checkpointId) {
+        throw new DomainError("invalid", "查看本轮 Diff 需要提供检查点标识。");
+      }
+      const checkpoint = this.codeCheckpoints.getById(request.checkpointId);
+      if (
+        !checkpoint ||
+        checkpoint.projectId !== request.projectId ||
+        checkpoint.grantId !== request.grantId
+      ) {
+        throw new DomainError("not_found", "未找到对应的轮次检查点。");
+      }
+      if (!checkpoint.isGitRepo || !checkpoint.preRef || !checkpoint.postRef) {
+        throw new DomainError("invalid", "该轮次没有可用的文件快照 Diff。");
+      }
+      return this.workspaceCodeService.diffSnapshots(grant, {
+        checkpointId: checkpoint.checkpointId,
+        preRef: checkpoint.preRef,
+        postRef: checkpoint.postRef,
+        relativePath: request.relativePath,
+        maxBytes: request.maxBytes,
+      });
+    }
     return this.workspaceCodeService.gitDiff(grant, {
       relativePath: request.relativePath,
       mode: request.mode,
@@ -4597,7 +4691,665 @@ export class ApplicationSession {
   async workspaceCodeListWorktrees(raw: unknown) {
     const request = listWorktreesRequestSchema.parse(raw);
     const grant = await this.resolveWorkspaceCodeGrant(request);
-    return this.workspaceCodeService.listWorktrees(grant);
+    const authorizedGrants = this.options.localFiles!.allDirectoriesForPrincipal(
+      this.access,
+    );
+    return this.workspaceCodeService.listWorktrees(grant, authorizedGrants);
+  }
+  async workspaceCodeListWorkspaces(): Promise<CodeWorkspaceList> {
+    this.active();
+    const files = this.options.localFiles;
+    if (!files) return { workspaces: [] };
+    const [spaces, projects] = await Promise.all([
+      this.work((service, actor) => service.ensurePersonalSpaces(actor)),
+      this.work((service, actor) => service.listProjects(actor, { limit: 64 })),
+    ]);
+    this.active();
+    this.options.runtime?.syncProjectContextModes(
+      projects.map((item) => [item.id, item.contextMode ?? "shared"] as const),
+    );
+    const allGrants = files.allDirectoriesForPrincipal(this.access);
+    const byProject = new Map<string, typeof allGrants>();
+    for (const grant of allGrants) {
+      const list = byProject.get(grant.projectId) ?? [];
+      list.push(grant);
+      byProject.set(grant.projectId, list);
+    }
+
+    const workspaces: CodeWorkspaceEntry[] = [];
+    for (const p of projects) {
+      if (p.kind !== "project" || p.archivedAt || p.deletedAt) continue;
+      const grants = (byProject.get(p.id) ?? []).slice(0, 32);
+      if (grants.length === 0) continue;
+      workspaces.push({
+        kind: "project",
+        projectId: p.id,
+        projectTitle: p.title,
+        contextMode: p.contextMode ?? "shared",
+        conversationId: p.id,
+        grants: grants.map((g) => ({
+          grantId: g.grantId,
+          name: g.name,
+          path: g.root,
+          scope: g.scope,
+          projectId: g.projectId,
+          conversationId: g.conversationId ?? p.id,
+        })),
+      });
+    }
+
+    const quickGrants = byProject.get(spaces.deskId) ?? [];
+    for (const g of quickGrants) {
+      if (workspaces.length >= 64) break;
+      workspaces.push({
+        kind: "quick",
+        projectId: spaces.deskId,
+        projectTitle: g.name,
+        contextMode: "shared",
+        conversationId: g.conversationId ?? spaces.dialogueId,
+        grants: [
+          {
+            grantId: g.grantId,
+            name: g.name,
+            path: g.root,
+            scope: g.scope,
+            projectId: g.projectId,
+            conversationId: g.conversationId ?? spaces.dialogueId,
+          },
+        ],
+      });
+    }
+
+    return { workspaces: workspaces.slice(0, 64) };
+  }
+  async workspaceCodePromoteToProject(
+    raw: unknown,
+  ): Promise<CodePromoteToProjectResult> {
+    this.assertForegroundHuman();
+    const request = promoteToProjectRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    const files = this.options.localFiles!;
+
+    let targetProjectId: string;
+    let projectTitle: string;
+    let contextMode: "shared" | "isolated" = request.contextMode ?? "shared";
+
+    if (request.mode === "create") {
+      targetProjectId = `proj-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+      projectTitle = request.title?.trim() || grant.name;
+      await this.work((service, actor) =>
+        service.createProject(actor, {
+          commandId: randomUUID(),
+          projectId: targetProjectId,
+          title: projectTitle,
+          contextMode,
+        }),
+      );
+      this.options.runtime?.setProjectContextMode(targetProjectId, contextMode);
+    } else {
+      if (!request.targetProjectId) {
+        throw new DomainError("invalid", "请选择要关联的目标项目。");
+      }
+      const target = await this.work((service, actor) =>
+        service.getProject(actor, { projectId: request.targetProjectId }),
+      );
+      if (target.kind !== "project" || target.archivedAt || target.deletedAt) {
+        throw new DomainError("invalid", "目标项目不可用，无法关联目录。");
+      }
+      targetProjectId = target.id;
+      projectTitle = target.title;
+      contextMode = target.contextMode ?? "shared";
+      this.options.runtime?.setProjectContextMode(targetProjectId, contextMode);
+    }
+
+    const granted = files.authorizeProjectDirectory(
+      grant.root,
+      targetProjectId,
+      this.access,
+    );
+    if (grant.projectId !== targetProjectId && grant.scope === "conversation") {
+      await this.revokeGrantInScope(grant.grantId, grant.projectId, files).catch(
+        () => {},
+      );
+    }
+    this.options.runtime?.notifyCodeWorkspaceChange?.();
+    return {
+      projectId: targetProjectId,
+      projectTitle,
+      contextMode,
+      conversationId: targetProjectId,
+      grantId: granted.grantId,
+    };
+  }
+  async workspaceCodeCreateWorktree(
+    raw: unknown,
+  ): Promise<CodeCreateWorktreeResult> {
+    this.assertForegroundHuman();
+    const request = createWorktreeRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    const files = this.options.localFiles!;
+    const created = await this.workspaceCodeService.createWorktree(grant, {
+      branch: request.branch,
+      baseRef: request.baseRef,
+      destinationPath: request.destinationPath,
+      fromCommitRef: request.fromCommitRef,
+    });
+    const granted =
+      request.conversationId && grant.scope === "conversation"
+        ? files.authorizeDirectory(
+            created.worktreePath,
+            request.projectId,
+            request.conversationId,
+            this.access,
+          )
+        : files.authorizeProjectDirectory(
+            created.worktreePath,
+            request.projectId,
+            this.access,
+          );
+    this.options.runtime?.notifyCodeWorkspaceChange?.();
+    return {
+      grantId: granted.grantId,
+      projectId: request.projectId,
+      conversationId:
+        request.conversationId && grant.scope === "conversation"
+          ? request.conversationId
+          : null,
+      worktree: {
+        ...created.worktree,
+        grantId: granted.grantId,
+      },
+    };
+  }
+  async workspaceCodeRemoveWorktree(
+    raw: unknown,
+  ): Promise<CodeRemoveWorktreeResult> {
+    this.assertForegroundHuman();
+    const request = removeWorktreeRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    const files = this.options.localFiles!;
+    const authorizedGrants = files.allDirectoriesForPrincipal(this.access);
+    const currentList = await this.workspaceCodeService.listWorktrees(
+      grant,
+      authorizedGrants,
+    );
+    const target = currentList.worktrees.find(
+      (w) => w.worktreeId === request.worktreeId,
+    );
+    const hasActiveThreads = target
+      ? (this.options.runtime?.hasActiveThreadsOnRoot(target.path) ?? false)
+      : false;
+    const removed = await this.workspaceCodeService.removeWorktree(grant, {
+      worktreeId: request.worktreeId,
+      force: request.force,
+      hasActiveThreads,
+    });
+    let revokedGrantId: string | null = null;
+    for (const candidate of authorizedGrants) {
+      if (
+        candidate.root === removed.removedPath &&
+        candidate.projectId === request.projectId
+      ) {
+        await this.revokeGrantInScope(
+          candidate.grantId,
+          candidate.projectId,
+          files,
+        ).catch(() => {});
+        revokedGrantId = candidate.grantId;
+      }
+    }
+    this.options.runtime?.notifyCodeWorkspaceChange?.();
+    return {
+      removed: removed.removed,
+      worktreeId: removed.worktreeId,
+      revokedGrantId,
+    };
+  }
+  private detectWorkspaceConflicts(
+    grantRoot: string,
+    target: {
+      checkpointId: string;
+      projectId: string;
+      conversationId: string;
+      inputId: string;
+      createdAt: string;
+    },
+  ): CodeConflictingThread[] {
+    if (this.options.runtime) {
+      return this.options.runtime.detectConcurrentWorkspaceWriters(grantRoot, target);
+    }
+    return this.codeCheckpoints
+      .listLaterChangesOnGrantRoot({
+        grantRoot,
+        afterCreatedAt: target.createdAt,
+        targetCheckpointId: target.checkpointId,
+        excludingInputId: target.inputId,
+      })
+      .map((row) => ({
+        inputId: row.inputId,
+        threadId: null,
+        title: "后续改动轮次",
+        status: "completed" as const,
+      }));
+  }
+  async workspaceCodeListTurnCheckpoints(
+    raw: unknown,
+  ): Promise<CodeTurnCheckpointPage> {
+    this.active();
+    const request = listTurnCheckpointsRequestSchema.parse(raw);
+    if (!this.options.localFiles) {
+      return { items: [], hasMore: false, nextCursor: null };
+    }
+    await this.work((service, actor) =>
+      request.conversationId
+        ? service.authorizeLocalDirectory(
+            actor,
+            request.projectId,
+            request.conversationId,
+            false,
+          )
+        : service.authorizeLocalFileProject(actor, request.projectId, false),
+    );
+    this.active();
+    const page = this.codeCheckpoints.listByScope({
+      projectId: request.projectId,
+      conversationId: request.conversationId,
+      grantId: request.grantId,
+      cursor: request.cursor,
+      limit: request.limit,
+    });
+
+    const versionCache = new Map<
+      string,
+      Map<string, { available: boolean; reason: string | null }>
+    >();
+    const runtime = this.options.runtime;
+    if (runtime) {
+      const uniqueSessions = [...new Set(page.items.map((item) => item.sessionId))];
+      await Promise.all(
+        uniqueSessions.map(async (sessionId) => {
+          try {
+            const listed = await runtime.listSessionCognitiveVersions(
+              sessionId,
+              this.access,
+              { limit: 64 },
+            );
+            const map = new Map<
+              string,
+              { available: boolean; reason: string | null }
+            >();
+            for (const entry of listed.items) {
+              map.set(entry.event_id, {
+                available: entry.available,
+                reason: entry.unavailable_reason ?? null,
+              });
+            }
+            versionCache.set(sessionId, map);
+          } catch {
+            // Leave missing when runtime is offline or session has no versions yet
+          }
+        }),
+      );
+    }
+
+    const items: CodeTurnCheckpoint[] = [];
+    for (const row of page.items) {
+      let cognitiveAvailable = false;
+      let cognitiveReason: string | null = null;
+      if (!runtime) {
+        cognitiveReason = "当前环境未连接智能体，仅支持文件快照回滚。";
+      } else {
+        const sessionMap = versionCache.get(row.sessionId);
+        const match = sessionMap?.get(row.rootId);
+        if (match) {
+          cognitiveAvailable = match.available;
+          cognitiveReason = match.reason;
+        } else if (sessionMap) {
+          try {
+            const point = await runtime.inspectSessionCognitiveVersion(
+              row.sessionId,
+              this.access,
+              row.inputId,
+              row.rootId,
+            );
+            cognitiveAvailable = point.available;
+            cognitiveReason = point.unavailable_reason ?? null;
+          } catch {
+            cognitiveReason = "该轮次已超过最近 256 步或 30 天认知版本保留窗口。";
+          }
+        } else {
+          cognitiveReason = "暂无法读取该轮次的认知版本状态（可仅回滚文件）。";
+        }
+      }
+
+      const conflicts = this.detectWorkspaceConflicts(row.grantRoot, row);
+      items.push({
+        checkpointId: row.checkpointId,
+        projectId: row.projectId,
+        conversationId: row.conversationId,
+        sessionId: row.sessionId,
+        contextId: row.contextId,
+        inputId: row.inputId,
+        rootId: row.rootId,
+        grantId: row.grantId,
+        isGitRepo: row.isGitRepo,
+        hasChanges:
+          Boolean(row.postTreeOid) && row.preTreeOid !== row.postTreeOid,
+        filesChanged: row.filesChanged,
+        addedLines: row.addedLines,
+        removedLines: row.removedLines,
+        cognitiveAvailable,
+        cognitiveReason,
+        concurrentConflict: conflicts.length > 0,
+        conflictingThreads: conflicts,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      });
+    }
+
+    return {
+      items,
+      hasMore: page.hasMore,
+      nextCursor: page.nextCursor,
+    };
+  }
+  async workspaceCodeTurnDiffFiles(raw: unknown) {
+    const request = turnDiffFilesRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    const checkpoint = this.codeCheckpoints.getById(request.checkpointId);
+    if (
+      !checkpoint ||
+      checkpoint.projectId !== request.projectId ||
+      checkpoint.grantId !== request.grantId
+    ) {
+      throw new DomainError("not_found", "未找到对应的轮次检查点。");
+    }
+    if (!checkpoint.isGitRepo || !checkpoint.preRef || !checkpoint.postRef) {
+      return {
+        grantId: grant.grantId,
+        checkpointId: checkpoint.checkpointId,
+        isGitRepo: checkpoint.isGitRepo,
+        entries: [],
+        hasMore: false,
+        nextCursor: null,
+      };
+    }
+    return this.workspaceCodeService.listSnapshotChangedFiles(grant, {
+      checkpointId: checkpoint.checkpointId,
+      preRef: checkpoint.preRef,
+      postRef: checkpoint.postRef,
+      cursor: request.cursor,
+      limit: request.limit,
+    });
+  }
+  async workspaceCodeRewindTurn(raw: unknown): Promise<CodeRewindTurnResult> {
+    this.assertForegroundHuman();
+    const request = rewindTurnRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    const files = this.options.localFiles!;
+    const checkpoint = this.codeCheckpoints.getById(request.checkpointId);
+    if (
+      !checkpoint ||
+      checkpoint.projectId !== request.projectId ||
+      checkpoint.grantId !== request.grantId
+    ) {
+      throw new DomainError("not_found", "未找到指定的轮次检查点。");
+    }
+
+    const existingBackup = this.codeCheckpoints.getBackupByCommandId(
+      request.commandId,
+    );
+    if (existingBackup) {
+      return {
+        ok: true,
+        mode: existingBackup.mode,
+        backupId: existingBackup.backupId,
+        rewoundSessionId: existingBackup.rewoundSessionId,
+        message: "已完成回滚（幂等重放）。",
+      };
+    }
+
+    const runtime = this.options.runtime;
+    const conflicts = this.detectWorkspaceConflicts(grant.root, checkpoint);
+    if (
+      (request.mode === "dual" || request.mode === "files-only") &&
+      conflicts.length > 0
+    ) {
+      return {
+        ok: false,
+        mode: request.mode,
+        conflictForkRequired: true,
+        conflictingThreads: conflicts,
+        message:
+          "检测到当前工作区存在其他并发线程或后续修改，原地回滚已被安全拦截，请改用「从此步分叉」。",
+      };
+    }
+
+    const backupId = `bkp-${randomUUID()}`;
+    const backupRefName = `${BACKUP_REF_PREFIX}${backupId}`;
+    const now = new Date().toISOString();
+
+    if (request.mode === "files-only") {
+      if (!checkpoint.isGitRepo || !checkpoint.preRef) {
+        throw new DomainError("invalid", "该目录不是 Git 仓库，没有文件快照可供回滚。");
+      }
+      const backup = await this.workspaceCodeService.restoreSnapshot(
+        grant.root,
+        checkpoint.preRef,
+        backupRefName,
+      );
+      this.codeCheckpoints.insertBackup({
+        backupId,
+        commandId: request.commandId,
+        projectId: request.projectId,
+        conversationId: checkpoint.conversationId,
+        sourceSessionId: checkpoint.sessionId,
+        rewoundSessionId: null,
+        grantId: grant.grantId,
+        grantRoot: grant.root,
+        backupRef: backup.backupRef,
+        backupTreeOid: backup.backupTreeOid,
+        targetCheckpointId: checkpoint.checkpointId,
+        mode: "files-only",
+        createdAt: now,
+        undoneAt: null,
+      });
+      runtime?.notifyCodeWorkspaceChange?.();
+      return {
+        ok: true,
+        mode: "files-only",
+        backupId,
+        message: "已将工作区文件恢复到此轮开始前，并保留安全备份。",
+      };
+    }
+
+    if (request.mode === "dual") {
+      if (!runtime) {
+        throw new DomainError("invalid", "智能体尚未连接，无法执行双轨认知回滚。");
+      }
+      // Atomic order: rewind Runtime cognitive line first so file system stays untouched on rejection.
+      const receipt = await runtime.rewindSessionCognitiveVersion(
+        checkpoint.sessionId,
+        this.access,
+        {
+          clientMessageId: checkpoint.inputId,
+          eventId: checkpoint.rootId,
+          commandId: request.commandId,
+          summarizeExternalMaterial: true,
+        },
+      );
+      let backupRef = "none";
+      let backupTreeOid = "none";
+      if (checkpoint.isGitRepo && checkpoint.preRef) {
+        const backup = await this.workspaceCodeService.restoreSnapshot(
+          grant.root,
+          checkpoint.preRef,
+          backupRefName,
+        );
+        backupRef = backup.backupRef;
+        backupTreeOid = backup.backupTreeOid;
+      }
+      this.codeCheckpoints.insertBackup({
+        backupId,
+        commandId: request.commandId,
+        projectId: request.projectId,
+        conversationId: checkpoint.conversationId,
+        sourceSessionId: checkpoint.sessionId,
+        rewoundSessionId: receipt.session_id,
+        grantId: grant.grantId,
+        grantRoot: grant.root,
+        backupRef,
+        backupTreeOid,
+        targetCheckpointId: checkpoint.checkpointId,
+        mode: "dual",
+        createdAt: now,
+        undoneAt: null,
+      });
+      const sharedDefault =
+        request.conversationId !== undefined &&
+        request.projectId !== request.conversationId;
+      runtime.adoptRewoundSession({
+        projectId: request.projectId,
+        conversationId: checkpoint.conversationId,
+        sharedDefault,
+        sessionId: receipt.session_id,
+        contextId: receipt.context_id,
+      });
+      return {
+        ok: true,
+        mode: "dual",
+        backupId,
+        rewoundSessionId: receipt.session_id,
+        rewoundContextId: receipt.context_id,
+        message: checkpoint.isGitRepo
+          ? "已将认知记忆与工作区文件一并回滚到此步前。"
+          : "已回滚认知记忆（当前非 Git 目录，文件保持原样）。",
+      };
+    }
+
+    // mode === "fork": isolate into a new Worktree + isolated project without touching original files or conversation
+    if (!checkpoint.isGitRepo || !checkpoint.preRef) {
+      throw new DomainError("invalid", "当前目录不是 Git 仓库，无法创建 Worktree 分叉。");
+    }
+    const branchName =
+      request.forkBranch?.trim() ||
+      `fork-${checkpoint.inputId.slice(0, 8)}-${randomUUID().slice(0, 4)}`;
+    const createdWt = await this.workspaceCodeService.createWorktree(grant, {
+      branch: branchName,
+      destinationPath: request.forkDestinationPath,
+      fromCommitRef: checkpoint.preRef,
+    });
+    const newProjectId = `proj-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    await this.work((service, actor) =>
+      service.createProject(actor, {
+        commandId: request.commandId,
+        projectId: newProjectId,
+        title: branchName,
+        contextMode: "isolated",
+      }),
+    );
+    runtime?.setProjectContextMode(newProjectId, "isolated");
+    const newGrant = files.authorizeProjectDirectory(
+      createdWt.worktreePath,
+      newProjectId,
+      this.access,
+    );
+
+    let rewoundSessionId: string | null = null;
+    let rewoundContextId: string | null = null;
+    if (runtime) {
+      try {
+        const receipt = await runtime.rewindSessionCognitiveVersion(
+          checkpoint.sessionId,
+          this.access,
+          {
+            clientMessageId: checkpoint.inputId,
+            eventId: checkpoint.rootId,
+            commandId: request.commandId,
+            title: branchName,
+            summarizeExternalMaterial: true,
+          },
+        );
+        rewoundSessionId = receipt.session_id;
+        rewoundContextId = receipt.context_id;
+        runtime.adoptRewoundSession({
+          projectId: newProjectId,
+          conversationId: newProjectId,
+          sharedDefault: false,
+          sessionId: receipt.session_id,
+          contextId: receipt.context_id,
+        });
+      } catch {
+        // Degrade gracefully when cognitive point is expired or Runtime unavailable
+      }
+    }
+    runtime?.notifyCodeWorkspaceChange?.();
+    return {
+      ok: true,
+      mode: "fork",
+      rewoundSessionId,
+      rewoundContextId,
+      newProjectId,
+      newConversationId: newProjectId,
+      newGrantId: newGrant.grantId,
+      forkBranch: branchName,
+      message: rewoundSessionId
+        ? `已分叉至独立项目与 Worktree（${branchName}），原工作区与对话保持不变。`
+        : `已在 Worktree（${branchName}）分叉代码状态（认知版本暂不可用）。`,
+    };
+  }
+  async workspaceCodeUndoRewind(raw: unknown): Promise<CodeUndoRewindResult> {
+    this.assertForegroundHuman();
+    const request = undoRewindRequestSchema.parse(raw);
+    const backup = this.codeCheckpoints.getBackup(request.backupId);
+    if (!backup) {
+      throw new DomainError("not_found", "未找到对应的回滚备份。");
+    }
+    if (backup.undoneAt) {
+      throw new DomainError("conflict", "该安全备份已经撤销过了。");
+    }
+    const files = this.options.localFiles;
+    if (!files) {
+      throw new DomainError("invalid", "工作区文件访问仅在本机桌面应用可用。");
+    }
+    await this.work((service, actor) =>
+      service.authorizeLocalFileProject(actor, backup.projectId, false),
+    );
+    this.active();
+
+    if (backup.backupRef !== "none") {
+      const undoRef = `${BACKUP_REF_PREFIX}undo-${randomUUID()}`;
+      await this.workspaceCodeService.restoreSnapshot(
+        backup.grantRoot,
+        backup.backupRef,
+        undoRef,
+      );
+    }
+    if (backup.mode === "dual" && this.options.runtime) {
+      const sharedDefault = backup.projectId !== backup.conversationId;
+      this.options.runtime.restoreRewoundRoute({
+        projectId: backup.projectId,
+        conversationId: backup.conversationId,
+        sharedDefault,
+        previousSessionId: backup.sourceSessionId,
+        previousContextId:
+          this.options.runtime.resolveSessionRoute(
+            backup.projectId,
+            backup.conversationId,
+            sharedDefault,
+          ).contextId,
+      });
+    }
+    this.codeCheckpoints.markBackupUndone(
+      backup.backupId,
+      new Date().toISOString(),
+    );
+    this.options.runtime?.notifyCodeWorkspaceChange?.();
+    return {
+      restored: true,
+      backupId: backup.backupId,
+      grantId: backup.grantId,
+    };
   }
   async localFiles(raw: unknown, revoke = false) {
     this.active();
@@ -7034,6 +7786,22 @@ export function invokeApplication(
       return session.workspaceCodeGitDiff(params);
     case "workspace-code.list-worktrees":
       return session.workspaceCodeListWorktrees(params);
+    case "workspace-code.list-workspaces":
+      return session.workspaceCodeListWorkspaces();
+    case "workspace-code.promote-to-project":
+      return session.workspaceCodePromoteToProject(params);
+    case "workspace-code.create-worktree":
+      return session.workspaceCodeCreateWorktree(params);
+    case "workspace-code.remove-worktree":
+      return session.workspaceCodeRemoveWorktree(params);
+    case "workspace-code.list-turn-checkpoints":
+      return session.workspaceCodeListTurnCheckpoints(params);
+    case "workspace-code.turn-diff-files":
+      return session.workspaceCodeTurnDiffFiles(params);
+    case "workspace-code.rewind-turn":
+      return session.workspaceCodeRewindTurn(params);
+    case "workspace-code.undo-rewind":
+      return session.workspaceCodeUndoRewind(params);
     case "models":
       return session.models();
     case "model-settings.read":

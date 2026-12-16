@@ -3,6 +3,14 @@ import { z } from "zod";
 import type {
   AppInvalidationBus,
   AppPrivateStore,
+  CodeCreateWorktreeResult,
+  CodePromoteToProjectResult,
+  CodeRemoveWorktreeResult,
+  CodeRewindMode,
+  CodeRewindTurnResult,
+  CodeTurnCheckpoint,
+  CodeTurnDiffFile,
+  CodeWorkspaceEntry,
   WorkspaceCodeCapability,
   WorkspaceGitDiffMode,
   WorkspaceGitEntry,
@@ -32,7 +40,15 @@ export type CodePaneTarget = {
   kind: "diff" | "file";
   path: string;
   diffMode: WorkspaceGitDiffMode;
+  checkpointId?: string;
   revision: number;
+};
+
+export type CodeLastRewindBackup = {
+  backupId: string;
+  mode: CodeRewindMode;
+  checkpointId: string;
+  label: string;
 };
 
 export type CodeWorkspaceController = {
@@ -45,6 +61,28 @@ export type CodeWorkspaceController = {
   canChooseDirectory: boolean;
   choosingDirectory: boolean;
   grants: DirectoryGrant[];
+  workspaces: CodeWorkspaceEntry[];
+  workspacesLoading: boolean;
+  refreshWorkspaces: () => Promise<CodeWorkspaceEntry[]>;
+  selectWorkspace: (entry: CodeWorkspaceEntry, grantId?: string) => void;
+  promoteToProject: (params: {
+    grantId: string;
+    mode: "create" | "bind";
+    title?: string;
+    projectId?: string;
+    contextMode?: "shared" | "isolated";
+  }) => Promise<CodePromoteToProjectResult>;
+  createWorktree: (params: {
+    grantId: string;
+    branch: string;
+    baseRef?: string;
+    destinationPath?: string;
+  }) => Promise<CodeCreateWorktreeResult>;
+  removeWorktree: (params: {
+    grantId: string;
+    worktreeId: string;
+    force?: boolean;
+  }) => Promise<CodeRemoveWorktreeResult>;
   selectedGrantId: string | null;
   selectedGrant: DirectoryGrant | null;
   selectGrant: (grantId: string | null) => void;
@@ -57,13 +95,31 @@ export type CodeWorkspaceController = {
   worktrees: WorkspaceWorktreeInfo[];
   refreshWorkspaceStatus: () => Promise<void>;
   loadMoreChanges: () => Promise<void>;
+  turnCheckpoints: CodeTurnCheckpoint[];
+  checkpointsByInputId: ReadonlyMap<string, CodeTurnCheckpoint>;
+  refreshTurnCheckpoints: () => Promise<void>;
+  selectedCheckpointId: string | null;
+  selectedCheckpoint: CodeTurnCheckpoint | null;
+  turnDiffFiles: CodeTurnDiffFile[];
+  turnDiffLoading: boolean;
+  openTurnChanges: (checkpointId: string) => Promise<void>;
+  clearTurnChanges: () => void;
+  rewindTurn: (params: {
+    grantId: string;
+    checkpointId: string;
+    mode: CodeRewindMode;
+    forkBranch?: string;
+    forkDestinationPath?: string;
+  }) => Promise<CodeRewindTurnResult>;
+  lastRewindBackup: CodeLastRewindBackup | null;
+  undoRewind: () => Promise<void>;
   focusedThreadId: string | null;
   setFocusedThreadId: (threadId: string | null) => void;
   touchedPathsForFocusedThread: ReadonlySet<string>;
   reviewedPaths: ReadonlySet<string>;
   toggleReviewed: (path: string) => void;
   openedPane: CodePaneTarget | null;
-  openDiff: (path: string, mode?: WorkspaceGitDiffMode) => void;
+  openDiff: (path: string, mode?: WorkspaceGitDiffMode, checkpointId?: string) => void;
   openFile: (path: string) => void;
   closePane: () => void;
   markFileWritten: (path: string) => void;
@@ -124,6 +180,12 @@ export function useCodeWorkspaceController(options: {
   onNotice?: (message: string) => void;
   onOpenCodeApp?: () => void;
   onOpenInspectorWorkspace?: () => void;
+  onSwitchWorkspace?: (target: {
+    kind: "project" | "quick";
+    projectId: string;
+    conversationId: string;
+  }) => void | Promise<void>;
+  onDirectoriesChanged?: () => void;
 }): CodeWorkspaceController {
   const {
     client,
@@ -138,6 +200,8 @@ export function useCodeWorkspaceController(options: {
     onNotice,
     onOpenCodeApp,
     onOpenInspectorWorkspace,
+    onSwitchWorkspace,
+    onDirectoriesChanged,
   } = options;
 
   const boot = client.boot;
@@ -218,6 +282,48 @@ export function useCodeWorkspaceController(options: {
     });
   }, [hasVisibleConsumer, supported, cacheKey, refreshDirectories]);
 
+  const [workspaces, setWorkspaces] = useState<CodeWorkspaceEntry[]>([]);
+  const [workspacesLoading, setWorkspacesLoading] = useState(false);
+  const wsAbortRef = useRef<AbortController | null>(null);
+  const wsLoadedRef = useRef(false);
+
+  const refreshWorkspaces = useCallback(async (): Promise<CodeWorkspaceEntry[]> => {
+    if (!supported) {
+      setWorkspaces([]);
+      return [];
+    }
+    wsAbortRef.current?.abort();
+    const ac = new AbortController();
+    wsAbortRef.current = ac;
+    setWorkspacesLoading(true);
+    try {
+      const list = await capability.listWorkspaces({ signal: ac.signal });
+      if (ac.signal.aborted) return [];
+      setWorkspaces(list.workspaces);
+      wsLoadedRef.current = true;
+      return list.workspaces;
+    } catch {
+      return [];
+    } finally {
+      if (!ac.signal.aborted) setWorkspacesLoading(false);
+    }
+  }, [supported, capability]);
+
+  useEffect(() => {
+    if (!hasVisibleConsumer || !supported) {
+      wsAbortRef.current?.abort();
+      wsAbortRef.current = null;
+      return;
+    }
+    if (!wsLoadedRef.current) {
+      void refreshWorkspaces();
+    }
+    return () => {
+      wsAbortRef.current?.abort();
+      wsAbortRef.current = null;
+    };
+  }, [hasVisibleConsumer, supported, refreshWorkspaces]);
+
   const [selectedGrantId, setSelectedGrantId] = useState<string | null>(() => {
     return (
       privateStore.get(`selected-grant:${scopeKey}`, selectedGrantStoreSchema)
@@ -229,7 +335,7 @@ export function useCodeWorkspaceController(options: {
     const saved =
       privateStore.get(`selected-grant:${scopeKey}`, selectedGrantStoreSchema)
         ?.grantId ?? null;
-    setSelectedGrantId((prev) => prev ?? saved);
+    setSelectedGrantId(saved);
   }, [privateStore, scopeKey]);
 
   useEffect(() => {
@@ -268,6 +374,36 @@ export function useCodeWorkspaceController(options: {
       setOpenedPane(null);
     },
     [privateStore, scopeKey],
+  );
+
+  const selectWorkspace = useCallback(
+    (entry: CodeWorkspaceEntry, grantId?: string) => {
+      const nextGrantId = grantId ?? entry.grants[0]?.grantId ?? null;
+      const targetScopeKey =
+        entry.kind === "quick"
+          ? `${entry.projectId}:${entry.conversationId}`
+          : `${entry.projectId}:${entry.conversationId || entry.projectId}`;
+      if (nextGrantId) {
+        privateStore.set(
+          `selected-grant:${targetScopeKey}`,
+          { grantId: nextGrantId },
+          selectedGrantStoreSchema,
+        );
+      }
+      if (
+        entry.projectId !== projectId ||
+        entry.conversationId !== conversationId ||
+        !codeActive
+      ) {
+        onSwitchWorkspace?.({
+          kind: entry.kind,
+          projectId: entry.projectId,
+          conversationId: entry.conversationId,
+        });
+      }
+      selectGrant(nextGrantId);
+    },
+    [privateStore, projectId, conversationId, codeActive, onSwitchWorkspace, selectGrant],
   );
 
   const [focusedThreadId, setFocusedThreadId] = useState<string | null>(null);
@@ -392,6 +528,75 @@ export function useCodeWorkspaceController(options: {
     }
   }, [supported, selectedGrantId, gitStatus, capability]);
 
+  // Turn Checkpoints: strictly loaded when Code foreground or Inspector is visible (zero hidden I/O).
+  const [turnCheckpoints, setTurnCheckpoints] = useState<CodeTurnCheckpoint[]>([]);
+  const [selectedCheckpointId, setSelectedCheckpointId] = useState<string | null>(null);
+  const [turnDiffFiles, setTurnDiffFiles] = useState<CodeTurnDiffFile[]>([]);
+  const [turnDiffLoading, setTurnDiffLoading] = useState(false);
+  const [lastRewindBackup, setLastRewindBackup] = useState<CodeLastRewindBackup | null>(null);
+  const checkpointsAbortRef = useRef<AbortController | null>(null);
+  const checkpointsLoadedScopeRef = useRef("");
+
+  const checkpointsVisible = (codeActive || inspectorCodeVisible) && supported;
+
+  const refreshTurnCheckpoints = useCallback(async () => {
+    if (!checkpointsVisible) return;
+    checkpointsAbortRef.current?.abort();
+    const ac = new AbortController();
+    checkpointsAbortRef.current = ac;
+    try {
+      const page = await capability.listTurnCheckpoints({
+        limit: 30,
+        signal: ac.signal,
+      });
+      if (ac.signal.aborted) return;
+      setTurnCheckpoints(page.items);
+      checkpointsLoadedScopeRef.current = scopeKey;
+    } catch {
+      // Non-fatal: turn checkpoint inspection failure never breaks main stream
+    }
+  }, [checkpointsVisible, capability, scopeKey]);
+
+  useEffect(() => {
+    setTurnCheckpoints([]);
+    setSelectedCheckpointId(null);
+    setTurnDiffFiles([]);
+    checkpointsLoadedScopeRef.current = "";
+  }, [scopeKey]);
+
+  useEffect(() => {
+    if (!checkpointsVisible) {
+      checkpointsAbortRef.current?.abort();
+      checkpointsAbortRef.current = null;
+      return;
+    }
+    if (checkpointsLoadedScopeRef.current !== scopeKey) {
+      void refreshTurnCheckpoints();
+    }
+    return () => {
+      checkpointsAbortRef.current?.abort();
+      checkpointsAbortRef.current = null;
+    };
+  }, [checkpointsVisible, scopeKey, refreshTurnCheckpoints]);
+
+  const checkpointsByInputId = useMemo(() => {
+    const map = new Map<string, CodeTurnCheckpoint>();
+    for (const cp of turnCheckpoints) {
+      if (cp.grantId === selectedGrantId || !map.has(cp.inputId)) {
+        map.set(cp.inputId, cp);
+      }
+    }
+    return map;
+  }, [turnCheckpoints, selectedGrantId]);
+
+  const selectedCheckpoint = useMemo(
+    () =>
+      selectedCheckpointId
+        ? turnCheckpoints.find((c) => c.checkpointId === selectedCheckpointId) ?? null
+        : null,
+    [turnCheckpoints, selectedCheckpointId],
+  );
+
   // Publish bounded invalidation only when a file-mutating tool finishes cleanly.
   const completedWriteCount = useMemo(
     () =>
@@ -423,14 +628,21 @@ export function useCodeWorkspaceController(options: {
     } else {
       staleStatusRef.current = true;
     }
+    if (checkpointsVisible) {
+      void refreshTurnCheckpoints();
+    } else {
+      checkpointsLoadedScopeRef.current = "";
+    }
   }, [
     completedWriteCount,
     invalidationBus,
     projectId,
     selectedGrantId,
     statusVisible,
+    checkpointsVisible,
     supported,
     refreshWorkspaceStatus,
+    refreshTurnCheckpoints,
   ]);
 
   const touchedPathsForFocusedThread = useMemo(() => {
@@ -461,9 +673,13 @@ export function useCodeWorkspaceController(options: {
         `${boot?.csrfToken ?? "anon"}:${projectId}:`,
       );
       const updated = await refreshDirectories();
+      await refreshWorkspaces();
       const added = updated.find((g) => !before.has(g.grantId));
       if (added) selectGrant(added.grantId);
-      onOpenCodeApp?.();
+      onDirectoriesChanged?.();
+      if (!codeActive) {
+        onOpenCodeApp?.();
+      }
     } catch (error) {
       onNotice?.(error instanceof Error ? error.message : "选择工作区目录失败。");
     } finally {
@@ -475,21 +691,148 @@ export function useCodeWorkspaceController(options: {
     conversationId,
     boot?.csrfToken,
     refreshDirectories,
+    refreshWorkspaces,
     selectGrant,
+    onDirectoriesChanged,
+    codeActive,
     onOpenCodeApp,
     onNotice,
   ]);
 
+  const promoteToProject = useCallback(
+    async (params: {
+      grantId: string;
+      mode: "create" | "bind";
+      title?: string;
+      projectId?: string;
+      contextMode?: "shared" | "isolated";
+    }) => {
+      const res = await capability.promoteToProject(params);
+      directoriesListCache.lists.clear();
+      await client.refresh?.();
+      await refreshWorkspaces();
+      onDirectoriesChanged?.();
+      privateStore.set(
+        `selected-grant:${res.projectId}:${res.conversationId}`,
+        { grantId: res.grantId },
+        selectedGrantStoreSchema,
+      );
+      if (onSwitchWorkspace) {
+        await onSwitchWorkspace({
+          kind: "project",
+          projectId: res.projectId,
+          conversationId: res.conversationId,
+        });
+      } else {
+        selectGrant(res.grantId);
+      }
+      onNotice?.(`已将目录关联到项目「${res.projectTitle}」。`);
+      return res;
+    },
+    [
+      capability,
+      client,
+      privateStore,
+      refreshWorkspaces,
+      onDirectoriesChanged,
+      onSwitchWorkspace,
+      selectGrant,
+      onNotice,
+    ],
+  );
+
+  const createWorktree = useCallback(
+    async (params: {
+      grantId: string;
+      branch: string;
+      baseRef?: string;
+      destinationPath?: string;
+    }) => {
+      const res = await capability.createWorktree(params);
+      directoriesListCache.lists.clear();
+      await refreshDirectories();
+      await refreshWorkspaces();
+      selectGrant(res.grantId);
+      onDirectoriesChanged?.();
+      invalidationBus.publish({
+        reason: "access-changed",
+        domains: ["workspace-code"],
+        projectId,
+        grantId: res.grantId,
+        accessChanged: true,
+        at: new Date().toISOString(),
+      });
+      onNotice?.(`已创建 Worktree 分支 ${res.worktree.branch ?? params.branch}。`);
+      if (!codeActive) {
+        onOpenCodeApp?.();
+      }
+      return res;
+    },
+    [
+      capability,
+      refreshDirectories,
+      refreshWorkspaces,
+      selectGrant,
+      onDirectoriesChanged,
+      invalidationBus,
+      projectId,
+      onNotice,
+      codeActive,
+      onOpenCodeApp,
+    ],
+  );
+
+  const removeWorktree = useCallback(
+    async (params: { grantId: string; worktreeId: string; force?: boolean }) => {
+      const res = await capability.removeWorktree(params);
+      directoriesListCache.lists.clear();
+      const updatedGrants = await refreshDirectories();
+      await refreshWorkspaces();
+      if (selectedGrantId && res.revokedGrantId === selectedGrantId) {
+        selectGrant(updatedGrants[0]?.grantId ?? null);
+      } else {
+        await refreshWorkspaceStatus();
+      }
+      onDirectoriesChanged?.();
+      invalidationBus.publish({
+        reason: "access-changed",
+        domains: ["workspace-code"],
+        projectId,
+        accessChanged: true,
+        at: new Date().toISOString(),
+      });
+      onNotice?.("已删除指定 Worktree。");
+      return res;
+    },
+    [
+      capability,
+      refreshDirectories,
+      refreshWorkspaces,
+      selectedGrantId,
+      selectGrant,
+      refreshWorkspaceStatus,
+      onDirectoriesChanged,
+      invalidationBus,
+      projectId,
+      onNotice,
+    ],
+  );
+
   const openDiff = useCallback(
-    (path: string, mode?: WorkspaceGitDiffMode) => {
+    (path: string, mode?: WorkspaceGitDiffMode, checkpointId?: string) => {
       setOpenedPane((prev) => ({
         kind: "diff",
         path,
         diffMode: mode ?? (prev?.kind === "diff" ? prev.diffMode : "uncommitted"),
+        ...(checkpointId !== undefined
+          ? { checkpointId }
+          : (mode ?? prev?.diffMode) === "turn" && selectedCheckpointId
+            ? { checkpointId: selectedCheckpointId }
+            : {}),
         revision: (prev?.revision ?? 0) + 1,
       }));
     },
-    [],
+    [selectedCheckpointId],
   );
 
   const openFile = useCallback((path: string) => {
@@ -504,6 +847,161 @@ export function useCodeWorkspaceController(options: {
   const closePane = useCallback(() => {
     setOpenedPane(null);
   }, []);
+
+  const openTurnChanges = useCallback(
+    async (checkpointId: string) => {
+      const cp = turnCheckpoints.find((c) => c.checkpointId === checkpointId);
+      const targetGrantId = cp?.grantId ?? selectedGrantId;
+      if (!targetGrantId) return;
+      if (cp?.grantId && cp.grantId !== selectedGrantId) {
+        selectGrant(cp.grantId);
+      }
+      setSelectedCheckpointId(checkpointId);
+      setTurnDiffLoading(true);
+      onOpenInspectorWorkspace?.();
+      try {
+        const page = await capability.turnDiffFiles({
+          grantId: targetGrantId,
+          checkpointId,
+          limit: 100,
+        });
+        setTurnDiffFiles(page.entries);
+        if (page.entries[0]) {
+          openDiff(page.entries[0].path, "turn", checkpointId);
+        }
+      } catch (err) {
+        onNotice?.(err instanceof Error ? err.message : "读取本轮文件变更失败。");
+      } finally {
+        setTurnDiffLoading(false);
+      }
+    },
+    [
+      turnCheckpoints,
+      selectedGrantId,
+      selectGrant,
+      capability,
+      onOpenInspectorWorkspace,
+      openDiff,
+      onNotice,
+    ],
+  );
+
+  const clearTurnChanges = useCallback(() => {
+    setSelectedCheckpointId(null);
+    setTurnDiffFiles([]);
+  }, []);
+
+  const rewindTurn = useCallback(
+    async (params: {
+      grantId: string;
+      checkpointId: string;
+      mode: CodeRewindMode;
+      forkBranch?: string;
+      forkDestinationPath?: string;
+    }) => {
+      const res = await capability.rewindTurn({
+        grantId: params.grantId,
+        checkpointId: params.checkpointId,
+        mode: params.mode,
+        commandId: crypto.randomUUID(),
+        forkBranch: params.forkBranch,
+        forkDestinationPath: params.forkDestinationPath,
+      });
+      if (!res.ok) return res;
+
+      if (res.backupId) {
+        setLastRewindBackup({
+          backupId: res.backupId,
+          mode: params.mode,
+          checkpointId: params.checkpointId,
+          label:
+            params.mode === "dual"
+              ? "认知与文件已回滚"
+              : "工作区文件已回滚",
+        });
+      }
+      directoriesListCache.lists.clear();
+      if (params.mode === "fork" && res.newProjectId && res.newConversationId) {
+        await client.refresh?.();
+      }
+      await refreshWorkspaces();
+      if (params.mode === "fork" && res.newProjectId && res.newConversationId) {
+        if (res.newGrantId) {
+          privateStore.set(
+            `selected-grant:${res.newProjectId}:${res.newConversationId}`,
+            { grantId: res.newGrantId },
+            selectedGrantStoreSchema,
+          );
+        }
+        if (onSwitchWorkspace) {
+          await onSwitchWorkspace({
+            kind: "project",
+            projectId: res.newProjectId,
+            conversationId: res.newConversationId,
+          });
+        } else if (res.newGrantId) {
+          selectGrant(res.newGrantId);
+        }
+      } else {
+        await refreshWorkspaceStatus();
+        await refreshTurnCheckpoints();
+      }
+      onDirectoriesChanged?.();
+      invalidationBus.publish({
+        reason: "workspace-changed",
+        domains: ["workspace-code"],
+        projectId,
+        grantId: params.grantId,
+        accessChanged: params.mode === "fork",
+        at: new Date().toISOString(),
+      });
+      if (res.message) onNotice?.(res.message);
+      return res;
+    },
+    [
+      capability,
+      client,
+      privateStore,
+      refreshWorkspaces,
+      onSwitchWorkspace,
+      selectGrant,
+      refreshWorkspaceStatus,
+      refreshTurnCheckpoints,
+      onDirectoriesChanged,
+      invalidationBus,
+      projectId,
+      onNotice,
+    ],
+  );
+
+  const undoRewind = useCallback(async () => {
+    if (!lastRewindBackup) return;
+    await capability.undoRewind({
+      backupId: lastRewindBackup.backupId,
+      commandId: crypto.randomUUID(),
+    });
+    setLastRewindBackup(null);
+    await refreshWorkspaceStatus();
+    await refreshTurnCheckpoints();
+    invalidationBus.publish({
+      reason: "workspace-changed",
+      domains: ["workspace-code"],
+      projectId,
+      ...(selectedGrantId ? { grantId: selectedGrantId } : {}),
+      accessChanged: false,
+      at: new Date().toISOString(),
+    });
+    onNotice?.("已撤销回滚，工作区与对话已恢复到回滚前状态。");
+  }, [
+    lastRewindBackup,
+    capability,
+    refreshWorkspaceStatus,
+    refreshTurnCheckpoints,
+    invalidationBus,
+    projectId,
+    selectedGrantId,
+    onNotice,
+  ]);
 
   const markFileWritten = useCallback(
     (path: string) => {
@@ -531,6 +1029,13 @@ export function useCodeWorkspaceController(options: {
     canChooseDirectory,
     choosingDirectory,
     grants,
+    workspaces,
+    workspacesLoading,
+    refreshWorkspaces,
+    selectWorkspace,
+    promoteToProject,
+    createWorktree,
+    removeWorktree,
     selectedGrantId,
     selectedGrant,
     selectGrant,
@@ -543,6 +1048,18 @@ export function useCodeWorkspaceController(options: {
     worktrees,
     refreshWorkspaceStatus,
     loadMoreChanges,
+    turnCheckpoints,
+    checkpointsByInputId,
+    refreshTurnCheckpoints,
+    selectedCheckpointId,
+    selectedCheckpoint,
+    turnDiffFiles,
+    turnDiffLoading,
+    openTurnChanges,
+    clearTurnChanges,
+    rewindTurn,
+    lastRewindBackup,
+    undoRewind,
     focusedThreadId,
     setFocusedThreadId,
     touchedPathsForFocusedThread,

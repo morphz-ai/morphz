@@ -5,18 +5,23 @@ import {
   constants,
   fstatSync,
   lstatSync,
+  mkdirSync,
   opendirSync,
   openSync,
   readSync,
   realpathSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, isAbsolute, posix, resolve, sep } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, parse, posix, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
   inProcessSdkLimits,
+  type CodeTurnDiffFile,
+  type CodeTurnDiffFilesPage,
   type WorkspaceDirEntry,
   type WorkspaceDirPage,
   type WorkspaceFileSlice,
@@ -32,8 +37,12 @@ import { DomainError } from "../../core/src/model.js";
 import type { WorkspaceDirectoryGrant } from "./local-files.js";
 
 const GIT_TIMEOUT_MS = 5000;
+const GIT_SNAPSHOT_TIMEOUT_MS = 15_000;
 const MAX_HASHABLE_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_SNAPSHOT_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_UNTRACKED_DIFF_BYTES = 131_072;
+export const SHADOW_REF_PREFIX = "refs/morphz/checkpoints/";
+export const BACKUP_REF_PREFIX = "refs/morphz/rewind-backups/";
 
 const BLOCKED_SEGMENTS = new Set([
   ".git",
@@ -135,12 +144,13 @@ function resolveContainedTarget(
   return { target: current, segments };
 }
 
-function gitEnv() {
+function gitEnv(extraEnv?: Record<string, string>) {
   return {
     ...process.env,
     GIT_TERMINAL_PROMPT: "0",
     GIT_PAGER: "cat",
     LC_ALL: "C",
+    ...extraEnv,
   };
 }
 
@@ -148,7 +158,8 @@ async function runGit(
   cwd: string,
   args: string[],
   maxBuffer = 1024 * 1024,
-  input?: string,
+  input?: string | Buffer,
+  options?: { extraEnv?: Record<string, string>; timeoutMs?: number },
 ): Promise<{ ok: true; stdout: string; stderr: string } | { ok: false; code: number | null; stderr: string }> {
   try {
     const result = await new Promise<{ stdout: string; stderr: string }>((resolvePromise, rejectPromise) => {
@@ -157,9 +168,9 @@ async function runGit(
         ["--no-optional-locks", "-c", "core.quotePath=false", ...args],
         {
           cwd,
-          timeout: GIT_TIMEOUT_MS,
+          timeout: options?.timeoutMs ?? GIT_TIMEOUT_MS,
           maxBuffer,
-          env: gitEnv(),
+          env: gitEnv(options?.extraEnv),
           windowsHide: true,
         },
         (error, stdout, stderr) => {
@@ -171,7 +182,7 @@ async function runGit(
         },
       );
       if (input !== undefined && child.stdin) {
-        child.stdin.end(input, "utf8");
+        child.stdin.end(input);
       }
     });
     return { ok: true, ...result };
@@ -270,8 +281,9 @@ export const gitDiffRequestSchema = z
     conversationId: identifier.optional(),
     grantId: z.uuid(),
     relativePath: z.string().min(1).max(4096),
-    mode: z.enum(["uncommitted", "branch"]).default("uncommitted"),
+    mode: z.enum(["turn", "uncommitted", "branch"]).default("uncommitted"),
     baseBranch: z.string().min(1).max(255).optional(),
+    checkpointId: identifier.optional(),
     maxBytes: z.number().int().min(1024).max(inProcessSdkLimits.maxDiffBytesPerRead).optional().default(inProcessSdkLimits.maxDiffBytesPerRead),
   })
   .strict();
@@ -283,6 +295,95 @@ export const listWorktreesRequestSchema = z
     grantId: z.uuid(),
   })
   .strict();
+
+export const promoteToProjectRequestSchema = z
+  .object({
+    projectId: identifier,
+    conversationId: identifier.optional(),
+    grantId: z.uuid(),
+    mode: z.enum(["create", "bind"]),
+    title: z.string().trim().min(1).max(180).optional(),
+    targetProjectId: identifier.optional(),
+    contextMode: z.enum(["shared", "isolated"]).optional(),
+  })
+  .strict();
+
+export const createWorktreeRequestSchema = z
+  .object({
+    projectId: identifier,
+    conversationId: identifier.optional(),
+    grantId: z.uuid(),
+    branch: z.string().trim().min(1).max(255),
+    baseRef: z.string().trim().min(1).max(255).optional(),
+    destinationPath: z.string().trim().min(1).max(4096).optional(),
+    fromCommitRef: z.string().trim().min(1).max(255).optional(),
+  })
+  .strict();
+
+export const removeWorktreeRequestSchema = z
+  .object({
+    projectId: identifier,
+    conversationId: identifier.optional(),
+    grantId: z.uuid(),
+    worktreeId: z.string().min(1).max(64),
+    force: z.boolean().optional(),
+  })
+  .strict();
+
+export const listTurnCheckpointsRequestSchema = z
+  .object({
+    projectId: identifier,
+    conversationId: identifier.optional(),
+    grantId: z.uuid().optional(),
+    cursor: z.string().max(256).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+  })
+  .strict();
+
+export const turnDiffFilesRequestSchema = z
+  .object({
+    projectId: identifier,
+    conversationId: identifier.optional(),
+    grantId: z.uuid(),
+    checkpointId: identifier,
+    cursor: z.string().max(4096).optional(),
+    limit: z.number().int().min(1).max(inProcessSdkLimits.maxGitStatusEntriesPerPage).optional(),
+  })
+  .strict();
+
+export const rewindTurnRequestSchema = z
+  .object({
+    projectId: identifier,
+    conversationId: identifier.optional(),
+    grantId: z.uuid(),
+    checkpointId: identifier,
+    mode: z.enum(["dual", "files-only", "fork"]),
+    commandId: z.uuid(),
+    forkBranch: z.string().trim().min(1).max(255).optional(),
+    forkDestinationPath: z.string().trim().min(1).max(4096).optional(),
+  })
+  .strict();
+
+export const undoRewindRequestSchema = z
+  .object({
+    backupId: identifier,
+    commandId: z.uuid(),
+  })
+  .strict();
+
+export type ShadowSnapshotResult =
+  | {
+      isGitRepo: true;
+      ref: string;
+      treeOid: string;
+      commitOid: string;
+    }
+  | {
+      isGitRepo: false;
+      ref: null;
+      treeOid: null;
+      commitOid: null;
+    };
 
 export class WorkspaceCodeService {
   async listDir(
@@ -841,7 +942,10 @@ export class WorkspaceCodeService {
     };
   }
 
-  async listWorktrees(grant: WorkspaceDirectoryGrant): Promise<WorkspaceWorktreeList> {
+  async listWorktrees(
+    grant: WorkspaceDirectoryGrant,
+    authorizedGrants: readonly WorkspaceDirectoryGrant[] = [],
+  ): Promise<WorkspaceWorktreeList> {
     const repo = await checkIsGitWorkTree(grant.root);
     if (!repo.isGitRepo) {
       return {
@@ -860,24 +964,49 @@ export class WorkspaceCodeService {
       };
     }
 
+    const grantByRoot = new Map<string, WorkspaceDirectoryGrant>();
+    for (const item of authorizedGrants) {
+      try {
+        grantByRoot.set(realpathSync(item.root), item);
+      } catch {
+        grantByRoot.set(item.root, item);
+      }
+    }
+    grantByRoot.set(realpathSync(grant.root), grant);
+
     const realRoot = realpathSync(grant.root);
-    const worktrees: WorkspaceWorktreeInfo[] = [];
-    let current: Partial<WorkspaceWorktreeInfo> | null = null;
+    const rawEntries: Array<{
+      normalizedPath: string;
+      head: string | null;
+      branch: string | null;
+      detached: boolean;
+      locked: boolean;
+      prunable: boolean;
+    }> = [];
+    let current: {
+      path?: string;
+      head?: string | null;
+      branch?: string | null;
+      detached?: boolean;
+      locked?: boolean;
+      prunable?: boolean;
+    } | null = null;
 
     const flush = () => {
-      if (!current?.path || worktrees.length >= inProcessSdkLimits.maxWorktreesPerRepo) return;
+      if (!current?.path || rawEntries.length >= inProcessSdkLimits.maxWorktreesPerRepo) return;
       let normalizedPath = current.path;
       try {
         normalizedPath = realpathSync(current.path);
       } catch {
         // Keep reported path if missing on disk
       }
-      worktrees.push({
-        path: basename(normalizedPath) || normalizedPath,
+      rawEntries.push({
+        normalizedPath,
         head: current.head ?? null,
         branch: current.branch ?? null,
         detached: Boolean(current.detached),
-        isCurrent: normalizedPath === realRoot,
+        locked: Boolean(current.locked),
+        prunable: Boolean(current.prunable),
       });
     };
 
@@ -896,9 +1025,61 @@ export class WorkspaceCodeService {
         current.branch = line.slice("branch ".length).replace(/^refs\/heads\//, "");
       } else if (current && line === "detached") {
         current.detached = true;
+      } else if (current && (line === "locked" || line.startsWith("locked "))) {
+        current.locked = true;
+      } else if (current && (line === "prunable" || line.startsWith("prunable "))) {
+        current.prunable = true;
       }
     }
     flush();
+
+    const worktrees: WorkspaceWorktreeInfo[] = await Promise.all(
+      rawEntries.map(async (entry, index) => {
+        const matchedGrant = grantByRoot.get(entry.normalizedPath);
+        let dirtyCount: number | undefined;
+        let ahead: number | undefined;
+        let behind: number | undefined;
+        if (!entry.prunable) {
+          const st = await runGit(
+            entry.normalizedPath,
+            ["status", "--porcelain=v2", "--branch", "-z"],
+            512 * 1024,
+          );
+          if (st.ok) {
+            let dirty = 0;
+            for (const tok of st.stdout.split("\0")) {
+              if (!tok) continue;
+              if (tok.startsWith("# branch.ab ")) {
+                const match = /\+(\d+)\s+-(\d+)/.exec(tok);
+                if (match) {
+                  ahead = Number.parseInt(match[1]!, 10) || 0;
+                  behind = Number.parseInt(match[2]!, 10) || 0;
+                }
+              } else if (!tok.startsWith("# ")) {
+                dirty += 1;
+              }
+            }
+            dirtyCount = dirty;
+          }
+        }
+        return {
+          worktreeId: sha256Hex(entry.normalizedPath).slice(0, 16),
+          path: entry.normalizedPath,
+          name: basename(entry.normalizedPath) || entry.normalizedPath,
+          head: entry.head,
+          branch: entry.branch,
+          detached: entry.detached,
+          isCurrent: entry.normalizedPath === realRoot,
+          isMain: index === 0,
+          ...(dirtyCount !== undefined ? { dirtyCount } : {}),
+          ...(ahead !== undefined ? { ahead } : {}),
+          ...(behind !== undefined ? { behind } : {}),
+          locked: entry.locked,
+          prunable: entry.prunable,
+          grantId: matchedGrant?.grantId ?? null,
+        };
+      }),
+    );
 
     return {
       grantId: grant.grantId,
@@ -906,6 +1087,604 @@ export class WorkspaceCodeService {
       worktrees,
     };
   }
+
+  async isGitRepo(root: string): Promise<boolean> {
+    const repo = await checkIsGitWorkTree(root);
+    return repo.isGitRepo;
+  }
+
+  /**
+   * Captures the exact working tree state into a hidden Git ref using an isolated temporary
+   * GIT_INDEX_FILE. Never modifies .git/index, HEAD, branches, or git stash, and never
+   * initializes .git in a plain directory.
+   */
+  async captureShadowSnapshot(root: string, refName: string): Promise<ShadowSnapshotResult> {
+    const repo = await checkIsGitWorkTree(root);
+    if (!repo.isGitRepo) {
+      return { isGitRepo: false, ref: null, treeOid: null, commitOid: null };
+    }
+    assertSafeMorphzRef(refName);
+
+    const lsRes = await runGit(
+      root,
+      ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+      4 * 1024 * 1024,
+      undefined,
+      { timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS },
+    );
+    if (!lsRes.ok) {
+      throw new DomainError("invalid", `采集工作区快照失败：${lsRes.stderr.trim() || "无法列出文件"}`);
+    }
+
+    const candidates: string[] = [];
+    for (const relPath of lsRes.stdout.split("\0")) {
+      if (!relPath || !isPathPermittedForListing(relPath)) continue;
+      const absPath = resolve(root, relPath);
+      try {
+        const stat = lstatSync(absPath);
+        if (!stat.isFile() || stat.isSymbolicLink()) continue;
+        if (stat.size > MAX_SNAPSHOT_FILE_BYTES) continue;
+        candidates.push(relPath);
+      } catch {
+        // File removed concurrently; skip cleanly
+      }
+    }
+
+    const tempIndex = resolve(tmpdir(), `morphz-shadow-idx-${randomUUID()}`);
+    const shadowEnv = {
+      GIT_INDEX_FILE: tempIndex,
+      GIT_AUTHOR_NAME: "Morphz Checkpoint",
+      GIT_AUTHOR_EMAIL: "checkpoint@morphz.local",
+      GIT_COMMITTER_NAME: "Morphz Checkpoint",
+      GIT_COMMITTER_EMAIL: "checkpoint@morphz.local",
+    };
+
+    try {
+      const BATCH_SIZE = 2000;
+      for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
+        const batch = candidates.slice(i, i + BATCH_SIZE);
+        const inputBuf = Buffer.from(batch.join("\0") + "\0", "utf8");
+        const addRes = await runGit(
+          root,
+          ["add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"],
+          1024 * 1024,
+          inputBuf,
+          { extraEnv: shadowEnv, timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS },
+        );
+        if (!addRes.ok) {
+          throw new DomainError("invalid", `写入临时快照索引失败：${addRes.stderr.trim()}`);
+        }
+      }
+
+      const treeRes = await runGit(root, ["write-tree"], 256 * 1024, undefined, {
+        extraEnv: shadowEnv,
+        timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS,
+      });
+      if (!treeRes.ok) {
+        throw new DomainError("invalid", `生成快照树失败：${treeRes.stderr.trim()}`);
+      }
+      const treeOid = treeRes.stdout.trim();
+
+      const commitRes = await runGit(
+        root,
+        ["commit-tree", treeOid, "-m", "morphz shadow snapshot"],
+        256 * 1024,
+        undefined,
+        { extraEnv: shadowEnv, timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS },
+      );
+      if (!commitRes.ok) {
+        throw new DomainError("invalid", `创建快照提交失败：${commitRes.stderr.trim()}`);
+      }
+      const commitOid = commitRes.stdout.trim();
+
+      const refRes = await runGit(root, ["update-ref", refName, commitOid], 256 * 1024, undefined, {
+        timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS,
+      });
+      if (!refRes.ok) {
+        throw new DomainError("invalid", `更新快照引用失败：${refRes.stderr.trim()}`);
+      }
+
+      return {
+        isGitRepo: true,
+        ref: refName,
+        treeOid,
+        commitOid,
+      };
+    } finally {
+      try {
+        rmSync(tempIndex, { force: true });
+      } catch {
+        // Ignore temp index cleanup failures
+      }
+    }
+  }
+
+  async diffSnapshotStats(
+    root: string,
+    preRef: string,
+    postRef: string,
+  ): Promise<{ filesChanged: number; addedLines: number; removedLines: number }> {
+    assertSafeMorphzRef(preRef);
+    assertSafeMorphzRef(postRef);
+    const numstatRes = await runGit(
+      root,
+      ["diff", "--numstat", "-z", preRef, postRef],
+      2 * 1024 * 1024,
+      undefined,
+      { timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS },
+    );
+    if (!numstatRes.ok) {
+      return { filesChanged: 0, addedLines: 0, removedLines: 0 };
+    }
+    const stats = parseNumstatZ(numstatRes.stdout);
+    let filesChanged = 0;
+    let addedLines = 0;
+    let removedLines = 0;
+    for (const [path, entry] of stats) {
+      if (!isPathPermittedForListing(path)) continue;
+      filesChanged += 1;
+      addedLines += entry.added;
+      removedLines += entry.removed;
+    }
+    return { filesChanged, addedLines, removedLines };
+  }
+
+  async listSnapshotChangedFiles(
+    grant: WorkspaceDirectoryGrant,
+    params: { checkpointId: string; preRef: string; postRef: string; cursor?: string; limit?: number },
+  ): Promise<CodeTurnDiffFilesPage> {
+    assertSafeMorphzRef(params.preRef);
+    assertSafeMorphzRef(params.postRef);
+    const repo = await checkIsGitWorkTree(grant.root);
+    if (!repo.isGitRepo) {
+      return {
+        grantId: grant.grantId,
+        checkpointId: params.checkpointId,
+        isGitRepo: false,
+        entries: [],
+        hasMore: false,
+        nextCursor: null,
+      };
+    }
+
+    const [statusRes, numstatRes] = await Promise.all([
+      runGit(
+        grant.root,
+        ["diff", "--name-status", "-z", params.preRef, params.postRef],
+        2 * 1024 * 1024,
+        undefined,
+        { timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS },
+      ),
+      runGit(
+        grant.root,
+        ["diff", "--numstat", "-z", params.preRef, params.postRef],
+        2 * 1024 * 1024,
+        undefined,
+        { timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS },
+      ),
+    ]);
+    if (!statusRes.ok) {
+      throw new DomainError("invalid", `读取轮次变更列表失败：${statusRes.stderr.trim()}`);
+    }
+
+    const numStats = numstatRes.ok ? parseNumstatZ(numstatRes.stdout) : new Map<string, { added: number; removed: number }>();
+    const allEntries = parseNameStatusZ(statusRes.stdout)
+      .filter((item) => isPathPermittedForListing(item.path))
+      .map((item): CodeTurnDiffFile => {
+        const counts = numStats.get(item.path);
+        return {
+          path: item.path,
+          ...(item.previousPath ? { previousPath: item.previousPath } : {}),
+          status: item.status,
+          added: counts?.added ?? 0,
+          removed: counts?.removed ?? 0,
+        };
+      })
+      .sort((a, b) => a.path.localeCompare(b.path));
+
+    const limit = Math.min(
+      Math.max(params.limit ?? 80, 1),
+      inProcessSdkLimits.maxGitStatusEntriesPerPage,
+    );
+    let startIndex = 0;
+    if (params.cursor) {
+      const idx = allEntries.findIndex((entry) => entry.path > params.cursor!);
+      startIndex = idx === -1 ? allEntries.length : idx;
+    }
+    const pageEntries = allEntries.slice(startIndex, startIndex + limit);
+    const hasMore = startIndex + limit < allEntries.length;
+    const nextCursor = hasMore ? pageEntries[pageEntries.length - 1]!.path : null;
+
+    return {
+      grantId: grant.grantId,
+      checkpointId: params.checkpointId,
+      isGitRepo: true,
+      entries: pageEntries,
+      hasMore,
+      nextCursor,
+    };
+  }
+
+  async diffSnapshots(
+    grant: WorkspaceDirectoryGrant,
+    params: {
+      checkpointId: string;
+      preRef: string;
+      postRef: string;
+      relativePath: string;
+      maxBytes?: number;
+    },
+  ): Promise<WorkspaceGitDiff> {
+    assertSafeMorphzRef(params.preRef);
+    assertSafeMorphzRef(params.postRef);
+    const normalized = normalizeWorkspaceRelativePath(params.relativePath, false);
+    const repo = await checkIsGitWorkTree(grant.root);
+    if (!repo.isGitRepo) {
+      throw new DomainError("invalid", "当前目录不是 Git 仓库，无法计算 Diff。");
+    }
+
+    const maxBytes = Math.min(
+      Math.max(params.maxBytes ?? inProcessSdkLimits.maxDiffBytesPerRead, 1024),
+      inProcessSdkLimits.maxDiffBytesPerRead,
+    );
+    const diffRes = await runGit(
+      grant.root,
+      ["diff", "--no-color", "--unified=3", params.preRef, params.postRef, "--", normalized],
+      maxBytes + 32_768,
+      undefined,
+      { timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS },
+    );
+    if (!diffRes.ok) {
+      throw new DomainError("invalid", `读取轮次 Diff 失败：${diffRes.stderr.trim()}`);
+    }
+    let patch = diffRes.stdout;
+    const binary = /^Binary files .* differ$/m.test(patch) || /^GIT binary patch$/m.test(patch);
+    let truncated = false;
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode(patch);
+    if (bytes.byteLength > maxBytes) {
+      truncated = true;
+      patch = new TextDecoder().decode(bytes.subarray(0, maxBytes));
+      const lastNl = patch.lastIndexOf("\n");
+      if (lastNl > 0) patch = patch.slice(0, lastNl + 1);
+    }
+    let added = 0;
+    let removed = 0;
+    if (!binary) {
+      for (const line of patch.split("\n")) {
+        if (line.startsWith("+") && !line.startsWith("+++ ")) added += 1;
+        else if (line.startsWith("-") && !line.startsWith("--- ")) removed += 1;
+      }
+    }
+    return {
+      grantId: grant.grantId,
+      path: normalized,
+      mode: "turn",
+      baseBranch: null,
+      checkpointId: params.checkpointId,
+      patch,
+      added,
+      removed,
+      binary,
+      truncated,
+    };
+  }
+
+  /**
+   * Restores the working tree to `targetRef` after capturing a full safety backup into
+   * `backupRefName`. Preserves all .gitignored artifacts and blocked paths, and never
+   * touches the user's real .git/index or HEAD.
+   */
+  async restoreSnapshot(
+    root: string,
+    targetRef: string,
+    backupRefName: string,
+  ): Promise<{ backupRef: string; backupTreeOid: string }> {
+    assertSafeMorphzRef(targetRef);
+    assertSafeMorphzRef(backupRefName);
+    const repo = await checkIsGitWorkTree(root);
+    if (!repo.isGitRepo) {
+      throw new DomainError("invalid", "非 Git 目录不支持文件快照恢复。");
+    }
+
+    const verifyRes = await runGit(root, ["rev-parse", "--verify", `${targetRef}^{tree}`]);
+    if (!verifyRes.ok) {
+      throw new DomainError("not_found", "目标快照已不可用或已被清理。");
+    }
+
+    const backup = await this.captureShadowSnapshot(root, backupRefName);
+    if (!backup.isGitRepo) {
+      throw new DomainError("invalid", "创建回滚安全备份失败。");
+    }
+
+    const [targetLs, currentLs] = await Promise.all([
+      runGit(root, ["ls-tree", "-r", "-z", "--name-only", targetRef], 4 * 1024 * 1024, undefined, {
+        timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS,
+      }),
+      runGit(
+        root,
+        ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        4 * 1024 * 1024,
+        undefined,
+        { timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS },
+      ),
+    ]);
+    if (!targetLs.ok || !currentLs.ok) {
+      throw new DomainError("invalid", "读取快照文件清单失败，已保留原文件。");
+    }
+
+    const targetFiles = new Set(targetLs.stdout.split("\0").filter(Boolean));
+    for (const relPath of currentLs.stdout.split("\0")) {
+      if (!relPath || targetFiles.has(relPath) || !isPathPermittedForListing(relPath)) continue;
+      try {
+        const absPath = resolve(root, relPath);
+        const st = lstatSync(absPath);
+        if (!st.isSymbolicLink() && st.isFile()) {
+          unlinkSync(absPath);
+        }
+      } catch {
+        // Ignore missing/unremovable entries
+      }
+    }
+
+    if (targetFiles.size > 0) {
+      const tempIndex = resolve(tmpdir(), `morphz-restore-idx-${randomUUID()}`);
+      const restoreEnv = { GIT_INDEX_FILE: tempIndex };
+      try {
+        const readTreeRes = await runGit(root, ["read-tree", targetRef], 512 * 1024, undefined, {
+          extraEnv: restoreEnv,
+          timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS,
+        });
+        if (!readTreeRes.ok) {
+          throw new DomainError("invalid", `恢复快照树失败：${readTreeRes.stderr.trim()}`);
+        }
+        const checkoutRes = await runGit(
+          root,
+          ["checkout-index", "-a", "-f"],
+          512 * 1024,
+          undefined,
+          { extraEnv: restoreEnv, timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS },
+        );
+        if (!checkoutRes.ok) {
+          throw new DomainError("invalid", `写入恢复文件失败：${checkoutRes.stderr.trim()}`);
+        }
+      } finally {
+        try {
+          rmSync(tempIndex, { force: true });
+        } catch {
+          // Ignore temp index cleanup failure
+        }
+      }
+    }
+
+    return {
+      backupRef: backup.ref,
+      backupTreeOid: backup.treeOid,
+    };
+  }
+
+  async pruneShadowRefs(root: string, keepRefs: ReadonlySet<string> = new Set(), maxKeep = 200): Promise<void> {
+    const repo = await checkIsGitWorkTree(root);
+    if (!repo.isGitRepo) return;
+    const refsRes = await runGit(
+      root,
+      ["for-each-ref", "--sort=-committerdate", "--format=%(refname)", SHADOW_REF_PREFIX],
+      512 * 1024,
+    );
+    if (!refsRes.ok) return;
+    const refs = refsRes.stdout.split(/\r?\n/).filter(Boolean);
+    if (refs.length <= maxKeep) return;
+    let kept = 0;
+    for (const ref of refs) {
+      if (keepRefs.has(ref)) continue;
+      kept += 1;
+      if (kept > maxKeep) {
+        await runGit(root, ["update-ref", "-d", ref]);
+      }
+    }
+  }
+
+  async createWorktree(
+    grant: WorkspaceDirectoryGrant,
+    params: {
+      branch: string;
+      baseRef?: string;
+      destinationPath?: string;
+      fromCommitRef?: string;
+    },
+  ): Promise<{ worktreePath: string; worktree: WorkspaceWorktreeInfo }> {
+    const branch = params.branch.trim();
+    const branchCheck = await runGit(grant.root, ["check-ref-format", "--branch", branch]);
+    if (!branch || !branchCheck.ok) {
+      throw new DomainError("invalid", "Worktree 分支名无效。");
+    }
+
+    const wtList = await this.listWorktrees(grant, []);
+    if (!wtList.isGitRepo || wtList.worktrees.length === 0) {
+      throw new DomainError("invalid", "只有 Git 仓库支持创建 Worktree。");
+    }
+    if (wtList.worktrees.length >= inProcessSdkLimits.maxWorktreesPerRepo) {
+      throw new DomainError("conflict", "当前仓库 Worktree 数量已达上限。");
+    }
+
+    const mainRoot = wtList.worktrees.find((w) => w.isMain)?.path ?? realpathSync(grant.root);
+    const repoName = sanitizeSlug(basename(mainRoot) || "repo");
+    const branchSlug = sanitizeSlug(branch);
+    const baseRoot = process.env.MORPHZ_WORKTREES_DIR?.trim() || resolve(homedir(), ".morphz", "worktrees");
+    const targetPath = params.destinationPath?.trim()
+      ? resolveWorktreeDestination(params.destinationPath.trim())
+      : resolve(baseRoot, repoName, branchSlug);
+
+    try {
+      lstatSync(targetPath);
+      throw new DomainError("conflict", "目标 Worktree 目录已存在，请换一个路径或分支名。");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+
+    mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
+
+    const branchExists = (
+      await runGit(grant.root, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`])
+    ).ok;
+
+    if (branchExists && params.fromCommitRef) {
+      throw new DomainError("conflict", "分支名已存在，请为分叉指定新的分支名称。");
+    }
+
+    const startPoint = params.fromCommitRef ?? params.baseRef?.trim() ?? "HEAD";
+    if (params.fromCommitRef) {
+      assertSafeMorphzRef(params.fromCommitRef);
+    }
+
+    const args = branchExists
+      ? ["worktree", "add", targetPath, branch]
+      : ["worktree", "add", "-b", branch, targetPath, startPoint];
+    const addRes = await runGit(grant.root, args, 512 * 1024, undefined, {
+      timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS,
+    });
+    if (!addRes.ok) {
+      throw new DomainError("invalid", `创建 Worktree 失败：${addRes.stderr.trim() || "请检查基准分支"}`);
+    }
+
+    const realTarget = realpathSync(targetPath);
+    const updated = await this.listWorktrees(grant, []);
+    const created = updated.worktrees.find((w) => w.path === realTarget);
+    if (!created) {
+      throw new DomainError("invalid", "Worktree 已创建但未能读取状态。");
+    }
+    return { worktreePath: realTarget, worktree: created };
+  }
+
+  async removeWorktree(
+    grant: WorkspaceDirectoryGrant,
+    params: { worktreeId: string; force?: boolean; hasActiveThreads?: boolean },
+  ): Promise<{ removed: boolean; worktreeId: string; removedPath: string }> {
+    const wtList = await this.listWorktrees(grant, []);
+    if (!wtList.isGitRepo) {
+      throw new DomainError("invalid", "当前目录不是 Git 仓库。");
+    }
+    const target = wtList.worktrees.find((w) => w.worktreeId === params.worktreeId);
+    if (!target) {
+      throw new DomainError("not_found", "未找到指定的 Worktree。");
+    }
+    if (target.isMain) {
+      throw new DomainError("invalid", "不能删除主工作区目录。");
+    }
+    if (params.hasActiveThreads) {
+      throw new DomainError("conflict", "该 Worktree 仍有运行中的线程，请先停止后再删除。");
+    }
+    if ((target.dirtyCount ?? 0) > 0 && !params.force) {
+      throw new DomainError(
+        "conflict",
+        "dirty_worktree: 该 Worktree 存在未提交改动，请勾选强制删除后再继续。",
+      );
+    }
+
+    const args = params.force
+      ? ["worktree", "remove", "--force", target.path]
+      : ["worktree", "remove", target.path];
+    const removeRes = await runGit(grant.root, args, 512 * 1024, undefined, {
+      timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS,
+    });
+    if (!removeRes.ok) {
+      throw new DomainError("invalid", `移除 Worktree 失败：${removeRes.stderr.trim() || "未知错误"}`);
+    }
+    await runGit(grant.root, ["worktree", "prune"]);
+    return {
+      removed: true,
+      worktreeId: target.worktreeId,
+      removedPath: target.path,
+    };
+  }
+}
+
+function assertSafeMorphzRef(refName: string): void {
+  if (
+    (!refName.startsWith(SHADOW_REF_PREFIX) && !refName.startsWith(BACKUP_REF_PREFIX)) ||
+    refName.includes("..") ||
+    /[\p{Cc}\s~^:?*[\\]/u.test(refName)
+  ) {
+    throw new DomainError("invalid", "无效的快照引用名称。");
+  }
+}
+
+function sanitizeSlug(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80) || "worktree";
+}
+
+function resolveWorktreeDestination(rawPath: string): string {
+  if (!isAbsolute(rawPath) || /[\p{Cc}]/u.test(rawPath)) {
+    throw new DomainError("invalid", "Worktree 目标路径必须是有效绝对路径。");
+  }
+  const resolved = resolve(rawPath);
+  const blocked = [
+    parse(resolved).root,
+    homedir(),
+    "/Users",
+    "/System",
+    "/Library",
+    "/private",
+    "/private/var",
+    "/usr",
+    "/etc",
+  ];
+  if (blocked.includes(resolved) || resolved.split(/[\\/]/).some((seg) => seg === ".git")) {
+    throw new DomainError("forbidden", "不能将 Worktree 创建在系统目录或 .git 目录内。");
+  }
+  return resolved;
+}
+
+function parseNumstatZ(output: string): Map<string, { added: number; removed: number }> {
+  const map = new Map<string, { added: number; removed: number }>();
+  const tokens = output.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (!token) continue;
+    const tab1 = token.indexOf("\t");
+    const tab2 = tab1 >= 0 ? token.indexOf("\t", tab1 + 1) : -1;
+    if (tab1 < 0 || tab2 < 0) continue;
+    const addedRaw = token.slice(0, tab1);
+    const removedRaw = token.slice(tab1 + 1, tab2);
+    const rest = token.slice(tab2 + 1);
+    const filePath = rest === "" ? (tokens[i + 2] ?? "") : rest;
+    if (rest === "") i += 2;
+    if (!filePath) continue;
+    const added = addedRaw === "-" ? 0 : Number.parseInt(addedRaw, 10) || 0;
+    const removed = removedRaw === "-" ? 0 : Number.parseInt(removedRaw, 10) || 0;
+    map.set(filePath, { added, removed });
+  }
+  return map;
+}
+
+function parseNameStatusZ(
+  output: string,
+): Array<{ path: string; previousPath?: string; status: WorkspaceGitChangeKind }> {
+  const entries: Array<{ path: string; previousPath?: string; status: WorkspaceGitChangeKind }> = [];
+  const tokens = output.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const code = tokens[i];
+    if (!code) continue;
+    const letter = code[0] ?? "M";
+    if (letter === "R" || letter === "C") {
+      const previousPath = tokens[i + 1] ?? "";
+      const path = tokens[i + 2] ?? "";
+      i += 2;
+      if (path) entries.push({ path, ...(previousPath ? { previousPath } : {}), status: "R" });
+    } else {
+      const path = tokens[i + 1] ?? "";
+      i += 1;
+      if (!path) continue;
+      const status: WorkspaceGitChangeKind =
+        letter === "A" ? "A" : letter === "D" ? "D" : "M";
+      entries.push({ path, status });
+    }
+  }
+  return entries;
 }
 
 function mapPorcelainStatus(staged: string, unstaged: string): WorkspaceGitChangeKind {

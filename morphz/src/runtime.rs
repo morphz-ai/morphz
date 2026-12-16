@@ -191,7 +191,8 @@ pub use self::types::{
 use crate::orchestrator::context::cognitive_version::Versions;
 pub use crate::orchestrator::context::cognitive_version::{
     CognitiveFork, CognitivePatch, CognitiveRewindReceipt, CognitiveSelection,
-    CognitiveSnapshotRef, CognitiveVersion, ForkAuditCollection, SnapshotCollection, SnapshotPage,
+    CognitiveSnapshotRef, CognitiveVersion, CognitiveVersionPage, CognitiveVersionSummary,
+    ForkAuditCollection, RewindOptions, SnapshotCollection, SnapshotPage,
 };
 
 pub(in crate::runtime) use self::handles::{absolute_runtime_path, env_flag_enabled};

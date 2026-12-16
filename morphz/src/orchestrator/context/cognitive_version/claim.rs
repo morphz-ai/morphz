@@ -21,8 +21,18 @@ pub(super) async fn claim_line(
     p: &Verified,
     r: &Request<'_>,
     g: &rewind::Genesis,
+    options: &rewind::RewindOptions,
     now: &str,
 ) -> ResultOf<bool> {
+    let resolved_title: String = options
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or("Rewind")
+        .chars()
+        .take(180)
+        .collect();
     let receipt = &g.receipt;
     lock_authority(tx, p, r).await?;
     let added=sqlx::query("INSERT INTO cognitive_contexts
@@ -30,7 +40,7 @@ pub(super) async fn claim_line(
         SELECT $1,agent_id,$2,'active',$3,$3,id,$4,$5,$6,requested_hard_token_limit
         FROM cognitive_contexts WHERE id=$7 AND agent_id=$8 AND status='active'
         ON CONFLICT(id) DO NOTHING")
-        .bind(&receipt.context_id).bind("Rewind").bind(now)
+        .bind(&receipt.context_id).bind(&resolved_title).bind(now)
         .bind(i64::try_from(p.version.mind.version)?).bind(&p.version.mind_hash).bind(rewind::PROJECTION)
         .bind(&p.version.context_id).bind(&p.authority.1)
         .execute(&mut **tx).await?.rows_affected();
@@ -77,15 +87,15 @@ pub(super) async fn claim_line(
         ",'new_context_from_mind','active',0"
     };
     let q=format!("INSERT INTO sessions
-        (id,agent_id,context_id,title,status,created_at,updated_at,last_activity_at,model_alias,reasoning_effort,context_sharing,permission_mode,sandbox_mode{mount})
-        SELECT $1,agent_id,$2,$3,'active',$4,$4,$4,model_alias,reasoning_effort,'shared','request_approval','workspace-write'{kind}
+        (id,agent_id,context_id,title,status,created_at,updated_at,last_activity_at,model_alias,reasoning_effort,context_sharing,permission_mode,sandbox_mode,default_target_id{mount})
+        SELECT $1,agent_id,$2,$3,'active',$4,$4,$4,model_alias,reasoning_effort,'shared','request_approval','workspace-write',default_target_id{kind}
         FROM sessions WHERE id=$5 AND context_id=$6 AND status='active'
         AND model_alias IS NOT DISTINCT FROM $7 AND reasoning_effort IS NOT DISTINCT FROM $8
         AND EXISTS(SELECT 1 FROM cognitive_contexts WHERE id=$6 AND token_budget_revision=$9)");
     if sqlx::query(&q)
         .bind(&receipt.session_id)
         .bind(&receipt.context_id)
-        .bind("Rewind")
+        .bind(&resolved_title)
         .bind(now)
         .bind(r.session)
         .bind(&p.version.context_id)

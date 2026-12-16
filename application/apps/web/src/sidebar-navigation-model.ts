@@ -160,7 +160,7 @@ export function sidebarCapabilityForKey(
   if (key === CODE_SIDEBAR_KEY) {
     return {
       expandable: true,
-      maxDepth: 1,
+      maxDepth: 2,
       primaryAction: {
         id: "choose-code-directory",
         label: "打开目录",

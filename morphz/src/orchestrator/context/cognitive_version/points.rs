@@ -392,6 +392,232 @@ pub(super) async fn open_from(
     })
 }
 
+async fn session_scope_lease(
+    conn: &mut Conn,
+    session: &str,
+    principal: &str,
+) -> ResultOf<(String, String, String, String)> {
+    let from = scope(D);
+    let q = format!(
+        "SELECT c.id,a.id,b.bound_at||':'||COALESCE(s.mz_version_epoch,'initial')||':'||COALESCE(c.mz_version_source,'initial')||':'||(SELECT generation FROM mz_version_control WHERE singleton=1),s.context_sharing
+        {from} AND s.id=$1 AND b.principal_id=$2"
+    );
+    Ok(sqlx::query_as(&q)
+        .bind(session)
+        .bind(principal)
+        .fetch_optional(conn)
+        .await?
+        .ok_or("version scope unavailable for session")?)
+}
+
+struct WindowCutoff {
+    boundary_ts: String,
+    minimum: Option<(String, String)>,
+}
+
+async fn window_cutoff(conn: &mut Conn, session: &str, now: Time) -> ResultOf<WindowCutoff> {
+    Ok(WindowCutoff {
+        boundary_ts: boundary(now),
+        minimum: minimum(conn, session).await?,
+    })
+}
+
+fn summarize_point_row(
+    created: String,
+    event_id: String,
+    row_lease: &str,
+    manifest: Option<&str>,
+    sum: &str,
+    expected_lease: &str,
+    cutoff: &WindowCutoff,
+    auth: Option<&(String, String, String, String, String)>,
+    principal: &str,
+    session: &str,
+) -> CognitiveVersionSummary {
+    let parsed = manifest.and_then(|body| {
+        if checksum(&created, body) != sum {
+            return None;
+        }
+        serde_json::from_str::<Point>(body).ok()
+    });
+    let Some(point) = parsed else {
+        return CognitiveVersionSummary {
+            event_id,
+            client_message_id: String::new(),
+            created_at: created,
+            mind_revision: 0,
+            live_count: 0,
+            available: false,
+            unavailable_reason: Some("版本点数据损坏或超出大小预算。".to_owned()),
+        };
+    };
+    let client_message_id = point.cut.client.clone();
+    let mind_revision = point.cut.revision;
+    let live_count = point.live.len();
+    let expired_by_window = created <= cutoff.boundary_ts
+        || cutoff
+            .minimum
+            .as_ref()
+            .is_some_and(|(ts, id)| (created.as_str(), event_id.as_str()) < (ts.as_str(), id.as_str()));
+    let reason = if point.cut.principal != principal || point.cut.session != session {
+        Some("版本点归属与当前会话身份不匹配。".to_owned())
+    } else if row_lease != expected_lease || point.cut.binding != expected_lease {
+        Some("会话权限、绑定或挂载策略已变更，历史版本点已失效。".to_owned())
+    } else if expired_by_window {
+        Some("已超出最近 256 次输入或 30 天认知版本保留窗口。".to_owned())
+    } else if let Some(auth) = auth {
+        let r = Request {
+            principal,
+            session,
+            client: &point.cut.client,
+            event: &event_id,
+            generation: LIFE,
+        };
+        if verify_identity(&point.cut, &r, auth).is_err()
+            || point.live.len() > MAX_LIVE
+            || point.live.len() as i64 != point.cut.members
+        {
+            Some("版本上下文或消息清单校验失败。".to_owned())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    CognitiveVersionSummary {
+        event_id,
+        client_message_id,
+        created_at: created,
+        mind_revision,
+        live_count,
+        available: reason.is_none(),
+        unavailable_reason: reason,
+    }
+}
+
+pub(super) async fn list_from(
+    db: &Pool,
+    session: &str,
+    principal: &str,
+    before: Option<(&str, &str)>,
+    limit: usize,
+    now: Time,
+) -> ResultOf<CognitiveVersionPage> {
+    let page_limit = limit.clamp(1, 64);
+    let mut tx = begin_read(db).await?;
+    let expected = session_scope_lease(&mut tx, session, principal).await?;
+    let cutoff = window_cutoff(&mut tx, session, now).await?;
+    let bytes = D.bytes("manifest");
+    let rows: Vec<(String, String, String, Option<String>, String)> = if let Some((bc, be)) = before {
+        let q = format!(
+            "SELECT created,event_id,lease,CASE WHEN {bytes}<={LIMIT} THEN manifest END,checksum
+            FROM mz_version_points
+            WHERE session_id=$1 AND (created,event_id)<($2,$3)
+            ORDER BY created DESC,event_id DESC LIMIT $4"
+        );
+        sqlx::query_as(&q)
+            .bind(session)
+            .bind(bc)
+            .bind(be)
+            .bind(i64::try_from(page_limit + 1)?)
+            .fetch_all(&mut *tx)
+            .await?
+    } else {
+        let q = format!(
+            "SELECT created,event_id,lease,CASE WHEN {bytes}<={LIMIT} THEN manifest END,checksum
+            FROM mz_version_points
+            WHERE session_id=$1
+            ORDER BY created DESC,event_id DESC LIMIT $2"
+        );
+        sqlx::query_as(&q)
+            .bind(session)
+            .bind(i64::try_from(page_limit + 1)?)
+            .fetch_all(&mut *tx)
+            .await?
+    };
+    tx.commit().await?;
+    let has_more = rows.len() > page_limit;
+    let items: Vec<CognitiveVersionSummary> = rows
+        .into_iter()
+        .take(page_limit)
+        .map(|(created, event_id, lease, manifest, sum)| {
+            summarize_point_row(
+                created,
+                event_id,
+                &lease,
+                manifest.as_deref(),
+                &sum,
+                &expected.2,
+                &cutoff,
+                None,
+                principal,
+                session,
+            )
+        })
+        .collect();
+    let (next_before_created, next_before_event_id) = if has_more {
+        items
+            .last()
+            .map(|last| (Some(last.created_at.clone()), Some(last.event_id.clone())))
+            .unwrap_or((None, None))
+    } else {
+        (None, None)
+    };
+    Ok(CognitiveVersionPage {
+        items,
+        next_before_created,
+        next_before_event_id,
+        window_days: u32::try_from(DAYS).unwrap_or(30),
+        window_points: usize::try_from(POINTS).unwrap_or(256),
+    })
+}
+
+pub(super) async fn inspect_from(
+    db: &Pool,
+    r: &Request<'_>,
+    now: Time,
+) -> ResultOf<CognitiveVersionSummary> {
+    let mut tx = begin_read(db).await?;
+    let auth = authority(&mut tx, r).await?;
+    let cutoff = window_cutoff(&mut tx, r.session, now).await?;
+    let q = format!(
+        "SELECT lease,CASE WHEN {}<={LIMIT} THEN manifest END,checksum
+        FROM mz_version_points
+        WHERE session_id=$1 AND created=$2 AND event_id=$3",
+        D.bytes("manifest")
+    );
+    let row = sqlx::query_as::<_, (String, Option<String>, String)>(&q)
+        .bind(r.session)
+        .bind(&auth.4)
+        .bind(r.event)
+        .fetch_optional(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let Some((lease, manifest, sum)) = row else {
+        return Ok(CognitiveVersionSummary {
+            event_id: r.event.to_owned(),
+            client_message_id: r.client.to_owned(),
+            created_at: auth.4,
+            mind_revision: 0,
+            live_count: 0,
+            available: false,
+            unavailable_reason: Some("该轮未捕获认知版本点，或已被过期清理。".to_owned()),
+        });
+    };
+    Ok(summarize_point_row(
+        auth.4.clone(),
+        r.event.to_owned(),
+        &lease,
+        manifest.as_deref(),
+        &sum,
+        &auth.2,
+        &cutoff,
+        Some(&auth),
+        r.principal,
+        r.session,
+    ))
+}
+
 // SQLite tuple-IN may only bind (session_id,created) for the outer
 // delete. A statement-local rowid avoids scanning tied timestamps.
 // Repeated deletion starts at the first remaining key and is crash resumable.

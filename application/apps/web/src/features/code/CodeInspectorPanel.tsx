@@ -36,7 +36,7 @@ type DirCacheNode = {
 };
 
 type InspectorTab = "changes" | "files";
-type ChangesFilter = "all" | "thread";
+type ChangesFilter = "all" | "thread" | "turn";
 
 function statusTone(status: WorkspaceGitEntry["status"]) {
   if (status === "A" || status === "?") return "code-git-added";
@@ -70,6 +70,15 @@ export function CodeInspectorPanel({
       setChangesFilter("all");
     }
   }, [focusedThreadId, changesFilter]);
+
+  useEffect(() => {
+    if (controller.selectedCheckpointId) {
+      setTab("changes");
+      setChangesFilter("turn");
+    } else if (changesFilter === "turn") {
+      setChangesFilter("all");
+    }
+  }, [controller.selectedCheckpointId]);
 
   const loadDirectory = useCallback(
     async (relativePath: string, cursor?: string) => {
@@ -369,6 +378,7 @@ export function CodeInspectorPanel({
           onClick={() => {
             if (tab === "files") void loadDirectory("");
             void controller.refreshWorkspaceStatus();
+            void controller.refreshTurnCheckpoints();
           }}
         >
           <RefreshCw
@@ -457,15 +467,84 @@ export function CodeInspectorPanel({
                   >
                     当前线程
                   </Button>
+                  {controller.selectedCheckpointId && (
+                    <Button
+                      variant={changesFilter === "turn" ? "secondary" : "ghost"}
+                      size="xs"
+                      type="button"
+                      onClick={() => setChangesFilter("turn")}
+                    >
+                      本轮变更
+                    </Button>
+                  )}
                 </div>
-                {filteredChanges.length > 0 && (
-                  <span className="code-review-progress">
-                    已审阅 {reviewedCount}/{filteredChanges.length}
-                  </span>
+                {changesFilter === "turn" && controller.selectedCheckpointId ? (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    type="button"
+                    onClick={() => controller.clearTurnChanges()}
+                  >
+                    清除筛选
+                  </Button>
+                ) : (
+                  filteredChanges.length > 0 && (
+                    <span className="code-review-progress">
+                      已审阅 {reviewedCount}/{filteredChanges.length}
+                    </span>
+                  )
                 )}
               </div>
 
-              {filteredChanges.length === 0 ? (
+              {changesFilter === "turn" && controller.selectedCheckpointId ? (
+                controller.turnDiffLoading ? (
+                  <p className="code-inspector-hint">正在加载本轮变更清单…</p>
+                ) : controller.turnDiffFiles.length === 0 ? (
+                  <p className="code-inspector-hint">当前轮次没有文件快照变更。</p>
+                ) : (
+                  <div className="code-changes-list">
+                    {controller.turnDiffFiles.map((file) => {
+                      const selected =
+                        controller.openedPane?.kind === "diff" &&
+                        controller.openedPane.path === file.path &&
+                        controller.openedPane.diffMode === "turn";
+                      return (
+                        <div
+                          key={file.path}
+                          className={cn("code-change-row", selected && "is-selected")}
+                        >
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            type="button"
+                            className="code-change-open"
+                            onClick={() =>
+                              controller.openDiff(
+                                file.path,
+                                "turn",
+                                controller.selectedCheckpointId!,
+                              )
+                            }
+                            title={file.path}
+                          >
+                            <span className="min-w-0 flex-1 truncate">{file.path}</span>
+                            <span className="code-diff-counts">
+                              <span className="code-git-added">+{file.added}</span>
+                              <span className="code-git-deleted">-{file.removed}</span>
+                            </span>
+                            <Badge
+                              variant="default"
+                              className={cn("code-git-badge", statusTone(file.status))}
+                            >
+                              {file.status}
+                            </Badge>
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              ) : filteredChanges.length === 0 ? (
                 <p className="code-inspector-hint">
                   {controller.gitLoading
                     ? "正在检查工作区变更…"

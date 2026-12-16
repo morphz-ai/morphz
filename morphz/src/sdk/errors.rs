@@ -225,6 +225,36 @@ pub(super) fn classify_session_approval_error(
     SdkError::new(code, error.to_string())
 }
 
+pub(super) fn classify_cognitive_version_error(
+    error: Box<dyn std::error::Error + Send + Sync>,
+) -> SdkError {
+    let msg = error.to_string();
+    let lower = msg.to_ascii_lowercase();
+    let code = if lower.contains("disabled") || lower.contains("unavailable") {
+        SdkErrorCode::Unavailable
+    } else if lower.contains("unauthorized") || lower.contains("forbidden") {
+        SdkErrorCode::Forbidden
+    } else if lower.contains("version gap") || lower.contains("missing") || lower.contains("not found")
+    {
+        SdkErrorCode::NotFound
+    } else if lower.contains("expired")
+        || lower.contains("invalidated")
+        || lower.contains("conflict")
+        || lower.contains("moved")
+        || lower.contains("occupied")
+        || lower.contains("insufficient")
+        || lower.contains("exceeds")
+        || lower.contains("external material")
+    {
+        SdkErrorCode::Conflict
+    } else if lower.contains("invalid") || lower.contains("ambiguous") {
+        SdkErrorCode::InvalidArgument
+    } else {
+        SdkErrorCode::Internal
+    };
+    SdkError::new(code, msg)
+}
+
 /// Canonical bytes signed by an Edge Node when exchanging a one-shot
 /// challenge for a short-lived connection credential.
 pub fn execution_node_connection_proof_message(

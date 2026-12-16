@@ -9,13 +9,19 @@ import { createPortal } from "react-dom";
 import {
   ArrowRight,
   FolderOpen,
+  GitBranch,
   History,
   ListTree,
   MessageSquareReply,
   PanelRight,
+  RotateCcw,
   ShieldCheck,
   Terminal,
 } from "lucide-react";
+import type {
+  CodeRewindMode,
+  CodeTurnCheckpoint,
+} from "../../../../../packages/cognitive-app-sdk/src/in-process.js";
 import { codeApplication } from "../../../../../packages/core/src/applications.js";
 import type { LiveMessage } from "../../../../../packages/core/src/live-conversation.js";
 import { discussionId } from "../../../../../packages/core/src/model.js";
@@ -37,6 +43,7 @@ import {
   CodeThreadStrip,
   type CodeThreadStripItem,
 } from "./CodeThreadStrip.js";
+import { CodeRewindDialog } from "./CodeRewindDialog.js";
 import { CodeWorkspacePane } from "./CodeWorkspacePane.js";
 import { operationCounts, workItems, type WorkItem } from "./code-work.js";
 import { isFileOperation, type CodeStream } from "./code-timeline.js";
@@ -131,15 +138,21 @@ function Run({
   client,
   stream,
   work,
+  checkpoint,
   onOpen,
   onSupplement,
+  onOpenTurnChanges,
+  onRequestRewind,
   stop,
 }: {
   client: WorkspaceClient;
   stream: CodeStream;
   work: WorkItem & { thread?: ActivityThread };
+  checkpoint?: CodeTurnCheckpoint;
   onOpen: Props["onOpen"];
   onSupplement?: Props["onSupplement"];
+  onOpenTurnChanges?: (checkpointId: string) => void;
+  onRequestRewind?: (checkpoint: CodeTurnCheckpoint, mode: CodeRewindMode, title: string) => void;
   stop: () => void;
 }) {
   const { input, status, replies } = work;
@@ -270,6 +283,75 @@ function Run({
       {results.length > 0 && (
         <div className="code-outcome">{results.map(output)}</div>
       )}
+      {checkpoint && onRequestRewind && (
+        <footer
+          className="code-checkpoint-bar"
+          role="region"
+          aria-label="轮次检查点"
+        >
+          <div className="code-checkpoint-meta">
+            {checkpoint.isGitRepo ? (
+              checkpoint.hasChanges && onOpenTurnChanges ? (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  type="button"
+                  onClick={() => onOpenTurnChanges(checkpoint.checkpointId)}
+                >
+                  <span>修改 {checkpoint.filesChanged} 文件</span>
+                  <span className="code-git-added">+{checkpoint.addedLines}</span>
+                  <span className="code-git-deleted">-{checkpoint.removedLines}</span>
+                </Button>
+              ) : (
+                <span className="code-checkpoint-label">无工作区文件改动</span>
+              )
+            ) : (
+              <span className="code-checkpoint-label">非 Git 目录</span>
+            )}
+            {checkpoint.concurrentConflict && (
+              <Badge variant="default">存在并发改动</Badge>
+            )}
+          </div>
+          <div className="code-checkpoint-actions">
+            <Button
+              variant="ghost"
+              size="xs"
+              type="button"
+              onClick={() =>
+                onRequestRewind(checkpoint, "dual", workTitle(work))
+              }
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              <span>回滚到此步前</span>
+            </Button>
+            {checkpoint.isGitRepo && (
+              <Button
+                variant="ghost"
+                size="xs"
+                type="button"
+                onClick={() =>
+                  onRequestRewind(checkpoint, "fork", workTitle(work))
+                }
+              >
+                <GitBranch size={12} aria-hidden="true" />
+                <span>从此步分叉</span>
+              </Button>
+            )}
+            {checkpoint.isGitRepo && checkpoint.hasChanges && (
+              <Button
+                variant="ghost"
+                size="xs"
+                type="button"
+                onClick={() =>
+                  onRequestRewind(checkpoint, "files-only", workTitle(work))
+                }
+              >
+                <span>仅回滚文件</span>
+              </Button>
+            )}
+          </div>
+        </footer>
+      )}
     </article>
   );
 }
@@ -290,6 +372,12 @@ export function CodeView({
   const [pageError, setPageError] = useState(false);
   const [following, setFollowing] = useState(true);
   const [narrowPane, setNarrowPane] = useState(false);
+  const [undoingRewind, setUndoingRewind] = useState(false);
+  const [rewindModal, setRewindModal] = useState<{
+    checkpoint: CodeTurnCheckpoint;
+    mode: CodeRewindMode;
+    title: string;
+  } | null>(null);
 
   const rootRef = useRef<HTMLElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -455,6 +543,24 @@ export function CodeView({
                 <span>打开目录</span>
               </Button>
             ) : null}
+
+            {workspace?.lastRewindBackup && (
+              <Button
+                variant="secondary"
+                size="xs"
+                type="button"
+                disabled={undoingRewind}
+                onClick={() => {
+                  setUndoingRewind(true);
+                  void workspace
+                    .undoRewind()
+                    .finally(() => setUndoingRewind(false));
+                }}
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                <span>{undoingRewind ? "撤销中…" : "撤销回滚"}</span>
+              </Button>
+            )}
 
             {workspace && (
               <Button
@@ -630,10 +736,21 @@ export function CodeView({
                         <Run
                           key={model.recent[0]!.id}
                           work={model.recent[0]!}
+                          checkpoint={workspace?.checkpointsByInputId.get(
+                            model.recent[0]!.input.id,
+                          )}
                           stream={stream}
                           client={client}
                           onOpen={onOpen}
                           onSupplement={onSupplement}
+                          onOpenTurnChanges={
+                            workspace
+                              ? (cpId) => void workspace.openTurnChanges(cpId)
+                              : undefined
+                          }
+                          onRequestRewind={(checkpoint, mode, title) =>
+                            setRewindModal({ checkpoint, mode, title })
+                          }
                           stop={stop}
                         />
                       )}
@@ -677,10 +794,21 @@ export function CodeView({
                     <Run
                       key={selectedThread?.thread.id ?? work.id}
                       work={work}
+                      checkpoint={workspace?.checkpointsByInputId.get(
+                        work.input.id,
+                      )}
                       stream={stream}
                       client={client}
                       onOpen={onOpen}
                       onSupplement={onSupplement}
+                      onOpenTurnChanges={
+                        workspace
+                          ? (cpId) => void workspace.openTurnChanges(cpId)
+                          : undefined
+                      }
+                      onRequestRewind={(checkpoint, mode, title) =>
+                        setRewindModal({ checkpoint, mode, title })
+                      }
                       stop={stop}
                     />
                   )}
@@ -710,6 +838,17 @@ export function CodeView({
           <CodeWorkspacePane controller={workspace} narrow={narrowPane} />
         )}
       </div>
+
+      {workspace && (
+        <CodeRewindDialog
+          open={Boolean(rewindModal)}
+          checkpoint={rewindModal?.checkpoint ?? null}
+          initialMode={rewindModal?.mode ?? "dual"}
+          turnTitle={rewindModal?.title ?? ""}
+          controller={workspace}
+          onClose={() => setRewindModal(null)}
+        />
+      )}
     </section>
   );
 }

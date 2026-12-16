@@ -2433,3 +2433,109 @@ pub(super) async fn handle_cancel_session(
     let _ = state.runtime.publish(event).await;
     Json(json!({ "cancelled": true, "was_running": was_running })).into_response()
 }
+
+pub(super) async fn handle_list_cognitive_versions(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<CognitiveVersionsQuery>,
+) -> impl IntoResponse {
+    if !is_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let principal = match request_principal(&state, &headers, None) {
+        Ok(principal) => principal,
+        Err(error) => return sdk_error_response(error),
+    };
+    let limit = query.limit.unwrap_or(32).clamp(1, 64);
+    match state
+        .sdk
+        .list_cognitive_versions(
+            &principal.principal_id,
+            &session_id,
+            query.before_created.as_deref(),
+            query.before_event_id.as_deref(),
+            limit,
+        )
+        .await
+    {
+        Ok(page) => Json(page).into_response(),
+        Err(error) => sdk_error_response(error),
+    }
+}
+
+pub(super) async fn handle_inspect_cognitive_version(
+    State(state): State<Arc<AppState>>,
+    Path((session_id, event_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<CognitiveVersionInspectQuery>,
+) -> impl IntoResponse {
+    if !is_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let principal = match request_principal(&state, &headers, None) {
+        Ok(principal) => principal,
+        Err(error) => return sdk_error_response(error),
+    };
+    if let Err(error) = validate_identifier("client_message_id", &query.client_message_id) {
+        return error_response(StatusCode::BAD_REQUEST, error);
+    }
+    if let Err(error) = validate_identifier("event_id", &event_id) {
+        return error_response(StatusCode::BAD_REQUEST, error);
+    }
+    match state
+        .sdk
+        .inspect_cognitive_version(
+            &principal.principal_id,
+            &session_id,
+            &query.client_message_id,
+            &event_id,
+        )
+        .await
+    {
+        Ok(summary) => Json(summary).into_response(),
+        Err(error) => sdk_error_response(error),
+    }
+}
+
+pub(super) async fn handle_cognitive_rewind(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<CognitiveRewindRequest>,
+) -> impl IntoResponse {
+    if !is_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let principal = match request_principal(&state, &headers, None) {
+        Ok(principal) => principal,
+        Err(error) => return sdk_error_response(error),
+    };
+    if let Err(error) = validate_identifier("client_message_id", &request.client_message_id) {
+        return error_response(StatusCode::BAD_REQUEST, error);
+    }
+    if let Err(error) = validate_identifier("event_id", &request.event_id) {
+        return error_response(StatusCode::BAD_REQUEST, error);
+    }
+    if let Err(error) = validate_identifier("command_id", &request.command_id) {
+        return error_response(StatusCode::BAD_REQUEST, error);
+    }
+    match state
+        .sdk
+        .cognitive_rewind(
+            &principal,
+            &session_id,
+            &request.client_message_id,
+            &request.event_id,
+            &request.command_id,
+            crate::runtime::RewindOptions {
+                title: request.title,
+                summarize_external_material: request.summarize_external_material,
+            },
+        )
+        .await
+    {
+        Ok(receipt) => Json(receipt).into_response(),
+        Err(error) => sdk_error_response(error),
+    }
+}

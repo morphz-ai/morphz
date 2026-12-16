@@ -4,6 +4,12 @@ use super::*;
 
 pub(in crate::orchestrator::context) const PROJECTION: &str = "cognitive_rewind_v1";
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RewindOptions {
+    pub title: Option<String>,
+    pub summarize_external_material: bool,
+}
+
 pub(in crate::orchestrator::context) fn replay(e: &Event) -> Result<MindState, String> {
     let state: MindState = serde_json::from_value(
         e.payload
@@ -87,6 +93,39 @@ impl Verified {
 // Import only historical content, never a user action, a tool continuation,
 // a file handle or a live routing address. Unsupported material fails closed.
 pub(super) fn material(e: &Event) -> ResultOf<String> {
+    material_with_options(e, false)
+}
+
+fn summarize_external_text(e: &Event, extracted_text: Option<&str>) -> String {
+    let raw = extracted_text
+        .or_else(|| e.payload.get("text").and_then(|x| x.as_str()))
+        .unwrap_or("")
+        .trim();
+    let suffix = "[历史外部附件/引用已省略，请以当前工作区状态为准]";
+    if raw.is_empty() {
+        suffix.to_owned()
+    } else {
+        let mut clipped: String = raw.chars().take(4000).collect();
+        clipped.push('\n');
+        clipped.push_str(suffix);
+        clipped
+    }
+}
+
+fn session_message_plain_text(msg: &crate::session_io::Message) -> Option<&str> {
+    match &msg.content {
+        crate::session_io::Content::Utf8 { value } => Some(value.as_str()),
+        crate::session_io::Content::Json {
+            value: crate::session_io::Data::Object(map),
+        } => match map.get("text") {
+            Some(crate::session_io::Data::String(s)) => Some(s.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(super) fn material_with_options(e: &Event, summarize_external: bool) -> ResultOf<String> {
     if ["attachments", "references", "model_inputs", "io_resources"]
         .iter()
         .any(|k| {
@@ -95,6 +134,9 @@ pub(super) fn material(e: &Event) -> ResultOf<String> {
                 .is_some_and(|x| !x.is_null() && !x.as_array().is_some_and(Vec::is_empty))
         })
     {
+        if summarize_external {
+            return Ok(summarize_external_text(e, None));
+        }
         return Err("external material cannot be inherited".into());
     }
     // Use the original binding, not today's registry. A typed message can
@@ -102,6 +144,12 @@ pub(super) fn material(e: &Event) -> ResultOf<String> {
     let typed = if let Some(input) = e.payload.get("session_io") {
         let input: crate::session_io::AcceptedInput = serde_json::from_value(input.clone())?;
         if !input.binding.resources.is_empty() || e.payload.contains_key("io_message") {
+            if summarize_external && !e.payload.contains_key("io_message") {
+                return Ok(summarize_external_text(
+                    e,
+                    session_message_plain_text(&input.request.message),
+                ));
+            }
             return Err("ambiguous or external historical input".into());
         }
         Some((input.request.message, Some(input.binding.input)))
@@ -127,6 +175,12 @@ pub(super) fn material(e: &Event) -> ResultOf<String> {
             || !inputs.stages.is_empty()
             || !inputs.references.is_empty()
         {
+            if summarize_external {
+                return Ok(summarize_external_text(
+                    e,
+                    session_message_plain_text(&message),
+                ));
+            }
             return Err("external material cannot be inherited".into());
         }
         return Ok(message.wire_data().json());
@@ -188,6 +242,7 @@ impl Genesis {
         point: &Verified,
         r: &Request<'_>,
         command: &str,
+        options: &RewindOptions,
         engine: &ContextEngine,
         session_config: &crate::memory::SessionRecord,
     ) -> ResultOf<Self> {
@@ -226,7 +281,17 @@ impl Genesis {
                     ("context_id".into(), json!(context)),
                     ("projection".into(), json!(PROJECTION)),
                     ("source_topic".into(), json!(old.topic)),
-                    ("text".into(), json!(material(old)?)),
+                    (
+                        "source_timestamp".into(),
+                        json!(old.timestamp.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)),
+                    ),
+                    (
+                        "text".into(),
+                        json!(material_with_options(
+                            old,
+                            options.summarize_external_material
+                        )?),
+                    ),
                 ]
                 .into_iter()
                 .collect(),
@@ -324,13 +389,14 @@ impl Genesis {
 }
 
 impl Versions {
-    pub(crate) async fn rewind(
+    pub(crate) async fn rewind_with_options(
         &self,
         session: &crate::memory::SessionRecord,
         principal: &str,
         client: &str,
         event: &str,
         command: &str,
+        options: &RewindOptions,
         engine: &ContextEngine,
     ) -> ResultOf<CognitiveRewindReceipt> {
         let r = Request {
@@ -344,7 +410,7 @@ impl Versions {
         if session.context_id != p.version.context_id {
             return Err("session moved".into());
         }
-        let g = Genesis::build(&p, &r, command, engine, session).await?;
+        let g = Genesis::build(&p, &r, command, options, engine, session).await?;
         let now = g
             .seed
             .timestamp
@@ -353,7 +419,7 @@ impl Versions {
             Reader::Sqlite { original, .. } => {
                 let mut tx =
                     crate::memory::sqlite::begin_immediate_sqlite_transaction(original).await?;
-                let fresh = sqlite::claim_line(&mut tx, &p, &r, &g, &now).await?;
+                let fresh = sqlite::claim_line(&mut tx, &p, &r, &g, options, &now).await?;
                 if fresh {
                     crate::memory::sqlite::install_rewind(original, &mut tx, &g, &now).await?;
                 }
@@ -363,7 +429,7 @@ impl Versions {
             }
             Reader::Pg { original, .. } => {
                 let mut tx = original.begin().await?;
-                let fresh = pg::claim_line(&mut tx, &p, &r, &g, &now).await?;
+                let fresh = pg::claim_line(&mut tx, &p, &r, &g, options, &now).await?;
                 if fresh {
                     crate::memory::postgres::install_rewind(original, &mut tx, &g, &now).await?;
                 }

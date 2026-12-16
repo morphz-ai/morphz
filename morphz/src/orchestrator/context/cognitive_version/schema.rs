@@ -35,7 +35,7 @@ pub(super) fn scope(d: Dialect) -> String {
         "s.mount_kind"
     };
     let allowed = format!(
-        "((a.root_context_id=c.id AND c.seed_context_id IS NULL
+        "((c.seed_context_id IS NULL
         AND {kind} IN ('new_blank_context','existing_context')) OR
         ({kind}='new_context_from_mind' AND c.seed_projection='cognitive_rewind_v1'
         AND c.seed_context_id IS NOT NULL AND c.seed_context_id<>c.id
