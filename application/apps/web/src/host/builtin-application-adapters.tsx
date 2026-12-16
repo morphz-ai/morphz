@@ -15,6 +15,12 @@ import {
 } from "../features/writing/WritingWorkspace.js";
 import { Terminal } from "../features/terminal/Terminal.js";
 import { ActivityMonitor } from "../features/monitor/ActivityMonitor.js";
+import {
+  CodeView,
+  type CodeStream,
+  type CodeSupplementTarget,
+} from "../features/code/CodeView.js";
+import type { CodeWorkspaceController } from "../features/code/useCodeWorkspaceController.js";
 import { CognitionView } from "../features/cognition/CognitionView.js";
 import { CollaboratorsWorkspace } from "../features/collaborators/CollaboratorsWorkspace.js";
 import type { TerminalContext } from "../features/terminal/terminal-context.js";
@@ -28,6 +34,10 @@ import {
 
 export type BuiltinApplicationOptions = {
   conversationId?: string;
+  codeStream?: CodeStream;
+  codeWorkspace?: CodeWorkspaceController;
+  onCodeSupplement?: (target: CodeSupplementTarget) => void;
+  onOpenTerminal?: () => void;
   client: WorkspaceClient;
   scriptLocation?: ScriptLocation & {
     requestId: string;
@@ -83,6 +93,10 @@ export type BuiltinApplicationOptions = {
  * Construction borrows ports only. Child components own their lifecycles. */
 export function createBuiltinApplicationAdapters({
   conversationId,
+  codeStream,
+  codeWorkspace,
+  onCodeSupplement,
+  onOpenTerminal,
   client,
   scriptLocation,
   onScriptNavigate,
@@ -168,6 +182,19 @@ export function createBuiltinApplicationAdapters({
         conversationId={conversationId}
         active={activeView}
         onNotice={onNotice}
+      />
+    ) : view === "code" ? (
+      <CodeView
+        key={JSON.stringify([client.boot?.centerId, client.boot?.principalId, workspaceId, codeStream?.projectId, conversationId])}
+        client={client}
+        stream={codeStream}
+        active={activeView}
+        agentName={agentName}
+        onOpen={onOpen}
+        toolbarTarget={toolbarTarget}
+        workspace={codeWorkspace}
+        onSupplement={onCodeSupplement}
+        onOpenTerminal={onOpenTerminal}
       />
     ) : view === "cognition" ? (
       <CognitionView

@@ -88,6 +88,15 @@ export type VerifyTaskDirectory = (
   proof: string,
 ) => boolean;
 
+export type WorkspaceDirectoryGrant = {
+  grantId: string;
+  root: string;
+  name: string;
+  scope: "project" | "conversation";
+  projectId: string;
+  conversationId?: string;
+};
+
 function validWritePath(root: string) {
   return (
     Buffer.byteLength(root) <= 4096 &&
@@ -411,6 +420,32 @@ export class LocalFiles {
     )
       throw new DomainError("conflict", "原目录已移动或替换，请重新打开。");
     return grant;
+  }
+  resolveWorkspaceDirectoryGrant(
+    grantId: string,
+    projectId: string,
+    conversationId: string | undefined,
+    access: AccessContext,
+  ): WorkspaceDirectoryGrant {
+    const grant = this.grant(grantId, projectId, access);
+    if (
+      grant.access !== "read-write" ||
+      !grant.directory ||
+      (!grant.projectScope && grant.conversationId !== conversationId)
+    ) {
+      throw new DomainError(
+        "forbidden",
+        "目录未获此范围的授权，或授权已经撤销。",
+      );
+    }
+    return {
+      grantId: grant.id,
+      root: grant.root,
+      name: basename(grant.root) || grant.root,
+      scope: grant.projectScope ? "project" : "conversation",
+      projectId: grant.projectId,
+      ...(grant.conversationId ? { conversationId: grant.conversationId } : {}),
+    };
   }
   private resolveFile(
     id: string,

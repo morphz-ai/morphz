@@ -27,20 +27,39 @@ import {
 } from "./mac-bundle-identity.mjs";
 import {
   buildCodesignArgs,
-  resolveMacSigningConfig,
+  resolveMacReleaseSigningConfig,
 } from "./mac-codesign.mjs";
 
 const require = createRequire(import.meta.url);
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const repoRoot = resolve(appRoot, "..");
-const signingConfig = resolveMacSigningConfig();
+const ENTITLEMENTS_PATH = resolve(appRoot, "apps/desktop/entitlements.mac.plist");
+const signingConfig = resolveMacReleaseSigningConfig();
 const SIGNING_IDENTITY = signingConfig.identity;
+const SIGNING_DISPLAY_NAME = signingConfig.displayName ?? signingConfig.identity;
 const SIGNING_MODE = signingConfig.mode;
 const TIMESTAMP_FLAGS = signingConfig.timestampFlags;
+const HARDENED_RUNTIME = signingConfig.hardenedRuntime === true;
+
+function argValue(prefix) {
+  const arg = process.argv.find((v) => v.startsWith(prefix));
+  return arg ? arg.slice(prefix.length).trim() : "";
+}
+
+const NOTARIZE =
+  process.argv.includes("--notarize") || process.env.MORPHZ_NOTARIZE === "1";
+const NOTARY_PROFILE =
+  argValue("--notary-profile=") ||
+  process.env.MORPHZ_NOTARY_PROFILE?.trim() ||
+  "morphz-notary";
+const NOTARIZE_EXISTING = argValue("--notarize-existing=");
+const CUSTOM_RUNTIME_BINARY =
+  argValue("--runtime-binary=") ||
+  process.env.MORPHZ_PACKAGE_RUNTIME_BINARY?.trim() ||
+  "";
 
 function resolveVersionTag() {
-  const arg = process.argv.find((v) => v.startsWith("--version="));
-  const explicit = arg ? arg.slice("--version=".length).trim() : "";
+  const explicit = argValue("--version=");
   if (explicit) return explicit;
   const now = new Date();
   const y = String(now.getFullYear());
@@ -67,7 +86,42 @@ function unsignedCode(signature) {
   );
 }
 
-function sealFreshUnsignedFrameworkChildren(framework) {
+const MACH_O_MAGIC = new Set([
+  "feedface",
+  "cefaedfe",
+  "feedfacf",
+  "cffaedfe",
+  "cafebabe",
+  "bebafeca",
+  "cafebabf",
+  "bfbafeca",
+]);
+
+function isMachOFile(path) {
+  const header = Buffer.alloc(4);
+  const descriptor = openSync(path, "r");
+  let length;
+  try {
+    length = readSync(descriptor, header, 0, 4, 0);
+  } finally {
+    closeSync(descriptor);
+  }
+  if (length !== 4 || !MACH_O_MAGIC.has(header.toString("hex"))) {
+    return { machO: false, executable: false };
+  }
+  const brief = execFileSync("/usr/bin/file", ["--brief", path], {
+    encoding: "utf8",
+  });
+  if (!/^Mach-O\b/.test(brief)) {
+    return { machO: false, executable: false };
+  }
+  return {
+    machO: true,
+    executable: /\bexecutable\b/.test(brief),
+  };
+}
+
+function frameworkMainBinary(framework) {
   const root = realpathSync(framework);
   const executable = execFileSync(
     "/usr/libexec/PlistBuddy",
@@ -82,42 +136,21 @@ function sealFreshUnsignedFrameworkChildren(framework) {
   if (!main.startsWith(root + "/")) {
     throw new Error("Fresh framework executable escapes its copied bundle.");
   }
-  const magic = new Set([
-    "feedface",
-    "cefaedfe",
-    "feedfacf",
-    "cffaedfe",
-    "cafebabe",
-    "bebafeca",
-    "cafebabf",
-    "bfbafeca",
-  ]);
+  return { root, main };
+}
+
+function sealFreshUnsignedFrameworkChildren(framework) {
+  const { root, main } = frameworkMainBinary(framework);
   const visit = (directory) => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
       const path = join(directory, entry.name);
       if (entry.isDirectory()) {
         visit(path);
         continue;
       }
       if (!entry.isFile() || path === main) continue;
-      const header = Buffer.alloc(4);
-      const descriptor = openSync(path, "r");
-      let length;
-      try {
-        length = readSync(descriptor, header, 0, 4, 0);
-      } finally {
-        closeSync(descriptor);
-      }
-      if (length !== 4 || !magic.has(header.toString("hex"))) continue;
-      if (
-        !/^Mach-O\b/.test(
-          execFileSync("/usr/bin/file", ["--brief", path], {
-            encoding: "utf8",
-          }),
-        )
-      ) {
-        continue;
-      }
+      if (!isMachOFile(path).machO) continue;
       try {
         execFileSync("/usr/bin/codesign", ["--verify", "--strict", path], {
           stdio: "pipe",
@@ -141,6 +174,57 @@ function sealFreshUnsignedFrameworkChildren(framework) {
     }
   };
   visit(root);
+}
+
+function signBundledFrameworks(frameworks, config) {
+  if (config.identity === "-") {
+    sealFreshDevelopmentFrameworks(frameworks);
+    return;
+  }
+  for (const entry of readdirSync(frameworks, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.endsWith(".framework")) continue;
+    const framework = join(frameworks, entry.name);
+    const { root, main } = frameworkMainBinary(framework);
+    const visit = (directory) => {
+      for (const child of readdirSync(directory, { withFileTypes: true })) {
+        if (child.isSymbolicLink()) continue;
+        const path = join(directory, child.name);
+        if (child.isDirectory()) {
+          visit(path);
+          continue;
+        }
+        if (!child.isFile() || path === main) continue;
+        const machO = isMachOFile(path);
+        if (!machO.machO) continue;
+        execFileSync(
+          "/usr/bin/codesign",
+          buildCodesignArgs({
+            identity: config.identity,
+            timestampFlags: config.timestampFlags,
+            hardenedRuntime: machO.executable && config.hardenedRuntime,
+            targetPath: path,
+          }),
+          { stdio: "pipe" },
+        );
+      }
+    };
+    visit(root);
+    execFileSync(
+      "/usr/bin/codesign",
+      buildCodesignArgs({
+        identity: config.identity,
+        timestampFlags: config.timestampFlags,
+        hardenedRuntime: config.hardenedRuntime,
+        targetPath: framework,
+      }),
+      { stdio: "pipe" },
+    );
+    execFileSync(
+      "/usr/bin/codesign",
+      ["--verify", "--deep", "--strict", framework],
+      { stdio: "pipe" },
+    );
+  }
 }
 
 function sealFreshDevelopmentFrameworks(frameworks) {
@@ -206,26 +290,26 @@ function removeMatchingFiles(dir, predicate) {
   }
 }
 
-function signNativeModules(
-  dir,
-  identity = "-",
-  timestampFlags = ["--timestamp=none"],
-) {
+function signNativeModules(dir, config) {
   if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.isSymbolicLink()) continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      signNativeModules(full, identity, timestampFlags);
-    } else if (
-      entry.isFile() &&
-      (entry.name.endsWith(".node") || entry.name.endsWith(".dylib"))
-    ) {
+      signNativeModules(full, config);
+    } else if (entry.isFile()) {
+      const machO = isMachOFile(full);
+      const nativeExt =
+        entry.name.endsWith(".node") ||
+        entry.name.endsWith(".dylib") ||
+        entry.name.endsWith(".so");
+      if (!nativeExt && !machO.machO) continue;
       execFileSync(
         "/usr/bin/codesign",
         buildCodesignArgs({
-          identity,
-          timestampFlags,
+          identity: config.identity,
+          timestampFlags: config.timestampFlags,
+          hardenedRuntime: machO.executable && config.hardenedRuntime,
           targetPath: full,
         }),
         { stdio: "pipe" },
@@ -262,7 +346,7 @@ async function smokeLaunchBundle(executablePath, tempRoot) {
 
   let stdout = "";
   let stderr = "";
-  const child = spawn(executablePath, [], {
+  const child = spawn(executablePath, ["--use-mock-keychain"], {
     env: {
       ...process.env,
       MORPHZ_APP_PROFILE: profileDir,
@@ -421,9 +505,101 @@ async function smokeLaunchBundle(executablePath, tempRoot) {
   }
 }
 
+function ensureNotarizationPreflight(notaryProfile) {
+  if (SIGNING_MODE !== "developer-id") {
+    throw new Error(
+      `Apple notarization requires a Developer ID Application signing identity (current mode=${SIGNING_MODE}).`,
+    );
+  }
+  const teamIdMatch = /\(([A-Z0-9]{10})\)\s*$/.exec(SIGNING_DISPLAY_NAME);
+  const teamId = teamIdMatch?.[1] ?? "H99ZCCQFQJ";
+  const check = spawnSync(
+    "/usr/bin/xcrun",
+    ["notarytool", "history", "--keychain-profile", notaryProfile],
+    { encoding: "utf8" },
+  );
+  if (check.status !== 0) {
+    const detail = (check.stderr || check.stdout || "").trim();
+    throw new Error(
+      `Missing or invalid notarytool keychain profile "${notaryProfile}".\n` +
+        (detail ? `${detail}\n\n` : "\n") +
+        `Run once to store your App-Specific Password in Keychain:\n` +
+        `  xcrun notarytool store-credentials "${notaryProfile}" --apple-id "<你的AppleID>" --team-id "${teamId}"`,
+    );
+  }
+}
+
+function assertDeveloperIdSignatureDetails(targetPath, label) {
+  const sig = spawnSync(
+    "/usr/bin/codesign",
+    ["--display", "--verbose=4", targetPath],
+    { encoding: "utf8" },
+  );
+  if (sig.status !== 0) {
+    throw new Error(`Failed to inspect signature for ${label}: ${sig.stderr}`);
+  }
+  const out = sig.stderr;
+  if (/^Signature=adhoc$/m.test(out)) {
+    throw new Error(`Expected Developer ID signature for ${label}, got adhoc:\n${out}`);
+  }
+  for (const field of ["Runtime Version=", "TeamIdentifier=", "Timestamp="]) {
+    if (!out.includes(field)) {
+      throw new Error(`Signature for ${label} is missing "${field}":\n${out}`);
+    }
+  }
+  if (/^TeamIdentifier=not set$/m.test(out)) {
+    throw new Error(`Signature for ${label} has TeamIdentifier=not set:\n${out}`);
+  }
+}
+
+function notarizeAndStapleDmg(dmgPath, notaryProfile) {
+  console.log(
+    `[dmg] Submitting ${dmgPath} to Apple notarization service (profile=${notaryProfile})...`,
+  );
+  execFileSync(
+    "/usr/bin/xcrun",
+    ["notarytool", "submit", dmgPath, "--keychain-profile", notaryProfile, "--wait"],
+    { stdio: "inherit" },
+  );
+  console.log("[dmg] Stapling notarization ticket to DMG...");
+  execFileSync("/usr/bin/xcrun", ["stapler", "staple", dmgPath], {
+    stdio: "inherit",
+  });
+  execFileSync("/usr/bin/xcrun", ["stapler", "validate", dmgPath], {
+    stdio: "inherit",
+  });
+  console.log("[dmg] Verifying Gatekeeper acceptance via spctl...");
+  execFileSync(
+    "/usr/sbin/spctl",
+    ["-a", "-t", "open", "--context", "context:primary-signature", "-v", dmgPath],
+    { stdio: "inherit" },
+  );
+}
+
 async function main() {
   if (process.platform !== "darwin") {
     throw new Error("macOS DMG packaging must run on darwin.");
+  }
+
+  if (NOTARIZE || NOTARIZE_EXISTING) {
+    ensureNotarizationPreflight(NOTARY_PROFILE);
+  }
+
+  if (NOTARIZE_EXISTING) {
+    const existingDmg = resolve(appRoot, NOTARIZE_EXISTING);
+    if (!existsSync(existingDmg)) {
+      throw new Error(`DMG not found: ${existingDmg}`);
+    }
+    execFileSync("/usr/bin/codesign", ["--verify", "--strict", existingDmg], {
+      stdio: "pipe",
+    });
+    notarizeAndStapleDmg(existingDmg, NOTARY_PROFILE);
+    console.log(`[dmg] Notarized and verified: ${existingDmg}`);
+    return;
+  }
+
+  if (HARDENED_RUNTIME && !existsSync(ENTITLEMENTS_PATH)) {
+    throw new Error(`Missing entitlements plist: ${ENTITLEMENTS_PATH}`);
   }
 
   const serviceDist = resolve(appRoot, "dist/service");
@@ -474,14 +650,32 @@ async function main() {
     mkdirSync(binDir, { recursive: true });
 
     const linkRoot = process.env.MORPHZ_MORPHLINK_ROOT?.trim() || resolve(repoRoot, "../morphlink");
+    const customRuntimePath = CUSTOM_RUNTIME_BINARY
+      ? resolve(appRoot, CUSTOM_RUNTIME_BINARY)
+      : null;
     const binaries = [
-      { name: "morphz", root: repoRoot, identifier: desktopIdentity.runtimeId },
-      { name: "morphlink", root: linkRoot, identifier: desktopIdentity.morphlinkId },
+      {
+        name: "morphz",
+        root: repoRoot,
+        sourcePath: customRuntimePath,
+        identifier: desktopIdentity.runtimeId,
+      },
+      {
+        name: "morphlink",
+        root: linkRoot,
+        sourcePath: null,
+        identifier: desktopIdentity.morphlinkId,
+      },
     ];
-    for (const { name, root } of binaries) {
-      const source = resolve(root, "target/release", name);
-      if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) {
-        throw new Error(`Missing ${source}. Build ${name} with cargo build --release --locked first.`);
+    for (const { name, root, sourcePath } of binaries) {
+      const source = sourcePath ?? resolve(root, "target/release", name);
+      const info = lstatSync(source, { throwIfNoEntry: false });
+      if (!info?.isFile() || info.isSymbolicLink() || !(info.mode & 0o111)) {
+        throw new Error(
+          sourcePath
+            ? `Invalid runtime binary ${source}; expected a regular executable file.`
+            : `Missing ${source}. Build ${name} with cargo build --release --locked first.`,
+        );
       }
       execFileSync("/usr/bin/lipo", [source, "-verify_arch", ARCH]);
       const dest = join(binDir, name);
@@ -501,6 +695,15 @@ async function main() {
       recursive: true,
       filter: (src) => !src.endsWith(".ts"),
     });
+
+    const harnessesSrc = resolve(appRoot, "harnesses");
+    if (existsSync(harnessesSrc)) {
+      console.log("[dmg] Copying bundled harnesses...");
+      cpSync(harnessesSrc, join(appDir, "harnesses"), {
+        recursive: true,
+        filter: (src) => !src.endsWith(".tools.json") && !src.includes("/legacy"),
+      });
+    }
 
     console.log("[dmg] Copying dist/service (pruning maps and .d.ts)...");
     const serviceDest = join(appDir, "dist/service");
@@ -585,9 +788,9 @@ async function main() {
     );
 
     console.log(
-      `[dmg] Signing Frameworks, native binary, Helpers, and Morphz.app (mode=${SIGNING_MODE}, source=${signingConfig.source})...`,
+      `[dmg] Signing Frameworks, native binary, Helpers, and Morphz.app (mode=${SIGNING_MODE}, hardenedRuntime=${HARDENED_RUNTIME}, source=${signingConfig.source})...`,
     );
-    sealFreshDevelopmentFrameworks(join(contents, "Frameworks"));
+    signBundledFrameworks(join(contents, "Frameworks"), signingConfig);
     const runtimeBinTarget = join(resources, "bin", "morphz");
     for (const { name, identifier } of binaries) {
       execFileSync(
@@ -596,6 +799,7 @@ async function main() {
           identity: SIGNING_IDENTITY,
           identifier,
           timestampFlags: TIMESTAMP_FLAGS,
+          hardenedRuntime: HARDENED_RUNTIME,
           targetPath: join(binDir, name),
         }),
         { stdio: "pipe" },
@@ -613,6 +817,7 @@ async function main() {
         env: {
           ...process.env,
           MORPHZ_CODESIGN_IDENTITY: SIGNING_IDENTITY,
+          MORPHZ_CODESIGN_TIMESTAMP: HARDENED_RUNTIME ? "1" : "",
           MORPHZ_COMPUTER_ARCH: ARCH,
         },
         stdio: "inherit",
@@ -623,7 +828,8 @@ async function main() {
       "-verify_arch",
       ARCH,
     ]);
-    signNativeModules(join(appDir, "node_modules"), SIGNING_IDENTITY, TIMESTAMP_FLAGS);
+    signNativeModules(join(appDir, "node_modules"), signingConfig);
+    const appEntitlements = HARDENED_RUNTIME ? ENTITLEMENTS_PATH : null;
     for (const helper of identity.helpers) {
       const identifier = execFileSync(
         "/usr/libexec/PlistBuddy",
@@ -640,6 +846,8 @@ async function main() {
           identity: SIGNING_IDENTITY,
           identifier,
           timestampFlags: TIMESTAMP_FLAGS,
+          hardenedRuntime: HARDENED_RUNTIME,
+          entitlementsPath: appEntitlements,
           targetPath: helper,
         }),
         { stdio: "pipe" },
@@ -651,15 +859,30 @@ async function main() {
         identity: SIGNING_IDENTITY,
         identifier: desktopIdentity.bundleId,
         timestampFlags: TIMESTAMP_FLAGS,
+        hardenedRuntime: HARDENED_RUNTIME,
+        entitlementsPath: appEntitlements,
         targetPath: bundle,
       }),
       { stdio: "pipe" },
     );
     execFileSync(
       "/usr/bin/codesign",
-      ["--verify", "--deep", "--strict", bundle],
+      ["--verify", "--deep", "--strict", "--verbose=2", bundle],
       { stdio: "pipe" },
     );
+    if (SIGNING_MODE === "developer-id") {
+      assertDeveloperIdSignatureDetails(bundle, "Morphz.app");
+      assertDeveloperIdSignatureDetails(join(binDir, "morphz"), "bin/morphz");
+      assertDeveloperIdSignatureDetails(join(binDir, "morphlink"), "bin/morphlink");
+      assertDeveloperIdSignatureDetails(computerHelper, "Helpers/Morphz Computer Use.app");
+      assertDeveloperIdSignatureDetails(
+        join(
+          contents,
+          "Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler",
+        ),
+        "chrome_crashpad_handler",
+      );
+    }
     for (const { name, identifier } of binaries) {
       const target = join(binDir, name);
       execFileSync("/usr/bin/codesign", ["--verify", "--strict", target]);
@@ -718,6 +941,29 @@ async function main() {
     execFileSync("/usr/bin/hdiutil", ["verify", OUTPUT_DMG], {
       stdio: "inherit",
     });
+    if (SIGNING_IDENTITY !== "-") {
+      console.log("[dmg] Signing DMG disk image...");
+      execFileSync(
+        "/usr/bin/codesign",
+        buildCodesignArgs({
+          identity: SIGNING_IDENTITY,
+          timestampFlags: TIMESTAMP_FLAGS,
+          targetPath: OUTPUT_DMG,
+        }),
+        { stdio: "pipe" },
+      );
+      execFileSync("/usr/bin/codesign", ["--verify", "--strict", OUTPUT_DMG], {
+        stdio: "pipe",
+      });
+    }
+    if (NOTARIZE) {
+      notarizeAndStapleDmg(OUTPUT_DMG, NOTARY_PROFILE);
+    } else if (SIGNING_MODE === "developer-id") {
+      console.log(
+        `[dmg] Signed with Developer ID + Hardened Runtime + Timestamp. To notarize & staple:\n` +
+          `  node scripts/package-mac-dmg.mjs --notarize-existing=${OUTPUT_DMG}`,
+      );
+    }
     console.log(`[dmg] Ready: ${OUTPUT_DMG}`);
   } finally {
     rmSync(stage, { recursive: true, force: true });

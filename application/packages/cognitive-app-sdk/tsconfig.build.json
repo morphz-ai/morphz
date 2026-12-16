@@ -24,6 +24,7 @@
     "src/protocol.ts",
     "src/domain-wire.ts",
     "src/browser.ts",
-    "src/browser-wire.ts"
+    "src/browser-wire.ts",
+    "src/in-process.ts"
   ]
 }

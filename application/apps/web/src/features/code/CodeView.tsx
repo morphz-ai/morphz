@@ -1,0 +1,715 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import {
+  ArrowRight,
+  FolderOpen,
+  History,
+  ListTree,
+  MessageSquareReply,
+  PanelRight,
+  ShieldCheck,
+  Terminal,
+} from "lucide-react";
+import { codeApplication } from "../../../../../packages/core/src/applications.js";
+import type { LiveMessage } from "../../../../../packages/core/src/live-conversation.js";
+import { discussionId } from "../../../../../packages/core/src/model.js";
+import { SentTextQuotes } from "../../TextQuotes.js";
+import { EvaluationMessage } from "../../EvaluationMessage.js";
+import { RuntimeMessageError } from "../../RuntimeMessageError.js";
+import type { WorkspaceClient } from "../../client.js";
+import { Badge, Button, Card } from "../../components/ui/index.js";
+import { cn } from "../../lib/utils.js";
+import {
+  executionActivityScope,
+  type ActivityThread,
+} from "../../execution-activity.js";
+import { ExecutionDialog } from "../../ExecutionDialog.js";
+import { SafeMarkdown } from "../../SafeMarkdown.js";
+import { ExecutionStatusIcon } from "../../ExecutionStatusIcon.js";
+import { SavedSteps, StepList } from "./CodeSteps.js";
+import {
+  CodeThreadStrip,
+  type CodeThreadStripItem,
+} from "./CodeThreadStrip.js";
+import { CodeWorkspacePane } from "./CodeWorkspacePane.js";
+import { operationCounts, workItems, type WorkItem } from "./code-work.js";
+import { isFileOperation, type CodeStream } from "./code-timeline.js";
+import type { CodeWorkspaceController } from "./useCodeWorkspaceController.js";
+
+export type { CodeStream } from "./code-timeline.js";
+
+export type CodeSupplementTarget = NonNullable<ActivityThread["continuation"]>;
+
+type Props = {
+  client: WorkspaceClient;
+  stream?: CodeStream;
+  active: boolean;
+  agentName?: string;
+  onOpen: (id: string) => void;
+  toolbarTarget?: HTMLElement | null;
+  workspace?: CodeWorkspaceController;
+  onSupplement?: (target: CodeSupplementTarget) => void;
+  onOpenTerminal?: () => void;
+};
+
+function workTitle({ input }: WorkItem) {
+  return (
+    input.body.trim() ||
+    input.selection ||
+    input.attachments?.[0]?.name ||
+    input.textQuotes?.[0]?.text ||
+    "无文字输入"
+  )
+    .replace(/\s+/g, " ")
+    .slice(0, 76);
+}
+
+function Output({
+  client,
+  onOpen,
+  reply,
+}: {
+  client: WorkspaceClient;
+  onOpen: Props["onOpen"];
+  reply: LiveMessage;
+}) {
+  const boot = client.boot!;
+  const renderText = (value: string) => (
+    <SafeMarkdown
+      state={boot.workspace}
+      catalog={client.contentCatalog}
+      onOpen={onOpen}
+      streaming={reply.streaming}
+      resourceScope={{
+        projectId: reply.projectId,
+        conversationId: reply.conversationId,
+        threadId: reply.threadId,
+        rootTurnId: reply.rootId ?? undefined,
+        browserWorkspace: {
+          centerId: boot.centerId,
+          principalId: boot.principalId,
+        },
+      }}
+    >
+      {value}
+    </SafeMarkdown>
+  );
+  return (
+    <div
+      className="reply-content understanding-content code-prose"
+      data-kind={reply.kind}
+    >
+      {reply.interrupted
+        ? "已中断"
+        : reply.incomplete
+          ? "未完成"
+          : reply.streaming
+            ? "输出中"
+            : null}
+      {reply.kind === "evaluation" ? (
+        <EvaluationMessage
+          message={reply}
+          renderText={renderText}
+          streaming={reply.streaming}
+        />
+      ) : reply.kind === "error" && reply.failure ? (
+        <RuntimeMessageError message={reply} />
+      ) : (
+        renderText(reply.text)
+      )}
+    </div>
+  );
+}
+
+function Run({
+  client,
+  stream,
+  work,
+  onOpen,
+  onSupplement,
+  stop,
+}: {
+  client: WorkspaceClient;
+  stream: CodeStream;
+  work: WorkItem & { thread?: ActivityThread };
+  onOpen: Props["onOpen"];
+  onSupplement?: Props["onSupplement"];
+  stop: () => void;
+}) {
+  const { input, status, replies } = work;
+  const [inspect, setInspect] = useState(false);
+  const scope = work.thread
+    ? executionActivityScope(work.thread, client.boot!.workspace)
+    : {
+        projectId: input.projectId,
+        conversationId: discussionId(input),
+        artifactId: input.artifactId,
+        inputId: input.id,
+      };
+  const local = client.boot!.localInputSubmissions?.[input.id];
+  const steps = replies.flatMap((m) =>
+    m.tool
+      ? [{ id: m.id, threadId: m.threadId, at: m.createdAt, tool: m.tool }]
+      : [],
+  );
+  const progress = replies.filter((m) => m.kind === "progress");
+  const results = replies.filter((m) => !m.tool && m.kind !== "progress");
+  const continuation = work.thread?.continuation;
+
+  const output = (reply: LiveMessage) => (
+    <Output key={reply.id} client={client} reply={reply} onOpen={onOpen} />
+  );
+
+  return (
+    <article className="code-run" data-input-id={input.id}>
+      <div className="code-prompt">
+        {input.selection && <blockquote>{input.selection}</blockquote>}
+        {!!input.textQuotes?.length && (
+          <SentTextQuotes
+            quotes={input.textQuotes}
+            onOpen={stream.onOpenQuote}
+          />
+        )}
+        {input.body && <div className="code-input-body">{input.body}</div>}
+        {input.attachments?.map((file, i) => (
+          <span className="code-attachment" key={file.assetId + i}>
+            {file.name}
+          </span>
+        ))}
+      </div>
+      <header className="code-run-heading">
+        {status ? (
+          <>
+            <ExecutionStatusIcon kind={status.kind} size={18} />
+            <strong>{status.label}</strong>
+          </>
+        ) : steps.length ? (
+          <>
+            <ListTree size={16} />
+            <strong>执行过程</strong>
+          </>
+        ) : null}
+        <time dateTime={input.createdAt}>
+          {new Date(input.createdAt).toLocaleString("zh-CN", {
+            month: "numeric",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+          })}
+        </time>
+        <div className="code-run-heading-actions">
+          {work.thread && continuation && onSupplement && (
+            <Button
+              variant="ghost"
+              size="xs"
+              type="button"
+              onClick={() => onSupplement(continuation)}
+            >
+              <MessageSquareReply size={13} aria-hidden="true" />
+              <span>追问此线程</span>
+            </Button>
+          )}
+          {!local && (
+            <Button
+              variant="ghost"
+              size="xs"
+              type="button"
+              aria-expanded={inspect}
+              onClick={() => {
+                stop();
+                setInspect(!inspect);
+              }}
+            >
+              <History size={14} aria-hidden="true" />
+              <span>{inspect ? "收起记录" : "执行记录"}</span>
+            </Button>
+          )}
+        </div>
+      </header>
+      {inspect ? (
+        <ExecutionDialog
+          client={client}
+          embedded
+          scope={scope}
+          onOpen={onOpen}
+          onClose={() => setInspect(false)}
+        />
+      ) : (
+        <>
+          {progress.length > 1 && (
+            <details className="code-prior">
+              <summary onClick={stop}>此前进度 · {progress.length - 1}</summary>
+              {progress.slice(0, -1).map(output)}
+            </details>
+          )}
+          {progress.length > 0 && output(progress[progress.length - 1]!)}
+          {status && !local ? (
+            <SavedSteps
+              client={client}
+              scope={scope}
+              live={steps}
+              stop={stop}
+            />
+          ) : steps.length ? (
+            <StepList
+              steps={steps}
+              client={client}
+              projectId={input.projectId}
+              stop={stop}
+            />
+          ) : null}
+        </>
+      )}
+      {results.length > 0 && (
+        <div className="code-outcome">{results.map(output)}</div>
+      )}
+    </article>
+  );
+}
+
+export function CodeView({
+  client,
+  stream,
+  active,
+  onOpen,
+  toolbarTarget,
+  workspace,
+  onSupplement,
+  onOpenTerminal,
+}: Props) {
+  const [selectionMode, setSelectionMode] = useState<"auto" | "overview" | "thread">("auto");
+  const [picked, pick] = useState<string>();
+  const [paging, setPaging] = useState(false);
+  const [pageError, setPageError] = useState(false);
+  const [following, setFollowing] = useState(true);
+  const [narrowPane, setNarrowPane] = useState(false);
+
+  const rootRef = useRef<HTMLElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+
+  const boot = client.boot;
+  const model =
+    active && stream && boot
+      ? workItems(stream, boot.runtime, client.online)
+      : undefined;
+
+  const selectedThread =
+    selectionMode === "overview"
+      ? undefined
+      : model?.threads.find((w) => w.thread.id === picked) ?? model?.threads[0];
+
+  const work =
+    selectionMode === "overview"
+      ? undefined
+      : selectedThread ??
+        model?.recent.find((w) => w.id === picked) ??
+        model?.preferred;
+
+  const newest = model?.recent[0];
+  const activeFocusedThreadId = selectedThread?.thread.id ?? null;
+
+  useEffect(() => {
+    workspace?.setFocusedThreadId(activeFocusedThreadId);
+  }, [workspace, activeFocusedThreadId]);
+
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const updateWidth = () => {
+      setNarrowPane(el.clientWidth < 860);
+    };
+    updateWidth();
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [active]);
+
+  const stop = () => setFollowing(false);
+
+  function latest() {
+    setSelectionMode("auto");
+    pick(undefined);
+    setFollowing(true);
+    const node = viewport.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }
+
+  useLayoutEffect(() => {
+    const node = viewport.current;
+    const content = list.current;
+    if (!active || !following || !node || !content) return;
+    const scroll = () => {
+      node.scrollTop = node.scrollHeight;
+    };
+    scroll();
+    const observer = new ResizeObserver(scroll);
+    observer.observe(content);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [
+    active,
+    following,
+    work?.id,
+    selectedThread?.thread.id,
+    selectionMode,
+    !!boot,
+    !!stream,
+  ]);
+
+  async function earlier() {
+    stop();
+    setPaging(true);
+    setPageError(false);
+    try {
+      await client.loadEarlierHistory();
+    } catch {
+      setPageError(true);
+    } finally {
+      setPaging(false);
+    }
+  }
+
+  const stripItems: CodeThreadStripItem[] = useMemo(() => {
+    if (!model) return [];
+    return model.threads.map((item) => {
+      const t = item.thread;
+      const needsIntervention =
+        Boolean(t.userInputRequest) ||
+        t.phase === "waiting" ||
+        Boolean(t.waitKinds?.length);
+      const failed = t.phase === "failed" || item.status?.kind === "failed";
+      const running =
+        t.lifecycle === "open" &&
+        (t.phase === "running" ||
+          item.status?.kind === "running" ||
+          item.replies.some((r) => r.streaming));
+      const stepCount = item.replies.filter((r) => Boolean(r.tool)).length;
+      return {
+        thread: t,
+        label: item.status.label,
+        title: t.title || workTitle(item),
+        needsIntervention,
+        running,
+        failed,
+        stepCount,
+        summary: t.summary,
+      };
+    });
+  }, [model]);
+
+  const allSessionThreads = useMemo(() => {
+    if (!boot?.runtime.activity?.threads || !stream) return [];
+    return boot.runtime.activity.threads.filter(
+      (t) =>
+        t.projectId === stream.projectId &&
+        (t.conversationId ?? t.projectId) ===
+          (model?.recent[0]?.input.conversationId ??
+            model?.recent[0]?.input.projectId ??
+            stream.projectId),
+    );
+  }, [boot?.runtime.activity?.threads, stream, model?.recent]);
+
+  if (!active || !boot || !stream || !model) return null;
+
+  const hasPane = Boolean(workspace?.openedPane);
+  const showNarrowPaneOnly = hasPane && narrowPane;
+  const dirtyCount = workspace?.gitStatus?.entries.length ?? 0;
+
+  const topbarNode =
+    active && toolbarTarget
+      ? createPortal(
+          <div className="code-topbar-actions">
+            {workspace?.selectedGrant ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                type="button"
+                title={workspace.selectedGrant.path}
+                onClick={() => workspace.openInspectorWorkspace()}
+              >
+                <FolderOpen size={13} aria-hidden="true" />
+                <span>
+                  {workspace.selectedGrant.name}
+                  {workspace.gitStatus?.branch
+                    ? ` · ${workspace.gitStatus.branch}`
+                    : ""}
+                </span>
+              </Button>
+            ) : workspace?.canChooseDirectory ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                type="button"
+                disabled={workspace.choosingDirectory}
+                onClick={() => void workspace.chooseDirectory()}
+              >
+                <FolderOpen size={13} aria-hidden="true" />
+                <span>打开目录</span>
+              </Button>
+            ) : null}
+
+            {workspace && (
+              <Button
+                variant="ghost"
+                size="xs"
+                type="button"
+                onClick={() => {
+                  workspace.openInspectorWorkspace();
+                  const firstChanged = workspace.gitStatus?.entries[0];
+                  if (firstChanged) workspace.openDiff(firstChanged.path);
+                }}
+              >
+                <PanelRight size={13} aria-hidden="true" />
+                <span>审阅</span>
+                {dirtyCount > 0 && (
+                  <Badge variant="default">{dirtyCount}</Badge>
+                )}
+              </Button>
+            )}
+
+            {onOpenTerminal && (
+              <Button
+                variant="ghost"
+                size="xs"
+                type="button"
+                onClick={onOpenTerminal}
+              >
+                <Terminal size={13} aria-hidden="true" />
+                <span>终端</span>
+              </Button>
+            )}
+
+            {workspace?.codeHarnessReady && (
+              <Badge
+                variant="success"
+                className="code-harness-badge"
+                title={`已绑定 ${codeApplication.harness?.id}@${codeApplication.harness?.version}`}
+              >
+                <ShieldCheck size={12} aria-hidden="true" />
+                <span>Coding Harness</span>
+              </Badge>
+            )}
+          </div>,
+          toolbarTarget,
+        )
+      : null;
+
+  return (
+    <section
+      ref={rootRef}
+      className="code-view"
+      aria-label={codeApplication.title}
+      data-view={selectionMode === "overview" ? "overview" : "focus"}
+    >
+      {topbarNode}
+
+      <CodeThreadStrip
+        threads={stripItems}
+        allThreadsForTree={allSessionThreads}
+        focusedThreadId={
+          selectionMode === "overview" ? null : activeFocusedThreadId
+        }
+        onSelectThread={(threadId) => {
+          if (threadId === null) {
+            setSelectionMode("overview");
+            pick(undefined);
+            setFollowing(true);
+          } else {
+            setSelectionMode("thread");
+            pick(threadId);
+            setFollowing(true);
+          }
+        }}
+        hasEarlier={Boolean(client.olderHistoryCursor)}
+        pagingEarlier={paging}
+        onEarlier={() => void earlier()}
+        atLatest={following && !picked && selectionMode !== "overview"}
+        onLatest={latest}
+      />
+
+      <div className={cn("code-main-body", hasPane && !narrowPane && "has-split")}>
+        {!showNarrowPaneOnly && (
+          <div
+            className="code-scroll"
+            ref={viewport}
+            onScroll={(e) => {
+              const node = e.currentTarget;
+              setFollowing(
+                node.scrollHeight - node.scrollTop - node.clientHeight < 24,
+              );
+            }}
+          >
+            <div className="code-list" ref={list}>
+              {pageError && <p role="alert">无法读取更早消息，请重试。</p>}
+              {stream.loading && <p role="status">正在载入对话…</p>}
+
+              {selectionMode === "overview" ? (
+                <div className="code-overview">
+                  {model.threads.length === 0 && model.recent.length === 0 ? (
+                    <div className="code-empty">
+                      <Terminal size={24} />
+                      <span>从下方输入框开始，编程步骤与并发任务将在这里展开。</span>
+                    </div>
+                  ) : (
+                    <>
+                      {model.threads.map((item) => {
+                        const toolMsgs = item.replies.filter((m) => Boolean(m.tool));
+                        const counts = operationCounts(
+                          toolMsgs.map((m) => m.tool!.name),
+                        );
+                        const touchedFiles = toolMsgs.filter((m) =>
+                          isFileOperation(m.tool!),
+                        ).length;
+                        const continuation = item.thread.continuation;
+                        return (
+                          <Card key={item.thread.id} className="code-live-card">
+                            <div className="code-live-card-header">
+                              <div className="code-live-card-title">
+                                <ExecutionStatusIcon
+                                  kind={item.status.kind}
+                                  size={18}
+                                />
+                                <strong>{item.thread.title || workTitle(item)}</strong>
+                                <Badge variant="default">{item.status.label}</Badge>
+                              </div>
+                              <div className="code-live-card-actions">
+                                {continuation && onSupplement && (
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    type="button"
+                                    onClick={() => onSupplement(continuation)}
+                                  >
+                                    <MessageSquareReply size={13} aria-hidden="true" />
+                                    <span>追问</span>
+                                  </Button>
+                                )}
+                                <Button
+                                  variant="secondary"
+                                  size="xs"
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectionMode("thread");
+                                    pick(item.thread.id);
+                                    setFollowing(true);
+                                  }}
+                                >
+                                  <span>进入线程</span>
+                                  <ArrowRight size={12} aria-hidden="true" />
+                                </Button>
+                              </div>
+                            </div>
+                            {item.thread.summary && (
+                              <p className="code-live-card-summary">
+                                {item.thread.summary}
+                              </p>
+                            )}
+                            <div className="code-live-card-meta">
+                              <span>{toolMsgs.length} 个步骤</span>
+                              {touchedFiles > 0 && (
+                                <span>{touchedFiles} 次文件修改</span>
+                              )}
+                              {counts.map(([name, n]) => (
+                                <span key={name}>
+                                  {name} {n}
+                                </span>
+                              ))}
+                            </div>
+                          </Card>
+                        );
+                      })}
+                      {model.recent.length > 0 && model.threads.length === 0 && (
+                        <Run
+                          key={model.recent[0]!.id}
+                          work={model.recent[0]!}
+                          stream={stream}
+                          client={client}
+                          onOpen={onOpen}
+                          onSupplement={onSupplement}
+                          stop={stop}
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {!stream.loading && !work && !model.separate.length && (
+                    <div className="code-empty">
+                      <Terminal size={24} />
+                      <span>从下方输入框开始，编程步骤将在这里展开。</span>
+                    </div>
+                  )}
+                  {model.separate.length > 0 && (
+                    <details className="code-prior">
+                      <summary onClick={stop}>
+                        未归入当前请求的记录 · {model.separate.length}
+                      </summary>
+                      {model.separate
+                        .filter((m) => !m.tool)
+                        .map((reply) => (
+                          <Output
+                            client={client}
+                            key={reply.id}
+                            reply={reply}
+                            onOpen={onOpen}
+                          />
+                        ))}
+                      <StepList
+                        client={client}
+                        projectId={stream.projectId}
+                        stop={stop}
+                        steps={model.separate.flatMap((m) =>
+                          m.tool ? [{ id: m.id, at: m.createdAt, tool: m.tool }] : [],
+                        )}
+                      />
+                    </details>
+                  )}
+                  {work && (
+                    <Run
+                      key={selectedThread?.thread.id ?? work.id}
+                      work={work}
+                      stream={stream}
+                      client={client}
+                      onOpen={onOpen}
+                      onSupplement={onSupplement}
+                      stop={stop}
+                    />
+                  )}
+                  {!selectedThread && newest && newest.id !== work?.id && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      type="button"
+                      className="code-newer"
+                      onClick={() => {
+                        setSelectionMode("thread");
+                        pick(newest.id);
+                        setFollowing(true);
+                      }}
+                    >
+                      <ArrowRight size={14} aria-hidden="true" />
+                      <span>{workTitle(newest)}</span>
+                    </Button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {workspace && hasPane && (
+          <CodeWorkspacePane controller={workspace} narrow={narrowPane} />
+        )}
+      </div>
+    </section>
+  );
+}

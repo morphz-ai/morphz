@@ -141,6 +141,15 @@ export function createCognitiveDocumentConsumer(options: {
       guarded(() => options.routerPorts.openObject(request, signal), signal),
     compose: (request, signal) =>
       guarded(() => options.routerPorts.compose(request, signal), signal),
+    ...(options.routerPorts.bindProject
+      ? {
+          bindProject: (request, signal) =>
+            guarded(
+              () => options.routerPorts.bindProject!(request, signal),
+              signal,
+            ),
+        }
+      : {}),
   });
   const frame = {
     postMessage(message: unknown, _targetOrigin: string) {

@@ -38,6 +38,7 @@ test("experimental author package declares only pure public ESM and portable typ
     ".",
     "./browser",
     "./domain-wire",
+    "./in-process",
     "./protocol",
   ]);
   assert.deepEqual(pkg.files, [
@@ -139,6 +140,7 @@ test(
         "src/domain-wire.ts",
         "src/browser.ts",
         "src/browser-wire.ts",
+        "src/in-process.ts",
       ])
         copyFileSync(join(packageRoot, filename), join(author, filename));
       await npm("author dependency installation", installArgs, author);
@@ -167,6 +169,7 @@ test(
           "domain-wire",
           "browser",
           "browser-wire",
+          "in-process",
         ].flatMap((name) => [`dist/${name}.js`, `dist/${name}.d.ts`]),
       ].sort();
       assert.deepEqual(

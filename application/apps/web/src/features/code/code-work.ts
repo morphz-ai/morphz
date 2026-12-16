@@ -1,0 +1,121 @@
+import {
+  executionActivityStatus,
+  executionActivityThreadAvailable,
+  type ActivityThread,
+} from "../../execution-activity.js";
+import type { ConversationRuntime } from "../../../../../packages/core/src/conversation.js";
+import type { LiveMessage } from "../../../../../packages/core/src/live-conversation.js";
+import { inputExecutionRecordStatus } from "../../message-execution-record.js";
+import {
+  codeTimeline,
+  isFileOperation,
+  type CodeStream,
+} from "./code-timeline.js";
+
+export type CodeTool = NonNullable<LiveMessage["tool"]>;
+export function workItems(
+  stream: CodeStream,
+  runtime: ConversationRuntime,
+  online: boolean,
+) {
+  const rows = codeTimeline(stream);
+  const works = rows.flatMap((row) =>
+    row.input
+      ? [
+          {
+            id: row.id,
+            input: row.input,
+            status: inputExecutionRecordStatus(runtime, row.input, online),
+            replies: [] as LiveMessage[],
+          },
+        ]
+      : [],
+  );
+  const byId = new Map(works.map((work) => [work.id, work]));
+  const separate: LiveMessage[] = [];
+  for (const { reply } of rows) {
+    if (!reply) continue;
+    const work = reply.inputId ? byId.get(reply.inputId) : undefined;
+    if (
+      work &&
+      work.input.projectId === reply.projectId &&
+      (work.input.conversationId ?? work.input.projectId) ===
+        reply.conversationId
+    )
+      work.replies.push(reply);
+    else separate.push(reply);
+  }
+  const recent = [...works].reverse();
+  // Resolve revisions before filtering: an old open row must not resurrect a finished thread.
+  const latest = new Map<string, ActivityThread>();
+  for (const thread of runtime.activity?.threads ?? []) {
+    const source = thread.inputId && byId.get(thread.inputId);
+    if (
+      !source ||
+      source.input.projectId !== thread.projectId ||
+      (source.input.conversationId ?? source.input.projectId) !==
+        thread.conversationId
+    )
+      continue;
+    const old = latest.get(thread.id);
+    if (
+      !old ||
+      thread.revision > old.revision ||
+      (thread.revision === old.revision &&
+        Date.parse(thread.updatedAt) > Date.parse(old.updatedAt))
+    )
+      latest.set(thread.id, thread);
+  }
+  const threads = Array.from(latest.values()).flatMap((thread) => {
+    if (
+      !online ||
+      thread.kind !== "execution" ||
+      thread.lifecycle !== "open" ||
+      !executionActivityThreadAvailable(thread, runtime) ||
+      (thread.delegation && !thread.contextId)
+    )
+      return [];
+    const source = byId.get(thread.inputId!)!;
+    return [
+      {
+        ...source,
+        thread,
+        status: executionActivityStatus(thread, true),
+        replies: source.replies.filter(
+          (m) =>
+            m.threadId === thread.id &&
+            (!m.rootId || m.rootId === thread.rootId),
+        ),
+      },
+    ];
+  });
+  const preferred =
+    recent.find((w) => w.status || w.replies.some((m) => m.tool)) ?? recent[0];
+  return { recent, preferred, separate, threads };
+}
+export type WorkItem = ReturnType<typeof workItems>["recent"][number];
+export function operation(name: string) {
+  if (isFileOperation({ name, arguments: "", status: "" })) return "写入";
+  if (
+    [
+      "read",
+      "read_file",
+      "list_files",
+      "search",
+      "read_resource",
+      "read_url",
+    ].includes(name)
+  )
+    return "查阅";
+  if (["exec", "exec/background", "exec_command", "terminal"].includes(name))
+    return "命令";
+  return "其他";
+}
+export function operationCounts(names: string[]) {
+  const counts = new Map<string, number>();
+  for (const name of names) {
+    const category = operation(name);
+    counts.set(category, (counts.get(category) ?? 0) + 1);
+  }
+  return Array.from(counts);
+}

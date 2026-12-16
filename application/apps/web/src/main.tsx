@@ -8,6 +8,7 @@ import "./styles/markdown.css";
 import "./styles/reader.css";
 import "./styles/script-studio.css";
 import "./styles/terminal.css";
+import "./styles/code.css";
 import "./styles/exchange.css";
 import "./styles/dialogs.css";
 import "./styles/shell.css";

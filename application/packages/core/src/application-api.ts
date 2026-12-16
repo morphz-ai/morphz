@@ -311,6 +311,12 @@ export const applicationMethods = [
   "cognition.frame",
   "cognition.search",
   "cognition.mutate",
+  "workspace-code.list-dir",
+  "workspace-code.read-file",
+  "workspace-code.write-file",
+  "workspace-code.git-status",
+  "workspace-code.git-diff",
+  "workspace-code.list-worktrees",
 ] as const;
 export type ApplicationMethod = (typeof applicationMethods)[number];
 export type ApplicationFailure = {

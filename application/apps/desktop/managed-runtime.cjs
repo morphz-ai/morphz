@@ -8,6 +8,7 @@ const {
   runtimeId,
   verifyPinnedSignature,
 } = require("./mac-development.cjs");
+const { installBundledHarnesses } = require("./bundled-harnesses.cjs");
 
 const PREFERRED_PORT_START = 48190;
 const PREFERRED_PORT_END = 48210;
@@ -445,7 +446,10 @@ class ManagedRuntimeManager {
         prepared.alreadyRunning &&
         (await this._probeStatus(prepared.url, prepared.operatorToken, 350))
       ) {
-        this.readyPromise = Promise.resolve(true);
+        this.readyPromise = installBundledHarnesses({
+          url: prepared.url,
+          operatorToken: prepared.operatorToken,
+        }).then(() => true, () => true);
         return { started: true, alreadyRunning: true };
       }
 
@@ -527,6 +531,10 @@ class ManagedRuntimeManager {
           }
           if (await this._probeStatus(prepared.url, prepared.operatorToken, 500) &&
               !this._stopping && this.child === child) {
+            await installBundledHarnesses({
+              url: prepared.url,
+              operatorToken: prepared.operatorToken,
+            }).catch(() => {});
             return true;
           }
           const wake = await Promise.race([

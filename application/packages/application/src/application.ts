@@ -44,6 +44,7 @@ import {
   browserApplication,
   monitorApplication,
   cognitionApplication,
+  codeApplication,
   collaboratorsApplication,
   terminalApplication,
   objectsApplication,
@@ -91,6 +92,15 @@ import type { CollaboratorInvoker } from "./collaborator-invoker.js";
 import type { LocalRuntimeConnection } from "./runtime-connection.js";
 import { disconnectedRuntime, type ConversationRuntime } from "../../../packages/core/src/conversation.js";
 import { conversationSearchRequestSchema } from "../../../packages/core/src/conversation-search.js";
+import {
+  WorkspaceCodeService,
+  gitDiffRequestSchema,
+  gitStatusRequestSchema,
+  listDirRequestSchema,
+  listWorktreesRequestSchema,
+  readFileRequestSchema,
+  writeFileRequestSchema,
+} from "./workspace-code-service.js";
 import {
   executionScopeSchema,
   executionReadScopeSchema,
@@ -2055,6 +2065,7 @@ export class ApplicationSession {
       if (this.isRuntimeConnected()) {
         const task = await service.taskHead(actor, { taskId: request.taskId });
         if (
+          task.assigneeId !== null &&
           task.assigneeId !== this.access.actantId &&
           !["completed", "cancelled"].includes(task.execution) &&
           task.projectId
@@ -3808,12 +3819,21 @@ export class ApplicationSession {
               };
             })()
           : op.application &&
-              !(
-                (op.application.id === monitorApplication.id &&
-                  op.application.version === monitorApplication.version) ||
-                (op.application.id === cognitionApplication.id &&
-                  op.application.version === cognitionApplication.version)
-              )
+              op.application.id === codeApplication.id &&
+              op.application.version === codeApplication.version
+            ? {
+                instanceId: "morphz_code",
+                id: codeApplication.id,
+                version: codeApplication.version,
+                harness: codeApplication.harness,
+              }
+            : op.application &&
+                !(
+                  (op.application.id === monitorApplication.id &&
+                    op.application.version === monitorApplication.version) ||
+                  (op.application.id === cognitionApplication.id &&
+                    op.application.version === cognitionApplication.version)
+                )
           ? await this.document(async (domain, actor) => {
               const manifest = [
                 objectsApplication,
@@ -4499,6 +4519,85 @@ export class ApplicationSession {
       request.conversationId,
       this.access,
     );
+  }
+  private readonly workspaceCodeService = new WorkspaceCodeService();
+  private async resolveWorkspaceCodeGrant(request: {
+    projectId: string;
+    conversationId?: string;
+    grantId: string;
+  }) {
+    this.active();
+    const files = this.options.localFiles;
+    if (!files)
+      throw new DomainError("invalid", "工作区文件访问仅在本机桌面应用可用。");
+    await this.work((service, actor) =>
+      request.conversationId
+        ? service.authorizeLocalDirectory(
+            actor,
+            request.projectId,
+            request.conversationId,
+            false,
+          )
+        : service.authorizeLocalFileProject(actor, request.projectId, false),
+    );
+    this.active();
+    return files.resolveWorkspaceDirectoryGrant(
+      request.grantId,
+      request.projectId,
+      request.conversationId,
+      this.access,
+    );
+  }
+  async workspaceCodeListDir(raw: unknown) {
+    const request = listDirRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    return this.workspaceCodeService.listDir(grant, {
+      relativePath: request.relativePath,
+      cursor: request.cursor,
+      limit: request.limit,
+    });
+  }
+  async workspaceCodeReadFile(raw: unknown) {
+    const request = readFileRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    return this.workspaceCodeService.readFile(grant, {
+      relativePath: request.relativePath,
+      startLine: request.startLine,
+      maxLines: request.maxLines,
+      maxBytes: request.maxBytes,
+    });
+  }
+  async workspaceCodeWriteFile(raw: unknown) {
+    const request = writeFileRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    return this.workspaceCodeService.writeFile(grant, {
+      relativePath: request.relativePath,
+      content: request.content,
+      expectedSha256: request.expectedSha256,
+    });
+  }
+  async workspaceCodeGitStatus(raw: unknown) {
+    const request = gitStatusRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    return this.workspaceCodeService.gitStatus(grant, {
+      cursor: request.cursor,
+      limit: request.limit,
+    });
+  }
+  async workspaceCodeGitDiff(raw: unknown) {
+    const request = gitDiffRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    return this.workspaceCodeService.gitDiff(grant, {
+      relativePath: request.relativePath,
+      mode: request.mode,
+      baseBranch: request.baseBranch,
+      maxBytes: request.maxBytes,
+    });
+  }
+  async workspaceCodeListWorktrees(raw: unknown) {
+    const request = listWorktreesRequestSchema.parse(raw);
+    const grant = await this.resolveWorkspaceCodeGrant(request);
+    return this.workspaceCodeService.listWorktrees(grant);
   }
   async localFiles(raw: unknown, revoke = false) {
     this.active();
@@ -5491,11 +5590,13 @@ export class ApplicationSession {
             taskId: item.taskId,
             title: item.title,
             assigneeName:
-              item.assigneeId === this.access.actantId
-                ? "你"
-                : item.kind === "human"
-                  ? "负责人"
-                  : "Morphz",
+              item.assigneeId === null
+                ? "未指派"
+                : item.assigneeId === this.access.actantId
+                  ? "你"
+                  : item.kind === "human"
+                    ? "负责人"
+                    : "Morphz",
             reason,
           });
       }
@@ -6921,6 +7022,18 @@ export function invokeApplication(
       return session.directories(params, true);
     case "local-files.revoke":
       return session.localFiles(params, true);
+    case "workspace-code.list-dir":
+      return session.workspaceCodeListDir(params);
+    case "workspace-code.read-file":
+      return session.workspaceCodeReadFile(params);
+    case "workspace-code.write-file":
+      return session.workspaceCodeWriteFile(params);
+    case "workspace-code.git-status":
+      return session.workspaceCodeGitStatus(params);
+    case "workspace-code.git-diff":
+      return session.workspaceCodeGitDiff(params);
+    case "workspace-code.list-worktrees":
+      return session.workspaceCodeListWorktrees(params);
     case "models":
       return session.models();
     case "model-settings.read":

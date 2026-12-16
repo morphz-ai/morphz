@@ -52,13 +52,15 @@ import {
   useObjectAnnotations,
   objectAnnotationItems,
 } from "./features/content/ObjectAnnotations.js";
-import { createAnnotationsInspectorContribution } from "./features/content/annotations-inspector-contribution.js";
+import { createAnnotationsInspectorContribution, retainedAnnotationsContribution } from "./features/content/annotations-inspector-contribution.js";
+import { useInspectorOwner } from "./host/use-inspector-owner.js";
 import { ArtifactEditor } from "./ArtifactEditor.js";
 import { ComposerActionBar } from "./ComposerActionBar.js";
 import { ComposerStatus } from "./ComposerStatus.js";
 import { ComposerScope } from "./ComposerScope.js";
 import { inputApplicationReference } from "./host/input-application-reference.js";
 import { resendRecordedInput } from "./host/resend-recorded-input.js";
+import { mergeFailedInputIntoDraft } from "./data/local-saved-input-recovery.js";
 import {
   detachComposerAssociation,
   inputSurfaceDetached,
@@ -89,6 +91,16 @@ import {
 } from "./channels/useChannels.js";
 import type { CollaboratorView } from "../../../packages/core/src/collaborators.js";
 import { CollaboratorsSidebarList } from "./collaborators/CollaboratorsSidebarList.js";
+import { CodeSidebarList } from "./features/code/CodeSidebarList.js";
+import { useCodeWorkspaceController } from "./features/code/useCodeWorkspaceController.js";
+import {
+  CODE_INSPECTOR_PANEL_ID,
+  createCodeInspectorContribution,
+} from "./features/code/code-inspector-contribution.js";
+import {
+  codeApplication as codeAppManifest,
+  terminalApplication as terminalAppManifest,
+} from "../../../packages/core/src/applications.js";
 import {
   isCollaboratorConversationId,
   resolveNextCollaboratorTab,
@@ -163,6 +175,8 @@ import {
 import { quoteSource, revealTextQuote } from "./text-quote-dom.js";
 import { ExecutionSidebar } from "./ExecutionSidebar.js";
 import { SubjectSidebar } from "./SubjectSidebar.js";
+import { createMonitorInspectorContribution } from "./features/monitor/MonitorInspector.js";
+import { MonitorSource } from "./features/monitor/MonitorSource.js";
 import { ComputerStage } from "./ComputerView.js";
 import {
   UserInputDialogHost,
@@ -219,6 +233,7 @@ import {
 } from "./core-surface-applications.js";
 import { filterExperimentalPresentationEntries } from "./experimental-applications.js";
 import {
+  CODE_SIDEBAR_KEY,
   COLLABORATORS_SIDEBAR_KEY,
   DIALOGUE_SIDEBAR_KEY,
   PROJECTS_SIDEBAR_KEY,
@@ -226,6 +241,7 @@ import {
   effectiveSidebarKeys,
   filterSidebarCatalog,
   isCognitivePinOpenable,
+  isSidebarAppExpanded,
   moveSidebarApplication,
   placeSidebarApplication,
   removeSidebarApplication,
@@ -1363,7 +1379,6 @@ function WorkspaceApp({
     id: string;
     seq: number;
   } | null>(null);
-  const subjectView = subjectInspectorView(prefs);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const inputDictation = useExchangeDictationState();
   const { dictationControls, speechRecording, setSpeechRecording } =
@@ -2395,7 +2410,19 @@ function WorkspaceApp({
   useWorkspaceNavigationCommit(navigation, { place, travel });
   useExchangeControllerFocus(exchangeController);
   useExchangeInputToolCommit(inputMedia, { contextKey, inputVisible });
-  // Keep the original artifact-existence witness for annotation JSX narrowing.
+  const surfaceForeground = !historyVisible && creating !== "document";
+  const inspectorOwner = useInspectorOwner({
+    state, storage: host.storage, foreground: surfaceForeground && !cognitiveRequested,
+    instance: activeInstance, artifact, revision: prefs.artifactRevision ?? null,
+    standalone: !applicationWorkspaceOpen,
+    onOpenMonitor: () => selectSubjectView("monitor"),
+  });
+  const ownerPanel = inspectorOwner.panel;
+  const requestedSubject = subjectInspectorView(prefs);
+  // A saved app tab follows the single slot, even through an intermediate list page.
+  const subjectView = requestedSubject === "monitor" || requestedSubject === "annotations"
+    ? ownerPanel ?? "activity"
+    : requestedSubject;
   const collaborationVisible =
     !!artifact &&
     subjectCollaborationVisible({
@@ -5226,6 +5253,100 @@ function WorkspaceApp({
   function openCollaboratorConversation(collaborator: CollaboratorView) {
     openCollaboratorInWorkspace(collaborator.id, "chat");
   }
+  const [activeAppContributionId, setActiveAppContributionId] = useState<string | null>(null);
+  const codeAppForeground =
+    applicationWorkspaceOpen &&
+    !cognitiveRequested &&
+    !artifact &&
+    creating !== "document" &&
+    activeInstance?.applicationId === codeAppManifest.id;
+  const codeSidebarExpanded =
+    (prefs.sidebar || mobileNavOpen) &&
+    isSidebarAppExpanded(prefs.sidebarExpandedApps, CODE_SIDEBAR_KEY);
+  const codeContributionEligible =
+    codeAppForeground &&
+    ownerPanel !== "monitor" &&
+    !(inspectorOwner.foregroundDocument && artifact);
+  const inspectorCodeVisible =
+    inspectorOpen &&
+    codeContributionEligible &&
+    activeAppContributionId === CODE_INSPECTOR_PANEL_ID;
+
+  useEffect(() => {
+    if ((!codeContributionEligible || !inspectorOpen) && activeAppContributionId === CODE_INSPECTOR_PANEL_ID) {
+      setActiveAppContributionId(null);
+    }
+  }, [codeContributionEligible, inspectorOpen, activeAppContributionId]);
+
+  const handleSelectAppContribution = useCallback(
+    (id: string | null) => {
+      setActiveAppContributionId(id);
+      if (id !== null && !inspectorOpen) {
+        selectSubjectView("activity");
+      }
+    },
+    [inspectorOpen, selectSubjectView],
+  );
+
+  const openCodeApplication = useCallback(() => {
+    void launchDockApplication(codeAppManifest).catch((error) =>
+      setNotice(error instanceof Error ? error.message : "Code 应用暂时无法打开。"),
+    );
+  }, [launchDockApplication]);
+
+  const openTerminalApplication = useCallback(() => {
+    void launchDockApplication(terminalAppManifest).catch((error) =>
+      setNotice(error instanceof Error ? error.message : "终端应用暂时无法打开。"),
+    );
+  }, [launchDockApplication]);
+
+  const codeWorkspace = useCodeWorkspaceController({
+    client,
+    projectId: project?.id ?? conversationProjectId,
+    conversationId,
+    messages: replies,
+    knownGrants:
+      directoryState.scope === directoryScope && directoryState.ready
+        ? directoryState.grants
+        : undefined,
+    canAuthorizeDirectories,
+    codeActive: codeAppForeground,
+    sidebarExpanded: codeSidebarExpanded,
+    inspectorCodeVisible,
+    onNotice: setNotice,
+    onOpenCodeApp: openCodeApplication,
+    onOpenInspectorWorkspace: () => handleSelectAppContribution(CODE_INSPECTOR_PANEL_ID),
+  });
+
+  useEffect(() => {
+    if (
+      !codeAppForeground ||
+      !codeWorkspace.codeHarnessReady ||
+      !activeInstance ||
+      activeInstance.applicationId !== codeAppManifest.id ||
+      activeInstance.state?.harnessEnabled === true
+    ) {
+      return;
+    }
+    void client
+      .execute({
+        type: "set-application-state",
+        instanceId: activeInstance.id,
+        expectedRevision: activeInstance.revision,
+        state: {
+          ...activeInstance.state,
+          harnessEnabled: true,
+        },
+      })
+      .catch(() => {
+        // Non-fatal: keep UI responsive if application revision raced.
+      });
+  }, [
+    codeAppForeground,
+    codeWorkspace.codeHarnessReady,
+    activeInstance,
+    client,
+  ]);
   async function handleRetryChannelDelivery(deliveryId: string) {
     if (!activeChannelAccount) return;
     setRetryingDeliveryIds((prev) => new Set(prev).add(deliveryId));
@@ -5708,6 +5829,18 @@ function WorkspaceApp({
   );
   const builtinApplications = createBuiltinApplicationAdapters({
     conversationId,
+    codeStream: {
+      onOpenQuote: (quote) => void openTextQuote(quote),
+      projectId: conversationProjectId,
+      inputs: displayedInputs,
+      messages: replies,
+      loading: loadingConversationHistory,
+    },
+    codeWorkspace,
+    onCodeSupplement: client.boot!.capabilities.directedInput
+      ? (target) => void supplementOrReply(target)
+      : undefined,
+    onOpenTerminal: openTerminalApplication,
     client,
     onNativeDialog: setNativeExportDialog,
     onInput: showInput,
@@ -5839,6 +5972,7 @@ function WorkspaceApp({
           void sendWithStagedDraft(draft.annotation === true, mode);
       },
     },
+    <MonitorSource scopeKey={JSON.stringify([client.boot?.centerId, client.boot?.principalId])} projectId={project.id} showPanel={() => selectSubjectView("monitor")}>
     <div
       className={
         "app " +
@@ -5930,6 +6064,11 @@ function WorkspaceApp({
                   if (key === PROJECTS_SIDEBAR_KEY && actionId === "create-project") {
                     setMobileNavOpen(false);
                     setCreatingProject(true);
+                    return;
+                  }
+                  if (key === CODE_SIDEBAR_KEY && actionId === "choose-code-directory") {
+                    setMobileNavOpen(false);
+                    void codeWorkspace.chooseDirectory();
                   }
                 }}
                 onReorder={reorderSidebarPin}
@@ -5992,6 +6131,19 @@ function WorkspaceApp({
                         }
                         onOpenDiscovery={openCollaboratorsOverview}
                         onAddCollaborator={openCollaboratorsCreate}
+                      />
+                    );
+                  }
+                  if (key === CODE_SIDEBAR_KEY) {
+                    return (
+                      <CodeSidebarList
+                        controller={codeWorkspace}
+                        codeAppSelected={codeAppForeground}
+                        onSelectWorkspace={(grantId) => {
+                          setMobileNavOpen(false);
+                          codeWorkspace.selectGrant(grantId);
+                          openCodeApplication();
+                        }}
                       />
                     );
                   }
@@ -6428,7 +6580,7 @@ function WorkspaceApp({
                     ) : undefined
                   }
                   client={client}
-                  foreground={!historyVisible && creating !== "document"}
+                  foreground={surfaceForeground}
                   activeAppTitleClickable={
                     applicationWorkspaceOpen &&
                     !cognitiveRequested &&
@@ -7001,6 +7153,25 @@ function WorkspaceApp({
                               : "发送失败。",
                           );
                       }
+                    }}
+                    onEditFailedInput={(id) => {
+                      const result = client.discardSavedInput(id);
+                      if (!result.ok) {
+                        if (result.error) setNotice(result.error);
+                        return;
+                      }
+                      updateDraft(contextKey, (current) =>
+                        mergeFailedInputIntoDraft(
+                          current,
+                          result.entry.operation,
+                        ),
+                      );
+                      showInput();
+                      input.current?.focus({ preventScroll: true });
+                    }}
+                    onDiscardFailedInput={(id) => {
+                      const result = client.discardSavedInput(id);
+                      if (!result.ok && result.error) setNotice(result.error);
                     }}
                     onResend={async (id) => {
                       const original = state.inputs.find(
@@ -8132,6 +8303,8 @@ function WorkspaceApp({
                   : (subjectView ?? "activity")
               }
               onView={selectSubjectView}
+              activeContributionId={activeAppContributionId}
+              onSelectContribution={handleSelectAppContribution}
               layout={rightInspector}
               onResize={resizeInspector}
               onClose={closeInspector}
@@ -8150,7 +8323,14 @@ function WorkspaceApp({
               directorySupported={directorySupported}
               directoryAvailable={canAuthorizeDirectories}
               contribution={
-                artifact
+                ownerPanel === "monitor"
+                  ? createMonitorInspectorContribution({
+                      scopeKey: JSON.stringify([client.boot!.centerId, client.boot!.principalId, project.id]),
+                      projectId: project.id,
+                      online: client.online,
+                      conversationId,
+                    })
+                  : inspectorOwner.foregroundDocument && artifact
                   ? createAnnotationsInspectorContribution({
                       artifact,
                       revision: prefs.artifactRevision ?? artifact.revision,
@@ -8187,7 +8367,15 @@ function WorkspaceApp({
                         },
                       ).length,
                     })
-                  : null
+                  : inspectorOwner.document
+                    ? retainedAnnotationsContribution({
+                        artifact: inspectorOwner.document,
+                        revision: inspectorOwner.revision ?? inspectorOwner.document.revision,
+                        client, authorName: (id) => actorName(state, id),
+                      })
+                    : codeAppForeground
+                      ? createCodeInspectorContribution({ controller: codeWorkspace })
+                      : null
               }
               directoryManager={
                 canAuthorizeDirectories ? (
@@ -8577,6 +8765,7 @@ function WorkspaceApp({
         }}
         onDismiss={() => setArchiveUndo(null)}
       />
-    </div>,
+    </div>
+    </MonitorSource>,
   );
 }

@@ -52,6 +52,7 @@ export const applicationManifestSchema = z
             "writing",
             "monitor",
             "cognition",
+            "code",
             "collaborators",
           ]),
           presentation: z.enum(["workspace", "immersive"]).optional(),
@@ -178,7 +179,15 @@ const terminalViewStateSchema = z
 const monitorViewStateSchema = z
   .object({ tab: z.enum(["processes", "context", "tokens"]).optional() })
   .strict();
-const cognitionViewStateSchema = z.object({}).strict();
+const codeViewStateSchema = z
+  .object({
+    grantId: z.string().min(1).max(128).optional(),
+    selectedPath: z.string().min(1).max(1024).optional(),
+    paneMode: z.enum(["diff", "file"]).nullable().optional(),
+    harnessEnabled: z.boolean().optional(),
+  })
+  .strict();
+const emptyViewStateSchema = z.object({}).strict();
 const collaboratorsViewStateSchema = z
   .object({
     tab: z.enum(["collaborators", "tokens"]).optional(),
@@ -193,7 +202,8 @@ export const applicationNavigationStateSchema = z.union([
   builtinViewStateSchema,
   terminalViewStateSchema,
   monitorViewStateSchema,
-  cognitionViewStateSchema,
+  codeViewStateSchema,
+  emptyViewStateSchema,
   collaboratorsViewStateSchema,
   externalViewStateSchema,
 ]);
@@ -208,8 +218,10 @@ export function parseApplicationViewState(appId: string, value: unknown) {
       ? terminalViewStateSchema
       : appId === "morphz.monitor"
         ? monitorViewStateSchema
-        : appId === "morphz.cognition"
-          ? cognitionViewStateSchema
+        : appId === "morphz.code"
+          ? codeViewStateSchema
+          : appId === "morphz.cognition"
+            ? emptyViewStateSchema
           : appId === "morphz.collaborators"
             ? collaboratorsViewStateSchema
             : appId === "morphz.script-studio"
@@ -293,6 +305,18 @@ export const monitorApplication: ApplicationManifest = {
   permissions: [],
   harness: null,
   ui: { type: "builtin", view: "monitor", presentation: "workspace" },
+};
+
+export const codeApplication: ApplicationManifest = {
+  format: applicationManifestFormat,
+  id: "morphz.code",
+  version: "1.0.0",
+  title: "Code",
+  description: "在当前对话中跟进编程步骤，查看工具执行、文件写入和命令结果。",
+  icon: "code",
+  permissions: [],
+  harness: { id: "morphz.coding", version: "1.0.0" },
+  ui: { type: "builtin", view: "code", presentation: "workspace" },
 };
 
 export const cognitionApplication: ApplicationManifest = {

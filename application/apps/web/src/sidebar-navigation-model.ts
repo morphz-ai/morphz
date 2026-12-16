@@ -38,6 +38,7 @@ export const INBOX_SIDEBAR_KEY = "morphz.inbox@1.0.0";
 export const CONTENT_SIDEBAR_KEY = "morphz.objects@1.0.0";
 export const PROJECTS_SIDEBAR_KEY = "morphz.projects@1.0.0";
 export const COLLABORATORS_SIDEBAR_KEY = "morphz.collaborators@1.0.0";
+export const CODE_SIDEBAR_KEY = "morphz.code@1.0.0";
 
 export const DEFAULT_SIDEBAR_APPLICATION_KEYS = [
   DIALOGUE_SIDEBAR_KEY,
@@ -152,6 +153,17 @@ export function sidebarCapabilityForKey(
       primaryAction: {
         id: "add-collaborator",
         label: "添加伙伴",
+        icon: "plus",
+      },
+    };
+  }
+  if (key === CODE_SIDEBAR_KEY) {
+    return {
+      expandable: true,
+      maxDepth: 1,
+      primaryAction: {
+        id: "choose-code-directory",
+        label: "打开目录",
         icon: "plus",
       },
     };
