@@ -11,6 +11,7 @@ import {
 } from "./config.js";
 import { MorphzApiClient, MorphzApiError } from "./client.js";
 import { runMcpServer } from "./mcp.js";
+import { runAppCommand } from "./app-commands.js";
 import type {
   CollaboratorScope,
   OwnerTokenScope,
@@ -134,6 +135,7 @@ const HELP_TEXT = `Morphz CLI & MCP Client
   chat history [--limit <n>] [--project <id>] [--conversation <id>]
   collaborators list|create|revoke
   tokens list|create|revoke
+  app validate|pack|dev [dir] [--out <file>] [--entry <file>] [--socket <path>]
   mcp              启动标准 stdio MCP Server（默认禁用 stdout 日志）
 `;
 
@@ -259,6 +261,20 @@ export async function runCli(
           `登录成功：${who.name} (${who.actorType}) @ ${normalizedUrl}\n凭据已保存至 ${savedAt}`,
       );
       return 0;
+    }
+
+    if (cmd === "app") {
+      return await runAppCommand({
+        sub,
+        rest,
+        asJson,
+        outPath: flagString(flags, "out"),
+        entry: flagString(flags, "entry"),
+        socketPath: flagString(flags, "socket"),
+        dryRun: flags["dry-run"] === true,
+        stdout,
+        stderr,
+      });
     }
 
     if (cmd === "mcp") {

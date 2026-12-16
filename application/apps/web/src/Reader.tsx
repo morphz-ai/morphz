@@ -1,4 +1,5 @@
 import { publicationLabels } from "./content-catalog.js";
+import type { InProcessAppHostContext } from "../../../packages/cognitive-app-sdk/src/in-process.js";
 import { CollectionSearch } from "./CollectionSearch.js";
 import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
 import {
@@ -121,6 +122,7 @@ type ReaderProps = {
   onNativeDialog?: (open: boolean) => void;
   toolbarTarget?: HTMLElement | null;
   hideTitleInToolbar?: boolean;
+  sdkContext?: InProcessAppHostContext;
 };
 
 export function Reader(props: ReaderProps) {

@@ -982,6 +982,66 @@ const appPrivateStoreListArgsSchema = z
     limit: z.number().int().min(1).max(100).optional(),
   })
   .strict();
+const cognitiveAppSdkTrustPolicyGetArgsSchema = z
+  .object({
+    appId: z.string().min(1).max(200),
+  })
+  .strict();
+const cognitiveAppSdkTrustPolicySetArgsSchema = z
+  .object({
+    appId: z.string().min(1).max(200),
+    trustTier: z.enum(["air-gapped", "connected"]),
+    conversationReadTier: z.enum(["none", "app-scoped", "project", "all"]),
+    allowMemoryRead: z.boolean().optional(),
+    allowNetworkEgress: z.boolean().optional(),
+    allowedEgressHosts: z.array(z.string().min(1).max(255)).max(64).optional(),
+    allowWorkspaceFiles: z.boolean().optional(),
+  })
+  .strict();
+const cognitiveAppSdkPrivacyProjectionReadArgsSchema = z
+  .object({
+    appId: z.string().min(1).max(200),
+    projectId: z.string().min(1).max(200).optional(),
+    requestedTier: z.enum(["none", "app-scoped", "project", "all"]).optional(),
+    afterUpdatedAt: z.string().min(1).max(100).optional(),
+    afterConversationId: z.string().min(1).max(200).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  })
+  .strict();
+const cognitiveAppSdkAsyncJobsListArgsSchema = z
+  .object({
+    appId: z.string().min(1).max(200),
+    afterUpdatedAt: z.string().min(1).max(100).optional(),
+    afterJobId: z.string().min(1).max(200).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  })
+  .strict();
+const cognitiveAppSdkAsyncJobCancelArgsSchema = z
+  .object({
+    jobId: z.string().min(1).max(200),
+  })
+  .strict();
+const cognitiveAppSdkTransportConfigGetArgsSchema = z
+  .object({
+    hostBindingId: z.string().min(1).max(200),
+  })
+  .strict();
+const cognitiveAppSdkTransportConfigSetArgsSchema = z
+  .object({
+    hostBindingId: z.string().min(1).max(200),
+    transportMode: z.enum(["in-process", "local-ipc", "remote-http"]),
+    transportKind: z.enum([
+      "builtin",
+      "unix-socket",
+      "named-pipe",
+      "stdio",
+      "https",
+      "http-loopback",
+    ]),
+    endpointRef: z.string().min(1).max(2048).nullable().optional(),
+    commandJson: z.string().min(1).max(16_384).nullable().optional(),
+  })
+  .strict();
 
 export class ApplicationSession {
   constructor(
@@ -4672,6 +4732,48 @@ export class ApplicationSession {
       platform.listAppPrivateStoreEntries(actor, req),
     );
   }
+  async cognitiveAppSdkTrustPolicyGet(raw: unknown) {
+    const req = cognitiveAppSdkTrustPolicyGetArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.getCognitiveAppTrustPolicy(actor, req.appId),
+    );
+  }
+  async cognitiveAppSdkTrustPolicySet(raw: unknown) {
+    const req = cognitiveAppSdkTrustPolicySetArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.setCognitiveAppTrustPolicy(actor, req),
+    );
+  }
+  async cognitiveAppSdkPrivacyProjectionRead(raw: unknown) {
+    const req = cognitiveAppSdkPrivacyProjectionReadArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.readCognitiveAppPrivacyProjection(actor, req),
+    );
+  }
+  async cognitiveAppSdkAsyncJobsList(raw: unknown) {
+    const req = cognitiveAppSdkAsyncJobsListArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.listCognitiveAppAsyncJobs(actor, req),
+    );
+  }
+  async cognitiveAppSdkAsyncJobsCancel(raw: unknown) {
+    const req = cognitiveAppSdkAsyncJobCancelArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.requestCancelCognitiveAppAsyncJob(actor, req.jobId),
+    );
+  }
+  async cognitiveAppSdkTransportConfigGet(raw: unknown) {
+    const req = cognitiveAppSdkTransportConfigGetArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.getCognitiveAppTransportConfig(actor, req.hostBindingId),
+    );
+  }
+  async cognitiveAppSdkTransportConfigSet(raw: unknown) {
+    const req = cognitiveAppSdkTransportConfigSetArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.setCognitiveAppTransportConfig(actor, req),
+    );
+  }
   private async resolveWorkspaceCodeGrant(request: {
     projectId: string;
     conversationId?: string;
@@ -7994,6 +8096,20 @@ export function invokeApplication(
       return session.appPrivateStoreRemove(params);
     case "app-private-store.list":
       return session.appPrivateStoreList(params);
+    case "cognitive-app-sdk.trust-policy.get":
+      return session.cognitiveAppSdkTrustPolicyGet(params);
+    case "cognitive-app-sdk.trust-policy.set":
+      return session.cognitiveAppSdkTrustPolicySet(params);
+    case "cognitive-app-sdk.privacy-projection.read":
+      return session.cognitiveAppSdkPrivacyProjectionRead(params);
+    case "cognitive-app-sdk.async-jobs.list":
+      return session.cognitiveAppSdkAsyncJobsList(params);
+    case "cognitive-app-sdk.async-jobs.cancel":
+      return session.cognitiveAppSdkAsyncJobsCancel(params);
+    case "cognitive-app-sdk.transport-config.get":
+      return session.cognitiveAppSdkTransportConfigGet(params);
+    case "cognitive-app-sdk.transport-config.set":
+      return session.cognitiveAppSdkTransportConfigSet(params);
     case "models":
       return session.models();
     case "model-settings.read":

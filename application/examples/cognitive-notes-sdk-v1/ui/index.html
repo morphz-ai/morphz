@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; worker-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none';"
+    />
+    <title>认知笔记 · SDK v1.1 示例</title>
+    <style>
+      :root {
+        --bg: var(--morphz-surface, #f7f8fa);
+        --panel: var(--morphz-surface-raised, #ffffff);
+        --ink: var(--morphz-ink, #171a1f);
+        --muted: var(--morphz-ink-muted, #5c6675);
+        --border: var(--morphz-border, rgba(23, 26, 31, 0.12));
+        --accent: var(--morphz-accent, #0f766e);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: var(--morphz-surface, #111418);
+          --panel: var(--morphz-surface-raised, #191e24);
+          --ink: var(--morphz-ink, #eef2f6);
+          --muted: var(--morphz-ink-muted, #98a2b3);
+          --border: var(--morphz-border, rgba(255, 255, 255, 0.12));
+          --accent: var(--morphz-accent, #14b8a6);
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 16px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--ink);
+        line-height: 1.5;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 14px;
+        margin-bottom: 12px;
+      }
+      .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+      .badge {
+        display: inline-block;
+        font-size: 12px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        color: var(--accent);
+      }
+      input, textarea {
+        width: 100%;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--ink);
+        font: inherit;
+      }
+      button {
+        padding: 7px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--accent);
+        color: #ffffff;
+        font: inherit;
+        cursor: pointer;
+      }
+      button.secondary {
+        background: transparent;
+        color: var(--ink);
+      }
+      .note {
+        padding: 10px 12px;
+        border-top: 1px solid var(--border);
+      }
+      .muted { color: var(--muted); font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="row">
+        <strong>认知笔记 (SDK v1.1 Air-Gapped)</strong>
+        <span class="badge" id="tier">air-gapped</span>
+      </div>
+      <p class="muted" style="margin: 6px 0 0;">
+        完全隔离静态包示例：通过 Mode B 本地 IPC 与宿主通信，零外网访问。
+      </p>
+    </div>
+
+    <div class="card">
+      <div class="row" style="flex-direction: column; align-items: stretch;">
+        <input id="noteTitle" placeholder="笔记标题" />
+        <textarea id="noteBody" rows="3" placeholder="记录一点想法..."></textarea>
+        <div class="row">
+          <button id="saveBtn" type="button">保存笔记</button>
+          <button id="refreshBtn" class="secondary" type="button">刷新列表</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" id="notesCard">
+      <strong>笔记列表</strong>
+      <div id="notesList" class="muted">等待宿主连接...</div>
+    </div>
+
+    <script>
+      (function () {
+        const pending = new Map();
+        const notesListEl = document.getElementById("notesList");
+        const titleEl = document.getElementById("noteTitle");
+        const bodyEl = document.getElementById("noteBody");
+
+        function callHost(method, params) {
+          const id = Math.random().toString(36).slice(2);
+          return new Promise((resolve, reject) => {
+            pending.set(id, { resolve, reject });
+            window.parent.postMessage({ morphzCognitiveApp: true, id, method, params }, "*");
+          });
+        }
+
+        window.addEventListener("message", function (event) {
+          const data = event.data;
+          if (!data || !data.id || !pending.has(data.id)) return;
+          const entry = pending.get(data.id);
+          pending.delete(data.id);
+          if (data.error) entry.reject(new Error(data.error.message || "Host error"));
+          else entry.resolve(data.result);
+        });
+
+        async function refresh() {
+          try {
+            const res = await callHost("invoke", { operationId: "notes.list", parameters: {} });
+            const items = (res && res.output && res.output.items) || [];
+            if (!items.length) {
+              notesListEl.textContent = "暂无笔记。";
+              return;
+            }
+            notesListEl.textContent = "";
+            for (const item of items) {
+              const div = document.createElement("div");
+              div.className = "note";
+              const strong = document.createElement("strong");
+              strong.textContent = item.title || "(无标题)";
+              const p = document.createElement("div");
+              p.textContent = item.body || "";
+              div.appendChild(strong);
+              div.appendChild(p);
+              notesListEl.appendChild(div);
+            }
+          } catch (err) {
+            notesListEl.textContent = String(err.message || err);
+          }
+        }
+
+        document.getElementById("saveBtn").addEventListener("click", async function () {
+          const title = titleEl.value.trim();
+          const body = bodyEl.value.trim();
+          if (!title || !body) return;
+          await callHost("invoke", {
+            operationId: "notes.create",
+            parameters: { title, body },
+          });
+          titleEl.value = "";
+          bodyEl.value = "";
+          await refresh();
+        });
+
+        document.getElementById("refreshBtn").addEventListener("click", refresh);
+        callHost("ready", {}).then(refresh).catch(function () {});
+      })();
+    </script>
+  </body>
+</html>

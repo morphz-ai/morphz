@@ -52,6 +52,28 @@ export interface CognitiveBrowserRouterPorts {
     },
     signal: AbortSignal,
   ): Promise<BrowserResultMap["bindProject"]>;
+  /** Optional v1 SDK host extensions for private storage, live stream & invalidation. */
+  v1Extensions?: {
+    privateStore?: {
+      get(key: string): Promise<unknown>;
+      set(key: string, value: unknown): Promise<void>;
+      remove(key: string): Promise<boolean>;
+      list(options?: { afterKey?: string; limit?: number }): Promise<{
+        items: readonly { key: string; updatedAt: string }[];
+        nextCursor: string | null;
+      }>;
+    };
+    conversationStream?: {
+      readProjection(options?: {
+        projectId?: string;
+        afterUpdatedAt?: string;
+        limit?: number;
+      }): Promise<unknown>;
+    };
+    invalidation?: {
+      subscribe(listener: (event: { kind: string; scope?: string }) => void): () => void;
+    };
+  };
 }
 class RouterError extends Error {
   constructor(readonly code: BrowserHostErrorCode) {

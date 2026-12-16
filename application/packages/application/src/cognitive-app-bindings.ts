@@ -23,6 +23,10 @@ import {
   type CognitiveAppPath,
   type CognitiveAppTransportLease,
 } from "./cognitive-app-transport.js";
+import {
+  createLocalCognitiveAppTransport,
+  type LocalCognitiveAppTransport,
+} from "./cognitive-app-local-transport.js";
 
 const maxFileBytes = 128 * 1024;
 const internalId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
@@ -460,6 +464,39 @@ export class CognitiveAppBindings {
     const { route, binding } = this.#resolve(actual, historicalAlias, true);
     return capability("receipt-recovery", route, {
       readReceipt: request(binding, "receipts/read"),
+    });
+  }
+  /** Resolve an optional Mode B local IPC transport when declared on the binding. */
+  resolveLocalTransport(
+    actual: CognitiveAppBindingTuple,
+    storedAlias?: string,
+    options?: { readonly timeoutMs?: number },
+  ): LocalCognitiveAppTransport | null {
+    if (storedAlias !== undefined && typeof storedAlias !== "string") unavailable();
+    const { route, binding } = this.#resolve(actual, storedAlias, false);
+    const local = route.entry.transport;
+    if (!local) return null;
+    if (local.kind === "unix-socket") {
+      return createLocalCognitiveAppTransport({
+        kind: "unix-socket",
+        socketPath: local.socketPath,
+        credential: binding.credential,
+        timeoutMs: options?.timeoutMs,
+      });
+    }
+    if (local.kind === "named-pipe") {
+      return createLocalCognitiveAppTransport({
+        kind: "named-pipe",
+        pipePath: local.pipePath,
+        credential: binding.credential,
+        timeoutMs: options?.timeoutMs,
+      });
+    }
+    return createLocalCognitiveAppTransport({
+      kind: "stdio",
+      command: local.command,
+      args: local.args,
+      timeoutMs: options?.timeoutMs,
     });
   }
   toJSON() {

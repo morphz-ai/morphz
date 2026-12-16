@@ -34,6 +34,7 @@ import {
   FieldGroup,
   Input,
 } from "../../components/ui/index.js";
+import { TrustTierSection } from "./TrustTierBadge.js";
 
 type Metadata = CognitiveAppCatalogDto["versions"][number];
 type Identity = { centerId: string; principalId: string; csrfToken: string };
@@ -1066,6 +1067,14 @@ export function CognitiveAppManager({
                               仅允许在本人获权范围内使用这些能力；不改变任务批准方式。
                             </p>
                           </section>
+                          <TrustTierSection
+                            appId={selected.appId}
+                            csrfToken={identity.csrfToken}
+                            disabled={
+                              Boolean(busy) ||
+                              selected.installationState !== "active"
+                            }
+                          />
                           <section
                             className="cognitive-app-manager-section"
                             aria-label="数据连接"

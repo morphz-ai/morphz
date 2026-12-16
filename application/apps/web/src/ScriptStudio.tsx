@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import type { ApplicationInstance } from "../../../packages/core/src/applications.js";
+import type { InProcessAppHostContext } from "../../../packages/cognitive-app-sdk/src/in-process.js";
 import { spaceKind } from "../../../packages/core/src/model.js";
 import {
   emptyScriptDraft,
@@ -93,6 +94,7 @@ type Props = {
     | { status: "unbound" }
     | { status: "cancelled" }
   >;
+  sdkContext?: InProcessAppHostContext;
 };
 export type ScriptComposeResult = { ok: true } | { ok: false; error: string };
 export type { ScriptRun } from "./features/script/useScriptStudioWorkspace.js";

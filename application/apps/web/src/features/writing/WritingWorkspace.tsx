@@ -27,6 +27,7 @@ import {
   reviewRange,
 } from "../../../../writing/public/writing-range.mjs";
 import type { ApplicationInstance } from "../../../../../packages/core/src/applications.js";
+import type { InProcessAppHostContext } from "../../../../../packages/cognitive-app-sdk/src/in-process.js";
 import type { WorkspaceClient } from "../../client.js";
 import { Button, Input } from "../../components/ui/index.js";
 import { draftOwner } from "../../local-preferences.js";
@@ -162,6 +163,7 @@ export function WritingWorkspace({
   onTargetConsumed?: (requestId: string) => void;
   onNotice?: (message: string) => void;
   toolbarTarget?: HTMLElement | null;
+  sdkContext?: InProcessAppHostContext;
 }) {
   const editorRef = useRef<RichMarkdownEditorHandle>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);

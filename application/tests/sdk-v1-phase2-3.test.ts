@@ -1,0 +1,410 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
+import { z } from "zod";
+import {
+  buildOAuthAuthorizeUrl,
+  exchangeOAuthCode,
+  generatePkcePair,
+} from "../packages/application/src/cognitive-app-oauth.js";
+import {
+  packCognitiveAppDir,
+  validateCognitiveAppDir,
+} from "../apps/cli/src/app-commands.js";
+import { runCli } from "../apps/cli/src/main.js";
+import { CognitiveAppBindings } from "../packages/application/src/cognitive-app-bindings.js";
+import { createUnixSocketCognitiveAppServer } from "../packages/cognitive-app-sdk/src/server.js";
+import { canonicalJsonBytes } from "../packages/cognitive-app-sdk/src/domain-wire.js";
+import { applicationMethods } from "../packages/core/src/application-api.js";
+import { parseAppInlineBlocks } from "../apps/web/src/components/AppInlineBlocks.js";
+import { describeTrustTier } from "../apps/web/src/features/applications/TrustTierBadge.js";
+import { createBuiltinAppHostContext } from "../apps/web/src/host/builtin-sdk-context.js";
+
+test("application-api registers all 7 cognitive-app-sdk v1 RPCs", () => {
+  for (const method of [
+    "cognitive-app-sdk.trust-policy.get",
+    "cognitive-app-sdk.trust-policy.set",
+    "cognitive-app-sdk.privacy-projection.read",
+    "cognitive-app-sdk.async-jobs.list",
+    "cognitive-app-sdk.async-jobs.cancel",
+    "cognitive-app-sdk.transport-config.get",
+    "cognitive-app-sdk.transport-config.set",
+  ] as const) {
+    assert.ok(applicationMethods.includes(method), `Missing RPC: ${method}`);
+  }
+});
+
+test("OAuth2 PKCE generates S256 verifier/challenge, builds safe URL, exchanges code, and blocks insecure endpoints", async () => {
+  const pkce = generatePkcePair();
+  assert.ok(pkce.codeVerifier.length >= 43);
+  assert.equal(pkce.codeChallengeMethod, "S256");
+
+  const authUrl = buildOAuthAuthorizeUrl({
+    authorizeEndpoint: "https://auth.example.com/oauth/authorize",
+    clientId: "morphz-client",
+    redirectUri: "http://127.0.0.1:41999/callback",
+    state: "state-123",
+    codeChallenge: pkce.codeChallenge,
+    scope: "read:notes",
+  });
+  const parsedUrl = new URL(authUrl);
+  assert.equal(parsedUrl.searchParams.get("code_challenge"), pkce.codeChallenge);
+  assert.equal(parsedUrl.searchParams.get("code_challenge_method"), "S256");
+  assert.equal(parsedUrl.searchParams.get("response_type"), "code");
+
+  assert.throws(() =>
+    buildOAuthAuthorizeUrl({
+      authorizeEndpoint: "http://remote.example.com/oauth",
+      clientId: "c",
+      redirectUri: "http://127.0.0.1/cb",
+      state: "s",
+      codeChallenge: pkce.codeChallenge,
+    }),
+  );
+
+  let capturedBody = "";
+  const token = await exchangeOAuthCode({
+    tokenEndpoint: "https://auth.example.com/oauth/token",
+    clientId: "morphz-client",
+    redirectUri: "http://127.0.0.1:41999/callback",
+    code: "auth-code-xyz",
+    codeVerifier: pkce.codeVerifier,
+    fetchFn: async (_url, init) => {
+      capturedBody = String(init?.body ?? "");
+      return new Response(
+        JSON.stringify({
+          access_token: "tok_abc",
+          token_type: "Bearer",
+          expires_in: 3600,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+  assert.equal(token.accessToken, "tok_abc");
+  assert.equal(token.expiresIn, 3600);
+  const form = new URLSearchParams(capturedBody);
+  assert.equal(form.get("code_verifier"), pkce.codeVerifier);
+  assert.equal(form.get("grant_type"), "authorization_code");
+});
+
+test("CLI app validate, pack, and dev --dry-run work cleanly against examples/cognitive-notes-sdk-v1", async () => {
+  const exampleDir = resolve("examples/cognitive-notes-sdk-v1");
+  const dir = mkdtempSync(join(tmpdir(), "morphz-app-pack-"));
+  try {
+    const validated = validateCognitiveAppDir(exampleDir);
+    assert.equal(validated.appId, "example.cognitive-notes-v1");
+    assert.equal(validated.trustTier, "air-gapped");
+    assert.equal(validated.assets.length, 1);
+
+    const outBundle = join(dir, "bundle.morphzapp.json");
+    const packed = packCognitiveAppDir(exampleDir, { outPath: outBundle });
+    assert.equal(packed.assetCount, 1);
+    const bundleJson = JSON.parse(readFileSync(outBundle, "utf8")) as {
+      format: string;
+      assets: { path: string; contentBase64: string }[];
+    };
+    assert.equal(bundleJson.format, "morphz-cognitive-app-package/v1");
+    assert.equal(bundleJson.assets[0]?.path, "ui/index.html");
+
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    let outText = "";
+    stdout.on("data", (chunk) => {
+      outText += String(chunk);
+    });
+    const code = await runCli(["app", "validate", exampleDir, "--json"], {
+      stdout,
+      stderr,
+    });
+    assert.equal(code, 0);
+    assert.equal(JSON.parse(outText).appId, "example.cognitive-notes-v1");
+
+    const devOut = new PassThrough();
+    let devText = "";
+    devOut.on("data", (chunk) => {
+      devText += String(chunk);
+    });
+    const devCode = await runCli(
+      ["app", "dev", exampleDir, "--dry-run"],
+      { stdout: devOut, stderr },
+    );
+    assert.equal(devCode, 0);
+    assert.equal(JSON.parse(devText).mode, "dev");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("examples/cognitive-notes-sdk-v1 Mode B unix socket roundtrip & bindings.resolveLocalTransport", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-sdk-v1-example-"));
+  const socketPath = join(dir, "notes.sock");
+  const exampleServiceUrl = new URL(
+    "../examples/cognitive-notes-sdk-v1/service.mjs",
+    import.meta.url,
+  ).href;
+  const mod = (await import(exampleServiceUrl)) as {
+    createCognitiveNotesSdkV1App(opts?: { dbPath?: string }): Promise<{
+      app: Parameters<typeof createUnixSocketCognitiveAppServer>[0];
+      close(): void;
+    }>;
+  };
+  const instance = await mod.createCognitiveNotesSdkV1App({
+    dbPath: join(dir, "notes.sqlite"),
+  });
+  const server = await createUnixSocketCognitiveAppServer(instance.app, {
+    socketPath,
+    bearerToken: "fixture-mode-b-token",
+  });
+
+  try {
+    const bindingsPath = join(dir, "bindings.json");
+    const tmpBindings = join(dir, "bindings.tmp.json");
+    const secretName = "MORPHZ_APP_COGNITIVE_CREDENTIAL_SDK_V1_TEST";
+    process.env[secretName] = "fixture-mode-b-token";
+    writeFileSync(
+      tmpBindings,
+      JSON.stringify({
+        format: "morphz-host-cognitive-bindings/v1",
+        issuer: "fixture-host",
+        bindings: [
+          {
+            tenantId: "tenant_a",
+            principalId: "human_a",
+            appId: "example.cognitive-notes-v1",
+            serviceId: "example.cognitive-notes-v1",
+            dataAuthorityId: "example.cognitive-notes-v1",
+            baseUrl: "https://example.invalid",
+            credentialEnv: secretName,
+            current: true,
+            transport: {
+              kind: "unix-socket",
+              socketPath,
+            },
+          },
+          {
+            tenantId: "tenant_a",
+            principalId: "human_a",
+            appId: "example.mode-c-http",
+            serviceId: "remote-service",
+            dataAuthorityId: "remote-authority",
+            baseUrl: "https://remote.example",
+            credentialEnv: secretName,
+            current: true,
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+    chmodSync(tmpBindings, 0o600);
+    renameSync(tmpBindings, bindingsPath);
+
+    const bindings = new CognitiveAppBindings({ filename: bindingsPath });
+    const localTransport = bindings.resolveLocalTransport({
+      tenantId: "tenant_a",
+      principalId: "human_a",
+      appId: "example.cognitive-notes-v1",
+      serviceId: "example.cognitive-notes-v1",
+      dataAuthorityId: "example.cognitive-notes-v1",
+    });
+    assert.ok(localTransport, "Mode B entry should resolve local transport");
+    const remoteTransport = bindings.resolveLocalTransport({
+      tenantId: "tenant_a",
+      principalId: "human_a",
+      appId: "example.mode-c-http",
+      serviceId: "remote-service",
+      dataAuthorityId: "remote-authority",
+    });
+    assert.equal(remoteTransport, null);
+
+    const definitionRef = {
+      appId: instance.app.manifest.id,
+      version: instance.app.manifest.version,
+      definitionHash: instance.app.definitionHash,
+    };
+    const desc = (await localTransport.post("describe", {
+      protocol: "morphz-domain/v1",
+      definition: definitionRef,
+    })) as { serviceId?: string; dataAuthorityId?: string };
+    assert.equal(desc.serviceId, "example.cognitive-notes-v1");
+    assert.equal(desc.dataAuthorityId, "example.cognitive-notes-v1");
+
+    const authorityRef = {
+      ...definitionRef,
+      instanceId: "inst-sdk-v1-1",
+      serviceId: "example.cognitive-notes-v1",
+      dataAuthorityId: "example.cognitive-notes-v1",
+    };
+
+    // Verify background task-run cannot invoke foreground-delegable write operation
+    await assert.rejects(
+      localTransport.post("invoke", {
+        protocol: "morphz-domain/v1",
+        delegation: {
+          issuer: "fixture-host",
+          expiresAt: "2099-01-01T00:00:00.000Z",
+          purpose: "invoke",
+          authority: authorityRef,
+          actor: {
+            tenantId: "tenant_a",
+            principalId: "human_a",
+            actantId: "act_agent_a",
+            kind: "agent",
+            source: {
+              kind: "task-run",
+              sessionId: "sess-1",
+              scheduleId: "sched-1",
+              eventId: "evt-1",
+              sourceInputId: null,
+              humanActantId: "act_human_a",
+            },
+          },
+          projectId: "proj-1",
+          operationId: "notes.create",
+          resources: [],
+          command: {
+            commandId: "cmd-bg-denied",
+            requestHash: "a".repeat(64),
+          },
+        },
+        parameters: { title: "Denied", body: "No write allowed" },
+      }),
+    );
+
+    // Foreground human create + idempotent replay + list
+    const { createHash } = await import("node:crypto");
+    const commandId = "cmd-fg-note-1";
+    const createParams = { title: "第一条笔记", body: "Mode B Unix Socket 内容" };
+    const humanActor = {
+      tenantId: "tenant_a",
+      principalId: "human_a",
+      actantId: "act_human_a",
+      kind: "human" as const,
+      source: { kind: "human" as const },
+    };
+    const requestHash = createHash("sha256")
+      .update(
+        canonicalJsonBytes({
+          authority: authorityRef,
+          actor: humanActor,
+          projectId: "proj-1",
+          operationId: "notes.create",
+          parameters: createParams,
+          resources: [],
+        }),
+      )
+      .digest("hex");
+
+    const createPayload = {
+      protocol: "morphz-domain/v1" as const,
+      delegation: {
+        issuer: "fixture-host",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        purpose: "invoke" as const,
+        authority: authorityRef,
+        actor: humanActor,
+        projectId: "proj-1",
+        operationId: "notes.create",
+        resources: [],
+        command: {
+          commandId,
+          requestHash,
+        },
+      },
+      parameters: createParams,
+    };
+
+    const first = (await localTransport.post("invoke", createPayload)) as {
+      status?: string;
+      result?: { id?: string; title?: string };
+    };
+    const replay = (await localTransport.post("invoke", createPayload)) as {
+      status?: string;
+      result?: { id?: string };
+    };
+    assert.equal(first.status, "committed");
+    assert.ok(first.result?.id && first.result.id === replay.result?.id);
+
+    const listParams = { limit: 10 };
+    const listed = (await localTransport.post("invoke", {
+      protocol: "morphz-domain/v1",
+      delegation: {
+        issuer: "fixture-host",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        purpose: "invoke",
+        authority: authorityRef,
+        actor: humanActor,
+        projectId: "proj-1",
+        operationId: "notes.list",
+        resources: [],
+        command: null,
+      },
+      parameters: listParams,
+    })) as { result?: { items?: { id: string; title: string }[] } };
+    assert.equal(listed.result?.items?.length, 1);
+    assert.equal(listed.result?.items?.[0]?.title, "第一条笔记");
+  } finally {
+    delete process.env.MORPHZ_APP_COGNITIVE_CREDENTIAL_SDK_V1_TEST;
+    await server.close();
+    instance.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("parseAppInlineBlocks safely extracts valid morphz-app-block fences and skips invalid ones", () => {
+  const markdown = [
+    "普通正文。",
+    "```morphz-app-block",
+    JSON.stringify({
+      kind: "card",
+      appId: "example.notes",
+      title: "调研摘要",
+      summary: "已完成资料归档",
+      badge: "已同步",
+      fields: [{ label: "条数", value: "3" }],
+      action: { label: "打开原件", objectId: "obj_123" },
+    }),
+    "```",
+    "```morphz-app-block",
+    "{ invalid json }",
+    "```",
+    "```morphz-app-block",
+    JSON.stringify({ kind: "unknown-kind", appId: "x", title: "y" }),
+    "```",
+  ].join("\n");
+
+  const blocks = parseAppInlineBlocks(markdown);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0]?.title, "调研摘要");
+  assert.equal(blocks[0]?.action?.objectId, "obj_123");
+});
+
+test("createBuiltinAppHostContext provides isolated privateStore and working invalidation bus", () => {
+  const ctx = createBuiltinAppHostContext({
+    appId: "writing",
+    version: "1.0.0",
+    centerId: "center_1",
+    principalId: "human_1",
+  });
+  assert.equal(ctx.appId, "writing");
+  assert.equal(ctx.privateStore.get("missing", z.string()), null);
+
+  let seen = "";
+  const unsubscribe = ctx.invalidation.subscribe((event) => {
+    seen = event.reason;
+  });
+  ctx.invalidation.publish({
+    reason: "command-committed",
+    domains: ["writing"],
+    accessChanged: false,
+    at: new Date().toISOString(),
+  });
+  assert.equal(seen, "command-committed");
+  unsubscribe();
+
+  assert.equal(describeTrustTier("air-gapped").label, "完全离线隔离");
+  assert.equal(describeTrustTier("connected").label, "受控联网");
+});

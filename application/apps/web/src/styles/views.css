@@ -25578,4 +25578,129 @@ button.needs-input::before,
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.app-inline-blocks {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.app-inline-block-card {
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-card);
+  background: var(--studio-card-glass);
+  box-shadow: var(--studio-elevation-card);
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.app-inline-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.app-inline-block-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.app-inline-block-meta {
+  font-size: 11px;
+  color: var(--studio-ink-secondary);
+}
+
+.app-inline-block-summary {
+  margin: 0;
+  font-size: 13px;
+  color: var(--studio-ink-secondary);
+  line-height: 1.45;
+}
+
+.app-inline-block-fields {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px 10px;
+}
+
+.app-inline-block-field {
+  margin: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.app-inline-block-field dt {
+  font-size: 11px;
+  color: var(--studio-muted);
+}
+
+.app-inline-block-field dd {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.app-inline-block-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+
+.trust-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--studio-border);
+  background: var(--studio-surface-raised);
+  color: var(--ink);
+}
+
+.trust-tier-badge[data-tier="air-gapped"] {
+  color: var(--accent);
+}
+
+.trust-tier-controls {
+  margin-top: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.trust-tier-field {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--studio-ink-secondary);
+}
+
+.trust-tier-field select {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--studio-border);
+  background: var(--studio-surface-raised);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.trust-tier-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.trust-tier-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
 }

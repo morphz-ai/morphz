@@ -334,6 +334,13 @@ export const applicationMethods = [
   "app-private-store.set",
   "app-private-store.remove",
   "app-private-store.list",
+  "cognitive-app-sdk.trust-policy.get",
+  "cognitive-app-sdk.trust-policy.set",
+  "cognitive-app-sdk.privacy-projection.read",
+  "cognitive-app-sdk.async-jobs.list",
+  "cognitive-app-sdk.async-jobs.cancel",
+  "cognitive-app-sdk.transport-config.get",
+  "cognitive-app-sdk.transport-config.set",
 ] as const;
 export type ApplicationMethod = (typeof applicationMethods)[number];
 export type ApplicationFailure = {

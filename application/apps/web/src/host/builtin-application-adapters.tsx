@@ -5,6 +5,11 @@ import type { ScriptLocation } from "../../../../packages/core/src/script-delive
 import type { InputIntent } from "../../../../packages/core/src/input-intent.js";
 import type { ReaderTarget } from "../../../../packages/core/src/reader.js";
 import { readerViewStateSchema } from "../../../../packages/core/src/applications.js";
+import type { InProcessAppHostContext } from "../../../../packages/cognitive-app-sdk/src/in-process.js";
+import {
+  BuiltinAppHostProvider,
+  createBuiltinAppHostContext,
+} from "./builtin-sdk-context.js";
 import type { WorkspaceClient } from "../client.js";
 import type { BuiltinApplicationSurface } from "../ApplicationHost.js";
 import { ScriptStudio, type ScriptComposeResult } from "../ScriptStudio.js";
@@ -136,6 +141,27 @@ export function createBuiltinApplicationAdapters({
   onWritingOpenReader,
   projectTitles,
 }: BuiltinApplicationOptions) {
+  const sdkContexts = new Map<string, InProcessAppHostContext>();
+  function getBuiltinSdkContext(
+    appId: string,
+    version = "1.0.0",
+  ): InProcessAppHostContext {
+    const centerId = client.boot?.centerId ?? "local";
+    const principalId = client.boot?.principalId ?? "local";
+    const cacheKey = `${appId}:${centerId}:${principalId}`;
+    let existing = sdkContexts.get(cacheKey);
+    if (!existing) {
+      existing = createBuiltinAppHostContext({
+        appId,
+        version,
+        centerId,
+        principalId,
+      });
+      sdkContexts.set(cacheKey, existing);
+    }
+    return existing;
+  }
+
   function renderBuiltin({
     view,
     instance,
@@ -228,22 +254,33 @@ export function createBuiltinApplicationAdapters({
         onNotice={onNotice}
       />
     ) : view === "writing" ? (
-      <WritingWorkspace
-        client={client}
-        projectId={workspaceId}
-        viewId={instance.id}
-        active={activeView}
-        instance={instance}
-        target={writingTarget}
-        globalLibrary={globalLibrary}
-        projectTitles={projectTitles}
-        onOpenInLibrary={onWritingOpenInLibrary}
-        onOpenReader={onWritingOpenReader}
-        onAssociateProject={onAssociateProject}
-        onTargetConsumed={onWritingTargetConsumed}
-        onNotice={onNotice}
-        toolbarTarget={toolbarTarget}
-      />
+      <BuiltinAppHostProvider
+        value={getBuiltinSdkContext(
+          instance.applicationId ?? "writing",
+          instance.applicationVersion ?? "1.0.0",
+        )}
+      >
+        <WritingWorkspace
+          client={client}
+          projectId={workspaceId}
+          viewId={instance.id}
+          active={activeView}
+          instance={instance}
+          target={writingTarget}
+          globalLibrary={globalLibrary}
+          projectTitles={projectTitles}
+          onOpenInLibrary={onWritingOpenInLibrary}
+          onOpenReader={onWritingOpenReader}
+          onAssociateProject={onAssociateProject}
+          onTargetConsumed={onWritingTargetConsumed}
+          onNotice={onNotice}
+          toolbarTarget={toolbarTarget}
+          sdkContext={getBuiltinSdkContext(
+            instance.applicationId ?? "writing",
+            instance.applicationVersion ?? "1.0.0",
+          )}
+        />
+      </BuiltinAppHostProvider>
     ) : view === "browser" ? (
       <BrowserHost
         client={client}
@@ -284,63 +321,85 @@ export function createBuiltinApplicationAdapters({
         }}
       />
     ) : view === "reader" ? (
-      <Reader
-        client={client}
-        projectId={workspaceId}
-        artifactId={
-          typeof instance.state.artifactId === "string"
-            ? instance.state.artifactId
-            : undefined
-        }
-        revision={navigation?.revision ?? readingRevision}
-        target={windowTarget ?? readingTarget}
-        active={activeView}
-        globalLibrary={globalLibrary}
-        onOpen={onReadingOpen}
-        onLibrary={onReadingLibrary}
-        onJump={onReadingJump}
-        onTargetConsumed={
-          windowTarget
-            ? (requestId) => {
-                if (requestId !== windowTarget.requestId) return;
-                if (readingTarget?.requestId)
-                  onReadingTargetConsumed(readingTarget.requestId);
-                void client
-                  .execute({
-                    type: "set-application-state",
-                    instanceId: instance.id,
-                    expectedRevision: instance.revision,
-                    state: {
-                      artifactId: windowTarget.artifactId,
-                      revision: windowTarget.revision,
-                    },
-                  })
-                  .catch((error) => onNotice(error.message));
-              }
-            : onReadingTargetConsumed
-        }
-        onCompose={onReadingCompose}
-        onContext={selected ? onReadingContext : undefined}
-        onNotice={onNotice}
-        onNativeDialog={onNativeDialog}
-        toolbarTarget={toolbarTarget}
-      />
+      <BuiltinAppHostProvider
+        value={getBuiltinSdkContext(
+          instance.applicationId ?? "reader",
+          instance.applicationVersion ?? "1.0.0",
+        )}
+      >
+        <Reader
+          client={client}
+          projectId={workspaceId}
+          artifactId={
+            typeof instance.state.artifactId === "string"
+              ? instance.state.artifactId
+              : undefined
+          }
+          revision={navigation?.revision ?? readingRevision}
+          target={windowTarget ?? readingTarget}
+          active={activeView}
+          globalLibrary={globalLibrary}
+          onOpen={onReadingOpen}
+          onLibrary={onReadingLibrary}
+          onJump={onReadingJump}
+          onTargetConsumed={
+            windowTarget
+              ? (requestId) => {
+                  if (requestId !== windowTarget.requestId) return;
+                  if (readingTarget?.requestId)
+                    onReadingTargetConsumed(readingTarget.requestId);
+                  void client
+                    .execute({
+                      type: "set-application-state",
+                      instanceId: instance.id,
+                      expectedRevision: instance.revision,
+                      state: {
+                        artifactId: windowTarget.artifactId,
+                        revision: windowTarget.revision,
+                      },
+                    })
+                    .catch((error) => onNotice(error.message));
+                }
+              : onReadingTargetConsumed
+          }
+          onCompose={onReadingCompose}
+          onContext={selected ? onReadingContext : undefined}
+          onNotice={onNotice}
+          onNativeDialog={onNativeDialog}
+          toolbarTarget={toolbarTarget}
+          sdkContext={getBuiltinSdkContext(
+            instance.applicationId ?? "reader",
+            instance.applicationVersion ?? "1.0.0",
+          )}
+        />
+      </BuiltinAppHostProvider>
     ) : view === "script-studio" ? (
-      <ScriptStudio
-        onNativeDialog={onNativeDialog}
-        client={client}
-        instance={instance}
-        locationRequest={scriptLocation}
-        onNavigate={onScriptNavigate}
-        activeView={activeView}
-        onCompose={(text, generation) => onCompose(text, undefined, generation)}
-        onConceive={() => onComposeIntent("script")}
-        globalLibrary={globalLibrary}
-        onOpenScript={onOpenScript}
-        onLibrary={onScriptLibrary}
-        onNotice={onNotice}
-        onAssociateProject={onAssociateProject}
-      />
+      <BuiltinAppHostProvider
+        value={getBuiltinSdkContext(
+          instance.applicationId ?? "script-studio",
+          instance.applicationVersion ?? "1.0.0",
+        )}
+      >
+        <ScriptStudio
+          onNativeDialog={onNativeDialog}
+          client={client}
+          instance={instance}
+          locationRequest={scriptLocation}
+          onNavigate={onScriptNavigate}
+          activeView={activeView}
+          onCompose={(text, generation) => onCompose(text, undefined, generation)}
+          onConceive={() => onComposeIntent("script")}
+          globalLibrary={globalLibrary}
+          onOpenScript={onOpenScript}
+          onLibrary={onScriptLibrary}
+          onNotice={onNotice}
+          onAssociateProject={onAssociateProject}
+          sdkContext={getBuiltinSdkContext(
+            instance.applicationId ?? "script-studio",
+            instance.applicationVersion ?? "1.0.0",
+          )}
+        />
+      </BuiltinAppHostProvider>
     ) : (
       fallback
     );

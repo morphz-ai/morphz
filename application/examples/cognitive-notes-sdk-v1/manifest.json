@@ -1,0 +1,122 @@
+{
+  "format": "morphz-cognitive-app/v1.1",
+  "protocol": "morphz-domain/v1",
+  "id": "example.cognitive-notes-v1",
+  "version": "1.1.0",
+  "title": "认知笔记 (SDK v1.1)",
+  "description": "面向第三方开发者的 SDK v1.1 示例应用：air-gapped 沙箱 UI + Mode B 本地 IPC 服务 + 持久化幂等账本。",
+  "icon": "book",
+  "trustTier": "air-gapped",
+  "capabilities": [
+    "storage:private",
+    "conversation:read:app-scoped",
+    "objects:read"
+  ],
+  "shellSlots": {
+    "sidebar": {
+      "enabled": true,
+      "title": "认知笔记",
+      "maxPageSize": 50
+    },
+    "inspector": {
+      "enabled": true,
+      "title": "笔记属性",
+      "icon": "book"
+    },
+    "toolbar": {
+      "maxActions": 4
+    },
+    "composer": {
+      "association": "object"
+    }
+  },
+  "harness": null,
+  "ui": {
+    "packageVersion": "1.1.0",
+    "sha256": "177b7e385014a8720c004cd2d7141468b214eb72946a8289577557954564389c",
+    "entry": "ui/index.html",
+    "assets": [
+      {
+        "path": "ui/index.html",
+        "mediaType": "text/html;charset=utf-8",
+        "sha256": "177b7e385014a8720c004cd2d7141468b214eb72946a8289577557954564389c",
+        "byteLength": 6252
+      }
+    ]
+  },
+  "operations": [
+    {
+      "id": "notes.list",
+      "title": "列出认知笔记",
+      "description": "分页查询当前工作区已保存的笔记列表。",
+      "effect": "read",
+      "scope": "workspace",
+      "authority": "autonomous-allowed",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "title", "body", "createdAt"],
+              "properties": {
+                "id": { "type": "string", "minLength": 1, "maxLength": 100 },
+                "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "body": { "type": "string", "maxLength": 10000 },
+                "createdAt": { "type": "string", "minLength": 1, "maxLength": 64 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "notes.create",
+      "title": "新建认知笔记",
+      "description": "在本地持久化账本中创建一条新笔记，需要前台人工或明确授权委托。",
+      "effect": "write",
+      "scope": "workspace",
+      "authority": "foreground-delegable",
+      "compose": {
+        "kind": "create",
+        "label": "记录笔记",
+        "prompt": "请整理并保存一条结构化认知笔记"
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "body"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "body": { "type": "string", "minLength": 1, "maxLength": 10000 }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "body", "createdAt"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "body": { "type": "string", "minLength": 1, "maxLength": 10000 },
+          "createdAt": { "type": "string", "minLength": 1, "maxLength": 64 }
+        }
+      }
+    }
+  ]
+}
