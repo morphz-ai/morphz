@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
@@ -668,4 +669,58 @@ test("详情页支持设置精确到分钟的截止时间与智能体定时触�
     futureLocal,
   );
   await expect(inspector.getByLabel("详情页重复周期")).toHaveValue("3600");
+});
+
+test("事项页快速新建输入框不被三个指派按钮挤窄（分栏桌面端 + 390px 窄屏）", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: /^事项/ })
+    .click();
+
+  const compose = page.getByRole("form", { name: "快速新建事项", exact: true });
+  const input = compose.getByLabel("快速新建事项标题", { exact: true });
+  const roleGroup = compose.getByRole("group", { name: "快捷指派对象", exact: true });
+
+  await expect(input).toBeVisible();
+  await expect(roleGroup).toBeVisible();
+
+  const assertComfortableLayout = async () => {
+    const composeBox = (await compose.boundingBox())!;
+    const inputBox = (await input.boundingBox())!;
+    const roleBox = (await roleGroup.boundingBox())!;
+    expect(inputBox.width).toBeGreaterThanOrEqual(180);
+    expect(roleBox.y).toBeGreaterThanOrEqual(inputBox.y + inputBox.height - 1);
+    expect(roleBox.x + roleBox.width).toBeLessThanOrEqual(
+      composeBox.x + composeBox.width + 1,
+    );
+    const overflowX = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    expect(overflowX).toBeLessThanOrEqual(1);
+  };
+
+  await assertComfortableLayout();
+
+  if (process.env.MORPHZ_SAVE_REVIEW_SHOTS === "1") {
+    const shotDir =
+      "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots";
+    mkdirSync(shotDir, { recursive: true });
+    await page.screenshot({ path: `${shotDir}/tasks-quick-compose-fixed.png` });
+  }
+
+  // 聚焦展开底部计划栏后，输入框和指派按钮组仍保持充足宽度与零重叠
+  await input.click();
+  await expect(
+    compose.getByRole("group", { name: "快捷计划日期", exact: true }),
+  ).toBeVisible();
+  await assertComfortableLayout();
+
+  // 390px 窄屏同样不挤窄输入框、不发生横向溢出
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertComfortableLayout();
 });

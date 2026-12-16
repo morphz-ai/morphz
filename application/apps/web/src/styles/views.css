@@ -8904,9 +8904,13 @@ summary:focus-visible {
 }
 
 .task-quick-compose {
+  container-type: inline-size;
+  container-name: task-quick-compose;
   display: grid;
   gap: 8px;
-  padding: 7px 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
   border-radius: 10px;
   border: 1px solid var(--studio-border);
   background: color-mix(in oklab, var(--studio-surface) 44%, transparent);
@@ -8925,11 +8929,27 @@ summary:focus-visible {
   box-shadow: var(--studio-elevation-small);
 }
 .task-quick-compose-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: 7px;
+  column-gap: 7px;
+  row-gap: 7px;
   min-height: 28px;
   min-width: 0;
+}
+.task-quick-compose-row > .task-compose-role-group {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+@container task-quick-compose (min-width: 460px) {
+  .task-quick-compose-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+  .task-quick-compose-row > .task-compose-role-group {
+    grid-column: auto;
+    justify-self: end;
+  }
 }
 .task-quick-compose-plus {
   width: 14px;
@@ -8965,6 +8985,8 @@ summary:focus-visible {
 .task-compose-schedule-group {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 2px;
   padding: 2px;
   border-radius: 7px;
