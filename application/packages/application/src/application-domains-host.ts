@@ -10,6 +10,10 @@ import {
   type AccessContext,
 } from "../../core/src/model.js";
 import { collaboratorsApplication } from "../../core/src/applications.js";
+import {
+  defaultSharedComposerPreferences,
+  sharedComposerPreferencesSchema,
+} from "../../core/src/composer-preferences.js";
 import { BrowserStore } from "../../browser/src/store.js";
 import { ObjectsStore } from "../../objects/src/store.js";
 import { ReaderStore } from "../../reader/src/store.js";
@@ -301,10 +305,12 @@ export async function openApplicationDomainsHost(
       binaryPath?: string;
       resourcesPath?: string;
       externalEndpoint?: ChannelGatewayEndpoint;
+      readOwnerApproval?: (centerId: string, principalId: string) => Promise<unknown>;
     };
   } = {},
 ) {
   const tenantId = workspace.identity();
+  const readOwnerApproval = options.channels?.readOwnerApproval;
   const privatePostgres = options.applications;
   const cloudStore = options.cloudStore;
   if (
@@ -2077,6 +2083,19 @@ export async function openApplicationDomainsHost(
           messageAttachments: contentMessageAttachments,
           runtime,
           supervisor: channelSupervisor,
+          ownerApproval: !identity && readOwnerApproval
+            ? async (principalId) => {
+                const settings = sharedComposerPreferencesSchema.safeParse(
+                  workspace.serviceState(`composer-preferences:${principalId}`)
+                    ?? defaultSharedComposerPreferences,
+                );
+                if (!settings.success) return;
+                const { sync, values } = settings.data;
+                if (sync.approval && values.approval !== undefined)
+                  return values.approval;
+                return readOwnerApproval(tenantId, principalId);
+              }
+            : undefined,
           resolveOwnerAccess: (principalId) =>
             identity
               ? identity.resolveHumanPrincipal(principalId)

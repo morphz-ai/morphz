@@ -79,12 +79,11 @@ export type GatewayLoginStatePayload =
       message: string;
     };
 
-export type GatewayInboundAttachment = {
-  filename: string;
-  mime?: string;
-  size_bytes?: number;
-  path: string;
-};
+// MorphLink serializes MessageAttachment directly into the inbound SSE event.
+// A staged attachment, when supplied, is strictly local to the gateway host.
+export type GatewayInboundAttachment =
+  | { name: string; media_type: string; data_base64: string }
+  | { filename: string; mime?: string; size_bytes?: number; path: string };
 
 export type GatewaySseEvent =
   | ({ type: "login_update" } & GatewayLoginStatePayload)
@@ -129,6 +128,7 @@ export type GatewayOutboundRequest = {
   text?: string;
   thread_key?: string;
   reply_to_message_id?: string;
+  keep_reply_context?: boolean;
   attachments?: string[];
 };
 

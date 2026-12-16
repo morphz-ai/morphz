@@ -1352,14 +1352,21 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
           size_bytes: 1,
           path: oversizedFile,
         },
+        { name: "bad.txt", media_type: "text/plain", data_base64: "YQ=!" },
+        { name: "empty.txt", media_type: "text/plain", data_base64: "" },
+        { name: "mixed.txt", media_type: "text/plain", data_base64: "YQ==", path: attFile },
       ],
       can_stream: false,
       reply_turn_id: "turn_real_1",
     };
     gateway.pushEvent("inbound_message", inboundPayload);
     await waitFor(() => runtimeMock.receivedMessages.length === 1);
-    assert.equal(agentBinding.channels.diagnostics.rejectedAttachments, 2);
+    assert.equal(agentBinding.channels.diagnostics.rejectedAttachments, 5);
     assert.equal(runtimeMock.stagedAttachments.size, 1);
+    const mixedMessage = runtimeMock.receivedMessages[0]!.body.message as {
+      content: { value: { text: string } };
+    };
+    assert.match(mixedMessage.content.value.text, /5 个附件未能接收/);
 
     // Trusted Gateway X-Morphz-Principal asserted cleanly
     assert.equal(
@@ -2097,6 +2104,11 @@ test("channel_origin v17 能力协商、遗留失败投递自动修复与重启�
   );
   const domains1 = await openApplicationDomainsHost(dirV17, store1, undefined, {
     channels: {
+      readOwnerApproval: async (center, principal) => {
+        assert.equal(center, store1.identity());
+        assert.equal(principal, localAccess.principalId);
+        return "full_access";
+      },
       externalEndpoint: {
         transport: "tcp",
         url: gateway1.url,
@@ -2138,6 +2150,10 @@ test("channel_origin v17 能力协商、遗留失败投递自动修复与重启�
     await waitFor(async () => (await session1.listChannelAccounts({})).accounts.length === 1);
     const wxAcc = (await session1.listChannelAccounts({})).accounts[0]!;
 
+    // Use the Rust MessageAttachment wire shape. A remote session has no
+    // access to gateway files, so it must receive the bytes as staged resources.
+    const image = Buffer.from("ffd8ffe00102ffd9", "hex");
+    const note = Buffer.from("微信文件正文", "utf8");
     gateway1.pushEvent("inbound_message", {
       type: "inbound_message",
       channel: "wechat",
@@ -2147,8 +2163,19 @@ test("channel_origin v17 能力协商、遗留失败投递自动修复与重启�
       peer_id: "wx_owner_1",
       peer_name: "微信好友",
       channel_principal: "wx_owner_1",
-      text: "hello v17",
-      attachments: [],
+      text: "[image]",
+      attachments: [
+        {
+          name: "image.jpg",
+          media_type: "image/jpeg",
+          data_base64: image.toString("base64"),
+        },
+        {
+          name: "folder\\文件.txt",
+          media_type: "application/octet-stream",
+          data_base64: note.toString("base64"),
+        },
+      ],
       can_stream: false,
       reply_turn_id: "gw-turn-wechat-v17",
     });
@@ -2164,6 +2191,23 @@ test("channel_origin v17 能力协商、遗留失败投递自动修复与重启�
       account_id: wxAcc.accountId,
       peer_name: "微信好友",
     });
+
+    const staged = [...runtimeMockV17.stagedAttachments];
+    assert.deepEqual(staged.map(([, file]) => file), [
+      { name: "image.jpg", bytes: image },
+      { name: "文件.txt", bytes: note },
+    ]);
+    assert.deepEqual(sentMsg.content.value.attachments,
+      staged.map(([stage_id]) => ({ stage_id })),
+    );
+    assert.equal(JSON.stringify(sentMsg).includes("data_base64"), false);
+    assert.equal(JSON.stringify(sentMsg).includes(image.toString("base64")), false);
+    assert.equal(binding1.channels.diagnostics.rejectedAttachments, 0);
+    const requestMode = (index: number) =>
+      (runtimeMockV17.receivedMessages[index]!.body.activation as {
+        permission_mode?: string;
+      }).permission_mode;
+    assert.equal(requestMode(0), "full_access");
 
     // Simulate genuine Host restart: stop first Host & open fresh store/runtime/domains/ChannelRouter
     await binding1.channels.stop();
@@ -2188,8 +2232,10 @@ test("channel_origin v17 能力协商、遗留失败投递自动修复与重启�
       undefined,
       false,
     );
+    let localApproval = "auto_review";
     domains1b = await openApplicationDomainsHost(dirV17, store1b, undefined, {
       channels: {
+        readOwnerApproval: async () => localApproval,
         externalEndpoint: {
           transport: "tcp",
           url: gateway1.url,
@@ -2221,6 +2267,14 @@ test("channel_origin v17 能力协商、遗留失败投递自动修复与重启�
 
     // Consecutive rounds 2 & 3 on the same session with sequenceless live WS frames
     for (const round of [2, 3]) {
+      if (round === 3) {
+        localApproval = "full_access";
+        store1b.saveServiceState(`composer-preferences:${localAccess.principalId}`, {
+          revision: 1,
+          sync: { inference: false, target: false, approval: true },
+          values: { approval: "request_approval" },
+        });
+      }
       const prevMsgs = runtimeMockV17.receivedMessages.length;
       gateway1.pushEvent("inbound_message", {
         type: "inbound_message",
@@ -2232,12 +2286,22 @@ test("channel_origin v17 能力协商、遗留失败投递自动修复与重启�
         peer_name: "微信好友",
         channel_principal: "wx_owner_1",
         text: `hello ${round}`,
+        permission_mode: "full_access", // Untrusted gateway metadata is ignored.
         attachments: [],
         can_stream: false,
         reply_turn_id: `gw-turn-wechat-${round}`,
       });
       await waitFor(() => runtimeMockV17.receivedMessages.length === prevMsgs + 1);
+      assert.equal(requestMode(prevMsgs), round === 2 ? "auto_review" : "request_approval");
       const roundEvId = runtimeMockV17.receivedMessages[prevMsgs]!.eventId;
+      if (round === 3) {
+        runtimeMockV17.emitApprovalRequested(sessIdV17, roundEvId);
+        await waitFor(() => gateway1.outbounds.some((entry) =>
+          entry.mode === "proactive_text" &&
+          entry.keep_reply_context === true &&
+          entry.reply_to_message_id === "gw-turn-wechat-3",
+        ));
+      }
       runtimeMockV17.emitFinalReply(sessIdV17, roundEvId, `pong ${round}`);
       await waitFor(() =>
         gateway1.outbounds.some(
@@ -2248,6 +2312,7 @@ test("channel_origin v17 能力协商、遗留失败投递自动修复与重启�
         (o) => o.mode === "final_reply" && o.text === `pong ${round}`,
       )!;
       assert.equal(roundReply.reply_to_message_id, `gw-turn-wechat-${round}`);
+      assert.equal(roundReply.keep_reply_context, undefined);
     }
 
     const app1b = new Application(store1b, {

@@ -119,6 +119,7 @@ export async function openEmbeddedApplication(
   ocrEngine?: ReadingOcrEngine,
   runtimeRequest?: typeof fetch,
   verifyTaskDirectory?: VerifyTaskDirectory,
+  readOwnerApproval?: (centerId: string, principalId: string) => Promise<unknown>,
 ) {
   if (!isAbsolute(directory) || !isAbsolute(profile))
     throw new Error("应用目录必须是明确的绝对路径。");
@@ -168,6 +169,7 @@ export async function openEmbeddedApplication(
       cognitiveApps: cognitiveAppLaunchConfig(),
       channels: {
         resourcesPath: (process as { resourcesPath?: string }).resourcesPath,
+        readOwnerApproval,
       },
     });
     await domains.content.platform.failOrphanedRunningInvocations();

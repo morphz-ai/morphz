@@ -76,6 +76,7 @@ const {
   legacyOrigins,
   collectLegacyPreferences,
   restorePreferences,
+  readOwnerApproval,
 } = require("./preferences.cjs");
 const {
   failurePath,
@@ -607,6 +608,8 @@ else {
             session.fromPartition("morphz-runtime-network", { cache: false }),
           ),
           composerSelections.verifyTaskDirectory,
+          (centerId, principalId) =>
+            readOwnerApproval({ BrowserWindow, appSession, window, centerId, principalId }),
         );
         const { BrowserTasks } = require("./browser-tasks.cjs");
         opened.browserTasks.bind(

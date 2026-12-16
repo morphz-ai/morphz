@@ -2,6 +2,8 @@ import { randomInt, randomUUID } from "node:crypto";
 import { constants, realpathSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, sep } from "node:path";
+import { maxMessageAttachmentBytes } from "../../core/src/message-attachment-policy.js";
+import { sessionPermissionPresetSchema } from "../../core/src/session-permissions.js";
 import { ApplicationUnavailable } from "../../core/src/application-api.js";
 import {
   STATIC_CHANNEL_CATALOG,
@@ -37,6 +39,7 @@ import type { PlatformStore } from "../../platform/src/store.js";
 import {
   GatewayHttpError,
   type ChannelGatewaySupervisor,
+  type GatewayInboundAttachment,
   type GatewayLoginStatePayload,
   type GatewaySseEvent,
 } from "./channel-gateway-supervisor.js";
@@ -47,7 +50,7 @@ import type { RuntimeBridge } from "./runtime.js";
 const MAX_ACTIVE_LOGINS = 64;
 const CLAIM_TTL_MS = 15 * 60 * 1000;
 const MAX_INBOUND_ATTACHMENTS = 8;
-const MAX_INBOUND_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const MAX_ENCODED_BYTES = Math.ceil(maxMessageAttachmentBytes / 3) * 4;
 const DEFAULT_RETRY_DELAYS_MS = [2000, 6000, 15000] as const;
 
 // The gateway's size hint can be absent or stale. Even if a staged file
@@ -64,7 +67,7 @@ async function readStagedAttachment(path: string): Promise<Buffer | null> {
     if (
       !before.isFile() ||
       !before.size ||
-      before.size > MAX_INBOUND_ATTACHMENT_BYTES
+      before.size > maxMessageAttachmentBytes
     )
       return null;
     const bytes = Buffer.alloc(before.size);
@@ -86,6 +89,44 @@ async function readStagedAttachment(path: string): Promise<Buffer | null> {
   } finally {
     await file.close();
   }
+}
+
+async function readGatewayAttachment(
+  att: GatewayInboundAttachment,
+  dataDir: string,
+) {
+  if ("data_base64" in att) {
+    const encoded = att.data_base64;
+    if (
+      "path" in att ||
+      typeof encoded !== "string" ||
+      encoded.length === 0 ||
+      encoded.length > MAX_ENCODED_BYTES ||
+      encoded.length % 4 !== 0
+    )
+      return null;
+    // Node's decoder ignores unknown characters. Require the exact standard
+    // encoding emitted by MorphLink so truncated/corrupt bytes never get stored.
+    const bytes = Buffer.from(encoded, "base64");
+    if (
+      !bytes.length ||
+      bytes.length > maxMessageAttachmentBytes ||
+      bytes.toString("base64") !== encoded
+    )
+      return null;
+    return { name: att.name, mime: att.media_type, bytes };
+  }
+
+  if (
+    att.size_bytes !== undefined &&
+    att.size_bytes > maxMessageAttachmentBytes
+  )
+    return null;
+  const root = realpathSync(dataDir);
+  const path = realpathSync(att.path);
+  if (!path.startsWith(root + sep)) return null;
+  const bytes = await readStagedAttachment(path);
+  return bytes ? { name: att.filename || path, mime: att.mime, bytes } : null;
 }
 
 const STREAMING_CHANNELS = new Set<ChannelKind>([
@@ -142,6 +183,7 @@ export type ChannelRouterOptions = {
   messageAttachments: MessageAttachmentService;
   runtime: RuntimeBridge;
   supervisor: ChannelGatewaySupervisor;
+  ownerApproval?: (principalId: string) => Promise<unknown>;
   resolveOwnerAccess: (principalId: string) => AccessContext | null;
   humanIsCurrent: (access: AccessContext) => boolean | Promise<boolean>;
   retryDelaysMs?: readonly number[];
@@ -1430,61 +1472,45 @@ export class ChannelRouter {
       return;
     }
 
-    // Step E: Stage inbound attachments strictly confined under supervisor.dataDir.
+    // Step E: Both gateway transports enter the same owner-scoped attachment
+    // store. RuntimeBridge stages the bytes in this Session, even on a remote Runtime.
     const attachments: InputAttachment[] = [];
-    if (msg.attachments.length > 0) {
-      let dataRootReal: string;
+    const incoming = msg.attachments;
+    for (const att of incoming.slice(0, MAX_INBOUND_ATTACHMENTS)) {
       try {
-        dataRootReal = realpathSync(this.options.supervisor.dataDir);
-      } catch {
-        dataRootReal = this.options.supervisor.dataDir;
-      }
-      for (const att of msg.attachments.slice(0, MAX_INBOUND_ATTACHMENTS)) {
+        const file = await readGatewayAttachment(
+          att,
+          this.options.supervisor.dataDir,
+        );
+        if (!file) continue;
+        const name = basename(file.name.replaceAll("\\", "/"))
+          .trim()
+          .slice(0, 180);
         if (
-          att.size_bytes !== undefined &&
-          att.size_bytes > MAX_INBOUND_ATTACHMENT_BYTES
-        ) {
-          this.diagnostics.rejectedAttachments += 1;
+          !name ||
+          name === "." ||
+          name === ".." ||
+          /[\x00-\x1f\x7f]/.test(name)
+        )
           continue;
-        }
-        try {
-          const resolvedAttPath = realpathSync(att.path);
-          if (
-            resolvedAttPath !== dataRootReal &&
-            !resolvedAttPath.startsWith(dataRootReal + sep)
-          ) {
-            this.diagnostics.rejectedAttachments += 1;
-            continue;
-          }
-          const bytes = await readStagedAttachment(resolvedAttPath);
-          if (!bytes) {
-            this.diagnostics.rejectedAttachments += 1;
-            continue;
-          }
-          const safeName = (
-            basename(att.filename || resolvedAttPath) || "attachment"
-          ).slice(0, 180);
-          const stored = await this.options.human.withSession(
-            ownerAccess,
-            () => {},
-            (actor) =>
-              this.options.messageAttachments.upload(
-                actor,
-                safeName,
-                bytes,
-                att.mime,
-              ),
-          );
-          attachments.push({
-            assetId: stored.assetId,
-            name: safeName,
-            mime: stored.mime,
-          });
-        } catch {
-          this.diagnostics.rejectedAttachments += 1;
-        }
+        const stored = await this.options.human.withSession(
+          ownerAccess,
+          () => {},
+          (actor) =>
+            this.options.messageAttachments.upload(
+              actor,
+              name,
+              file.bytes,
+              file.mime,
+            ),
+        );
+        attachments.push({ assetId: stored.assetId, name, mime: stored.mime });
+      } catch {
+        // Reject this item only. Never expose an upstream path or payload.
       }
     }
+    const rejected = incoming.length - attachments.length;
+    this.diagnostics.rejectedAttachments += rejected;
 
     const parts: string[] = [];
     if (msg.quoted_preview?.trim()) {
@@ -1493,6 +1519,7 @@ export class ChannelRouter {
     if (msg.text.trim()) {
       parts.push(msg.text.trim());
     }
+    if (rejected) parts.push(`[通道有 ${rejected} 个附件未能接收]`);
     const body = parts.join("\n\n").slice(0, 30000);
     if (!body && attachments.length === 0) return;
 
@@ -1519,6 +1546,21 @@ export class ChannelRouter {
     }
 
     // Step G: Submit input into the account's dedicated named conversation in Runtime.
+    // Only a verified, bound owner DM may use this Desktop's explicit setting.
+    // No permission field is accepted from the gateway or the message itself.
+    const ownerDM =
+      account.channel === "wechat" &&
+      msg.chat_kind === "dm" &&
+      msg.peer_id === account.ownerPeerId &&
+      ownerAccess.principalId === localAccess.principalId &&
+      ownerAccess.actantId === localAccess.actantId &&
+      this.options.runtime.canAuthorizeRequestApproval &&
+      !this.options.runtime.teamIdentity;
+    const approval = ownerDM
+      ? sessionPermissionPresetSchema.safeParse(
+          await this.options.ownerApproval?.(ownerAccess.principalId),
+        )
+      : undefined;
     const inputId = `chin_${randomUUID().replace(/-/g, "")}`;
     const inputRecord: Workspace["inputs"][number] = {
       id: inputId,
@@ -1529,6 +1571,7 @@ export class ChannelRouter {
       selection: "",
       body,
       ...(attachments.length ? { attachments } : {}),
+      ...(approval?.success ? { permissionMode: approval.data } : {}),
       author: ownerAccess,
       targetActantId: morphzAgentAccess.actantId,
       status: "recorded",
@@ -1717,6 +1760,9 @@ export class ChannelRouter {
                 chat_kind: "dm",
                 mode: "proactive_text",
                 text: "Morphz 需要你在客户端确认一项操作授权后继续。",
+                ...(liveAccount.channel === "wechat"
+                  ? { keep_reply_context: true }
+                  : {}),
                 ...(cachedMeta?.replyTurnId
                   ? { reply_to_message_id: cachedMeta.replyTurnId }
                   : {}),

@@ -306,6 +306,10 @@ Host Platform 统一为全部交互主体分配确定性的 Runtime Principal，
 3. 在同一个 SQLite/PostgreSQL 事务中先检查并插入 `channel_deliveries(direction = 'inbound', external_message_id)` 实现崩溃/断线重连严格幂等；确保 `conversations(kind = 'named')` 与 `channel_peer_bindings` 存在。
 4. 如有附件，通过现有 [message-attachment-service.ts](file:///Users/shafreeck/Codes/Morphz/application/packages/application/src/message-attachment-service.ts) 落入宿主可控附件存储；再通过现有 [RuntimeBridge](file:///Users/shafreeck/Codes/Morphz/application/packages/application/src/runtime.ts) 以对应 `runtime_principal_id` 携带 `X-Morphz-Principal`（及 `X-Morphz-Principal-Name`）提交至该通道对应的 `runtimeSessionId`（并在 [session-io.ts](file:///Users/shafreeck/Codes/Morphz/application/packages/application/src/session-io.ts) 附加结构化元数据 `channel_origin = { channel, accountId, peerName }`，以便 Agent 在需要时感知来源渠道与长度礼仪）。
 
+网关传递的附件使用 `{name, media_type, data_base64}`。宿主先校验编码和大小，再以当前账号绑定的用户身份保存、分块上传并核对哈希。模型输入只携带会话资源引用。Agent 可用 `read` 读取图片或文件，无需访问宿主文件系统。单个附件接收失败时保留其他可用附件，并在消息中提示失败数量。
+
+个人 Desktop 上已绑定的微信本人私聊按每条新消息读取当前中心、当前用户的审批选择。开启审批同步时以同步选择为准，否则使用该 Desktop 的选择。未指定时沿用 Runtime 默认值。网关传来的权限字段无效，群聊、其他联系人和团队身份不继承本机权限。微信审批提醒使用 `keep_reply_context` 保留该条消息的回复票据，最终回复仍绑定原消息。
+
 ### 7.2 Morphz → IM 后台出站流（不依赖前端页面打开）
 
 1. Host Platform 启动时自动激活存在启用通道账号的后台出站监听器，订阅其绑定 `runtimeSessionId` 的 Runtime 事件流（`AGENTS.md` 明确要求后台执行不得依赖 UI 页面订阅）。

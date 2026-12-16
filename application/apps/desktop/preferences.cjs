@@ -153,7 +153,51 @@ async function restorePreferences(window, seed) {
     return { restored, ownerRestored: !!owner, owner, draftOwners: seed.draftOwners || [] };
   })()`);
 }
+// Read the exact preference the owner confirmed in this Desktop profile.
+// Never evaluate an IM payload, inspect a browser guest, or cache a revoked choice.
+async function readOwnerApproval({ BrowserWindow, appSession, window, centerId, principalId }) {
+  const { trustedMainURL } = require("./security.cjs");
+  const origin = "morphz://app";
+  const key = JSON.stringify(`${centerId}:${principalId}:composer-preferences`);
+  const code = `(() => {
+    if (location.protocol !== "morphz:" || location.host !== "app") return;
+    const raw = localStorage.getItem("morphz:" + ${key})
+      ?? localStorage.getItem("morphzwork:" + ${key});
+    if (raw) return JSON.parse(raw)?.approval;
+  })()`;
+  let reader;
+  let timer;
+  try {
+    const read = async () => {
+      let contents = window && !window.isDestroyed() && window.webContents;
+      if (!contents || contents.session !== appSession ||
+          !trustedMainURL(contents.getURL(), origin)) {
+        // macOS keeps the Host alive when the last window closes. The
+        // existing empty, script-free restore document shares its partition.
+        reader = new BrowserWindow({
+          show: false, focusable: false, skipTaskbar: true,
+          webPreferences: { session: appSession, sandbox: true, contextIsolation: true, nodeIntegration: false },
+        });
+        await reader.loadURL(origin + restorePath);
+        contents = reader.webContents;
+        if (contents.getURL() !== origin + restorePath) return;
+      }
+      return contents.executeJavaScriptInIsolatedWorld(1003, [{ code }]);
+    };
+    return await Promise.race([
+      read(),
+      new Promise((resolve) => { timer = setTimeout(resolve, 2000); }),
+    ]);
+  } catch {
+    // During shutdown or a renderer crash, leave the Runtime policy in charge.
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    if (reader && !reader.isDestroyed()) reader.destroy();
+  }
+}
 module.exports = {
+  readOwnerApproval,
   restorePath,
   emptyPage,
   legacyOrigins,
