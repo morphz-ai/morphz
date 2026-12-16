@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   AgentTools,
   workToolDefinition,
+  workModelProjection,
   registeredHostDefinition,
   hostOperations,
   type ToolScope,
@@ -38,6 +39,9 @@ function directory() {
     supportsReaderOcr: true,
     supportsRunStatus: true,
     supportsProfile: true,
+    supportsCollaborators: true,
+    supportsCognitiveApps: true,
+    supportsConversationSearch: true,
     call(_route: unknown, _scope: unknown, args: unknown) {
       seen.push(args);
       return args;
@@ -73,15 +77,26 @@ test("all folded branches have a discoverable input contract, including defaulte
   assert.ok("model_projection" in view);
   assert.equal(Object.hasOwn(view.model_projection, "models"), false);
   assert.deepEqual(p.properties.operations.oneOf[0].required, ["action"]);
-  for (const [domain, field, count] of [
+  const expected = [
     ["reader", "reader", 8],
     ["work-tasks", "workTask", 20],
-  ] as const) {
+    ["profile", "profile", 3],
+    ["applications", "applications", 2],
+    ["cognitive", "cognitive", 5],
+    ["collaborators", "collaborators", 5],
+    ["conversations", "conversationSearch", 1],
+  ] as const;
+  assert.deepEqual(
+    workModelProjection.omit_properties,
+    expected.map(([, field]) => field),
+  );
+  for (const [domain, field, count] of expected) {
     const catalog = await op({ action: "list", domain, limit: 50 });
-    const branches = p.properties[field].oneOf;
+    const branches = p.properties[field].oneOf ?? [p.properties[field]];
     assert.equal(branches.length, count);
     for (const branch of branches) {
-      const operationId = domain + "." + branch.properties.action.const;
+      const operationId =
+        domain + "." + (branch.properties.action?.const ?? "search");
       assert.ok(
         catalog.operations.some((item) => item.id === operationId),
         operationId,
@@ -91,7 +106,7 @@ test("all folded branches have a discoverable input contract, including defaulte
       const params = operation!.parameters as Record<string, any>;
       assert.deepEqual(
         params.required ?? [],
-        branch.required.filter((k: string) => k !== "action"),
+        (branch.required ?? []).filter((k: string) => k !== "action"),
       );
       assert.deepEqual(
         Object.keys(params.properties).sort(),
@@ -172,14 +187,14 @@ test("unique lookup shares describe, pagination cannot fake uniqueness, revoked 
   );
   assert.deepEqual(seen, []);
 });
-test("minimal read signatures cover the two domains without exposing write defaults", () => {
-  for (const domain of ["reader", "work-tasks"]) {
+test("minimal read signatures cover every folded domain without exposing write defaults", () => {
+  for (const domain of workModelProjection.discovery.domains) {
     for (const op of hostOperations
       .list(domain)
       .filter((op) => op.effect === "read")) {
       const required = hostOperations.describe(op.id).parameters.required ?? [];
       assert.ok(
-        workToolDefinition.description.includes(
+        workModelProjection.compact.description.includes(
           op.id + " {" + required.join(",") + "}",
         ),
         op.id,
@@ -270,4 +285,74 @@ test("composer leaves ordinary input unbound, including annotation choices", () 
     activation({ ...input, continuation, intent: "task" }).initial_posture,
     undefined,
   );
+});
+
+test("script and browser lookup return only the requested input, with no execution", async () => {
+  const { op, seen, scope } = directory();
+  const original = (workToolDefinition.parameters as Record<string, any>)
+    .properties;
+  async function lookup(field: string, variant?: string) {
+    return (await op({ action: "schema", field, variant })) as unknown as {
+      parameters?: Record<string, unknown>;
+      variants?: string[];
+    };
+  }
+  const check = async (
+    field: string,
+    variant: string | undefined,
+    expected: unknown,
+  ) => {
+    const result = await lookup(field, variant);
+    assert.ok(result.parameters);
+    const { $schema, ...body } = result.parameters;
+    assert.deepEqual(body, expected, variant);
+  };
+  await check("browser", undefined, original.browser);
+  for (const name of ["epoch", "pageId", "requestId", "taskReceipt"]) {
+    assert.equal(original.browser.properties[name].format, "uuid");
+    assert.ok(workModelProjection.compact.objects.browser.includes(name));
+  }
+  const index = await lookup("script");
+  assert.equal(index.parameters, undefined);
+  const keys: string[] = [];
+  for (const branch of original.script.oneOf) {
+    const action = branch.properties.action.const;
+    if (action === "command") {
+      for (const command of branch.properties.command.oneOf) {
+        const key = "command." + command.properties.action.const;
+        keys.push(key);
+        await check("script", key, {
+          ...branch,
+          properties: { ...branch.properties, command },
+        });
+      }
+    } else {
+      if (action.startsWith("read-") || action.startsWith("list")) {
+        const required = branch.required.filter(
+          (key: string) => key !== "action",
+        );
+        assert.ok(
+          workModelProjection.compact.objects.script.includes(
+            action + "(" + required.join(",") + ")",
+          ),
+        );
+      }
+      keys.push(action);
+      await check("script", action, branch);
+    }
+  }
+  assert.deepEqual(index.variants, keys);
+  assert.equal(new Set(keys).size, keys.length);
+  await assert.rejects(lookup("script", "__proto__"));
+  await assert.rejects(lookup("browser", "execute"));
+  await assert.rejects(lookup("unknown"));
+  await assert.rejects(
+    op({ action: "schema", field: "script", parameters: { action: "list" } }),
+  );
+  scope.delegatedReaderContextId = "delegated";
+  await assert.rejects(lookup("script"));
+  delete scope.delegatedReaderContextId;
+  scope.platform = false;
+  await assert.rejects(lookup("browser"));
+  assert.deepEqual(seen, []);
 });

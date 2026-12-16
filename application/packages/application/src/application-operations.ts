@@ -102,6 +102,14 @@ export const operationRequestSchema = z.discriminatedUnion("action", [
       parameters: z.unknown(),
     })
     .strict(),
+  // Inspect a direct input shape only. This variant cannot carry a call.
+  z
+    .object({
+      action: z.literal("schema"),
+      field: z.enum(["script", "browser"]),
+      variant: z.string().min(1).max(100).optional(),
+    })
+    .strict(),
 ]);
 
 type Effect = "read" | "write" | "execute";

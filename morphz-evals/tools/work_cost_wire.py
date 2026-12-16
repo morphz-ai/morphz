@@ -68,10 +68,37 @@ def rejected(api, path, body):
 
 
 def check(binary, view, model="gpt-6.3-astra", *, registered=False):
+    def check_view(handler, request, meta):
+        if meta["posture"] == "work" and view == "discovery":
+            host = next(t for t in request["tools"] if t["name"] == "host_morphz")
+            properties = host["parameters"]["properties"]
+            folded = {
+                "reader", "workTask", "profile", "applications", "cognitive",
+                "collaborators", "conversationSearch",
+            }
+            require(folded.isdisjoint(properties), "folded branch back on the wire")
+            for field in ("script", "browser"):
+                shape = properties[field]
+                require(
+                    shape["type"] == "object"
+                    and shape.get("description")
+                    and "properties" not in shape and "oneOf" not in shape,
+                    "direct action lost its compact signature",
+                )
+            lookup = next(
+                shape for shape in properties["operations"]["oneOf"]
+                if shape["properties"]["action"].get("const") == "schema"
+            )
+            require(
+                set(lookup["properties"]["field"]["enum"]) == {"script", "browser"},
+                "missing typed signature lookup",
+            )
+        return respond(handler, request, meta)
+
     with (
         TemporaryDirectory() as temp,
         environment(
-            binary, model, "registered" if registered else view, Path(temp), respond
+            binary, model, "registered" if registered else view, Path(temp), check_view
         ) as env,
     ):
         meter, ipc, conn, api, sid = env
@@ -285,6 +312,32 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
             and wire[3]["matched"] == wire[3]["prior"] - 1
             and wire[3]["matched"] > 2,
             "seed or observation changed after lookup",
+        )
+        requests = [
+            ("host_morphz", {"action": "operations", "operations": {
+                "action": "schema", **args,
+            }})
+            for args in (
+                {"field": "script"},
+                {"field": "script", "variant": "command.create-item"},
+                {"field": "browser"},
+            )
+        ]
+        detail, state = turn(
+            ipc({"text": "inspect inputs", "id": "signatures", "posture": "work"}),
+            ["work"] * (len(requests) + 1),
+            requests,
+        )
+        require(
+            [x["op"] for x in state["observed"] if x["ok"]]
+            == ["lookup.schema"] * len(requests)
+            and state["total"] == 0,
+            "unavailable signature or unexpected write",
+        )
+        require(
+            {m["schema"] for m in detail} == {wire[1]["schema"]}
+            and len({m["cache_key"] for m in detail}) == 1,
+            "inspecting inputs changed the registered contract or its cache identity",
         )
         turn(ipc({"text": "plain", "id": "request-3", "posture": "chat"}), ["chat"])
         require(wire[1]["received"] is not None, "missing Work cache identity")

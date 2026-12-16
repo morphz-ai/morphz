@@ -313,6 +313,7 @@ test("Agent 的对象关联读写绑定当前输入项目，与 UI 共用 Platfo
       relationId: "relation-one",
       fromId: "object-one",
       toId: "task-one",
+      relation: "references",
     },
   );
   assert.equal(
