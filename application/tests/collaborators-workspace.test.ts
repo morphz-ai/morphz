@@ -9,6 +9,7 @@ import {
   COLLABORATOR_PRESETS,
   buildAgentOnboardingPrompt,
   detectCollaboratorPreset,
+  resolveNextCollaboratorTab,
   selectPartnerLocalTools,
 } from "../apps/web/src/collaborators/collaborator-helpers.js";
 import { deriveWorkSurface } from "../apps/web/src/host/work-surface.js";
@@ -508,4 +509,88 @@ test("collaboratorInputFormat v18 emits collaborator context, gracefully degrade
     version: "1.0.0",
     collaboratorId: "col-1",
   });
+});
+
+test("resolveNextCollaboratorTab preserves active tab across partner switches and defaults to chat from overview", () => {
+  assert.equal(
+    resolveNextCollaboratorTab({
+      nextCollaboratorId: "antigravity",
+      currentCollaboratorId: "codex",
+      currentTab: "tasks",
+    }),
+    "tasks",
+  );
+  assert.equal(
+    resolveNextCollaboratorTab({
+      nextCollaboratorId: "codex",
+      currentCollaboratorId: "antigravity",
+      currentTab: "settings",
+    }),
+    "settings",
+  );
+  assert.equal(
+    resolveNextCollaboratorTab({
+      nextCollaboratorId: "antigravity",
+      currentCollaboratorId: "codex",
+      currentTab: "chat",
+    }),
+    "chat",
+  );
+  // Entering a collaborator from overview (null -> partner) defaults to chat.
+  assert.equal(
+    resolveNextCollaboratorTab({
+      nextCollaboratorId: "codex",
+      currentCollaboratorId: null,
+      currentTab: "settings",
+    }),
+    "chat",
+  );
+  // Leaving to overview (partner -> null) resets to chat.
+  assert.equal(
+    resolveNextCollaboratorTab({
+      nextCollaboratorId: null,
+      currentCollaboratorId: "codex",
+      currentTab: "tasks",
+    }),
+    "chat",
+  );
+  // Explicit tab override wins.
+  assert.equal(
+    resolveNextCollaboratorTab({
+      nextCollaboratorId: "antigravity",
+      currentCollaboratorId: "codex",
+      currentTab: "tasks",
+      explicitTab: "chat",
+    }),
+    "chat",
+  );
+});
+
+test("CollaboratorsWorkspace isolates tasks, drafts, and conversation views per collaborator", () => {
+  const workspaceSource = readFileSync(
+    resolve("apps/web/src/features/collaborators/CollaboratorsWorkspace.tsx"),
+    "utf8",
+  );
+  const appSource = readFileSync(resolve("apps/web/src/App.tsx"), "utf8");
+
+  // Switching collaborators in App sidebar preserves active tab when already in collaborators app.
+  assert.match(
+    appSource,
+    /onSelectCollaborator=\{\(collab\) =>\s*openCollaboratorInWorkspace\(\s*collab\.id,\s*collabsAppSelected \? undefined : "chat",/,
+  );
+  // Conversation view is keyed by collaborator.id so rapid switches do not bleed state.
+  assert.match(
+    workspaceSource,
+    /<CollaboratorConversationView[\s\S]*?key=\{selected\.id\}/,
+  );
+  // Task rows are tagged by collaboratorId and reset when switching partners.
+  assert.match(
+    workspaceSource,
+    /selected && tasksState\.collaboratorId === selected\.id/,
+  );
+  // Synchronous render-time draft hydration prevents 1-frame flash of previous partner's form state.
+  assert.match(
+    workspaceSource,
+    /hydratedPartnerState\.id !== selectedIdForDraft/,
+  );
 });

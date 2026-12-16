@@ -108,7 +108,7 @@ test("resolveBrowserChromeColor matches splash, solid, and ambient backdrop them
       ambientBackdropMode: undefined,
       effectiveDark: false,
     }),
-    "#ececef",
+    "#f3f3f6",
   );
   assert.equal(
     resolveBrowserChromeColor({
@@ -547,6 +547,19 @@ test("syncBrowserChromeTheme treats browser-normalized rgb body background as sy
   assert.equal(bodyWrites, 1);
   assert.equal(chromeVar, "#f3f6fa");
   assert.equal(bodyBg, "#f3f6fa");
+
+  doc.documentElement.dataset.nativeMaterial = "sidebar";
+  rootBg = "#000000";
+  bodyBg = "#000000";
+  syncBrowserChromeTheme(
+    "#f3f3f6",
+    { keepSplashPaint: false, colorScheme: "light" },
+    doc,
+  );
+  assert.equal(rootBg, "");
+  assert.equal(bodyBg, "");
+  assert.equal(themeMeta.content, "#f3f3f6");
+  assert.equal(chromeVar, "#f3f3f6");
 });
 
 test("shell.css keeps startup shell chrome synced and preserves fixed iOS Safari splash edge sampling", () => {

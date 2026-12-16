@@ -1,8 +1,11 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
@@ -80,6 +83,11 @@ import {
 import { CollectionSearch } from "./CollectionSearch.js";
 import { CognitiveAppManager } from "./features/applications/CognitiveAppManager.js";
 import type { ApplicationNavigationActions } from "./host/use-workspace-navigation.js";
+import { AppDragGhost } from "./AppDragGhost.js";
+import {
+  resolveSidebarDropTarget,
+  type SidebarDropIndicator,
+} from "./use-application-dock.js";
 
 export type ApplicationComposeResult =
   { ok: true } | { ok: false; error: string };
@@ -131,6 +139,10 @@ export function ApplicationHost({
   dockPinnedKeys,
   onToggleSidebarPin,
   onToggleDockPin,
+  onDropSidebar,
+  sidebarDropTargetRef,
+  onSidebarDragState,
+  selectedCognitiveKey,
   renderProjectHub,
   activeAppTitleClickable = false,
   onActiveAppTitleClick,
@@ -170,6 +182,10 @@ export function ApplicationHost({
   dockPinnedKeys?: readonly string[];
   onToggleSidebarPin?(key: string): void;
   onToggleDockPin?(entry: ApplicationPresentationEntry): void;
+  onDropSidebar?(key: string, index: number | null): void;
+  sidebarDropTargetRef?: RefObject<HTMLElement | null>;
+  onSidebarDragState?: (state: SidebarDropIndicator | null) => void;
+  selectedCognitiveKey?: string;
   renderProjectHub?: (context: {
     recent: ReturnType<typeof recentContent>;
   }) => ReactNode;
@@ -220,14 +236,85 @@ export function ApplicationHost({
     useState<HTMLDivElement | null>(null);
   const [managing, setManaging] = useState(false);
   const [appQuery, setAppQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const term = appQuery.trim().toLocaleLowerCase();
   const matches = term
     ? applications.filter((app) =>
-        [presentationTitle(app), presentationKey(app), presentationVersion(app)]
-          .some((field) => field.toLocaleLowerCase().includes(term)),
+        [
+          presentationTitle(app),
+          presentationKey(app),
+          presentationVersion(app),
+          app.kind === "cognitive"
+            ? cognitiveAvailabilityReason(app)
+            : applicationDescription(app.application),
+        ].some((field) => field.toLocaleLowerCase().includes(term)),
       )
     : applications;
   useEffect(() => setAppQuery(""), [space.id, active?.id]);
+
+  type TileDragGesture = {
+    pointerId: number;
+    key: string;
+    app: ApplicationPresentationEntry;
+    title: string;
+    element: HTMLElement;
+    x: number;
+    y: number;
+    moved: boolean;
+  };
+  type TileDragPreview = {
+    key: string;
+    app: ApplicationPresentationEntry;
+    title: string;
+    sidebarOver: boolean;
+    x: number;
+    y: number;
+  };
+  const tileDragRef = useRef<TileDragGesture | null>(null);
+  const suppressTileClickRef = useRef(false);
+  const [tileDragPreview, setTileDragPreview] =
+    useState<TileDragPreview | null>(null);
+  const [dragAnnouncement, setDragAnnouncement] = useState("");
+
+  const cancelTileDrag = useCallback(
+    (update = true) => {
+      const current = tileDragRef.current;
+      tileDragRef.current = null;
+      if (current?.element.hasPointerCapture(current.pointerId)) {
+        try {
+          current.element.releasePointerCapture(current.pointerId);
+        } catch {
+          // Ignore if already released.
+        }
+      }
+      if (current?.moved) suppressTileClickRef.current = true;
+      if (update) {
+        setTileDragPreview(null);
+        onSidebarDragState?.(null);
+      }
+    },
+    [onSidebarDragState],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && tileDragRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelTileDrag();
+      }
+    };
+    const onWindowBlur = () => {
+      if (tileDragRef.current) cancelTileDrag();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", onWindowBlur);
+      cancelTileDrag(false);
+    };
+  }, [cancelTileDrag]);
   useEffect(() => {
     if (!enabled || !foreground || active || spaceKind(space) !== "desk")
       setManaging(false);
@@ -435,22 +522,32 @@ export function ApplicationHost({
           </section>
           <section className="workspace-section" aria-label="应用">
             <div className="workspace-section-heading">
-              <h2>应用</h2>
-              <CollectionSearch
-                label="查找应用"
-                clearLabel="清除应用搜索"
-                value={appQuery}
-                onChange={setAppQuery}
-              />
-              {spaceKind(space) === "desk" && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setManaging(true)}
-                >
-                  管理应用
-                </Button>
-              )}
+              <div className="workspace-section-title-group">
+                <h2>应用</h2>
+                <span className="workspace-section-count">
+                  {term
+                    ? `${matches.length} / ${applications.length}`
+                    : `${applications.length} 个应用`}
+                </span>
+              </div>
+              <div className="workspace-section-actions">
+                <CollectionSearch
+                  label="查找应用"
+                  clearLabel="清除应用搜索"
+                  inputRef={searchInputRef}
+                  value={appQuery}
+                  onChange={setAppQuery}
+                />
+                {spaceKind(space) === "desk" && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setManaging(true)}
+                  >
+                    管理应用
+                  </Button>
+                )}
+              </div>
             </div>
             <div
               className="application-grid"
@@ -470,15 +567,61 @@ export function ApplicationHost({
                     app.inputAvailability === "selectable");
                 const inSidebar = Boolean(sidebarPinnedKeys?.includes(key));
                 const inDock = Boolean(dockPinnedKeys?.includes(key));
+                const tileDisabled =
+                  busy ||
+                  (app.kind === "cognitive" &&
+                    (app.inputAvailability !== "selectable" ||
+                      !(app.gui === "available"
+                        ? onOpenCognitiveApplication
+                        : onChooseCognitiveApplication) ||
+                      cognitiveChoiceScopeKey === undefined));
+                const tileDraggable =
+                  !tileDisabled && sidebarEligible && Boolean(onDropSidebar);
+                const isSelected =
+                  Boolean(selectedCognitiveKey) && selectedCognitiveKey === key;
+                const isDragSource = tileDragPreview?.key === key;
                 return (
                   <div
                     role="listitem"
                     key={key}
                     className="application-tile-wrap"
+                    data-drag-source={isDragSource ? "true" : undefined}
                   >
+                    {(inSidebar || inDock) && (
+                      <span
+                        className="application-tile-pin-badges"
+                        aria-hidden="true"
+                      >
+                        {inSidebar && (
+                          <span
+                            className="application-tile-pin-badge"
+                            data-pin-kind="sidebar"
+                            title="已固定到左侧栏"
+                          >
+                            <PanelLeft size={11} />
+                          </span>
+                        )}
+                        {inDock && (
+                          <span
+                            className="application-tile-pin-badge"
+                            data-pin-kind="dock"
+                            title="已固定到 Dock"
+                          >
+                            <Pin size={11} />
+                          </span>
+                        )}
+                      </span>
+                    )}
                     <Button
                       unstyled
                       className="application-tile"
+                      data-selected={isSelected ? "true" : undefined}
+                      data-draggable={tileDraggable ? "true" : undefined}
+                      aria-description={
+                        tileDraggable
+                          ? "拖到左侧栏固定；或通过右上角菜单管理快捷入口"
+                          : undefined
+                      }
                       aria-label={
                         app.kind === "cognitive"
                           ? `${app.gui === "available" ? "打开界面" : "用于本次输入"}：${title} ${presentationVersion(app)}`
@@ -492,16 +635,101 @@ export function ApplicationHost({
                               : "用于本次输入，不打开界面或开始工作")
                           : undefined
                       }
-                      disabled={
-                        busy ||
-                        (app.kind === "cognitive" &&
-                          (app.inputAvailability !== "selectable" ||
-                            !(app.gui === "available"
-                              ? onOpenCognitiveApplication
-                              : onChooseCognitiveApplication) ||
-                            cognitiveChoiceScopeKey === undefined))
-                      }
+                      disabled={tileDisabled}
+                      onDragStart={(event) => {
+                        if (tileDraggable) event.preventDefault();
+                      }}
+                      onPointerDown={(event: ReactPointerEvent<HTMLButtonElement>) => {
+                        suppressTileClickRef.current = false;
+                        if (
+                          !tileDraggable ||
+                          event.button !== 0 ||
+                          event.ctrlKey ||
+                          event.pointerType !== "mouse" ||
+                          !matchMedia("(hover: hover) and (pointer: fine)").matches
+                        ) {
+                          return;
+                        }
+                        tileDragRef.current = {
+                          pointerId: event.pointerId,
+                          key,
+                          app,
+                          title,
+                          element: event.currentTarget,
+                          x: event.clientX,
+                          y: event.clientY,
+                          moved: false,
+                        };
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                      }}
+                      onPointerMove={(event: ReactPointerEvent<HTMLButtonElement>) => {
+                        const current = tileDragRef.current;
+                        if (!current || current.pointerId !== event.pointerId) return;
+                        if (
+                          !current.moved &&
+                          Math.hypot(
+                            event.clientX - current.x,
+                            event.clientY - current.y,
+                          ) < 6
+                        ) {
+                          return;
+                        }
+                        current.moved = true;
+                        event.preventDefault();
+                        const nextSidebar = resolveSidebarDropTarget({
+                          x: event.clientX,
+                          y: event.clientY,
+                          key: current.key,
+                          targetNode: sidebarDropTargetRef?.current,
+                          canPin: true,
+                        });
+                        onSidebarDragState?.(nextSidebar);
+                        setTileDragPreview({
+                          key: current.key,
+                          app: current.app,
+                          title: current.title,
+                          sidebarOver: Boolean(nextSidebar?.over),
+                          x: event.clientX,
+                          y: event.clientY,
+                        });
+                      }}
+                      onPointerUp={(event: ReactPointerEvent<HTMLButtonElement>) => {
+                        const current = tileDragRef.current;
+                        if (!current || current.pointerId !== event.pointerId) return;
+                        if (!current.moved) {
+                          cancelTileDrag();
+                          return;
+                        }
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const nextSidebar = resolveSidebarDropTarget({
+                          x: event.clientX,
+                          y: event.clientY,
+                          key: current.key,
+                          targetNode: sidebarDropTargetRef?.current,
+                          canPin: true,
+                        });
+                        cancelTileDrag();
+                        if (nextSidebar?.over && onDropSidebar) {
+                          onDropSidebar(current.key, nextSidebar.index);
+                          setDragAnnouncement("已固定到左侧栏");
+                        }
+                      }}
+                      onPointerCancel={(event: ReactPointerEvent<HTMLButtonElement>) => {
+                        if (tileDragRef.current?.pointerId === event.pointerId) {
+                          cancelTileDrag();
+                        }
+                      }}
+                      onLostPointerCapture={(event: ReactPointerEvent<HTMLButtonElement>) => {
+                        if (tileDragRef.current?.pointerId === event.pointerId) {
+                          cancelTileDrag();
+                        }
+                      }}
                       onClick={() => {
+                        if (suppressTileClickRef.current) {
+                          suppressTileClickRef.current = false;
+                          return;
+                        }
                         if (coreView && onOpenCoreSurface) {
                           onOpenCoreSurface(coreView);
                           return;
@@ -593,9 +821,63 @@ export function ApplicationHost({
               })}
             </div>
             {term && !matches.length && (
-              <p className="workspace-recent-empty" role="status">未找到匹配的应用</p>
+              <div className="workspace-search-empty">
+                <p className="workspace-recent-empty" role="status">
+                  未找到匹配的应用
+                </p>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    setAppQuery("");
+                    searchInputRef.current?.focus();
+                  }}
+                >
+                  清除搜索
+                </Button>
+              </div>
             )}
           </section>
+          <span className="sr-only" role="status" aria-live="polite">
+            {dragAnnouncement}
+          </span>
+          <AppDragGhost
+            ghost={
+              tileDragPreview
+                ? {
+                    x: tileDragPreview.x,
+                    y: tileDragPreview.y,
+                    offsetX: 24,
+                    offsetY: 18,
+                    variant: "sidebar-row",
+                    icon:
+                      tileDragPreview.app.kind === "builtin" ? (
+                        <AppIcon
+                          app={tileDragPreview.app.application}
+                          presentation="tile"
+                        />
+                      ) : (
+                        <ApplicationImage
+                          app={
+                            tileDragPreview.app.kind === "cognitive"
+                              ? tileDragPreview.app.metadata
+                              : tileDragPreview.app.application
+                          }
+                        />
+                      ),
+                    label: tileDragPreview.title,
+                    intent: tileDragPreview.sidebarOver
+                      ? "pin-sidebar"
+                      : "travel",
+                    hint: tileDragPreview.sidebarOver
+                      ? "松开固定到左侧栏"
+                      : "拖到左侧栏固定",
+                    hintPlacement: "below",
+                  }
+                : null
+            }
+          />
         </div>
           ) : null)}
       {mountedInstances.map((instance) => {

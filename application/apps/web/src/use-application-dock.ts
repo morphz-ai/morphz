@@ -22,6 +22,56 @@ export type SidebarDropIndicator = Readonly<{
   over: boolean;
   index: number | null;
 }>;
+
+/** Compute left-sidebar drop hit test and insertion slot for an app drag gesture. */
+export function resolveSidebarDropTarget(params: {
+  x: number;
+  y: number;
+  key: string;
+  targetNode?: HTMLElement | null;
+  canPin?: boolean;
+}): SidebarDropIndicator | null {
+  const { x, y, key, targetNode, canPin = true } = params;
+  if (!canPin) return null;
+  const viewport = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
+  const rect = targetNode?.getBoundingClientRect();
+  if (rect && rect.width > 0 && rect.height > 0) {
+    const over =
+      viewport &&
+      x >= rect.left - 12 &&
+      x <= rect.right + 16 &&
+      y >= rect.top - 16 &&
+      y <= rect.bottom + 16;
+    if (!over) {
+      return {
+        active: true,
+        key,
+        over: false,
+        index: null,
+      };
+    }
+    const buttons = [
+      ...targetNode!.querySelectorAll<HTMLElement>("[data-sidebar-key]"),
+    ].filter((button) => button.dataset.sidebarKey !== key);
+    let index = buttons.findIndex((button) => {
+      const buttonRect = button.getBoundingClientRect();
+      return y < (buttonRect.top + buttonRect.bottom) / 2;
+    });
+    if (index < 0) index = buttons.length;
+    return {
+      active: true,
+      key,
+      over: true,
+      index,
+    };
+  }
+  return {
+    active: true,
+    key,
+    over: viewport && x <= 96,
+    index: null,
+  };
+}
 type Preview = {
   key: string;
   source: Source;
@@ -195,47 +245,14 @@ export function useApplicationDockInteraction({
     current: Gesture,
   ): SidebarDropIndicator | null {
     const state = latest.current;
-    if (!state.onSidebarDrop || state.canPinToSidebar?.(current.key) === false)
-      return null;
-    const viewport = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
-    const targetNode = state.sidebarDropTargetRef?.current;
-    const rect = targetNode?.getBoundingClientRect();
-    if (rect && rect.width > 0 && rect.height > 0) {
-      const over =
-        viewport &&
-        x >= rect.left - 12 &&
-        x <= rect.right + 16 &&
-        y >= rect.top - 16 &&
-        y <= rect.bottom + 16;
-      if (!over) {
-        return {
-          active: true,
-          key: current.key,
-          over: false,
-          index: null,
-        };
-      }
-      const buttons = [
-        ...targetNode!.querySelectorAll<HTMLElement>("[data-sidebar-key]"),
-      ].filter((button) => button.dataset.sidebarKey !== current.key);
-      let index = buttons.findIndex((button) => {
-        const buttonRect = button.getBoundingClientRect();
-        return y < (buttonRect.top + buttonRect.bottom) / 2;
-      });
-      if (index < 0) index = buttons.length;
-      return {
-        active: true,
-        key: current.key,
-        over: true,
-        index,
-      };
-    }
-    return {
-      active: true,
+    if (!state.onSidebarDrop) return null;
+    return resolveSidebarDropTarget({
+      x,
+      y,
       key: current.key,
-      over: viewport && x <= 96,
-      index: null,
-    };
+      targetNode: state.sidebarDropTargetRef?.current,
+      canPin: state.canPinToSidebar?.(current.key) !== false,
+    });
   }
 
   function target(

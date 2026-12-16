@@ -838,7 +838,7 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
           ?.getAttribute("content"),
       ),
     )
-    .toBe("#ececef");
+    .toBe("#f3f3f6");
 
   const desktopSolidMetrics = await page.evaluate(() => ({
     canvasBgImage: getComputedStyle(document.querySelector(".workspace-canvas")!)

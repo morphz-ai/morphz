@@ -26,7 +26,7 @@ export function resolveBrowserChromeColor({
   if (compactViewport) {
     return effectiveDark ? "#000000" : "#ffffff";
   }
-  return effectiveDark ? "#121214" : "#ececef";
+  return effectiveDark ? "#121214" : "#f3f3f6";
 }
 
 export function resolveBrowserChromeScheme({
@@ -88,16 +88,30 @@ export function syncBrowserChromeTheme(
     if (typeof root.style.setProperty === "function" && prevColor !== color) {
       root.style.setProperty("--studio-browser-chrome", color);
     }
-    if (
-      root.dataset?.nativeMaterial !== "sidebar" &&
-      (prevColor !== color || !style.backgroundColor)
-    ) {
+    const isNativeSidebar = root.dataset?.nativeMaterial === "sidebar";
+    if (isNativeSidebar) {
+      if (
+        !options.keepSplashPaint &&
+        style.backgroundColor &&
+        style.backgroundColor !== "transparent"
+      ) {
+        style.backgroundColor = "";
+      }
+    } else if (prevColor !== color || !style.backgroundColor) {
       style.backgroundColor = color;
     }
   }
 
-  if (root?.dataset?.nativeMaterial !== "sidebar" && doc.body?.style) {
-    if (
+  if (doc.body?.style) {
+    if (root?.dataset?.nativeMaterial === "sidebar") {
+      if (
+        !options.keepSplashPaint &&
+        doc.body.style.backgroundColor &&
+        doc.body.style.backgroundColor !== "transparent"
+      ) {
+        doc.body.style.backgroundColor = "";
+      }
+    } else if (
       prevColor !== color ||
       !doc.body.style.backgroundColor
     ) {

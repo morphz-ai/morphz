@@ -89,7 +89,10 @@ import {
 } from "./channels/useChannels.js";
 import type { CollaboratorView } from "../../../packages/core/src/collaborators.js";
 import { CollaboratorsSidebarList } from "./collaborators/CollaboratorsSidebarList.js";
-import { isCollaboratorConversationId } from "./collaborators/collaborator-helpers.js";
+import {
+  isCollaboratorConversationId,
+  resolveNextCollaboratorTab,
+} from "./collaborators/collaborator-helpers.js";
 import type {
   ChannelAccountView,
   ChannelKind,
@@ -5168,9 +5171,17 @@ function WorkspaceApp({
   }
   function openCollaboratorInWorkspace(
     collaboratorId: string,
-    tab: "chat" | "tasks" | "settings" = "chat",
+    tab?: "chat" | "tasks" | "settings",
   ) {
-    setCollaboratorView({ collaboratorId, tab });
+    setCollaboratorView((prev) => ({
+      collaboratorId,
+      tab: resolveNextCollaboratorTab({
+        nextCollaboratorId: collaboratorId,
+        currentCollaboratorId: prev.collaboratorId,
+        currentTab: prev.tab,
+        explicitTab: tab,
+      }),
+    }));
     activateCollaboratorsApp();
   }
   function openCollaboratorsCreate() {
@@ -5642,8 +5653,16 @@ function WorkspaceApp({
     collaboratorTab: collaboratorView.tab,
     collaboratorCreateTrigger: collaboratorCreateNonce,
     agentName,
-    onSelectCollaborator: (id, tab = "chat") =>
-      setCollaboratorView({ collaboratorId: id, tab }),
+    onSelectCollaborator: (id, tab) =>
+      setCollaboratorView((prev) => ({
+        collaboratorId: id,
+        tab: resolveNextCollaboratorTab({
+          nextCollaboratorId: id,
+          currentCollaboratorId: prev.collaboratorId,
+          currentTab: prev.tab,
+          explicitTab: tab,
+        }),
+      })),
     onChangeCollaboratorTab: (tab) =>
       setCollaboratorView((prev) => ({ ...prev, tab })),
     onLocalToolsCountChange: setDiscoverableToolsCount,
@@ -5856,7 +5875,10 @@ function WorkspaceApp({
                         }
                         discoverableCount={discoverableToolsCount}
                         onSelectCollaborator={(collab) =>
-                          openCollaboratorInWorkspace(collab.id, "chat")
+                          openCollaboratorInWorkspace(
+                            collab.id,
+                            collabsAppSelected ? undefined : "chat",
+                          )
                         }
                         onOpenDiscovery={openCollaboratorsOverview}
                         onAddCollaborator={openCollaboratorsCreate}
@@ -6330,6 +6352,10 @@ function WorkspaceApp({
                   sidebarPinnedKeys={savedSidebarKeys}
                   dockPinnedKeys={effectiveDockKeys}
                   onToggleSidebarPin={toggleSidebarPin}
+                  onDropSidebar={dropSidebarPin}
+                  sidebarDropTargetRef={sidebarNavRef}
+                  onSidebarDragState={setSidebarDragState}
+                  selectedCognitiveKey={cognitiveInputEntry?.key}
                   onToggleDockPin={toggleDockPin}
                   renderProjectHub={({ recent }) => (
                     <ProjectHub

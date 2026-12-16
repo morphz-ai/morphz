@@ -9,6 +9,25 @@ import type {
 } from "../../../../packages/core/src/collaborators.js";
 import type { Project } from "../../../../packages/core/src/projects.js";
 
+export type CollaboratorWorkbenchTab = "chat" | "tasks" | "settings";
+
+/** Resolve which collaborator workbench tab should remain active after a partner selection change. */
+export function resolveNextCollaboratorTab(params: {
+  nextCollaboratorId: string | null;
+  currentCollaboratorId: string | null;
+  currentTab: CollaboratorWorkbenchTab;
+  explicitTab?: CollaboratorWorkbenchTab;
+}): CollaboratorWorkbenchTab {
+  if (params.explicitTab) return params.explicitTab;
+  if (
+    params.nextCollaboratorId !== null &&
+    params.currentCollaboratorId !== null
+  ) {
+    return params.currentTab;
+  }
+  return "chat";
+}
+
 export function isCollaboratorActantId(actantId: string): boolean {
   return actantId.startsWith("act_collab_");
 }

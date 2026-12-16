@@ -742,6 +742,9 @@ test("窄侧栏标题、摘要和来源在本行宽度内换行或省略，明�
           icon: getComputedStyle(
             element.querySelector(".execution-activity-icon")!,
           ).color,
+          iconBg: getComputedStyle(
+            element.querySelector(".execution-activity-icon")!,
+          ).backgroundColor,
         };
       });
       expect(bounds.body[1]).toBeLessThanOrEqual(bounds.row[1]!);
@@ -753,6 +756,7 @@ test("窄侧栏标题、摘要和来源在本行宽度内换行或省略，明�
       expect(bounds.icon).toBe(
         mode === "亮色" ? "rgb(24, 125, 61)" : "rgb(112, 212, 140)",
       );
+      expect(bounds.iconBg).toBe("rgba(0, 0, 0, 0)");
       await expect(row.locator("strong")).toHaveCSS("-webkit-line-clamp", "2");
       await expect(row.locator(".execution-activity-summary")).toHaveCSS(
         "text-overflow",

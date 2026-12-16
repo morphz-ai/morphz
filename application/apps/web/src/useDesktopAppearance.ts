@@ -16,6 +16,23 @@ export function useDesktopAppearance(mode: "system" | "light" | "dark") {
       if (!alive || state.revision < revision) return;
       revision = state.revision;
       setAttribute("nativeMaterial", state.material);
+      if (
+        state.material === "sidebar" &&
+        root.dataset.startupPaint !== "splash"
+      ) {
+        if (
+          root.style.backgroundColor &&
+          root.style.backgroundColor !== "transparent"
+        ) {
+          root.style.backgroundColor = "";
+        }
+        if (
+          document.body?.style.backgroundColor &&
+          document.body.style.backgroundColor !== "transparent"
+        ) {
+          document.body.style.backgroundColor = "";
+        }
+      }
       setAttribute("windowActive", String(state.active));
       setAttribute("reducedTransparency", String(state.reducedTransparency));
       setAttribute("nativeContrast", state.highContrast ? "more" : "normal");

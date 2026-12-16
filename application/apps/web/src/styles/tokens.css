@@ -139,13 +139,13 @@
   --studio-picture-detail: #e1e5ea;
   --studio-picture-agent: #5de0e4;
   --studio-picture-glass: rgb(16 18 22 / 76%);
-  --studio-shell: light-dark(#ececef, #121214);
+  --studio-shell: light-dark(#f3f3f6, #121214);
   --studio-canvas: light-dark(#ffffff, #1b1b1f);
   --studio-canvas-solid: light-dark(#ffffff, #1b1b1f);
   --studio-mask-solid: #000000;
   --studio-surface: light-dark(#f8f8fa, #222227);
-  --studio-surface-subtle: light-dark(#f0f0f5, #2a2a31);
-  --studio-hover: light-dark(#e4e4e9, #2e2e35);
+  --studio-surface-subtle: light-dark(#f3f3f7, #2a2a31);
+  --studio-hover: light-dark(#e7e7ec, #2e2e35);
   --studio-selection: light-dark(#e8e8ee, #36363e);
 
   --studio-ink: light-dark(#18181b, #f4f4f5);
@@ -167,7 +167,7 @@
   );
 
   --studio-shell-native: light-dark(
-    rgba(236, 236, 239, 0.8),
+    rgba(244, 244, 247, 0.86),
     rgba(18, 18, 20, 0.86)
   );
   --studio-surface-raised: light-dark(#ffffff, #28282f);

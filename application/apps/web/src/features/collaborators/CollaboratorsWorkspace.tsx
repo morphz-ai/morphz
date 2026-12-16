@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   Bot,
@@ -74,6 +82,7 @@ import {
   detectCollaboratorPreset,
   ownerTokenScopeLabels,
   projectAccessLabels,
+  resolveNextCollaboratorTab,
   selectPartnerLocalTools,
   summarizeCollaboratorAccess,
   unfiledDocAccessLabels,
@@ -260,12 +269,24 @@ export function CollaboratorsWorkspace({
   const effectiveTab = activeTab ?? uncontrolledTab;
 
   const selectPartner = useCallback(
-    (id: string | null, tab: CollaboratorWorkbenchTab = "chat") => {
+    (id: string | null, tab?: CollaboratorWorkbenchTab) => {
+      const nextTab = resolveNextCollaboratorTab({
+        nextCollaboratorId: id,
+        currentCollaboratorId: effectiveSelectedId,
+        currentTab: effectiveTab,
+        explicitTab: tab,
+      });
       if (selectedCollaboratorId === undefined) setUncontrolledSelectedId(id);
-      if (activeTab === undefined) setUncontrolledTab(tab);
+      if (activeTab === undefined) setUncontrolledTab(nextTab);
       onSelectCollaborator?.(id, tab);
     },
-    [selectedCollaboratorId, activeTab, onSelectCollaborator],
+    [
+      selectedCollaboratorId,
+      activeTab,
+      effectiveSelectedId,
+      effectiveTab,
+      onSelectCollaborator,
+    ],
   );
 
   const switchTab = useCallback(
@@ -277,15 +298,18 @@ export function CollaboratorsWorkspace({
   );
 
   // Observation data for selected collaborator tasks (strictly on-demand in `tasks` tab)
-  const [tasks, setTasks] = useState<CollaboratorTaskSummary[]>([]);
-  const [tasksLoading, setTasksLoading] = useState(false);
+  const [tasksState, setTasksState] = useState<{
+    collaboratorId: string | null;
+    items: CollaboratorTaskSummary[];
+    loading: boolean;
+  }>({ collaboratorId: null, items: [], loading: false });
   const [observationRev, setObservationRev] = useState(0);
 
   // Quick assign task state
   const [assignOpen, setAssignOpen] = useState(false);
   const [assignTitle, setAssignTitle] = useState("");
   const [assignProjectId, setAssignProjectId] = useState("");
-  const [assigning, setAssigning] = useState(false);
+  const [assigningPartnerId, setAssigningPartnerId] = useState<string | null>(null);
   const assignInputRef = useRef<HTMLInputElement>(null);
 
   // One-click local tool connect banner / busy state
@@ -323,8 +347,13 @@ export function CollaboratorsWorkspace({
   const [editOutboundDefaultCwd, setEditOutboundDefaultCwd] = useState("");
   const [advancedEditOpen, setAdvancedEditOpen] = useState(false);
   const [editError, setEditError] = useState("");
-  const [savingEdit, setSavingEdit] = useState(false);
+  const [savingPartnerId, setSavingPartnerId] = useState<string | null>(null);
   const [manualSnippetsOpen, setManualSnippetsOpen] = useState(false);
+  const [hydratedPartnerState, setHydratedPartnerState] = useState<{
+    id: string | null;
+    updatedAt: string;
+  }>({ id: null, updatedAt: "" });
+  const activeSelectedIdRef = useRef<string | null>(null);
 
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const [confirmRevokeCollabId, setConfirmRevokeCollabId] = useState<
@@ -507,6 +536,24 @@ export function CollaboratorsWorkspace({
     [orderedCollaborators, client.collaborators, effectiveSelectedId],
   );
 
+  const tasks =
+    selected && tasksState.collaboratorId === selected.id
+      ? tasksState.items
+      : [];
+  const tasksLoading = Boolean(
+    active &&
+      client.online &&
+      selected &&
+      effectiveTab === "tasks" &&
+      (tasksState.collaboratorId !== selected.id || tasksState.loading),
+  );
+  const assigning = Boolean(selected && assigningPartnerId === selected.id);
+  const savingEdit = Boolean(selected && savingPartnerId === selected.id);
+
+  useLayoutEffect(() => {
+    activeSelectedIdRef.current = selected?.id ?? null;
+  }, [selected?.id]);
+
   const tokensByCollaborator = useMemo(() => {
     const map = new Map<string, ApiTokenView[]>();
     for (const tok of tokens) {
@@ -586,24 +633,30 @@ export function CollaboratorsWorkspace({
   // Load bounded assigned tasks strictly on-demand when the `tasks` tab is open.
   useEffect(() => {
     if (!active || !client.online || !selected || effectiveTab !== "tasks") {
-      setTasks([]);
-      setTasksLoading(false);
+      taskAbortRef.current?.abort();
+      setTasksState({
+        collaboratorId: selected?.id ?? null,
+        items: [],
+        loading: false,
+      });
       return;
     }
     taskAbortRef.current?.abort();
     const controller = new AbortController();
     taskAbortRef.current = controller;
-    setTasksLoading(true);
+    const targetId = selected.id;
+    setTasksState({ collaboratorId: targetId, items: [], loading: true });
 
     void listCollaboratorTasks(selected.actantId, controller.signal)
       .then((rows) => {
-        if (!controller.signal.aborted) setTasks(rows);
+        if (!controller.signal.aborted && activeSelectedIdRef.current === targetId) {
+          setTasksState({ collaboratorId: targetId, items: rows, loading: false });
+        }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setTasks([]);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setTasksLoading(false);
+        if (!controller.signal.aborted && activeSelectedIdRef.current === targetId) {
+          setTasksState({ collaboratorId: targetId, items: [], loading: false });
+        }
       });
 
     return () => controller.abort();
@@ -618,10 +671,13 @@ export function CollaboratorsWorkspace({
 
   const hydrateDraft = useCallback((item: CollaboratorView | null) => {
     setEditError("");
+    setActionError("");
     setConfirmRevokeCollabId(null);
+    setConfirmRevokeTokenId(null);
     setAssignOpen(false);
     setAssignTitle("");
     setManualSnippetsOpen(false);
+    setCopiedKey("");
     if (!item) return;
     setEditName(item.name);
     setEditRole(item.role ?? "");
@@ -649,10 +705,23 @@ export function CollaboratorsWorkspace({
     );
   }, []);
 
-  useEffect(() => {
+  const selectedIdForDraft = selected?.id ?? null;
+  const selectedUpdatedAtForDraft = selected?.updatedAt ?? "";
+  if (
+    hydratedPartnerState.id !== selectedIdForDraft ||
+    hydratedPartnerState.updatedAt !== selectedUpdatedAtForDraft
+  ) {
+    setHydratedPartnerState({
+      id: selectedIdForDraft,
+      updatedAt: selectedUpdatedAtForDraft,
+    });
     hydrateDraft(selected);
     setAssignProjectId(inboxProjectId);
-  }, [selected, hydrateDraft, inboxProjectId]);
+  }
+
+  useEffect(() => {
+    setAssignProjectId((prev) => prev || inboxProjectId);
+  }, [inboxProjectId]);
 
   const selectedTokens = useMemo(
     () => (selected ? (tokensByCollaborator.get(selected.id) ?? []) : []),
@@ -970,7 +1039,9 @@ export function CollaboratorsWorkspace({
     const title = assignTitle.trim();
     const targetProject = assignProjectId || inboxProjectId;
     if (!title || !targetProject) return;
-    setAssigning(true);
+    const targetId = selected.id;
+    const targetName = selected.name;
+    setAssigningPartnerId(targetId);
     setActionError("");
     try {
       await assignTaskToCollaborator({
@@ -978,16 +1049,22 @@ export function CollaboratorsWorkspace({
         title,
         assigneeId: selected.actantId,
       });
-      setAssignTitle("");
-      setAssignOpen(false);
-      setObservationRev((v) => v + 1);
-      onNotice?.(`已指派给 ${selected.name}`);
+      if (activeSelectedIdRef.current === targetId) {
+        setAssignTitle("");
+        setAssignOpen(false);
+        setObservationRev((v) => v + 1);
+      }
+      onNotice?.(`已指派给 ${targetName}`);
     } catch (err) {
-      setActionError(
-        err instanceof Error && err.message ? err.message : "指派失败，请稍后重试。",
-      );
+      if (activeSelectedIdRef.current === targetId) {
+        setActionError(
+          err instanceof Error && err.message
+            ? err.message
+            : "指派失败，请稍后重试。",
+        );
+      }
     } finally {
-      setAssigning(false);
+      setAssigningPartnerId((prev) => (prev === targetId ? null : prev));
     }
   }
 
@@ -1018,11 +1095,12 @@ export function CollaboratorsWorkspace({
       setEditError("请至少选择一个项目。");
       return;
     }
-    setSavingEdit(true);
+    const targetId = selected.id;
+    setSavingPartnerId(targetId);
     setEditError("");
     setActionError("");
     try {
-      const updated = await updateCollaborator(selected.id, {
+      const updated = await updateCollaborator(targetId, {
         name: trimmedName,
         role: editRole.trim() ? editRole.trim() : null,
         unfiledTaskAccess: editUnfiledTask,
@@ -1043,11 +1121,15 @@ export function CollaboratorsWorkspace({
       void client.refreshCollaborators();
       onNotice?.("权限已保存");
     } catch (err) {
-      setEditError(
-        err instanceof Error && err.message ? err.message : "保存失败，请稍后重试。",
-      );
+      if (activeSelectedIdRef.current === targetId) {
+        setEditError(
+          err instanceof Error && err.message
+            ? err.message
+            : "保存失败，请稍后重试。",
+        );
+      }
     } finally {
-      setSavingEdit(false);
+      setSavingPartnerId((prev) => (prev === targetId ? null : prev));
     }
   }
 
@@ -2586,6 +2668,7 @@ export function CollaboratorsWorkspace({
         </div>
       ) : (
         <CollaboratorConversationView
+          key={selected.id}
           client={client}
           collaborator={selected}
           agentName={agentName}

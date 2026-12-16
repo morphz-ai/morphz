@@ -63,7 +63,7 @@ Morphz Desktop 构建于 **Vite 8 + React 19 + Tailwind CSS v4 (`@tailwindcss/po
 ### 2.3 表面材质（macOS Liquid Glass）与语义色板
 
 - **基础层级**：
-  - 外框与侧栏：`--studio-shell`（浅 `#ececef` / 深 `#121214`）、原生材质混合 `--studio-shell-native`
+  - 外框与侧栏：`--studio-shell`（浅 `#f3f3f6` / 深 `#121214`）、原生材质混合 `--studio-shell-native`
   - 悬浮主画布：`--studio-canvas`（浅 `#ffffff` / 深 `#1b1b1f`）
   - 卡片与次级容器：`--studio-surface`、`--studio-surface-subtle`、`--studio-surface-raised`、`--studio-hover`、`--studio-selection`
   - 分段开关通用基底：`--studio-segment-track`、`--studio-segment-active`

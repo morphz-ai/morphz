@@ -1940,15 +1940,15 @@ h3 {
 .application-launcher {
   width: 100%;
   max-width: 1000px;
-  padding: 8px 20px 24px;
+  padding: 20px 28px 40px;
   margin-inline: auto;
   background-image: var(--studio-ambient-wash);
   background-repeat: no-repeat;
 }
 .application-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 156px), 1fr));
-  gap: 8px 12px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 172px), 1fr));
+  gap: 12px;
 }
 .app .application-tile {
   width: 100%;
@@ -1958,9 +1958,9 @@ h3 {
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
-  padding: 18px 12px;
-  background: transparent;
-  border: 1px solid transparent;
+  padding: 20px 14px 16px;
+  background: var(--studio-card-glass);
+  border: 1px solid var(--studio-hairline);
   border-radius: var(--radius-card);
   box-shadow: none;
   text-align: center;
@@ -1968,24 +1968,49 @@ h3 {
     background var(--motion-surface) var(--motion-ease),
     border-color var(--motion-surface) var(--motion-ease),
     box-shadow var(--motion-surface) var(--motion-ease),
-    transform var(--motion-surface) var(--motion-ease);
+    transform var(--motion-surface) var(--motion-ease),
+    opacity var(--motion-feedback) var(--motion-ease);
 }
 .app .application-tile:hover:not(:disabled) {
   background: var(--studio-card-glass-hover);
   border-color: var(--studio-border-strong);
-  box-shadow: var(--studio-glass-specular-edge);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
+  transform: translateY(-1px);
 }
-:root[data-app-motion="reduce"] .application-tile:hover {
+.app .application-tile:active:not(:disabled) {
+  transform: translateY(0) scale(0.992);
+}
+.app .application-tile[data-selected="true"] {
+  background: color-mix(in oklab, var(--studio-accent-soft) 55%, var(--studio-card-glass));
+  border-color: color-mix(in oklab, var(--studio-accent) 48%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--studio-accent) 18%, transparent),
+    var(--studio-glass-specular-edge);
+}
+.app .application-tile[data-draggable="true"] {
+  cursor: grab;
+}
+.app .application-tile-wrap[data-drag-source="true"] .application-tile {
+  opacity: 0.44;
+  border-style: dashed;
+  border-color: var(--studio-accent);
+  transform: scale(0.98);
+}
+:root[data-app-motion="reduce"] .app .application-tile:hover,
+:root[data-app-motion="reduce"] .app .application-tile:active,
+:root[data-app-motion="reduce"] .app .application-tile-wrap[data-drag-source="true"] .application-tile {
   transform: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .application-tile:hover {
+  .app .application-tile:hover,
+  .app .application-tile:active,
+  .app .application-tile-wrap[data-drag-source="true"] .application-tile {
     transform: none;
   }
 }
 .application-tile:focus-visible {
   outline: 2px solid var(--studio-accent);
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 .application-icon {
   display: grid;
@@ -2013,14 +2038,25 @@ h3 {
   white-space: normal;
 }
 .application-tile strong {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
   font-size: 14px;
-  font-weight: 550;
+  font-weight: 560;
+  line-height: 1.35;
+  color: var(--studio-ink);
 }
 .application-tile small {
-  font-size: var(--text-sm);
-  line-height: 1.5;
-  max-width: 160px;
+  font-size: 12px;
+  line-height: 1.45;
+  max-width: 100%;
   color: var(--studio-muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 .application-pane[hidden] {
   display: none;
@@ -2130,7 +2166,7 @@ h3 {
 }
 @media (max-width: 800px) {
 .application-launcher {
-    padding: 30px 22px;
+    padding: 16px 18px 36px;
   }
 .application-strip {
     padding-inline: 12px;
@@ -2139,9 +2175,10 @@ h3 {
 @media (max-width: 450px) {
 .application-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
 .application-launcher {
-    padding-inline: 14px;
+    padding: 14px 14px 32px;
   }
 }
 
@@ -7293,32 +7330,84 @@ summary:focus-visible {
   background: var(--studio-popup-solid);
 }
 .workspace-section + .workspace-section {
-  margin-top: 24px;
-}
-.workspace-section-heading .collection-search {
-  margin-inline-start: auto;
-  flex: 0 1 180px;
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 1px solid var(--studio-hairline);
 }
 .workspace-section-heading {
   display: flex;
   align-items: center;
-  gap: 12px;
+  justify-content: space-between;
+  gap: 10px 12px;
   flex-wrap: wrap;
-  margin-bottom: 8px;
+  margin-bottom: 12px;
+  min-height: 32px;
+}
+.workspace-section-title-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
 }
 .workspace-section-heading h2 {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
+  color: var(--studio-ink);
+}
+.workspace-section-count {
+  color: var(--studio-muted);
+  font-size: 12px;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+}
+.workspace-section-actions {
+  margin-inline-start: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.workspace-section-actions > .collection-search {
+  flex: 0 1 220px;
+  min-width: 150px;
+}
+@media (max-width: 640px) {
+  .workspace-section-actions {
+    width: 100%;
+    margin-inline-start: 0;
+  }
+  .workspace-section-actions > .collection-search {
+    flex: 1 1 0;
+    min-width: 0;
+  }
 }
 .workspace-section-heading > span,
 .workspace-recent-empty {
-  color: var(--muted);
+  color: var(--studio-muted);
   font-size: 12px;
 }
 .workspace-recent-empty {
   margin: 0;
-  padding-block: 12px;
+  padding: 14px 16px;
+  border-radius: var(--radius-card);
+  border: 1px dashed var(--studio-border);
+  background: color-mix(in srgb, var(--studio-surface-subtle) 55%, transparent);
+}
+.workspace-search-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--radius-card);
+  border: 1px dashed var(--studio-border);
+  background: color-mix(in srgb, var(--studio-surface-subtle) 55%, transparent);
+}
+.workspace-search-empty .workspace-recent-empty {
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 .app .workspace-recent .workspace-recent-text {
   text-align: left;
@@ -7326,7 +7415,7 @@ summary:focus-visible {
 .workspace-recent {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
-  gap: 4px 12px;
+  gap: 10px 12px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -7337,7 +7426,7 @@ summary:focus-visible {
 .app .workspace-recent button {
   justify-content: start;
   width: 100%;
-  min-height: 56px;
+  min-height: 58px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -7369,15 +7458,25 @@ summary:focus-visible {
 }
 .workspace-recent button > svg {
   flex-shrink: 0;
-  color: var(--muted);
+  box-sizing: content-box;
+  width: 16px;
+  height: 16px;
+  padding: 7px;
+  border-radius: 8px;
+  background: var(--studio-surface-subtle);
+  border: 1px solid var(--studio-hairline);
+  color: var(--studio-ink-secondary);
 }
 .workspace-recent-text {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 .workspace-recent-title {
+  font-size: 13px;
+  font-weight: 520;
+  color: var(--studio-ink);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -12099,16 +12198,16 @@ summary:focus-visible {
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: var(--soft);
+  background: transparent;
   color: var(--muted);
 }
 .execution-activity-icon[data-status="running"],
 .execution-activity-icon[data-status="input"] {
-  background: color-mix(in srgb, var(--accent) 10%, var(--paper));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent-strong);
 }
 .execution-activity-icon[data-status="approval"] {
-  background: color-mix(in srgb, var(--approval-ink) 12%, var(--paper));
+  background: color-mix(in srgb, var(--approval-ink) 14%, transparent);
   color: var(--approval-ink);
 }
 .execution-activity-body > .execution-activity-summary[data-status="input"] {
@@ -12120,15 +12219,12 @@ summary:focus-visible {
   font-weight: 500;
 }
 .execution-activity-icon[data-status="ended"] {
+  background: transparent;
   color: var(--success-ink);
 }
 .execution-activity-icon[data-status="failed"] {
   color: var(--studio-danger);
-  background: color-mix(
-    in srgb,
-    var(--studio-danger) 10%,
-    var(--paper)
-  );
+  background: color-mix(in srgb, var(--studio-danger) 12%, transparent);
 }
 .execution-activity-body {
   display: grid;
@@ -16015,6 +16111,36 @@ button.needs-input::before,
   position: relative;
   min-width: 0;
 }
+.app .application-tile-pin-badges {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+.app .application-tile-pin-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--studio-surface-subtle) 85%, transparent);
+  border: 1px solid var(--studio-hairline);
+  color: var(--studio-muted);
+  transition:
+    color var(--motion-feedback) ease,
+    border-color var(--motion-feedback) ease,
+    background-color var(--motion-feedback) ease;
+}
+.app .application-tile-wrap:hover .application-tile-pin-badge {
+  color: var(--studio-accent);
+  border-color: color-mix(in oklab, var(--studio-accent) 28%, transparent);
+  background: color-mix(in oklab, var(--studio-accent-soft) 72%, transparent);
+}
 .app .application-tile-menu {
   position: absolute;
   top: 8px;
@@ -16026,13 +16152,24 @@ button.needs-input::before,
   min-width: 28px;
   height: 28px;
   min-height: 28px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  color: var(--studio-muted);
   opacity: 0;
-  transition: opacity var(--motion-feedback) ease;
+  transition:
+    opacity var(--motion-feedback) ease,
+    background-color var(--motion-feedback) ease,
+    border-color var(--motion-feedback) ease,
+    color var(--motion-feedback) ease;
 }
 .app .application-tile-wrap:hover .application-tile-menu-trigger,
 .app .application-tile-wrap:focus-within .application-tile-menu-trigger,
 .app .application-tile-menu-trigger[aria-expanded="true"] {
   opacity: 1;
+  background: var(--studio-control-glass);
+  border-color: var(--studio-border);
+  color: var(--studio-ink);
+  box-shadow: var(--studio-elevation-small);
 }
 .app .composer-options .application-dock-manage {
   margin-top: 12px;
