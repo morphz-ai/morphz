@@ -78,6 +78,7 @@ export function CodeWorkspacePane({
     text: string;
   } | null>(null);
   const [confirmRevertFile, setConfirmRevertFile] = useState(false);
+  const [confirmRevertHunkIdx, setConfirmRevertHunkIdx] = useState<number | null>(null);
   const [revertingAction, setRevertingAction] = useState(false);
   const [annotationDraftOpen, setAnnotationDraftOpen] = useState(false);
   const [annotationComment, setAnnotationComment] = useState("");
@@ -96,6 +97,7 @@ export function CodeWorkspacePane({
     setSaveError("");
     setLineSelection(null);
     setConfirmRevertFile(false);
+    setConfirmRevertHunkIdx(null);
     setAnnotationDraftOpen(false);
     setAnnotationComment("");
 
@@ -224,7 +226,7 @@ export function CodeWorkspacePane({
         source: {
           kind: "surface",
           projectId: controller.projectId,
-          title: `代码审阅批注（${controller.reviewAnnotations.length} 处）`,
+          title: `代码批注 · ${controller.reviewAnnotations.length} 处`,
         },
         text: compiled,
         comment: "",
@@ -251,9 +253,14 @@ export function CodeWorkspacePane({
 
   async function handleRevertHunk(hunkIndex: number) {
     if (!target) return;
+    if (confirmRevertHunkIdx !== hunkIndex) {
+      setConfirmRevertHunkIdx(hunkIndex);
+      return;
+    }
     setRevertingAction(true);
     try {
       await controller.revertHunk(target.path, hunkIndex);
+      setConfirmRevertHunkIdx(null);
     } finally {
       setRevertingAction(false);
     }
@@ -426,15 +433,28 @@ export function CodeWorkspacePane({
                 <span>已审阅</span>
               </label>
               {target.diffMode === "uncommitted" && controller.capability.revertFile && (
-                <Button
-                  variant={confirmRevertFile ? "destructive" : "ghost"}
-                  size="xs"
-                  type="button"
-                  disabled={revertingAction}
-                  onClick={() => void handleRevertFile()}
-                >
-                  <span>{confirmRevertFile ? "确认还原" : "还原文件"}</span>
-                </Button>
+                <>
+                  <Button
+                    variant={confirmRevertFile ? "destructive" : "ghost"}
+                    size="xs"
+                    type="button"
+                    disabled={revertingAction}
+                    onClick={() => void handleRevertFile()}
+                  >
+                    <span>{confirmRevertFile ? "确认还原" : "还原文件"}</span>
+                  </Button>
+                  {confirmRevertFile && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      type="button"
+                      disabled={revertingAction}
+                      onClick={() => setConfirmRevertFile(false)}
+                    >
+                      取消
+                    </Button>
+                  )}
+                </>
               )}
               <Button
                 variant="ghost"
@@ -552,15 +572,28 @@ export function CodeWorkspacePane({
                         <span>已阅</span>
                       </label>
                       {target.diffMode === "uncommitted" && controller.capability.revertHunk && (
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          type="button"
-                          disabled={revertingAction}
-                          onClick={() => void handleRevertHunk(hunkIdx)}
-                        >
-                          撤销此块
-                        </Button>
+                        <>
+                          <Button
+                            variant={confirmRevertHunkIdx === hunkIdx ? "destructive" : "ghost"}
+                            size="xs"
+                            type="button"
+                            disabled={revertingAction}
+                            onClick={() => void handleRevertHunk(hunkIdx)}
+                          >
+                            {confirmRevertHunkIdx === hunkIdx ? "确认撤销" : "撤销此块"}
+                          </Button>
+                          {confirmRevertHunkIdx === hunkIdx && (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              type="button"
+                              disabled={revertingAction}
+                              onClick={() => setConfirmRevertHunkIdx(null)}
+                            >
+                              取消
+                            </Button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -694,7 +727,7 @@ export function CodeWorkspacePane({
           ) : (
             <div className="code-file-preview">
               {fileData.truncated && (
-                <p className="code-pane-warning">文件内容已按预算分段读取。</p>
+                <p className="code-pane-warning">文件较大，仅展示部分内容。</p>
               )}
               {(fileData.content ?? "").split("\n").map((lineText: string, idx: number) => {
                 const lineNum = fileData.startLine + idx;
@@ -736,7 +769,7 @@ export function CodeWorkspacePane({
         )}
 
         {annotationDraftOpen && lineSelection && (
-          <div className="code-review-annotation-box" role="region" aria-label="添加行锚定审阅批注">
+          <div className="code-review-annotation-box" role="region" aria-label="添加代码批注">
             <span className="text-[12px] font-mono">
               {target.path}:L{lineSelection.start}
               {lineSelection.end !== lineSelection.start ? `-${lineSelection.end}` : ""}
@@ -746,11 +779,11 @@ export function CodeWorkspacePane({
               value={annotationComment}
               onChange={(e) => setAnnotationComment(e.target.value)}
               rows={2}
-              placeholder="输入对这几行代码的修改意见或批注…"
+              placeholder="写下修改建议…"
             />
             <div className="code-workspace-pane-actions">
               <Button variant="primary" size="xs" type="button" onClick={saveLineAnnotation}>
-                保存批注
+                添加
               </Button>
               <Button
                 variant="ghost"
@@ -765,7 +798,7 @@ export function CodeWorkspacePane({
         )}
 
         {controller.reviewAnnotations.length > 0 && (
-          <div className="code-review-drawer" role="region" aria-label="待发送审阅批注">
+          <div className="code-review-drawer" role="region" aria-label="待发送批注">
             <div className="code-review-drawer-header">
               <Button
                 variant="ghost"
@@ -773,7 +806,7 @@ export function CodeWorkspacePane({
                 type="button"
                 onClick={() => setDrawerExpanded((v) => !v)}
               >
-                <span>待发送审阅批注 ({controller.reviewAnnotations.length})</span>
+                <span>待发送批注 · {controller.reviewAnnotations.length}</span>
               </Button>
               {textQuotes && (
                 <Button
@@ -782,7 +815,7 @@ export function CodeWorkspacePane({
                   type="button"
                   onClick={(e) => sendAllAnnotationsToComposer(e.currentTarget)}
                 >
-                  打包发送到对话
+                  发送到对话
                 </Button>
               )}
             </div>

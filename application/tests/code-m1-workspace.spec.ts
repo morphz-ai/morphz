@@ -315,8 +315,8 @@ test("Code M1 左栏目录、右栏工作区单槽、分屏 Diff/轻编辑与隐
     const codeView = page.locator(".code-view");
     await expect(codeView).toBeVisible();
 
-    // Topbar shows Coding Harness badge & 审阅 button
-    await expect(page.getByText("Coding Harness")).toBeVisible();
+    // Topbar shows 编码模式 badge & 审阅 button
+    await expect(page.getByText("编码模式")).toBeVisible();
     await page.getByRole("button", { name: /审阅/ }).first().click();
 
     // Right inspector shows Code 单槽 ("工作区") with 变更 and 文件 tabs

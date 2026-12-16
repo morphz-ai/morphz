@@ -1,11 +1,12 @@
 import { memo, useMemo } from "react";
 import { z } from "zod";
 import { ArrowUpRight, Blocks } from "lucide-react";
-import { Button } from "./ui/index.js";
+import { Badge, Button } from "./ui/index.js";
 
 const MAX_INLINE_BLOCKS = 8;
 const MAX_BLOCK_BYTES = 16 * 1024;
 const INLINE_BLOCK_FENCE = /```morphz-app-block\s*\n([\s\S]*?)\n```/g;
+const UTF8_ENCODER = new TextEncoder();
 
 const appInlineBlockFieldSchema = z
   .object({
@@ -34,6 +35,19 @@ export const appInlineBlockSchema = z
 
 export type AppInlineBlock = z.infer<typeof appInlineBlockSchema>;
 
+function parseSingleBlock(rawBody: string | undefined): AppInlineBlock | null {
+  const trimmed = rawBody?.trim();
+  if (!trimmed || UTF8_ENCODER.encode(trimmed).byteLength > MAX_BLOCK_BYTES) {
+    return null;
+  }
+  try {
+    const validated = appInlineBlockSchema.safeParse(JSON.parse(trimmed));
+    return validated.success ? validated.data : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Parse bounded, declarative `morphz-app-block` JSON fences without executing any code. */
 export function parseAppInlineBlocks(text: string): AppInlineBlock[] {
   if (!text || !text.includes("```morphz-app-block")) return [];
@@ -42,19 +56,23 @@ export function parseAppInlineBlocks(text: string): AppInlineBlock[] {
   let match: RegExpExecArray | null;
   while ((match = INLINE_BLOCK_FENCE.exec(text)) !== null) {
     if (blocks.length >= MAX_INLINE_BLOCKS) break;
-    const raw = match[1]?.trim();
-    if (!raw || Buffer.byteLength(raw, "utf8") > MAX_BLOCK_BYTES) continue;
-    try {
-      const parsed = JSON.parse(raw);
-      const validated = appInlineBlockSchema.safeParse(parsed);
-      if (validated.success) {
-        blocks.push(validated.data);
-      }
-    } catch {
-      // Ignore malformed inline blocks cleanly.
-    }
+    const block = parseSingleBlock(match[1]);
+    if (block) blocks.push(block);
   }
   return blocks;
+}
+
+/** Remove validated `morphz-app-block` fences from Markdown so cards do not duplicate raw JSON. */
+export function stripAppInlineBlocks(text: string): string {
+  if (!text || !text.includes("```morphz-app-block")) return text;
+  let count = 0;
+  const stripped = text.replace(INLINE_BLOCK_FENCE, (full, body: string) => {
+    if (count >= MAX_INLINE_BLOCKS) return full;
+    if (!parseSingleBlock(body)) return full;
+    count += 1;
+    return "";
+  });
+  return stripped.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 export const AppInlineBlocks = memo(function AppInlineBlocks({
@@ -73,7 +91,7 @@ export const AppInlineBlocks = memo(function AppInlineBlocks({
   if (blocks.length === 0) return null;
 
   return (
-    <div className="app-inline-blocks" aria-label="应用内嵌卡片">
+    <div className="app-inline-blocks" aria-label="应用卡片">
       {blocks.map((block, index) => (
         <section
           key={`${block.appId}-${index}`}
@@ -85,9 +103,7 @@ export const AppInlineBlocks = memo(function AppInlineBlocks({
               <Blocks size={14} aria-hidden="true" />
               <strong>{block.title}</strong>
             </span>
-            <span className="app-inline-block-meta">
-              {block.badge ?? block.appId}
-            </span>
+            {block.badge && <Badge variant="default">{block.badge}</Badge>}
           </header>
           {block.summary && (
             <p className="app-inline-block-summary">{block.summary}</p>
@@ -109,7 +125,7 @@ export const AppInlineBlocks = memo(function AppInlineBlocks({
                 size="sm"
                 onClick={() => onOpenObject(block.action!.objectId!)}
               >
-                {block.action.label}
+                <span>{block.action.label}</span>
                 <ArrowUpRight size={13} aria-hidden="true" />
               </Button>
             </div>

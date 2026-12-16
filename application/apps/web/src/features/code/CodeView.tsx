@@ -383,6 +383,11 @@ export function CodeView({
   const [undoingRewind, setUndoingRewind] = useState(false);
   const [selectedVerifyIdx, setSelectedVerifyIdx] = useState(0);
   const [verifyOutputOpen, setVerifyOutputOpen] = useState(false);
+
+  useEffect(() => {
+    setSelectedVerifyIdx(0);
+    setVerifyOutputOpen(false);
+  }, [workspace?.selectedGrant?.grantId]);
   const [rewindModal, setRewindModal] = useState<{
     checkpoint: CodeTurnCheckpoint;
     mode: CodeRewindMode;
@@ -676,8 +681,10 @@ export function CodeView({
                     onClick={() => setVerifyOutputOpen((v) => !v)}
                   >
                     <span>
-                      {workspace.lastVerifyResult.ok ? "通过" : "失败"}{" "}
-                      {workspace.lastVerifyResult.durationMs}ms
+                      {workspace.lastVerifyResult.ok ? "通过" : "未通过"}{" "}
+                      {workspace.lastVerifyResult.durationMs >= 1000
+                        ? `${(workspace.lastVerifyResult.durationMs / 1000).toFixed(1)}s`
+                        : `${workspace.lastVerifyResult.durationMs}ms`}
                     </span>
                   </Button>
                 )}
@@ -690,7 +697,7 @@ export function CodeView({
                 size="xs"
                 type="button"
                 aria-pressed={workspace.codingOnlyFilter}
-                title="切换是否仅显示编码相关对话轮次"
+                title="仅显示编码记录"
                 onClick={workspace.toggleCodingOnlyFilter}
               >
                 <span>仅编码</span>
@@ -704,7 +711,7 @@ export function CodeView({
                 type="button"
                 title={
                   workspace?.selectedGrant
-                    ? `在终端打开 (${workspace.selectedGrant.path})`
+                    ? `在终端打开 ${workspace.selectedGrant.name}`
                     : "打开终端"
                 }
                 onClick={onOpenTerminal}
@@ -718,10 +725,10 @@ export function CodeView({
               <Badge
                 variant="success"
                 className="code-harness-badge"
-                title={`已绑定 ${codeApplication.harness?.id}@${codeApplication.harness?.version}`}
+                title="已启用编码规范"
               >
                 <ShieldCheck size={12} aria-hidden="true" />
-                <span>Coding Harness</span>
+                <span>编码模式</span>
               </Badge>
             )}
           </div>,
@@ -766,7 +773,9 @@ export function CodeView({
         <div className="code-verify-output" role="region" aria-label="验证输出">
           <div>
             <strong>{workspace.lastVerifyResult.command}</strong> ·{" "}
-            {workspace.lastVerifyResult.ok ? "通过" : `失败 (退出码 ${workspace.lastVerifyResult.exitCode ?? 1})`}
+            {workspace.lastVerifyResult.ok
+              ? "通过"
+              : `未通过 · 退出码 ${workspace.lastVerifyResult.exitCode ?? 1}`}
           </div>
           <pre className="m-0 whitespace-pre-wrap">{workspace.lastVerifyResult.outputTail}</pre>
         </div>
@@ -780,7 +789,13 @@ export function CodeView({
               variant="ghost"
               size="xs"
               type="button"
-              onClick={() => window.open(url, "_blank", "noopener,noreferrer")}
+              onClick={() => {
+                if (window.morphzDesktop?.openExternal) {
+                  void window.morphzDesktop.openExternal(url);
+                } else {
+                  window.open(url, "_blank", "noopener,noreferrer");
+                }
+              }}
             >
               <ExternalLink size={12} aria-hidden="true" />
               <span>预览 {url}</span>

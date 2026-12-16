@@ -52,7 +52,14 @@ import {
   readerApplication,
   scriptStudioApplication,
   writingApplication,
+  applicationManifestSchema,
 } from "../../../packages/core/src/applications.js";
+import {
+  cognitiveAppFormat,
+  parseCognitiveAppDefinition,
+  parseCognitiveAppManifestV1,
+} from "../../cognitive-app-sdk/src/protocol.js";
+import { OAuthSessionManager } from "./cognitive-app-oauth-session.js";
 import {
   DomainError,
   commandSchema,
@@ -906,6 +913,7 @@ export class Application {
   readonly speechStreams: SpeechStreams;
   readonly workspaceCodeService = new WorkspaceCodeService();
   readonly codeCheckpoints: CodeCheckpointStore;
+  readonly oauthSessions = new OAuthSessionManager();
   private composerPreferenceObservers = new Map<string, Set<() => void>>();
   observeComposerPreferences(principal: string, observer: () => void) {
     const existing = this.composerPreferenceObservers.get(principal);
@@ -1040,6 +1048,51 @@ const cognitiveAppSdkTransportConfigSetArgsSchema = z
     ]),
     endpointRef: z.string().min(1).max(2048).nullable().optional(),
     commandJson: z.string().min(1).max(16_384).nullable().optional(),
+  })
+  .strict();
+const cognitiveAppSdkPackageInstallArgsSchema = z
+  .object({
+    format: z.literal("morphz-cognitive-app-package/v1"),
+    appId: z.string().min(1).max(200),
+    version: z.string().min(1).max(100),
+    trustTier: z.enum(["air-gapped", "connected"]).optional(),
+    manifestSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    manifest: z.unknown(),
+    assets: z
+      .array(
+        z
+          .object({
+            path: z.string().min(1).max(300),
+            mimeType: z.string().min(1).max(120),
+            byteLength: z.number().int().min(1).max(8_000_000),
+            sha256: z.string().regex(/^[a-f0-9]{64}$/),
+            contentBase64: z.string().min(1).max(12_000_000),
+          })
+          .strict(),
+      )
+      .max(64),
+  })
+  .strict();
+const cognitiveAppSdkOAuthStartArgsSchema = z
+  .object({
+    appId: z.string().min(1).max(200),
+    authorizeEndpoint: z.string().min(1).max(2048),
+    tokenEndpoint: z.string().min(1).max(2048),
+    clientId: z.string().min(1).max(300),
+    scope: z.string().max(500).optional(),
+    allowLoopbackHttp: z.boolean().optional(),
+  })
+  .strict();
+const cognitiveAppSdkOAuthCompleteArgsSchema = z
+  .object({
+    appId: z.string().min(1).max(200),
+    sessionId: z.string().min(1).max(200),
+    callbackInput: z.string().max(4096).optional(),
+  })
+  .strict();
+const cognitiveAppSdkOAuthStatusArgsSchema = z
+  .object({
+    appId: z.string().min(1).max(200),
   })
   .strict();
 
@@ -4774,6 +4827,221 @@ export class ApplicationSession {
       platform.setCognitiveAppTransportConfig(actor, req),
     );
   }
+  async cognitiveAppSdkPackageInstall(raw: unknown) {
+    const req = cognitiveAppSdkPackageInstallArgsSchema.parse(raw);
+    const parsedManifest = parseCognitiveAppManifestV1(req.manifest);
+    if (
+      parsedManifest.id !== req.appId ||
+      parsedManifest.version !== req.version ||
+      parsedManifest.id.startsWith("morphz.")
+    ) {
+      throw new DomainError("invalid", "应用包标识或版本与清单不一致。");
+    }
+    let totalBytes = 0;
+    const verifiedAssets: {
+      path: string;
+      mimeType: string;
+      byteLength: number;
+      sha256: string;
+      buffer: Buffer;
+    }[] = [];
+    for (const asset of req.assets) {
+      const buf = Buffer.from(asset.contentBase64, "base64");
+      totalBytes += buf.byteLength;
+      if (totalBytes > 8 * 1024 * 1024) {
+        throw new DomainError("invalid", "应用包总体积超过 8 MB 限制。");
+      }
+      const actualSha = createHash("sha256").update(buf).digest("hex");
+      if (buf.byteLength !== asset.byteLength || actualSha !== asset.sha256) {
+        throw new DomainError("invalid", `资源校验失败：${asset.path}`);
+      }
+      verifiedAssets.push({
+        path: asset.path,
+        mimeType: asset.mimeType,
+        byteLength: buf.byteLength,
+        sha256: actualSha,
+        buffer: buf,
+      });
+    }
+    const entryPath = parsedManifest.ui?.entry ?? "ui/index.html";
+    const entryAsset =
+      verifiedAssets.find((a) => a.path === entryPath) ??
+      verifiedAssets.find((a) => a.mimeType.startsWith("text/html"));
+
+    return this.withPlatformPrivateStore(async (platform, actor) => {
+      let registeredInUiPackages = false;
+      const cognitiveDomain = this.options.cognitiveApps;
+      if (cognitiveDomain && entryAsset) {
+        try {
+          const legacyCandidate = parseCognitiveAppDefinition({
+            format: cognitiveAppFormat,
+            protocol: parsedManifest.protocol,
+            id: parsedManifest.id,
+            version: parsedManifest.version,
+            title: parsedManifest.title,
+            description: parsedManifest.description,
+            icon: parsedManifest.icon,
+            ...(parsedManifest.iconImage
+              ? { iconImage: parsedManifest.iconImage }
+              : {}),
+            harness: parsedManifest.harness,
+            ui: parsedManifest.ui
+              ? {
+                  packageVersion: parsedManifest.ui.packageVersion,
+                  sha256: entryAsset.sha256,
+                }
+              : null,
+            operations: parsedManifest.operations.map((op) => ({
+              id: op.id,
+              title: op.title,
+              description: op.description,
+              effect: op.effect,
+              scope: op.scope === "workspace" ? "project" : op.scope,
+              inputSchema: op.inputSchema,
+              outputSchema: op.outputSchema,
+              ...(op.compose ? { compose: op.compose } : {}),
+            })),
+          });
+          const sandboxManifest = applicationManifestSchema.parse({
+            format: "morphz-app/v1",
+            id: parsedManifest.id,
+            version: parsedManifest.version,
+            title: parsedManifest.title,
+            description: parsedManifest.description,
+            icon: parsedManifest.icon,
+            ...(parsedManifest.iconImage
+              ? { iconImage: parsedManifest.iconImage }
+              : {}),
+            permissions: [],
+            harness: parsedManifest.harness,
+            ui: {
+              type: "sandbox",
+              html: entryAsset.buffer.toString("utf8"),
+            },
+          });
+          await cognitiveDomain.service.install(actor, {
+            definition: legacyCandidate,
+            manifest: sandboxManifest,
+            commandId: randomUUID(),
+          });
+          registeredInUiPackages = true;
+        } catch {
+          // Extended v1.1 manifests remain recorded in SDK private package store + trust policies.
+        }
+      }
+
+      if (registeredInUiPackages) {
+        const now = new Date().toISOString();
+        for (const asset of verifiedAssets) {
+          await platform.putUiPackageAsset(actor, {
+            appId: parsedManifest.id,
+            packageVersion: parsedManifest.version,
+            assetPath: asset.path,
+            contentType: asset.mimeType,
+            storeId: "package-bundle",
+            artifactId: `pkg_${asset.sha256.slice(0, 32)}`,
+            artifactRevision: 1,
+            sha256: asset.sha256,
+            byteLength: asset.byteLength,
+            createdAt: now,
+          });
+        }
+      }
+
+      await platform.setAppPrivateStoreEntry(actor, {
+        appId: parsedManifest.id,
+        scopeKey: "__host_package__",
+        storeKey: "installed",
+        valueJson: JSON.stringify({
+          appId: parsedManifest.id,
+          version: parsedManifest.version,
+          title: parsedManifest.title,
+          trustTier: parsedManifest.trustTier,
+          assetCount: verifiedAssets.length,
+          installedAt: new Date().toISOString(),
+        }),
+      });
+
+      const policy = await platform.setCognitiveAppTrustPolicy(actor, {
+        appId: parsedManifest.id,
+        trustTier: parsedManifest.trustTier,
+        conversationReadTier: "none",
+        allowMemoryRead: false,
+      });
+
+      return {
+        appId: parsedManifest.id,
+        version: parsedManifest.version,
+        title: parsedManifest.title,
+        trustTier: policy.trustTier,
+        assetCount: verifiedAssets.length,
+        registeredInCatalog: registeredInUiPackages,
+      };
+    });
+  }
+  async cognitiveAppSdkOAuthStart(raw: unknown) {
+    const req = cognitiveAppSdkOAuthStartArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore(async (_platform, actor) => {
+      const ownerKey = createHash("sha256")
+        .update(actor.credential, "utf8")
+        .digest("hex");
+      return this.application.oauthSessions.start({
+        ...req,
+        ownerKey,
+      });
+    });
+  }
+  async cognitiveAppSdkOAuthComplete(raw: unknown) {
+    const req = cognitiveAppSdkOAuthCompleteArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore(async (platform, actor) => {
+      const ownerKey = createHash("sha256")
+        .update(actor.credential, "utf8")
+        .digest("hex");
+      const { summary } = await this.application.oauthSessions.complete({
+        appId: req.appId,
+        sessionId: req.sessionId,
+        ownerKey,
+        callbackInput: req.callbackInput,
+      });
+      await platform.setAppPrivateStoreEntry(actor, {
+        appId: req.appId,
+        scopeKey: "__host_oauth__",
+        storeKey: "connection",
+        valueJson: JSON.stringify(summary),
+      });
+      return summary;
+    });
+  }
+  async cognitiveAppSdkOAuthStatus(raw: unknown) {
+    const req = cognitiveAppSdkOAuthStatusArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore(async (platform, actor) => {
+      const entry = await platform.getAppPrivateStoreEntry(actor, {
+        appId: req.appId,
+        scopeKey: "__host_oauth__",
+        storeKey: "connection",
+      });
+      if (!entry) return { connected: false as const };
+      try {
+        const parsed = JSON.parse(entry.valueJson) as {
+          clientId?: string;
+          tokenType?: string;
+          scope?: string | null;
+          expiresIn?: number | null;
+          connectedAt?: string;
+        };
+        return {
+          connected: true as const,
+          clientId: parsed.clientId ?? "",
+          tokenType: parsed.tokenType ?? "Bearer",
+          scope: parsed.scope ?? null,
+          expiresIn: parsed.expiresIn ?? null,
+          connectedAt: parsed.connectedAt ?? entry.updatedAt,
+        };
+      } catch {
+        return { connected: false as const };
+      }
+    });
+  }
   private async resolveWorkspaceCodeGrant(request: {
     projectId: string;
     conversationId?: string;
@@ -8110,6 +8378,14 @@ export function invokeApplication(
       return session.cognitiveAppSdkTransportConfigGet(params);
     case "cognitive-app-sdk.transport-config.set":
       return session.cognitiveAppSdkTransportConfigSet(params);
+    case "cognitive-app-sdk.package.install":
+      return session.cognitiveAppSdkPackageInstall(params);
+    case "cognitive-app-sdk.oauth.start":
+      return session.cognitiveAppSdkOAuthStart(params);
+    case "cognitive-app-sdk.oauth.complete":
+      return session.cognitiveAppSdkOAuthComplete(params);
+    case "cognitive-app-sdk.oauth.status":
+      return session.cognitiveAppSdkOAuthStatus(params);
     case "models":
       return session.models();
     case "model-settings.read":

@@ -11,7 +11,10 @@ import {
 import { createPortal } from "react-dom";
 import { observeSupplementAttention } from "./supplement-attention.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
-import { AppInlineBlocks } from "./components/AppInlineBlocks.js";
+import {
+  AppInlineBlocks,
+  stripAppInlineBlocks,
+} from "./components/AppInlineBlocks.js";
 import { isMachineDirectory } from "../../../packages/core/src/execution-files.js";
 import { BrowserInputFile } from "./BrowserInputFile.js";
 import { MessageFileLabel } from "./MessageFileLabel.js";
@@ -1678,7 +1681,9 @@ export function Conversation({
                                 !!(streamConnected && reply?.streaming)
                               }
                             >
-                              {reply!.text}
+                              {streamConnected && reply?.streaming
+                                ? reply!.text
+                                : stripAppInlineBlocks(reply!.text)}
                             </SafeMarkdown>
                             <AppInlineBlocks
                               text={reply!.text}

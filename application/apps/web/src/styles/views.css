@@ -25610,11 +25610,6 @@ button.needs-input::before,
   color: var(--ink);
 }
 
-.app-inline-block-meta {
-  font-size: 11px;
-  color: var(--studio-ink-secondary);
-}
-
 .app-inline-block-summary {
   margin: 0;
   font-size: 13px;
@@ -25652,42 +25647,10 @@ button.needs-input::before,
   padding-top: 4px;
 }
 
-.trust-tier-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  border: 1px solid var(--studio-border);
-  background: var(--studio-surface-raised);
-  color: var(--ink);
-}
-
-.trust-tier-badge[data-tier="air-gapped"] {
-  color: var(--accent);
-}
-
 .trust-tier-controls {
   margin-top: 10px;
   display: grid;
-  gap: 8px;
-}
-
-.trust-tier-field {
-  display: grid;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--studio-ink-secondary);
-}
-
-.trust-tier-field select {
-  padding: 6px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--studio-border);
-  background: var(--studio-surface-raised);
-  color: var(--ink);
-  font-size: 13px;
+  gap: 10px;
 }
 
 .trust-tier-checkbox {
@@ -25696,6 +25659,7 @@ button.needs-input::before,
   gap: 8px;
   font-size: 13px;
   color: var(--ink);
+  cursor: pointer;
 }
 
 .trust-tier-actions {

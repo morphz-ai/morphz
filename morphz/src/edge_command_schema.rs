@@ -29,7 +29,7 @@ pub fn edge_shared_global_args(locale: Locale) -> Vec<Arg> {
 }
 
 pub fn edge_execution_subcommands(locale: Locale) -> Vec<Command> {
-    vec![
+    let mut commands = vec![
         Command::new("bootstrap")
             .about(locale.text(
                 "Pair and prepare this computer for user-level background service installation",
@@ -399,11 +399,47 @@ pub fn edge_execution_subcommands(locale: Locale) -> Vec<Command> {
                     .action(ArgAction::SetTrue)
                     .help(locale.text("Print JSON output", "输出 JSON")),
             ),
-    ]
+    ];
+    #[cfg(target_os = "macos")]
+    commands.push(
+        Command::new("browser")
+            .about(locale.text(
+                "Pair an installed Morphz extension on this Mac",
+                "配对此 Mac 上已安装的 Morphz 浏览器扩展",
+            ))
+            .subcommand_required(true)
+            .subcommand(Command::new("pair").about(locale.text(
+                "Install the per-user host and issue a ten-minute pairing code",
+                "安装本机浏览器宿主并生成十分钟配对码",
+            )))
+            .subcommand(Command::new("status").about(locale.text(
+                "Show the selected browser profile and connection state",
+                "显示当前选择的浏览器配置与连接状态",
+            )))
+            .subcommand(
+                Command::new("select")
+                    .about(locale.text("Select a paired profile", "选择已配对的浏览器配置"))
+                    .arg(
+                        Arg::new("id")
+                            .required(true)
+                            .help(locale.text("Profile ID", "配置 ID")),
+                    ),
+            )
+            .subcommand(
+                Command::new("forget")
+                    .about(locale.text("Revoke a browser profile", "取消已配对的浏览器配置"))
+                    .arg(
+                        Arg::new("id")
+                            .required(true)
+                            .help(locale.text("Profile ID", "配置 ID")),
+                    ),
+            ),
+    );
+    commands
 }
 
 pub fn standalone_edge_command() -> Command {
-    let cmd = Command::new("morphz-edge")
+    Command::new("morphz-edge")
         .about("Morphz execution-only Edge Node")
         .version(crate::build_info::VERSION)
         .help_expected(true)
@@ -446,30 +482,5 @@ pub fn standalone_edge_command() -> Command {
                 .help("Select output format"),
         )
         .args(edge_shared_global_args(Locale::English))
-        .subcommands(edge_execution_subcommands(Locale::English));
-    #[cfg(target_os = "macos")]
-    let cmd = cmd.subcommand(
-        Command::new("browser")
-            .about("Pair an installed Morphz extension on this Mac")
-            .subcommand_required(true)
-            .subcommand(
-                Command::new("pair")
-                    .about("Install the per-user host and issue a ten-minute pairing code"),
-            )
-            .subcommand(
-                Command::new("status")
-                    .about("Show the selected browser profile and connection state"),
-            )
-            .subcommand(
-                Command::new("select")
-                    .about("Select a paired profile")
-                    .arg(Arg::new("id").required(true).help("Profile ID")),
-            )
-            .subcommand(
-                Command::new("forget")
-                    .about("Revoke a browser profile")
-                    .arg(Arg::new("id").required(true).help("Profile ID")),
-            ),
-    );
-    cmd
+        .subcommands(edge_execution_subcommands(Locale::English))
 }

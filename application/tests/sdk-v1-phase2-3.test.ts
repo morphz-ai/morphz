@@ -10,6 +10,7 @@ import {
   exchangeOAuthCode,
   generatePkcePair,
 } from "../packages/application/src/cognitive-app-oauth.js";
+import { OAuthSessionManager } from "../packages/application/src/cognitive-app-oauth-session.js";
 import {
   packCognitiveAppDir,
   validateCognitiveAppDir,
@@ -19,11 +20,14 @@ import { CognitiveAppBindings } from "../packages/application/src/cognitive-app-
 import { createUnixSocketCognitiveAppServer } from "../packages/cognitive-app-sdk/src/server.js";
 import { canonicalJsonBytes } from "../packages/cognitive-app-sdk/src/domain-wire.js";
 import { applicationMethods } from "../packages/core/src/application-api.js";
-import { parseAppInlineBlocks } from "../apps/web/src/components/AppInlineBlocks.js";
+import {
+  parseAppInlineBlocks,
+  stripAppInlineBlocks,
+} from "../apps/web/src/components/AppInlineBlocks.js";
 import { describeTrustTier } from "../apps/web/src/features/applications/TrustTierBadge.js";
 import { createBuiltinAppHostContext } from "../apps/web/src/host/builtin-sdk-context.js";
 
-test("application-api registers all 7 cognitive-app-sdk v1 RPCs", () => {
+test("application-api registers all 11 cognitive-app-sdk v1 RPCs", () => {
   for (const method of [
     "cognitive-app-sdk.trust-policy.get",
     "cognitive-app-sdk.trust-policy.set",
@@ -32,6 +36,10 @@ test("application-api registers all 7 cognitive-app-sdk v1 RPCs", () => {
     "cognitive-app-sdk.async-jobs.cancel",
     "cognitive-app-sdk.transport-config.get",
     "cognitive-app-sdk.transport-config.set",
+    "cognitive-app-sdk.package.install",
+    "cognitive-app-sdk.oauth.start",
+    "cognitive-app-sdk.oauth.complete",
+    "cognitive-app-sdk.oauth.status",
   ] as const) {
     assert.ok(applicationMethods.includes(method), `Missing RPC: ${method}`);
   }
@@ -380,6 +388,74 @@ test("parseAppInlineBlocks safely extracts valid morphz-app-block fences and ski
   assert.equal(blocks.length, 1);
   assert.equal(blocks[0]?.title, "调研摘要");
   assert.equal(blocks[0]?.action?.objectId, "obj_123");
+
+  const stripped = stripAppInlineBlocks(markdown);
+  assert.ok(!stripped.includes("调研摘要"));
+  assert.ok(stripped.includes("普通正文。"));
+  assert.ok(stripped.includes("{ invalid json }"));
+});
+
+test("OAuthSessionManager handles loopback callback capture, PKCE code exchange, and single-use cleanup", async () => {
+  const mgr = new OAuthSessionManager();
+  try {
+    const started = await mgr.start({
+      appId: "example.notes",
+      ownerKey: "tenant_a:human_a",
+      authorizeEndpoint: "https://auth.example.com/authorize",
+      tokenEndpoint: "https://auth.example.com/token",
+      clientId: "client_1",
+      scope: "read:notes",
+    });
+    const authUrl = new URL(started.authorizeUrl);
+    const state = authUrl.searchParams.get("state");
+    assert.ok(state && started.redirectUri.startsWith("http://127.0.0.1:"));
+
+    // Simulate browser redirect to loopback callback
+    const cbRes = await fetch(
+      `${started.redirectUri}?code=cb_code_77&state=${encodeURIComponent(state)}`,
+    );
+    assert.equal(cbRes.status, 200);
+
+    // Wrong owner cannot complete the session
+    await assert.rejects(() =>
+      mgr.complete({
+        appId: "example.notes",
+        sessionId: started.sessionId,
+        ownerKey: "tenant_a:human_b",
+      }),
+    );
+
+    const completed = await mgr.complete({
+      appId: "example.notes",
+      sessionId: started.sessionId,
+      ownerKey: "tenant_a:human_a",
+      fetchFn: async (_url, init) => {
+        const body = new URLSearchParams(String(init?.body ?? ""));
+        assert.equal(body.get("code"), "cb_code_77");
+        return new Response(
+          JSON.stringify({
+            access_token: "oauth_access_999",
+            token_type: "Bearer",
+            expires_in: 7200,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    assert.equal(completed.summary.clientId, "client_1");
+    assert.equal(completed.token.accessToken, "oauth_access_999");
+
+    // Session cannot be replayed
+    await assert.rejects(() =>
+      mgr.complete({
+        appId: "example.notes",
+        sessionId: started.sessionId,
+        ownerKey: "tenant_a:human_a",
+      }),
+    );
+  } finally {
+    mgr.closeAll();
+  }
 });
 
 test("createBuiltinAppHostContext provides isolated privateStore and working invalidation bus", () => {
@@ -405,6 +481,6 @@ test("createBuiltinAppHostContext provides isolated privateStore and working inv
   assert.equal(seen, "command-committed");
   unsubscribe();
 
-  assert.equal(describeTrustTier("air-gapped").label, "完全离线隔离");
-  assert.equal(describeTrustTier("connected").label, "受控联网");
+  assert.equal(describeTrustTier("air-gapped").label, "离线运行");
+  assert.equal(describeTrustTier("connected").label, "联网运行");
 });

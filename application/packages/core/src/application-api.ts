@@ -341,6 +341,10 @@ export const applicationMethods = [
   "cognitive-app-sdk.async-jobs.cancel",
   "cognitive-app-sdk.transport-config.get",
   "cognitive-app-sdk.transport-config.set",
+  "cognitive-app-sdk.package.install",
+  "cognitive-app-sdk.oauth.start",
+  "cognitive-app-sdk.oauth.complete",
+  "cognitive-app-sdk.oauth.status",
 ] as const;
 export type ApplicationMethod = (typeof applicationMethods)[number];
 export type ApplicationFailure = {

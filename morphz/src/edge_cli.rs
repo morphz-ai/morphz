@@ -148,6 +148,11 @@ pub async fn run_edge_matches(
     let log_level = resolve_string_opt(ctx.log_level.as_deref(), matches, &["log-level"]);
     init_logging(log_level)?;
 
+    #[cfg(target_os = "macos")]
+    if let Some(sub) = matches.subcommand_matches("browser") {
+        return crate::browser_use::native::manage(sub);
+    }
+
     let command = matches.subcommand_name().unwrap_or("status");
     let service_receipt = if command == "service-run" {
         let child = matches
@@ -1512,9 +1517,8 @@ mod tests {
             .get_subcommands()
             .map(|command| command.get_name())
             .collect::<Vec<_>>();
-        assert_eq!(
-            commands,
-            [
+        let expected = if cfg!(target_os = "macos") {
+            vec![
                 "bootstrap",
                 "pair",
                 "run",
@@ -1526,9 +1530,26 @@ mod tests {
                 "verify-credentials",
                 "service",
                 "revoke-local-lease",
-                "update"
+                "update",
+                "browser",
             ]
-        );
+        } else {
+            vec![
+                "bootstrap",
+                "pair",
+                "run",
+                "service-run",
+                "status",
+                "lock-status",
+                "rotate-key",
+                "local-leases",
+                "verify-credentials",
+                "service",
+                "revoke-local-lease",
+                "update",
+            ]
+        };
+        assert_eq!(commands, expected);
         assert!(!commands.contains(&"pairing-code"));
         assert!(!commands.contains(&"nodes"));
         assert!(!commands.contains(&"revoke"));

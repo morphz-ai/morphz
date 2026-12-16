@@ -12,10 +12,12 @@ import {
 } from "../../../../../packages/core/src/applications.js";
 import {
   parseCognitiveAppDefinition,
+  parseCognitiveAppManifestV1,
   parseUiInstallJson,
   protocolLimits,
   type CognitiveAppDefinition,
 } from "../../../../../packages/cognitive-app-sdk/src/protocol.js";
+import { applicationCall } from "../../application-transport.js";
 import { CollectionSearch } from "../../CollectionSearch.js";
 import { ApplicationImage } from "../../ApplicationIcon.js";
 import type { WorkspaceClient } from "../../client.js";
@@ -25,6 +27,7 @@ import {
   prepareCognitiveConnection,
 } from "../../data/cognitive-connection-retry.js";
 import {
+  Badge,
   Button,
   Dialog,
   DialogClose,
@@ -34,7 +37,8 @@ import {
   FieldGroup,
   Input,
 } from "../../components/ui/index.js";
-import { TrustTierSection } from "./TrustTierBadge.js";
+import { describeTrustTier, TrustTierSection } from "./TrustTierBadge.js";
+import { OAuthConnectionSection } from "./OAuthConnectionSection.js";
 
 type Metadata = CognitiveAppCatalogDto["versions"][number];
 type Identity = { centerId: string; principalId: string; csrfToken: string };
@@ -97,8 +101,10 @@ export function CognitiveAppManager({
   const headingId = useId();
   const definitionInputId = useId();
   const manifestInputId = useId();
+  const packageInputId = useId();
   const definitionFileInput = useRef<HTMLInputElement>(null);
   const manifestFileInput = useRef<HTMLInputElement>(null);
+  const packageFileInput = useRef<HTMLInputElement>(null);
   const identityKey = JSON.stringify([
     identity.centerId,
     identity.principalId,
@@ -111,7 +117,7 @@ export function CognitiveAppManager({
   const pending = useRef<Ticket | null>(null);
   const selection = useRef<string | null>(null);
   const [mode, setMode] = useState<"registered" | "add">("registered");
-  const [addMode, setAddMode] = useState<"files" | "register">("files");
+  const [addMode, setAddMode] = useState<"files" | "package" | "register">("files");
   const [query, setQuery] = useState("");
   const term = query.trim().toLocaleLowerCase();
   const entries = term
@@ -135,6 +141,28 @@ export function CognitiveAppManager({
   const [manifest, setManifest] = useState<ApplicationManifest | null>(null);
   const [definitionName, setDefinitionName] = useState("");
   const [manifestName, setManifestName] = useState("");
+  const [packageBundle, setPackageBundle] = useState<{
+    fileName: string;
+    title: string;
+    description: string;
+    trustTier: "air-gapped" | "connected";
+    totalBytes: number;
+    bundle: {
+      format: "morphz-cognitive-app-package/v1";
+      appId: string;
+      version: string;
+      trustTier?: "air-gapped" | "connected";
+      manifestSha256?: string;
+      manifest: unknown;
+      assets: {
+        path: string;
+        mimeType: string;
+        byteLength: number;
+        sha256: string;
+        contentBase64: string;
+      }[];
+    };
+  } | null>(null);
   const [registration, setRegistration] = useState({
     appId: "",
     version: "",
@@ -172,6 +200,7 @@ export function CognitiveAppManager({
     setManifest(null);
     setDefinitionName("");
     setManifestName("");
+    setPackageBundle(null);
     setRegistration({ appId: "", version: "", definitionHash: "" });
     setServiceId("");
     setDataAuthorityId("");
@@ -669,7 +698,143 @@ export function CognitiveAppManager({
       finish(ticket);
     }
   }
+  async function readPackageBundle(file?: File) {
+    if (!file || pending.current?.kind === "write") return;
+    const ticket = begin("read");
+    if (!ticket) return;
+    setInstalled(false);
+    setPackageBundle(null);
+    try {
+      if (file.size > 12 * 1024 * 1024) throw new Error("应用包超过大小限制。");
+      const bytes = await bounded(ticket, () => file.arrayBuffer());
+      check(ticket);
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      const parsed = JSON.parse(text) as {
+        format?: unknown;
+        appId?: unknown;
+        version?: unknown;
+        trustTier?: unknown;
+        manifestSha256?: unknown;
+        manifest?: unknown;
+        assets?: unknown;
+      };
+      if (
+        !parsed ||
+        parsed.format !== "morphz-cognitive-app-package/v1" ||
+        typeof parsed.appId !== "string" ||
+        typeof parsed.version !== "string" ||
+        !Array.isArray(parsed.assets)
+      ) {
+        throw new Error("不是有效的 Morphz 应用包文件。");
+      }
+      const validatedManifest = parseCognitiveAppManifestV1(parsed.manifest);
+      if (
+        validatedManifest.id !== parsed.appId ||
+        validatedManifest.version !== parsed.version
+      ) {
+        throw new Error("应用包声明与标识不匹配。");
+      }
+      let totalBytes = 0;
+      const checkedAssets: {
+        path: string;
+        mimeType: string;
+        byteLength: number;
+        sha256: string;
+        contentBase64: string;
+      }[] = [];
+      for (const rawAsset of parsed.assets as {
+        path?: unknown;
+        mimeType?: unknown;
+        byteLength?: unknown;
+        sha256?: unknown;
+        contentBase64?: unknown;
+      }[]) {
+        if (
+          typeof rawAsset.path !== "string" ||
+          typeof rawAsset.mimeType !== "string" ||
+          typeof rawAsset.byteLength !== "number" ||
+          typeof rawAsset.sha256 !== "string" ||
+          typeof rawAsset.contentBase64 !== "string"
+        ) {
+          throw new Error("应用包资源描述不完整。");
+        }
+        const binStr = atob(rawAsset.contentBase64);
+        const rawBytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) rawBytes[i] = binStr.charCodeAt(i);
+        const digestBuf = await crypto.subtle.digest("SHA-256", rawBytes);
+        const digestHex = Array.from(new Uint8Array(digestBuf))
+          .map((b) => b.toString(16).padStart(2, "0"))
+          .join("");
+        if (
+          rawBytes.byteLength !== rawAsset.byteLength ||
+          digestHex !== rawAsset.sha256
+        ) {
+          throw new Error(`应用资源校验失败：${rawAsset.path}`);
+        }
+        totalBytes += rawBytes.byteLength;
+        checkedAssets.push({
+          path: rawAsset.path,
+          mimeType: rawAsset.mimeType,
+          byteLength: rawAsset.byteLength,
+          sha256: rawAsset.sha256,
+          contentBase64: rawAsset.contentBase64,
+        });
+      }
+      check(ticket);
+      setPackageBundle({
+        fileName: file.name,
+        title: validatedManifest.title,
+        description: validatedManifest.description,
+        trustTier: validatedManifest.trustTier ?? "connected",
+        totalBytes,
+        bundle: {
+          format: "morphz-cognitive-app-package/v1",
+          appId: validatedManifest.id,
+          version: validatedManifest.version,
+          trustTier: validatedManifest.trustTier,
+          ...(typeof parsed.manifestSha256 === "string"
+            ? { manifestSha256: parsed.manifestSha256 }
+            : {}),
+          manifest: parsed.manifest,
+          assets: checkedAssets,
+        },
+      });
+    } catch (error) {
+      report(ticket, error);
+    } finally {
+      finish(ticket);
+    }
+  }
   async function install() {
+    if (addMode === "package") {
+      if (!packageBundle) return;
+      const ticket = begin("write");
+      if (!ticket) return;
+      try {
+        const res = (await manage(ticket, () =>
+          applicationCall(
+            "cognitive-app-sdk.package.install",
+            packageBundle.bundle,
+            {
+              identityGeneration: identity.csrfToken,
+              signal: ticket.controller.signal,
+            },
+          ),
+        )) as { appId: string; version: string };
+        if (!live(ticket)) return;
+        setLastInstalledApp({ appId: res.appId, version: res.version });
+        setInstalled(true);
+        setNotice({
+          kind: "saved",
+          text: "已导入应用包。",
+        });
+      } catch (error) {
+        report(ticket, error);
+      } finally {
+        finish(ticket);
+      }
+      return;
+    }
     const ticket = begin("write");
     if (!ticket) return;
     let acknowledged = false;
@@ -738,13 +903,15 @@ export function CognitiveAppManager({
   const canInstall =
     !busy &&
     !installed &&
-    (addMode === "register"
-      ? Boolean(
-          registration.appId &&
-          registration.version &&
-          registration.definitionHash,
-        )
-      : Boolean(definition && (definition.ui === null || manifest)));
+    (addMode === "package"
+      ? Boolean(packageBundle)
+      : addMode === "register"
+        ? Boolean(
+            registration.appId &&
+            registration.version &&
+            registration.definitionHash,
+          )
+        : Boolean(definition && (definition.ui === null || manifest)));
   const selectedAttempt =
     selected && connectionAttempt?.key === selectedKey
       ? connectionAttempt
@@ -1075,6 +1242,14 @@ export function CognitiveAppManager({
                               selected.installationState !== "active"
                             }
                           />
+                          <OAuthConnectionSection
+                            appId={selected.appId}
+                            csrfToken={identity.csrfToken}
+                            disabled={
+                              Boolean(busy) ||
+                              selected.installationState !== "active"
+                            }
+                          />
                           <section
                             className="cognitive-app-manager-section"
                             aria-label="数据连接"
@@ -1342,6 +1517,15 @@ export function CognitiveAppManager({
                   <Button
                     unstyled
                     type="button"
+                    aria-pressed={addMode === "package"}
+                    disabled={writing}
+                    onClick={() => switchAddMode("package")}
+                  >
+                    导入应用包
+                  </Button>
+                  <Button
+                    unstyled
+                    type="button"
                     aria-pressed={addMode === "register"}
                     disabled={writing}
                     onClick={() => switchAddMode("register")}
@@ -1356,7 +1540,92 @@ export function CognitiveAppManager({
                     if (canInstall) void install();
                   }}
                 >
-                  {addMode === "files" ? (
+                  {addMode === "package" ? (
+                    <>
+                      <FieldGroup>
+                        <label htmlFor={packageInputId} className="!mb-0">
+                          应用包文件
+                        </label>
+                        <input
+                          id={packageInputId}
+                          ref={packageFileInput}
+                          className="hidden-file"
+                          type="file"
+                          accept=".json,.morphzapp.json,application/json"
+                          disabled={Boolean(busy)}
+                          onChange={(event) => {
+                            const file = event.target.files?.[0];
+                            event.target.value = "";
+                            void readPackageBundle(file);
+                          }}
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={Boolean(busy)}
+                            onClick={() => packageFileInput.current?.click()}
+                          >
+                            <Upload
+                              className="w-3.5 h-3.5"
+                              aria-hidden="true"
+                            />
+                            {packageBundle ? "重新选择应用包…" : "选择应用包…"}
+                          </Button>
+                          {packageBundle ? (
+                            <span
+                              className="inline-flex items-center gap-1.5 min-w-0 max-w-full rounded-pill border border-border bg-surface-subtle px-2.5 py-1 text-xs font-mono text-foreground"
+                              title={packageBundle.fileName}
+                            >
+                              <FileJson
+                                className="w-3.5 h-3.5 shrink-0 text-muted-foreground"
+                                aria-hidden="true"
+                              />
+                              <span className="truncate">
+                                {packageBundle.fileName}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">
+                              未选择文件
+                            </span>
+                          )}
+                        </div>
+                      </FieldGroup>
+                      {packageBundle && (
+                        <div className="cognitive-app-manager-install-preview">
+                          <div className="cognitive-app-manager-action-row">
+                            <h3>
+                              {packageBundle.title}{" "}
+                              <small>{packageBundle.bundle.version}</small>
+                            </h3>
+                            <Badge
+                              variant={
+                                packageBundle.trustTier === "air-gapped"
+                                  ? "accent"
+                                  : "default"
+                              }
+                            >
+                              {describeTrustTier(packageBundle.trustTier).label}
+                            </Badge>
+                          </div>
+                          {packageBundle.description && (
+                            <p className="cognitive-app-manager-hint">
+                              {packageBundle.description}
+                            </p>
+                          )}
+                          <p className="cognitive-app-manager-hint">
+                            包含 {packageBundle.bundle.assets.length} 个资源 · 约{" "}
+                            {Math.max(
+                              1,
+                              Math.round(packageBundle.totalBytes / 1024),
+                            )}{" "}
+                            KB
+                          </p>
+                        </div>
+                      )}
+                    </>
+                  ) : addMode === "files" ? (
                     <>
                       <FieldGroup>
                         <label htmlFor={definitionInputId} className="!mb-0">
@@ -1572,6 +1841,7 @@ export function CognitiveAppManager({
                             setManifest(null);
                             setDefinitionName("");
                             setManifestName("");
+                            setPackageBundle(null);
                             setRegistration({
                               appId: "",
                               version: "",
