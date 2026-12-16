@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isoTimeAtMicros, isoTimeMicros } from "./iso-time.js";
 import { readingLocationSchema } from "./reader.js";
 
 const id = z.string().min(1).max(100);
@@ -154,11 +155,20 @@ export function authoredMessageText(input: {
 }
 
 export function quoteSourceKey(source: TextQuoteSource): string {
-  return JSON.stringify(
-    source.kind === "reading"
-      ? { ...source, location: { ...source.location, start: 0, end: 0 } }
-      : source,
-  );
+  if (source.kind === "reading") {
+    return JSON.stringify({
+      ...source,
+      location: { ...source.location, start: 0, end: 0 },
+    });
+  }
+  if (source.kind === "message") {
+    const micros = isoTimeMicros(source.createdAt);
+    const normalized = micros !== null ? isoTimeAtMicros(micros) : null;
+    return JSON.stringify(
+      normalized ? { ...source, createdAt: normalized } : source,
+    );
+  }
+  return JSON.stringify(source);
 }
 export function quoteSourceLabel(source: TextQuoteSource): string {
   switch (source.kind) {

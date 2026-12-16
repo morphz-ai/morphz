@@ -11,6 +11,7 @@ import {
 import {
   browserApplication,
   cognitionApplication,
+  codeApplication,
   collaboratorsApplication,
   monitorApplication,
   terminalApplication,
@@ -179,6 +180,7 @@ export function reusableNavigationCatalog(
   const value: Partial<PlatformWorkspaceCatalog> = {
     ...(cache.version === version ? cache.value : {}),
     personal: cache.value.personal,
+    collaborators: cache.value.collaborators,
   };
   if (cache.revisions.projects === revisions.projects)
     value.projects = cache.value.projects;
@@ -578,6 +580,7 @@ export async function readPlatformWorkspace(
       terminalApplication,
       monitorApplication,
       cognitionApplication,
+      codeApplication,
       collaboratorsApplication,
       readerApplication,
       scriptStudioApplication,
@@ -1189,6 +1192,7 @@ function buildWorkspaceSnapshot(options: {
         terminalApplication,
         monitorApplication,
         cognitionApplication,
+        codeApplication,
         collaboratorsApplication,
       ].map((manifest) => ({
         ...manifest,
@@ -1334,7 +1338,7 @@ function taskContentFor(version: PlatformTaskVersion, task?: PlatformTask) {
   return contentSchema.parse({
     kind: "task" as const,
     description: version.description,
-    assigneeId: version.assigneeId,
+    assigneeId: version.assigneeId || null,
     model: version.modelId,
     ...(version.reasoningEffort
       ? { reasoningEffort: version.reasoningEffort }

@@ -29,8 +29,8 @@ import { CreateTaskFromContentDialog } from "./features/content/CreateTaskFromCo
 import { DocumentRewritePanel } from "./features/content/DocumentRewritePanel.js";
 import { DocumentMarksBar } from "./features/content/DocumentMarksBar.js";
 import {
+  buildTaskAssigneeOptions,
   isBuiltinMorphzAgent,
-  isCollaboratorActantId,
 } from "./collaborators/collaborator-helpers.js";
 import {
   DocumentMarkPopover,
@@ -69,6 +69,7 @@ import {
   interactiveDraftSchema,
   interactiveSchema,
 } from "../../../packages/core/src/interactive.js";
+import type { CollaboratorView } from "../../../packages/core/src/collaborators.js";
 import { ReadAloudDialog } from "./SpeechDialog.js";
 import {
   computeLineDiff,
@@ -1552,6 +1553,7 @@ export function ArtifactEditor({
             editable
             state={state}
             catalog={client.contentCatalog}
+            collaborators={client.collaborators}
             projectId={artifact.projectId}
             onChange={content}
           />
@@ -1566,7 +1568,7 @@ export function ArtifactEditor({
             onOpen={onOpen}
           />
         ) : null}
-        {artifact.content.kind === "task" && !draft && !old && (
+        {artifact.content.kind === "task" && !!artifact.content.assigneeId && !draft && !old && (
           <TaskRunPanel
             artifact={artifact}
             state={state}
@@ -1750,6 +1752,7 @@ export function TaskFields({
   editable,
   state,
   catalog = [],
+  collaborators,
   projectId,
   onChange,
 }: {
@@ -1757,10 +1760,17 @@ export function TaskFields({
   editable: boolean;
   state: Workspace;
   catalog?: readonly PlatformContent[];
+  collaborators?: readonly CollaboratorView[];
   projectId: string;
   onChange: (c: TaskContent) => void;
 }) {
-  const members = state.projects.find((p) => p.id === projectId)?.members ?? [];
+  const project = state.projects.find((p) => p.id === projectId);
+  const assigneeOptions = buildTaskAssigneeOptions({
+    actants: state.actants,
+    collaborators,
+    project,
+    currentAssigneeId: value.assigneeId ?? "",
+  });
   return (
     <div className="task-fields">
       <label className="field wide">
@@ -1777,11 +1787,18 @@ export function TaskFields({
         <Select
           aria-label="事项负责人"
           disabled={!editable}
-          value={value.assigneeId}
+          value={value.assigneeId ?? ""}
           onChange={(e) =>
             onChange({
               ...value,
-              assigneeId: e.target.value,
+              assigneeId: e.target.value || null,
+              ...(e.target.value === ""
+                ? {
+                    execution: value.execution === "cancelled" ? "cancelled" : "planned",
+                    snoozeUntil: null,
+                    watchSourceIds: [],
+                  } as const
+                : {}),
               model: null,
               reasoningEffort: null,
               assignment: "proposed",
@@ -1791,26 +1808,24 @@ export function TaskFields({
             })
           }
         >
-          {state.actants
-            .filter(
-              (a) =>
-                a.id === value.assigneeId ||
-                members.includes(a.principalId) ||
-                isCollaboratorActantId(a.id),
-            )
-            .map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name} ·{" "}
-                {isCollaboratorActantId(a.id)
-                  ? "协作"
-                  : a.kind === "human"
-                    ? "人"
-                    : "智能体"}
-              </option>
-            ))}
+          <option value="">未指派</option>
+          {assigneeOptions.members.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name} · {a.kind === "human" ? "人" : "智能体"}
+            </option>
+          ))}
+          {assigneeOptions.collaborators.length > 0 && (
+            <optgroup label="协作伙伴">
+              {assigneeOptions.collaborators.map((a) => (
+                <option key={a.id} value={a.id} disabled={a.disabled}>
+                  {a.name}
+                </option>
+              ))}
+            </optgroup>
+          )}
         </Select>
       </label>
-      {isBuiltinMorphzAgent(value.assigneeId) && (
+      {isBuiltinMorphzAgent(value.assigneeId ?? "") && (
         <ModelPicker
           label="执行模型"
           value={value.model ?? ""}
@@ -1864,7 +1879,7 @@ export function TaskFields({
         分派状态
         <Select
           aria-label="分派状态"
-          disabled={!editable}
+          disabled={!editable || !value.assigneeId}
           value={value.assignment}
           onChange={(e) =>
             onChange({
@@ -1873,7 +1888,7 @@ export function TaskFields({
             })
           }
         >
-          <option value="proposed">待接受</option>
+          <option value="proposed">{!value.assigneeId ? "未指派" : "待接受"}</option>
           <option value="accepted">已接受</option>
           <option value="declined">已拒绝</option>
         </Select>
@@ -1884,6 +1899,7 @@ export function TaskFields({
           aria-label="执行进度"
           disabled={
             !editable ||
+            !value.assigneeId ||
             state.actants.find((a) => a.id === value.assigneeId)?.kind ===
               "agent"
           }
@@ -1902,7 +1918,7 @@ export function TaskFields({
           <option value="cancelled">已取消</option>
         </Select>
       </label>
-      {isBuiltinMorphzAgent(value.assigneeId) && (
+      {isBuiltinMorphzAgent(value.assigneeId ?? "") && (
         <>
           <label className="field">
             开始时间

@@ -241,6 +241,52 @@
     margin-block: 10px;
   }
 
+  .markdown-session-image-button {
+    display: inline-block;
+    max-width: 100%;
+    height: auto;
+    padding: 0;
+    margin-block: 10px;
+    border: 1px solid var(--studio-hairline);
+    border-radius: 8px;
+    background: transparent;
+    overflow: hidden;
+    cursor: zoom-in;
+    transition: border-color 150ms ease, filter 150ms ease;
+  }
+
+  .markdown-session-image-button:hover {
+    border-color: var(--studio-border);
+    filter: brightness(1.03);
+  }
+
+  .markdown-session-image-button .markdown-session-image {
+    margin-block: 0;
+    border-radius: 0;
+  }
+
+  .markdown-session-image-placeholder {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 6px 12px;
+    margin-block: 8px;
+    border-radius: 6px;
+    border: 1px solid var(--studio-hairline);
+    background: var(--studio-surface-subtle);
+    color: var(--studio-muted);
+    font-size: 13px;
+    line-height: 18px;
+  }
+
+  .markdown-session-image-error {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    line-height: 18px;
+  }
+
   .conversation .reply-content hr,
   .document-body hr,
   .understanding-content hr {

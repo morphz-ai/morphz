@@ -19,8 +19,7 @@ import { ComposerOptions } from "./ComposerOptions.js";
 import { Button, Input, Select } from "./components/ui/index.js";
 import { WorkspaceToast } from "./WorkspaceNotice.js";
 import {
-  isCollaboratorActantId,
-  isCollaboratorAssignableToProject,
+  buildTaskAssigneeOptions,
 } from "./collaborators/collaborator-helpers.js";
 
 type Changes = Extract<Operation, { type: "arrange-task" }>["changes"];
@@ -193,19 +192,14 @@ export function TaskProperties({
   const currentProject = state.projects.find((p) => p.id === a.projectId);
   if (currentProject && !projects.some((p) => p.id === a.projectId))
     projects.push(currentProject);
-  const assignableCollaboratorPrincipals = new Set(
-    client.collaborators
-      .filter((c) => isCollaboratorAssignableToProject(c, currentProject))
-      .map((c) => c.principalId),
-  );
-  const actors = state.actants.filter(
-    (actor) =>
-      actor.id === task.assigneeId ||
-      assignableCollaboratorPrincipals.has(actor.principalId) ||
-      ((actor.id === client.boot!.actantId ||
-        actor.id === "morphz-agent") &&
-        currentProject?.members.includes(actor.principalId)),
-  );
+  const assigneeOptions = buildTaskAssigneeOptions({
+    actants: state.actants,
+    collaborators: client.collaborators,
+    project: currentProject,
+    currentAssigneeId: task.assigneeId ?? "",
+    currentActantId: client.boot?.actantId,
+    restrictNonCollaboratorsToSelfAndBuiltinAgent: true,
+  });
   const change = (changes: Changes) => void onChange(a, changes);
   return (
     <div className="task-inline-properties" aria-label={`安排：${a.title}`}>
@@ -239,25 +233,22 @@ export function TaskProperties({
           unstyled
           aria-label="负责人"
           disabled={locked || running}
-          value={task.assigneeId}
-          onChange={(e) => change({ assigneeId: e.target.value })}
+          value={task.assigneeId ?? ""}
+          onChange={(e) => change({ assigneeId: e.target.value || null })}
         >
-          {actors
-            .filter((p) => !isCollaboratorActantId(p.id))
-            .map((p) => (
-              <option value={p.id} key={p.id}>
-                {p.id === client.boot!.actantId ? "我" : p.name}
-              </option>
-            ))}
-          {actors.some((p) => isCollaboratorActantId(p.id)) && (
+          <option value="">未指派</option>
+          {assigneeOptions.members.map((p) => (
+            <option value={p.id} key={p.id}>
+              {p.id === client.boot!.actantId ? "我" : p.name}
+            </option>
+          ))}
+          {assigneeOptions.collaborators.length > 0 && (
             <optgroup label="协作伙伴">
-              {actors
-                .filter((p) => isCollaboratorActantId(p.id))
-                .map((p) => (
-                  <option value={p.id} key={p.id}>
-                    {p.name}
-                  </option>
-                ))}
+              {assigneeOptions.collaborators.map((p) => (
+                <option value={p.id} key={p.id} disabled={p.disabled}>
+                  {p.name}
+                </option>
+              ))}
             </optgroup>
           )}
         </Select>

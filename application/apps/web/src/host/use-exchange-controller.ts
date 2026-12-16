@@ -273,7 +273,7 @@ export function useExchangeController({
         input.current
       ) {
         keepExchangeOpen();
-        input.current.focus();
+        input.current.focus({ preventScroll: true });
       }
     },
   };

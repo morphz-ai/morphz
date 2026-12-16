@@ -17,6 +17,7 @@ import { localAccess, morphzAgentAccess } from "../packages/core/src/model.js";
 import {
   browserApplication,
   cognitionApplication,
+  codeApplication,
   collaboratorsApplication,
   monitorApplication,
   scriptStudioApplication,
@@ -120,10 +121,11 @@ for (const backend of ["sqlite", "postgres"] as const) {
           action: "applications",
           applications: { action: "list" },
         });
-        assert.equal(headerList.total, 9);
+        assert.equal(headerList.total, 10);
         for (const builtin of [
           monitorApplication,
           cognitionApplication,
+          codeApplication,
           collaboratorsApplication,
         ]) {
           assert.ok(
@@ -389,6 +391,19 @@ for (const backend of ["sqlite", "postgres"] as const) {
         });
         assert.equal(restoredList.total, installed.total);
         assert.equal(restoredList.instances.length, 2);
+
+        const code = await host.withHuman((actor) =>
+          work().launchAppView(actor, {
+            commandId: randomUUID(),
+            projectId,
+            appId: codeApplication.id,
+            packageVersion: codeApplication.version,
+            state: {},
+          }),
+        );
+        assert.equal(code.applicationId, codeApplication.id);
+        assert.equal(code.workspaceId, projectId);
+        assert.deepEqual(code.state, {});
 
         // This is a genuine Platform task admission and a controlled Runtime
         // Schedule/Thread response, not a fabricated Human chat or a new protocol.

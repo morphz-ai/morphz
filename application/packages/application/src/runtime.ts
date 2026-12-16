@@ -307,6 +307,7 @@ import {
   SharedRuntimeChangeObserver,
 } from "./shared-runtime-change-observer.js";
 import type { ConversationStream } from "../../../packages/core/src/live-conversation.js";
+import { readRequestNote } from "./monitor-request-note.js";
 import { inspectRuntimeConnection } from "./runtime-connection.js";
 import { RuntimeModelSettings } from "./model-settings.js";
 import { harnessReadinessError } from "../../core/src/applications.js";
@@ -861,10 +862,9 @@ const storedSchema = z.object({
       scope: z.enum(["object", "workspace"]).default("object"),
       sharedDefault: z.boolean().default(false),
       platform: z.boolean().default(false),
-    }),
       contextId: z.string().optional(),
+    }),
   ),
-  deliveries: z.array(
   rewoundRoutes: z
     .record(
       z.string(),
@@ -874,6 +874,7 @@ const storedSchema = z.object({
       }),
     )
     .default({}),
+  deliveries: z.array(
     deliverySchema.safeExtend({
       sessionId: z.string(),
       rootId: z.string().nullable(),
@@ -4558,7 +4559,6 @@ export class RuntimeBridge {
     };
   }
   private projectContextModes = new Map<string, "shared" | "isolated">();
-  setProjectContextMode(
   private codeCheckpoints?: CodeCheckpointStore;
   private workspaceCodeService?: WorkspaceCodeService;
   private pendingPreSnapshots = new Map<
@@ -4593,6 +4593,7 @@ export class RuntimeBridge {
     }
     return this.contextId(projectId, forceIsolated);
   }
+  setProjectContextMode(
     projectId: string,
     contextMode: "shared" | "isolated",
   ) {
@@ -5139,8 +5140,8 @@ export class RuntimeBridge {
           publications: {},
           threadBindings: {},
           sessions: {},
-          deliveries: [],
           rewoundRoutes: {},
+          deliveries: [],
         };
     if (saved) store.adoptValidatedRuntimeEvents(saved, this.state);
     const isOneWayPersonalUpgrade =
@@ -8230,11 +8231,11 @@ export class RuntimeBridge {
         delivery.error = null;
       }
       this.save(delivery);
-      return true;
       this.commitPreTurnSnapshots(delivery, eventId);
       if (terminalOutcome) {
         this.capturePostTurnCheckpointsForDelivery(delivery);
       }
+      return true;
     }
     if (
       delivery.rootId === eventId &&
@@ -8246,8 +8247,8 @@ export class RuntimeBridge {
       delivery.error =
         terminalOutcome.state === "failed" ? terminalOutcome.error : null;
       this.save(delivery);
-      return true;
       this.capturePostTurnCheckpointsForDelivery(delivery);
+      return true;
     }
     return false;
   }
@@ -8569,9 +8570,44 @@ export class RuntimeBridge {
           streamAttemptId,
           access,
         );
-        if (!snapshot) return null;
-        createdAt = snapshot.createdAt;
-        text = snapshot.text;
+        if (snapshot) {
+          createdAt = snapshot.createdAt;
+          text = snapshot.text;
+        } else {
+          const publication = await this.platformPublicationEvent(
+            sessionId,
+            root.id,
+            streamAttemptId,
+            access,
+          );
+          if (publication?.event.topic !== "runtime/dialogue_interrupted")
+            return null;
+          if (
+            internalModelOutput(
+              publication.event,
+              await this.platformOutputRoot(
+                sessionId,
+                payloadString(publication.event, "root_turn_id") ?? "",
+                access,
+              ),
+            )
+          )
+            return null;
+          const published = payloadString(publication.event, "text");
+          if (!published) return null;
+          const expectedMicros = acceptedCreatedAt
+            ? isoTimeMicros(acceptedCreatedAt)
+            : null;
+          createdAt =
+            acceptedCreatedAt &&
+            expectedMicros !== null &&
+            publication.acceptedCreatedAts.some(
+              (ts) => isoTimeMicros(ts) === expectedMicros,
+            )
+              ? acceptedCreatedAt
+              : publication.createdAt;
+          text = published;
+        }
       } else {
         const attemptId = messageId.startsWith("publication:")
           ? messageId.slice("publication:".length)
@@ -8610,6 +8646,7 @@ export class RuntimeBridge {
           "chat/runtime_error",
           "session/io_state",
           "runtime/response_protocol_fused",
+          "runtime/dialogue_interrupted",
         ].includes(event.topic);
         const published =
           payloadString(event, "text") ??
@@ -12142,17 +12179,12 @@ export class RuntimeBridge {
               ? { executionTarget: value.execution_target }
               : {}),
             ...(activityAnnotationFields(value.response_annotations, t) ?? {}),
-            // Inline tools (context_tx, recall) can resume the very same
-            // dialogue without creating either a Job or an execution Thread.
+            // Only a real Job-backed turn (physical tool work) promotes into
+            // background execution history; inline context_tx/recall activations
+            // stay ordinary dialogue without creating an activity entry or halo.
             ...(t.kind === "dialogue_turn" &&
             t.lifecycle === "open" &&
-            ((value.job_count ?? 0) > 0 ||
-              value.activations?.some(({ activation }) =>
-                activation?.trigger_kind === "chat/tool_output" &&
-                activation.root_turn_id === t.root_turn_id &&
-                activation.session_id === t.session_id &&
-                activation.context_id === t.context_id,
-              ))
+            (value.job_count ?? 0) > 0
               ? { toolActivity: true as const }
               : {}),
             phase: value.phase,
@@ -13316,11 +13348,28 @@ export class RuntimeBridge {
       this.pruneAttentionReconciliations();
     }
   }
+  private routeKey(
+    projectId: string,
+    conversationId: string,
+    sharedDefault: boolean,
+  ): string {
+    if (sharedDefault) projectId = conversationId;
+    return JSON.stringify(
+      sharedDefault
+        ? ["shared-default", conversationId]
+        : conversationId === projectId
+          ? [projectId, null]
+          : [projectId, null, conversationId],
+    );
+  }
   private objectSessionId(
     projectId: string,
     conversationId: string,
     sharedDefault: boolean,
   ) {
+    const rKey = this.routeKey(projectId, conversationId, sharedDefault);
+    const overridden = this.state.rewoundRoutes?.[rKey]?.sessionId;
+    if (overridden) return overridden;
     if (sharedDefault) projectId = conversationId;
     const key = createHash("sha256")
       .update(
@@ -13336,55 +13385,6 @@ export class RuntimeBridge {
       .slice(0, 24);
     return `mw-${this.config.namespace.slice(0, 8)}-${key}`;
   }
-  private objectSession(
-    projectId: string,
-    _artifactId: string | null,
-    conversationId = projectId,
-    sharedDefault = false,
-  ) {
-    // The conversation owns the transport; each delivery retains its work project.
-    const sessionId = this.objectSessionId(
-      projectId,
-      conversationId,
-      sharedDefault,
-    );
-  private routeKey(
-    projectId: string,
-    conversationId: string,
-    sharedDefault: boolean,
-  ): string {
-    if (sharedDefault) projectId = conversationId;
-    return JSON.stringify(
-      sharedDefault
-        ? ["shared-default", conversationId]
-        : conversationId === projectId
-          ? [projectId, null]
-          : [projectId, null, conversationId],
-    );
-  }
-    if (sharedDefault) projectId = conversationId;
-    // Reuse the original project-level route when possible. Object routes remain
-    // in the ledger and are still polled; no in-flight delivery is rewritten.
-    this.state.sessions[sessionId] ??= {
-      id: sessionId,
-    const rKey = this.routeKey(projectId, conversationId, sharedDefault);
-    const overridden = this.state.rewoundRoutes?.[rKey]?.sessionId;
-    if (overridden) return overridden;
-      projectId,
-      conversationId,
-      artifactId: null,
-      scope: "workspace",
-      sharedDefault,
-      platform: false,
-      cursor: 0,
-      events: [],
-      runtimePrincipalId: null,
-      turnControl: false,
-      schedules: false,
-      hasWork: false,
-    };
-    this.state.sessions[sessionId]!.scope = "workspace";
-    if (sharedDefault) this.state.sessions[sessionId]!.sharedDefault = true;
   resolveSessionRoute(
     projectId: string,
     conversationId: string,
@@ -13806,6 +13806,38 @@ export class RuntimeBridge {
       }
     })();
   }
+  private objectSession(
+    projectId: string,
+    _artifactId: string | null,
+    conversationId = projectId,
+    sharedDefault = false,
+  ) {
+    // The conversation owns the transport; each delivery retains its work project.
+    const sessionId = this.objectSessionId(
+      projectId,
+      conversationId,
+      sharedDefault,
+    );
+    if (sharedDefault) projectId = conversationId;
+    // Reuse the original project-level route when possible. Object routes remain
+    // in the ledger and are still polled; no in-flight delivery is rewritten.
+    this.state.sessions[sessionId] ??= {
+      id: sessionId,
+      projectId,
+      conversationId,
+      artifactId: null,
+      scope: "workspace",
+      sharedDefault,
+      platform: false,
+      cursor: 0,
+      events: [],
+      runtimePrincipalId: null,
+      turnControl: false,
+      schedules: false,
+      hasWork: false,
+    };
+    this.state.sessions[sessionId]!.scope = "workspace";
+    if (sharedDefault) this.state.sessions[sessionId]!.sharedDefault = true;
     return sessionId;
   }
   private platformTaskSessionId(projectId: string) {
@@ -16365,6 +16397,7 @@ export class RuntimeBridge {
               delivery.writeLease = undefined;
             this.directoryLeases.index(delivery);
             this.save(delivery);
+            await this.capturePreTurnSnapshots(delivery);
             try {
               const raw = await this.request(
                 "/api/sessions/" +
@@ -16397,7 +16430,6 @@ export class RuntimeBridge {
                 delivery.writeLease = null;
                 this.directoryLeases.index(delivery);
               }
-            await this.capturePreTurnSnapshots(delivery);
               throw error;
             }
           };
@@ -16413,6 +16445,7 @@ export class RuntimeBridge {
           } else {
             delivery.rootId = receipt.event_id;
             delivery.state = "running";
+            this.commitPreTurnSnapshots(delivery, receipt.event_id);
           }
           delivery.error = null;
         } catch (error) {
@@ -16445,7 +16478,6 @@ export class RuntimeBridge {
               const source = delivery.platformSource;
               const target = source?.continuation;
               if (source && target) {
-            this.commitPreTurnSnapshots(delivery, receipt.event_id);
                 try {
                   await this.as(source.author, () =>
                     this.validatePlatformContinuation(
@@ -16682,6 +16714,7 @@ export class RuntimeBridge {
                 "本次执行未完成。")
               : null;
           this.markDeliveryDirty(delivery);
+          this.capturePostTurnCheckpointsForDelivery(delivery);
         }
       }
       await this.processRootCancellationChecks();
@@ -16714,7 +16747,6 @@ export class RuntimeBridge {
       } catch {
         // Preserve the original failure and all delivery/receipt semantics.
       }
-          this.capturePostTurnCheckpointsForDelivery(delivery);
       this.state.connected = false;
       this.state.error =
         error instanceof UpstreamError
@@ -16820,6 +16852,27 @@ export class RuntimeBridge {
       ? this.contextId(request.projectId)
       : `mw-context-${this.config.namespace}`;
     const encodedCtx = encodeURIComponent(contextId);
+    if (request.tab === "request-note") {
+      const sessionId = request.sessionId!;
+      const usageEventId = request.usageEventId!;
+      const note = await readRequestNote({ contextId, sessionId, usageEventId }, async (id) => {
+        this.assertMonitorAdmin(access, active);
+        signal?.throwIfAborted();
+        try {
+          const rawEvent = await this.request(
+            `/api/sessions/${encodeURIComponent(sessionId)}/events/${encodeURIComponent(id)}`,
+            "GET", undefined, access, undefined, "json", true,
+          );
+          return z.object({ event: eventSchema, input_event: eventSchema.nullish() }).parse(rawEvent);
+        } catch (error) {
+          if (error instanceof UpstreamError && error.status === 404) return null;
+          throw error;
+        }
+      });
+      signal?.throwIfAborted();
+      this.assertMonitorAdmin(access, active);
+      return note;
+    }
     if (request.tab === "thread-cache") {
       const threadId = request.threadId!;
       const usage = threadCacheUsageSchema.parse(
@@ -18655,6 +18708,7 @@ export class RuntimeBridge {
       toolName?: string;
       model?: string | null;
       estimatedTokens: number;
+      at: string;
       timer: ReturnType<typeof setTimeout>;
     };
     const batches = new Map<string, PendingBatch>();
@@ -18694,7 +18748,7 @@ export class RuntimeBridge {
         ...(batch.phase ? { phase: batch.phase } : {}),
         ...(batch.toolName ? { toolName: batch.toolName } : {}),
         ...(batch.model ? { model: batch.model } : {}),
-        at: new Date().toISOString(),
+        at: batch.at,
       });
     };
 
@@ -18708,12 +18762,18 @@ export class RuntimeBridge {
       },
       kind: "text" | "reasoning" | "tool",
       deltaTokens: number,
+      at: string,
       phase?: string,
       toolName?: string,
       model?: string | null,
     ) => {
+      // A delayed WebSocket burst may contain many source seconds. Never
+      // move a sample into the second in which the 120 ms timer fires.
+      const ms = Date.parse(at);
+      if (!Number.isFinite(ms)) return;
       const existing = batches.get(ids.attemptId);
-      if (existing && existing.kind !== kind) {
+      if (existing && (existing.kind !== kind ||
+          Math.floor(Date.parse(existing.at) / 1000) !== Math.floor(ms / 1000))) {
         flushBatch(ids.attemptId);
       }
       const current = batches.get(ids.attemptId);
@@ -18739,6 +18799,7 @@ export class RuntimeBridge {
         toolName,
         ...(model ? { model } : {}),
         estimatedTokens: deltaTokens,
+        at,
         timer,
       });
     };
@@ -18843,7 +18904,7 @@ export class RuntimeBridge {
           } else if (kind === "text_delta" || kind === "provider_message_delta") {
             const text = typeof stream.text === "string" ? stream.text : "";
             const est = estimateChunkTokens(text);
-            if (est > 0) queueDelta(ids, "text", est, "streaming_text", undefined, streamModel);
+            if (est > 0) queueDelta(ids, "text", est, now, "streaming_text", undefined, streamModel);
           } else if (kind === "reasoning_started") {
             emit({
               type: "stream-delta",
@@ -18858,7 +18919,7 @@ export class RuntimeBridge {
           } else if (kind === "reasoning_summary_delta") {
             const text = typeof stream.text === "string" ? stream.text : "";
             const est = estimateChunkTokens(text);
-            if (est > 0) queueDelta(ids, "reasoning", est, "reasoning", undefined, streamModel);
+            if (est > 0) queueDelta(ids, "reasoning", est, now, "reasoning", undefined, streamModel);
           } else if (kind === "tool_call_started") {
             const toolName = strOrNull(stream.name) ?? undefined;
             emit({
@@ -18872,10 +18933,15 @@ export class RuntimeBridge {
               ...(streamModel ? { model: streamModel } : {}),
               at: now,
             });
-          } else if (kind === "tool_arguments_delta") {
-            const delta = typeof stream.delta === "string" ? stream.delta : "";
-            const est = estimateChunkTokens(delta);
-            if (est > 0) queueDelta(ids, "tool", est, "generating_tool_call", undefined, streamModel);
+          } else if (kind === "tool_argument_sample") {
+            // tool_arguments_delta is a validated presentation payload, possibly
+            // the entire call. It is never evidence of how fast it was generated.
+            const est = numOrZero(stream.estimated_tokens);
+            const sampledAt = numOrZero(stream.sampled_at_ms);
+            if (evContext === contextId && Number.isSafeInteger(est) && est > 0 &&
+                Number.isSafeInteger(sampledAt) && sampledAt > 0 && sampledAt <= 8.64e15) {
+              queueDelta(ids, "tool", est, new Date(sampledAt).toISOString(), "generating_tool_call", undefined, streamModel);
+            }
           } else if (kind === "usage") {
             flushBatch(attemptId);
             const usage =

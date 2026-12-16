@@ -158,23 +158,36 @@ test(
     assert.ok(runningHtml.includes("查看执行活动：执行中"));
     assert.ok(!runningHtml.includes("data-execution-record="));
 
-    // 2. An unbound transaction cannot create an execution. A scoped one
-    // opens the actual turn without turning it into a background task.
-    const contextTxHtml = render(baseRuntime(), [
-      toolMessage("running", "context_tx"),
+    // 2. Chat-only cognitive/control tools (context_tx, recall, morph, no_reply) and bare
+    // generating_tool_call phases never activate the halo or inspectable state, even with threadId/rootId.
+    for (const cognitiveName of ["context_tx", "recall", "morph", "no_reply"]) {
+      for (const status of ["generating", "running", "completed"] as const) {
+        const html = render(baseRuntime(), [
+          { ...toolMessage(status, cognitiveName), threadId: "dialogue-1" },
+        ]);
+        assert.ok(!html.includes("data-tool-execution"), `${cognitiveName}:${status}`);
+        assert.ok(!html.includes("data-background-execution"), `${cognitiveName}:${status}`);
+        assert.ok(!html.includes("data-execution-inspectable"), `${cognitiveName}:${status}`);
+      }
+    }
+    const modelPhaseOnlyHtml = render(baseRuntime(), [
+      liveMessageSchema.parse({
+        id: "progress-tool-phase",
+        projectId: scope.projectId,
+        conversationId: scope.conversationId,
+        artifactId: null,
+        inputId: "input-tool-halo",
+        rootId: "root-1",
+        threadId: "dialogue-1",
+        createdAt: "2026-12-08T10:00:05.000Z",
+        text: "",
+        kind: "progress",
+        modelActivity: "generating_tool_call",
+      }),
     ]);
-    assert.ok(!contextTxHtml.includes("data-tool-execution"));
-    assert.ok(!contextTxHtml.includes("data-execution-inspectable"));
-    const scopedContext = render(baseRuntime(), [
-      { ...toolMessage("generating", "context_tx"), threadId: "dialogue-1" },
-    ]);
-    assert.ok(scopedContext.includes('data-tool-execution="true"'));
-    assert.ok(scopedContext.includes('data-execution-inspectable="true"'));
-    assert.ok(!scopedContext.includes("data-background-execution"));
-    const betweenCalls = render(baseRuntime(), [
-      { ...toolMessage("completed", "context_tx"), threadId: "dialogue-1" },
-    ]);
-    assert.ok(betweenCalls.includes('data-execution-inspectable="true"'));
+    assert.ok(!modelPhaseOnlyHtml.includes("data-tool-execution"));
+    assert.ok(!modelPhaseOnlyHtml.includes("data-background-execution"));
+    assert.ok(!modelPhaseOnlyHtml.includes("data-execution-inspectable"));
 
     // 3. Offline or disconnected runtime does not fabricate tool execution halo.
     const offlineHtml = render(

@@ -382,13 +382,41 @@ test(
           value = await call(page, "fireResize");
           assert.equal(value.top, top);
           value = await run("config", { reveal: "input-A" });
-          assert.equal(position(value).following, true);
-          assert.equal(position(value).revealed, "input-A");
-          near(
-            value.top!,
-            value.height! - value.clientHeight!,
-            "explicit input follows",
-          );
+          if (lane === "historical") {
+            assert.equal(position(value).following, true);
+            assert.equal(position(value).revealed, "input-A");
+            near(
+              value.top!,
+              value.height! - value.clientHeight!,
+              "explicit input follows",
+            );
+          } else {
+            assert.equal(position(value).following, false);
+            assert.equal(value.away, true);
+            assert.equal(position(value).revealed, "input-A");
+            assert.equal(
+              value.top,
+              top,
+              "sending while scrolled up preserves reading scrollTop",
+            );
+            await page.locator(".new-exchange").click();
+            value = await settle(page);
+            assert.equal(position(value).following, true);
+            assert.equal(value.away, false);
+            near(
+              value.top!,
+              value.height! - value.clientHeight!,
+              "returning to latest resumes bottom following",
+            );
+            value = await run("config", { reveal: "input-B" });
+            assert.equal(position(value).following, true);
+            assert.equal(position(value).revealed, "input-B");
+            near(
+              value.top!,
+              value.height! - value.clientHeight!,
+              "sending while already at bottom keeps following latest",
+            );
+          }
           value = await call(
             page,
             "scroll",
@@ -1100,6 +1128,153 @@ test(
               value.top! + value.clientHeight!,
               value.height!,
               "following continues cleanly on subsequent messages",
+            );
+          },
+        );
+      if (!migration)
+        await context.test(
+          lane +
+            ": scrolled-up send anchors visible paragraph, ignores clamp/above-resize, and respects further scroll",
+          async () => {
+            phase = "scrolled-up send anchor";
+            await reset();
+            const reply4Offset = await page.evaluate(() => {
+              const el = document.querySelector(".conversation")!;
+              const msg = document.querySelector('[data-message-id="reply-4"]')!;
+              return (
+                msg.getBoundingClientRect().top -
+                el.getBoundingClientRect().top +
+                el.scrollTop
+              );
+            });
+            let value = await call(page, "scroll", Math.round(reply4Offset) - 18);
+            assert.equal(position(value).following, false);
+            assert.equal(value.away, true);
+            const initialReply4Rect = await page.evaluate(() =>
+              Reflect.get(window, "viewportFixture").rect("reply-4"),
+            );
+            await page.evaluate(() => {
+              const el = document.querySelector(".conversation")!;
+              Reflect.set(window, "__maxScrollDuringSend", el.scrollTop);
+              const controller = new AbortController();
+              el.addEventListener(
+                "scroll",
+                () => {
+                  const prev =
+                    (Reflect.get(window, "__maxScrollDuringSend") as number) ??
+                    0;
+                  if (el.scrollTop > prev) {
+                    Reflect.set(window, "__maxScrollDuringSend", el.scrollTop);
+                  }
+                },
+                { signal: controller.signal },
+              );
+              Reflect.set(window, "__scrollSpyAbort", controller);
+            });
+            await run("config", { reveal: "input-send-1" });
+            value = await run("append", {
+              id: "after-send-1",
+              text: "New streamed reply ".repeat(40),
+              inputId: "input-A",
+            });
+            const maxScrollSeen = await page.evaluate(() => {
+              const seen = Reflect.get(window, "__maxScrollDuringSend") as number;
+              (
+                Reflect.get(window, "__scrollSpyAbort") as
+                  | AbortController
+                  | undefined
+              )?.abort();
+              return seen;
+            });
+            assert.equal(position(value).following, false);
+            assert.equal(value.away, true);
+            assert(
+              maxScrollSeen < value.height! - value.clientHeight! - 48,
+              "viewport must never jump to bottom momentarily on send",
+            );
+            const afterSendReply4Rect = await page.evaluate(() =>
+              Reflect.get(window, "viewportFixture").rect("reply-4"),
+            );
+            near(
+              afterSendReply4Rect.top,
+              initialReply4Rect.top,
+              "send preserves visible paragraph viewport offset",
+            );
+            // Growth in earlier messages above the reading anchor compensates without stealing scroll.
+            await page.evaluate(() => {
+              const earlier = document.querySelector(
+                '[data-message-id="reply-0"]',
+              ) as HTMLElement;
+              earlier.style.paddingBottom = "72px";
+            });
+            value = await call(page, "fireResize");
+            value = await run("tick", null);
+            assert.equal(position(value).following, false);
+            const afterAboveGrowthRect = await page.evaluate(() =>
+              Reflect.get(window, "viewportFixture").rect("reply-4"),
+            );
+            near(
+              afterAboveGrowthRect.top,
+              initialReply4Rect.top,
+              "above-viewport height growth keeps reading anchor fixed",
+            );
+            // User scrolls further down (still not at bottom), then sends again.
+            const reply7Offset = await page.evaluate(() => {
+              const el = document.querySelector(".conversation")!;
+              const msg = document.querySelector('[data-message-id="reply-7"]')!;
+              return (
+                msg.getBoundingClientRect().top -
+                el.getBoundingClientRect().top +
+                el.scrollTop
+              );
+            });
+            value = await call(page, "scroll", Math.round(reply7Offset) - 24);
+            const reply7Before = await page.evaluate(() =>
+              Reflect.get(window, "viewportFixture").rect("reply-7"),
+            );
+            await run("config", { reveal: "input-send-2" });
+            value = await run("append", {
+              id: "after-send-2",
+              text: "Second reply while reading further down ".repeat(40),
+              inputId: "input-B",
+            });
+            assert.equal(position(value).following, false);
+            const reply7After = await page.evaluate(() =>
+              Reflect.get(window, "viewportFixture").rect("reply-7"),
+            );
+            near(
+              reply7After.top,
+              reply7Before.top,
+              "further scroll establishes the new authoritative reading anchor",
+            );
+            // Upward offset just outside 48px threshold: expanding clientHeight clamps scrollTop downward
+            // and queues a native scroll event; must not falsely re-enter follow mode.
+            const nearBottomOffset = value.height! - value.clientHeight! - 60;
+            value = await call(page, "scroll", nearBottomOffset);
+            assert.equal(position(value).following, false);
+            await call(page, "height", 320);
+            value = await call(page, "fireResize");
+            assert.equal(
+              position(value).following,
+              false,
+              "downward clamp from taller viewport must not re-enable following",
+            );
+            assert.equal(value.away, true);
+            await page.locator(".new-exchange").click();
+            value = await settle(page);
+            assert.equal(position(value).following, true);
+            assert.equal(value.away, false);
+            await run("config", { reveal: "input-send-3" });
+            value = await run("append", {
+              id: "after-send-3",
+              text: "Reply after returning to latest ".repeat(35),
+              inputId: "input-A",
+            });
+            assert.equal(position(value).following, true);
+            near(
+              value.top! + value.clientHeight!,
+              value.height!,
+              "after returning to bottom, sending follows latest again",
             );
           },
         );

@@ -208,11 +208,13 @@ const conversationUpdate = z
     archived: z.boolean().optional(),
   })
   .strict();
+// null explicitly means unassigned; omission preserves the current selection.
+const taskAssigneeId = id.nullable();
 const taskPage = z
   .object({
     projectId: id.optional(),
     owner: z.enum(["mine", "human", "agent", "all"]).optional(),
-    assigneeId: id.optional(),
+    assigneeId: taskAssigneeId.optional(),
     view: z.enum(["actionable", "delegated", "all"]).optional(),
     execution: z
       .enum([
@@ -241,7 +243,7 @@ const taskCreate = z
     projectId: id,
     title: z.string(),
     description: z.string().optional(),
-    assigneeId: id,
+    assigneeId: taskAssigneeId,
     modelId: z.string().trim().min(1).max(100).nullable().optional(),
     reasoningEffort: reasoningEffortSchema.nullable().optional(),
     notBefore: isoDateTimeInput.nullable().optional(),
@@ -280,7 +282,7 @@ const taskRevise = z
     title: z.string().optional(),
     description: z.string().optional(),
     projectId: id.optional(),
-    assigneeId: id.optional(),
+    assigneeId: taskAssigneeId.optional(),
     assignment: z.enum(["proposed", "accepted", "declined"]).optional(),
     modelId: z.string().trim().min(1).max(100).nullable().optional(),
     reasoningEffort: reasoningEffortSchema.nullable().optional(),

@@ -1,6 +1,7 @@
 import {
   browserApplication,
   cognitionApplication,
+  codeApplication,
   collaboratorsApplication,
   monitorApplication,
   terminalApplication,
@@ -28,6 +29,7 @@ export function authorizedApplications(
     terminalApplication,
     monitorApplication,
     cognitionApplication,
+    codeApplication,
     collaboratorsApplication,
   ];
   const builtinKeys = new Set(builtins.map(applicationKey));

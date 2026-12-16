@@ -112,6 +112,7 @@ export function useWorkspaceNavigationHost({
         p.subjectOpen === true || (p.subjectOpen === undefined && p.collaboration === true),
       subjectTab: [
         "activity",
+        "monitor",
         "permissions",
         "schedules",
         "annotations",

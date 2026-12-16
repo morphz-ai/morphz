@@ -15,6 +15,9 @@ export function mountedAppAssets(): Plugin {
         ...builder.initialOptions.loader,
         ".png": "file",
         ".webp": "file",
+        ".woff": "file",
+        ".woff2": "file",
+        ".ttf": "file",
       };
       for (const [query, loader] of [["raw", "text"], ["url", "file"]] as const) {
         const namespace = `mounted-app-${query}`;

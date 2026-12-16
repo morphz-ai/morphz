@@ -51,12 +51,104 @@ export function isCollaboratorAssignableToProject(
   project: Pick<Project, "id" | "kind"> | undefined,
 ): boolean {
   if (collab.status !== "active") return false;
-  if (!project || project.kind === "inbox") return true;
+  if (!collab.scopes.includes("tasks:read")) return false;
+  if (collab.unfiledTaskAccess !== "none") return true;
+  if (!project || project.kind === "inbox" || project.kind === "desk") {
+    return false;
+  }
   if (collab.projectAccess === "all") return true;
   if (collab.projectAccess === "selected") {
     return collab.projectIds.includes(project.id);
   }
   return false;
+}
+
+export type TaskAssigneeOption = {
+  id: string;
+  name: string;
+  kind: "human" | "agent";
+  isCollaborator: boolean;
+  disabled?: boolean;
+};
+
+/** Build assignable task owners separated into workspace members and active
+ * collaborators, preserving a revoked current assignee only as a disabled item. */
+export function buildTaskAssigneeOptions(params: {
+  actants: ReadonlyArray<{
+    id: string;
+    name: string;
+    kind: "human" | "agent";
+    principalId: string;
+  }>;
+  collaborators?: readonly CollaboratorView[];
+  project:
+    | (Pick<Project, "id" | "kind"> & { members: readonly string[] })
+    | undefined;
+  currentAssigneeId?: string;
+  currentActantId?: string;
+  restrictNonCollaboratorsToSelfAndBuiltinAgent?: boolean;
+}): {
+  members: TaskAssigneeOption[];
+  collaborators: TaskAssigneeOption[];
+} {
+  const {
+    actants,
+    collaborators = [],
+    project,
+    currentAssigneeId,
+    currentActantId,
+    restrictNonCollaboratorsToSelfAndBuiltinAgent = false,
+  } = params;
+
+  const members: TaskAssigneeOption[] = [];
+  for (const actor of actants) {
+    if (isCollaboratorActantId(actor.id)) continue;
+    const isCurrent = Boolean(currentAssigneeId && actor.id === currentAssigneeId);
+    const inProject = !project || project.members.includes(actor.principalId);
+    const allowed = restrictNonCollaboratorsToSelfAndBuiltinAgent
+      ? isCurrent ||
+        ((actor.id === currentActantId || isBuiltinMorphzAgent(actor.id)) &&
+          inProject)
+      : isCurrent || actor.id === currentActantId || inProject;
+    if (!allowed) continue;
+    members.push({
+      id: actor.id,
+      name: actor.name,
+      kind: actor.kind,
+      isCollaborator: false,
+    });
+  }
+
+  const collaboratorOptions: TaskAssigneeOption[] = [];
+  const seenCollabActants = new Set<string>();
+  for (const collab of collaborators) {
+    if (!isCollaboratorAssignableToProject(collab, project)) continue;
+    if (seenCollabActants.has(collab.actantId)) continue;
+    seenCollabActants.add(collab.actantId);
+    collaboratorOptions.push({
+      id: collab.actantId,
+      name: collab.name,
+      kind: collab.kind,
+      isCollaborator: true,
+    });
+  }
+
+  if (
+    currentAssigneeId &&
+    isCollaboratorActantId(currentAssigneeId) &&
+    !seenCollabActants.has(currentAssigneeId)
+  ) {
+    const existing = actants.find((a) => a.id === currentAssigneeId);
+    collaboratorOptions.push({
+      id: currentAssigneeId,
+      name: existing?.name ?? "已撤销协作者",
+      kind: existing?.kind ?? "agent",
+      isCollaborator: true,
+      disabled: true,
+    });
+  }
+
+  return { members, collaborators: collaboratorOptions };
 }
 
 export const collaboratorScopeLabels: Record<CollaboratorScope, string> = {

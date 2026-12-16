@@ -244,3 +244,41 @@ test("sessionPermissionsReadScope strips threadId/rootTurnId so /api/session-per
     /applicationCall\(\s*["']session-permissions\.read["']\s*,\s*resourceScope\s*[,)]/,
   );
 });
+
+test("session workspace Markdown images use controlled placeholders when resourceScope exists and block raw file/unscoped images", () => {
+  const scopedHtml = renderToStaticMarkup(
+    createElement(SafeMarkdown, {
+      children: [
+        "![浅色模式](Monitor-Pricing.XEjxaB/light.png)",
+        "![远程图](morphz://file/target-default?path=out%2Fchart.png)",
+        "![矢量图](Monitor-Pricing.XEjxaB/diagram.svg)",
+      ].join("\n\n"),
+      state: initialWorkspace(),
+      onOpen: () => {},
+      resourceScope: {
+        projectId: "proj-1",
+        conversationId: "conv-1",
+        threadId: "thread-1",
+        rootTurnId: "turn-1",
+      },
+    }),
+  );
+  assert.match(
+    scopedHtml,
+    /class="markdown-session-image-placeholder"[^>]*data-session-image="Monitor-Pricing\.XEjxaB\/light\.png"[^>]*>浅色模式</,
+  );
+  assert.match(
+    scopedHtml,
+    /class="markdown-session-image-placeholder"[^>]*data-session-image="out\/chart\.png"[^>]*>远程图</,
+  );
+  assert.match(scopedHtml, /class="inline-object-link markdown-file-link"[^>]*>查看图片：矢量图/);
+  assert.doesNotMatch(scopedHtml, /图片不可用/);
+  assert.doesNotMatch(scopedHtml, /<img/);
+
+  const unscopedHtml = render(
+    "![未绑定相对图](Monitor-Pricing.XEjxaB/light.png)\n\n![未绑定本地图](file:///tmp/private.png)",
+  );
+  assert.doesNotMatch(unscopedHtml, /<img|markdown-file-link|markdown-session-image/);
+  assert.match(unscopedHtml, /未绑定相对图（图片不可用）/);
+  assert.match(unscopedHtml, /未绑定本地图（图片不可用）/);
+});

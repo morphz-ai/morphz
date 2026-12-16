@@ -15,10 +15,13 @@ import {
 export function Tooltip({
   label,
   className,
+  preferLeftOf,
   children,
 }: {
   label: string | ReactElement;
   className?: string;
+  /** Prefer the left of this ancestor (CSS selector) if the hint fits there. */
+  preferLeftOf?: string;
   children: ReactElement<HTMLAttributes<HTMLElement>>;
 }) {
   const id = useId();
@@ -59,11 +62,19 @@ export function Tooltip({
     const height = innerHeight / zoom;
     element.style.maxWidth = `${Math.max(1, width - 16)}px`;
     element.style.maxHeight = `${Math.max(1, Math.min(Number.parseFloat(getComputedStyle(element).maxHeight) || Infinity, height - 16))}px`;
-    const left =
-      (rect.left + rect.right) / (2 * zoom) - element.offsetWidth / 2;
+    const boundary = preferLeftOf && anchor.closest(preferLeftOf);
+    const outside = boundary
+      ? boundary.getBoundingClientRect().left / zoom - element.offsetWidth - 8
+      : -1;
     const above = rect.top / zoom - element.offsetHeight - 6;
+    const left = outside >= 8
+      ? outside
+      : (rect.left + rect.right) / (2 * zoom) - element.offsetWidth / 2;
+    const top = outside >= 8
+      ? (rect.top + rect.bottom) / (2 * zoom) - element.offsetHeight / 2
+      : above >= 8 ? above : rect.bottom / zoom + 6;
     element.style.left = `${Math.max(8, Math.min(left, width - element.offsetWidth - 8))}px`;
-    element.style.top = `${Math.max(8, Math.min(above >= 8 ? above : rect.bottom / zoom + 6, height - element.offsetHeight - 8))}px`;
+    element.style.top = `${Math.max(8, Math.min(top, height - element.offsetHeight - 8))}px`;
 
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -91,7 +102,7 @@ export function Tooltip({
       window.removeEventListener("wheel", outsideScroll, true);
       window.removeEventListener("resize", close);
     };
-  }, [anchor, label, className, close]);
+  }, [anchor, label, className, preferLeftOf, close]);
 
   function leave() {
     clearTimers();

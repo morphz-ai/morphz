@@ -20,6 +20,70 @@ export type ExchangePosition = {
   revealed: string | null;
 };
 
+type ReadingAnchor = {
+  node: HTMLElement;
+  messageId: string;
+  offsetInScroller: number;
+};
+
+type ProgrammaticScroll = {
+  top: number;
+  following: boolean;
+};
+
+function captureReadingAnchor(
+  el: HTMLElement,
+  preferred?: HTMLElement | null,
+): ReadingAnchor | null {
+  if (el.clientHeight <= 0) return null;
+  const elRect = el.getBoundingClientRect();
+  const scrollerTop = elRect.top;
+  if (
+    preferred &&
+    preferred.isConnected &&
+    el.contains(preferred) &&
+    preferred.dataset.messageId
+  ) {
+    return {
+      node: preferred,
+      messageId: preferred.dataset.messageId,
+      offsetInScroller: preferred.getBoundingClientRect().top - scrollerTop,
+    };
+  }
+  const messages = el.querySelectorAll<HTMLElement>("[data-message-id]");
+  if (!messages.length) return null;
+  let lo = 0;
+  let hi = messages.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (messages[mid]!.getBoundingClientRect().bottom > scrollerTop + 1) {
+      found = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  if (found === -1) return null;
+  let chosen = messages[found]!;
+  let chosenRect = chosen.getBoundingClientRect();
+  if (chosenRect.bottom <= scrollerTop + 16 && found + 1 < messages.length) {
+    const next = messages[found + 1]!;
+    const nextRect = next.getBoundingClientRect();
+    if (nextRect.top < elRect.bottom) {
+      chosen = next;
+      chosenRect = nextRect;
+    }
+  }
+  const messageId = chosen.dataset.messageId;
+  if (!messageId) return null;
+  return {
+    node: chosen,
+    messageId,
+    offsetInScroller: chosenRect.top - scrollerTop,
+  };
+}
+
 const viewportRegistration = Symbol("conversation viewport registration");
 
 type ConversationViewportStateOptions = {
@@ -66,7 +130,8 @@ export function useConversationViewportState({
   const following = useRef(saved?.following ?? true);
   const initialized = useRef(false);
   const revealed = useRef(saved?.revealed ?? revealInputId);
-  const programmaticScrollTop = useRef<number | null>(null);
+  const programmaticScroll = useRef<ProgrammaticScroll | null>(null);
+  const readingAnchor = useRef<ReadingAnchor | null>(null);
   const [awayFromLatest, setAwayFromLatest] = useState(!following.current);
   return {
     scroller,
@@ -85,7 +150,8 @@ export function useConversationViewportState({
       following,
       initialized,
       revealed,
-      programmaticScrollTop,
+      programmaticScroll,
+      readingAnchor,
       positionKey,
       saved,
       setLoadingEarlier,
@@ -148,7 +214,8 @@ export function useConversationViewportCommit(
     following,
     initialized,
     revealed,
-    programmaticScrollTop,
+    programmaticScroll,
+    readingAnchor,
     positionKey,
     saved,
     setLoadingEarlier,
@@ -166,6 +233,7 @@ export function useConversationViewportCommit(
       return;
     const el = scroller.current;
     if (el) {
+      readingAnchor.current = null;
       const top = el.scrollTop;
       prependPosition.current = {
         key: positionKey,
@@ -222,13 +290,59 @@ export function useConversationViewportCommit(
     setAwayFromLatest(!following.current);
   }
   const followBottom = (el: HTMLElement) => {
+    readingAnchor.current = null;
     const beforeTop = el.scrollTop;
     el.scrollTop = el.scrollHeight;
     const afterTop = el.scrollTop;
     if (afterTop !== beforeTop) {
-      programmaticScrollTop.current = afterTop;
+      programmaticScroll.current = { top: afterTop, following: true };
     }
     return afterTop;
+  };
+  const reconcileReadingAnchor = (el: HTMLElement) => {
+    if (following.current || prependPosition.current || el.clientHeight <= 0)
+      return;
+    const anchor = readingAnchor.current;
+    if (!anchor) {
+      if (el.scrollTop > 0) {
+        readingAnchor.current = captureReadingAnchor(el);
+      }
+      return;
+    }
+    if (el.scrollTop <= 0) {
+      readingAnchor.current = captureReadingAnchor(el);
+      return;
+    }
+    const target =
+      anchor.node.isConnected && el.contains(anchor.node)
+        ? anchor.node
+        : el.querySelector<HTMLElement>(
+            `[data-message-id="${CSS.escape(anchor.messageId)}"]`,
+          );
+    if (!target) {
+      readingAnchor.current = captureReadingAnchor(el);
+      return;
+    }
+    const elTop = el.getBoundingClientRect().top;
+    const currentOffset = target.getBoundingClientRect().top - elTop;
+    const delta = currentOffset - anchor.offsetInScroller;
+    if (Math.abs(delta) <= 0.5) return;
+    const beforeTop = el.scrollTop;
+    const requestedTop = Math.max(0, beforeTop + delta);
+    el.scrollTop = requestedTop;
+    const afterTop = el.scrollTop;
+    if (afterTop !== beforeTop) {
+      programmaticScroll.current = { top: afterTop, following: false };
+    }
+    if (Math.abs(afterTop - requestedTop) > 1) {
+      anchor.offsetInScroller = target.getBoundingClientRect().top - elTop;
+    }
+    anchor.node = target;
+    positions.set(positionKey, {
+      top: afterTop,
+      following: false,
+      revealed: revealed.current,
+    });
   };
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -237,7 +351,8 @@ export function useConversationViewportCommit(
       initialized.current = false;
       following.current = saved?.following ?? true;
       revealed.current = saved?.revealed ?? revealInputId;
-      programmaticScrollTop.current = null;
+      programmaticScroll.current = null;
+      readingAnchor.current = null;
       previousPositionKey.current = positionKey;
     }
     // Initial restore and explicit navigation must settle before paint. Normal
@@ -248,13 +363,16 @@ export function useConversationViewportCommit(
       !initialized.current ||
       (!!revealInputId && revealed.current !== revealInputId);
     if (!initialized.current && saved) {
-      programmaticScrollTop.current = null;
+      programmaticScroll.current = null;
       el.scrollTop = saved.top;
+      if (!following.current) {
+        readingAnchor.current = captureReadingAnchor(el);
+      }
     }
-    if (revealInputId && revealed.current !== revealInputId)
-      following.current = true;
     if (following.current && commitPosition) {
       followBottom(el);
+    } else if (!following.current) {
+      reconcileReadingAnchor(el);
     }
     revealed.current = revealInputId;
     initialized.current = true;
@@ -271,8 +389,9 @@ export function useConversationViewportCommit(
     const old = prependPosition.current;
     if (!el || !old || old.key !== positionKey || loadingEarlier) return;
     following.current = false;
-    programmaticScrollTop.current = null;
+    programmaticScroll.current = null;
     el.scrollTop = old.top + el.scrollHeight - old.height;
+    readingAnchor.current = captureReadingAnchor(el);
     positions.set(positionKey, {
       top: el.scrollTop,
       following: false,
@@ -305,6 +424,8 @@ export function useConversationViewportCommit(
           following: true,
           revealed: revealed.current,
         });
+      } else if (!prependPosition.current) {
+        reconcileReadingAnchor(el);
       }
     });
     const observeContent = () => {
@@ -376,11 +497,12 @@ export function useConversationViewportCommit(
     revealedQuote.current = quoteReveal.token;
     // A source jump is explicit navigation, not a request to follow new output.
     following.current = false;
-    programmaticScrollTop.current = null;
+    programmaticScroll.current = null;
     el!.scrollTop +=
       message.getBoundingClientRect().top -
       el!.getBoundingClientRect().top -
       24;
+    readingAnchor.current = captureReadingAnchor(el!, message);
     setAwayFromLatest(true);
     positions.set(positionKey, {
       top: el!.scrollTop,
@@ -405,24 +527,39 @@ export function useConversationViewportCommit(
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
-    const expectedTop = programmaticScrollTop.current;
-    if (expectedTop !== null) {
-      programmaticScrollTop.current = null;
-      // Ignore the async scroll event queued by our own followBottom write so
-      // subsequent stream growth before the event fires does not falsely exit follow mode.
-      if (following.current && Math.abs(el.scrollTop - expectedTop) <= 1.5) {
+    const expected = programmaticScroll.current;
+    if (expected !== null) {
+      programmaticScroll.current = null;
+      // Ignore the async scroll event queued by our own followBottom or anchor write so
+      // subsequent stream growth before the event fires does not falsely alter mode or anchor.
+      if (
+        expected.following === following.current &&
+        Math.abs(el.scrollTop - expected.top) <= 1.5
+      ) {
+        if (!following.current && !readingAnchor.current) {
+          readingAnchor.current = captureReadingAnchor(el);
+        }
         positions.set(positionKey, {
           top: el.scrollTop,
-          following: true,
+          following: following.current,
           revealed: revealed.current,
         });
         return;
       }
     }
     const previousTop = positions.get(positionKey)?.top;
-    following.current = shouldFollow(
+    const atBottom = shouldFollow(
       el.scrollHeight - el.clientHeight - el.scrollTop,
     );
+    following.current =
+      following.current ||
+      previousTop === undefined ||
+      el.scrollTop > previousTop
+        ? atBottom
+        : false;
+    readingAnchor.current = following.current
+      ? null
+      : captureReadingAnchor(el);
     updateLatestIndicator();
     positions.set(positionKey, {
       top: el.scrollTop,
@@ -441,6 +578,7 @@ export function useConversationViewportCommit(
   };
   const returnLatest = () => {
     following.current = true;
+    readingAnchor.current = null;
     const el = scroller.current;
     if (el) {
       const top = followBottom(el);
@@ -489,7 +627,8 @@ export function useConversationMessageReveal(
     positions,
     positionKey,
     revealed,
-    programmaticScrollTop,
+    programmaticScroll,
+    readingAnchor,
     setAwayFromLatest,
   } = messageViewport[viewportRegistration];
   const complete = useRef<string | null>(null),
@@ -517,7 +656,8 @@ export function useConversationMessageReveal(
       } else if (hasEarlierHistory && loading.current !== request.token) {
         loading.current = request.token;
         following.current = false;
-        programmaticScrollTop.current = null;
+        programmaticScroll.current = null;
+        readingAnchor.current = null;
         setAwayFromLatest(true);
         const current = () =>
           scroller.current === el &&
@@ -548,9 +688,10 @@ export function useConversationMessageReveal(
     }
     complete.current = request.token;
     following.current = false;
-    programmaticScrollTop.current = null;
+    programmaticScroll.current = null;
     el.scrollTop +=
       target.getBoundingClientRect().top - el.getBoundingClientRect().top - 24;
+    readingAnchor.current = captureReadingAnchor(el, target);
     setAwayFromLatest(true);
     positions.set(positionKey, {
       top: el.scrollTop,

@@ -216,6 +216,18 @@ function createLocalAgentIntegrations(options = {}) {
           "claude_desktop_config.json",
         )
       : join(homeDir, ".config", "Claude", "claude_desktop_config.json");
+  const antigravityPrimaryConfigPath = join(
+    homeDir,
+    ".gemini",
+    "config",
+    "mcp_config.json",
+  );
+  const antigravityLegacyConfigPath = join(
+    homeDir,
+    ".gemini",
+    "antigravity",
+    "mcp_config.json",
+  );
 
   const toolSpecs = [
     {
@@ -391,7 +403,7 @@ function createLocalAgentIntegrations(options = {}) {
       kind: "agent",
       defaultRole: "开发",
       description: "AI 开发工具",
-      configPath: join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
+      configPath: antigravityPrimaryConfigPath,
       method: "json",
       outboundDriver: "agy",
       detectOutbound: (bins) => ({
@@ -403,22 +415,25 @@ function createLocalAgentIntegrations(options = {}) {
       detectInstalled: (bins) =>
         Boolean(bins.agy) ||
         (platform === "darwin" && existsSync("/Applications/Antigravity.app")) ||
+        existsSync(join(homeDir, ".gemini", "config")) ||
         existsSync(join(homeDir, ".gemini", "antigravity")),
-      inspect: () =>
-        inspectJsonMcp(
-          join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
-        ),
+      inspect: () => inspectJsonMcp(antigravityPrimaryConfigPath),
       connect: (_bins, launch) => {
-        mergeJsonMcp(
-          join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
-          launch,
-        );
+        mergeJsonMcp(antigravityPrimaryConfigPath, launch);
+        try {
+          removeJsonMcp(antigravityLegacyConfigPath);
+        } catch {
+          // Ignore malformed legacy config during cleanup.
+        }
         return "file";
       },
       disconnect: () => {
-        removeJsonMcp(
-          join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
-        );
+        removeJsonMcp(antigravityPrimaryConfigPath);
+        try {
+          removeJsonMcp(antigravityLegacyConfigPath);
+        } catch {
+          // Ignore malformed legacy config during cleanup.
+        }
       },
     },
     {

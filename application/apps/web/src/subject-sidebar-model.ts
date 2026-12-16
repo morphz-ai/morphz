@@ -9,6 +9,7 @@ import { isExecutionActivityThread } from "./execution-activity.js";
 export { objectiveIsTerminal };
 
 export type SubjectView =
+  | "monitor"
   | "activity"
   | "permissions"
   | "schedules"

@@ -75,6 +75,8 @@ export const jobSchema = z.object({
   session_id: z.string(),
   context_id: z.string(),
   tool_name: z.string(),
+  /** Display correlation within a single authorized thread, not a control handle. */
+  tool_call_id: z.string().nullish(),
   target_id: z.string(),
   thread_id: z.string(),
   status: z.enum([

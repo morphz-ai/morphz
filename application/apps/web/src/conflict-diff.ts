@@ -55,7 +55,7 @@ export function formatArtifactComparable(title: string, content: Content): strin
         }[content.execution] ?? content.execution;
       const lines = [
         `状态：${executionText}`,
-        `负责人：${content.assigneeId}`,
+        `负责人：${content.assigneeId || "未指派"}`,
         `截止日期：${content.dueDate ?? "未设置"}`,
         `说明：${content.description || "无"}`,
       ];

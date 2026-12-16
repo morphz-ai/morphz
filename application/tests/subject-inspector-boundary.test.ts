@@ -107,6 +107,9 @@ const aliases = {openExecutions, openCollaboration, show: showInspector,
   selectSubject: selectSubjectView, openFromLogo: openSubjectFromLogo, inspectExecution};
 const remembered = inspectorSelections.current.get(contextKey);
 const commitArguments = {contextKey, executions, understandingOpen, collaborationVisible};
+const effectiveSubject = requestedSubject === "monitor" || requestedSubject === "annotations"
+  ? ownerPanel ?? "activity"
+  : requestedSubject;
 const visibleArguments = {executions, subjectView, understandingOpen, artifact, compact, mobileCollaboration, preferences: prefs};
 const visibleWitness = !!artifact && subjectCollaborationVisible(visibleArguments);
 const openArguments = {executions, subjectView, understandingOpen, collaborationVisible};
@@ -830,9 +833,15 @@ function ownership(contents = sources, historical = false) {
     }))
       same(fn(owner, name).body, fn(expected, old).body);
     assert.equal(
-      variable(app, "subjectView", workspace).initializer,
+      variable(app, historical ? "subjectView" : "requestedSubject", workspace).initializer,
       oneCall(app, "subjectInspectorView"),
     );
+    if (!historical) {
+      same(
+        variable(app, "subjectView", workspace).initializer,
+        variable(expected, "effectiveSubject").initializer,
+      );
+    }
     assert.equal(
       oneCall(app, "subjectInspectorView").arguments[0]!.getText(),
       "prefs",
@@ -1493,6 +1502,12 @@ test("subject inspector gate rejects actual binding, mirror and side-effect coun
 });
 test("subject inspector gate rejects memory priority/dependency changes and relocated registration", () => {
   const cases: [string, keyof typeof sources, string, string][] = [
+    [
+      "pure-projections-and-artifact-narrowing-witness",
+      "App",
+      'ownerPanel ?? "activity"',
+      'ownerPanel ?? "monitor"',
+    ],
     [
       "original-memory-effect-priority-dependencies-and-commit-phase",
       "Owner",

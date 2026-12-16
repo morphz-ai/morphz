@@ -183,7 +183,7 @@ export const platformTaskVersionSchema = z.object({
   projectId: id.nullable(),
   title: z.string(),
   description: z.string(),
-  assigneeId: id,
+  assigneeId: id.nullable(),
   modelId: z.string().nullable(),
   reasoningEffort: z.string().nullable(),
   dueDate: z.string().nullable(),
@@ -228,7 +228,7 @@ export const platformTaskSchema = z.object({
   projectId: id,
   title: z.string(),
   description: z.string(),
-  assigneeId: id,
+  assigneeId: id.nullable(),
   assignment: z.enum(["proposed", "accepted", "declined"]).optional(),
   execution: z.enum(["planned", "active", "waiting", "completed", "cancelled"]),
   delivery: z.enum(["none", "ready", "accepted"]).optional(),
@@ -1508,6 +1508,7 @@ export class PlatformClient {
   async tasks(
     options: {
       projectId?: string;
+      assigneeId?: string | null;
       owner?: "mine" | "human" | "agent" | "all";
       view?: "actionable" | "delegated" | "all";
       execution?:
@@ -1573,7 +1574,7 @@ export class PlatformClient {
     projectId: string;
     title: string;
     description?: string;
-    assigneeId: string;
+    assigneeId: string | null;
     modelId?: string | null;
     reasoningEffort?: ReasoningEffort | null;
     notBefore?: string | null;
@@ -1629,7 +1630,7 @@ export class PlatformClient {
     title?: string;
     description?: string;
     projectId?: string;
-    assigneeId?: string;
+    assigneeId?: string | null;
     assignment?: "proposed" | "accepted" | "declined";
     modelId?: string | null;
     reasoningEffort?: ReasoningEffort | null;

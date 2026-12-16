@@ -8,10 +8,17 @@ import { CollaboratorsWorkspace } from "../apps/web/src/features/collaborators/C
 import {
   COLLABORATOR_PRESETS,
   buildAgentOnboardingPrompt,
+  buildTaskAssigneeOptions,
   detectCollaboratorPreset,
+  isCollaboratorAssignableToProject,
   resolveNextCollaboratorTab,
   selectPartnerLocalTools,
 } from "../apps/web/src/collaborators/collaborator-helpers.js";
+import { TaskInspectorPanel } from "../apps/web/src/TaskInspectorPanel.js";
+import { TaskFields } from "../apps/web/src/ArtifactEditor.js";
+import { TaskProperties } from "../apps/web/src/TaskArrangement.js";
+import { CreateTaskFromContentDialog } from "../apps/web/src/features/content/CreateTaskFromContentDialog.js";
+import type { TaskArtifact } from "../apps/web/src/task-list.js";
 import { deriveWorkSurface } from "../apps/web/src/host/work-surface.js";
 import { resendRecordedInput } from "../apps/web/src/host/resend-recorded-input.js";
 import type { WorkspaceClient } from "../apps/web/src/client.js";
@@ -509,6 +516,314 @@ test("collaboratorInputFormat v18 emits collaborator context, gracefully degrade
     version: "1.0.0",
     collaboratorId: "col-1",
   });
+});
+
+test("isCollaboratorAssignableToProject, buildTaskAssigneeOptions, and task UI selectors expose active collaborators and block revoked ones", () => {
+  const now = "2026-12-16T00:00:00.000Z";
+  type CollaboratorView = NonNullable<WorkspaceClient["collaborators"]>[number];
+  const makeCollab = (
+    overrides: Partial<{
+      id: string;
+      principalId: string;
+      actantId: string;
+      name: string;
+      status: "active" | "disabled" | "revoked";
+      projectAccess: "none" | "selected" | "all";
+      projectIds: string[];
+      unfiledTaskAccess: "assigned" | "all" | "none";
+      scopes: CollaboratorView["scopes"];
+    }> = {},
+  ): CollaboratorView => ({
+    id: overrides.id ?? "col_1",
+    tenantId: "tenant-1",
+    ownerPrincipalId: "local-owner",
+    principalId: overrides.principalId ?? "collab_1",
+    actantId: overrides.actantId ?? "act_collab_1",
+    name: overrides.name ?? "Codex",
+    kind: "agent",
+    role: "开发",
+    status: overrides.status ?? "active",
+    conversationId: "conv_collab_1",
+    unfiledTaskAccess: overrides.unfiledTaskAccess ?? "assigned",
+    unfiledDocAccess: "linked",
+    projectAccess: overrides.projectAccess ?? "none",
+    projectIds: overrides.projectIds ?? [],
+    scopes: overrides.scopes ?? [
+      "tasks:read",
+      "tasks:comment",
+      "tasks:deliver",
+      "docs:read",
+      "chat:send",
+      "chat:read",
+    ],
+    contextSharing: "shared",
+    outboundDriver: null,
+    outboundEnabled: true,
+    outboundPermissionPolicy: "inherit",
+    outboundAllowBackground: false,
+    outboundDefaultCwd: null,
+    createdAt: now,
+    updatedAt: now,
+    revokedAt: overrides.status === "revoked" ? now : null,
+  });
+  const focusedCodex = makeCollab({
+    id: "col_codex",
+    principalId: "collab_codex",
+    actantId: "act_collab_codex",
+    name: "Codex",
+    projectAccess: "none",
+    unfiledTaskAccess: "assigned",
+  });
+  const focusedAgy = makeCollab({
+    id: "col_agy",
+    principalId: "collab_agy",
+    actantId: "act_collab_agy",
+    name: "Antigravity",
+    projectAccess: "none",
+    unfiledTaskAccess: "assigned",
+  });
+  const selectedOnlyCollab = makeCollab({
+    id: "col_sel",
+    principalId: "collab_sel",
+    actantId: "act_collab_sel",
+    name: "ProjectPartner",
+    projectAccess: "selected",
+    projectIds: ["proj_morphz"],
+    unfiledTaskAccess: "none",
+  });
+  const lockedCollab = makeCollab({
+    id: "col_locked",
+    principalId: "collab_locked",
+    actantId: "act_collab_locked",
+    name: "ChatOnly",
+    projectAccess: "none",
+    unfiledTaskAccess: "none",
+  });
+  const noReadScopeCollab = makeCollab({
+    id: "col_noread",
+    principalId: "collab_noread",
+    actantId: "act_collab_noread",
+    name: "NoTaskRead",
+    scopes: ["chat:send", "chat:read"],
+  });
+  const revokedCollab = makeCollab({
+    id: "col_revoked",
+    principalId: "collab_revoked",
+    actantId: "act_collab_revoked",
+    name: "RevokedPartner",
+    status: "revoked",
+  });
+
+  const morphzProject = {
+    id: "proj_morphz",
+    title: "Morphz",
+    kind: "project" as const,
+    members: ["local-owner", "morphz-agent"],
+    createdAt: now,
+  };
+  const otherProject = {
+    id: "proj_other",
+    title: "Other",
+    kind: "project" as const,
+    members: ["local-owner", "morphz-agent"],
+    createdAt: now,
+  };
+  const inboxProject = {
+    id: "inbox_1",
+    title: "事项",
+    kind: "inbox" as const,
+    ownerPrincipalId: "local-owner",
+    members: ["local-owner", "morphz-agent"],
+    createdAt: now,
+  };
+
+  assert.equal(isCollaboratorAssignableToProject(focusedCodex, morphzProject), true);
+  assert.equal(isCollaboratorAssignableToProject(focusedCodex, inboxProject), true);
+  assert.equal(isCollaboratorAssignableToProject(selectedOnlyCollab, morphzProject), true);
+  assert.equal(isCollaboratorAssignableToProject(selectedOnlyCollab, otherProject), false);
+  assert.equal(isCollaboratorAssignableToProject(selectedOnlyCollab, inboxProject), false);
+  assert.equal(isCollaboratorAssignableToProject(lockedCollab, morphzProject), false);
+  assert.equal(isCollaboratorAssignableToProject(noReadScopeCollab, morphzProject), false);
+  assert.equal(isCollaboratorAssignableToProject(revokedCollab, morphzProject), false);
+
+  const actants: Workspace["actants"] = [
+    { id: "local-human", kind: "human", name: "Eric", principalId: "local-owner" },
+    { id: "morphz-agent", kind: "agent", name: "Morphz", principalId: "morphz-agent" },
+    { id: "act_collab_codex", kind: "agent", name: "Codex", principalId: "collab_codex" },
+    { id: "act_collab_agy", kind: "agent", name: "Antigravity", principalId: "collab_agy" },
+    { id: "act_collab_revoked", kind: "agent", name: "RevokedPartner", principalId: "collab_revoked" },
+  ];
+  const collaborators = [focusedCodex, focusedAgy, lockedCollab, revokedCollab];
+
+  const options = buildTaskAssigneeOptions({
+    actants,
+    collaborators,
+    project: morphzProject,
+    currentAssigneeId: "morphz-agent",
+    currentActantId: "local-human",
+  });
+  assert.deepEqual(
+    options.members.map((m) => m.id),
+    ["local-human", "morphz-agent"],
+  );
+  assert.deepEqual(
+    options.collaborators.map((c) => ({ id: c.id, disabled: Boolean(c.disabled) })),
+    [
+      { id: "act_collab_codex", disabled: false },
+      { id: "act_collab_agy", disabled: false },
+    ],
+  );
+
+  // Existing task assigned to a now-revoked collaborator preserves it only as a disabled current option
+  const revokedCurrentOptions = buildTaskAssigneeOptions({
+    actants,
+    collaborators,
+    project: morphzProject,
+    currentAssigneeId: "act_collab_revoked",
+    currentActantId: "local-human",
+  });
+  assert.deepEqual(
+    revokedCurrentOptions.collaborators.map((c) => ({
+      id: c.id,
+      disabled: Boolean(c.disabled),
+    })),
+    [
+      { id: "act_collab_codex", disabled: false },
+      { id: "act_collab_agy", disabled: false },
+      { id: "act_collab_revoked", disabled: true },
+    ],
+  );
+
+  const taskArtifact: TaskArtifact = {
+    id: "task-1",
+    projectId: morphzProject.id,
+    title: "测试事项选择器",
+    revision: 1,
+    createdBy: { principalId: "local-owner", actantId: "local-human" },
+    createdAt: now,
+    updatedAt: now,
+    content: {
+      kind: "task",
+      description: "说明",
+      assigneeId: "morphz-agent",
+      model: null,
+      reasoningEffort: null,
+      priority: "normal",
+      assignment: "proposed",
+      execution: "planned",
+      delivery: "none",
+      dueDate: null,
+      scheduledFor: null,
+      snoozeUntil: null,
+      notBefore: null,
+      everySeconds: null,
+      runRequested: 0,
+      dependsOnIds: [],
+      watchSourceIds: [],
+      resultIds: [],
+    },
+    versions: [],
+    source: null,
+  };
+
+  const fakeState = {
+    schemaVersion: 1,
+    id: "center-1",
+    name: "工作空间",
+    revision: 1,
+    principals: [
+      { id: "local-owner", name: "Eric" },
+      { id: "morphz-agent", name: "Morphz" },
+    ],
+    actants,
+    projects: [inboxProject, morphzProject],
+    artifacts: [taskArtifact],
+    conversations: [],
+    applicationInstances: [],
+    applications: [],
+    inputs: [],
+    messages: [],
+    tasks: [],
+  } as unknown as Workspace;
+
+  const fakeClient = {
+    online: true,
+    boot: {
+      centerId: "center-1",
+      principalId: "local-owner",
+      actantId: "local-human",
+      displayName: "Eric",
+      workspace: fakeState,
+      taskRuns: {},
+      capabilities: { taskCompletion: true, runtime: true, models: [] },
+    },
+    collaborators,
+    contentCatalog: [],
+    execute: async () => ({ entityId: "ok" }),
+  } as unknown as WorkspaceClient;
+
+  const inspectorMarkup = renderToStaticMarkup(
+    createElement(TaskInspectorPanel, {
+      task: taskArtifact,
+      state: fakeState,
+      client: fakeClient,
+      skipRuntimeRead: true,
+      onClose() {},
+      onOpenHistory() {},
+      onOpenArtifact() {},
+    }),
+  );
+  assert.match(inspectorMarkup, /<optgroup label="协作伙伴">/);
+  assert.match(inspectorMarkup, />Codex<\/option>/);
+  assert.match(inspectorMarkup, />Antigravity<\/option>/);
+  assert.doesNotMatch(inspectorMarkup, /RevokedPartner/);
+
+  const propertiesMarkup = renderToStaticMarkup(
+    createElement(TaskProperties, {
+      artifact: taskArtifact,
+      state: fakeState,
+      client: fakeClient,
+      busy: false,
+      onChange: async () => {},
+    }),
+  );
+  assert.match(propertiesMarkup, />Codex<\/option>/);
+  assert.match(propertiesMarkup, />Antigravity<\/option>/);
+  assert.doesNotMatch(propertiesMarkup, /RevokedPartner/);
+
+  const fieldsMarkup = renderToStaticMarkup(
+    createElement(TaskFields, {
+      value: taskArtifact.content,
+      editable: true,
+      state: fakeState,
+      collaborators,
+      projectId: morphzProject.id,
+      onChange() {},
+    }),
+  );
+  assert.match(fieldsMarkup, />Codex<\/option>/);
+  assert.match(fieldsMarkup, />Antigravity<\/option>/);
+  assert.doesNotMatch(fieldsMarkup, /RevokedPartner/);
+
+  const createDialogMarkup = renderToStaticMarkup(
+    createElement(CreateTaskFromContentDialog, {
+      open: true,
+      content: {
+        id: "doc-1",
+        title: "设计文档",
+        projectId: morphzProject.id,
+        kind: "document",
+      },
+      state: fakeState,
+      client: fakeClient,
+      onClose() {},
+      onCreated() {},
+      onNotice() {},
+    }),
+  );
+  assert.match(createDialogMarkup, />Codex<\/option>/);
+  assert.match(createDialogMarkup, />Antigravity<\/option>/);
+  assert.doesNotMatch(createDialogMarkup, /RevokedPartner/);
 });
 
 test("resolveNextCollaboratorTab preserves active tab across partner switches and defaults to chat from overview", () => {

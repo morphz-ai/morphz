@@ -717,7 +717,8 @@ export class HttpApplicationClient {
           query({
             projectId: p.projectId,
             owner: p.owner,
-            assigneeId: p.assigneeId,
+            assigneeId: p.assigneeId === null ? undefined : p.assigneeId,
+            unassigned: p.assigneeId === null ? true : undefined,
             view: p.view,
             execution: p.execution,
             includeSnoozed: p.includeSnoozed,

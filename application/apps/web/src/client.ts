@@ -77,6 +77,10 @@ import {
 import { createTaskInteractions } from "./data/task-interactions.js";
 import { createLocalInputDelivery } from "./data/local-input-delivery.js";
 import {
+  discardLocalSavedInput,
+  type DiscardSavedInputOutcome,
+} from "./data/local-saved-input-recovery.js";
+import {
   createOperationDelivery,
   UnsentOperationError,
 } from "./data/operation-delivery.js";
@@ -569,7 +573,7 @@ export async function executePlatformOperation(
     const previousContent = taskContentSchema.parse({
       kind: "task",
       description: previous.description,
-      assigneeId: previous.assigneeId,
+      assigneeId: previous.assigneeId || null,
       model: previous.modelId,
       ...(previous.reasoningEffort
         ? { reasoningEffort: previous.reasoningEffort }
@@ -1609,6 +1613,7 @@ export function useWorkspace() {
                 setContentCatalog(shell.catalog.contents);
                 setContentCounts(shell.catalog.contentCounts);
                 setCognitiveAppCatalog(shell.catalog.cognitiveApps);
+                setCollaborators(shell.catalog.collaborators ?? []);
                 setTaskCounts(shell.catalog.taskCounts);
                 setTasksLoaded(shell.catalog.tasksLoaded);
                 setTasksHasMore(Boolean(shell.catalog.tasksHasMore));
@@ -3055,6 +3060,24 @@ export function useWorkspace() {
     readerCommand: readerInteractions.readerCommand,
     readingOcr: readerInteractions.readingOcr,
     dispatchInput: localInputDelivery.dispatchInput,
+    discardSavedInput: (
+      inputId: string,
+    ): DiscardSavedInputOutcome => {
+      const latest = current.current;
+      if (!latest)
+        return { ok: false, error: "应用尚未就绪，请稍后重试。" };
+      const result = discardLocalSavedInput(
+        localStorage,
+        savedInputScope(latest),
+        latest,
+        inputId,
+      );
+      if (!result.ok) return result;
+      current.current = result.boot;
+      snapshotText.current = "";
+      setBoot(result.boot);
+      return { ok: true, entry: result.entry };
+    },
     verifyArtifact: taskInteractions.verifyArtifact,
     cancelInput: executionInteractions.cancelInput,
     search,

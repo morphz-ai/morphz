@@ -1469,6 +1469,7 @@ export function createAppServer(
             "projectId",
             "owner",
             "assigneeId",
+            "unassigned",
             "view",
             "execution",
             "includeSnoozed",
@@ -1477,6 +1478,9 @@ export function createAppServer(
             "afterOrderRank",
             "afterTaskId",
           ]);
+          const unassigned = query.boolean("unassigned");
+          if (unassigned && query.value("assigneeId") !== undefined)
+            throw new DomainError("invalid", "未指派筛选不能同时指定负责人。");
           const includeSnoozedRaw = query.value("includeSnoozed");
           json(
             res,
@@ -1484,7 +1488,7 @@ export function createAppServer(
             await business.listPlatformTasks({
               projectId: query.value("projectId"),
               owner: query.value("owner"),
-              assigneeId: query.value("assigneeId"),
+              assigneeId: unassigned ? null : query.value("assigneeId"),
               view: query.value("view"),
               execution: query.value("execution"),
               ...(includeSnoozedRaw !== undefined

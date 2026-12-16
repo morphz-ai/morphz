@@ -4,9 +4,8 @@ import type { WorkspaceClient } from "../../client.js";
 import { actorName } from "../../client.js";
 import { projectDisplayLabel } from "../../project-display-label.js";
 import {
+  buildTaskAssigneeOptions,
   isBuiltinMorphzAgent,
-  isCollaboratorActantId,
-  isCollaboratorAssignableToProject,
 } from "../../collaborators/collaborator-helpers.js";
 import {
   Button,
@@ -53,20 +52,12 @@ export function CreateTaskFromContentDialog({
       isBuiltinMorphzAgent(a.id) &&
       (!project || project.members.includes(a.principalId)),
   );
-  const assignableCollaboratorPrincipals = new Set(
-    client.collaborators
-      .filter((c) => isCollaboratorAssignableToProject(c, project))
-      .map((c) => c.principalId),
-  );
-  const assigneeOptions = state.actants.filter(
-    (a) =>
-      a.id === currentActantId ||
-      assignableCollaboratorPrincipals.has(a.principalId) ||
-      (a.kind === "agent" &&
-        (!project || project.members.includes(a.principalId))) ||
-      (a.kind === "human" &&
-        (!project || project.members.includes(a.principalId))),
-  );
+  const assigneeOptions = buildTaskAssigneeOptions({
+    actants: state.actants,
+    collaborators: client.collaborators,
+    project,
+    currentActantId,
+  });
 
   const [title, setTitle] = useState(defaultTitle);
   const [description, setDescription] = useState("");
@@ -105,7 +96,7 @@ export function CreateTaskFromContentDialog({
           content: {
             kind: "task",
             description: description.trim(),
-            assigneeId: assigneeId || currentActantId,
+            assigneeId: assigneeId || null,
             model: null,
             reasoningEffort: null,
             priority: "normal",
@@ -203,22 +194,19 @@ export function CreateTaskFromContentDialog({
               value={assigneeId}
               onChange={(e) => setAssigneeId(e.target.value)}
             >
-              {assigneeOptions
-                .filter((a) => !isCollaboratorActantId(a.id))
-                .map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {actorName(state, a.id)}
-                  </option>
-                ))}
-              {assigneeOptions.some((a) => isCollaboratorActantId(a.id)) && (
+              <option value="">未指派</option>
+              {assigneeOptions.members.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {actorName(state, a.id)}
+                </option>
+              ))}
+              {assigneeOptions.collaborators.length > 0 && (
                 <optgroup label="协作伙伴">
-                  {assigneeOptions
-                    .filter((a) => isCollaboratorActantId(a.id))
-                    .map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
+                  {assigneeOptions.collaborators.map((a) => (
+                    <option key={a.id} value={a.id} disabled={a.disabled}>
+                      {a.name}
+                    </option>
+                  ))}
                 </optgroup>
               )}
             </Select>

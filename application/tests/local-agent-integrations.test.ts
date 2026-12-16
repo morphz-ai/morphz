@@ -259,3 +259,68 @@ test("codex & claude-code CLI integration invokes official mcp add/remove and de
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("antigravity uses ~/.gemini/config/mcp_config.json, handles 0-byte config, and cleans up legacy config", () => {
+  const home = mkdtempSync(join(tmpdir(), "morphz-agy-home-"));
+  const binDir = join(home, "bin");
+  mkdirSync(binDir, { recursive: true });
+  makeFakeBin(binDir, "node");
+
+  const primaryDir = join(home, ".gemini", "config");
+  const primaryFile = join(primaryDir, "mcp_config.json");
+  const legacyDir = join(home, ".gemini", "antigravity");
+  const legacyFile = join(legacyDir, "mcp_config.json");
+  mkdirSync(primaryDir, { recursive: true });
+  mkdirSync(legacyDir, { recursive: true });
+  // Simulate existing 0-byte ~/.gemini/config/mcp_config.json and legacy ~/.gemini/antigravity/mcp_config.json
+  writeFileSync(primaryFile, "");
+  writeFileSync(
+    legacyFile,
+    JSON.stringify({
+      mcpServers: {
+        other: { command: "other-mcp", args: [] },
+        morphz: { command: "node", args: ["old"], env: { MORPHZ_TOKEN: "mz_col_oldtoken123456" } },
+      },
+    }),
+  );
+
+  try {
+    const mgr = createLocalAgentIntegrations({
+      homeDir: home,
+      platform: "linux",
+      appRoot: resolve("."),
+      env: { PATH: binDir },
+    });
+
+    const before = mgr.discover().find((t) => t.id === "antigravity")!;
+    assert.equal(before.configPath, "~/.gemini/config/mcp_config.json");
+    assert.equal(before.installed, true);
+    assert.equal(before.configured, false);
+
+    const sampleToken = "mz_col_agynewtoken123456";
+    const res = mgr.connect({ toolId: "antigravity", token: sampleToken });
+    assert.equal(res.toolId, "antigravity");
+    assert.equal(res.configPath, "~/.gemini/config/mcp_config.json");
+    assert.equal(res.method, "file");
+
+    const parsedPrimary = JSON.parse(readFileSync(primaryFile, "utf8"));
+    assert.equal(parsedPrimary.mcpServers.morphz.env.MORPHZ_TOKEN, sampleToken);
+
+    const parsedLegacy = JSON.parse(readFileSync(legacyFile, "utf8"));
+    assert.equal(parsedLegacy.mcpServers.morphz, undefined);
+    assert.deepEqual(parsedLegacy.mcpServers.other, { command: "other-mcp", args: [] });
+
+    const after = mgr.discover().find((t) => t.id === "antigravity")!;
+    assert.equal(after.configured, true);
+    assert.equal(after.configuredTokenPrefix, sampleToken.slice(0, 11));
+    assert.equal(JSON.stringify(after).includes(sampleToken), false);
+
+    mgr.disconnect({ toolId: "antigravity" });
+    const primaryAfterDisconnect = JSON.parse(readFileSync(primaryFile, "utf8"));
+    assert.equal(primaryAfterDisconnect.mcpServers.morphz, undefined);
+    const legacyAfterDisconnect = JSON.parse(readFileSync(legacyFile, "utf8"));
+    assert.equal(legacyAfterDisconnect.mcpServers.morphz, undefined);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

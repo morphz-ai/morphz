@@ -45,6 +45,13 @@ export const applicationIdentities = {
     foreground: ["#ffffff", "#eef5ff"],
     symbol: ["#1b8096", "#7af0f2"],
   },
+  code: {
+    id: "morphz.code",
+    view: "code",
+    field: ["#237c99", "#244a87"],
+    foreground: ["#ffffff", "#eef5ff"],
+    symbol: ["#176485", "#89ffdb"],
+  },
   cognition: {
     id: "morphz.cognition",
     view: "cognition",

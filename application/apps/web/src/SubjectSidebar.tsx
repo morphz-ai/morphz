@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  Activity,
   ArrowLeft,
   Blocks,
   BookOpen,
@@ -69,6 +70,7 @@ const intrinsicTabs = [
 ] as const;
 
 const CONTRIBUTION_ICONS: Record<InspectorContributionIcon, LucideIcon> = {
+  activity: Activity,
   annotations: MessageSquareText,
   outline: ListTree,
   book: BookOpen,
@@ -150,9 +152,9 @@ export function SubjectSidebar({
       onView(id);
       return;
     }
-    if (id === "annotations") {
+    if (id === "annotations" || id === "monitor") {
       onSelectContribution?.(null);
-      onView("annotations");
+      onView(id);
       return;
     }
     onSelectContribution?.(id);
@@ -238,6 +240,7 @@ export function SubjectSidebar({
     ...intrinsicTabs.map((item) => item.id),
   ];
   const AppPanelIcon = appPanel ? CONTRIBUTION_ICONS[appPanel.icon] : null;
+
   return (
     <InspectorPanel
       className="subject-sidebar"

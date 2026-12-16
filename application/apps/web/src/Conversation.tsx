@@ -115,6 +115,7 @@ import {
 import { ApprovalCard } from "./ApprovalCard.js";
 import { liveToolPresentation } from "./execution-presentation.js";
 import { inputExecutionActivityPresentation } from "./execution-activity.js";
+import { isPhysicalWorkToolMessage } from "./execution-activity.js";
 import { inputExecutionRecordStatus } from "./message-execution-record.js";
 import { MessageActivityLink } from "./MessageActivityLink.js";
 import {
@@ -132,16 +133,6 @@ import {
 } from "./features/exchange/useConversationViewport.js";
 
 export type { ExchangePosition } from "./features/exchange/useConversationViewport.js";
-
-// Inline context transactions have no Job. Keep the originating turn
-// inspectable across the gap between a tool result and the next model call.
-function isInspectableTool(message: LiveMessage) {
-  return (
-    message.kind === "tool" &&
-    !!message.tool &&
-    (message.tool.name !== "context_tx" || !!(message.threadId && message.rootId))
-  );
-}
 
 const DIALOGUE_STARTER_PROMPTS = [
   {
@@ -169,6 +160,8 @@ export function Conversation({
   onRead,
   conversationId,
   onRetry,
+  onEditFailedInput,
+  onDiscardFailedInput,
   onResend,
   client,
   onOpen,
@@ -243,6 +236,8 @@ export function Conversation({
   onRead: (receipts: ReplyReceipt[]) => void;
   conversationId: string;
   onRetry: (id: string) => Promise<void>;
+  onEditFailedInput?: (id: string) => void;
+  onDiscardFailedInput?: (id: string) => void;
   onResend?: (id: string) => Promise<void>;
   client: WorkspaceClient;
   onOpen: (
@@ -1081,16 +1076,15 @@ export function Conversation({
                   submission?.state === "accepted";
               const hasActiveLiveTool = itemMessages.some(
                 (m) =>
-                  m.modelActivity === "generating_tool_call" ||
-                  (isInspectableTool(m) &&
-                    ["running", "generating", "pending"].includes(
-                      m.tool?.status ?? "",
-                    )),
+                  isPhysicalWorkToolMessage(m) &&
+                  ["running", "generating", "pending"].includes(
+                    m.tool?.status ?? "",
+                  ),
               );
               const hasCompletedLiveToolWhileRunning =
                 deliveryActive &&
                 !itemAnswered &&
-                itemMessages.some(isInspectableTool);
+                itemMessages.some(isPhysicalWorkToolMessage);
               const liveToolExecution = Boolean(
                 item &&
                   client.online &&
@@ -1975,6 +1969,44 @@ export function Conversation({
                         >
                           <RotateCcw size={16} aria-hidden="true" />
                         </Button>
+                        {(submission.error || onEditFailedInput || onDiscardFailedInput) && (
+                          <div
+                            className="local-submission-recovery"
+                            data-quote-ignore="true"
+                          >
+                            {submission.error && (
+                              <div
+                                className="delivery-error local-submission-error"
+                                role="alert"
+                              >
+                                {submission.error}
+                              </div>
+                            )}
+                            {(onEditFailedInput || onDiscardFailedInput) && (
+                              <div className="local-submission-actions">
+                                {onEditFailedInput && (
+                                  <Button
+                                    unstyled
+                                    className="local-submission-action is-primary"
+                                    onClick={() => onEditFailedInput(item.id)}
+                                  >
+                                    回到输入框修改
+                                  </Button>
+                                )}
+                                {onDiscardFailedInput && (
+                                  <Button
+                                    unstyled
+                                    className="local-submission-action"
+                                    aria-label="移除发送失败的消息"
+                                    onClick={() => onDiscardFailedInput(item.id)}
+                                  >
+                                    移除
+                                  </Button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </>
                     )}
                     {item && resendStates[item.id]?.error && (

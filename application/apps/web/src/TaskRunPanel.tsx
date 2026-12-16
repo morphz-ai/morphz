@@ -5,6 +5,7 @@ import { ExecutionDialog } from "./ExecutionDialog.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { useTaskRunPanel } from "./features/tasks/useTaskRunPanel.js";
 import { Button } from "./components/ui/index.js";
+import { TaskMarkdown } from "./TaskMarkdown.js";
 
 export function TaskRunPanel({
   artifact,
@@ -154,7 +155,9 @@ export function TaskRunPanel({
           {responses.length > 0 && <h2>处理结果</h2>}
           {responses.map((r) => (
             <blockquote key={r.id}>
-              <p>{r.body}</p>
+              <div className="task-detail-event-body task-detail-desc-markdown">
+                <TaskMarkdown source={r.body} />
+              </div>
               <small>
                 {state.actants.find((a) => a.id === r.author.actantId)?.name} ·
                 回应 v{r.taskRevision}

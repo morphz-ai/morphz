@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { registerHooks } from "node:module";
+import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseFragment, serialize, type DefaultTreeAdapterTypes } from "parse5";
@@ -19,13 +21,15 @@ const styles = registerHooks({
       : nextLoad(url, context);
   },
 });
-const [{ TaskSummary }, { SafeMarkdown }, { MarkdownTable }] =
+const [{ TaskSummary }, { SafeMarkdown }, { MarkdownTable }, { TaskMarkdown }, { TaskResponseTimeline }] =
   await (async () => {
     try {
       return await Promise.all([
         import("../apps/web/src/TaskSummary.js"),
         import("../apps/web/src/SafeMarkdown.js"),
         import("../apps/web/src/MarkdownTable.js"),
+        import("../apps/web/src/TaskMarkdown.js"),
+        import("../apps/web/src/TaskInspectorPanel.js"),
       ]);
     } finally {
       styles.deregister();
@@ -245,4 +249,75 @@ test("actual TaskSummary retains inert links, image placeholders and skipped HTM
     actual,
     /<(?:a|img|script|iframe|button)\b|href=|src=|TEST_SCRIPT_EXECUTED/,
   );
+});
+
+test("TaskMarkdown and TaskResponseTimeline render rich Markdown safely and views.css guards against horizontal clipping", () => {
+  const mdSource = [
+    "1. 第一步：**确认改动** `apps/web/src/TaskMarkdown.tsx`",
+    "2. 第二步：检查列表",
+    "",
+    "- 子项 **重点**",
+    "- 数学：$E = mc^2$",
+    "",
+    "```ts",
+    "const ok = true;",
+    "```",
+    "",
+    "| 项目 | 状态 |",
+    "| --- | --- |",
+    "| 构建 | 通过 |",
+    "",
+    "[安全链接](https://example.invalid) <script>alert(1)</script>",
+  ].join("\n");
+
+  const directHtml = renderToStaticMarkup(
+    createElement(TaskMarkdown, { source: mdSource }),
+  );
+  assert.match(directHtml, /<ol>/);
+  assert.match(directHtml, /<ul>/);
+  assert.match(directHtml, /<code>apps\/web\/src\/TaskMarkdown\.tsx<\/code>/);
+  assert.match(directHtml, /<strong>确认改动<\/strong>/);
+  assert.match(directHtml, /<strong>重点<\/strong>/);
+  assert.match(directHtml, /class="katex"/);
+  assert.match(directHtml, /<table>/);
+  assert.match(directHtml, /<span>安全链接<\/span>/);
+  assert.doesNotMatch(directHtml, /<script|<a\b|href=/);
+
+  const state = initialWorkspace(now);
+  const timelineHtml = renderToStaticMarkup(
+    createElement(TaskResponseTimeline, {
+      state,
+      needsHumanResult: false,
+      responses: [
+        {
+          id: "resp-1",
+          taskId: "task-1",
+          taskRevision: 2,
+          kind: "agent_update",
+          body: [
+            "1. 已更新 `TaskInspectorPanel.tsx`",
+            "- 验证 **67 项测试通过**",
+            "<script>window.XSS_TEST = true</script>",
+          ].join("\n"),
+          author: { principalId: "morphz-agent", actantId: "morphz-agent" },
+          createdAt: now,
+        },
+      ],
+    }),
+  );
+  assert.match(timelineHtml, /<div class="task-detail-event-body task-detail-desc-markdown">/);
+  assert.match(timelineHtml, /<ol>/);
+  assert.match(timelineHtml, /<ul>/);
+  assert.match(timelineHtml, /<code>TaskInspectorPanel\.tsx<\/code>/);
+  assert.match(timelineHtml, /<strong>67 项测试通过<\/strong>/);
+  assert.doesNotMatch(timelineHtml, /<script|XSS_TEST|\*\*67/);
+
+  const css = readFileSync(resolve("apps/web/src/styles/views.css"), "utf8");
+  const timelineBlock = css.match(/\.task-detail-timeline\s*\{[\s\S]*?\}/);
+  const eventBlock = css.match(/\.task-detail-event\s*\{[\s\S]*?\}/);
+  const eventBodyBlock = css.match(/\.task-detail-event-body\s*\{[\s\S]*?\}/);
+  assert.ok(timelineBlock && eventBlock && eventBodyBlock);
+  assert.match(timelineBlock[0], /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  assert.match(eventBlock[0], /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  assert.doesNotMatch(eventBodyBlock[0], /white-space:\s*pre-wrap/);
 });

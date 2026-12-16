@@ -196,7 +196,7 @@ export function TaskList({
   const edit = useTaskArrangement(client, setOptimisticTaskPatch);
   const focus: TaskFocus = options.focus ?? "overview";
   const mappedOwner: TaskListOptions["owner"] =
-    focus === "mine" ? "mine" : focus === "agent" ? "agent" : "all";
+    focus === "overview" ? "all" : focus;
 
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
@@ -247,7 +247,7 @@ export function TaskList({
 
   // Only watch unresolved/open Agent tasks that already requested a run, never when focus === "mine"
   const runtimeTasks =
-    focus === "mine"
+    focus === "mine" || focus === "unassigned"
       ? []
       : taskGroups(
           state,
@@ -258,7 +258,7 @@ export function TaskList({
           .flatMap((group) => group.tasks)
           .filter((task) => {
             if (task.content.runRequested <= 0) return false;
-            if (!isBuiltinMorphzAgent(task.content.assigneeId))
+            if (!isBuiltinMorphzAgent(task.content.assigneeId ?? ""))
               return false;
             const lr = task.content.latestRun;
             if (!lr) return true;
@@ -340,7 +340,7 @@ export function TaskList({
   const presented = (a: TaskArtifact) =>
     taskPresentation(
       a.content,
-      actors.get(a.content.assigneeId)?.kind === "human",
+      actors.get(a.content.assigneeId ?? "")?.kind === "human",
       effectiveRuntime(a),
     );
 
@@ -426,18 +426,21 @@ export function TaskList({
   const quickCollaborators = client.collaborators.filter((c) =>
     isCollaboratorAssignableToProject(c, quickProject),
   );
-  const isQuickAgentMode = quickAssignee !== "me";
+  const isQuickAgentMode = quickAssignee !== "me" && quickAssignee !== "";
 
   async function createQuickTask() {
     const title = quickTitle.trim();
     if (!title || quickBusy || !resolvedQuickProjectId || !client.online) return;
     setQuickBusy(true);
     setError("");
-    const targetAssigneeId = !isQuickAgentMode
-      ? client.boot!.actantId
-      : quickCollaborators.some((c) => c.actantId === quickAssignee)
-        ? quickAssignee
-        : (quickAgentActor?.id ?? client.boot!.actantId);
+    const targetAssigneeId =
+      quickAssignee === ""
+        ? ""
+        : !isQuickAgentMode
+          ? client.boot!.actantId
+          : quickCollaborators.some((c) => c.actantId === quickAssignee)
+            ? quickAssignee
+            : (quickAgentActor?.id ?? client.boot!.actantId);
     try {
       await client.execute({
         type: "create-artifact",
@@ -446,7 +449,7 @@ export function TaskList({
         content: {
           kind: "task",
           description: "",
-          assigneeId: targetAssigneeId,
+          assigneeId: targetAssigneeId || null,
           model: null,
           reasoningEffort: null,
           priority: "normal",
@@ -585,12 +588,7 @@ export function TaskList({
         onOptions({
           ...options,
           focus: nextFocus,
-          owner:
-            nextFocus === "mine"
-              ? "mine"
-              : nextFocus === "agent"
-                ? "agent"
-                : "all",
+          owner: nextFocus === "overview" ? "all" : nextFocus,
         });
       }}
     >
@@ -652,7 +650,10 @@ export function TaskList({
 
   function renderTaskRow(a: TaskArtifact) {
     const task = a.content;
-    const actor = actors.get(task.assigneeId);
+    const actor = actors.get(task.assigneeId ?? "");
+    const taskCollaborator = !actor
+      ? client.collaborators.find((c) => c.actantId === task.assigneeId)
+      : undefined;
     const own =
       actor?.kind === "human" && task.assigneeId === client.boot!.actantId;
     const progress = presented(a);
@@ -665,7 +666,7 @@ export function TaskList({
     const readyForReview = !ended && task.delivery === "ready" && !own;
     const humanDecision =
       !ended && isTaskNeedsDecision(a, client.boot!.principalId, actors);
-    const isBuiltinAgent = isBuiltinMorphzAgent(task.assigneeId);
+    const isBuiltinAgent = isBuiltinMorphzAgent(task.assigneeId ?? "");
     const activeAgentRunning = isBuiltinAgent && progress.state === "active";
     const isLiveRow =
       !ended &&
@@ -721,7 +722,7 @@ export function TaskList({
           <span
             className="task-status-icon"
             data-live={isLiveRow ? "true" : undefined}
-            title={progress.label}
+            title={!task.assigneeId && !ended ? "未指派" : progress.label}
           >
             {progress.state === "completed" ? (
               <CircleCheck aria-hidden="true" />
@@ -769,7 +770,7 @@ export function TaskList({
             </div>
 
             {(showStatusBadge ||
-              !own ||
+              (!own && (!!task.assigneeId || ended)) ||
               hasScheduleMeta ||
               (task.downstreamBlockingCount ?? 0) > 0 ||
               (task.responseCount ?? 0) > 0 ||
@@ -802,8 +803,13 @@ export function TaskList({
                   </span>
                 )}
 
-                {!own && actor && (
-                  <span className="task-meta-actor">{actor.name}</span>
+                {!task.assigneeId && ended && (
+                  <span className="task-meta-actor">未指派</span>
+                )}
+                {!own && (actor || taskCollaborator) && (
+                  <span className="task-meta-actor">
+                    {actor?.name ?? taskCollaborator?.name}
+                  </span>
                 )}
 
                 {hasScheduleMeta && (
@@ -900,12 +906,7 @@ export function TaskList({
                 onOptions({
                   ...options,
                   focus: key,
-                  owner:
-                    key === "mine"
-                      ? "mine"
-                      : key === "agent"
-                        ? "agent"
-                        : "all",
+                  owner: key === "overview" ? "all" : key,
                 })
               }
             >
@@ -1054,9 +1055,11 @@ export function TaskList({
                   className="task-quick-compose-input"
                   aria-label="快速新建事项标题"
                   placeholder={
-                    isQuickAgentMode
-                      ? "新建事项，指派给智能体…"
-                      : "新建我的事项…"
+                    quickAssignee === ""
+                      ? "新建未指派事项…"
+                      : isQuickAgentMode
+                        ? "新建事项，指派给智能体…"
+                        : "新建我的事项…"
                   }
                   maxLength={180}
                   value={quickTitle}
@@ -1113,6 +1116,17 @@ export function TaskList({
                       <span>智能体</span>
                     </Button>
                   )}
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    type="button"
+                    className={quickAssignee === "" ? activeSegmentClass : undefined}
+                    aria-pressed={quickAssignee === ""}
+                    onClick={() => setQuickAssignee("")}
+                  >
+                    <CircleDashed aria-hidden="true" />
+                    <span>未指派</span>
+                  </Button>
                 </div>
               </div>
 
@@ -1263,9 +1277,11 @@ export function TaskList({
                     ? "你名下暂无待办事项"
                     : focus === "agent"
                       ? "智能体当前没有进行中的事项"
-                      : "工作台清空了"
+                      : focus === "unassigned"
+                        ? client.tasksHasMore ? "已加载的事项中没有未指派事项" : "暂无未指派事项"
+                        : "工作台清空了"
               }
-              description="在上方输入标题新建事项，或切换指派给智能体。"
+              description={client.tasksHasMore ? "仍有事项尚未加载，可在下方加载更多。" : "在上方新建事项，可选择负责人或暂不指派。"}
             />
           ) : (
             <div className="task-stream-sections">

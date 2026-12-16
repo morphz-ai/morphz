@@ -123,8 +123,32 @@ async function seedInspectorObject(
       .locator(".object-paper")
       .getByRole("heading", { name: title, exact: true }),
   ).toBeVisible();
-  return { ...created, original };
+  return { ...created, original, title };
 }
+
+test('前台应用只占一个右栏位置：监视器切到资料文档即换成批注', async ({ page }, testInfo) => {
+  const fixture = await enableExecution(page);
+  await page.goto('/');
+  await openWorkspaceDesk(page);
+  const sidebar = page.locator('.workspace-inspector');
+  const slot = sidebar.locator('[data-contribution=app]');
+  const show = page.getByRole('button', { name: '显示右侧栏', exact: true });
+  await page.getByRole('button', { name: '全部应用', exact: true }).click();
+  await page.getByRole('button', { name: '打开活动监视器', exact: true }).click();
+  await expect(page.locator('.monitor-cockpit')).toBeVisible();
+  if (await show.isVisible()) await show.click();
+  await expect(slot).toHaveCount(1);
+  await expect(slot).toHaveAccessibleName('活动监视器');
+  await slot.click();
+  await expect(sidebar.locator('.monitor-mini')).toBeVisible();
+  const { title } = await seedInspectorObject(page, fixture, 'TEST 右栏应用互换');
+  await expect(slot).toHaveCount(1);
+  await expect(slot).toHaveAccessibleName('批注');
+  await expect(slot).toHaveAttribute('aria-selected', 'true');
+  await expect(sidebar.locator('.unified-annotations-doc-title')).toHaveText(title);
+  await expect(sidebar.locator('#subject-tab-monitor, .monitor-mini')).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('annotations-replace-monitor.png') });
+});
 
 async function openObjectAnnotations(page: Page) {
   const panel = page.getByRole("complementary", {

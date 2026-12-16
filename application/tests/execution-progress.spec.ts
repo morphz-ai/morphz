@@ -193,7 +193,7 @@ async function prepare(page: Page) {
   };
 }
 
-test("对话内的上下文事务从工具生成到续轮保留原消息入口和活动状态", async ({ page }, info) => {
+test("只有物理工具调用才点亮光晕与右栏执行活动，普通工具准备阶段与上下文事务不产生假活动", async ({ page }, info) => {
   const f = await prepare(page);
   const [turn, sibling] = f.activity.threads;
   turn!.kind = "dialogue_turn";
@@ -220,25 +220,31 @@ test("对话内的上下文事务从工具生成到续轮保留原消息入口�
   await expect(card).not.toHaveAttribute("data-execution-inspectable", "true");
   const phase = f.add("", { modelActivity: "generating_tool_call" });
   await f.publish();
-  await expect(row.locator(".execution-activity-icon")).toHaveAttribute("data-status", "running");
-  await expect(card).toHaveAttribute("data-tool-execution", "true");
-  await expect(other).not.toHaveAttribute("data-execution-inspectable", "true");
-  await expect(active.locator(".execution-activity-row")).toHaveCount(1);
+  await expect(active).toHaveCount(0);
+  await expect(card).not.toHaveAttribute("data-tool-execution", "true");
+  await expect(card).not.toHaveAttribute("data-execution-inspectable", "true");
   phase.modelActivity = undefined;
-  f.add("", {
+  const ctxTool = f.add("", {
     kind: "tool",
     streaming: true,
     tool: { name: "context_tx", status: "generating", arguments: "TEST-private-payload" },
   });
   await f.publish();
+  await expect(active).toHaveCount(0);
+  await expect(card).not.toHaveAttribute("data-tool-execution", "true");
+  await expect(card).not.toHaveAttribute("data-execution-inspectable", "true");
+  ctxTool.tool = { name: "exec", status: "generating", arguments: '{"cmd":"echo TEST-exec"}' };
+  await f.publish();
   await expect(row.locator(".execution-activity-icon")).toHaveAttribute("data-status", "running");
+  await expect(card).toHaveAttribute("data-tool-execution", "true");
   await expect(card).toHaveAttribute("data-execution-inspectable", "true");
+  await expect(other).not.toHaveAttribute("data-execution-inspectable", "true");
+  await expect(active.locator(".execution-activity-row")).toHaveCount(1);
   await expect(card).not.toHaveAttribute("data-background-execution", "true");
   await page.screenshot({ path: info.outputPath("inline-active.png") });
   await card.locator("p").first().click();
   await expect(f.panel.locator(".execution-origin-status")).toHaveText("执行中");
-  await expect(f.panel.getByText("正在整理认知上下文…")).toBeVisible();
-  await expect(f.panel).not.toContainText("TEST-private-payload");
+  await expect(f.panel).toContainText("TEST-exec");
   await expect.poll(() => reads.length).toBeGreaterThan(0);
   expect(reads.at(-1)).toContain("TEST-progress-input");
   await page.screenshot({ path: info.outputPath("inline-detail.png") });

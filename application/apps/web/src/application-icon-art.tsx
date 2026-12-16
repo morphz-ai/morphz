@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { ApplicationIdentity } from "./application-identity.js";
 
-/** Continuous squircle tile shared by all 12 bundled Morphz applications. */
+/** Continuous squircle tile shared by all bundled Morphz applications. */
 const SQUIRCLE_PATH =
   "M64 0C88 0 100 0 110 5.5C116 8.8 119.2 12 122.5 18C128 28 128 40 128 64S128 100 122.5 110C119.2 116 116 119.2 110 122.5C100 128 88 128 64 128S28 128 18 122.5C12 119.2 8.8 116 5.5 110C0 100 0 88 0 64S0 28 5.5 18C8.8 12 12 8.8 18 5.5C28 0 40 0 64 0Z";
 
@@ -55,6 +55,13 @@ const EMBLEM_SPECS: Record<ApplicationIdentity, EmblemSpec> = {
     meshB: "#2d68c4",
     shadow: "#0e495c",
     accent: "#1b8096",
+  },
+  code: {
+    field: ["#237c99", "#244a87"],
+    meshA: "#43dbc2",
+    meshB: "#4d65d9",
+    shadow: "#102c5e",
+    accent: "#176485",
   },
   cognition: {
     field: ["#5c6ee0", "#4348bf"],
@@ -345,6 +352,14 @@ function renderForeground(
           <circle cx="107" cy="67" r="8.5" fill="#ffffff" fillOpacity="0.34" />
           <circle cx="107" cy="67" r="5" fill="#ffffff" />
         </>
+      );
+    case "code":
+      return (
+        <g filter={lift} fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth="10">
+          <path d="M43 44 22 64l21 20" stroke={glassFront} />
+          <path d="M85 44l21 20-21 20" stroke={glassFront} />
+          <path d="M74 31 54 97" stroke="#89ffdb" />
+        </g>
       );
     case "cognition":
       return (

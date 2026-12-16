@@ -28,12 +28,14 @@ function byRecentDesc(
 export const taskOwners = {
   mine: "我的",
   agent: "智能体",
+  unassigned: "未指派",
   all: "全部",
 } as const;
 export const taskFocusLabels = {
   overview: "全部",
   mine: "我的",
   agent: "智能体",
+  unassigned: "未指派",
 } as const;
 export type TaskFocus = keyof typeof taskFocusLabels;
 export const taskStates = {
@@ -227,6 +229,7 @@ export function taskGroups(
     if (options.owner === "mine" && actor?.principalId !== principalId)
       return false;
     if (options.owner === "agent" && actor?.kind !== "agent") return false;
+    if (options.owner === "unassigned" && !!assigneeId) return false;
     const execution = runs
       ? taskPresentation(a.content, actor?.kind === "human", runs[a.id]).state
       : a.content.execution;
@@ -278,6 +281,7 @@ export function taskGroups(
 export function taskStatusLabel(value: TaskContent, _human: boolean) {
   if (value.execution === "completed") return "已完成";
   if (value.execution === "cancelled") return "已取消";
+  if (!value.assigneeId) return "未指派";
   if (value.delivery === "ready") return "待验收";
   if (value.assignment === "declined") return "待重新安排";
   if (value.assignment === "proposed") return "待接受";
@@ -312,7 +316,7 @@ export function snoozePresetIso(
   return target.toISOString();
 }
 
-export type OverviewSectionId = "decision" | "mine" | "agent" | "filtered";
+export type OverviewSectionId = "decision" | "mine" | "agent" | "unassigned" | "filtered";
 export type OverviewSection = {
   id: OverviewSectionId;
   label: string;
@@ -340,6 +344,7 @@ export function isTaskNeedsDecision(
   principalId: string,
   actors: Map<string, Workspace["actants"][number]>,
 ): boolean {
+  if (!task.content.assigneeId) return false;
   const assignee = actors.get(task.content.assigneeId);
   const mine = assignee?.principalId === principalId;
   if (!mine) {
@@ -366,7 +371,7 @@ export function taskOverviewModel(
   const focus: TaskFocus = options.focus ?? "overview";
   if (options.status !== "open" && options.status !== "all") {
     const mappedOwner: TaskListOptions["owner"] =
-      focus === "mine" ? "mine" : focus === "agent" ? "agent" : "all";
+      focus === "overview" ? "all" : focus;
     const groups = taskGroups(
       state,
       principalId,
@@ -425,12 +430,16 @@ export function taskOverviewModel(
   const decisionTasks: TaskArtifact[] = [];
   const mineTasks: TaskArtifact[] = [];
   const agentTasks: TaskArtifact[] = [];
+  const unassignedTasks: TaskArtifact[] = [];
   const snoozedTasks: TaskArtifact[] = [];
   const completedTasks: TaskArtifact[] = [];
   const cancelledTasks: TaskArtifact[] = [];
 
   for (const a of memberTasks) {
-    const actor = actors.get(a.content.assigneeId);
+    const unassigned = !a.content.assigneeId;
+    if (focus === "unassigned" && !unassigned) continue;
+    if (unassigned && focus !== "overview" && focus !== "unassigned") continue;
+    const actor = actors.get(a.content.assigneeId ?? "");
     const mine = actor?.principalId === principalId;
     const isAgent = actor?.kind === "agent";
     const presentation = runs
@@ -442,7 +451,8 @@ export function taskOverviewModel(
       if (
         focus === "overview" ||
         (focus === "mine" && mine) ||
-        (focus === "agent" && isAgent)
+        (focus === "agent" && isAgent) ||
+        (focus === "unassigned" && unassigned)
       ) {
         completedTasks.push(a);
       }
@@ -452,10 +462,16 @@ export function taskOverviewModel(
       if (
         focus === "overview" ||
         (focus === "mine" && mine) ||
-        (focus === "agent" && isAgent)
+        (focus === "agent" && isAgent) ||
+        (focus === "unassigned" && unassigned)
       ) {
         cancelledTasks.push(a);
       }
+      continue;
+    }
+
+    if (unassigned) {
+      unassignedTasks.push(a);
       continue;
     }
 
@@ -542,6 +558,14 @@ export function taskOverviewModel(
     });
   }
 
+  if (unassignedTasks.length) {
+    activeSections.push({
+      id: "unassigned",
+      label: "未指派",
+      tasks: unassignedTasks.sort(byOrder),
+    });
+  }
+
   return {
     activeSections,
     snoozedTasks,
@@ -555,7 +579,7 @@ export function taskOverviewModel(
       completed: completedTasks.length,
       cancelled: cancelledTasks.length,
       totalActive:
-        decisionTasks.length + mineTasks.length + agentTasks.length,
+        decisionTasks.length + mineTasks.length + agentTasks.length + unassignedTasks.length,
     },
   };
 }

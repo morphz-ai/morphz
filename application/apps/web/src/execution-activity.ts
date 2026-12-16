@@ -14,7 +14,10 @@ import {
   type Workspace,
 } from "../../../packages/core/src/model.js";
 import type { ScriptOutput } from "../../../packages/core/src/script-delivery.js";
-import type { ConversationStream } from "../../../packages/core/src/live-conversation.js";
+import type {
+  ConversationStream,
+  LiveMessage,
+} from "../../../packages/core/src/live-conversation.js";
 import { executionWaitLabel } from "./execution-wait-label.js";
 
 export type ActivityThread = ExecutionActivity["threads"][number];
@@ -27,6 +30,25 @@ export function isExecutionActivityThread(thread: ActivityThread): boolean {
     (thread.kind === "dialogue_turn" &&
       thread.lifecycle === "open" &&
       thread.toolActivity === true)
+  );
+}
+
+/** Chat-only cognitive/control tools stay inline inside `dialogue_turn` and
+ * never promote into a persisted background execution history entry. */
+const CHAT_COGNITIVE_TOOLS = new Set([
+  "context_tx",
+  "recall",
+  "no_reply",
+  "morph",
+]);
+
+/** True only for real physical work tools that promote into background execution history. */
+export function isPhysicalWorkToolMessage(message: LiveMessage): boolean {
+  return (
+    message.kind === "tool" &&
+    !!message.tool &&
+    !!message.tool.name &&
+    !CHAT_COGNITIVE_TOOLS.has(message.tool.name)
   );
 }
 
@@ -54,8 +76,7 @@ export function withLiveToolActivity(
       !message.threadId ||
       !message.inputId ||
       !message.rootId ||
-      (!(message.kind === "tool" && message.tool) &&
-        message.modelActivity !== "generating_tool_call")
+      !isPhysicalWorkToolMessage(message)
     ) continue;
     const thread = byId.get(message.threadId);
     if (

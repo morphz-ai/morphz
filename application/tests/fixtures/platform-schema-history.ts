@@ -2,6 +2,8 @@ import { platformSchemaSql } from "../../packages/platform/src/schema.js";
 
 // Historical catalog identities on main. Keep these fixed, so reconstructing
 // a fixture with any future change to historical DDL fails the hash checks.
+export const platformV24Hash =
+  "9df30a905686c17d8f64a676171d09790b71bed03cbd118f6b97c3da25648c91";
 export const platformV23Hash =
   "1640f92831e9016488ce209c0070d8e62b3c6dabaf00d53ff93325ad8ecda4d9";
 export const platformV22Hash =
@@ -25,7 +27,12 @@ export const platformV14Hash =
 export const platformV13Hash =
   "56d23dce974a4ed831b424985a87014ad98113d4cc42262b808f4d9061ab269a";
 
-export const platformV23Sql = platformSchemaSql
+export const platformV24Sql = platformSchemaSql.replaceAll(
+  "assignee_id TEXT,",
+  "assignee_id TEXT NOT NULL,",
+);
+
+export const platformV23Sql = platformV24Sql
   .replace(
     /\n\n-- BEGIN collaborator-outbound-invocations-v24\n[\s\S]*?-- END collaborator-outbound-invocations-v24\n?$/,
     "",

@@ -475,7 +475,7 @@ export function ProjectHub({
                   >
                     {focusTasks.map((taskArtifact) => {
                       const t = taskArtifact.content;
-                      const actor = actors.get(t.assigneeId);
+                      const actor = actors.get(t.assigneeId ?? "");
                       const own =
                         actor?.kind === "human" &&
                         t.assigneeId === client.boot!.actantId;
@@ -501,7 +501,7 @@ export function ProjectHub({
                                   ? "decision"
                                   : own
                                     ? "mine"
-                                    : "agent"
+                                    : !t.assigneeId ? "unassigned" : "agent"
                               }
                               aria-hidden="true"
                             />
@@ -522,7 +522,7 @@ export function ProjectHub({
                                 ? "待确认"
                                 : own
                                   ? "我的"
-                                  : presentation.label}
+                                  : !t.assigneeId ? "未指派" : presentation.label}
                             </span>
                           </Button>
                         </li>

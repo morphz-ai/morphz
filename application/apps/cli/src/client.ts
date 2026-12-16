@@ -41,7 +41,7 @@ export interface CliTaskVersion {
   revision: number;
   title: string;
   description: string;
-  assigneeId: string;
+  assigneeId: string | null;
   dueDate: string | null;
   scheduledFor?: string | null;
   snoozeUntil?: string | null;
@@ -56,7 +56,7 @@ export interface CliTask {
   projectId: string;
   title: string;
   description: string;
-  assigneeId: string;
+  assigneeId: string | null;
   assignment?: "proposed" | "accepted" | "declined";
   execution: "planned" | "active" | "waiting" | "completed" | "cancelled";
   delivery?: "none" | "ready" | "accepted";
@@ -149,10 +149,11 @@ function buildQuery(params: Record<string, unknown>): string {
 }
 
 export class MorphzApiClient {
-  readonly url: string;
+  private url: string;
   private readonly token: string;
   private readonly agentId?: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly rediscoverUrl?: () => string | null;
   private cachedWhoami: WhoamiView | null = null;
 
   constructor(options: {
@@ -160,11 +161,13 @@ export class MorphzApiClient {
     token: string;
     agentId?: string;
     fetchImpl?: typeof fetch;
+    rediscoverUrl?: () => string | null;
   }) {
     this.url = options.url.replace(/\/+$/, "");
     this.token = options.token;
     this.agentId = options.agentId;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.rediscoverUrl = options.rediscoverUrl;
   }
 
   private async request<T>(
@@ -172,6 +175,14 @@ export class MorphzApiClient {
     path: string,
     body?: unknown,
   ): Promise<T> {
+    if (!this.url) {
+      const discovered = this.rediscoverUrl?.()?.replace(/\/+$/, "") || "";
+      if (!discovered) {
+        throw new Error("未检测到正在运行的 Morphz 桌面端本地 API 网关，请先启动 Morphz 桌面端。");
+      }
+      this.url = discovered;
+      this.cachedWhoami = null;
+    }
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.token}`,
       Accept: "application/json",
@@ -182,11 +193,31 @@ export class MorphzApiClient {
     if (method === "POST") {
       headers["Content-Type"] = "application/json";
     }
-    const res = await this.fetchImpl(`${this.url}${path}`, {
+    const init: RequestInit = {
       method,
       headers,
       ...(method === "POST" ? { body: JSON.stringify(body ?? {}) } : {}),
-    });
+    };
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.url}${path}`, init);
+    } catch (err) {
+      if (!this.rediscoverUrl) {
+        throw err;
+      }
+      const refreshed = this.rediscoverUrl()?.replace(/\/+$/, "") || "";
+      if (!refreshed) {
+        throw new Error(
+          "无法连接到 Morphz 桌面端本地 API 网关（桌面端可能已退出或正在重启），请确认 Morphz 已运行。",
+        );
+      }
+      if (refreshed === this.url) {
+        throw err;
+      }
+      this.url = refreshed;
+      this.cachedWhoami = null;
+      res = await this.fetchImpl(`${this.url}${path}`, init);
+    }
     const text = await res.text();
     let parsed: unknown = null;
     if (text) {
@@ -258,6 +289,7 @@ export class MorphzApiClient {
   listTasks(params?: {
     projectId?: string;
     owner?: "mine" | "human" | "agent" | "all";
+    assigneeId?: string | null;
     view?: "actionable" | "delegated" | "all";
     execution?: "open" | "planned" | "active" | "waiting" | "completed" | "cancelled" | "all";
     search?: string;
@@ -268,6 +300,8 @@ export class MorphzApiClient {
       `/api/platform/tasks${buildQuery({
         projectId: params?.projectId,
         owner: params?.owner,
+        assigneeId: params?.assigneeId,
+        unassigned: params?.assigneeId === null ? true : undefined,
         view: params?.view,
         execution: params?.execution,
         search: params?.search,
@@ -319,7 +353,7 @@ export class MorphzApiClient {
     title: string;
     description?: string;
     projectId?: string;
-    assigneeId?: string;
+    assigneeId?: string | null;
     dueDate?: string;
     commandId?: string;
     taskId?: string;
@@ -333,7 +367,7 @@ export class MorphzApiClient {
       projectId,
       title: input.title,
       description: input.description ?? "",
-      assigneeId: input.assigneeId ?? who.actantId,
+      assigneeId: input.assigneeId === undefined ? who.actantId : input.assigneeId,
       ...(input.dueDate ? { dueDate: input.dueDate } : {}),
     });
   }
@@ -344,7 +378,7 @@ export class MorphzApiClient {
     title?: string;
     description?: string;
     projectId?: string;
-    assigneeId?: string;
+    assigneeId?: string | null;
     dueDate?: string | null;
     commandId?: string;
   }): Promise<string> {

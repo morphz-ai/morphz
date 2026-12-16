@@ -4,6 +4,7 @@ import type {
   MonitorControlAction,
   MonitorLiveEvent,
   MonitorTokenAttempt,
+  MonitorTokensSnapshot,
   MonitorTurnTiming,
 } from "../../../../../packages/core/src/monitor.js";
 
@@ -12,22 +13,26 @@ export function mergeLiveUsage(
   head: MonitorCockpitSnapshot,
   attempt: MonitorTokenAttempt,
 ): MonitorCockpitSnapshot {
-  const { tokens } = head;
-  if (tokens.attempts.some((row) => row.eventId === attempt.eventId)) return head;
+  const tokens = mergeTokenWindow(head.tokens, attempt);
+  return tokens === head.tokens ? head : { ...head, tokens };
+}
+
+export function mergeTokenWindow(
+  tokens: MonitorTokensSnapshot,
+  attempt: MonitorTokenAttempt,
+): MonitorTokensSnapshot {
+  if (tokens.attempts.some((row) => row.eventId === attempt.eventId)) return tokens;
   const attempts = [attempt, ...tokens.attempts].sort((a, b) => b.sequence - a.sequence);
   const overflow = attempts.length > tokens.windowLimit;
-  if (overflow && attempts.pop() === attempt) return head;
+  if (overflow && attempts.pop() === attempt) return tokens;
   // The model-usage API uses the oldest visible sequence as its exclusive cursor.
   const cursor = overflow ? attempts.at(-1)?.sequence : tokens.nextBeforeSequence;
   return {
-    ...head,
-    tokens: {
-      ...tokens,
-      attempts,
-      ...summarizeMonitorAttempts(attempts),
-      hasMore: !!cursor,
-      nextBeforeSequence: cursor || null,
-    },
+    ...tokens,
+    attempts,
+    ...summarizeMonitorAttempts(attempts),
+    hasMore: !!cursor,
+    nextBeforeSequence: cursor || null,
   };
 }
 
@@ -127,7 +132,7 @@ export function computeLiveRate(
   let total = 0;
   let earliest = nowMs;
   for (const s of samples) {
-    if (s.ts < cutoff) continue;
+    if (s.ts < cutoff || s.ts > nowMs) continue;
     total += s.tokens;
     if (s.ts < earliest) earliest = s.ts;
   }
@@ -302,11 +307,12 @@ export function applyLiveMonitorEvent(
   entry.lastEventMs = nowMs;
 
   let scopeBucketsDelta: { sec: number; output: number; reasoning: number; tool: number } | null = null;
-  const sec = Math.floor(nowMs / 1000);
-
+  // Use the Runtime observation time, not the instant a queued batch was
+  // delivered to this renderer. Never turn a missing timestamp into a spike.
+  const sampledAt = Date.parse(event.at);
   if (event.kind === "text" || event.kind === "reasoning" || event.kind === "tool") {
     entry.active = true;
-    if (event.estimatedTokens > 0) {
+    if (event.estimatedTokens > 0 && Number.isFinite(sampledAt)) {
       if (event.kind === "reasoning") {
         entry.estimatedReasoningTokens += event.estimatedTokens;
       } else {
@@ -314,12 +320,12 @@ export function applyLiveMonitorEvent(
       }
       entry.samples = [
         ...entry.samples.filter((s) => s.ts >= nowMs - RATE_WINDOW_MS),
-        { ts: nowMs, tokens: event.estimatedTokens, kind: event.kind },
+        { ts: sampledAt, tokens: event.estimatedTokens, kind: event.kind },
       ];
       const rate = computeLiveRate(entry.samples, nowMs);
       entry.historyTps = [...entry.historyTps.slice(-11), rate];
       scopeBucketsDelta = {
-        sec,
+        sec: Math.floor(sampledAt / 1000),
         output: event.kind === "text" ? event.estimatedTokens : 0,
         reasoning: event.kind === "reasoning" ? event.estimatedTokens : 0,
         tool: event.kind === "tool" ? event.estimatedTokens : 0,

@@ -1,11 +1,13 @@
 import { z } from "zod";
 
-export const monitorTabSchema = z.enum(["cockpit", "processes", "context", "tokens", "thread-cache"]);
+export const monitorTabSchema = z.enum(["cockpit", "processes", "context", "tokens", "thread-cache", "request-note"]);
 export type MonitorTab = z.infer<typeof monitorTabSchema>;
 
 export const monitorReadRequestSchema = z
   .object({
     tab: monitorTabSchema,
+    sessionId: z.string().regex(/^(?!\.{1,2}$)[A-Za-z0-9._:-]{1,200}$/).optional(),
+    usageEventId: z.string().regex(/^model_usage_[A-Za-z0-9._:-]{1,256}$/).optional(),
     threadId: z.string().regex(/^(?!\.{1,2}$)[A-Za-z0-9._:-]{1,200}$/).optional(),
     projectId: z.string().min(1).max(160).optional(),
     conversationId: z.string().min(1).max(160).optional(),
@@ -13,6 +15,10 @@ export const monitorReadRequestSchema = z
     beforeSequence: z.number().int().positive().optional(),
   })
   .strict()
+  .refine((q) => q.tab === "request-note"
+    ? !!q.sessionId && !!q.usageEventId && q.limit === undefined &&
+      q.beforeSequence === undefined && q.conversationId === undefined
+    : q.sessionId === undefined && q.usageEventId === undefined)
   .refine((q) =>
     q.tab === "thread-cache"
       ? !!q.threadId && q.limit === undefined && q.beforeSequence === undefined
@@ -465,7 +471,17 @@ export type MonitorCockpitSnapshot = {
   tokens: MonitorTokensSnapshot;
 };
 
+export type MonitorRequestNote = {
+  tab: "request-note";
+  contextId: string;
+  sessionId: string;
+  usageEventId: string;
+  annotation: string | null;
+  transport: string | null;
+};
+
 export type MonitorSnapshot =
+  | MonitorRequestNote
   | MonitorCockpitSnapshot
   | MonitorProcessesSnapshot
   | MonitorContextSnapshot

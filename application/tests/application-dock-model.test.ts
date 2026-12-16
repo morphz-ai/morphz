@@ -8,6 +8,7 @@ import {
 import {
   browserApplication,
   cognitionApplication,
+  codeApplication,
   collaboratorsApplication,
   monitorApplication,
   terminalApplication,
@@ -81,6 +82,7 @@ test("Dock目录保留真实内置应用，安装包只匹配当前身份", () =
       terminalApplication,
       monitorApplication,
       cognitionApplication,
+      codeApplication,
       collaboratorsApplication,
       installed("test.mine"),
     ].map(applicationKey),

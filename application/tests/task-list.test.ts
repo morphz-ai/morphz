@@ -388,8 +388,10 @@ test("截止时间与定时触发辅助函数兼容纯日期和精确到分钟�
   assert.equal(isDueOverdue(composed!, "2026-12-13", dueMs + 60_000), true);
 
   const fixture = viewModelFixture();
-  create(fixture, "今晚截止", { dueDate: composed! });
-  create(fixture, "纯日期今天", { dueDate: "2026-12-13" });
+  const timed = create(fixture, "今晚截止", { dueDate: composed! });
+  const dated = create(fixture, "纯日期今天", { dueDate: "2026-12-13" });
+  // 同一创建时间下显式提供事项顺序，避免随机 UUID 决定组内顺序。
+  fixture.state.taskOrder = [dated, timed];
   const beforeDueGroups = taskGroups(
     fixture.state,
     localAccess.principalId,

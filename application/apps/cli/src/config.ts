@@ -198,6 +198,7 @@ export function resolveConnection(overrides?: {
   agentId?: string;
   env?: NodeJS.ProcessEnv;
   requireToken?: boolean;
+  allowPendingLocalApi?: boolean;
 }): {
   url: string;
   token: string;
@@ -253,6 +254,14 @@ export function resolveConnection(overrides?: {
   if (local.found) {
     return {
       url: local.url,
+      token,
+      ...(agentId ? { agentId } : {}),
+      source: "local-api",
+    };
+  }
+  if (overrides?.allowPendingLocalApi) {
+    return {
+      url: "",
       token,
       ...(agentId ? { agentId } : {}),
       source: "local-api",

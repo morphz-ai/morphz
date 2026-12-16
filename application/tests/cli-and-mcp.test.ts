@@ -525,3 +525,215 @@ test("Morphz CLI 与 stdio MCP Server 全链路协同：自动发现、文档读
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("MorphzApiClient 与 MCP 在桌面端重启换端口及延迟启动时自动重发现 local-api.json，显式 URL 不回退", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-cli-reconnect-"));
+  const dataDir = join(dir, "data");
+  const configFile = join(dir, "cli.json");
+  mkdirSync(dataDir);
+
+  const transport = new WorkspaceStore(join(dataDir, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(dataDir, transport);
+  const app = new Application(transport, {
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+  });
+
+  let serverA: ReturnType<typeof createAppServer> | null = null;
+  let serverB: ReturnType<typeof createAppServer> | null = null;
+
+  try {
+    const owner = app.session(localAccess);
+    const spaces = await owner.ensurePlatformSpaces();
+    const collab = await owner.createCollaborator({
+      name: "Reconnect Agent",
+      kind: "agent",
+      role: "开发",
+      scopes: [...defaultCollaboratorScopes],
+      unfiledTaskAccess: "assigned",
+    });
+    const taskId = await owner.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: "task_reconnect_1",
+      projectId: spaces.inboxId,
+      title: "验证端口变化自动重连",
+      assigneeId: collab.collaborator.actantId,
+    });
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      MORPHZ_APP_DATA_DIR: dataDir,
+      MORPHZ_CLI_CONFIG: configFile,
+      MORPHZ_TOKEN: collab.plaintext,
+    };
+
+    const writeLocalApi = (url: string) => {
+      writeFileSync(
+        join(dataDir, "local-api.json"),
+        JSON.stringify({
+          url,
+          pid: process.pid,
+          startedAt: new Date().toISOString(),
+        }),
+        { mode: 0o600 },
+      );
+    };
+
+    // Scenario 2: Start MCP BEFORE Desktop writes local-api.json -> does not crash, prompts clearly, then auto-connects once live
+    const mcpIn = new PassThrough();
+    const mcpOut = collectStream();
+    const mcpErr = collectStream();
+    const mcpPromise = runCli(["mcp"], {
+      stdin: mcpIn,
+      stdout: mcpOut.stream,
+      stderr: mcpErr.stream,
+      env,
+    });
+
+    const sendRpc = async (req: Record<string, unknown>) => {
+      const beforeLines = mcpOut
+        .text()
+        .split(/\r?\n/)
+        .filter((l) => l.trim()).length;
+      mcpIn.write(`${JSON.stringify(req)}\n`);
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const lines = mcpOut
+          .text()
+          .split(/\r?\n/)
+          .filter((l) => l.trim());
+        if (lines.length > beforeLines) {
+          return JSON.parse(lines[lines.length - 1]!) as {
+            id?: number;
+            result?: Record<string, unknown>;
+            error?: Record<string, unknown>;
+          };
+        }
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      throw new Error(`Timed out waiting for MCP response to ${JSON.stringify(req)}`);
+    };
+
+    const initResp = await sendRpc({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2024-11-05", capabilities: {} },
+    });
+    assert.ok(initResp.result);
+
+    // Calling tool before desktop exists -> clear中文 error
+    const pendingCallResp = await sendRpc({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "morphz_whoami", arguments: {} },
+    });
+    assert.equal(pendingCallResp.result?.isError, true);
+    assert.match(
+      ((pendingCallResp.result?.content as Array<{ text: string }>)[0]!).text,
+      /未检测到正在运行的 Morphz 桌面端本地 API 网关/,
+    );
+
+    // Start Server A & write local-api.json -> same MCP process auto-connects
+    serverA = createAppServer(transport, {
+      port: 0,
+      webRoot: "",
+      application: app,
+      bearerOnly: true,
+    });
+    await new Promise<void>((resolve) => serverA!.listen(0, "127.0.0.1", () => resolve()));
+    const addrA = serverA.address();
+    assert.ok(addrA && typeof addrA === "object");
+    const urlA = `http://127.0.0.1:${addrA.port}`;
+    writeLocalApi(urlA);
+
+    const whoAResp = await sendRpc({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "morphz_whoami", arguments: {} },
+    });
+    assert.equal(whoAResp.result?.isError, undefined);
+    assert.match(
+      ((whoAResp.result?.content as Array<{ text: string }>)[0]!).text,
+      /Reconnect Agent/,
+    );
+
+    // Scenario 1: Stop Server A and start Server B on a NEW port + update local-api.json
+    serverA.closeStreams();
+    await new Promise<void>((resolve) => serverA!.close(() => resolve()));
+    serverA = null;
+
+    serverB = createAppServer(transport, {
+      port: 0,
+      webRoot: "",
+      application: app,
+      bearerOnly: true,
+    });
+    await new Promise<void>((resolve) => serverB!.listen(0, "127.0.0.1", () => resolve()));
+    const addrB = serverB.address();
+    assert.ok(addrB && typeof addrB === "object");
+    const urlB = `http://127.0.0.1:${addrB.port}`;
+    assert.notEqual(urlB, urlA);
+    writeLocalApi(urlB);
+
+    const whoBResp = await sendRpc({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "morphz_whoami", arguments: {} },
+    });
+    assert.equal(whoBResp.result?.isError, undefined);
+    assert.match(
+      ((whoBResp.result?.content as Array<{ text: string }>)[0]!).text,
+      /Reconnect Agent/,
+    );
+
+    const tasksBResp = await sendRpc({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "morphz_tasks_list", arguments: {} },
+    });
+    assert.equal(tasksBResp.result?.isError, undefined);
+    const listedTasks = JSON.parse(
+      ((tasksBResp.result?.content as Array<{ text: string }>)[0]!).text,
+    ) as Array<{ id: string }>;
+    assert.deepEqual(
+      listedTasks.map((t) => t.id),
+      [taskId],
+    );
+
+    mcpIn.end();
+    assert.equal(await mcpPromise, 0);
+
+    // Scenario 3: Explicit --url must NOT fall back to local-api.json when unreachable
+    const explicitOut = collectStream();
+    const explicitErr = collectStream();
+    const explicitCode = await runCli(["--url", urlA, "whoami"], {
+      stdout: explicitOut.stream,
+      stderr: explicitErr.stream,
+      env,
+    });
+    assert.equal(explicitCode, 1);
+    assert.equal(explicitOut.text(), "");
+    assert.ok(explicitErr.text().trim().length > 0);
+  } finally {
+    if (serverA) {
+      serverA.closeStreams();
+      await new Promise<void>((resolve) => serverA!.close(() => resolve()));
+    }
+    if (serverB) {
+      serverB.closeStreams();
+      await new Promise<void>((resolve) => serverB!.close(() => resolve()));
+    }
+    await domains.close();
+    transport.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

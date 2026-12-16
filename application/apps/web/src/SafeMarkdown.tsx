@@ -3,6 +3,7 @@ import {
   memo,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -86,12 +87,100 @@ function sessionLink(
 const revealNotice =
   "此类型可能启动程序，已在文件管理器中定位，请自行确认后打开。";
 const noPreviewTargets: readonly SessionExecutionTarget[] = [];
+const SAFE_INLINE_IMAGE_EXTS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".bmp",
+  ".ico",
+  ".avif",
+]);
+const SAFE_INLINE_IMAGE_MEDIA_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/bmp",
+  "image/x-icon",
+  "image/avif",
+]);
+const SESSION_IMAGE_CACHE_MAX_ITEMS = 48;
+const SESSION_IMAGE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+type CachedSessionImage = { identity: string; blob: Blob; sizeBytes: number };
+const sessionImageCache = new Map<string, CachedSessionImage>();
+let sessionImageCacheBytes = 0;
+
+function hasSafeInlineImageExt(filePath: string): boolean {
+  const leaf = filePath.split(/[\\/]/).pop() ?? "";
+  const dot = leaf.lastIndexOf(".");
+  if (dot <= 0) return false;
+  return SAFE_INLINE_IMAGE_EXTS.has(leaf.slice(dot).toLowerCase());
+}
+
+function baseImageMime(mediaType: string): string {
+  return (
+    mediaType.split(";")[0]?.trim().toLowerCase() ?? "application/octet-stream"
+  );
+}
+
+function pruneSessionImageCacheForIdentity(currentIdentity: string) {
+  for (const [key, entry] of sessionImageCache) {
+    if (entry.identity !== currentIdentity) {
+      sessionImageCache.delete(key);
+      sessionImageCacheBytes = Math.max(
+        0,
+        sessionImageCacheBytes - entry.sizeBytes,
+      );
+    }
+  }
+}
+
+function readCachedSessionImage(
+  key: string,
+  currentIdentity: string,
+): CachedSessionImage | null {
+  pruneSessionImageCacheForIdentity(currentIdentity);
+  return sessionImageCache.get(key) ?? null;
+}
+
+function writeCachedSessionImage(key: string, entry: CachedSessionImage) {
+  pruneSessionImageCacheForIdentity(entry.identity);
+  if (entry.sizeBytes > SESSION_IMAGE_CACHE_MAX_BYTES) return;
+  const existing = sessionImageCache.get(key);
+  if (existing) {
+    sessionImageCache.delete(key);
+    sessionImageCacheBytes = Math.max(
+      0,
+      sessionImageCacheBytes - existing.sizeBytes,
+    );
+  }
+  while (
+    sessionImageCache.size >= SESSION_IMAGE_CACHE_MAX_ITEMS ||
+    sessionImageCacheBytes + entry.sizeBytes > SESSION_IMAGE_CACHE_MAX_BYTES
+  ) {
+    const oldestKey = sessionImageCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = sessionImageCache.get(oldestKey);
+    sessionImageCache.delete(oldestKey);
+    if (oldest) {
+      sessionImageCacheBytes = Math.max(
+        0,
+        sessionImageCacheBytes - oldest.sizeBytes,
+      );
+    }
+  }
+  sessionImageCache.set(key, entry);
+  sessionImageCacheBytes += entry.sizeBytes;
+}
 
 const MarkdownScope = createContext<{
   state: Workspace;
   catalog?: readonly PlatformContent[];
   onOpen: (id: string, revision?: number) => void;
   copyable: boolean;
+  streaming: boolean;
   resourceScope?: MarkdownResourceScope;
   openRemoteFile?: OpenLinkedFile;
 } | null>(null);
@@ -528,10 +617,12 @@ function Link({
             target
               ? `打开内容${target.revision ? ` · v${target.revision}` : ""}`
               : targetFile
-                ? resourceScope && !window.morphzDesktop
+                ? resourceScope &&
+                  (typeof window === "undefined" || !window.morphzDesktop)
                   ? `点击预览或下载：${targetFile.path}`
                   : `打开文件：${targetFile.path}`
-                : resourceScope && !window.morphzDesktop
+                : resourceScope &&
+                    (typeof window === "undefined" || !window.morphzDesktop)
                   ? `点击预览或下载：${relative ?? path}`
                   : relative
                     ? `打开工作目录文件：${relative}`
@@ -583,18 +674,273 @@ function Link({
   );
 }
 
+function SessionImage({
+  alt = "图片",
+  requestedPath,
+  targetId,
+  resourceScope,
+  openRemoteFile,
+  streaming,
+}: {
+  alt?: string;
+  requestedPath: string;
+  targetId?: string;
+  resourceScope: MarkdownResourceScope;
+  openRemoteFile?: OpenLinkedFile;
+  streaming: boolean;
+}) {
+  const hostRef = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
+
+  const scopeProjectId = resourceScope.projectId;
+  const scopeConversationId = resourceScope.conversationId;
+  const scopeThreadId = resourceScope.threadId;
+  const scopeRootTurnId = resourceScope.rootTurnId;
+  const browserCenterId = resourceScope.browserWorkspace?.centerId;
+  const browserPrincipalId = resourceScope.browserWorkspace?.principalId;
+
+  useEffect(() => {
+    setBlobUrl(null);
+    setError(null);
+  }, [
+    scopeProjectId,
+    scopeConversationId,
+    scopeThreadId,
+    scopeRootTurnId,
+    browserCenterId,
+    browserPrincipalId,
+    requestedPath,
+    targetId,
+  ]);
+
+  useEffect(() => {
+    if (visible) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const element = hostRef.current;
+    if (!element) {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "240px" },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [visible, blobUrl, error]);
+
+  useEffect(() => {
+    if (!visible || streaming) return;
+    let active = true;
+    let createdUrl: string | null = null;
+    const controller = new AbortController();
+    const identity = applicationIdentity();
+    const cacheKey = `${identity}|${scopeProjectId}|${scopeConversationId}|${scopeThreadId ?? ""}|${scopeRootTurnId ?? ""}|${targetId ?? ""}|${requestedPath}`;
+
+    const setObjectUrl = (blob: Blob) => {
+      if (!active || controller.signal.aborted) return;
+      createdUrl = URL.createObjectURL(blob);
+      setError(null);
+      setBlobUrl(createdUrl);
+    };
+
+    const cached = readCachedSessionImage(cacheKey, identity);
+    if (cached && reloadToken === 0) {
+      setObjectUrl(cached.blob);
+      return () => {
+        active = false;
+        controller.abort();
+        if (createdUrl) URL.revokeObjectURL(createdUrl);
+      };
+    }
+
+    const scope: MarkdownResourceScope = {
+      projectId: scopeProjectId,
+      conversationId: scopeConversationId,
+      ...(scopeThreadId ? { threadId: scopeThreadId } : {}),
+      ...(scopeRootTurnId ? { rootTurnId: scopeRootTurnId } : {}),
+      ...(browserCenterId && browserPrincipalId
+        ? {
+            browserWorkspace: {
+              centerId: browserCenterId,
+              principalId: browserPrincipalId,
+            },
+          }
+        : {}),
+    };
+    const browserTarget = browserNodeId.safeParse(targetId).data;
+
+    void (async () => {
+      try {
+        if (browserTarget && (!browserCenterId || !browserPrincipalId)) {
+          throw new Error("请在保存图片的原浏览器查看。");
+        }
+        const file: SessionTargetFileResult | BrowserFilePreview = browserTarget
+          ? await browserFilePreview(
+              {
+                centerId: browserCenterId!,
+                principalId: browserPrincipalId!,
+                projectId: scopeProjectId,
+                conversationId: scopeConversationId,
+              },
+              { path: requestedPath, targetId: browserTarget },
+            )
+          : ((await applicationCall(
+              "session-files.read",
+              sessionLink(scope, requestedPath, targetId),
+              { signal: controller.signal },
+            )) as SessionTargetFileResult);
+        if (
+          !active ||
+          controller.signal.aborted ||
+          applicationIdentity() !== identity
+        ) {
+          return;
+        }
+        const mime = baseImageMime(file.mediaType);
+        if (!SAFE_INLINE_IMAGE_MEDIA_TYPES.has(mime)) {
+          throw new Error("仅支持常见位图图片格式预览。");
+        }
+        const blob =
+          "blob" in file
+            ? file.blob.slice(0, file.blob.size, mime)
+            : new Blob([new Uint8Array(file.bytes)], { type: mime });
+        if (blob.size <= 0) {
+          throw new Error("图片内容为空。");
+        }
+        writeCachedSessionImage(cacheKey, {
+          identity,
+          blob,
+          sizeBytes: blob.size,
+        });
+        setObjectUrl(blob);
+      } catch (cause) {
+        if (
+          !active ||
+          controller.signal.aborted ||
+          applicationIdentity() !== identity
+        ) {
+          return;
+        }
+        setBlobUrl(null);
+        setError(resourceLinkError(cause));
+      }
+    })();
+
+    return () => {
+      active = false;
+      controller.abort();
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [
+    visible,
+    streaming,
+    reloadToken,
+    scopeProjectId,
+    scopeConversationId,
+    scopeThreadId,
+    scopeRootTurnId,
+    browserCenterId,
+    browserPrincipalId,
+    requestedPath,
+    targetId,
+  ]);
+
+  if (blobUrl) {
+    const img = (
+      <img
+        src={blobUrl}
+        alt={alt}
+        className="markdown-session-image"
+        loading="lazy"
+        onError={() => {
+          setBlobUrl(null);
+          setError("图片无法显示");
+        }}
+      />
+    );
+    if (!openRemoteFile) return img;
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        className="markdown-session-image-button h-auto p-0 bg-transparent hover:bg-transparent"
+        aria-label={`查看图片：${alt}`}
+        title={`点击预览或打开：${requestedPath}`}
+        onClick={() =>
+          void openRemoteFile({
+            path: requestedPath,
+            targetId,
+            intent: "open",
+          })
+        }
+      >
+        {img}
+      </Button>
+    );
+  }
+
+  if (error) {
+    return (
+      <span className="markdown-session-image-error muted" title={error}>
+        <span>{alt}（图片不可用）</span>
+        {openRemoteFile && (
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            onClick={() => {
+              setError(null);
+              setReloadToken((n) => n + 1);
+            }}
+          >
+            重试
+          </Button>
+        )}
+      </span>
+    );
+  }
+
+  return (
+    <span
+      ref={hostRef}
+      className="markdown-session-image-placeholder"
+      data-session-image={requestedPath}
+    >
+      {alt}
+    </span>
+  );
+}
+
 function Picture({
   src = "",
   alt = "图片",
   state,
   catalog = [],
   onOpen,
+  resourceScope,
+  openRemoteFile,
+  streaming = false,
 }: {
   src?: string;
   alt?: string;
   state: Workspace;
   catalog?: readonly PlatformContent[];
   onOpen: (id: string, revision?: number) => void;
+  resourceScope?: MarkdownResourceScope;
+  openRemoteFile?: OpenLinkedFile;
+  streaming?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
   const target = contentLink(src);
@@ -629,13 +975,45 @@ function Picture({
         查看外部图片：{alt}
       </Link>
     );
-  return id ? (
-    <Button unstyled className="inline-object-link" onClick={() => onOpen(id!)}>
-      查看图片：{alt}
-    </Button>
-  ) : (
-    <span className="muted">{alt}（图片不可用）</span>
-  );
+  if (id)
+    return (
+      <Button unstyled className="inline-object-link" onClick={() => onOpen(id!)}>
+        查看图片：{alt}
+      </Button>
+    );
+  if (resourceScope) {
+    const targetFile = targetFileLink(src);
+    const localPath = localFileLink(src);
+    const relativePath = relativeFileLink(src);
+    const requestedPath = targetFile?.path ?? localPath ?? relativePath;
+    if (requestedPath) {
+      if (hasSafeInlineImageExt(requestedPath)) {
+        return (
+          <SessionImage
+            alt={alt}
+            requestedPath={requestedPath}
+            targetId={targetFile?.targetId}
+            resourceScope={resourceScope}
+            openRemoteFile={openRemoteFile}
+            streaming={streaming}
+          />
+        );
+      }
+      return (
+        <Link
+          href={src}
+          state={state}
+          catalog={catalog}
+          onOpen={onOpen}
+          resourceScope={resourceScope}
+          openRemoteFile={openRemoteFile}
+        >
+          查看图片：{alt}
+        </Link>
+      );
+    }
+  }
+  return <span className="muted">{alt}（图片不可用）</span>;
 }
 
 /** Content cannot execute code or load remote media just by being rendered. */
@@ -829,6 +1207,7 @@ export function SafeMarkdown({
         catalog,
         onOpen,
         copyable,
+        streaming,
         resourceScope,
         openRemoteFile,
       }}
@@ -927,7 +1306,7 @@ const MarkdownBody = memo(function MarkdownBody({
         webURL(url) ||
         objectLink(url) ||
         /^\/api\/assets\/[a-zA-Z0-9_-]+$/.test(url) ||
-        (key === "href" &&
+        ((key === "href" || key === "src") &&
           (targetFileLink(url) || localFileLink(url) || relativeFileLink(url)))
           ? url
           : ""

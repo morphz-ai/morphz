@@ -54,7 +54,7 @@ function parseArgv(argv: string[]): ParsedArgs {
     } else if (
       i + 1 < argv.length &&
       !argv[i + 1]!.startsWith("--") &&
-      !["json", "help", "wait", "all", "reopen"].includes(key)
+      !["json", "help", "wait", "all", "reopen", "unassigned"].includes(key)
     ) {
       value = argv[++i]!;
     }
@@ -78,6 +78,17 @@ function flagString(
   if (typeof value === "string") return value;
   if (Array.isArray(value)) return value[value.length - 1];
   return undefined;
+}
+
+function taskAssignee(flags: ParsedArgs["flags"]): string | null | undefined {
+  if (flags.unassigned !== undefined) {
+    if (flags.unassigned !== true || flags.assignee !== undefined)
+      throw new Error("--unassigned 无需值，不能和 --assignee 同时指定。");
+    return null;
+  }
+  if (flags.assignee !== undefined && (typeof flags.assignee !== "string" || !flags.assignee.trim()))
+    throw new Error("请指定一个负责人 ID 或使用 --unassigned。");
+  return flags.assignee;
 }
 
 function flagList(flags: ParsedArgs["flags"], key: string): string[] | undefined {
@@ -115,7 +126,9 @@ const HELP_TEXT = `Morphz CLI & MCP Client
   logout
   whoami
   projects list|get <projectId>
-  tasks list|get|create|comment|deliver|review|complete
+  tasks list|get|create|revise|comment|deliver|review|complete
+  tasks list 或 create 可选 --unassigned 或 --assignee <id>
+  tasks revise <taskId> (--unassigned | --assignee <id>) [--revision <n>]
   docs list|read|create|revise
   chat send <message> [--wait] [--timeout <sec>] [--project <id>] [--conversation <id>]
   chat history [--limit <n>] [--project <id>] [--conversation <id>]
@@ -160,13 +173,17 @@ export async function runCli(
     return 0;
   }
 
-  const makeClient = (opts?: { requireUrl?: boolean }) => {
+  const makeClient = (opts?: {
+    requireUrl?: boolean;
+    allowPendingLocalApi?: boolean;
+  }) => {
     const conn = resolveConnection({
       url: overrideUrl,
       token: overrideToken,
       agentId: overrideAgent,
       env,
       requireToken: true,
+      allowPendingLocalApi: opts?.allowPendingLocalApi,
     });
     if (opts?.requireUrl && !conn.url) {
       throw new Error("缺少服务地址。");
@@ -176,6 +193,14 @@ export async function runCli(
       token: conn.token,
       agentId: conn.agentId,
       fetchImpl: io.fetchImpl,
+      ...(conn.source === "local-api"
+        ? {
+            rediscoverUrl: () => {
+              const next = discoverLocalApi(env);
+              return next.found ? next.url : null;
+            },
+          }
+        : {}),
     });
   };
 
@@ -237,7 +262,7 @@ export async function runCli(
     }
 
     if (cmd === "mcp") {
-      const client = makeClient();
+      const client = makeClient({ allowPendingLocalApi: true });
       await runMcpServer(client, { input: stdin, output: stdout, stderr });
       return 0;
     }
@@ -294,6 +319,7 @@ export async function runCli(
       const client = makeClient();
       if (sub === "list") {
         const tasks = await client.listTasks({
+          assigneeId: taskAssignee(flags),
           projectId: flagString(flags, "project"),
           execution: flagString(flags, "execution") as
             | "open"
@@ -329,7 +355,7 @@ export async function runCli(
         printResult(stdout, asJson, { task, responses }, () => {
           const lines = [
             `${task.id} | ${task.title}`,
-            `状态: ${task.execution} | 交付: ${task.delivery ?? "none"} | 修订: r${task.revision} | 负责人: ${task.assigneeId}`,
+            `状态: ${task.execution} | 交付: ${task.delivery ?? "none"} | 修订: r${task.revision} | 负责人: ${task.assigneeId || "未指派"}`,
             ...(task.description ? ["", task.description] : []),
           ];
           if (responses.length) {
@@ -351,10 +377,23 @@ export async function runCli(
           title,
           description: flagString(flags, "desc") ?? flagString(flags, "description"),
           projectId: flagString(flags, "project"),
-          assigneeId: flagString(flags, "assignee"),
+          assigneeId: taskAssignee(flags),
           dueDate: flagString(flags, "due"),
         });
         printResult(stdout, asJson, { taskId }, () => `已创建事项: ${taskId}`);
+        return 0;
+      }
+      if (sub === "revise") {
+        const taskId = rest[0];
+        const assigneeId = taskAssignee(flags);
+        if (!taskId || assigneeId === undefined)
+          throw new Error("用法: morphz tasks revise <taskId> (--unassigned | --assignee <id>) [--revision <n>]");
+        await client.reviseTask({
+          taskId,
+          assigneeId,
+          expectedRevision: flagNumber(flags, "revision"),
+        });
+        printResult(stdout, asJson, { taskId }, () => `已修改事项负责人: ${taskId}`);
         return 0;
       }
       if (sub === "comment") {
@@ -415,7 +454,7 @@ export async function runCli(
         );
         return 0;
       }
-      throw new Error("用法: morphz tasks <list|get|create|comment|deliver|review|complete>");
+      throw new Error("用法: morphz tasks <list|get|create|revise|comment|deliver|review|complete>");
     }
 
     if (cmd === "docs") {

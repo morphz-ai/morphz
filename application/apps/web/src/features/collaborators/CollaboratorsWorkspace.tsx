@@ -80,6 +80,7 @@ import {
   collaboratorScopeLabels,
   contextSharingLabels,
   detectCollaboratorPreset,
+  isCollaboratorAssignableToProject,
   ownerTokenScopeLabels,
   projectAccessLabels,
   resolveNextCollaboratorTab,
@@ -1808,29 +1809,27 @@ export function CollaboratorsWorkspace({
                     value={assignTitle}
                     onChange={(e) => setAssignTitle(e.target.value)}
                   />
-                  {(selected.projectAccess === "all" ||
-                    (selected.projectAccess === "selected" &&
-                      selected.projectIds.length > 0)) && (
-                    <Select
-                      aria-label="所属项目"
-                      className="collab-task-quick-project"
-                      value={assignProjectId}
-                      onChange={(e) => setAssignProjectId(e.target.value)}
-                    >
-                      <option value={inboxProjectId}>未归类</option>
-                      {activeProjects
-                        .filter(
-                          (p) =>
-                            selected.projectAccess === "all" ||
-                            selected.projectIds.includes(p.id),
-                        )
-                        .map((p) => (
+                  {(() => {
+                    const quickAssignProjects = activeProjects.filter((p) =>
+                      isCollaboratorAssignableToProject(selected, p),
+                    );
+                    if (quickAssignProjects.length === 0) return null;
+                    return (
+                      <Select
+                        aria-label="所属项目"
+                        className="collab-task-quick-project"
+                        value={assignProjectId}
+                        onChange={(e) => setAssignProjectId(e.target.value)}
+                      >
+                        <option value={inboxProjectId}>未归类</option>
+                        {quickAssignProjects.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.title}
                           </option>
                         ))}
-                    </Select>
-                  )}
+                      </Select>
+                    );
+                  })()}
                   <Button
                     type="submit"
                     variant="primary"

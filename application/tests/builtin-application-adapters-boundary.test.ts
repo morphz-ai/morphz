@@ -359,7 +359,11 @@ function verify(values: typeof sources) {
     // Agent compose shortcut inside the terminal itself.
     .replace(
       "createFixedBuiltinAdapters({client,",
-      "createFixedBuiltinAdapters({conversationId,onTerminalContext,onAssociateProject,writingTarget,onWritingTargetConsumed,onWritingOpenInLibrary,onWritingOpenReader,projectTitles,client,",
+      "createFixedBuiltinAdapters({conversationId,codeStream,codeWorkspace,onCodeSupplement,onOpenTerminal,onTerminalContext,collaboratorId,collaboratorTab,collaboratorCreateTrigger,agentName,onSelectCollaborator,onChangeCollaboratorTab,onLocalToolsCountChange,onOpenCollaboratorConversation,onOpenTask,onOpenTasks,onAssociateProject,writingTarget,onWritingTargetConsumed,onWritingOpenInLibrary,onWritingOpenReader,projectTitles,client,",
+    )
+    .replace(
+      "function renderBuiltin({view,instance,workspaceId,selected,activeView,onReturn,onReturnDialogue,onClose,returnLabel,fallback}) {",
+      "function renderBuiltin({view,instance,workspaceId,selected,activeView,onReturn,onReturnDialogue,onClose,returnLabel,fallback,toolbarTarget}) {",
     )
     .replace(
       "                onLibrary={onScriptLibrary}\n                onNotice={onNotice}\n              />",
@@ -377,7 +381,7 @@ function verify(values: typeof sources) {
     // Browser home reset retains the same revision check as navigation.
     .replace(
       "):view==='browser'?",
-      "):view==='writing'?(<WritingWorkspace client={client} projectId={workspaceId} viewId={instance.id} active={activeView} instance={instance} target={writingTarget} globalLibrary={globalLibrary} projectTitles={projectTitles} onOpenInLibrary={onWritingOpenInLibrary} onOpenReader={onWritingOpenReader} onAssociateProject={onAssociateProject} onTargetConsumed={onWritingTargetConsumed} onNotice={onNotice} />):view==='browser'?",
+      "):view==='writing'?(<WritingWorkspace client={client} projectId={workspaceId} viewId={instance.id} active={activeView} instance={instance} target={writingTarget} globalLibrary={globalLibrary} projectTitles={projectTitles} onOpenInLibrary={onWritingOpenInLibrary} onOpenReader={onWritingOpenReader} onAssociateProject={onAssociateProject} onTargetConsumed={onWritingTargetConsumed} onNotice={onNotice} toolbarTarget={toolbarTarget} />):view==='browser'?",
     )
     .replace(
       "import {BrowserHost}",
@@ -388,13 +392,47 @@ function verify(values: typeof sources) {
       "):view==='writing'?",
       `):view==='monitor'?(
         <ActivityMonitor key={JSON.stringify([client.boot?.centerId, client.boot?.principalId, workspaceId, conversationId])} client={client} projectId={workspaceId} conversationId={conversationId} active={activeView} onNotice={onNotice} />
+      ):view==='code'?(
+        <CodeView key={JSON.stringify([client.boot?.centerId, client.boot?.principalId, workspaceId, codeStream?.projectId, conversationId])} client={client} stream={codeStream} active={activeView} agentName={agentName} onOpen={onOpen} toolbarTarget={toolbarTarget} workspace={codeWorkspace} onSupplement={onCodeSupplement} onOpenTerminal={onOpenTerminal} />
       ):view==='cognition'?(
-        <CognitionView client={client} projectId={workspaceId} active={activeView} onNotice={onNotice} />
+        <CognitionView client={client} projectId={workspaceId} active={activeView} onNotice={onNotice} toolbarTarget={toolbarTarget} />
+      ):view==='collaborators'?(
+        <CollaboratorsWorkspace
+          client={client}
+          active={activeView}
+          toolbarTarget={toolbarTarget}
+          selectedCollaboratorId={collaboratorId}
+          activeTab={collaboratorTab}
+          createTrigger={collaboratorCreateTrigger}
+          agentName={agentName}
+          onSelectCollaborator={(id, tab) => onSelectCollaborator?.(id, tab)}
+          onChangeTab={(tab) => onChangeCollaboratorTab?.(tab)}
+          onLocalToolsChanged={onLocalToolsCountChange}
+          onOpenConversation={(collaborator) => {
+            if (onSelectCollaborator) {
+              onSelectCollaborator(collaborator.id, "chat");
+            } else {
+              onOpenCollaboratorConversation?.(collaborator);
+            }
+          }}
+          onOpenTask={onOpenTask}
+          onOpenTasks={onOpenTasks}
+          onNotice={onNotice}
+        />
       ):view==='writing'?`,
     )
     .replace(
       "import {WritingWorkspace}",
-      "import {ActivityMonitor} from '/src/features/monitor/ActivityMonitor.tsx';\nimport {CognitionView} from '/src/features/cognition/CognitionView.tsx';\nimport {WritingWorkspace}",
+      "import {ActivityMonitor} from '/src/features/monitor/ActivityMonitor.tsx';\nimport {CodeView} from '/src/features/code/CodeView.tsx';\nimport {CognitionView} from '/src/features/cognition/CognitionView.tsx';\nimport {CollaboratorsWorkspace} from '/src/features/collaborators/CollaboratorsWorkspace.tsx';\nimport {WritingWorkspace}",
+    )
+    .replace(
+      `                onNotice={onNotice}
+                onNativeDialog={onNativeDialog}
+              />):view==='script-studio'?(`,
+      `                onNotice={onNotice}
+                onNativeDialog={onNativeDialog}
+                toolbarTarget={toolbarTarget}
+              />):view==='script-studio'?(`,
     )
     .replace(
       "}}\n              />):view==='reader'?",
@@ -436,7 +474,9 @@ function verify(values: typeof sources) {
     [
       "../features/terminal/Terminal.js:Terminal",
       "../features/monitor/ActivityMonitor.js:ActivityMonitor",
+      "../features/code/CodeView.js:CodeView",
       "../features/cognition/CognitionView.js:CognitionView",
+      "../features/collaborators/CollaboratorsWorkspace.js:CollaboratorsWorkspace",
       "../features/writing/WritingWorkspace.js:WritingWorkspace",
       "../BrowserHost.js:BrowserHost",
       "../Reader.js:Reader",
@@ -495,6 +535,7 @@ function verify(values: typeof sources) {
       "onClose",
       "returnLabel",
       "fallback",
+      "toolbarTarget",
     ],
     "builtin-host-context",
   );
@@ -507,6 +548,7 @@ function verify(values: typeof sources) {
     ["onClose", "()=>voidclose(instance)"],
     ["returnLabel", 'spaceKind(instanceSpace)==="desk"?"应用管理":"项目"'],
     ["fallback", "isCurrent?children:null"],
+    ["toolbarTarget", "foreground&&isCurrent?appToolbarTarget:null"],
   ] as const)
     assert.equal(
       squashed(fields.find((n) => n.name === field)!.value),

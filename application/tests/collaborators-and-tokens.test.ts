@@ -96,7 +96,7 @@ test("Platform SQLite 从 v22 迁移到 v23 创建协作者与令牌表并保留
             .prepare("SELECT version,schema_sha256 FROM platform_schema_version")
             .get(),
         },
-        { version: 24, schema_sha256: schemaHash(platformSchemaSql) },
+        { version: 25, schema_sha256: schemaHash(platformSchemaSql) },
       );
       const tables = check
         .prepare(
@@ -1300,7 +1300,7 @@ test("HTTP bearerOnly 网关按 Scope 白名单放行交付并阻止管理与决
   }
 });
 
-test("Platform SQLite 从 v23 迁移到 v24：自动回填常见驱动并支持调用记录键集分页与异常清理", async () => {
+test("Platform SQLite 从 v23 迁移到 v25：自动回填常见驱动并支持调用记录键集分页与异常清理", async () => {
   assert.equal(schemaHash(platformV23Sql), platformV23Hash);
   const directory = mkdtempSync(join(tmpdir(), "morphz-collab-v23-"));
   const filename = join(directory, "platform.sqlite");
@@ -1425,6 +1425,285 @@ test("Platform SQLite 从 v23 迁移到 v24：自动回填常见驱动并支持�
       await store.close();
     }
   } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("专注执行协作者（projectAccess=none）可读写指派给自己的项目内事项与关联资料，隔离同项目其他记录且查询走索引", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-collab-focused-"));
+  const transport = new WorkspaceStore(join(directory, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, transport);
+  const app = new Application(transport, {
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+  });
+  const owner = app.session(localAccess);
+
+  try {
+    await owner.ensurePlatformSpaces();
+    const projectId = await owner.createPlatformProject({
+      commandId: randomUUID(),
+      projectId: "proj_morphz_focused",
+      title: "Morphz",
+    });
+
+    const created = await owner.createCollaborator({
+      name: "Focused Agent",
+      kind: "agent",
+      role: "开发",
+      projectAccess: "none",
+      unfiledTaskAccess: "assigned",
+      unfiledDocAccess: "linked",
+      scopes: [
+        "tasks:read",
+        "tasks:comment",
+        "tasks:deliver",
+        "docs:read",
+        "chat:send",
+        "chat:read",
+      ],
+    });
+
+    const tAssigned1 = await owner.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: "task_proj_assigned_1",
+      projectId,
+      title: "指派给协作者的项目事项 1",
+      description: "需要协作者处理",
+      assigneeId: created.collaborator.actantId,
+    });
+    const tAssigned2 = await owner.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: "task_proj_assigned_2",
+      projectId,
+      title: "指派给协作者的项目事项 2",
+      assigneeId: created.collaborator.actantId,
+    });
+    const tOther = await owner.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: "task_proj_other",
+      projectId,
+      title: "同项目未指派事项",
+      assigneeId: localAccess.actantId,
+    });
+
+    const docLinked = await owner.createPlatformDocument({
+      commandId: randomUUID(),
+      objectId: "doc_proj_linked",
+      projectId,
+      title: "指派事项关联文档",
+      markdown: "项目内关联设计说明书",
+    });
+    const docPrivate = await owner.createPlatformDocument({
+      commandId: randomUUID(),
+      objectId: "doc_proj_private",
+      projectId,
+      title: "同项目私密文档",
+      markdown: "未关联到指派事项，不应可见",
+    });
+
+    await owner.linkPlatformWork({
+      commandId: randomUUID(),
+      fromId: tAssigned1,
+      toId: docLinked.contentId,
+      kind: "references",
+      reason: "任务参考资料",
+    });
+
+    const auth = await app.authenticateApiToken(created.plaintext);
+    assert.ok(auth?.collaborator);
+    const makeSession = (collabView = auth!.collaborator!) =>
+      app.session(
+        {
+          principalId: collabView.principalId,
+          actantId: collabView.actantId,
+        },
+        () => {},
+        {
+          authMode: "bearer",
+          collaborator: collabView,
+          scopes: auth!.scopes,
+          tokenId: auth!.tokenId,
+          tokenPrefix: auth!.tokenPrefix,
+        },
+      );
+    const collabSession = makeSession();
+
+    // 1. Task visibility across listPlatformTasks({}), listPlatformTasks({ projectId }), taskCounts, platformTaskHead
+    const listedAll = await collabSession.listPlatformTasks({});
+    assert.deepEqual(
+      listedAll.map((t) => t.id).sort(),
+      [tAssigned1, tAssigned2].sort(),
+    );
+    const listedProj = await collabSession.listPlatformTasks({ projectId });
+    assert.deepEqual(
+      listedProj.map((t) => t.id).sort(),
+      [tAssigned1, tAssigned2].sort(),
+    );
+    const counts = await collabSession.platformTaskCounts();
+    assert.equal(counts.find((c) => c.projectId === projectId)?.total, 2);
+
+    // Pagination advancement (limit=1 + after cursor)
+    const page1 = await collabSession.listPlatformTasks({ limit: 1 });
+    assert.equal(page1.length, 1);
+    const page2 = await collabSession.listPlatformTasks({
+      limit: 1,
+      after: { orderRank: page1[0]!.orderRank, taskId: page1[0]!.id },
+    });
+    assert.equal(page2.length, 1);
+    assert.notEqual(page2[0]!.id, page1[0]!.id);
+
+    const head = await collabSession.platformTaskHead({ taskId: tAssigned1 });
+    assert.equal(head.id, tAssigned1);
+    await assert.rejects(
+      () => collabSession.platformTaskHead({ taskId: tOther }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+    // Project metadata itself remains hidden without projects:read / projectAccess
+    assert.deepEqual(await collabSession.listPlatformProjects({}).catch(() => []), []);
+
+    // 2. Comment & Deliver allowed on assigned project task; create/review/complete forbidden
+    await collabSession.commentPlatformTask({
+      commandId: randomUUID(),
+      taskId: tAssigned1,
+      body: "正在处理项目内指派事项",
+    });
+    await collabSession.deliverPlatformTask({
+      commandId: randomUUID(),
+      taskId: tAssigned1,
+      expectedRevision: 1,
+      summary: "已完成项目内指派事项并自测",
+    });
+    const afterDeliver = await owner.platformTaskHead({ taskId: tAssigned1 });
+    assert.equal(afterDeliver.delivery, "ready");
+    assert.equal(afterDeliver.revision, 2);
+
+    await assert.rejects(
+      () =>
+        collabSession.createPlatformTask({
+          commandId: randomUUID(),
+          taskId: "task_proj_illegal_create",
+          projectId,
+          title: "越权在未开放项目新建",
+          assigneeId: created.collaborator.actantId,
+        }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+    await assert.rejects(
+      () =>
+        collabSession.reviewPlatformTask({
+          commandId: randomUUID(),
+          taskId: tAssigned1,
+          expectedRevision: 2,
+          action: "accept",
+        }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+    await assert.rejects(
+      () =>
+        collabSession.completePlatformTask({
+          commandId: randomUUID(),
+          taskId: tAssigned1,
+          expectedRevision: 2,
+          completed: true,
+        }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+
+    // 3. Linked project content readable; unlinked project content forbidden; project content write forbidden
+    const docsAll = await collabSession.listPlatformContent({});
+    assert.deepEqual(
+      docsAll.map((d) => d.id),
+      [docLinked.contentId],
+    );
+    const docsInProj = await collabSession.listPlatformContent({ projectId });
+    assert.deepEqual(
+      docsInProj.map((d) => d.id),
+      [docLinked.contentId],
+    );
+    const readLinked = await collabSession.readPlatformObject({
+      contentId: docLinked.contentId,
+    });
+    assert.match(quotedText(readLinked.content), /关联设计说明书/);
+    await assert.rejects(
+      () =>
+        collabSession.readPlatformObject({
+          contentId: docPrivate.contentId,
+        }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError &&
+        (err.code === "forbidden" || err.code === "not_found"),
+    );
+    await assert.rejects(
+      () =>
+        collabSession.createPlatformDocument({
+          commandId: randomUUID(),
+          objectId: "doc_proj_illegal_write",
+          projectId,
+          title: "越权新建项目资料",
+          markdown: "forbidden",
+        }),
+      /docs:write|协作者无权访问这个项目|forbidden/,
+    );
+
+    // 4. Updating collaborator to unfiledTaskAccess=none & unfiledDocAccess=none revokes project-task visibility
+    await owner.updateCollaborator(created.collaborator.id, {
+      unfiledTaskAccess: "none",
+      unfiledDocAccess: "none",
+      projectAccess: "none",
+    });
+    const reAuth = await app.authenticateApiToken(created.plaintext);
+    assert.ok(reAuth?.collaborator);
+    const lockedSession = makeSession(reAuth.collaborator);
+    assert.deepEqual(await lockedSession.listPlatformTasks({}), []);
+    await assert.rejects(
+      () => lockedSession.platformTaskHead({ taskId: tAssigned1 }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+    assert.deepEqual(await lockedSession.listPlatformContent({}), []);
+
+    // 5. Verify SQLite EXPLAIN QUERY PLAN uses indexes for the new collaboratorTaskWhere query
+    const checkDb = new DatabaseSync(join(directory, "platform.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      const planRows = checkDb
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT t.task_id
+           FROM tasks t
+           JOIN project_members m ON m.tenant_id=t.tenant_id AND m.project_id=t.project_id
+           JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id
+           WHERE t.tenant_id=? AND m.principal_id=? AND t.deleted_at IS NULL
+             AND p.archived_at IS NULL AND p.deleted_at IS NULL
+             AND ((p.kind='project' AND t.assignee_id=?) OR (p.kind IN ('inbox','desk') AND p.owner_principal_id=? AND t.assignee_id=?))
+           ORDER BY t.order_rank,t.task_id LIMIT 50`,
+        )
+        .all(
+          created.collaborator.tenantId,
+          localAccess.principalId,
+          created.collaborator.actantId,
+          localAccess.principalId,
+          created.collaborator.actantId,
+        ) as Array<{ detail: string }>;
+      const planText = planRows.map((r) => r.detail).join("\n");
+      assert.match(planText, /USING (?:COVERING )?INDEX/);
+      assert.doesNotMatch(planText, /\bSCAN t\b/);
+    } finally {
+      checkDb.close();
+    }
+  } finally {
+    await domains.close();
+    await transport.close();
     rmSync(directory, { recursive: true, force: true });
   }
 });

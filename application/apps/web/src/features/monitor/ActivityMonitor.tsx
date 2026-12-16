@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ChevronDown,
@@ -11,42 +11,33 @@ import {
   Square,
 } from "lucide-react";
 import type {
-  MonitorCockpitSnapshot,
+  MonitorContextSnapshot,
   MonitorControlAction,
-  MonitorSnapshot,
   MonitorTokenAttempt,
   MonitorTokensSnapshot,
 } from "../../../../../packages/core/src/monitor.js";
 import type { WorkspaceClient } from "../../client.js";
-import {
-  applicationCall,
-  subscribeMonitorEvents,
-} from "../../application-transport.js";
+import { applicationCall } from "../../application-transport.js";
+import { useMonitorProjectId, useMonitorSource, useTelemetry } from "./MonitorSource.js";
+import { PinMetric } from './MonitorLayout.js';
 import { Button } from "../../components/ui/index.js";
 import { cn } from "../../lib/utils.js";
 import { CollectionSearch } from "../../CollectionSearch.js";
 import {
-  applyLiveMonitorEvent,
-  buildOscilloscopeSeries,
   buildUnifiedProcessRows,
   isRunningProcess,
-  mergeLiveUsage,
-  computeLiveRate,
-  type LiveThreadTelemetry,
   type MonitorProcessRow,
   type OscilloscopeBucket,
 } from "./monitor-live-state.js";
 
 import { CacheMetric, CacheRead, ThreadCacheDetails } from "./MonitorCache.js";
 
-const MONITOR_WINDOW = 25;
-
 function formatNumber(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
   return Math.round(value).toLocaleString("en-US");
 }
 
-function formatCompact(value: number | null | undefined): string {
+export function formatCompact(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
   if (value >= 10_000) return `${(value / 1_000).toFixed(1)}K`;
@@ -215,18 +206,20 @@ function MonitorHistory({
   );
 }
 
-function OscilloscopeChart({
+export function OscilloscopeChart({
+  compact = false,
   series,
   peakTps,
   hasActive,
 }: {
+  compact?: boolean;
   series: readonly OscilloscopeBucket[];
   peakTps: number;
   hasActive: boolean;
 }) {
   const uid = useId().replace(/:/g, "");
-  const width = 620;
-  const height = 148;
+  const width = compact ? 270 : 620;
+  const height = compact ? 76 : 148;
   const padX = 8;
   const padTop = 10;
   const padBottom = 18;
@@ -307,7 +300,17 @@ function OscilloscopeChart({
   );
 }
 
-function ContextRing({
+export function contextGauge(context?: MonitorContextSnapshot) {
+  const hardLimit = context?.budget.effectiveHardLimit ?? 0;
+  const estTokens = context?.pressure.estimatedTokens ?? 0;
+  const memRatio = hardLimit > 0 ? estTokens / hardLimit : 0;
+  const level = context?.pressure.level.toLowerCase() ?? '';
+  const memTone = /crit|high/.test(level) || memRatio >= 0.88 ? 'critical' :
+    /soft|warn/.test(level) || memRatio >= 0.72 ? 'warn' : 'ok';
+  return { hardLimit, estTokens, memRatio, memTone } as const;
+}
+
+export function ContextRing({
   ratio,
   tone,
   label,
@@ -327,7 +330,7 @@ function ContextRing({
       role="progressbar"
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-valuenow={Math.round(clamped * 100)}
+      aria-valuenow={label === '—' ? undefined : Math.round(clamped * 100)}
       aria-label="上下文 Token 占用进度"
     >
       <circle cx="38" cy="38" r={r} className="monitor-ring-track" />
@@ -380,30 +383,25 @@ function LedSlots({ used, total }: { used: number; total: number }) {
   );
 }
 
-export function ActivityMonitor({
-  client,
-  projectId,
-  conversationId,
-  active,
-  onNotice,
-}: {
+type ActivityMonitorProps = {
   client: WorkspaceClient;
   projectId: string;
   conversationId?: string;
   active: boolean;
   onNotice?: (message: string) => void;
-}) {
-  const [cockpit, setCockpit] = useState<MonitorCockpitSnapshot | null>(null);
-  // Consume each transport event once, outside React's replayable state updaters.
-  const telemetry = useRef(new Map<string, LiveThreadTelemetry>());
-  const [liveThreads, setLiveThreads] = useState(telemetry.current);
-  const [buckets, setBuckets] = useState<
-    Map<number, { output: number; reasoning: number; tool: number }>
-  >(() => new Map());
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const [streamConnected, setStreamConnected] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+};
+
+export function ActivityMonitor(props: ActivityMonitorProps) {
+  // The host keeps open apps mounted across workspaces. Only the current
+  // workspace owns this source; never attach a hidden foreign cockpit to it.
+  const projectId = useMonitorProjectId();
+  if (projectId !== props.projectId) return null;
+  return <WorkspaceMonitor {...props} />;
+}
+
+function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice }: ActivityMonitorProps) {
+  const { liveThreads, nowMs, series, seriesPeak, sampledPeak, hasActiveLiveThreads, liveTotalTps, displayTps } = useTelemetry(active && client.online);
+  const [controlError, setError] = useState("");
   const [busyControl, setBusyControl] = useState<string | null>(null);
   const [activeOnly, setActiveOnly] = useState(false);
   const [query, setQuery] = useState("");
@@ -411,200 +409,14 @@ export function ActivityMonitor({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
 
-  const pendingUsage = useRef(new Map<string, { contextId: string; attempt: MonitorTokenAttempt }>());
-  const subscribed = useRef(false);
-  const reqSeqRef = useRef(0);
-  const abortRef = useRef<AbortController | null>(null);
-  const lifecycleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const fetchCockpit = useCallback(
-    async (opts?: { silent?: boolean }) => {
-      if (!client.online || !subscribed.current) return;
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-      if (!opts?.silent) setLoading(true);
-      setError("");
-      const seq = ++reqSeqRef.current;
-      try {
-        const result = (await applicationCall(
-          "monitor.read",
-          {
-            tab: "cockpit",
-            projectId,
-            ...(conversationId ? { conversationId } : {}),
-            limit: MONITOR_WINDOW,
-          },
-          { signal: controller.signal },
-        )) as MonitorSnapshot;
-        if (seq !== reqSeqRef.current || controller.signal.aborted) return;
-        if (result.tab === "cockpit") {
-          let head = result;
-          for (const pending of pendingUsage.current.values()) {
-            if (pending.contextId === result.contextId) head = mergeLiveUsage(head, pending.attempt);
-          }
-          setCockpit(head);
-          setNowMs(Date.now());
-        }
-      } catch (err) {
-        if (controller.signal.aborted || seq !== reqSeqRef.current) return;
-        setError(err instanceof Error ? err.message : "无法读取活动监视器数据。");
-      } finally {
-        if (seq === reqSeqRef.current) {
-          pendingUsage.current.clear();
-          setLoading(false);
-          if (abortRef.current === controller) abortRef.current = null;
-        }
-      }
-    },
-    [client.online, projectId, conversationId],
-  );
-
-  // Demand-driven subscription: subscribe before closing the gap, close immediately on hide/unmount.
-  useEffect(() => {
-    if (!active || !client.online) {
-      setStreamConnected(false);
-      abortRef.current?.abort();
-      if (lifecycleTimerRef.current) {
-        clearTimeout(lifecycleTimerRef.current);
-        lifecycleTimerRef.current = null;
-      }
-      return;
-    }
-
-    subscribed.current = true;
-    let initialFetched = false;
-    let reconnecting = false;
-    const connected = () => {
-      setStreamConnected(true);
-      // Opening the transport and receiving its connected event are one handshake.
-      if (!initialFetched || reconnecting) {
-        initialFetched = true;
-        reconnecting = false;
-        void fetchCockpit();
-      }
-    };
-    const dispose = subscribeMonitorEvents(
-      { kind: "monitor", projectId },
-      (event) => {
-        const ts = Date.now();
-        setNowMs(ts);
-        if (event.type === "connected") return connected();
-        const applied = applyLiveMonitorEvent(telemetry.current, event, ts);
-        telemetry.current = applied.threads;
-        setLiveThreads(applied.threads);
-        if (applied.usageAttempt) {
-          const { contextId } = event;
-          const attempt = applied.usageAttempt;
-          // Close the subscribe/read gap even if the first snapshot is still in flight.
-          if (!initialFetched || abortRef.current) {
-            const pending = pendingUsage.current;
-            pending.set(attempt.eventId, { contextId, attempt });
-            if (pending.size > MONITOR_WINDOW) {
-              const oldest = [...pending.values()].reduce((a, b) =>
-                a.attempt.sequence < b.attempt.sequence ? a : b,
-              );
-              pending.delete(oldest.attempt.eventId);
-            }
-          }
-          setCockpit((head) =>
-            head?.contextId === contextId ? mergeLiveUsage(head, attempt) : head,
-          );
-        }
-        if (applied.scopeBucketsDelta) {
-          const d = applied.scopeBucketsDelta;
-          setBuckets((prevBuckets) => {
-            const next = new Map(prevBuckets);
-            const existing = next.get(d.sec) ?? { output: 0, reasoning: 0, tool: 0 };
-            next.set(d.sec, {
-              output: existing.output + d.output,
-              reasoning: existing.reasoning + d.reasoning,
-              tool: existing.tool + d.tool,
-            });
-            const cutoff = d.sec - 90;
-            for (const k of next.keys()) {
-              if (k < cutoff) next.delete(k);
-            }
-            return next;
-          });
-        }
-        if (applied.needsCockpitRefresh) {
-          if (!lifecycleTimerRef.current) {
-            lifecycleTimerRef.current = setTimeout(() => {
-              lifecycleTimerRef.current = null;
-              void fetchCockpit({ silent: true });
-            }, 350);
-          }
-        }
-      },
-      {
-        onOpen: connected,
-        onError: () => {
-          reconnecting = true;
-          setStreamConnected(false);
-        },
-      },
-    );
-
-    // Fallback gap close if SSE/IPC already open or delayed.
-    const fallback = setTimeout(() => {
-      if (!initialFetched) {
-        initialFetched = true;
-        void fetchCockpit();
-      }
-    }, 120);
-
-    return () => {
-      subscribed.current = false;
-      pendingUsage.current.clear();
-      clearTimeout(fallback);
-      if (lifecycleTimerRef.current) {
-        clearTimeout(lifecycleTimerRef.current);
-        lifecycleTimerRef.current = null;
-      }
-      abortRef.current?.abort();
-      dispose();
-      setStreamConnected(false);
-    };
-  }, [active, client.online, projectId, fetchCockpit]);
-
-  const hasActiveLiveThreads = useMemo(
-    () => [...liveThreads.values()].some((t) => t.active && nowMs - t.lastEventMs < 60_000),
-    [liveThreads, nowMs],
-  );
-  const series = useMemo(
-    () =>
-      buildOscilloscopeSeries(
-        buckets,
-        cockpit?.tokens.attempts ?? [],
-        nowMs,
-        cockpit?.tokens.recentTurns ?? [],
-      ),
-    [buckets, cockpit?.tokens.attempts, cockpit?.tokens.recentTurns, nowMs],
-  );
-  const scopeStillWarm = hasActiveLiveThreads || series.some((s) => s.totalTps > 0);
-
-  // Pure in-memory presentation clock (zero network/DB I/O) only while live streams or recent pulses are active.
-  useEffect(() => {
-    if (!active || !scopeStillWarm) return;
-    const id = setTimeout(() => {
-      setNowMs(Date.now());
-    }, 500);
-    return () => clearTimeout(id);
-  }, [active, scopeStillWarm, nowMs]);
-
-  const liveTotalTps = useMemo(() => {
-    let sum = 0;
-    for (const t of liveThreads.values()) {
-      if (t.active) sum += computeLiveRate(t.samples, nowMs);
-    }
-    return Math.round(sum * 10) / 10;
-  }, [liveThreads, nowMs]);
-
-  const seriesPeak = useMemo(
-    () => series.reduce((m, s) => Math.max(m, s.totalTps), 0),
-    [series],
-  );
+  const demand = useMemo(() => ({ conversationId }), [conversationId]);
+  const { cockpit, connected: streamConnected, loading, error: readError, refresh } =
+    useMonitorSource(projectId, active && client.online, demand);
+  const error = readError || controlError;
+  function fetchCockpit(opts?: { silent?: boolean }) {
+    setError("");
+    return refresh(opts);
+  }
 
   const allRows = useMemo(
     () => buildUnifiedProcessRows(cockpit, liveThreads, nowMs),
@@ -648,16 +460,7 @@ export function ActivityMonitor({
     }
   };
 
-  const hardLimit = cockpit?.context.budget.effectiveHardLimit ?? 0;
-  const estTokens = cockpit?.context.pressure.estimatedTokens ?? 0;
-  const memRatio = hardLimit > 0 ? estTokens / hardLimit : 0;
-  const memLevel = (cockpit?.context.pressure.level ?? "normal").toLowerCase();
-  const memTone: "ok" | "warn" | "critical" =
-    memLevel.includes("crit") || memLevel.includes("high") || memRatio >= 0.88
-      ? "critical"
-      : memLevel.includes("soft") || memLevel.includes("warn") || memRatio >= 0.72
-        ? "warn"
-        : "ok";
+  const { hardLimit, estTokens, memRatio, memTone } = contextGauge(cockpit?.context);
 
   const activeModels = useMemo(() => {
     const seen = new Set<string>();
@@ -685,12 +488,7 @@ export function ActivityMonitor({
       : headerModelLabel
         ? `当前会话模型：${headerModelLabel}`
         : undefined;
-  const displayTps =
-    liveTotalTps > 0
-      ? liveTotalTps
-      : (cockpit?.tokens.throughput.latestTokensPerSec ??
-        cockpit?.tokens.throughput.avgTokensPerSec ??
-        0);
+
 
   if (!cockpit && !error && client.online) {
     return (
@@ -803,21 +601,21 @@ export function ActivityMonitor({
           <div className="monitor-scope-head">
             <div className="monitor-scope-readout">
               <span className="monitor-kpi-label">
-                {liveTotalTps > 0 ? "实时总输出速率" : "最近输出速率"}
+                {liveTotalTps > 0 ? "实时总输出速率" : "最近输出速率"} <PinMetric id="rate"/>
               </span>
               <div className={`monitor-big-rate ${liveTotalTps > 0 ? "is-hot" : ""}`}>
-                <strong>{displayTps.toFixed(1)}</strong>
+                <strong>{displayTps?.toFixed(1) ?? '—'}</strong>
                 <span>tok/s</span>
               </div>
             </div>
             <div className="monitor-scope-metrics">
               <div className="monitor-mini-metric">
                 <span>60s 峰值</span>
-                <strong>{Math.max(seriesPeak, liveTotalTps).toFixed(1)}/s</strong>
+                <strong>{sampledPeak === null ? '—' : `${sampledPeak.toFixed(1)}/s`}</strong>
               </div>
-              <CacheMetric totals={cockpit?.tokens.totals} />
+              <div className="monitor-pin-metric"><CacheMetric totals={cockpit?.tokens.totals} /><PinMetric id="cache"/></div>
               <div className="monitor-mini-metric">
-                <span>窗口总量</span>
+                <span>窗口总量 <PinMetric id="usage"/></span>
                 <strong>{formatCompact(cockpit?.tokens.totals.totalTokens)}</strong>
               </div>
             </div>
@@ -825,7 +623,7 @@ export function ActivityMonitor({
 
           <OscilloscopeChart
             series={series}
-            peakTps={Math.max(seriesPeak, liveTotalTps)}
+            peakTps={seriesPeak}
             hasActive={hasActiveLiveThreads}
           />
 
@@ -860,7 +658,7 @@ export function ActivityMonitor({
             <div className="monitor-ring-info">
               <div className="monitor-ring-title-row">
                 <HardDrive size={13} aria-hidden="true" />
-                <span>上下文内存</span>
+                <span>上下文内存</span><PinMetric id="memory"/>
                 <span className="monitor-ring-ver">
                   v{formatNumber(cockpit?.context.contextVersion)}
                 </span>

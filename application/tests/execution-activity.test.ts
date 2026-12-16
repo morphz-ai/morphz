@@ -535,7 +535,7 @@ test("活动来源使用原输入的对象和交付回执，不猜标题、不�
   );
 });
 
-test("对话内工具只关联核实过的原线程，终态、失联和无关活动不能复活它", () => {
+test("对话内工具只关联核实过的物理工作线程，认知工具、终态、失联和无关活动不能激活它", () => {
   const turn = thread({ kind: "dialogue_turn", contextId: "ctx" });
   const rt: ConversationRuntime = {
     ...disconnectedRuntime,
@@ -556,7 +556,7 @@ test("对话内工具只关联核实过的原线程，终态、失联和无关�
     createdAt: stamp,
     kind: "tool",
     text: "",
-    tool: { name: "context_tx", arguments: "", status: "generating" },
+    tool: { name: "exec", arguments: "", status: "generating" },
   };
   const input = { ...scope, id: turn.inputId! };
   const stream = { connected: true, messages: [tool] };
@@ -564,6 +564,35 @@ test("对话内工具只关联核实过的原线程，终态、失联和无关�
     const messages = [{ ...tool, [key]: "unrelated" }];
     assert.equal(withLiveToolActivity(rt, { ...stream, messages }), rt);
   }
+  for (const cognitiveName of ["context_tx", "recall", "morph", "no_reply"]) {
+    assert.equal(
+      withLiveToolActivity(rt, {
+        ...stream,
+        messages: [{ ...tool, tool: { name: cognitiveName, arguments: "", status: "generating" } }],
+      }),
+      rt,
+      cognitiveName,
+    );
+  }
+  assert.equal(
+    withLiveToolActivity(rt, {
+      ...stream,
+      messages: [
+        {
+          ...scope,
+          id: "phase-only",
+          inputId: turn.inputId,
+          threadId: turn.id,
+          rootId: turn.rootId,
+          createdAt: stamp,
+          kind: "progress",
+          text: "",
+          modelActivity: "generating_tool_call",
+        },
+      ],
+    }),
+    rt,
+  );
   assert.equal(withLiveToolActivity(rt, { ...stream, connected: false }), rt);
   const stale = { ...rt, connected: false };
   assert.equal(withLiveToolActivity(stale, stream), stale);

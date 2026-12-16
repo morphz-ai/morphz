@@ -46,6 +46,17 @@ test("normalizeInspectorContribution rejects intrinsic ID collisions and empty I
   assert.equal(normalizeInspectorContribution(valid), valid);
 });
 
+test("监视器和批注共用前台应用位，过期页签不能恢复后台面板", () => {
+  const panel = item({ id: "annotations" });
+  const monitor = item({ id: "monitor", appId: "morphz.monitor" });
+  assert.equal(isIntrinsicSubjectView("monitor"), false);
+  assert.equal(normalizeInspectorContribution(monitor), monitor);
+  assert.equal(resolveActiveInspectorTab("monitor", monitor), "monitor");
+  assert.equal(resolveActiveInspectorTab("monitor", panel), "activity");
+  assert.equal(resolveActiveInspectorTab("annotations", monitor), "activity");
+  assert.equal(resolveActiveInspectorTab("monitor", null), "activity");
+});
+
 test("selectPrimaryInspectorContribution returns at most the single highest-priority valid slot", () => {
   const chosen = selectPrimaryInspectorContribution([
     item({ id: "activity", label: "hijack", order: 1 }),

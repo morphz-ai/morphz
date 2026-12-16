@@ -1,0 +1,150 @@
+.app .monitor-mini {
+  --hit: var(--studio-accent);
+  --miss: light-dark(#c37632, #efac68);
+  --out: light-dark(#63769c, #a0b8e2);
+  --guide: color-mix(in oklab, var(--hit) 9%, transparent);
+  --hatch: repeating-linear-gradient(-45deg, transparent 0 3px, var(--studio-border) 3px 5px);
+  container-type: inline-size;
+  min-width: 0;
+  /* Use the inspector's shared inset and scroll container. */
+  padding: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  color: var(--studio-ink);
+  overflow-wrap: anywhere;
+}
+.app .monitor-mini header,
+.app .monitor-mini-headline,
+.app .monitor-mini-section,
+.app .monitor-mini-point {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.app .monitor-mini :is(h2,h3) { margin: 0; font-size: 13px; font-weight: 600; color: var(--studio-ink); }
+.app .monitor-mini > header { min-height: 32px; }
+.app .monitor-mini h2 { font-size: 14px; line-height: 1.6; }
+.app .monitor-mini header span,
+.app .monitor-mini-headline span,
+.app .monitor-mini :is(p,dt,details),
+.app .monitor-mini-section span,
+.app .monitor-mini-list > div,
+.app .monitor-mini-point {
+  font-size: 12px;
+  color: var(--studio-muted);
+}
+.app .monitor-mini header span[data-live="true"]::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 5px 2px 0;
+  border-radius: 50%; background: var(--studio-success-ink);
+}
+.app .monitor-mini-headline { margin: 8px 0 12px; white-space: nowrap; }
+.app .monitor-mini-headline span { text-align: right; }
+.app .monitor-mini-headline strong { font-size: 36px; line-height: 1.15; letter-spacing: -0.04em; font-weight: 600; }
+.app .monitor-mini-grid {
+  background: repeating-linear-gradient(to top, var(--studio-hairline) 0 1px, transparent 1px 25%);
+}
+.app .monitor-mini-grid > div { display: flex; margin-left: auto; position: relative; height: 64px; }
+.app .monitor-mini-grid > .monitor-mini-chart { height: 76px; }
+.app .monitor-mini-grid > div > button {
+  position: relative; appearance: none; gap: 0;
+  display: flex; flex: 1 1 0; min-width: 0; padding: 0 1px; border: none;
+  flex-direction: column-reverse; background: transparent; cursor: crosshair;
+  border-radius: 0; align-items: stretch; justify-content: flex-start;
+}
+.app .monitor-mini-grid > div > button[data-active="true"] { background: var(--guide); }
+.app .monitor-mini-plots button:focus-visible { outline: 2px solid var(--hit); outline-offset: 1px; }
+.app .monitor-mini-ratio {
+  position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;
+  pointer-events: none; color: var(--hit);
+}
+.app .monitor-mini-ratio .cached { fill: var(--hit); fill-opacity: .32; }
+.app .monitor-mini-ratio .missed { fill: var(--miss); fill-opacity: .24; }
+.app .monitor-mini-grid .monitor-mini-chart > button { position: relative; padding: 0; }
+.app .monitor-mini-grid .monitor-mini-chart > button[data-unknown="true"] { background: var(--hatch); }
+.app .monitor-mini-grid button[data-active="true"]::after {
+  content: ""; position: absolute; inset: 0 auto 0 50%; width: 1px;
+  transform: translateX(-50%); pointer-events: none;
+  background: color-mix(in oklab, var(--hit) 72%, transparent);
+}
+.app .monitor-mini-grid .monitor-mini-cost button[data-active="true"]::after {
+  background: color-mix(in oklab, var(--miss) 74%, transparent);
+}
+.app .monitor-mini-grid button[aria-pressed="true"]::after { width: 2px; }
+.app .monitor-mini-point { margin-top: 6px; }
+.app .monitor-mini-note:popover-open {
+  position: fixed; inset: auto; margin: 0; width: 316px; box-sizing: border-box;
+  padding: 12px 14px; overflow: auto; overscroll-behavior: contain;
+  -webkit-app-region: no-drag; text-align: left; color: var(--studio-ink);
+  display: grid; grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  font-size: 12px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.app .monitor-mini-note-head {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  gap: 8px;
+  color: var(--studio-muted);
+}
+.app .monitor-mini-note-head { align-items: center; }
+.app .monitor-mini-note-head button { margin-right: -4px; }
+.app .monitor-mini-note-head b { color: var(--studio-ink); font-weight: 600; }
+.app .monitor-mini-note [data-muted="true"] { color: var(--studio-muted); }
+.app .monitor-mini-note small { color: var(--studio-accent); font-size: 11px; }
+.app .monitor-mini-point span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app .monitor-mini-point b { color: var(--hit); font-weight: 600; }
+.app .monitor-mini-section, .app .monitor-mini-list { border-top: 1px solid var(--studio-hairline); margin-top: 13px; padding-top: 11px; }
+.app .monitor-mini-section { margin-bottom: 8px; }
+.app .monitor-mini-section span { text-align: right; }
+.app .monitor-mini i.cached { background: var(--hit); }
+.app .monitor-mini i.missed { background: var(--miss); }
+.app .monitor-mini i.output { background: var(--out); border-radius: 2px 2px 0 0; }
+.app .monitor-mini i.unknown, .app .monitor-mini-cost > button[data-unknown="true"],
+.app .monitor-mini-meter[data-unknown="true"] { background: var(--hatch); }
+.app .monitor-mini-stack button:not([data-active="true"]) i { opacity: .7; }
+.app .monitor-mini dl { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 4px; margin: 7px 0 0; }
+.app .monitor-mini dt i { display: inline-block; width: 7px; height: 7px; border-radius: 2px; margin: 0 5px 1px 0; }
+.app .monitor-mini dd { margin: 0; font-size: 14px; font-weight: 550; }
+.app .monitor-mini-area { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--miss); pointer-events: none; }
+.app .monitor-mini-quote { border-top: 1px solid var(--studio-hairline); padding-top: 5px; color: var(--studio-muted); }
+.app .monitor-mini-fee b { margin-left: auto; font-weight: 550; text-align: right; min-width: 0; }
+.app .monitor-mini-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content max-content;
+  column-gap: 7px;
+}
+.app .monitor-mini-list > :is(button,div) {
+  display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;
+  align-items: center; min-width: 0; text-align: right; line-height: 26px;
+  white-space: nowrap;
+}
+.app .monitor-mini-list button { padding: 0; border: none; background: transparent; font: inherit; font-size: 12px; line-height: 26px; color: inherit; cursor: pointer; }
+.app .monitor-mini-list :is(h3,time) { text-align: left; }
+.app .monitor-mini-list h3 { grid-column: span 2; }
+.app .monitor-mini-list b { font-weight: 550; }
+.app .monitor-mini-list button[data-active="true"] { color: var(--hit); }
+.app .monitor-mini-meter { height: 5px; border-radius: 4px; overflow: hidden; background: color-mix(in oklab,var(--miss) 50%, transparent); }
+.app .monitor-mini-meter i { display: block; height: 100%; background: var(--hit); opacity: .68; }
+.app .monitor-mini-list [data-active="true"] i { opacity: 1; }
+.app .monitor-mini details { margin: 9px 0; padding-top: 9px; border-top: 1px solid var(--studio-hairline); }
+.app .monitor-mini summary { cursor: pointer; padding: 2px 0; }
+.app .monitor-mini > button:last-child { width: 100%; }
+.app .monitor-mini [data-metric="usage"] .monitor-mini-section > span { white-space: nowrap; }
+@container (width < 265px) {
+  .app .monitor-mini [data-metric="usage"] .monitor-mini-section > span { font-size: 11px; }
+  .app .monitor-mini dd { font-size: 12px; }
+  .app .monitor-mini-headline strong { font-size: 29px; }
+}
+@container (width < 230px) {
+  .app .monitor-mini-list { column-gap: 4px; }
+  .app .monitor-mini dd { font-size: 12px; }
+  .app .monitor-mini-headline strong { font-size: 29px; }
+}
+@media (forced-colors: active) {
+  .app .monitor-mini { --hit: Highlight; --miss: CanvasText; --out: LinkText; }
+  .app .monitor-mini :is(.monitor-mini-grid,.monitor-mini-meter,dt i) { forced-color-adjust: none; }
+}

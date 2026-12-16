@@ -1,0 +1,92 @@
+.app .monitor-mini {
+  --monitor-cyan: var(--studio-accent);
+  --monitor-amber: var(--studio-approval-ink);
+  --monitor-rose: var(--studio-danger);
+}
+.app .monitor-mini > header { gap: 8px; }
+.app .monitor-mini > header > h2 { margin-right: auto; }
+.app .monitor-mini > header > button { color: var(--studio-muted); gap: 4px; }
+.app .monitor-mini .monitor-mini-section { gap: 5px; padding-top: 8px; margin: 10px 0 6px; }
+.app .monitor-mini-plots > section:first-child .monitor-mini-section { border: 0; padding-top: 0; }
+.app .monitor-mini-section h3 { flex: none; margin-right: auto; }
+.app .monitor-mini-section h3 > button { padding: 0 3px; margin-left: -3px; gap: 4px; font: inherit; color: inherit; }
+.app .monitor-cache-metric > .monitor-cache-label {
+  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; text-decoration: none;
+}
+.app .monitor-mini [data-metric="cache"] .monitor-mini-section h3 { display: flex; align-items: center; }
+.app .monitor-mini-section h3 > .monitor-cache-hint {
+  width: 22px; height: 22px; min-width: 22px; margin: 0; padding: 0; color: var(--studio-muted); cursor: help;
+}
+.app .monitor-mini-section h3 > .monitor-cache-hint:is(:hover, :focus-visible) { color: var(--studio-ink); }
+.app .ui-tooltip.monitor-cache-tooltip {
+  width: 312px; text-align: left; color: var(--studio-ink); font-weight: 400; line-height: 1.55;
+}
+.app .monitor-cache-tooltip .monitor-cache-explanation {
+  display: grid; gap: 6px; color: var(--studio-ink); text-wrap: pretty; cursor: auto;
+}
+.app .monitor-cache-tooltip .monitor-cache-explanation > span { text-align: left; color: inherit; }
+.app .monitor-cache-tooltip .monitor-cache-detail {
+  display: block; border-top: 1px solid var(--studio-hairline); margin-top: 9px; padding-top: 8px;
+}
+.app .monitor-mini .monitor-mini-list { margin: 0; padding: 0; border: 0; }
+.app .monitor-mini .monitor-mini-fee > .monitor-price-trigger { padding-inline: 3px; }
+.app .monitor-mini .monitor-mini-fee b { overflow-wrap: anywhere; }
+.app .monitor-mini [data-sort-key] {
+  position: relative;
+  cursor: grab;
+  user-select: none;
+}
+.app .monitor-mini-plots > [data-metric] { display: flow-root; padding-bottom: 8px; }
+.app .monitor-mini-plots > [data-metric] .monitor-mini-section { margin-top: 0; }
+.app .monitor-mini-plots > [data-metric]:first-child .monitor-mini-section { padding-top: 8px; border-top: 1px solid transparent; }
+.app .monitor-mini [data-sorting] > [data-sort-key] {
+  transform: translateY(var(--sort-y, 0px));
+  transition: transform var(--motion-surface) ease-out;
+}
+.app .monitor-mini [data-sorting] > [data-lifted] {
+  z-index: 2;
+  cursor: grabbing;
+  transition: none;
+}
+.app .monitor-mini [data-lifted]::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  inset: 0 -6px;
+  z-index: -1;
+  background: var(--studio-surface-raised);
+  border-radius: 10px;
+  box-shadow: var(--studio-elevation-card), inset 0 0 0 1px var(--studio-hairline);
+}
+.app .monitor-mini [data-lifted] .monitor-mini-section { border-top-color: transparent; }
+.app .monitor-mini [data-lifted] > * { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .app .monitor-mini [data-sorting] > [data-sort-key] { transition: none; }
+}
+.app .monitor-layout-popup {
+  position: fixed; inset: auto; margin: 0; box-sizing: border-box; width: 276px; padding: 10px 12px;
+  overflow: auto; overscroll-behavior: contain; -webkit-app-region: no-drag;
+  color: var(--studio-ink); font-size: 13px; text-align: left;
+}
+.app .monitor-layout-popup .monitor-layout-title, .app .monitor-layout-popup .monitor-layout-row {
+  display: flex; align-items: center; gap: 4px; min-height: 36px;
+}
+.app .monitor-layout-popup .monitor-layout-title { justify-content: space-between; font-weight: 600; padding: 0 0 6px 4px; border-bottom: 1px solid var(--studio-hairline); margin-bottom: 5px; }
+.app .monitor-layout-popup .monitor-layout-row > span:first-child { padding-left: 4px; flex: 1; font-size: 13px; color: var(--studio-ink); }
+.app .monitor-layout-row > button { color: var(--studio-muted); width: 26px; padding: 0; }
+.app .monitor-layout-row > [data-slot=switch] { margin-inline: 5px; }
+.app .monitor-layout-popup > button { margin-top: 8px; color: var(--studio-muted); }
+.app .monitor-memory-line, .app .monitor-rate-line { display: flex; align-items: center; gap: 10px; color: var(--studio-muted); font-size: 12px; line-height: 1.65; }
+.app .monitor-memory-line b, .app .monitor-rate-line b { font-size: 14px; font-weight: 550; color: var(--studio-ink); }
+.app .monitor-rate-line { justify-content: space-between; flex-wrap: wrap; gap: 3px; }
+.app .monitor-rate-line b { font-size: 18px; letter-spacing: -.02em; }
+.app .monitor-mini .monitor-ring-svg { width: 62px; height: 62px; }
+.app .monitor-mini .monitor-oscilloscope { height: auto; max-height: 96px; }
+.app .monitor-app .monitor-pin { color: var(--studio-muted); cursor: grab; display: inline-flex; vertical-align: middle; padding: 0; width: 21px; min-width: 21px; height: 21px; min-height: 21px; }
+.app .monitor-app .monitor-pin:hover { color: var(--studio-accent); }
+.app .monitor-pin-metric { display: flex; align-items: flex-start; gap: 2px; }
+@container (width < 245px) {
+  .app .monitor-memory-line { gap: 6px; }
+  .app .monitor-memory-line b { font-size: 12px; }
+  .app .monitor-mini .monitor-mini-section { gap: 3px; }
+}

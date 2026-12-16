@@ -86,6 +86,7 @@ import {
   terminalApplication,
   monitorApplication,
   cognitionApplication,
+  codeApplication,
   collaboratorsApplication,
   readerApplication,
   readerViewStateSchema,
@@ -847,6 +848,7 @@ export class PlatformAgentTools {
           terminalApplication,
           monitorApplication,
           cognitionApplication,
+          codeApplication,
           collaboratorsApplication,
           readerApplication,
           scriptStudioApplication,
@@ -2543,12 +2545,31 @@ export class PlatformAgentTools {
         }
         return projectId;
       };
+      const taskAssignee = (choice: "me" | "agent" | "unassigned") =>
+        choice === "unassigned"
+          ? null
+          : choice === "agent"
+            ? identity.agentActantId
+            : identity.humanActantId;
+      if (request.action === "create" || request.action === "revise") {
+        if (request.assignee !== undefined && request.assigneeCollaboratorId !== undefined)
+          throw new DomainError("invalid", "不能同时指定负责人和协作者。");
+        if (request.assignee === "unassigned" &&
+            (platformSource !== "input" || !inputId || identity.collaborator ||
+             identity.principalId.startsWith("collab_")))
+          throw new DomainError("forbidden", "仅允许用户在前台对话中指定未指派。");
+      }
       if (request.action === "list") {
+        if (request.assignee !== undefined && request.owner && request.owner !== "all")
+          throw new DomainError("invalid", "不能同时指定负责人和归属筛选。");
         const rows = await work.listTasks(actor, {
           ...(request.projectId !== undefined
             ? { projectId: request.projectId }
             : {}),
           owner: request.owner,
+          ...(request.assignee !== undefined
+            ? { assigneeId: taskAssignee(request.assignee) }
+            : {}),
           ...(request.execution !== undefined
             ? { execution: request.execution }
             : {}),
@@ -2584,10 +2605,7 @@ export class PlatformAgentTools {
         const originThreadId = validId(route.thread_id)
           ? route.thread_id
           : null;
-        let resolvedAssigneeId =
-          request.assignee === "agent"
-            ? identity.agentActantId
-            : identity.humanActantId;
+        let resolvedAssigneeId = taskAssignee(request.assignee ?? "me");
         if (request.assigneeCollaboratorId) {
           if (Boolean(identity.collaborator) || identity.principalId.startsWith("collab_"))
             throw new DomainError("forbidden", "外部协作者不能将事项指派给其他协作者。");
@@ -2719,10 +2737,7 @@ export class PlatformAgentTools {
                 }
               : request.assignee !== undefined
                 ? {
-                    assigneeId:
-                      request.assignee === "agent"
-                        ? identity.agentActantId
-                        : identity.humanActantId,
+                    assigneeId: taskAssignee(request.assignee),
                   }
                 : {}),
             ...(request.assignment !== undefined

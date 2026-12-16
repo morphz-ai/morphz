@@ -682,3 +682,249 @@ test("activityIntentTitle 剥离 quotedInputText 包装，提取用户消息、�
     "子智能体任务已取消",
   );
 });
+
+test("同会话引用 runtime/dialogue_interrupted 成功送达，仍严格拒绝未公开文本与跨项目伪造", async (t) => {
+  const f = await platformMessageFixture();
+  try {
+    const app = f.session();
+    const rootInputId = randomUUID();
+    await app.platformMessage({
+      commandId: rootInputId,
+      operation: input("SYNTHETIC_ROOT_PROMPT"),
+    });
+    const runtime = f.applicationOptions?.runtime;
+    assert.ok(runtime);
+    const scope = { projectId: "first-project", conversationId: "first-project" };
+    const createdAt = "2026-10-15T00:00:01.123456Z";
+    const publishedPrefix = "SYNTHETIC_INTERRUPTED_PREFIX 前半段已公开内容。";
+    const interruptedAttempt = "attempt-interrupted-1";
+    const sessionId = (
+      runtime as unknown as {
+        objectSessionId(
+          projectId: string,
+          conversationId: string,
+          personalDefault: boolean,
+        ): string;
+      }
+    ).objectSessionId(scope.projectId, scope.conversationId, false);
+    const recordedRoot = f.input(rootInputId);
+    const encodeData = (value: unknown): unknown => {
+      if (value === null) return { type: "null" };
+      if (typeof value === "boolean") return { type: "boolean", value };
+      if (typeof value === "number")
+        return { type: "number", value: String(value) };
+      if (typeof value === "string") return { type: "string", value };
+      if (Array.isArray(value))
+        return { type: "array", value: value.map(encodeData) };
+      if (typeof value === "object")
+        return {
+          type: "object",
+          value: Object.fromEntries(
+            Object.entries(value as Record<string, unknown>)
+              .filter(([, item]) => item !== undefined)
+              .map(([key, item]) => [key, encodeData(item)]),
+          ),
+        };
+      throw new TypeError("Unsupported fixture Data value");
+    };
+    const rootEvent = {
+      id: "root-int-1",
+      sequence: 1,
+      timestamp: "2026-10-15T00:00:00.000000Z",
+      actor: "User",
+      type: "user_message",
+      topic: "chat/user_message",
+      payload: {
+        session_id: sessionId,
+        context_id: "first-project",
+        client_message_id: rootInputId,
+        principal_id: (
+          runtime as unknown as {
+            principalId(id: string): string;
+          }
+        ).principalId(localAccess.principalId),
+        text: "SYNTHETIC_ROOT_PROMPT",
+        session_io: {
+          request: {
+            client_message_id: rootInputId,
+            client_metadata: encodeData({
+              kind: "morphz.platform-input",
+              version: 1,
+              source: {
+                projectId: scope.projectId,
+                conversationId: scope.conversationId,
+                targetActantId: "morphz-agent",
+                author: localAccess,
+                createdAt: recordedRoot.createdAt,
+                body: recordedRoot.body,
+                sharedDefault: false,
+              },
+            }),
+            message: {
+              content: {
+                encoding: "json",
+                value: encodeData({
+                  input_id: rootInputId,
+                  workspace_id: scope.projectId,
+                  author_actant_id: localAccess.actantId,
+                }),
+              },
+            },
+          },
+        },
+      },
+    };
+    t.mock.method(
+      runtime,
+      "platformPublicOutput" as never,
+      async () => null,
+    );
+    const origRequest = (
+      runtime as unknown as {
+        request: (
+          path: string,
+          method: string,
+          body: unknown,
+          access: typeof localAccess,
+          signal?: AbortSignal,
+        ) => Promise<unknown>;
+      }
+    ).request.bind(runtime);
+    t.mock.method(
+      runtime,
+      "request" as never,
+      async (
+        path: string,
+        method: string,
+        body: unknown,
+        access: typeof localAccess,
+        signal?: AbortSignal,
+      ) => {
+        if (path.includes(`/messages/by-client-id/${encodeURIComponent(rootInputId)}`))
+          return { event: rootEvent };
+        if (path.includes(`/timeline/entries/${encodeURIComponent(`publication:${interruptedAttempt}`)}`))
+          return {
+            entry: {
+              entry_id: `publication:${interruptedAttempt}`,
+              sequence: 2,
+              visible_at: createdAt,
+              visible_at_micros: Date.parse(createdAt) * 1000,
+              display_kind: "reply",
+              final_event: true,
+              root_turn_id: rootEvent.id,
+              attempt_id: interruptedAttempt,
+              input_event: rootEvent,
+              root_event: rootEvent,
+              event: {
+                id: "interrupted_reply_user-1",
+                sequence: 2,
+                timestamp: "2026-10-15T00:00:05.000000Z",
+                actor: "Runtime",
+                type: "runtime_control",
+                topic: "runtime/dialogue_interrupted",
+                payload: {
+                  session_id: sessionId,
+                  root_turn_id: rootEvent.id,
+                  attempt_id: interruptedAttempt,
+                  publication_key: interruptedAttempt,
+                  first_visible_at: "2026-10-15T00:00:01.123456789Z",
+                  text: publishedPrefix,
+                  complete: false,
+                  disposition: "interrupted",
+                },
+              },
+            },
+          };
+        if (path.endsWith(`/events/${rootEvent.id}`))
+          return { event: rootEvent };
+        return origRequest(path, method, body, access, signal);
+      },
+    );
+
+    const quotedSource: TextQuote["source"] = {
+      kind: "message",
+      messageId: `publication:${interruptedAttempt}`,
+      inputId: rootInputId,
+      projectId: scope.projectId,
+      conversationId: scope.conversationId,
+      title: "Morphz",
+      createdAt,
+    };
+    const commentId = randomUUID();
+    await app.platformMessage({
+      commandId: commentId,
+      operation: input("基于被打断内容继续分析", [
+        {
+          id: randomUUID(),
+          source: quotedSource,
+          text: publishedPrefix,
+          comment: "这条被打断的回复仍然有价值",
+        },
+      ]),
+    });
+    const recorded = f.input(commentId);
+    assert.equal(recorded.body, "基于被打断内容继续分析");
+    assert.equal(recorded.textQuotes?.length, 1);
+    assert.equal(
+      f.deliveries().filter((d) => d.inputId === commentId).length,
+      1,
+    );
+
+    const beforeDeliveries = structuredClone(f.deliveries());
+    for (const invalidText of ["迟到未公开文本不应被接受", "伪造的片段"]) {
+      await assert.rejects(
+        app.platformMessage({
+          commandId: randomUUID(),
+          operation: input("禁止引用未公开文本", [
+            {
+              id: randomUUID(),
+              source: quotedSource,
+              text: invalidText,
+              comment: "不可伪造",
+            },
+          ]),
+        }),
+        /引用的原消息已不可用/,
+      );
+    }
+    await assert.rejects(
+      app.platformMessage({
+        commandId: randomUUID(),
+        operation: input("伪造时间戳", [
+          {
+            id: randomUUID(),
+            source: {
+              ...quotedSource,
+              createdAt: "2026-10-15T00:00:01.123457Z",
+            },
+            text: publishedPrefix,
+            comment: "差 1 微秒也不允许",
+          },
+        ]),
+      }),
+      /引用的原消息已不可用/,
+    );
+    await assert.rejects(
+      app.platformMessage({
+        commandId: randomUUID(),
+        operation: input("跨未授权项目", [
+          {
+            id: randomUUID(),
+            source: {
+              ...quotedSource,
+              projectId: "unauthorized-project",
+              conversationId: "unauthorized-project",
+            },
+            text: publishedPrefix,
+            comment: "不可跨项目",
+          },
+        ]),
+      }),
+      /无权|不可|different|访问/i,
+    );
+    assert.deepEqual(f.deliveries(), beforeDeliveries);
+    f.assertNoLegacyData();
+  } finally {
+    await f.close();
+  }
+});

@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { Info } from "lucide-react";
+import { Button } from "../../components/ui/index.js";
 import {
   monitorCacheRatio,
   type MonitorCacheTotals,
@@ -9,7 +11,7 @@ import { Tooltip } from "../../ui/Tooltip.js";
 
 const count = new Intl.NumberFormat("en-US");
 
-function percent(value: number | null) {
+export function percent(value: number | null) {
   if (value === null) return "—";
   if (value === 0 || value === 1) return value === 0 ? "0%" : "100%";
   const rounded = (100 * value).toFixed(1);
@@ -94,20 +96,41 @@ function CacheDetails({
   );
 }
 
+const cacheExplanation = (
+  <span className="monitor-cache-explanation">
+    <span>缓存命中率表示输入中有多少 Token 复用了缓存，并不是费用节省的比例。</span>
+    <span>Morphz 按需整理上下文后，命中率可能暂时下降。但如果后续请求需要发送的内容变少，完成同一任务的总费用反而可能更低。</span>
+  </span>
+);
+
+export function CacheHint() {
+  return (
+    <Tooltip label={cacheExplanation} className="monitor-cache-tooltip" preferLeftOf=".monitor-mini">
+      <Button variant="ghost" size="xs" className="monitor-cache-hint" aria-label="缓存命中率说明">
+        <Info size={14} aria-hidden="true" />
+      </Button>
+    </Tooltip>
+  );
+}
+
 export function CacheMetric({ totals }: { totals?: MonitorCacheTotals }) {
   const detail = useMemo(
-    () =>
-      totals && totals.attempts > 0 ? (
-        <span className="monitor-cache-breakdown">
-          <span>
-            <span>最近 {totals.attempts} 次请求</span>
-            <b>命中率 {percent(totals.cacheHitRatio)}</b>
-          </span>
-          <CacheDetails totals={totals} inTooltip />
+    () => (
+      <>
+        {cacheExplanation}
+        <span className="monitor-cache-detail">
+          {totals && totals.attempts > 0 ? (
+            <span className="monitor-cache-breakdown">
+              <span>
+                <span>最近 {totals.attempts} 次请求</span>
+                <b>命中率 {percent(totals.cacheHitRatio)}</b>
+              </span>
+              <CacheDetails totals={totals} inTooltip />
+            </span>
+          ) : "暂无请求记录"}
         </span>
-      ) : (
-        "暂无请求记录"
-      ),
+      </>
+    ),
     [totals],
   );
   return (
@@ -117,7 +140,7 @@ export function CacheMetric({ totals }: { totals?: MonitorCacheTotals }) {
         role="group"
         tabIndex={0}
       >
-        <span>缓存命中率</span>
+        <span className="monitor-cache-label">缓存命中率<Info size={13} aria-hidden="true" /></span>
         <strong>{percent(totals?.cacheHitRatio ?? null)}</strong>
       </div>
     </Tooltip>

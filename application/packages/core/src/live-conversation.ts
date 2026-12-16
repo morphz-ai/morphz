@@ -130,7 +130,7 @@ const preview = (v: string) => v.slice(0, 12000);
 
 /** Runtime has already stripped raw `_morphz` carriers and recorded verified
  * `intent` entries against exact Activation call IDs. Fail closed on mismatch. */
-function assistantCallIntents(
+export function assistantCallIntents(
   event: StreamEvent,
   calls: readonly unknown[],
 ): Map<string, string> {

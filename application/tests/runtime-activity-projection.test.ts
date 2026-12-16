@@ -499,7 +499,7 @@ test("跨 Session delegate 保留父输入与真实子执行，精确只读、�
 test("delegate 的逻辑回合根事件真实 HTTP 404 时只读核验 turns/source，其他错误不降级", () =>
   assertDelegatedSource("logical-turn"));
 
-test("同一对话线程的工具续轮即使没有 Job 也能从当前调度快照恢复", async () => {
+test("同一对话线程只有包含真实 Job 才从当前调度快照恢复，纯上下文工具不产生右栏活动", async () => {
   const { f, internal, thread, bounds } = await fixture();
   try {
     const turn = thread("inline-tool");
@@ -539,7 +539,7 @@ test("同一对话线程的工具续轮即使没有 Job 也能从当前调度快
     assert.equal(activity?.threads.length, cases.length);
     assert.deepEqual(
       activity?.threads.filter((t) => t.toolActivity).map((t) => [t.id, t.kind]).sort(),
-      [["inline-tool", "dialogue_turn"], ["job", "dialogue_turn"]],
+      [["job", "dialogue_turn"]],
     );
     assert.equal(calls.filter((path) => path.includes("/scheduler?")).length, 2);
   } finally {

@@ -1616,3 +1616,153 @@ test("platformMessageSource 为 publication 引用返回所有已验证时间边
     store.close();
   }
 });
+
+test("platformMessageSource 支持引用 runtime/dialogue_interrupted（publication 与 stream 回退）并拒绝伪造与空文本", async () => {
+  const store = new WorkspaceStore(":memory:", { mode: "transport" });
+  const bridge = new RuntimeBridge(
+    store,
+    {
+      url: "http://127.0.0.1:1",
+      namespace: "quote-interrupted-test",
+      token: "test",
+    },
+    undefined,
+    false,
+  );
+  bridge.bindPlatformReadAuthority(async () => ({
+    personalDefault: false,
+    projectIds: ["project"],
+  }));
+  const firstVisibleAt = "2026-10-15T00:00:01.123456789Z";
+  const visibleAt = "2026-10-15T00:00:01.123456Z";
+  const eventTimestamp = "2026-10-15T00:00:05.000000Z";
+  const sessionId = (
+    bridge as unknown as {
+      objectSessionId(
+        projectId: string,
+        conversationId: string,
+        personalDefault: boolean,
+      ): string;
+    }
+  ).objectSessionId("project", "conversation", false);
+  const inputEvent = timelinePair(
+    bridge,
+    sessionId,
+    0,
+    "2026-10-15T00:00:00.000000Z",
+    visibleAt,
+    eventTimestamp,
+    "ignored",
+  )[0]!;
+  let interruptedText = "已公开的被打断回复片段。";
+  let internalOutput = false;
+  const runtime = bridge as unknown as {
+    request: (path: string) => Promise<unknown>;
+  };
+  const makeInterruptedEntry = () => ({
+    entry_id: "publication:attempt-int",
+    sequence: 2,
+    visible_at: visibleAt,
+    visible_at_micros: Date.parse(visibleAt) * 1000,
+    display_kind: "reply" as const,
+    final_event: true,
+    root_turn_id: "root-0",
+    attempt_id: "attempt-int",
+    input_event: inputEvent.event,
+    root_event: inputEvent.event,
+    event: {
+      id: "interrupted_reply_user-1",
+      sequence: 2,
+      timestamp: eventTimestamp,
+      topic: "runtime/dialogue_interrupted",
+      payload: {
+        session_id: sessionId,
+        root_turn_id: "root-0",
+        attempt_id: "attempt-int",
+        publication_key: "attempt-int",
+        first_visible_at: firstVisibleAt,
+        text: interruptedText,
+        complete: false,
+        disposition: "interrupted",
+        ...(internalOutput ? { model_output_visibility: "internal" } : {}),
+      },
+    },
+  });
+  runtime.request = async (path: string) => {
+    if (path.includes("/messages/by-client-id/"))
+      return { event: inputEvent.event };
+    if (path.includes("/timeline/entries/publication%3Aattempt-int"))
+      return { entry: makeInterruptedEntry() };
+    if (path.includes("/events/model_public_output_attempt-int"))
+      throw new Error("HTTP 404");
+    if (path.endsWith("/events/root-0"))
+      return { event: inputEvent.event };
+    throw new Error("unexpected path: " + path);
+  };
+  // Import UpstreamError dynamically or override platformPublicOutput to simulate 404 cleanly:
+  const bridgeAny = bridge as unknown as {
+    platformPublicOutput: () => Promise<null>;
+  };
+  bridgeAny.platformPublicOutput = async () => null;
+  try {
+    for (const allowedTs of [firstVisibleAt, visibleAt, eventTimestamp]) {
+      const source = await bridge.platformMessageSource(
+        { projectId: "project", conversationId: "conversation" },
+        localAccess,
+        "publication:attempt-int",
+        "input-0",
+        allowedTs,
+      );
+      assert.ok(source);
+      assert.equal(source.text, interruptedText);
+      assert.equal(source.createdAt, allowedTs);
+    }
+    const streamSource = await bridge.platformMessageSource(
+      { projectId: "project", conversationId: "conversation" },
+      localAccess,
+      "stream:attempt-int",
+      "input-0",
+      firstVisibleAt,
+    );
+    assert.ok(streamSource);
+    assert.equal(streamSource.text, interruptedText);
+    assert.equal(streamSource.createdAt, firstVisibleAt);
+
+    const wrongInput = await bridge.platformMessageSource(
+      { projectId: "project", conversationId: "conversation" },
+      localAccess,
+      "publication:attempt-int",
+      "other-input",
+      visibleAt,
+    );
+    assert.equal(wrongInput, null);
+
+    interruptedText = "";
+    assert.equal(
+      await bridge.platformMessageSource(
+        { projectId: "project", conversationId: "conversation" },
+        localAccess,
+        "publication:attempt-int",
+        "input-0",
+        visibleAt,
+      ),
+      null,
+    );
+
+    interruptedText = "内部隐藏输出";
+    internalOutput = true;
+    assert.equal(
+      await bridge.platformMessageSource(
+        { projectId: "project", conversationId: "conversation" },
+        localAccess,
+        "publication:attempt-int",
+        "input-0",
+        visibleAt,
+      ),
+      null,
+    );
+  } finally {
+    await bridge.stop();
+    store.close();
+  }
+});

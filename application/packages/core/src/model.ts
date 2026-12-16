@@ -58,6 +58,7 @@ import {
   terminalApplication,
   monitorApplication,
   cognitionApplication,
+  codeApplication,
   collaboratorsApplication,
   scriptStudioApplication,
   writingApplication,
@@ -128,7 +129,7 @@ export const taskContentSchema = z
   .object({
     kind: z.literal("task"),
     description: text,
-    assigneeId: id,
+    assigneeId: id.nullable(),
     model: z.string().trim().min(1).max(100).nullable(),
     reasoningEffort: reasoningEffortSchema.nullable().optional(),
     priority: z.enum(["low", "normal", "high"]).default("normal"),
@@ -661,7 +662,7 @@ export const operationSchema = z.discriminatedUnion("type", [
       changes: z
         .object({
           projectId: id.optional(),
-          assigneeId: id.optional(),
+          assigneeId: id.nullable().optional(),
           dueDate: taskDueDate.nullable().optional(),
           scheduledFor: z.iso.date().nullable().optional(),
           snoozeUntil: isoTimestamp.nullable().optional(),
@@ -1051,6 +1052,8 @@ export function applicationFor(
     version === cognitionApplication.version
   )
     return cognitionApplication;
+  if (applicationId === codeApplication.id && version === codeApplication.version)
+    return codeApplication;
   if (
     applicationId === collaboratorsApplication.id &&
     version === collaboratorsApplication.version

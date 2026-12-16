@@ -12,6 +12,7 @@ export type IntrinsicSubjectView = (typeof INTRINSIC_SUBJECT_VIEWS)[number];
 
 /** Host-controlled icon whitelist so application extensions never inject arbitrary DOM into the inspector header. */
 export type InspectorContributionIcon =
+  | "activity"
   | "annotations"
   | "outline"
   | "book"

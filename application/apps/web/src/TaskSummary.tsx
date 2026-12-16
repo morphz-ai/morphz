@@ -1,12 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import Markdown from "react-markdown";
-import { MarkdownTable } from "./MarkdownTable.js";
-import {
-  markdownRemarkPlugins,
-  normalizeMathDelimiters,
-} from "./markdown-parsing.js";
-import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
-import { markdownMathRehypePlugins } from "./markdown-math-rehype.js";
+import { TaskMarkdown } from "./TaskMarkdown.js";
 import {
   CircleCheck,
   CircleDashed,
@@ -193,7 +186,7 @@ export function TaskSummary({
               <UserRound size={14} />
               <span className="sr-only">负责人</span>
             </dt>
-            <dd>{actorName(state, value.assigneeId)}</dd>
+            <dd>{!value.assigneeId ? "未指派" : actorName(state, value.assigneeId)}</dd>
           </div>
           {value.dueDate && (
             <div>
@@ -222,21 +215,7 @@ export function TaskSummary({
       )}
       <div className="task-description" aria-label="事项说明">
         {value.description ? (
-          <Markdown
-            skipHtml
-            remarkPlugins={markdownRemarkPlugins}
-            rehypePlugins={[
-              preserveMarkdownLineBreaks,
-              ...markdownMathRehypePlugins,
-            ]}
-            components={{
-              table: MarkdownTable,
-              a: ({ children }) => <span>{children}</span>,
-              img: ({ alt }) => <span>[图片：{alt}]</span>,
-            }}
-          >
-            {normalizeMathDelimiters(value.description)}
-          </Markdown>
+          <TaskMarkdown source={value.description} />
         ) : (
           <p className="muted">还没有补充说明。</p>
         )}
@@ -293,7 +272,7 @@ export function TaskSummary({
           </div>
           <div>
             <dt>分派状态</dt>
-            <dd>{assignmentLabel[value.assignment]}</dd>
+            <dd>{!value.assigneeId ? "未指派" : assignmentLabel[value.assignment]}</dd>
           </div>
           <div>
             <dt>交付验收</dt>

@@ -7,10 +7,33 @@ import type { TextQuote } from "../../../../../packages/core/src/text-quotes.js"
 import type { WorkspaceClient } from "../../client.js";
 import type { InspectorPanelContribution } from "../../host/inspector-contributions.js";
 import type { QuotePoint } from "../../text-quote-dom.js";
-import type { ObjectAnnotationResult } from "./ObjectAnnotations.js";
+import { objectAnnotationItems, useObjectAnnotations, type ObjectAnnotationResult } from "./ObjectAnnotations.js";
 import { UnifiedAnnotationsView } from "./UnifiedAnnotationsView.js";
 
 export const ANNOTATIONS_INSPECTOR_PANEL_ID = "annotations";
+
+type RetainedProps = Pick<AnnotationsInspectorContributionInput, 'artifact' | 'revision' | 'client'> & {
+  authorName: (id: string) => string;
+};
+
+// No current-conversation discussion controller or canvas jumps for a background document.
+function RetainedAnnotations({ artifact, revision, client, authorName }: RetainedProps) {
+  const { annotationResult } = useObjectAnnotations({ artifact, collaborationVisible: true, client });
+  return <UnifiedAnnotationsView artifact={artifact} revision={revision} client={client}
+    objectAnnotations={{ result: annotationResult, items: objectAnnotationItems(artifact, annotationResult), authorName }} />;
+}
+
+export function retainedAnnotationsContribution(props: RetainedProps): InspectorPanelContribution {
+  return {
+    ...annotationsTab,
+    render: () => <RetainedAnnotations key={props.artifact.id} {...props} />,
+  };
+}
+
+const annotationsTab = {
+  id: ANNOTATIONS_INSPECTOR_PANEL_ID,
+  appId: 'core.objects', label: '批注', icon: 'annotations', order: 10,
+} as const;
 
 export type AnnotationsInspectorContributionInput = {
   artifact: Artifact;
@@ -39,14 +62,10 @@ export function createAnnotationsInspectorContribution(
 ): InspectorPanelContribution {
   const unreadCount = input.unreadCount ?? 0;
   return {
-    id: ANNOTATIONS_INSPECTOR_PANEL_ID,
-    appId: "core.objects",
-    label: "批注",
+    ...annotationsTab,
     tooltip:
       unreadCount > 0 ? `批注 · ${unreadCount} 条未读讨论` : "批注",
-    icon: "annotations",
     badgeCount: unreadCount,
-    order: 10,
     render: () => (
       <UnifiedAnnotationsView
         artifact={input.artifact}

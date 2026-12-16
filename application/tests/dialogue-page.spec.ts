@@ -21,6 +21,20 @@ const dialogue = (page: Page) =>
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "对话", exact: true });
 
+async function expectReturnAboveDock(page: Page) {
+  const button = page.locator(".new-exchange");
+  const dock = page.locator(".application-dock");
+  await expect(dock).toBeVisible();
+  await expect(async () => {
+    const control = (await button.boundingBox())!;
+    const capsule = (await dock.boundingBox())!;
+    const gap = capsule.y - control.y - control.height;
+    const geometry = JSON.stringify({ control, capsule, gap });
+    expect(gap, geometry).toBeGreaterThanOrEqual(4);
+    expect(gap, geometry).toBeLessThanOrEqual(12);
+  }).toPass({ timeout: 2000 });
+}
+
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: "wait" });
 });
@@ -156,6 +170,7 @@ test("日期分隔与回到最新独立于未读；新回复不抢旧消息阅�
   await expect(
     page.getByRole("button", { name: "返回最新", exact: true }),
   ).toBeVisible();
+  await expectReturnAboveDock(page);
   const top = await scroll.evaluate((el) => el.scrollTop);
   expect(await scroll.evaluate((el) => el.scrollHeight)).toBe(initialHeight);
   // Showing or hiding the return control must not become part of the log height.
@@ -173,6 +188,11 @@ test("日期分隔与回到最新独立于未读；新回复不抢旧消息阅�
     page.getByRole("button", { name: "有新内容 · 返回最新", exact: true }),
   ).toBeVisible();
   expect(await scroll.evaluate((el) => el.scrollTop)).toBe(top);
+  await expectReturnAboveDock(page);
+  await page.screenshot({
+    path: test.info().outputPath("dialogue-return-unread.png"),
+    animations: "disabled",
+  });
   const updatedHeight = await scroll.evaluate((el) => el.scrollHeight);
   await page
     .getByRole("button", { name: "有新内容 · 返回最新", exact: true })

@@ -2601,6 +2601,7 @@ function currentNavigationHost(app: Parsed, stable: Parsed) {
         : "activity",`,
         `      subjectTab: [
         "activity",
+        "monitor",
         "permissions",
         "schedules",
         "annotations",

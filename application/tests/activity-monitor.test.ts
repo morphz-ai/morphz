@@ -43,6 +43,7 @@ import { inputApplicationReference } from "../apps/web/src/host/input-applicatio
 async function startMonitorMockRuntime(
   namespace: string,
   options: {
+    noteEvents?: Map<string, unknown>;
     extraRejectedSchedule?: boolean;
     invariantViolations?: unknown[];
     mountedSessionEntries?: Array<{
@@ -107,6 +108,11 @@ async function startMonitorMockRuntime(
       }
     }
 
+    if (options.noteEvents && path.startsWith('/api/sessions/note-session/events/')) {
+      if (method !== 'GET' || req.headers.authorization !== `Bearer ${gatewayToken}`) return reply(403, {});
+      const item = options.noteEvents.get(path.split('/').at(-1)!);
+      return item ? reply(200, item) : reply(404, {});
+    }
     if (path === `/api/admin/contexts/${defaultCtx}/overview`) {
       return reply(500, { error: "must never call heavy overview endpoint" });
     }
@@ -664,6 +670,61 @@ async function startMonitorMockRuntime(
   };
 }
 
+test('右栏请求注解只读取同次公开操作，续接副本不算重复，缺失及跨域记录不回显', async () => {
+  const namespace = randomUUID();
+  const noteEvents = new Map<string, unknown>();
+  const mock = await startMonitorMockRuntime(namespace, { noteEvents });
+  const fixture = await platformRuntimeHostFixture({
+    url: mock.url, token: mock.gatewayToken, operatorToken: mock.operatorToken,
+    identityMode: 'trusted_gateway', namespace,
+  });
+  try {
+    const request = { tab: 'request-note', sessionId: 'note-session', usageEventId: 'model_usage_a' };
+    const shared = { session_id: request.sessionId, context_id: mock.defaultCtx, thread_id: 't', thread_generation: 1 };
+    const common = { timestamp: '2026-12-15T04:00:00Z', sequence: 1 };
+    const usage = { ...shared, attempt_id: 'a', context_shadow: { view: { new_seed: true, delta_reason: 'retired' } } };
+    noteEvents.set(request.usageEventId, { event: { ...common, type: 'runtime_control', topic: 'runtime/model_usage', id: request.usageEventId, payload: usage } });
+    const scope = { execution_id: 't', generation: 1 };
+    const record = { protocol: 'on', effective: true, scope, source: { event_id: 'call_a', attempt_id: 'a' }, kind: 'intent', call_id: 'c', value: '检查缓存' };
+    const payload = { ...shared, model_attempt_id: 'a', model_output_visibility: 'public', response_annotations: 'on',
+      tool_calls: [{ id: 'c', function: { name: 'read', arguments: 'private' } }],
+      continuation_tool_calls: [{ id: 'c', function: { name: 'read', arguments: '{}' } }],
+      response_annotation_bundle: { protocol: 'on', scope, records: [record] } };
+    const call = { ...common, sequence: 2, type: 'agent_call', topic: 'chat/assistant_call', id: 'call_a', payload };
+    noteEvents.set(call.id, { event: call });
+    const read = () => fixture.session().monitorRead(request) as Promise<Extract<MonitorSnapshot, { tab: 'request-note' }>>;
+    const first = mock.requests.length;
+    assert.deepEqual(await read(), { ...request, contextId: mock.defaultCtx, annotation: '检查缓存', transport: '新建基线 · 记录已退役' });
+    assert.deepEqual(mock.requests.slice(first).map(r => `${r.method} ${r.path}`), [
+      'GET /api/sessions/note-session/events/model_usage_a', 'GET /api/sessions/note-session/events/call_a',
+    ]);
+    for (const override of [{ model_output_visibility: 'internal' }, { context_id: 'elsewhere' }, { thread_generation: 2 }, { model_attempt_id: 'b' }]) {
+      noteEvents.set(call.id, { event: { ...call, payload: { ...payload, ...override } } });
+      assert.equal((await read()).annotation, null);
+    }
+    noteEvents.set(call.id, { event: call, input_event: { ...common, id: 'infer', topic: 'chat/infer_request', payload: {} } });
+    assert.equal((await read()).annotation, null);
+    noteEvents.set(call.id, { event: call });
+    record.source.attempt_id = 'b';
+    assert.equal((await read()).annotation, null);
+    record.source.attempt_id = 'a';
+    record.kind = 'execution.progress';
+    assert.equal((await read()).annotation, '检查缓存');
+    noteEvents.delete(call.id);
+    assert.equal((await read()).annotation, null);
+    usage.session_id = 'elsewhere';
+    const before = mock.requests.length;
+    assert.equal((await read()).transport, null);
+    assert.equal(mock.requests.length - before, 1);
+    for (const bad of [{ sessionId: '..' }, { usageEventId: 'call_a' }, { limit: 25 }, { tab: 'tokens' }]) {
+      assert.equal(monitorReadRequestSchema.safeParse({ ...request, ...bad }).success, false);
+    }
+  } finally {
+    await fixture.close();
+    await mock.close();
+  }
+});
+
 test("Activity Monitor 按需读取有界端点、绝不请求 overview、过滤上下文 Token 并支持翻页与控制", async () => {
   const namespace = randomUUID();
   const mock = await startMonitorMockRuntime(namespace);
@@ -968,6 +1029,74 @@ test("Activity Monitor 按需读取有界端点、绝不请求 overview、过滤
     assert.equal(mock.wsConnections.size, 0);
     assert.equal(closedCount, 1);
   } finally {
+    await fixture.close();
+    await mock.close();
+  }
+});
+
+test("监视器按原始秒采样工具输出；校验后的 5843 字符整包和无采样的旧版流不产生 1672 虚峰", async () => {
+  const namespace = randomUUID();
+  const mock = await startMonitorMockRuntime(namespace);
+  const fixture = await platformRuntimeHostFixture({
+    url: mock.url, token: mock.gatewayToken, operatorToken: mock.operatorToken,
+    identityMode: "trusted_gateway", namespace,
+  });
+  const events: MonitorLiveEvent[] = [];
+  const ac = new AbortController();
+  try {
+    fixture.session().observeMonitorEvents(
+      { kind: "monitor" }, (ev) => events.push(monitorLiveEventSchema.parse(ev)), () => {}, ac.signal,
+    );
+    const until = async (ready: () => boolean) => {
+      const deadline = Date.now() + 3000;
+      while (!ready() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.ok(ready());
+    };
+    await until(() => events.some(e => e.type === "connected") && mock.wsConnections.size > 0);
+    const t0 = Date.parse("2026-12-16T01:17:04.000+08:00");
+    let seq = 0;
+    function send(ms: number, stream: object, attempt = "a", context = mock.defaultCtx) {
+      mock.broadcastWs({
+        id: `sample-${++seq}`, sequence: seq, timestamp: new Date(t0 + ms).toISOString(),
+        topic: "runtime/model_stream", payload: {
+          context_id: context, session_id: "s", thread_id: `thread-${attempt}`, attempt_id: attempt, stream,
+        },
+      });
+    }
+    const args = "密".repeat(82) + "x".repeat(5761);
+    send(0, { kind: "tool_call_started", index: 0, id: "call", name: "write" });
+    // All frames arrive in one burst. Both adjacent seconds and parallel attempts must survive batching.
+    for (let i = 0; i < 35; i++) {
+      send(34_900, { kind: "tool_argument_sample", sampled_at_ms: t0 + i * 1000 + 900, estimated_tokens: i < 34 ? 48 : 40 });
+    }
+    send(34_910, { kind: "tool_argument_sample", sampled_at_ms: t0 + 34_910, estimated_tokens: 8 }, "b");
+    send(34_920, { kind: "tool_argument_sample", sampled_at_ms: t0 + 34_920, estimated_tokens: 999 }, "x", "another-context");
+    send(34_930, { kind: "tool_argument_sample", sampled_at_ms: t0 + 34_930, estimated_tokens: -1 });
+    send(34_930, { kind: "tool_argument_sample", estimated_tokens: 1672 });
+    send(34_930, { kind: "tool_argument_sample", sampled_at_ms: 9e15, estimated_tokens: 1672 });
+    send(34_940, { kind: "tool_arguments_delta", index: 0, delta: args });
+    send(34_950, { kind: "tool_arguments_delta", index: 1, delta: args }, "legacy");
+    send(34_960, { kind: "usage", usage: { output_tokens: 2067, reasoning_tokens: 256 } });
+    for (const a of ["a", "b", "legacy"]) send(35_000, { kind: "completed" }, a);
+    await until(() => events.filter(e => e.type === "stream-delta" && e.kind === "completed").length === 3);
+    let threads = new Map<string, LiveThreadTelemetry>();
+    const buckets = new Map<number, { output: number; reasoning: number; tool: number }>();
+    for (const event of events) {
+      const applied = applyLiveMonitorEvent(threads, event, t0 + 36_000);
+      threads = applied.threads;
+      const d = applied.scopeBucketsDelta;
+      if (d) buckets.set(d.sec, { output: 0, reasoning: 0, tool: (buckets.get(d.sec)?.tool ?? 0) + d.tool });
+    }
+    const series = buildOscilloscopeSeries(buckets, [], t0 + 36_000);
+    assert.equal(threads.get("thread-legacy")?.estimatedOutputTokens, 0);
+    assert.equal(threads.get("thread-a")?.exactOutputTokens, 2067);
+    assert.equal(threads.get("thread-a")?.estimatedOutputTokens, 1672);
+    assert.equal(threads.get("thread-b")?.estimatedOutputTokens, 8);
+    assert.equal(threads.has("thread-x"), false);
+    assert.deepEqual(series.slice(-37).map(s => s.totalTps), [...Array(35).fill(48), 0, 0]);
+    assert.equal(JSON.stringify(events).includes("密"), false);
+  } finally {
+    ac.abort();
     await fixture.close();
     await mock.close();
   }

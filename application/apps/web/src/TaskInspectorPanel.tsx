@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import Markdown from "react-markdown";
 import {
   Activity,
   ArrowLeft,
@@ -20,13 +19,7 @@ import {
   Timer,
   User,
 } from "lucide-react";
-import { MarkdownTable } from "./MarkdownTable.js";
-import {
-  markdownRemarkPlugins,
-  normalizeMathDelimiters,
-} from "./markdown-parsing.js";
-import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
-import { markdownMathRehypePlugins } from "./markdown-math-rehype.js";
+import { TaskMarkdown } from "./TaskMarkdown.js";
 import type {
   TaskContent,
   TaskResponseKind,
@@ -57,9 +50,9 @@ import { RunningActivityIcon } from "./RunningActivityIcon.js";
 import { TaskRunTraceView } from "./TaskRunTraceView.js";
 import { useObservedRead } from "./useObservedRead.js";
 import {
+  buildTaskAssigneeOptions,
   isBuiltinMorphzAgent,
   isCollaboratorActantId,
-  isCollaboratorAssignableToProject,
 } from "./collaborators/collaborator-helpers.js";
 import {
   Badge,
@@ -98,7 +91,7 @@ function responseMilestoneBadge(
   }
 }
 
-type TaskCollaborationEntry = {
+export type TaskCollaborationEntry = {
   id: string;
   taskId: string;
   taskRevision: number;
@@ -107,6 +100,50 @@ type TaskCollaborationEntry = {
   author: { principalId: string; actantId: string };
   createdAt: string;
 };
+
+export function TaskResponseTimeline({
+  responses,
+  state,
+  needsHumanResult,
+}: {
+  responses: readonly TaskCollaborationEntry[];
+  state: Workspace;
+  needsHumanResult: boolean;
+}) {
+  const actors = new Map(state.actants.map((a) => [a.id, a]));
+  return (
+    <ul className="task-detail-timeline">
+      {responses.map((item) => {
+        const author = actors.get(item.author.actantId);
+        const milestone = responseMilestoneBadge(
+          item.kind,
+          needsHumanResult,
+        );
+        return (
+          <li
+            key={item.id}
+            className="task-detail-event"
+            data-response-kind={item.kind}
+            data-author-kind={author?.kind ?? "human"}
+          >
+            <div className="task-detail-event-meta">
+              <strong>{actorName(state, item.author.actantId)}</strong>
+              {milestone && (
+                <Badge variant={milestone.variant}>{milestone.label}</Badge>
+              )}
+              <time className="tabular-nums">
+                {formatShortTime(item.createdAt)}
+              </time>
+            </div>
+            <div className="task-detail-event-body task-detail-desc-markdown">
+              <TaskMarkdown source={item.body} />
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 function formatShortTime(iso: string) {
   const date = new Date(iso);
@@ -231,13 +268,13 @@ export function TaskInspectorPanel({
   }, [editingDoc, focusDocTarget]);
 
   const actors = new Map(state.actants.map((a) => [a.id, a]));
-  const assignee = actors.get(content.assigneeId);
+  const assignee = actors.get(content.assigneeId ?? "");
   const isHumanAssignee = assignee?.kind === "human";
   const isMine =
     isHumanAssignee && content.assigneeId === client.boot?.actantId;
   const isAgentAssignee = assignee?.kind === "agent";
-  const isCollaboratorAssignee = isCollaboratorActantId(content.assigneeId);
-  const isBuiltinAgentAssignee = isBuiltinMorphzAgent(content.assigneeId);
+  const isCollaboratorAssignee = isCollaboratorActantId(content.assigneeId ?? "");
+  const isBuiltinAgentAssignee = isBuiltinMorphzAgent(content.assigneeId ?? "");
   const project = state.projects.find((p) => p.id === task.projectId);
   const agentActor = state.actants.find(
     (a) => isBuiltinMorphzAgent(a.id) && project?.members.includes(a.principalId),
@@ -263,6 +300,7 @@ export function TaskInspectorPanel({
     enabled:
       !skipRuntimeRead &&
       client.online &&
+      !!content.assigneeId &&
       ((isAgentAssignee && isBuiltinAgentAssignee) || content.runRequested > 0),
     revision: taskDomainRevision,
     read: () => api.current.taskRuntime(task.id),
@@ -350,18 +388,13 @@ export function TaskInspectorPanel({
   if (project && !assignableProjects.some((p) => p.id === project.id)) {
     assignableProjects.push(project);
   }
-  const assignableCollaboratorPrincipals = new Set(
-    client.collaborators
-      .filter((c) => isCollaboratorAssignableToProject(c, project))
-      .map((c) => c.principalId),
-  );
-  const assignableActors = state.actants.filter(
-    (a) =>
-      a.id === content.assigneeId ||
-      assignableCollaboratorPrincipals.has(a.principalId) ||
-      !project ||
-      project.members.includes(a.principalId),
-  );
+  const assigneeOptions = buildTaskAssigneeOptions({
+    actants: state.actants,
+    collaborators: client.collaborators,
+    project,
+    currentAssigneeId: content.assigneeId ?? "",
+    currentActantId: client.boot?.actantId,
+  });
   const upstreamDeps = content.dependsOnIds
     .map((id) => state.artifacts.find((a) => a.id === id))
     .filter((a): a is TaskArtifact => Boolean(a && a.content.kind === "task"));
@@ -656,7 +689,7 @@ export function TaskInspectorPanel({
             }
           >
             {isLiveRunning && <RunningActivityIcon />}
-            <span>{presentation.label}</span>
+            <span>{!content.assigneeId && !ended ? "未指派" : presentation.label}</span>
           </Badge>
           {content.downstreamBlockingCount ? (
             <Badge
@@ -868,21 +901,7 @@ export function TaskInspectorPanel({
                       className="task-detail-desc-markdown task-description"
                       aria-label="事项说明"
                     >
-                      <Markdown
-                        skipHtml
-                        remarkPlugins={markdownRemarkPlugins}
-                        rehypePlugins={[
-                          preserveMarkdownLineBreaks,
-                          ...markdownMathRehypePlugins,
-                        ]}
-                        components={{
-                          table: MarkdownTable,
-                          a: ({ children }) => <span>{children}</span>,
-                          img: ({ alt }) => <span>[图片：{alt}]</span>,
-                        }}
-                      >
-                        {normalizeMathDelimiters(content.description)}
-                      </Markdown>
+                      <TaskMarkdown source={content.description} />
                     </div>
                   ) : (
                     <Button
@@ -899,7 +918,7 @@ export function TaskInspectorPanel({
               )}
             </section>
 
-        {(!ended || decisionMode) && (
+        {!!content.assigneeId && (!ended || decisionMode) && (
           <section className="task-detail-actions-block" aria-label="事项决策操作">
             {decisionMode && (
               <div className="task-detail-decision-form">
@@ -1206,30 +1225,27 @@ export function TaskInspectorPanel({
                 unstyled
                 className="task-prop-select"
                 aria-label="详情页负责人"
-                value={content.assigneeId}
+                value={content.assigneeId ?? ""}
                 disabled={allBusy || runBusy}
                 onChange={(e) =>
                   void arrangement.save(task, {
-                    assigneeId: e.target.value,
+                    assigneeId: e.target.value || null,
                   })
                 }
               >
-                {assignableActors
-                  .filter((a) => !isCollaboratorActantId(a.id))
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.id === client.boot?.actantId ? "我" : a.name}
-                    </option>
-                  ))}
-                {assignableActors.some((a) => isCollaboratorActantId(a.id)) && (
+                <option value="">未指派</option>
+                {assigneeOptions.members.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.id === client.boot?.actantId ? "我" : a.name}
+                  </option>
+                ))}
+                {assigneeOptions.collaborators.length > 0 && (
                   <optgroup label="协作伙伴">
-                    {assignableActors
-                      .filter((a) => isCollaboratorActantId(a.id))
-                      .map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
+                    {assigneeOptions.collaborators.map((a) => (
+                      <option key={a.id} value={a.id} disabled={a.disabled}>
+                        {a.name}
+                      </option>
+                    ))}
                   </optgroup>
                 )}
               </Select>
@@ -1577,36 +1593,11 @@ export function TaskInspectorPanel({
           )}
 
           {responses.length > 0 && (
-            <ul className="task-detail-timeline">
-              {responses.map((item) => {
-                const author = actors.get(item.author.actantId);
-                const milestone = responseMilestoneBadge(
-                  item.kind,
-                  needsHumanResult,
-                );
-                return (
-                  <li
-                    key={item.id}
-                    className="task-detail-event"
-                    data-response-kind={item.kind}
-                    data-author-kind={author?.kind ?? "human"}
-                  >
-                    <div className="task-detail-event-meta">
-                      <strong>{actorName(state, item.author.actantId)}</strong>
-                      {milestone && (
-                        <Badge variant={milestone.variant}>
-                          {milestone.label}
-                        </Badge>
-                      )}
-                      <time className="tabular-nums">
-                        {formatShortTime(item.createdAt)}
-                      </time>
-                    </div>
-                    <p className="task-detail-event-body">{item.body}</p>
-                  </li>
-                );
-              })}
-            </ul>
+            <TaskResponseTimeline
+              responses={responses}
+              state={state}
+              needsHumanResult={needsHumanResult}
+            />
           )}
 
           <div className="task-detail-comment-box">

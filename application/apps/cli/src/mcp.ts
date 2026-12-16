@@ -36,6 +36,7 @@ const TOOL_CATALOG: McpToolDefinition[] = [
           type: "string",
           enum: ["open", "planned", "active", "waiting", "completed", "cancelled", "all"],
         },
+        assigneeId: { type: ["string", "null"], description: "Filter by actant ID; use null for unassigned tasks only." },
         search: { type: "string", description: "Optional title/description search query." },
         limit: { type: "integer", minimum: 1, maximum: 100 },
       },
@@ -102,7 +103,7 @@ const TOOL_CATALOG: McpToolDefinition[] = [
         title: { type: "string" },
         description: { type: "string" },
         projectId: { type: "string" },
-        assigneeId: { type: "string" },
+        assigneeId: { type: ["string", "null"], description: "Actant ID; use null for unassigned. Omit to keep the default/current assignee." },
         dueDate: { type: "string" },
       },
       required: ["title"],
@@ -120,7 +121,7 @@ const TOOL_CATALOG: McpToolDefinition[] = [
         expectedRevision: { type: "integer", minimum: 1 },
         title: { type: "string" },
         description: { type: "string" },
-        assigneeId: { type: "string" },
+        assigneeId: { type: ["string", "null"], description: "Actant ID; use null for unassigned. Omit to keep the default/current assignee." },
         dueDate: { type: ["string", "null"] },
       },
       required: ["taskId"],
@@ -366,6 +367,10 @@ function optStr(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+function taskAssigneeId(value: unknown): string | null | undefined {
+  return value === undefined || value === null ? value : str(value, "assigneeId");
+}
+
 function optNum(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
@@ -393,6 +398,7 @@ export function createMcpHandler(client: MorphzApiClient) {
       case "morphz_tasks_list":
         return client.listTasks({
           projectId: optStr(args.projectId),
+          assigneeId: taskAssigneeId(args.assigneeId),
           execution: optStr(args.execution) as
             | "open"
             | "planned"
@@ -439,7 +445,7 @@ export function createMcpHandler(client: MorphzApiClient) {
             title: str(args.title, "title"),
             description: typeof args.description === "string" ? args.description : "",
             projectId: optStr(args.projectId),
-            assigneeId: optStr(args.assigneeId),
+            assigneeId: taskAssigneeId(args.assigneeId),
             dueDate: optStr(args.dueDate),
           }),
         };
@@ -451,7 +457,7 @@ export function createMcpHandler(client: MorphzApiClient) {
             title: typeof args.title === "string" ? args.title : undefined,
             description:
               typeof args.description === "string" ? args.description : undefined,
-            assigneeId: optStr(args.assigneeId),
+            assigneeId: taskAssigneeId(args.assigneeId),
             dueDate:
               args.dueDate === null || typeof args.dueDate === "string"
                 ? args.dueDate
