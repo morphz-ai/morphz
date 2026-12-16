@@ -1056,10 +1056,9 @@ pub(in crate::orchestrator::orchestrator) fn receipt_cache_seed_sources_visible(
         })
 }
 
-pub(in crate::orchestrator::orchestrator) fn receipt_delta_candidate_measurement(
+pub(in crate::orchestrator::orchestrator) fn comparable_delta_measurement(
     baseline: Option<&PromptTokenCount>,
     mut candidate: PromptTokenCount,
-    pressure: &ContextPressure,
 ) -> Option<PromptTokenCount> {
     let baseline = baseline?;
     if baseline.model != candidate.model
@@ -1087,24 +1086,47 @@ pub(in crate::orchestrator::orchestrator) fn receipt_delta_candidate_measurement
             candidate.accuracy = baseline.accuracy.clone();
         }
     }
-    let critical_at = pressure
+    Some(candidate)
+}
+
+/// Replan only an established, independently measured Delta. Sending a warning
+/// through the normal coordinator is cheaper than discarding the same prefix
+/// once at the soft threshold and again when the model actually frees space.
+pub(super) fn delta_warning_crossing(
+    baseline: Option<&PromptTokenCount>,
+    candidate: Option<&PromptTokenCount>,
+    pressure: &ContextPressure,
+) -> Option<PromptTokenCount> {
+    if !matches!(pressure.level.as_str(), "normal" | "notice")
+        || baseline?.tokens >= pressure.soft_limit
+    {
+        return None;
+    }
+    let measured = comparable_delta_measurement(baseline, candidate?.clone())?;
+    let critical = pressure
         .hard_limit
         .saturating_sub(pressure.maintenance_reserve);
-    // Normal and notice are both silent. Crossing between them does not
-    // require new instructions or a new Seed. Preserve both action boundaries.
-    let rank = |tokens: usize| {
-        if tokens >= critical_at {
-            2
-        } else if tokens >= pressure.soft_limit {
-            1
-        } else {
-            0
-        }
-    };
-    // The optional transport may not expand Runtime admission/maintenance.
-    // If unmeasurable or stricter, retain the already measured Full/FC request.
-    // This local estimate is advisory; it never pretends to be Provider proof.
-    if baseline.tokens >= critical_at || rank(candidate.tokens) > rank(baseline.tokens) {
+    (measured.tokens >= pressure.soft_limit && measured.tokens < critical).then_some(measured)
+}
+
+pub(in crate::orchestrator::orchestrator) fn receipt_delta_candidate_measurement(
+    baseline: Option<&PromptTokenCount>,
+    candidate: PromptTokenCount,
+    pressure: &ContextPressure,
+) -> Option<PromptTokenCount> {
+    let candidate = comparable_delta_measurement(baseline, candidate)?;
+    let full = baseline?.tokens;
+    let critical = pressure
+        .hard_limit
+        .saturating_sub(pressure.maintenance_reserve);
+    // Never cross a critical boundary or silently enter the warning band.
+    // A coordinated warning can have a smaller canonical fallback.
+    if full >= critical
+        || candidate.tokens >= critical
+        || (full < pressure.soft_limit
+            && candidate.tokens >= pressure.soft_limit
+            && pressure.level != "warning")
+    {
         return None;
     }
     Some(candidate)

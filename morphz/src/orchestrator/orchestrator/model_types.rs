@@ -50,6 +50,9 @@ pub(in crate::orchestrator::orchestrator) struct ActivationRoute {
 #[derive(Debug, Clone)]
 pub(in crate::orchestrator::orchestrator) struct SessionPostureState {
     pub(super) accepted_sequence: u64,
+    // The same scope may be rebound to another Context. Never use a clock
+    // from the other Context, or a version from an older completed root.
+    pub(super) delta_boundary: Option<(String, u64)>,
     pub(in crate::orchestrator::orchestrator) posture: SessionPosture,
     pub(in crate::orchestrator::orchestrator) last_work_activity_at: Option<DateTime<Utc>>,
     pub(in crate::orchestrator::orchestrator) consecutive_pure_chat_turns: u32,
@@ -60,6 +63,7 @@ impl Default for SessionPostureState {
     fn default() -> Self {
         Self {
             accepted_sequence: 0,
+            delta_boundary: None,
             posture: SessionPosture::Chat,
             last_work_activity_at: None,
             consecutive_pure_chat_turns: 0,
@@ -83,30 +87,71 @@ impl SessionPostureState {
             })
     }
 
-    /// Returning to Chat replaces the tool schema. While a recent Work
-    /// segment is actually continuing, let the last real work activity set
-    /// its deadline. A dialogue reply must never extend that deadline.
+    pub(super) fn note_work(&mut self, delta: Option<(&str, u64)>) {
+        self.posture = SessionPosture::Work;
+        self.last_work_activity_at = Some(Utc::now());
+        self.consecutive_pure_chat_turns = 0;
+        self.delta_boundary = delta.map(|(id, version)| (id.to_owned(), version));
+    }
+
+    pub(super) fn can_settle(
+        &self,
+        config: &crate::config::SessionPostureConfig,
+        context_id: &str,
+    ) -> bool {
+        let threshold = config.pure_chat_turns_to_settle;
+        self.posture == SessionPosture::Work
+            && threshold > 0
+            && self.consecutive_pure_chat_turns >= threshold
+            && self
+                .delta_boundary
+                .as_ref()
+                .is_some_and(|(id, _)| id == context_id)
+    }
+
+    /// Only a committed destructive change can open a new Chat segment.
+    /// An append, checkpoint, pressure warning or elapsed time is insufficient.
+    /// This is a routing hint only. The Seed still undergoes its own validation.
+    pub(super) fn maintenance_boundary(
+        &self,
+        config: &crate::config::SessionPostureConfig,
+        context_id: &str,
+        mind: &crate::context_state::MindState,
+    ) -> bool {
+        let Some((_, previous)) = &self.delta_boundary else {
+            return false;
+        };
+        if !self.can_settle(config, context_id) || mind.version <= *previous {
+            return false;
+        }
+        let clocks = &mind.mutation_clocks;
+        clocks.global_barrier_version > *previous
+            || mind.retired.iter().any(|id| {
+                clocks
+                    .lifecycle_versions
+                    .get(id)
+                    .is_some_and(|v| v > previous)
+            })
+    }
+
+    pub(super) fn settle(&mut self) -> u32 {
+        self.posture = SessionPosture::Chat;
+        self.delta_boundary = None;
+        std::mem::take(&mut self.consecutive_pure_chat_turns)
+    }
+
     pub(super) fn finish_dialogue(
         &mut self,
         config: &crate::config::SessionPostureConfig,
-        continued_work: bool,
-        now: DateTime<Utc>,
+        delta: Option<(&str, u64)>,
     ) -> Option<u32> {
         self.consecutive_pure_chat_turns = self.consecutive_pure_chat_turns.saturating_add(1);
+        self.delta_boundary = delta.map(|(id, version)| (id.to_owned(), version));
         let threshold = config.pure_chat_turns_to_settle;
-        if threshold == 0 || self.consecutive_pure_chat_turns < threshold {
+        if delta.is_some() || threshold == 0 || self.consecutive_pure_chat_turns < threshold {
             return None;
         }
-        if continued_work
-            && self.posture == SessionPosture::Work
-            && config.idle_ttl_secs > 0
-            && self.last_work_activity_at.is_some()
-            && !self.work_expired(now, config.idle_ttl_secs)
-        {
-            return None;
-        }
-        self.posture = SessionPosture::Chat;
-        Some(std::mem::take(&mut self.consecutive_pure_chat_turns))
+        Some(self.settle())
     }
 }
 

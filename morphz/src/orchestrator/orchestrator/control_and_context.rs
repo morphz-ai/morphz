@@ -516,7 +516,7 @@ impl Orchestrator {
         let value = match Box::pin(self.execute_durable_plan(route, program.clone())).await {
             Ok(value) => value,
             Err(error) if error.downcast_ref::<DeferredPlanApproval>().is_some() => {
-                return Ok(true)
+                return Ok(true);
             }
             Err(error) => return Err(error),
         };
@@ -1500,17 +1500,20 @@ impl Orchestrator {
         {
             SessionPosture::Work
         } else {
-            let idle_ttl_secs = self.orchestrator_config.session_posture.idle_ttl_secs;
-            if let Some(state) = self.session_postures.get(active_session_id) {
-                if state.posture == SessionPosture::Work {
-                    if state.work_expired(Utc::now(), idle_ttl_secs) {
-                        SessionPosture::Chat
-                    } else {
-                        SessionPosture::Work
-                    }
-                } else {
-                    SessionPosture::Chat
-                }
+            let policy = &self.orchestrator_config.session_posture;
+            let keep_work = self
+                .session_postures
+                .get(active_session_id)
+                .is_some_and(|state| {
+                    state.posture == SessionPosture::Work
+                        && if state.delta_boundary.is_some() {
+                            !state.maintenance_boundary(policy, &view.context_id, &view.state)
+                        } else {
+                            !state.work_expired(Utc::now(), policy.idle_ttl_secs)
+                        }
+                });
+            if keep_work {
+                SessionPosture::Work
             } else {
                 SessionPosture::Chat
             }

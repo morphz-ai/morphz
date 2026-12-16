@@ -1,47 +1,66 @@
 use super::*;
 
 #[test]
-fn delta_posture_only_defers_settlement_for_live_work_until_the_original_deadline() {
-    let policy = crate::config::SessionPostureConfig::default();
-    let now = Utc::now();
-    let hot = SessionPostureState {
-        posture: SessionPosture::Work,
-        last_work_activity_at: Some(now),
-        ..Default::default()
-    };
-    let mut state = hot.clone();
-    for seconds in [1, 2, 9, 299] {
-        let at = now + chrono::Duration::seconds(seconds);
-        assert!(!state.work_expired(at, policy.idle_ttl_secs));
-        assert_eq!(state.finish_dialogue(&policy, true, at), None);
-        assert_eq!(state.last_work_activity_at, Some(now));
-        assert_eq!(state.posture, SessionPosture::Work);
+fn delta_work_settles_only_after_dialogue_and_new_destructive_maintenance() {
+    let mut policy = crate::config::SessionPostureConfig::default();
+    let mut state = SessionPostureState::default();
+    let mut mind = crate::context_state::MindState::default();
+    mind.version = 7;
+    mind.retired.insert("old".into());
+    mind.mutation_clocks
+        .lifecycle_versions
+        .insert("old".into(), 7);
+    state.note_work(Some(("project", 7)));
+    let later = Utc::now() + chrono::Duration::days(1);
+    assert!(state.work_expired(later, policy.idle_ttl_secs));
+    assert!(state.observe(10));
+    assert!(!state.observe(9));
+    mind.version = 8;
+    for _ in 0..8 {
+        assert_eq!(state.finish_dialogue(&policy, Some(("project", 7))), None);
+        assert!(!state.maintenance_boundary(&policy, "project", &mind));
     }
-    let deadline = now + chrono::Duration::seconds(300);
-    assert!(state.work_expired(deadline, policy.idle_ttl_secs));
-    assert_eq!(state.finish_dialogue(&policy, true, deadline), Some(5));
+    mind.mutation_clocks
+        .lifecycle_versions
+        .insert("protected".into(), 8);
+    assert!(!state.maintenance_boundary(&policy, "project", &mind));
+    mind.retired.insert("cleared".into());
+    mind.mutation_clocks
+        .lifecycle_versions
+        .insert("cleared".into(), 8);
+    assert!(!state.maintenance_boundary(&policy, "another", &mind));
+    assert!(state.maintenance_boundary(&policy, "project", &mind));
+    let mut busy = state.clone();
+    busy.note_work(Some(("project", 7)));
+    assert!(!busy.maintenance_boundary(&policy, "project", &mind));
+    assert_eq!(state.settle(), 8);
     assert_eq!(state.posture, SessionPosture::Chat);
-    assert_eq!(state.consecutive_pure_chat_turns, 0);
-    for (continued, ttl, activity) in [
-        (false, 300, Some(now)),
-        (true, 0, Some(now)),
-        (true, 300, None),
-    ] {
-        let mut state = hot.clone();
-        state.last_work_activity_at = activity;
-        let policy = crate::config::SessionPostureConfig {
-            idle_ttl_secs: ttl,
-            ..Default::default()
-        };
-        assert_eq!(state.finish_dialogue(&policy, continued, now), None);
-        assert_eq!(state.finish_dialogue(&policy, continued, now), Some(2));
-    }
-    let mut state = hot;
-    let mut policy = policy;
+    assert!(!state.maintenance_boundary(&policy, "project", &mind));
+    state.note_work(Some(("project", 8)));
+    mind.version = 9;
+    mind.mutation_clocks.global_barrier_version = 9;
+    assert_eq!(state.finish_dialogue(&policy, Some(("project", 8))), None);
+    assert!(!state.maintenance_boundary(&policy, "project", &mind));
+    assert_eq!(state.finish_dialogue(&policy, Some(("project", 8))), None);
+    assert!(state.maintenance_boundary(&policy, "project", &mind));
+    policy.pure_chat_turns_to_settle = 0;
+    assert!(!state.maintenance_boundary(&policy, "project", &mind));
+}
+
+#[test]
+fn full_transport_keeps_configured_dialogue_and_idle_rules() {
+    let mut policy = crate::config::SessionPostureConfig::default();
+    let mut state = SessionPostureState::default();
+    state.note_work(None);
+    assert_eq!(state.finish_dialogue(&policy, None), None);
+    assert_eq!(state.finish_dialogue(&policy, None), Some(2));
+    assert_eq!(state.posture, SessionPosture::Chat);
+    state.note_work(None);
     policy.pure_chat_turns_to_settle = 0;
     for _ in 0..4 {
-        assert!(state.finish_dialogue(&policy, false, now).is_none());
+        assert!(state.finish_dialogue(&policy, None).is_none());
     }
+    assert!(!state.work_expired(Utc::now() + chrono::Duration::days(1), 0));
 }
 
 #[test]
@@ -1466,6 +1485,35 @@ fn receipt_delta_measurement_is_an_adoption_gate_not_only_accounting() {
         &pressure
     )
     .is_none());
+    let replan = |n| delta_warning_crossing(Some(&base), Some(&with_tokens(n)), &pressure);
+    assert!(replan(999).is_none());
+    assert!(replan(1_000).is_some());
+    assert!(replan(1_799).is_some());
+    assert!(replan(1_800).is_none());
+    let coordinated = ContextPressure {
+        level: "warning".into(),
+        ..pressure.clone()
+    };
+    assert!(delta_warning_crossing(Some(&base), Some(&with_tokens(1_005)), &coordinated).is_none());
+    assert!(
+        receipt_delta_candidate_measurement(Some(&base), with_tokens(1_005), &coordinated)
+            .is_some()
+    );
+    assert!(
+        receipt_delta_candidate_measurement(Some(&base), with_tokens(1_800), &coordinated)
+            .is_none()
+    );
+    assert!(receipt_delta_candidate_measurement(
+        Some(&with_tokens(1_800)),
+        with_tokens(950),
+        &coordinated
+    )
+    .is_none());
+    let incomparable = PromptTokenCount {
+        model: "other".into(),
+        ..with_tokens(1_005)
+    };
+    assert!(delta_warning_crossing(Some(&base), Some(&incomparable), &pressure).is_none());
     let same_bucket = PromptTokenCount {
         tokens: 999,
         base_estimate_tokens: 999,

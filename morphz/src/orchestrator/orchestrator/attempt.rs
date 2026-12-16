@@ -517,8 +517,10 @@ impl Orchestrator {
         let key = crate::memory::stable_thread_id(&activation.root_turn_id);
         let initial_id = format!("posture_start_{key}_{}", activation.generation);
         let upgrade_id = format!("posture_work_{key}_{}", activation.generation);
+        let settle_id = format!("posture_maintenance_{key}_{}", activation.generation);
         let mut boundary_ids = vec![
             initial_id.as_str(),
+            settle_id.as_str(),
             upgrade_id.as_str(),
             assistant_call_event_id.as_str(),
             final_response_event_id.as_str(),
@@ -1034,6 +1036,7 @@ impl Orchestrator {
             .unwrap_or(activation.trigger_sequence);
         let restored = boundary
             .get(&upgrade_id)
+            .or_else(|| boundary.get(&settle_id))
             .or_else(|| boundary.get(&initial_id))
             .filter(|e| {
                 e.topic == "runtime/turn_posture"
@@ -1450,6 +1453,17 @@ impl Orchestrator {
             stable_work_tools = crate::session_io::native::model_tools(&stable_work_tools)?;
         }
         let stable_chat_tools = build_chat_tools(&self.tool_definitions, native_return_mode)?;
+        // A completed cleanup within an otherwise conversational root can
+        // invalidate the Work seed before the next user message. Settle at
+        // that receipt, never after already paying to seed Work again.
+        let cleanup_receipt = delta_requested && restored == Some(SessionPosture::Work)
+            && initial_posture.is_none()
+            && thread.kind == ThreadKind::DialogueTurn
+            && !boundary.contains_key(&upgrade_id)
+            && !boundary.contains_key(&settle_id)
+            && boundary.get(&initial_id).is_some_and(|e| e.payload["reason"] == "cached_work")
+            && trigger_event.as_ref().is_some_and(|e|
+                retired_by_trigger(e, context.state.version, &context.state.retired));
         let (mut active_posture, mut posture_reason) = self.determine_initial_posture(
             &heat_key,
             prompt_mode,
@@ -1467,14 +1481,18 @@ impl Orchestrator {
             root_work_reason,
             initial_posture,
             restored,
+            accepted_sequence,
+            delta_requested,
+            cleanup_receipt,
         );
-        if restored.is_none()
+        let settled_in_turn = cleanup_receipt && posture_reason == "context_maintenance";
+        if restored.is_none() || settled_in_turn
             || (restored == Some(SessionPosture::Chat) && active_posture == SessionPosture::Work)
         {
             self.checkpoint_posture(
                 session_id,
                 &attempt_id,
-                if restored.is_none() { initial_id } else { upgrade_id.clone() },
+                if settled_in_turn { settle_id } else if restored.is_none() { initial_id } else { upgrade_id.clone() },
                 active_posture,
                 posture_reason,
             ).await?;
@@ -1487,20 +1505,24 @@ impl Orchestrator {
             event_code = "orchestrator.session_posture.selected",
             "Selected initial evaluation posture"
         );
-        if posture_reason == "idle_ttl_settled" {
+        if matches!(posture_reason, "idle_ttl_settled" | "context_maintenance") {
             let morph_count = self
                 .session_postures
                 .get(&heat_key)
                 .map(|state| state.morph_count)
                 .unwrap_or(0);
-            let idle_ttl_secs = self.orchestrator_config.session_posture.idle_ttl_secs;
+            let (trigger, detail) = if posture_reason == "context_maintenance" {
+                ("context_maintenance", format!("pure dialogue after maintenance at Mind version {}", context.state.version))
+            } else {
+                ("idle_ttl", format!("idle for >= {}s", self.orchestrator_config.session_posture.idle_ttl_secs))
+            };
             self.record_session_posture_changed(
                 session_id,
                 Some(&attempt_id),
                 SessionPosture::Work,
                 SessionPosture::Chat,
-                "idle_ttl",
-                &format!("idle for >= {idle_ttl_secs}s"),
+                trigger,
+                &detail,
                 morph_count,
             )
             .await;
@@ -1985,6 +2007,7 @@ impl Orchestrator {
         // the current Evaluation's leases and error propagation.
         let model_directive = runtime_directive.map(|(phase, prompt)| (phase.to_owned(), prompt));
         Box::pin(async move {
+        let delta_boundary = delta_requested.then_some((context_id.as_str(), context.state.version));
         // Rebuild borrowed views inside their owning phase. Only the short
         // directive label crosses the boundary as owned text; the Context,
         // Harness metadata and return binding are moved, not deep-cloned.
@@ -2009,7 +2032,7 @@ impl Orchestrator {
         let defer_warning = context.pressure.level == "warning" && maintenance_lease.is_none();
         // This label belongs solely to the emitted Seed/Delta. Admission and
         // later tool access continue to use the actual Context pressure.
-        let projected_pressure = if defer_warning { "notice".to_string() } else { context.pressure.level.clone() };
+        let mut projected_pressure = if defer_warning { "notice".to_string() } else { context.pressure.level.clone() };
         if defer_warning {
             messages[1] = prompts::compose_scheduled_context_message(
                 context_message_prefix, &context.sexpr, request_overlay, true,
@@ -2147,7 +2170,9 @@ impl Orchestrator {
             DeltaReason::UnsupportedShape
         };
         let mut append_execution = false;
-        if transport_shape_is_safe {
+        // At most one extra local pass, with a coordinated warning if only
+        // the measured continuation reaches the soft limit. No model retry.
+        for pass in 0..if transport_shape_is_safe { 2 } else { 0 } {
             let legacy_contract_digest = prompt_cache_transport_contract_digest_with_custom(
                 &initial_request_policy.model_alias,
                 &initial_request_policy.reasoning_effort,
@@ -2321,6 +2346,27 @@ impl Orchestrator {
                 let baseline = request_prompt_measurement.as_ref();
                 let count = self.count_encoding_tokens(&context, &candidate_messages, &tools,
                     &initial_request_policy.model_alias).await;
+                if pass == 0 && split_state && established && maintenance_assignment.is_none() {
+                    if let Some(measured) = delta_warning_crossing(baseline, count.as_ref(), &context.pressure) {
+                        self.context_engine.apply_prompt_token_count(&mut context, &measured).await?;
+                        (maintenance_assignment, maintenance_lease) = self.plan_maintenance(
+                            &context,
+                            Some(&measured),
+                            allowed_tool_names.contains("context_tx") && !safety_refusal_recovery_active,
+                            maintenance_epoch,
+                        ).await?;
+                        let defer = maintenance_lease.is_none();
+                        projected_pressure = if defer { "notice".into() } else { "warning".into() };
+                        messages[1] = prompts::compose_scheduled_context_message(
+                            context_message_prefix, &context.sexpr, request_overlay, defer,
+                        )?;
+                        request_prompt_measurement = self.count_encoding_tokens(
+                            &context, &messages, &tools, &initial_request_policy.model_alias
+                        ).await;
+                        full_tokens = request_prompt_measurement.as_ref().map(|c| c.tokens as u64);
+                        continue;
+                    }
+                }
                 let oversized = count.as_ref().zip(baseline).is_some_and(|(new, full)| {
                     new.tokens > full.tokens || new.base_estimate_tokens > full.base_estimate_tokens
                 });
@@ -2446,6 +2492,7 @@ impl Orchestrator {
                     );
                 }
             }
+            break;
         }
         let mut base_protocol_messages = messages;
         let restored_reasoning = if fresh_activation {
@@ -4220,7 +4267,7 @@ impl Orchestrator {
                 // Keep the question outcome's state machine off the already
                 // large Evaluation frame on ordinary Tokio worker stacks.
                 Box::pin(self.publish_user_input_request(activation, &thread, &call, request)).await?;
-                self.record_work_activity(&heat_key, accepted_sequence);
+                self.record_work_activity(&heat_key, accepted_sequence, delta_boundary);
                 if let Some(lease) = dialogue_lease.as_mut() { lease.release(); }
                 return Ok(());
             }
@@ -4407,10 +4454,10 @@ impl Orchestrator {
                 &heat_key,
                 accepted_sequence,
                 active_posture,
-                thread.kind == ThreadKind::DialogueTurn,
+                result.is_ok() && thread.kind == ThreadKind::DialogueTurn,
                 morphed_this_activation,
                 has_active_work_state,
-                split_state && prompt_cache_lineage_step_to_persist.is_some(),
+                delta_boundary,
             ) {
                 self.record_session_posture_changed(
                     session_id,
@@ -4451,7 +4498,7 @@ impl Orchestrator {
             if used_work_tools && !response.tool_calls.iter().all(|call| {
                 call.func_name == "host_morphz" && discovery_only(&call.arguments)
             }) {
-                self.record_work_activity(&heat_key, accepted_sequence);
+                self.record_work_activity(&heat_key, accepted_sequence, delta_boundary);
             }
             if !context_maintenance_only {
                 if dialogue_lease.is_some()
@@ -4662,6 +4709,9 @@ impl Orchestrator {
         root_work_reason: Option<&'static str>,
         initial: Option<crate::session_io::InitialPosture>,
         restored: Option<SessionPosture>,
+        accepted_sequence: u64,
+        delta_requested: bool,
+        cleanup_receipt: bool,
     ) -> (SessionPosture, &'static str) {
         if !self.orchestrator_config.session_posture.enabled {
             return (SessionPosture::Work, "disabled");
@@ -4690,6 +4740,26 @@ impl Orchestrator {
             return (SessionPosture::Work, "related_work");
         }
         if restored == Some(SessionPosture::Work) {
+            if cleanup_receipt
+                && !context_has_active_work_state(context, &thread.id, false)
+                && self
+                    .session_postures
+                    .get_mut(session_id)
+                    .is_some_and(|mut state| {
+                        if !state.observe(accepted_sequence)
+                            || !state.can_settle(
+                                &self.orchestrator_config.session_posture,
+                                &context.context_id,
+                            )
+                        {
+                            return false;
+                        }
+                        state.settle();
+                        true
+                    })
+            {
+                return (SessionPosture::Chat, "context_maintenance");
+            }
             return (SessionPosture::Work, "resumed_work");
         }
         if persisted_assistant_call.is_some_and(|e| !event_calls_only_chat_cognitive(e)) {
@@ -4711,12 +4781,27 @@ impl Orchestrator {
             Some(crate::session_io::InitialPosture::Chat) => (SessionPosture::Chat, "caller_chat"),
             Some(crate::session_io::InitialPosture::Work) => (SessionPosture::Work, "caller_work"),
             None => {
-                let idle_ttl_secs = self.orchestrator_config.session_posture.idle_ttl_secs;
+                let policy = &self.orchestrator_config.session_posture;
+                let idle_ttl_secs = policy.idle_ttl_secs;
                 if let Some(mut state) = self.session_postures.get_mut(session_id) {
                     if state.posture == SessionPosture::Work {
-                        if state.work_expired(Utc::now(), idle_ttl_secs) {
-                            state.posture = SessionPosture::Chat;
-                            state.consecutive_pure_chat_turns = 0;
+                        // Do not let idle time or a small run of chat replies
+                        // alone invalidate a reusable Work prefix.
+                        if !state.observe(accepted_sequence) {
+                            return (SessionPosture::Work, "cached_work");
+                        }
+                        if delta_requested {
+                            if state.maintenance_boundary(
+                                policy,
+                                &context.context_id,
+                                &context.state,
+                            ) && !context_has_active_work_state(context, &thread.id, false)
+                            {
+                                state.settle();
+                                return (SessionPosture::Chat, "context_maintenance");
+                            }
+                        } else if state.work_expired(Utc::now(), idle_ttl_secs) {
+                            state.settle();
                             tracing::info!(
                                 session_id,
                                 idle_ttl_secs,
@@ -4751,7 +4836,7 @@ impl Orchestrator {
         }
     }
 
-    fn record_work_activity(&self, session_id: &str, sequence: u64) {
+    fn record_work_activity(&self, session_id: &str, sequence: u64, delta: Option<(&str, u64)>) {
         if self.orchestrator_config.session_posture.enabled {
             let mut state = self
                 .session_postures
@@ -4760,9 +4845,7 @@ impl Orchestrator {
             if !state.observe(sequence) {
                 return;
             }
-            state.posture = SessionPosture::Work;
-            state.last_work_activity_at = Some(Utc::now());
-            state.consecutive_pure_chat_turns = 0;
+            state.note_work(delta);
         }
     }
 
@@ -4774,13 +4857,13 @@ impl Orchestrator {
         is_dialogue_turn: bool,
         used_work_tools: bool,
         has_active_work_state: bool,
-        continued_work: bool,
+        delta: Option<(&str, u64)>,
     ) -> Option<(u64, u32)> {
         if !self.orchestrator_config.session_posture.enabled {
             return None;
         }
         if used_work_tools {
-            self.record_work_activity(session_id, sequence);
+            self.record_work_activity(session_id, sequence, delta);
             return None;
         }
         if !is_dialogue_turn {
@@ -4802,7 +4885,7 @@ impl Orchestrator {
             state.consecutive_pure_chat_turns = 0;
             return None;
         }
-        if let Some(settle_after) = state.finish_dialogue(policy, continued_work, Utc::now()) {
+        if let Some(settle_after) = state.finish_dialogue(policy, delta) {
             tracing::info!(
                 session_id,
                 settle_after,
