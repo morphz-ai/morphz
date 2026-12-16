@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Folder, FolderPlus, Trash2 } from "lucide-react";
+import { Check, Folder, FolderPlus, Search, Trash2 } from "lucide-react";
 import type { PickedDirectoryItem } from "../../desktop.js";
 import {
   Badge,
@@ -12,28 +12,204 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  EmptyState,
   Field,
   FieldError,
   Input,
-  Select,
 } from "../../components/ui/index.js";
+import { cn } from "../../lib/utils.js";
 import type { CodeWorkspaceController } from "./useCodeWorkspaceController.js";
+
+export type CodeAvailableProject = {
+  id: string;
+  title: string;
+  description?: string;
+  contextMode?: "shared" | "isolated";
+  createdAt?: string;
+  updatedAt?: string;
+};
 
 type PickedBatch = {
   selectionId: string;
   items: PickedDirectoryItem[];
 };
 
+function formatShortDate(iso?: string): string {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${month}/${day}`;
+}
+
+export function CodeProjectPickerList({
+  projects,
+  workspaces,
+  selectedId,
+  disabled = false,
+  onSelect,
+  ariaLabel = "选择已有项目",
+}: {
+  projects: ReadonlyArray<CodeAvailableProject>;
+  workspaces: CodeWorkspaceController["workspaces"];
+  selectedId: string;
+  disabled?: boolean;
+  onSelect: (project: CodeAvailableProject) => void;
+  ariaLabel?: string;
+}) {
+  const [query, setQuery] = useState("");
+
+  const codeWorkspaceById = useMemo(
+    () =>
+      new Map(
+        workspaces
+          .filter((w) => w.kind === "project")
+          .map((w) => [w.projectId, w]),
+      ),
+    [workspaces],
+  );
+
+  const uniqueProjects = useMemo(() => {
+    const map = new Map<string, CodeAvailableProject>();
+    for (const p of projects) {
+      if (!map.has(p.id)) map.set(p.id, p);
+    }
+    return [...map.values()].sort((a, b) => {
+      const aInCode = codeWorkspaceById.has(a.id) ? 1 : 0;
+      const bInCode = codeWorkspaceById.has(b.id) ? 1 : 0;
+      if (aInCode !== bInCode) return aInCode - bInCode;
+      return 0;
+    });
+  }, [projects, codeWorkspaceById]);
+
+  const titleCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of uniqueProjects) {
+      const key = p.title.trim();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [uniqueProjects]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLocaleLowerCase();
+    if (!q) return uniqueProjects;
+    return uniqueProjects.filter(
+      (p) =>
+        p.title.toLocaleLowerCase().includes(q) ||
+        p.description?.toLocaleLowerCase().includes(q) ||
+        p.id.toLocaleLowerCase().includes(q),
+    );
+  }, [uniqueProjects, query]);
+
+  if (uniqueProjects.length === 0) {
+    return (
+      <EmptyState
+        title="还没有可用项目"
+        description="请切换为「新建项目」快速创建并绑定目录。"
+      />
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="relative flex items-center">
+        <Input
+          className="!pl-8"
+          aria-label="搜索已有项目"
+          placeholder="搜索项目名称…"
+          value={query}
+          disabled={disabled}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <Search
+          size={14}
+          className="pointer-events-none absolute left-2.5 z-10 text-ink-secondary"
+          aria-hidden="true"
+        />
+      </div>
+
+      {filtered.length === 0 ? (
+        <p className="px-1 py-2 text-[12px] text-ink-secondary">
+          没有找到匹配「{query.trim()}」的项目。
+        </p>
+      ) : (
+        <div
+          className="code-project-picker-list"
+          role="listbox"
+          aria-label={ariaLabel}
+        >
+          {filtered.map((project) => {
+            const existingEntry = codeWorkspaceById.get(project.id);
+            const selected = selectedId === project.id;
+            const duplicateTitle = (titleCounts.get(project.title.trim()) ?? 0) > 1;
+            const dateText = formatShortDate(project.createdAt ?? project.updatedAt);
+            const metaText = project.description?.trim()
+              ? project.description.trim()
+              : duplicateTitle
+                ? `${dateText ? `创建于 ${dateText} · ` : ""}#${project.id.slice(-6)}`
+                : "";
+            return (
+              <Button
+                key={project.id}
+                type="button"
+                variant="ghost"
+                role="option"
+                aria-selected={selected}
+                disabled={disabled}
+                className={cn(
+                  "code-project-picker-item",
+                  selected && "is-selected",
+                )}
+                onClick={() => onSelect(project)}
+              >
+                <Folder size={14} className="shrink-0 text-ink-secondary" aria-hidden="true" />
+                <div className="min-w-0 flex-1 text-left">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-[13px] font-medium text-ink">
+                      {project.title}
+                    </span>
+                    {project.contextMode === "isolated" && (
+                      <Badge variant="default" className="shrink-0 text-[11px]">
+                        独立
+                      </Badge>
+                    )}
+                    {existingEntry && (
+                      <Badge variant="default" className="shrink-0 text-[11px]">
+                        已挂 {existingEntry.grants.length} 目录
+                      </Badge>
+                    )}
+                  </div>
+                  {metaText && (
+                    <p className="truncate text-[11px] text-ink-secondary">
+                      {metaText}
+                    </p>
+                  )}
+                </div>
+                {selected && (
+                  <Check size={14} className="shrink-0 text-ink" aria-hidden="true" />
+                )}
+              </Button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function CodeAddProjectDialog({
   controller,
   availableProjects,
 }: {
   controller: CodeWorkspaceController;
-  availableProjects: ReadonlyArray<{ id: string; title: string }>;
+  availableProjects: ReadonlyArray<CodeAvailableProject>;
 }) {
   const [mode, setMode] = useState<"create" | "existing">("create");
   const [title, setTitle] = useState("");
-  const [isolated, setIsolated] = useState(true);
+  const [isolated, setIsolated] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [batches, setBatches] = useState<PickedBatch[]>([]);
   const [picking, setPicking] = useState(false);
@@ -52,12 +228,16 @@ export function CodeAddProjectDialog({
     [controller.workspaces],
   );
 
-  const sortedProjects = useMemo(() => {
-    return [...availableProjects].sort((a, b) => {
+  const uniqueProjects = useMemo(() => {
+    const map = new Map<string, CodeAvailableProject>();
+    for (const p of availableProjects) {
+      if (!map.has(p.id)) map.set(p.id, p);
+    }
+    return [...map.values()].sort((a, b) => {
       const aInCode = codeWorkspaceById.has(a.id) ? 1 : 0;
       const bInCode = codeWorkspaceById.has(b.id) ? 1 : 0;
       if (aInCode !== bInCode) return aInCode - bInCode;
-      return a.title.localeCompare(b.title, "zh-Hans-CN");
+      return 0;
     });
   }, [availableProjects, codeWorkspaceById]);
 
@@ -76,13 +256,13 @@ export function CodeAddProjectDialog({
     if (!controller.addProjectDialogOpen) return;
     setMode(controller.addProjectDialogTab);
     setTitle("");
-    setIsolated(true);
-    setSelectedProjectId(sortedProjects[0]?.id ?? "");
+    setIsolated(false);
+    setSelectedProjectId(uniqueProjects[0]?.id ?? "");
     setBatches([]);
     setPicking(false);
     setSubmitting(false);
     setError("");
-  }, [controller.addProjectDialogOpen, controller.addProjectDialogTab, sortedProjects]);
+  }, [controller.addProjectDialogOpen, controller.addProjectDialogTab, uniqueProjects]);
 
   function handleClose() {
     if (submitting) return;
@@ -161,7 +341,7 @@ export function CodeAddProjectDialog({
           selections,
         });
       } else {
-        const target = sortedProjects.find((p) => p.id === selectedProjectId);
+        const target = uniqueProjects.find((p) => p.id === selectedProjectId);
         if (!target) {
           setError("请选择要添加到 Code 的已有项目。");
           return;
@@ -202,7 +382,7 @@ export function CodeAddProjectDialog({
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <DialogTitle>添加项目到 Code</DialogTitle>
           <DialogDescription className="code-dialog-description">
-            项目支持挂载多个本地目录，并与对话、事项、资料及 Worktree 协同工作。
+            创建新项目或接入已有项目，支持绑定多个本地代码目录。
           </DialogDescription>
         </div>
         <DialogClose onClick={handleClose} disabled={submitting} />
@@ -226,11 +406,11 @@ export function CodeAddProjectDialog({
             variant={mode === "existing" ? "secondary" : "ghost"}
             size="xs"
             type="button"
-            disabled={submitting || sortedProjects.length === 0}
+            disabled={submitting || uniqueProjects.length === 0}
             onClick={() => {
               setMode("existing");
-              if (!selectedProjectId && sortedProjects[0]) {
-                setSelectedProjectId(sortedProjects[0].id);
+              if (!selectedProjectId && uniqueProjects[0]) {
+                setSelectedProjectId(uniqueProjects[0].id);
               }
               setError("");
             }}
@@ -248,60 +428,31 @@ export function CodeAddProjectDialog({
                 value={title}
                 disabled={submitting}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="输入项目名称，或先选择目录自动填充"
+                placeholder="输入项目名称，选目录后自动填充"
                 maxLength={180}
               />
             </Field>
-            <label className="flex items-start gap-2 rounded-[var(--radius-control)] border border-[var(--studio-hairline)] bg-[var(--studio-surface-subtle)] px-2.5 py-2 text-[13px] text-ink">
-              <Checkbox
-                checked={isolated}
-                disabled={submitting}
-                onChange={(e) => setIsolated(e.target.checked)}
-              />
-              <span className="flex flex-col gap-0.5">
-                <span className="font-medium">使用独立上下文</span>
-                <span className="text-[12px] text-ink-secondary">
-                  开启后拥有独立对话记忆与版本线，适合研发项目。
-                </span>
-              </span>
-            </label>
           </>
         ) : (
-          <Field>
-            <span>选择已有项目</span>
-            {sortedProjects.length === 0 ? (
-              <p className="text-[12px] text-ink-secondary">
-                暂无可选的已有项目，请切换为「新建项目」。
-              </p>
-            ) : (
-              <Select
-                aria-label="选择已有项目"
-                value={selectedProjectId}
-                disabled={submitting}
-                onChange={(e) => setSelectedProjectId(e.target.value)}
-              >
-                {sortedProjects.map((project) => {
-                  const existingEntry = codeWorkspaceById.get(project.id);
-                  return (
-                    <option key={project.id} value={project.id}>
-                      {project.title}
-                      {existingEntry
-                        ? `（已挂 ${existingEntry.grants.length} 个目录）`
-                        : ""}
-                    </option>
-                  );
-                })}
-              </Select>
-            )}
-          </Field>
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-medium text-ink">选择已有项目</span>
+            <CodeProjectPickerList
+              projects={uniqueProjects}
+              workspaces={controller.workspaces}
+              selectedId={selectedProjectId}
+              disabled={submitting}
+              onSelect={(project) => setSelectedProjectId(project.id)}
+              ariaLabel="选择已有项目"
+            />
+          </div>
         )}
 
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[13px] font-medium text-ink">
-              工作目录{pickedItems.length > 0 ? `（已选 ${pickedItems.length} 个）` : ""}
+              工作目录{pickedItems.length > 0 ? `（${pickedItems.length}）` : ""}
             </span>
-            {controller.canChooseDirectory && hasMultiPick && (
+            {controller.canChooseDirectory && hasMultiPick && pickedItems.length > 0 && (
               <Button
                 variant="secondary"
                 size="xs"
@@ -310,13 +461,7 @@ export function CodeAddProjectDialog({
                 onClick={() => void handlePickDirectories()}
               >
                 <FolderPlus size={13} aria-hidden="true" />
-                <span>
-                  {picking
-                    ? "选择中…"
-                    : pickedItems.length > 0
-                      ? "继续添加目录"
-                      : "选择目录…"}
-                </span>
+                <span>{picking ? "选择中…" : "继续添加"}</span>
               </Button>
             )}
           </div>
@@ -327,29 +472,37 @@ export function CodeAddProjectDialog({
             </p>
           ) : !hasMultiPick ? (
             <p className="text-[12px] text-ink-secondary">
-              确认后将打开本机目录选择器，可一次性多选目录授权给该项目。
+              确认后将打开系统目录选择器，可一次性多选目录授权给该项目。
             </p>
           ) : pickedItems.length === 0 ? (
-            <p className="text-[12px] text-ink-secondary">
-              {mode === "create"
-                ? "可先选择一个或多个本地目录，也可以确认时再选。"
-                : "为已有项目绑定一个或多个本地代码目录后即可在 Code 中使用。"}
-            </p>
+            <div className="code-dir-picker-empty">
+              <div className="min-w-0 flex-1">
+                <p className="text-[13px] font-medium text-ink">选择本地代码目录</p>
+                <p className="text-[12px] text-ink-secondary">
+                  支持多选并归入同一项目工作区
+                </p>
+              </div>
+              <Button
+                variant="secondary"
+                size="xs"
+                type="button"
+                disabled={picking || submitting}
+                onClick={() => void handlePickDirectories()}
+              >
+                <FolderPlus size={13} aria-hidden="true" />
+                <span>{picking ? "选择中…" : "选择目录…"}</span>
+              </Button>
+            </div>
           ) : (
             <ul className="code-picked-dir-list" aria-label="已选工作目录">
               {batches.flatMap((batch) =>
                 batch.items.map((item) => (
                   <li key={item.id} className="code-picked-dir-item">
-                    <Folder size={13} className="shrink-0 text-ink-secondary" aria-hidden="true" />
+                    <Folder size={14} className="shrink-0 text-ink-secondary" aria-hidden="true" />
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-[13px] font-medium text-ink">
-                          {item.name}
-                        </span>
-                        <Badge variant="default" className="shrink-0 text-[11px]">
-                          本机
-                        </Badge>
-                      </div>
+                      <span className="block truncate text-[13px] font-medium text-ink">
+                        {item.name}
+                      </span>
                       <p className="truncate font-mono text-[11px] text-ink-secondary" title={item.path}>
                         {item.path}
                       </p>
@@ -370,6 +523,28 @@ export function CodeAddProjectDialog({
             </ul>
           )}
         </div>
+
+        {mode === "create" && (
+          <details className="project-advanced-options">
+            <summary>高级选项</summary>
+            <div className="project-advanced-body">
+              <label className="project-option-row">
+                <Checkbox
+                  aria-label="使用独立上下文"
+                  checked={isolated}
+                  disabled={submitting}
+                  onChange={(e) => setIsolated(e.target.checked)}
+                />
+                <span className="project-option-copy">
+                  <strong>使用独立上下文</strong>
+                  <small>
+                    默认与主对话共享上下文；仅在需要隔离记忆与版本线时开启。
+                  </small>
+                </span>
+              </label>
+            </div>
+          </details>
+        )}
 
         {error && <FieldError role="alert">{error}</FieldError>}
       </DialogBody>

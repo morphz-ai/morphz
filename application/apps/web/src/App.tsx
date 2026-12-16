@@ -6200,13 +6200,33 @@ function WorkspaceApp({
                       <CodeSidebarList
                         controller={codeWorkspace}
                         codeAppSelected={codeAppForeground}
-                        availableProjects={state.projects
-                          .filter(
-                            (p) =>
-                              spaceKind(p) === "project" &&
-                              projectStatus(p) === "active",
+                        availableProjects={Array.from(
+                          state.projects
+                            .filter(
+                              (p) =>
+                                spaceKind(p) === "project" &&
+                                projectStatus(p) === "active",
+                            )
+                            .reduce(
+                              (map, p) => (map.has(p.id) ? map : map.set(p.id, p)),
+                              new Map<string, (typeof state.projects)[number]>(),
+                            )
+                            .values(),
+                        )
+                          .sort(
+                            (a, b) =>
+                              projectActivityAt(b).localeCompare(
+                                projectActivityAt(a),
+                              ) || a.title.localeCompare(b.title, "zh-CN"),
                           )
-                          .map((p) => ({ id: p.id, title: p.title }))}
+                          .map((p) => ({
+                            id: p.id,
+                            title: p.title,
+                            ...(p.description ? { description: p.description } : {}),
+                            contextMode: p.contextMode ?? "shared",
+                            createdAt: p.createdAt,
+                            updatedAt: projectActivityAt(p),
+                          }))}
                         onSelectWorkspace={(grantId) => {
                           setMobileNavOpen(false);
                           codeWorkspace.selectGrant(grantId);

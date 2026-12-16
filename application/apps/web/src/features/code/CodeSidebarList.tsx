@@ -25,10 +25,13 @@ import {
   Field,
   FieldError,
   Input,
-  Select,
 } from "../../components/ui/index.js";
 import { cn } from "../../lib/utils.js";
-import { CodeAddProjectDialog } from "./CodeAddProjectDialog.js";
+import {
+  CodeAddProjectDialog,
+  CodeProjectPickerList,
+  type CodeAvailableProject,
+} from "./CodeAddProjectDialog.js";
 import type { CodeWorkspaceController } from "./useCodeWorkspaceController.js";
 
 function sanitizeSlugPreview(raw: string): string {
@@ -54,7 +57,7 @@ export function CodeSidebarList({
 }: {
   controller: CodeWorkspaceController;
   codeAppSelected: boolean;
-  availableProjects?: ReadonlyArray<{ id: string; title: string }>;
+  availableProjects?: ReadonlyArray<CodeAvailableProject>;
   onSelectWorkspace: (grantId: string) => void;
 }) {
   const [createWtTarget, setCreateWtTarget] = useState<{
@@ -79,7 +82,7 @@ export function CodeSidebarList({
   const [promoteMode, setPromoteMode] = useState<"create" | "bind">("create");
   const [promoteTitle, setPromoteTitle] = useState("");
   const [promoteProjectId, setPromoteProjectId] = useState("");
-  const [promoteContextMode, setPromoteContextMode] = useState<"shared" | "isolated">("isolated");
+  const [promoteContextMode, setPromoteContextMode] = useState<"shared" | "isolated">("shared");
   const [promoteSubmitting, setPromoteSubmitting] = useState(false);
   const [promoteError, setPromoteError] = useState("");
 
@@ -288,7 +291,7 @@ export function CodeSidebarList({
                     setPromoteMode("create");
                     setPromoteTitle(primaryGrant.name);
                     setPromoteProjectId(availableProjects[0]?.id ?? "");
-                    setPromoteContextMode("isolated");
+                    setPromoteContextMode("shared");
                     setPromoteError("");
                   }}
                 >
@@ -611,7 +614,7 @@ export function CodeSidebarList({
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <DialogTitle>关联到项目</DialogTitle>
             <DialogDescription className="code-dialog-description">
-              为当前目录启用项目级独立上下文、事项与资料库协作。
+              将本目录归入项目工作区，并与对话、事项和资料协同使用。
             </DialogDescription>
           </div>
           <DialogClose onClick={() => setPromoteTarget(null)} disabled={promoteSubmitting} />
@@ -647,33 +650,42 @@ export function CodeSidebarList({
                   placeholder="输入项目名称"
                 />
               </Field>
-              <Field>
-                <span>智能体上下文模式</span>
-                <Select
-                  value={promoteContextMode}
-                  onChange={(e) =>
-                    setPromoteContextMode(e.target.value as "shared" | "isolated")
-                  }
-                >
-                  <option value="isolated">独立项目上下文</option>
-                  <option value="shared">与主对话共享上下文</option>
-                </Select>
-              </Field>
+              <details className="project-advanced-options">
+                <summary>高级选项</summary>
+                <div className="project-advanced-body">
+                  <label className="project-option-row">
+                    <Checkbox
+                      aria-label="使用独立上下文"
+                      checked={promoteContextMode === "isolated"}
+                      disabled={promoteSubmitting}
+                      onChange={(e) =>
+                        setPromoteContextMode(
+                          e.target.checked ? "isolated" : "shared",
+                        )
+                      }
+                    />
+                    <span className="project-option-copy">
+                      <strong>使用独立上下文</strong>
+                      <small>
+                        默认与主对话共享上下文；仅在需要隔离记忆与版本线时开启。
+                      </small>
+                    </span>
+                  </label>
+                </div>
+              </details>
             </>
           ) : (
-            <Field>
-              <span>目标项目</span>
-              <Select
-                value={promoteProjectId}
-                onChange={(e) => setPromoteProjectId(e.target.value)}
-              >
-                {availableProjects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title}
-                  </option>
-                ))}
-              </Select>
-            </Field>
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-medium text-ink">目标项目</span>
+              <CodeProjectPickerList
+                projects={availableProjects}
+                workspaces={controller.workspaces}
+                selectedId={promoteProjectId}
+                disabled={promoteSubmitting}
+                onSelect={(project) => setPromoteProjectId(project.id)}
+                ariaLabel="选择目标项目"
+              />
+            </div>
           )}
           {promoteError && <FieldError role="alert">{promoteError}</FieldError>}
         </DialogBody>

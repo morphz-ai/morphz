@@ -511,11 +511,17 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     await expect(codeSidebar).toBeVisible();
     await expect(codeSidebar.getByText("m2-repo")).toBeVisible();
 
-    // 1. Quick Folder -> 关联到项目 (Promote to isolated project)
+    // 1. Quick Folder -> 关联到项目 (default shared inside 高级选项; expand to test isolated)
     await codeSidebar.getByRole("button", { name: "关联" }).click();
     const promoteDialog = page.getByRole("dialog", { name: "关联到项目" });
     await expect(promoteDialog).toBeVisible();
     await promoteDialog.getByPlaceholder("输入项目名称").fill("M2 Code Project");
+    await promoteDialog.getByText("高级选项").click();
+    const promoteIsoCheckbox = promoteDialog.getByRole("checkbox", {
+      name: /使用独立上下文/,
+    });
+    await expect(promoteIsoCheckbox).not.toBeChecked();
+    await promoteIsoCheckbox.check();
     await promoteDialog.getByRole("button", { name: "确认关联" }).click();
     await expect(promoteDialog).toHaveCount(0);
     await expect(
@@ -663,18 +669,18 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     );
     await expect(codeSidebar.getByText(/fork-in-m2-1/)).toBeVisible();
 
-    // 5b. Unified 「+ 添加项目」: create multi-directory project + add existing project + append dir
+    // 5b. Unified 「+ 添加项目」: default shared context under 高级选项 + create multi-directory project
     await codeSidebar.getByRole("button", { name: "添加项目", exact: true }).click();
     const addProjectDialog = page.getByRole("dialog", { name: "添加项目到 Code" });
     await expect(addProjectDialog).toBeVisible();
-    await expect(
-      addProjectDialog.getByRole("checkbox", { name: /使用独立上下文/ }),
-    ).toBeChecked();
+    // Isolated context is folded inside 高级选项 and unchecked by default
+    const advSummary = addProjectDialog.getByText("高级选项");
+    await expect(advSummary).toBeVisible();
     await addProjectDialog.getByRole("button", { name: "选择目录…" }).click();
     const pickedList = addProjectDialog.getByRole("list", { name: "已选工作目录" });
     await expect(pickedList.getByText("svc-api", { exact: true })).toBeVisible();
     await expect(pickedList.getByText("svc-web", { exact: true })).toBeVisible();
-    const nameInput = addProjectDialog.getByPlaceholder("输入项目名称，或先选择目录自动填充");
+    const nameInput = addProjectDialog.getByPlaceholder("输入项目名称，选目录后自动填充");
     await expect(nameInput).toHaveValue("svc-api");
     await nameInput.fill("Multi Dir Workspace");
     await page.screenshot({
@@ -683,25 +689,37 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     await addProjectDialog.getByRole("button", { name: "创建并打开" }).click();
     await expect(addProjectDialog).toHaveCount(0);
     await expect(
-      codeSidebar.getByRole("button", { name: "Multi Dir Workspace 独立" }),
+      codeSidebar.getByRole("button", { name: "Multi Dir Workspace", exact: true }),
     ).toBeVisible();
     await expect(codeSidebar.getByRole("button", { name: "svc-api" })).toBeVisible();
     await expect(codeSidebar.getByRole("button", { name: "svc-web" })).toBeVisible();
     await codeSidebar.getByRole("button", { name: "svc-web" }).click();
 
-    // Bind an existing project ("Existing Reference Project") to Code + append 2nd directory
+    // Bind an existing project ("Existing Reference Project") using Morphz searchable picker + append 2nd directory
     await codeSidebar.getByRole("button", { name: "添加项目", exact: true }).click();
     await expect(addProjectDialog).toBeVisible();
     await addProjectDialog.getByRole("button", { name: "已有项目" }).click();
-    const existingSelect = addProjectDialog.getByLabel("选择已有项目");
-    await existingSelect.selectOption("proj-existing-m2");
-    await expect(existingSelect).toHaveValue("proj-existing-m2");
+    const projectListbox = addProjectDialog.getByRole("listbox", {
+      name: "选择已有项目",
+    });
+    await expect(projectListbox).toBeVisible();
+    const refOption = projectListbox.getByRole("option", {
+      name: /Existing Reference Project/,
+    });
+    await refOption.click();
+    await expect(refOption).toHaveAttribute("aria-selected", "true");
     await addProjectDialog.getByRole("button", { name: "选择目录…" }).click();
     await expect(
       addProjectDialog
         .getByRole("list", { name: "已选工作目录" })
         .getByText("ref-one", { exact: true }),
     ).toBeVisible();
+    await page.screenshot({
+      path: join(
+        ARTIFACT_SCREENSHOTS_DIR,
+        "code-m2-add-existing-project-dialog.png",
+      ),
+    });
     await addProjectDialog.getByRole("button", { name: "添加到 Code" }).click();
     await expect(addProjectDialog).toHaveCount(0);
     await expect(
