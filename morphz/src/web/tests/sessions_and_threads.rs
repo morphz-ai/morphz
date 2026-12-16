@@ -2807,6 +2807,12 @@ async fn dialogue_history_search_only_returns_openable_messages() {
             Some("objective-dialogue-search"),
         ),
         (
+            "dialogue-search-interrupted",
+            "runtime/dialogue_interrupted",
+            "dialogue-search-sentinel interrupted partial reply",
+            None,
+        ),
+        (
             "dialogue-search-control",
             "runtime/model_attempt_state",
             "dialogue-search-sentinel internal control event",
@@ -2852,7 +2858,7 @@ async fn dialogue_history_search_only_returns_openable_messages() {
         .unwrap();
     let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let matches = payload["matches"].as_array().unwrap();
-    assert_eq!(matches.len(), 3);
+    assert_eq!(matches.len(), 4);
     assert!(matches
         .iter()
         .all(|hit| hit["session_id"] == "dialogue-search-session"));
@@ -2862,6 +2868,9 @@ async fn dialogue_history_search_only_returns_openable_messages() {
     assert!(matches
         .iter()
         .any(|hit| hit["kind"] == "user" && hit["event_id"] == "dialogue-search-steering"));
+    assert!(matches
+        .iter()
+        .any(|hit| hit["kind"] == "agent" && hit["event_id"] == "dialogue-search-interrupted"));
     assert!(matches.iter().any(|hit| {
         hit["kind"] == "execution_result" && hit["event_id"] == "dialogue-search-delivery"
     }));

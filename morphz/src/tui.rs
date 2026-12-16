@@ -3166,6 +3166,7 @@ impl UiState {
             ModelStreamEvent::ProviderContinuation { .. }
             | ModelStreamEvent::ProviderMessageItem { .. }
             | ModelStreamEvent::ProviderMessageDelta { .. } => {}
+            ModelStreamEvent::ToolArgumentSample { .. } => {}
             ModelStreamEvent::ToolCallStarted { index, name, .. } => {
                 let attempt =
                     self.ensure_live_attempt(attempt_id, activation_id, thread_id, thread_kind);

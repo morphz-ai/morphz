@@ -374,6 +374,12 @@ pub fn event_has_recall_value(event: &crate::event::Event) -> bool {
                 | "runtime/thread_result"
                 | "runtime/delegation_result"
         )
+        || (event.topic == "runtime/dialogue_interrupted"
+            && event
+                .payload
+                .get("text")
+                .and_then(|v| v.as_str())
+                .is_some_and(|t| !t.trim().is_empty()))
 }
 
 /// Deterministic lexical normalization shared by indexing and querying.

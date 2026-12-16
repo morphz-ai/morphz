@@ -1023,6 +1023,9 @@ impl ProtocolClient {
             let chunk = chunk.map_err(|error| boxed_model_failure(request_model_failure(error)))?;
             if !chunk.is_empty() {
                 received_body_bytes = true;
+                // Several SSE frames can arrive in one read. Parsing them is
+                // not evidence of distinct token arrival times.
+                accumulator.chunk_at_ms = Some(chrono::Utc::now().timestamp_millis());
             }
             pending.extend_from_slice(&chunk);
             while let Some((frame, consumed)) = take_sse_frame(&pending) {

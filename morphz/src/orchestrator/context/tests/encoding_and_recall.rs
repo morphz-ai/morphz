@@ -4175,3 +4175,131 @@ async fn sqlite_frame_graph_queries_use_primary_and_parent_indexes() {
         "retired frame point lookup must use primary index: {retired_plan:?}"
     );
 }
+
+#[tokio::test]
+async fn dialogue_interrupted_is_retained_in_recall_index_and_chronological_search() {
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("recall-interrupted.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let context_id = "ctx-interrupted-recall";
+    store
+        .create_test_context(NewCognitiveContext {
+            id: context_id.to_string(),
+            agent_id: "agent-1".to_string(),
+            title: "Interrupted Recall".to_string(),
+        })
+        .await
+        .unwrap();
+    let engine = ContextEngine::new(
+        Arc::clone(&store) as Arc<dyn EventStore>,
+        OrchestratorConfig::default(),
+    )
+    .with_context_store(Arc::clone(&store) as Arc<dyn crate::memory::ContextStore>)
+    .with_recall_projection_store(Arc::clone(&store) as Arc<dyn RecallProjectionStore>);
+
+    let non_empty = Event::new(
+        "interrupted_reply_user-1".to_string(),
+        "Runtime".to_string(),
+        "runtime_control".to_string(),
+        "runtime/dialogue_interrupted".to_string(),
+        serde_json::json!({
+            "context_id": context_id,
+            "session_id": "sess-1",
+            "root_turn_id": "root-1",
+            "text": "SYNTHETIC_INTERRUPTED_RECALL_SNIPPET 关键线索",
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    let empty_text = Event::new(
+        "interrupted_reply_user-2".to_string(),
+        "Runtime".to_string(),
+        "runtime_control".to_string(),
+        "runtime/dialogue_interrupted".to_string(),
+        serde_json::json!({
+            "context_id": context_id,
+            "session_id": "sess-1",
+            "root_turn_id": "root-2",
+            "text": "   ",
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    assert!(crate::memory::event_has_recall_value(&non_empty));
+    assert!(!crate::memory::event_has_recall_value(&empty_text));
+
+    store.append(non_empty.clone()).await.unwrap();
+    store.append(empty_text.clone()).await.unwrap();
+    let batch = store
+        .project_recall_outbox_batch("worker-test", 16)
+        .await
+        .unwrap();
+    assert!(batch.projected >= 1);
+
+    let chronological = ContextRecallService::search_recall(
+        &engine,
+        RecallSearchRequest {
+            context_id: context_id.to_string(),
+            query: String::new(),
+            start_time: Some(Utc::now() - chrono::Duration::hours(1)),
+            end_time: Some(Utc::now() + chrono::Duration::hours(1)),
+            limit: 10,
+            cursor: None,
+            view_manifest: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(chronological
+        .matches
+        .iter()
+        .any(|hit| hit.document_id == non_empty.id));
+    assert!(!chronological
+        .matches
+        .iter()
+        .any(|hit| hit.document_id == empty_text.id));
+
+    let lexical = ContextRecallService::search_recall(
+        &engine,
+        RecallSearchRequest {
+            context_id: context_id.to_string(),
+            query: "SYNTHETIC_INTERRUPTED_RECALL_SNIPPET".to_string(),
+            start_time: None,
+            end_time: None,
+            limit: 10,
+            cursor: None,
+            view_manifest: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(lexical
+        .matches
+        .iter()
+        .any(|hit| hit.document_id == non_empty.id));
+
+    engine.rebuild_recall_index(context_id).await.unwrap();
+    let rebuilt_lexical = ContextRecallService::search_recall(
+        &engine,
+        RecallSearchRequest {
+            context_id: context_id.to_string(),
+            query: "关键线索".to_string(),
+            start_time: None,
+            end_time: None,
+            limit: 10,
+            cursor: None,
+            view_manifest: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(rebuilt_lexical
+        .matches
+        .iter()
+        .any(|hit| hit.document_id == non_empty.id));
+}

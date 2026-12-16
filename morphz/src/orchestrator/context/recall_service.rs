@@ -896,7 +896,25 @@ impl ContextEngine {
             .as_ref()
             .ok_or("ContextEngine has no RecallProjectionStore")?;
         let state = self.load_current_mind(context_id, None).await?;
-        let events = self.context_events(context_id).await?;
+        let mut events = self.context_events(context_id).await?;
+        let mut seen_event_ids = events
+            .iter()
+            .map(|event| event.id.clone())
+            .collect::<HashSet<_>>();
+        let interrupted_replies = self
+            .store
+            .query(QueryFilter {
+                context_id: Some(context_id.to_string()),
+                topic: Some("runtime/dialogue_interrupted".to_string()),
+                ..Default::default()
+            })
+            .await?;
+        for event in interrupted_replies {
+            if seen_event_ids.insert(event.id.clone()) {
+                events.push(event);
+            }
+        }
+        events.sort_by_key(|event| event.sequence);
         let mut documents = all_frame_recall_documents(context_id, &state)
             .into_iter()
             .map(crate::memory::canonicalize_recall_document)
@@ -1537,6 +1555,7 @@ impl ContextRecallService for ContextEngine {
                     topics: vec![
                         "chat/user_message".to_string(),
                         "chat/reply".to_string(),
+                        "runtime/dialogue_interrupted".to_string(),
                         "chat/tool_output".to_string(),
                         "chat/file_change".to_string(),
                         "chat/outbound_message".to_string(),
@@ -1552,7 +1571,10 @@ impl ContextRecallService for ContextEngine {
             events
                 .into_iter()
                 .rev()
-                .filter(|event| !excluded_event_id_set.contains(event.id.as_str()))
+                .filter(|event| {
+                    !excluded_event_id_set.contains(event.id.as_str())
+                        && crate::memory::event_has_recall_value(event)
+                })
                 .take(limit)
                 .map(|event| {
                     let preview = event_text(&event).chars().take(500).collect();

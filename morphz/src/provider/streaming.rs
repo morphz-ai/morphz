@@ -2,6 +2,8 @@ use super::*;
 
 #[derive(Debug, Default)]
 pub(in crate::provider) struct StreamAccumulator {
+    // Set only by the live transport, not by terminal recovery or replay.
+    pub(in crate::provider) chunk_at_ms: Option<i64>,
     pub(in crate::provider) content: String,
     pub(in crate::provider) tools: BTreeMap<usize, StreamingToolCall>,
     pub(in crate::provider) chat_reasoning_content: String,
@@ -53,6 +55,60 @@ pub(in crate::provider) struct StreamingToolCall {
     responses_item_id: Option<String>,
     responses_arguments_final: bool,
     responses_unfinished: bool,
+    samples: ArgumentSamples,
+}
+
+/// Rate telemetry is independent of argument assembly and usage accounting.
+/// Only the first distinct arrival is held back: a gateway can deliver the
+/// whole call (even many SSE frames) in a single read, with no timing evidence.
+#[derive(Debug, Default)]
+struct ArgumentSamples {
+    pending_at_ms: Option<i64>,
+    has_interval: bool,
+    hundredths: u64,
+    emitted: u64,
+}
+
+impl ArgumentSamples {
+    fn observe(&mut self, at_ms: i64, delta: &str, stream: &ModelStreamSender) {
+        if delta.is_empty() {
+            return;
+        }
+        if let Some(prev) = self.pending_at_ms {
+            if at_ms > prev {
+                self.has_interval = true;
+                // Coalesce small deltas, but never across a source-second boundary.
+                if at_ms / 1000 != prev / 1000 || at_ms - prev >= 120 {
+                    self.flush(stream);
+                }
+            }
+        }
+        self.pending_at_ms.get_or_insert(at_ms);
+        // Match the monitor's UTF-16 estimator. Round cumulative weight,
+        // not each individual fragment (often a single character).
+        self.hundredths += delta
+            .encode_utf16()
+            .map(|unit| if unit > 0x2e80 { 72u64 } else { 28 })
+            .sum::<u64>();
+    }
+
+    fn flush(&mut self, stream: &ModelStreamSender) {
+        let Some(sampled_at_ms) = self.pending_at_ms.take() else {
+            return;
+        };
+        if !self.has_interval {
+            return;
+        }
+        let total = (self.hundredths + 50) / 100;
+        let estimated_tokens = total - self.emitted;
+        if estimated_tokens > 0 {
+            let _ = stream.send(ModelStreamEvent::ToolArgumentSample {
+                estimated_tokens,
+                sampled_at_ms,
+            });
+            self.emitted = total;
+        }
+    }
 }
 
 pub(in crate::provider) fn append_native_block_string(block: &mut Value, key: &str, delta: &str) {
@@ -158,6 +214,14 @@ impl StreamAccumulator {
         Ok(())
     }
 
+    fn sample_arguments(&mut self, index: usize, delta: &str, stream: &ModelStreamSender) {
+        if let (Some(at), Some(tool)) = (self.chunk_at_ms, self.tools.get_mut(&index)) {
+            if !tool.completed {
+                tool.samples.observe(at, delta, stream);
+            }
+        }
+    }
+
     pub(in crate::provider) fn arguments(
         &mut self,
         index: usize,
@@ -180,6 +244,7 @@ impl StreamAccumulator {
     pub(in crate::provider) fn complete_tool(&mut self, index: usize, stream: &ModelStreamSender) {
         if let Some(tool) = self.tools.get_mut(&index) {
             if tool.announced && !tool.completed {
+                tool.samples.flush(stream);
                 tool.completed = true;
                 let _ = stream.send(ModelStreamEvent::ToolCallCompleted { index });
             }
@@ -239,6 +304,10 @@ impl StreamAccumulator {
             return Err(conflict());
         }
         tool.responses_arguments_final |= authoritative;
+        // A terminal may repair a missing suffix but cannot date its generation.
+        if !authoritative {
+            self.sample_arguments(index, suffix, stream);
+        }
         self.arguments(index, suffix, stream);
         Ok(())
     }
@@ -781,6 +850,7 @@ impl StreamAccumulator {
                 stream,
             )?;
             if let Some(arguments) = call.pointer("/function/arguments").and_then(Value::as_str) {
+                self.sample_arguments(index, arguments, stream);
                 self.arguments(index, arguments, stream);
             }
         }
@@ -1114,6 +1184,7 @@ impl StreamAccumulator {
                     }
                     Some("input_json_delta") => {
                         if let Some(arguments) = delta.get("partial_json").and_then(Value::as_str) {
+                            self.sample_arguments(index, arguments, stream);
                             let buffered = self.anthropic_tool_json.entry(index).or_default();
                             buffered.push_str(arguments);
                             if let Some(tool) = self.tools.get(&index) {

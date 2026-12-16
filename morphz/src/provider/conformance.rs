@@ -422,6 +422,107 @@ fn openai_chat_waits_for_complete_tool_identity_before_streaming_it() {
 }
 
 #[test]
+fn tool_argument_samples_keep_source_seconds_and_exclude_terminal_repairs() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut acc = StreamAccumulator::default();
+    acc.apply(
+        ModelProtocol::OpenaiResponses,
+        json!({"type":"response.output_item.added", "output_index":0,
+            "item":{"type":"function_call","call_id":"call-timed","name":"lookup"}}),
+        &tx,
+    )
+    .unwrap();
+    // Exactly the monitor regression's 82 CJK and 5761 ASCII code units.
+    let args = format!(r#"{{"q":"{}{}"}}"#, "密".repeat(82), "x".repeat(5753));
+    let start = 1_800_000_000_000i64;
+    let chars: Vec<char> = args.chars().collect();
+    for (i, part) in chars.chunks(167).enumerate() {
+        acc.chunk_at_ms = Some(start + i as i64 * 1000 + 990);
+        acc.apply(
+            ModelProtocol::OpenaiResponses,
+            json!({"type":"response.function_call_arguments.delta", "output_index":0,
+                "delta":part.iter().collect::<String>()}),
+            &tx,
+        )
+        .unwrap();
+    }
+    let repaired = format!("{args}{}", " ".repeat(2000));
+    acc.chunk_at_ms = Some(start + 40_000);
+    for event in [
+        json!({"type":"response.function_call_arguments.done","output_index":0,"arguments":repaired}),
+        json!({"type":"response.completed","response":{}}),
+    ] {
+        acc.apply(ModelProtocol::OpenaiResponses, event, &tx)
+            .unwrap();
+    }
+    let result = acc.finish(&tx).unwrap();
+    assert_eq!(result.tool_calls[0].arguments, repaired);
+    let mut samples = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let ModelStreamEvent::ToolArgumentSample {
+            sampled_at_ms,
+            estimated_tokens,
+        } = event
+        {
+            assert_eq!(
+                json!(event),
+                json!({"kind":"tool_argument_sample", "estimated_tokens":estimated_tokens,
+                    "sampled_at_ms":sampled_at_ms})
+            );
+            assert_eq!(sampled_at_ms, start + samples.len() as i64 * 1000 + 990);
+            samples.push(estimated_tokens);
+        }
+    }
+    assert_eq!(samples.len(), 35);
+    assert_eq!(samples.iter().sum::<u64>(), 1672);
+    assert!(samples.iter().all(|&n| n < 90));
+}
+
+#[test]
+fn tool_argument_samples_ignore_single_arrival_and_separate_interleaved_calls() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut acc = StreamAccumulator::default();
+    // Several SSE frames can be parsed from the same network read. A different
+    // tool receiving later deltas cannot supply a clock for the single burst.
+    for (at, index, delta) in [
+        (1999, 0, "{"),
+        (1999, 1, "{"),
+        (1999, 0, &" ".repeat(6000)),
+        (1999, 0, "}"),
+        (2000, 1, "          "),
+        (2001, 1, "}"),
+    ] {
+        acc.chunk_at_ms = Some(at);
+        acc.apply(
+            ModelProtocol::OpenaiChat,
+            json!({"choices":[{"delta":{"tool_calls":[{"index":index,"id":format!("c{index}"),
+                "function":{"name":"lookup","arguments":delta}}]}}]}),
+            &tx,
+        )
+        .unwrap();
+    }
+    acc.apply(
+        ModelProtocol::OpenaiChat,
+        json!({"choices":[{"finish_reason":"tool_calls","delta":{}}]}),
+        &tx,
+    )
+    .unwrap();
+    let response = acc.finish(&tx).unwrap();
+    assert_eq!(response.tool_calls[0].arguments.len(), 6002);
+    assert_eq!(response.tool_calls[1].arguments, "{          }");
+    let samples: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|e| matches!(e, ModelStreamEvent::ToolArgumentSample { .. }))
+        .collect();
+    assert_eq!(
+        samples,
+        vec![ModelStreamEvent::ToolArgumentSample {
+            estimated_tokens: 3,
+            sampled_at_ms: 2000,
+        }]
+    );
+}
+
+#[test]
 fn openai_responses_output_item_done_backfills_undelivered_arguments() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut accumulator = StreamAccumulator::default();

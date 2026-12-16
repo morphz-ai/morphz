@@ -888,6 +888,13 @@ pub enum ModelStreamEvent {
         id: String,
         name: String,
     },
+    /// Ephemeral rate telemetry from timed provider fragments. Contains no
+    /// argument bytes; neither a tool delta nor billable usage. The source
+    /// clock is independent of the eventual publication time of this event.
+    ToolArgumentSample {
+        estimated_tokens: u64,
+        sampled_at_ms: i64,
+    },
     ToolArgumentsDelta {
         index: usize,
         delta: String,

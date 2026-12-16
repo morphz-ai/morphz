@@ -181,6 +181,7 @@ pub(super) async fn handle_search_dialogue_history(
                 "chat/user_message"
                     | "chat/steering"
                     | "chat/reply"
+                    | "runtime/dialogue_interrupted"
                     | "chat/outbound_message"
                     | "chat/session_signal"
             ) && event_session_id.is_some_and(|session_id| visible_session_ids.contains(session_id))

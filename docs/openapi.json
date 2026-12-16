@@ -1443,6 +1443,32 @@
             "type": "object"
           },
           {
+            "description": "Ephemeral rate telemetry from timed provider fragments. Contains no argument bytes; neither a tool delta nor billable usage. The source clock is independent of the eventual publication time of this event.",
+            "properties": {
+              "estimated_tokens": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "tool_argument_sample"
+                ],
+                "type": "string"
+              },
+              "sampled_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "estimated_tokens",
+              "kind",
+              "sampled_at_ms"
+            ],
+            "type": "object"
+          },
+          {
             "properties": {
               "delta": {
                 "type": "string"
@@ -10067,6 +10093,134 @@
         ]
       }
     },
+    "/api/sessions/{session_id}/cognitive-rewind": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "session_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "由 web.rs `handle_cognitive_rewind` 处理。",
+        "operationId": "postApiSessionsBySessionIdCognitiveRewind",
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error response envelope"
+          }
+        },
+        "summary": "POST /api/sessions/:session_id/cognitive-rewind",
+        "tags": [
+          "Sessions & Messaging"
+        ],
+        "x-auth-scope": "GatewayOrOperatorToken",
+        "x-handler": "handle_cognitive_rewind",
+        "x-scenarios": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/cognitive-versions": {
+      "get": {
+        "description": "由 web.rs `handle_list_cognitive_versions` 处理。",
+        "operationId": "getApiSessionsBySessionIdCognitiveVersions",
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error response envelope"
+          }
+        },
+        "summary": "GET /api/sessions/:session_id/cognitive-versions",
+        "tags": [
+          "Sessions & Messaging"
+        ],
+        "x-auth-scope": "GatewayOrOperatorToken",
+        "x-handler": "handle_list_cognitive_versions",
+        "x-scenarios": [
+          "sessions"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "session_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "/api/sessions/{session_id}/cognitive-versions/{event_id}": {
+      "get": {
+        "description": "由 web.rs `handle_inspect_cognitive_version` 处理。",
+        "operationId": "getApiSessionsBySessionIdCognitiveVersionsByEventId",
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error response envelope"
+          }
+        },
+        "summary": "GET /api/sessions/:session_id/cognitive-versions/:event_id",
+        "tags": [
+          "Sessions & Messaging"
+        ],
+        "x-auth-scope": "GatewayOrOperatorToken",
+        "x-handler": "handle_inspect_cognitive_version",
+        "x-scenarios": [
+          "sessions"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "session_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "event_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
     "/api/sessions/{session_id}/context": {
       "get": {
         "description": "返回当前 Cognitive Context 的投影状态（frames、relations、working set 等）。",
@@ -13066,7 +13220,11 @@
         "kind": "tool_call_started"
       },
       {
-        "description": "工具 JSON 参数流式增量 `{ index, delta }`",
+        "description": "工具参数速率采样 `{ estimated_tokens, sampled_at_ms }`。按 Runtime 接收原始分片的 Unix 毫秒计时，仅供实时估算，不含参数、不可用于计费。无分片时序时缺省。",
+        "kind": "tool_argument_sample"
+      },
+      {
+        "description": "工具 JSON 参数展示增量 `{ index, delta }`，可能是校验完成后一次交付的整包，不用于速率统计",
         "kind": "tool_arguments_delta"
       },
       {
