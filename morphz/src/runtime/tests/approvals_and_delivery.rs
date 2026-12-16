@@ -281,7 +281,10 @@ async fn managed_ssh_spawn_uses_full_access_session_with_restricted_startup() {
                     "schedule_tx",
                     json!({"operations":[{"op":"spawn","intent":"SSH_CHILD_FIXTURE","target":TARGET,"lifetime":"attached"}]}),
                 )]
-            } else if !current.contains("(kind dialogue-turn)")
+            // The parent also becomes an execution thread after schedule_tx
+            // and sees the child intent in its receipt. Only the scheduled
+            // child's evaluation may issue the SSH probes.
+            } else if current.contains("(root-kind chat/schedule_due)")
                 && current.contains("SSH_CHILD_FIXTURE")
                 && !self.inspected.swap(true, Ordering::SeqCst)
             {

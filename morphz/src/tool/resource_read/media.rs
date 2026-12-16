@@ -11,6 +11,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+pub(crate) const IMAGE_HEADER_BUDGET: usize = 128 * 1024;
 const PIXELS: u64 = 25_000_000;
 const FRAME_EDGE: u32 = 1024;
 const MAX_CLIP_MS: u64 = 10_000;
@@ -74,7 +75,7 @@ pub(super) fn read(
     limit: usize,
 ) -> Result<Box<ToolExecutionResult>, ReadError> {
     match format {
-        Format::Image => image_read(reference, name, bytes, request, limit),
+        Format::Image => image_read(reference, name, bytes, bytes.len() as u64, request, limit),
         Format::Pdf => super::pdf::read(reference, request, bytes.to_vec(), bytes.len() as u64, limit),
         Format::Audio | Format::Video => av(
             reference,
@@ -158,16 +159,40 @@ pub(crate) fn image_dimensions(bytes: &[u8]) -> Result<(u32, u32), ReadError> {
     Ok((width, height))
 }
 
-fn image_read(
+/// One projection for every image source. Metadata may use a bounded
+/// header. A visual read must have the complete, version-checked source.
+pub(crate) fn image_read(
     reference: &ResourceRef,
     name: &str,
     bytes: &[u8],
+    source_size: u64,
     request: &ReadRequest,
     limit: usize,
 ) -> Result<Box<ToolExecutionResult>, ReadError> {
-    let (reader, width, height) = open_image(bytes)?;
+    let limit = limit.min(OUTPUT_MEDIA_BUDGET);
+    if request.offset.is_some()
+        || request.start_line.is_some()
+        || request.end_line.is_some()
+        || request.query.is_some()
+        || request.context_lines.is_some()
+        || request.max_matches.is_some()
+    {
+        return Err("READ_INVALID_SELECTION: Image reads cannot use text selectors".into());
+    }
+    if request.cursor.is_some() {
+        return Err("READ_INVALID: images do not accept a cursor".into());
+    }
     let mime =
         supported_image_media_type(bytes).ok_or("READ_UNSUPPORTED_TYPE: unknown image type")?;
+    if request.view != ReadView::Metadata && bytes.len() as u64 != source_size {
+        return Err("READ_VERSION_CHANGED: incomplete image source".into());
+    }
+    let source_digest = matches!(request.view, ReadView::Auto | ReadView::Image)
+        .then(|| digest(bytes));
+    if request.expected_sha256.is_some() && request.expected_sha256 != source_digest {
+        return Err("READ_VERSION_CHANGED: image digest changed".into());
+    }
+    let (reader, width, height) = open_image(bytes)?;
     match request.view {
         ReadView::Metadata => {
             request.select.only(&[])?;
@@ -175,7 +200,7 @@ fn image_read(
                 reference,
                 "metadata",
                 json!({"kind":"image","name":name,"media_type":mime,"width":width,"height":height,
-                "size_bytes":bytes.len(),"available_views":image_available_views()}),
+                "size_bytes":source_size,"available_views":image_available_views()}),
                 None,
             ))
         }
@@ -199,15 +224,16 @@ fn image_read(
                 && (selector.original == Some(true) || (width <= 2048 && height <= 2048))
             {
                 if bytes.len() > limit {
-                    return Err(
-                        "READ_OUTPUT_LIMIT: original image exceeds the attachment budget".into(),
-                    );
+                    return Err(format!(
+                        "READ_OUTPUT_LIMIT: image exceeds the per-file model-input limit of {limit} bytes"
+                    ).into());
                 }
                 return with_media(
                     observation(
                         reference,
                         "image",
-                        json!({"width":width,"height":height,"original":true,"media_type":mime}),
+                        json!({"width":width,"height":height,"original":true,"media_type":mime,
+                        "size_bytes":source_size,"sha256":source_digest}),
                         None,
                     ),
                     vec![attach(name.into(), mime, bytes.to_vec())],
@@ -246,7 +272,8 @@ fn image_read(
                     reference,
                     "image",
                     json!({"width":image.width(),"height":image.height(),
-                "original":false,"crop":selector.crop,"media_type":"image/png"}),
+                "original":false,"crop":selector.crop,"media_type":"image/png",
+                "source_size_bytes":source_size,"source_sha256":source_digest}),
                     None,
                 ),
                 vec![attach("image-preview.png".into(), "image/png", png)],

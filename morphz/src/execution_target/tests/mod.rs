@@ -30,7 +30,7 @@ use crate::memory::{
     ExecutionTargetRegistration, ExecutionTargetStatus, ExecutionTargetStore,
 };
 use crate::secret_store::{SecretScopeKind, SecretStore, SecretValueBackend};
-use crate::tool::{Tool, ToolExecutionResult, ToolExecutionRouting, CURRENT_PRINCIPAL_ID};
+use crate::tool::{Tool, ToolExecutionRouting, CURRENT_PRINCIPAL_ID};
 use chrono::Utc;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1739,6 +1739,224 @@ fn managed_ssh_file_tool_bootstrap_does_not_depend_on_the_login_shell() {
     assert_eq!(envelope["ok"], true);
 }
 
+fn invoke_ssh_helper(request: &[u8]) -> Vec<u8> {
+    let mut child = std::process::Command::new("python3")
+        .arg("-c")
+        .arg(MANAGED_SSH_FILE_TOOL_SCRIPT)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), request).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "Managed SSH file protocol helper failed with status {:?}; stderr={}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    output.stdout
+}
+
+#[tokio::test]
+async fn managed_ssh_read_uses_native_image_views_and_pins_the_source() {
+    use super::managed_ssh_backend::{decode_file_response, file_request};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use serde_json::{json, Value};
+    if !std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|r| r.status.success())
+    {
+        return;
+    }
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = temp.path().join("no-extension");
+    let pixels = image::RgbImage::from_fn(9, 6, |x, y| image::Rgb([x as u8, y as u8, 20]));
+    pixels
+        .save_with_format(&path, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let read = |args: Value, limit: usize| {
+        let (input, request) = file_request(
+            temp.path().to_str(),
+            Some("test-node"),
+            "read",
+            &args.to_string(),
+        )
+        .unwrap();
+        decode_file_response(
+            "read",
+            request,
+            Some("test-node"),
+            Some(limit),
+            invoke_ssh_helper(&input),
+        )
+    };
+    let path_args = json!({"path":"no-extension"});
+    let metadata = read(json!({"path":"no-extension","view":"metadata"}), 8)
+        .await
+        .unwrap();
+    assert!(metadata.model_attachments.is_empty());
+    let meta: Value = serde_json::from_str(&metadata.text).unwrap();
+    let reference = &meta["ref"];
+    assert_eq!(reference["source"], "workspace:test-node");
+    assert_eq!(reference["id"], "no-extension");
+    assert!(reference["revision"]
+        .as_str()
+        .unwrap()
+        .starts_with("ssh-file:"));
+    assert_eq!(meta["content"]["size_bytes"], bytes.len());
+    assert_eq!(meta["content"]["width"], 9);
+    assert!(meta["content"]["available_views"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("image")));
+    for args in [
+        path_args.clone(),
+        json!({"path":"no-extension","view":"auto"}),
+        json!({"path":"no-extension","view":"image"}),
+        json!({"ref":reference}),
+        json!({"ref":reference,"view":"image","select":{"original":true}}),
+    ] {
+        let output = read(args, bytes.len()).await.unwrap();
+        let value: Value = serde_json::from_str(&output.text).unwrap();
+        assert_eq!(value["ref"], *reference);
+        assert_eq!(value["view"], "image");
+        assert_eq!(value["content"]["height"], 6);
+        assert_eq!(value["kind"], "resource_read");
+        assert!(value["complete"].as_bool().unwrap());
+        assert_eq!(output.model_attachments.len(), 1);
+        let attachment = &output.model_attachments[0];
+        assert_eq!(attachment.media_type, "image/png");
+        assert_eq!(STANDARD.decode(&attachment.data_base64).unwrap(), bytes);
+        assert!(!output.text.contains(&attachment.data_base64));
+    }
+    let crop = read(
+        json!({"ref":reference,"view":"image","select":{"crop":[2,1,3,4]}}),
+        4096,
+    )
+    .await
+    .unwrap();
+    let rendered = image::load_from_memory(
+        &STANDARD
+            .decode(&crop.model_attachments[0].data_base64)
+            .unwrap(),
+    )
+    .unwrap()
+    .to_rgb8();
+    assert_eq!(
+        rendered,
+        image::imageops::crop_imm(&pixels, 2, 1, 3, 4).to_image()
+    );
+    let page = read(
+        json!({"ref":reference,"view":"bytes","select":{"limit":4}}),
+        8,
+    )
+    .await
+    .unwrap();
+    let value: Value = serde_json::from_str(&page.text).unwrap();
+    assert!(page.model_attachments.is_empty());
+    assert_eq!(value["content"]["hex"], "89504e47");
+    assert_eq!(value["next"]["ref"], *reference);
+    for (args, error) in [
+        (
+            json!({"path":"no-extension","query":"hello"}),
+            "READ_INVALID_SELECTION",
+        ),
+        (
+            json!({"path":"no-extension","expected_sha256":"0".repeat(64)}),
+            "READ_VERSION_CHANGED",
+        ),
+        (
+            json!({"ref":reference,"view":"image","select":{"crop":[8,1,3,4]}}),
+            "READ_RANGE",
+        ),
+        (
+            json!({"ref":{"source":"workspace:other-node","id":"no-extension"}}),
+            "READ_FORBIDDEN",
+        ),
+        (
+            json!({"path":"no-extension","view":"image","select":{"original":true,"crop":[1,1,2,2]}}),
+            "READ_INVALID_SELECTION",
+        ),
+    ] {
+        assert!(read(args, 4096)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains(error));
+    }
+    assert!(read(path_args.clone(), 8)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("READ_OUTPUT_LIMIT"));
+    let (input, request) = file_request(
+        temp.path().to_str(),
+        Some("test-node"),
+        "read",
+        &path_args.to_string(),
+    )
+    .unwrap();
+    let mut shortened = invoke_ssh_helper(&input);
+    shortened.pop();
+    assert!(
+        decode_file_response("read", request, Some("test-node"), None, shortened)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("READ_VERSION_CHANGED")
+    );
+    std::fs::write(&path, b"\x89PNG\r\n\x1a\nincomplete").unwrap();
+    assert!(read(json!({"ref":reference}), 4096)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("READ_VERSION_CHANGED"));
+    assert!(read(path_args.clone(), 4096).await.is_err());
+
+    for (format, mime) in [
+        (image::ImageFormat::Jpeg, "image/jpeg"),
+        (image::ImageFormat::Gif, "image/gif"),
+        (image::ImageFormat::WebP, "image/webp"),
+    ] {
+        pixels.save_with_format(&path, format).unwrap();
+        let output = read(path_args.clone(), 4096).await.unwrap();
+        let attachment = &output.model_attachments[0];
+        assert_eq!(attachment.media_type, mime);
+        assert_eq!(
+            STANDARD.decode(&attachment.data_base64).unwrap(),
+            std::fs::read(&path).unwrap()
+        );
+    }
+    // A metadata request for a large image must not fetch the full image.
+    pixels
+        .save_with_format(&path, image::ImageFormat::Png)
+        .unwrap();
+    let size = crate::tool::resource_read::INPUT_BUDGET as u64 + 1;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(size)
+        .unwrap();
+    let output = read(json!({"path":"no-extension","view":"metadata"}), 8)
+        .await
+        .unwrap();
+    assert!(output.model_attachments.is_empty());
+    assert_eq!(
+        serde_json::from_str::<Value>(&output.text).unwrap()["content"]["size_bytes"],
+        size
+    );
+    assert!(read(path_args, 4096)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("READ_INPUT_LIMIT"));
+}
+
 #[test]
 fn managed_ssh_protocol_supports_core_file_tools() {
     let python = std::process::Command::new("python3")
@@ -1748,30 +1966,15 @@ fn managed_ssh_protocol_supports_core_file_tools() {
         return;
     }
     fn invoke(request: serde_json::Value) -> serde_json::Value {
-        let mut child = std::process::Command::new("python3")
-            .arg("-c")
-            .arg(MANAGED_SSH_FILE_TOOL_SCRIPT)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        std::io::Write::write_all(
-            child.stdin.as_mut().unwrap(),
-            serde_json::to_string(&request).unwrap().as_bytes(),
+        let (input, _) = super::managed_ssh_backend::file_request(
+            request["workspace_root"].as_str(),
+            request["target_id"].as_str(),
+            request["operation"].as_str().unwrap(),
+            &request["arguments"].to_string(),
         )
         .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "Managed SSH file protocol helper failed with status {:?}; stdout={}; stderr={}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-        serde_json::from_slice(&output.stdout).unwrap()
+        serde_json::from_slice(&invoke_ssh_helper(&input)).unwrap()
     }
-
     let temp = tempfile::TempDir::new().unwrap();
     let workspace = temp.path().display().to_string();
     let written = invoke(serde_json::json!({
@@ -1797,35 +2000,6 @@ fn managed_ssh_protocol_supports_core_file_tools() {
     assert_eq!(read["ok"], true);
     assert!(read["output"].as_str().unwrap().contains("sha256="));
     assert!(read["output"].as_str().unwrap().contains("generated"));
-
-    std::fs::write(
-        temp.path().join("src/pixel.png"),
-        b"\x89PNG\r\n\x1a\nmanaged-ssh-image",
-    )
-    .unwrap();
-    let image = invoke(serde_json::json!({
-        "operation": "read",
-        "workspace_root": &workspace,
-        "arguments": {"path": "src/pixel.png"}
-    }));
-    assert_eq!(image["ok"], true);
-    let image_result =
-        ToolExecutionResult::decode_transport(image["output"].as_str().unwrap().to_string());
-    assert_eq!(image_result.model_attachments.len(), 1);
-    assert_eq!(image_result.model_attachments[0].media_type, "image/png");
-    assert_eq!(image_result.model_attachments[0].name, "pixel.png");
-
-    let rejected_image = invoke(serde_json::json!({
-        "operation": "read",
-        "workspace_root": &workspace,
-        "max_model_input_attachment_bytes": 8,
-        "arguments": {"path": "src/pixel.png"}
-    }));
-    assert_eq!(rejected_image["ok"], false);
-    assert!(rejected_image["error"]
-        .as_str()
-        .unwrap()
-        .contains("per-file model input limit of 8 bytes"));
 
     let digest = read["output"]
         .as_str()
