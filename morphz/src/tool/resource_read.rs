@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-use super::{filesystem::supported_image_media_type, ToolExecutionResult};
+use super::ToolExecutionResult;
 
 pub type ReadError = Box<dyn std::error::Error + Send + Sync>;
 const MAX_ARGUMENT_BYTES: usize = 32_768;
@@ -361,11 +361,9 @@ impl ReadRequest {
 
     pub(super) fn legacy_for(&self, kind: Format) -> bool {
         self.legacy()
-            && (matches!(
-                kind,
-                Format::Text | Format::Json | Format::Image | Format::Unknown
-            ) || self.has_file_selectors()
-                && matches!(kind, Format::Csv | Format::Tsv | Format::Transcript))
+            && (matches!(kind, Format::Text | Format::Json | Format::Unknown)
+                || self.has_file_selectors()
+                    && matches!(kind, Format::Csv | Format::Tsv | Format::Transcript))
     }
 
     pub(crate) fn file(&self) -> bool {
@@ -484,6 +482,26 @@ pub(super) fn extension(name: &str) -> String {
         .and_then(|value| value.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
+}
+
+// The SSH helper receives the same signature tests as the native reader.
+// Signatures are byte ranges rather than extensions (including RIFF subtypes).
+type ImageSignature = &'static [(usize, &'static [u8])];
+pub(crate) const IMAGE_SIGNATURES: &[(&str, ImageSignature)] = &[
+    ("image/png", &[(0, b"\x89PNG\r\n\x1a\n")]),
+    ("image/jpeg", &[(0, b"\xff\xd8\xff")]),
+    ("image/gif", &[(0, b"GIF87a")]),
+    ("image/gif", &[(0, b"GIF89a")]),
+    ("image/webp", &[(0, b"RIFF"), (8, b"WEBP")]),
+];
+
+fn supported_image_media_type(bytes: &[u8]) -> Option<&'static str> {
+    IMAGE_SIGNATURES.iter().find_map(|(mime, parts)| {
+        parts
+            .iter()
+            .all(|(offset, prefix)| bytes.get(*offset..).is_some_and(|s| s.starts_with(prefix)))
+            .then_some(*mime)
+    })
 }
 
 pub(super) fn format(name: &str, bytes: &[u8], mime: Option<&str>) -> Format {
@@ -763,7 +781,7 @@ pub(crate) fn attachment_metadata(
     ))
 }
 
-pub(super) async fn run_blocking<F, T>(f: F) -> Result<T, ReadError>
+pub(crate) async fn run_blocking<F, T>(f: F) -> Result<T, ReadError>
 where
     F: FnOnce() -> Result<T, ReadError> + Send + 'static,
     T: Send + 'static,
@@ -780,8 +798,8 @@ where
 }
 
 pub(super) use local::LocalReader;
-pub(super) use media::image_dimensions;
 pub(in crate::tool) use media::ocr_available;
+pub(crate) use media::{image_read, IMAGE_HEADER_BUDGET};
 mod sources;
 #[cfg(test)]
 pub(crate) mod tests;

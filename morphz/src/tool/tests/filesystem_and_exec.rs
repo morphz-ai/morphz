@@ -392,12 +392,27 @@ async fn read_image_returns_typed_attachment_and_round_trips_edge_transport() {
         png
     );
     let metadata: serde_json::Value = serde_json::from_str(&result.text).unwrap();
-    assert_eq!(metadata["kind"], "model_visible_artifact");
-    assert_eq!(metadata["size_bytes"], png.len());
+    assert_eq!(metadata["kind"], "resource_read");
+    assert_eq!(metadata["view"], "image");
+    assert_eq!(metadata["content"]["size_bytes"], png.len());
+    assert_eq!(metadata["content"]["sha256"], sha256_hex(&png));
 
     let transport = read.execute(&arguments).await.unwrap();
     let decoded = ToolExecutionResult::decode_transport(transport);
-    assert_eq!(decoded, result);
+    assert_eq!(decoded.model_attachments, result.model_attachments);
+    let round_trip: serde_json::Value = serde_json::from_str(&decoded.text).unwrap();
+    assert_eq!(round_trip["content"], metadata["content"]);
+    assert_eq!(round_trip["ref"], metadata["ref"]);
+    for view in ["auto", "image"] {
+        let explicit = read
+            .execute_result(&serde_json::json!({"path": path, "view": view}).to_string())
+            .await
+            .unwrap();
+        assert_eq!(explicit.model_attachments, result.model_attachments);
+        let value: serde_json::Value = serde_json::from_str(&explicit.text).unwrap();
+        assert_eq!(value["content"], metadata["content"]);
+        assert_eq!(value["ref"], metadata["ref"]);
+    }
 }
 
 #[tokio::test]
@@ -430,7 +445,7 @@ async fn read_image_rejects_text_selectors_and_unknown_binary() {
 async fn read_image_uses_the_runtime_supplied_artifact_limit() {
     let tmp = TempDir::new().unwrap();
     let image = tmp.path().join("pixel.png");
-    std::fs::write(&image, b"\x89PNG\r\n\x1a\nmore-than-eight").unwrap();
+    image::RgbImage::new(1, 1).save(&image).unwrap();
     let read =
         ReadFileTool::new_with_permissions_and_limit(broker_from_config(permissive_security()), 8);
     let error = read

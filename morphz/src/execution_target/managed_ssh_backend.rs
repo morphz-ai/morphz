@@ -20,6 +20,7 @@ use crate::approval::{ApprovalAction, CapabilityDelta};
 use crate::memory::{
     EdgeExecutionStore, ExecutionJobRecord, ExecutionTargetKind, ExecutionTargetStatus,
 };
+use crate::tool::resource_read::{self, ReadRequest, ReadView, ResourceRef};
 use crate::tool::{Tool, ToolExecutionResult};
 use chrono::Utc;
 use std::collections::HashMap;
@@ -878,7 +879,6 @@ pub(super) async fn run_managed_ssh_output(
 /// as JSON, so paths and file contents never become shell syntax.
 pub(super) const MANAGED_SSH_FILE_TOOL_SCRIPT: &str = r#"
 import fnmatch
-import base64
 import datetime
 import hashlib
 import json
@@ -906,12 +906,26 @@ def path_matches(relative, pattern):
         pattern.startswith("**/") and fnmatch.fnmatch(relative, pattern[3:])
     )
 
-def structured_read(args, original, path, meta, node):
+def read_tool(args, workspace_root):
+    ref = args.get("ref")
+    node = request.get("target_id")
+    if ref:
+        if "path" in args or ref.get("source") not in ("file", "workspace:" + str(node)):
+            raise ValueError("READ_FORBIDDEN: resource does not belong to this node")
+        original = ref["id"]
+    else:
+        original = args["path"]
+    path = resolve_path(original, workspace_root)
+    if not os.path.exists(path):
+        return "System error: read failed because file path '{}' does not exist; verify the path.".format(original)
+    meta = os.stat(path)
+    if not (stat.S_ISDIR(meta.st_mode) or stat.S_ISREG(meta.st_mode)):
+        raise ValueError("READ_UNSUPPORTED_TYPE: only a regular file or directory is readable")
     def stamp(current):
         return "ssh-file:" + hashlib.sha256(repr((current.st_dev, current.st_ino,
             current.st_mtime_ns, current.st_ctime_ns, current.st_size)).encode()).hexdigest()
     revision = stamp(meta)
-    if args.get("ref", {}).get("revision") not in (None, revision):
+    if (ref or {}).get("revision") not in (None, revision):
         raise ValueError("READ_VERSION_CHANGED: remote file changed")
     ref = {"source": "workspace:" + str(node), "id": original, "revision": revision}
     view = args.get("view", "auto")
@@ -957,24 +971,47 @@ def structured_read(args, original, path, meta, node):
                 items.append({"name":item.name,"kind":"directory" if item.is_dir(follow_symlinks=False) else "file",
                     "ref":{"source":ref["source"],"id":os.path.join(original,item.name)}})
         return result("entries",{"entries":items,"order":"source_iterator"},after)
+    def read_span(offset, length):
+        with open(path, "rb") as handle:
+            if stamp(os.fstat(handle.fileno())) != revision:
+                raise ValueError("READ_VERSION_CHANGED: remote file was replaced before opening")
+            handle.seek(offset)
+            data = handle.read(length)
+            if stamp(os.fstat(handle.fileno())) != revision or stamp(os.stat(path)) != revision:
+                raise ValueError("READ_VERSION_CHANGED: remote file changed during the read")
+            return data
+
+    if view != "bytes":
+        # Only identify image sources here. The same native reader as local
+        # files and attachments selects, validates and renders the view.
+        signatures = request["image_signatures"]
+        header = read_span(0, max(offset + len(prefix) for _, parts in signatures for offset, prefix in parts))
+        if any(all(header.startswith(bytes(prefix), offset) for offset, prefix in parts)
+               for _, parts in signatures):
+            if view not in ("auto","image","metadata","ocr"):
+                raise ValueError("READ_UNSUPPORTED_VIEW: use image, metadata or bytes")
+            limit = request["image_source_limit"]
+            if view != "metadata" and meta.st_size > limit:
+                raise ValueError("READ_INPUT_LIMIT: image exceeds the bounded format reader")
+            return ({"revision":revision,"size_bytes":meta.st_size},
+                    read_span(0, min(meta.st_size, limit)))
     if view == "metadata":
         only()
         return result(view,{"kind":"file","name":os.path.basename(path),"size_bytes":meta.st_size,
             "available_views":["text","bytes","metadata"],"backend":"bare_managed_ssh"})
     if view not in ("auto","text","bytes"):
-        raise ValueError("READ_UNSUPPORTED_VIEW: this bare SSH node supports text and bytes; use a Morphz execution node for format decoders")
+        raise ValueError("READ_UNSUPPORTED_VIEW: no such view for this remote file")
+    if "path" in args and view == "auto" and not any(k in args for k in ("select","cursor","view")):
+        if meta.st_size <= 512 * 1024:
+            return selected_text(args, original, read_span(0, meta.st_size))
+        if any(args.get(k) is not None for k in ("offset","expected_sha256","start_line","end_line","query")):
+            raise ValueError("READ_INPUT_LIMIT: use a versioned byte continuation for a large remote file")
     only("byte_offset","limit")
     start = selectors.get("byte_offset",0)
     if start>meta.st_size:
         raise ValueError("READ_RANGE: byte offset outside the remote file")
     limit = min(selectors.get("limit",256 if view == "bytes" else 8000),1024 if view == "bytes" else 12000)
-    with open(path,"rb") as handle:
-        if stamp(os.fstat(handle.fileno())) != revision:
-            raise ValueError("READ_VERSION_CHANGED: remote file was replaced before opening")
-        handle.seek(start)
-        raw = handle.read(limit if view=="bytes" else 24004)
-        if stamp(os.fstat(handle.fileno())) != revision:
-            raise ValueError("READ_VERSION_CHANGED: remote file was modified during the read")
+    raw = read_span(start, limit if view=="bytes" else 24004)
     if view=="bytes":
         end = start + len(raw)
         return result(view,{"hex":raw.hex(),"start_byte":start,"end_byte":end},
@@ -993,87 +1030,10 @@ def structured_read(args, original, path, meta, node):
     return result("text",{"text":value,"start_byte":start,"end_byte":end,"size_bytes":meta.st_size},
         continuation("text",{"byte_offset":end,"limit":limit}) if end<meta.st_size else None)
 
-def read_tool(args, workspace_root):
-    ref = args.get("ref")
-    node = request.get("target_id")
-    if ref:
-        if "path" in args or ref.get("source") not in ("file", "workspace:" + str(node)):
-            raise ValueError("READ_FORBIDDEN: resource does not belong to this node")
-        original = ref["id"]
-    else:
-        original = args["path"]
-    path = resolve_path(original, workspace_root)
-    if not os.path.exists(path):
-        return "System error: read failed because file path '{}' does not exist; verify the path.".format(original)
-    meta = os.stat(path)
-    if not (stat.S_ISDIR(meta.st_mode) or stat.S_ISREG(meta.st_mode)):
-        raise ValueError("READ_UNSUPPORTED_TYPE: only a regular file or directory is readable")
-    if ref or any(key in args for key in ("view", "select", "cursor")) or stat.S_ISDIR(meta.st_mode):
-        return structured_read(args, original, path, meta, node)
-    with open(path, "rb") as handle:
-        header = handle.read(12)
-    media_type = None
-    if header.startswith(b"\x89PNG\r\n\x1a\n"):
-        media_type = "image/png"
-    elif header.startswith(b"\xff\xd8\xff"):
-        media_type = "image/jpeg"
-    elif header.startswith(b"GIF87a") or header.startswith(b"GIF89a"):
-        media_type = "image/gif"
-    elif len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
-        media_type = "image/webp"
-    if not media_type and meta.st_size > 512 * 1024:
-        if any(args.get(k) is not None for k in ("offset","expected_sha256","start_line","end_line","query")):
-            raise ValueError("READ_INPUT_LIMIT: use a versioned byte continuation for a large remote file")
-        return structured_read(args, original, path, meta, node)
-    max_attachment_bytes = request.get("max_model_input_attachment_bytes")
-    if media_type is not None and max_attachment_bytes is not None:
-        size_bytes = os.path.getsize(path)
-        if size_bytes > max_attachment_bytes:
-            raise ValueError(
-                "image '{}' is {} bytes, exceeding the current per-file model input limit of {} bytes".format(
-                    original, size_bytes, max_attachment_bytes
-                )
-            )
-    cap = min(max_attachment_bytes if max_attachment_bytes is not None else 6 * 1024 * 1024, 6 * 1024 * 1024) if media_type else 512 * 1024
-    with open(path, "rb") as handle:
-        data = handle.read(cap + 1)
-    if len(data) > cap:
-        raise ValueError("READ_INPUT_LIMIT: remote file exceeds the bounded legacy reader")
+def selected_text(args, original, data):
     digest = hashlib.sha256(data).hexdigest()
     if args.get("expected_sha256") is not None and args["expected_sha256"] != digest:
         raise ValueError("read version conflict: file changed")
-    if media_type is not None:
-        if any(args.get(name) is not None for name in (
-            "start_line", "end_line", "query", "context_lines", "max_matches"
-        )):
-            raise ValueError("image read does not accept line numbers or query; provide path only")
-        if max_attachment_bytes is not None and len(data) > max_attachment_bytes:
-            raise ValueError(
-                "image '{}' is {} bytes, exceeding the current per-file model input limit of {} bytes".format(
-                    original, len(data), max_attachment_bytes
-                )
-            )
-        name = os.path.basename(path) or "image"
-        result = {
-            "kind": "model_visible_artifact",
-            "status": "loaded",
-            "path": original,
-            "name": name,
-            "media_type": media_type,
-            "size_bytes": len(data),
-            "sha256": digest,
-        }
-        return json.dumps({
-            "_morphz_tool_result": {
-                "version": 1,
-                "text": json.dumps(result, ensure_ascii=False, separators=(",", ":")),
-                "model_attachments": [{
-                    "name": name,
-                    "media_type": media_type,
-                    "data_base64": base64.b64encode(data).decode("ascii"),
-                }],
-            }
-        }, ensure_ascii=False, separators=(",", ":"))
     text = data.decode("utf-8")
     header = "[path={}, bytes={}, sha256={}]\n".format(original, len(data), digest)
     if args.get("query") is None and args.get("start_line") is None and args.get("end_line") is None:
@@ -1495,10 +1455,43 @@ try:
         result = list_skills_tool(arguments, request.get("target_id"))
     else:
         raise ValueError("unsupported Managed SSH core tool '{}'".format(operation))
-    emit(True, output=result)
+    if isinstance(result, tuple):
+        # One JSON header followed by binary source bytes on the same SSH
+        # stream. Keep binary data out of tool text and diagnostics.
+        descriptor, payload = result
+        emit(True, output=descriptor)
+        sys.stdout.flush()
+        sys.stdout.buffer.write(payload)
+    else:
+        emit(True, output=result)
 except Exception as error:
     emit(False, error="{}: {}".format(type(error).__name__, error))
 "#;
+
+pub(super) fn file_request(
+    workspace_root: Option<&str>,
+    target_id: Option<&str>,
+    operation: &str,
+    arguments: &str,
+) -> Result<(Vec<u8>, Option<ReadRequest>), TargetExecutionError> {
+    let read = (operation == "read")
+        .then(|| ReadRequest::parse(arguments))
+        .transpose()?;
+    let image_source_limit = match read.as_ref().map(|r| r.view) {
+        Some(ReadView::Metadata) => resource_read::IMAGE_HEADER_BUDGET,
+        _ => resource_read::INPUT_BUDGET,
+    };
+    let arguments: serde_json::Value = serde_json::from_str(arguments)?;
+    let request = serde_json::to_vec(&serde_json::json!({
+        "operation": operation,
+        "arguments": arguments,
+        "workspace_root": workspace_root,
+        "target_id": target_id,
+        "image_source_limit": image_source_limit,
+        "image_signatures": read.as_ref().map(|_| resource_read::IMAGE_SIGNATURES),
+    }))?;
+    Ok((request, read))
+}
 
 pub(super) async fn execute_managed_ssh_file_tool(
     endpoint: &ManagedSshEndpoint,
@@ -1509,14 +1502,7 @@ pub(super) async fn execute_managed_ssh_file_tool(
     arguments: &str,
     max_model_input_attachment_bytes: Option<usize>,
 ) -> Result<Box<ToolExecutionResult>, TargetExecutionError> {
-    let arguments: serde_json::Value = serde_json::from_str(arguments)?;
-    let request = serde_json::to_vec(&serde_json::json!({
-        "operation": operation,
-        "arguments": arguments,
-        "workspace_root": workspace_root,
-        "target_id": target_id,
-        "max_model_input_attachment_bytes": max_model_input_attachment_bytes,
-    }))?;
+    let (request, read) = file_request(workspace_root, target_id, operation, arguments)?;
     let command = managed_ssh_file_tool_command();
     let output =
         run_managed_ssh_output_with_input(endpoint, authentication, &command, &request).await?;
@@ -1528,32 +1514,96 @@ pub(super) async fn execute_managed_ssh_file_tool(
         )
         .into());
     }
-    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|error| {
-        format!(
-            "Managed SSH tool '{}' returned an invalid protocol envelope: {error}; stdout={}; stderr={}",
-            operation,
-            String::from_utf8_lossy(&output.stdout).trim(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )
-    })?;
-    if envelope.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
-        return Ok(ToolExecutionResult::decode_transport(
-            envelope
-                .get("output")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-        ));
-    }
-    Err(format!(
-        "Managed SSH tool '{}' was rejected by the remote: {}",
+    decode_file_response(
         operation,
-        envelope
-            .get("error")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("unknown error")
+        read,
+        target_id,
+        max_model_input_attachment_bytes,
+        output.stdout,
     )
-    .into())
+    .await
+}
+
+#[derive(serde::Deserialize)]
+struct FileResponse {
+    ok: bool,
+    output: Option<FileOutput>,
+    error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum FileOutput {
+    Text(String),
+    Image { revision: String, size_bytes: u64 },
+}
+
+pub(super) async fn decode_file_response(
+    operation: &str,
+    read: Option<ReadRequest>,
+    target_id: Option<&str>,
+    max_attachment: Option<usize>,
+    stdout: Vec<u8>,
+) -> Result<Box<ToolExecutionResult>, TargetExecutionError> {
+    let header_len = stdout
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(stdout.len());
+    let response: FileResponse = serde_json::from_slice(&stdout[..header_len])
+        .map_err(|e| format!("Managed SSH tool '{operation}' returned an invalid response: {e}"))?;
+    if !response.ok {
+        return Err(format!(
+            "Managed SSH tool '{operation}' was rejected by the remote: {}",
+            response.error.as_deref().unwrap_or("unknown error")
+        )
+        .into());
+    }
+    let start = (header_len + 1).min(stdout.len());
+    let (revision, size) = match response.output {
+        Some(FileOutput::Text(text)) if start == stdout.len() => {
+            return Ok(ToolExecutionResult::text(text));
+        }
+        Some(FileOutput::Image {
+            revision,
+            size_bytes,
+        }) if operation == "read" => (revision, size_bytes),
+        _ => return Err("Invalid Managed SSH response payload".into()),
+    };
+    let request = read.ok_or("Missing Managed SSH read request")?;
+    let node = target_id.ok_or("Missing Managed SSH read target")?;
+    let source = request.reference();
+    let workspace = format!("workspace:{node}");
+    if source.source != "file" && source.source != workspace {
+        return Err("READ_FORBIDDEN: resource does not belong to this node".into());
+    }
+    if !revision
+        .strip_prefix("ssh-file:")
+        .is_some_and(|s| s.len() == 64 && s.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err("READ_INVALID: invalid Managed SSH file revision".into());
+    }
+    source.check_revision(&revision)?;
+    let reference = ResourceRef::new(workspace, source.id).pinned(revision);
+    let expected = match request.view {
+        ReadView::Metadata => size.min(resource_read::IMAGE_HEADER_BUDGET as u64),
+        ReadView::Auto | ReadView::Image | ReadView::Ocr => size,
+        _ => return Err("READ_UNSUPPORTED_VIEW: unexpected image payload".into()),
+    };
+    if expected > resource_read::INPUT_BUDGET as u64 || (stdout.len() - start) as u64 != expected {
+        return Err("READ_VERSION_CHANGED: invalid Managed SSH image length".into());
+    }
+    resource_read::run_blocking(move || {
+        let name = reference.id.rsplit('/').next().unwrap_or("image");
+        resource_read::image_read(
+            &reference,
+            name,
+            &stdout[start..],
+            size,
+            &request,
+            max_attachment.unwrap_or(usize::MAX),
+        )
+    })
+    .await
 }
 
 pub(super) fn managed_ssh_file_tool_command() -> String {
@@ -1583,7 +1633,33 @@ pub(super) async fn run_managed_ssh_output_with_input(
     stdin.write_all(input).await?;
     stdin.shutdown().await?;
     drop(stdin);
-    Ok(child.wait_with_output().await?)
+    // A remote peer cannot enlarge the native reader budget through a
+    // misleading descriptor or a stream with no terminating newline.
+    async fn bounded_output(
+        pipe: impl tokio::io::AsyncRead + Unpin,
+        limit: usize,
+    ) -> std::io::Result<Vec<u8>> {
+        let mut data = Vec::new();
+        pipe.take(limit as u64 + 1).read_to_end(&mut data).await?;
+        if data.len() > limit {
+            return Err(std::io::Error::other(
+                "Managed SSH response exceeded its budget",
+            ));
+        }
+        Ok(data)
+    }
+    let stdout = child.stdout.take().ok_or("Missing Managed SSH stdout")?;
+    let stderr = child.stderr.take().ok_or("Missing Managed SSH stderr")?;
+    let (stdout, stderr, status) = tokio::try_join!(
+        bounded_output(stdout, resource_read::INPUT_BUDGET + 64 * 1024),
+        bounded_output(stderr, 64 * 1024),
+        child.wait()
+    )?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 pub(super) struct RemoteTransferStagingGuard {

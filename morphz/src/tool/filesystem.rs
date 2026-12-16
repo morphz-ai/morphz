@@ -733,15 +733,9 @@ pub(crate) async fn format_read_bytes_result(
     use super::resource_read;
     let format = resource_read::format(display_name, &data[..data.len().min(512)], None);
     if args.request.legacy_for(format) && !decoders.has(display_name, format) {
-        return legacy_bytes_result(
-            &args.request,
-            display_name,
-            data,
-            max_model_input_attachment_bytes,
-            runtime_attachment_hint,
-        );
+        return legacy_text_result(&args.request, display_name, data, runtime_attachment_hint);
     }
-    if args.request.has_file_selectors() {
+    if format != resource_read::Format::Image && args.request.has_file_selectors() {
         return Err("READ_INVALID: use file selectors only with a legacy path read".into());
     }
     let request = args.request.clone();
@@ -761,11 +755,10 @@ pub(crate) async fn format_read_bytes_result(
     .await
 }
 
-pub(super) fn legacy_bytes_result(
+pub(super) fn legacy_text_result(
     request: &super::resource_read::ReadRequest,
     display_name: &str,
     data: Vec<u8>,
-    max_model_input_attachment_bytes: usize,
     runtime_attachment_hint: Option<&str>,
 ) -> Result<Box<ToolExecutionResult>, Box<dyn std::error::Error + Send + Sync>> {
     let args = &ReadFileArgs::from(request.clone());
@@ -778,54 +771,6 @@ pub(super) fn legacy_bytes_result(
             .into());
         }
     }
-    if let Some(media_type) = supported_image_media_type(&data) {
-        if args.offset.is_some()
-            || args.limit.is_some()
-            || args.start_line.is_some()
-            || args.end_line.is_some()
-            || args.query.is_some()
-            || args.context_lines.is_some()
-            || args.max_matches.is_some()
-        {
-            return Err("Image reads cannot use offset, limit, start_line, end_line, query, context_lines, or max_matches; pass only path (and optionally expected_sha256)".into());
-        }
-        if data.len() > max_model_input_attachment_bytes {
-            return Err(format!(
-                "Image '{}' is {} bytes, exceeding the current per-file model-input limit of {} bytes",
-                args.path,
-                data.len(),
-                max_model_input_attachment_bytes,
-            )
-            .into());
-        }
-        let name = if display_name.is_empty() {
-            "image".to_string()
-        } else {
-            display_name.to_string()
-        };
-        let (width, height) = super::resource_read::image_dimensions(&data)?;
-        let text = serde_json::json!({
-            "kind": "model_visible_artifact",
-            "status": "loaded",
-            "path": args.path,
-            "name": name.clone(),
-            "media_type": media_type,
-            "size_bytes": data.len(),
-            "sha256": sha256,
-            "width": width,
-            "height": height,
-        })
-        .to_string();
-        return Ok(ToolExecutionResult::with_attachments(
-            text,
-            vec![ModelAttachment {
-                name,
-                media_type: media_type.to_string(),
-                data_base64: base64::engine::general_purpose::STANDARD.encode(data),
-            }],
-        ));
-    }
-
     let content = String::from_utf8(data).map_err(|_| {
         if let Some(uri) = runtime_attachment_hint {
             format!(
@@ -854,20 +799,6 @@ pub(super) fn legacy_bytes_result(
         header,
         read_text_page(&selected, args)?
     )))
-}
-
-pub(in crate::tool) fn supported_image_media_type(data: &[u8]) -> Option<&'static str> {
-    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if data.starts_with(b"\xff\xd8\xff") {
-        Some("image/jpeg")
-    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
-    }
 }
 
 pub(in crate::tool) fn select_file_lines(
