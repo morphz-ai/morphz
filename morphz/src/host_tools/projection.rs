@@ -64,6 +64,16 @@ struct Recipe {
     omit_properties: Vec<String>,
     exclude_enum_values: BTreeMap<String, Vec<String>>,
     discovery: Discovery,
+    // Optional instruction and parameter summaries belong only to the model
+    // view. Full definitions remain the source of truth for jobs and Yao.
+    compact: Option<CompactView>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompactView {
+    description: String,
+    objects: BTreeMap<String, String>,
 }
 
 fn specified_models<'de, D: serde::Deserializer<'de>>(
@@ -135,6 +145,7 @@ impl Recipe {
         }
         let required = root["required"]
             .as_array()
+            .cloned()
             .ok_or("missing required discriminator")?;
         let (selector, hidden) = self.exclude_enum_values.into_iter().next().unwrap();
         if !required.iter().any(|k| k == &selector)
@@ -167,6 +178,53 @@ impl Recipe {
             }) {
                 return Err("missing discovery operation");
             }
+        }
+        if let Some(compact) = self.compact {
+            // These are still directly callable objects. The same tool must
+            // offer a typed read-only query for every deferred input shape.
+            let details = variants
+                .iter()
+                .find(|v| v["properties"]["action"]["const"] == "schema")
+                .ok_or("missing parameter discovery")?;
+            let names = details["properties"]["field"]["enum"]
+                .as_array()
+                .ok_or("missing parameter discovery fields")?;
+            if compact.description.trim().is_empty()
+                || compact.objects.is_empty()
+                || names.len() != compact.objects.len()
+                || !details["required"].as_array().is_some_and(|fields| {
+                    ["action", "field"]
+                        .iter()
+                        .all(|k| fields.iter().any(|v| v == *k))
+                })
+                || compact
+                    .objects
+                    .keys()
+                    .any(|name| !names.iter().any(|n| n == name))
+            {
+                return Err("incomplete parameter discovery");
+            }
+            for (field, hint) in compact.objects {
+                if field == discovery
+                    || field == selector
+                    || hint.trim().is_empty()
+                    || required.iter().any(|k| k == &field)
+                {
+                    return Err("cannot defer required or routing fields");
+                }
+                let shape = properties
+                    .get_mut(&field)
+                    .ok_or("unknown deferred property")?;
+                if shape["type"] != "object"
+                    && !shape["oneOf"].as_array().is_some_and(|branches| {
+                        !branches.is_empty() && branches.iter().all(|b| b["type"] == "object")
+                    })
+                {
+                    return Err("deferred property must be an object");
+                }
+                *shape = json!({"type":"object","description":hint,"additionalProperties":true});
+            }
+            view.description = compact.description;
         }
         let actions = properties
             .get_mut(&selector)
@@ -364,6 +422,83 @@ mod tests {
             assert!(
                 serde_json::from_value::<HostDefinition>(data).is_err(),
                 "{pointer}"
+            );
+        }
+    }
+    fn with_compact_help() -> Value {
+        let mut data = manifest();
+        let root = &mut data["parameters"]["properties"];
+        root["keep"] = json!({"type":"object","properties":{"secretary":{"type":"string"}}});
+        root["operations"]["oneOf"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "type":"object","required":["action","field"],"additionalProperties":false,
+                "properties":{"action":{"const":"schema"},"field":{"type":"string","enum":["keep"]}}
+            }));
+        data["model_projection"]["compact"] =
+            json!({"description":"concise","objects":{"keep":"see schema"}});
+        data
+    }
+
+    #[test]
+    fn compact_objects_preserve_direct_actions_without_weakening_the_executed_definition() {
+        let data = with_compact_help();
+        let orig: ToolDefinition = serde_json::from_value(data.clone()).unwrap();
+        let host: HostDefinition = serde_json::from_value(data).unwrap();
+        let model = host
+            .for_models(&[ProjectionModel {
+                protocol: crate::config::ModelProtocol::OpenaiResponses,
+                model: "tested".into(),
+            }])
+            .unwrap();
+        assert_eq!(model.description, "concise");
+        assert_eq!(
+            model.parameters["properties"]["keep"]["description"],
+            "see schema"
+        );
+        assert_eq!(
+            model.parameters["properties"]["action"]["enum"],
+            json!(["operations", "keep"])
+        );
+        assert_eq!(
+            model.parameters["properties"]["operations"],
+            orig.parameters["properties"]["operations"]
+        );
+        assert_eq!(host.full.parameters, orig.parameters);
+        assert_eq!(host.full.description, orig.description);
+        assert!(model.parameters["properties"]["keep"]
+            .get("properties")
+            .is_none());
+        assert_eq!(model.parameters["additionalProperties"], false);
+    }
+
+    #[test]
+    fn compact_discovery_must_be_total_and_cannot_hide_required_fields() {
+        for (path, value) in [
+            ("/model_projection/compact/description", json!("  ")),
+            ("/model_projection/compact/objects", json!({})),
+            ("/model_projection/compact/objects/keep", json!("")),
+            ("/parameters/required", json!(["action", "keep"])),
+            ("/parameters/properties/keep", json!({"type":"array"})),
+            (
+                "/parameters/properties/operations/oneOf/3/properties/field/enum",
+                json!(["wrong"]),
+            ),
+            (
+                "/parameters/properties/operations/oneOf/3/required",
+                json!(["action"]),
+            ),
+            (
+                "/parameters/properties/operations/oneOf/3/properties/action/const",
+                json!("execute"),
+            ),
+        ] {
+            let mut data = with_compact_help();
+            *data.pointer_mut(path).unwrap() = value;
+            assert!(
+                serde_json::from_value::<HostDefinition>(data).is_err(),
+                "{path}"
             );
         }
     }

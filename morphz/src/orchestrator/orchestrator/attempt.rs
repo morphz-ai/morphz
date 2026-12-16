@@ -4821,7 +4821,7 @@ fn discovery_only(arguments: &str) -> bool {
         value["action"] == "operations"
             && matches!(
                 value["operations"]["action"].as_str(),
-                Some("list" | "describe")
+                Some("list" | "describe" | "schema")
             )
     })
 }
@@ -4938,6 +4938,9 @@ mod posture_tests {
         ));
         assert!(discovery_only(
             r#"{"action":"operations","operations":{"action":"describe"}}"#
+        ));
+        assert!(discovery_only(
+            r#"{"action":"operations","operations":{"action":"schema","field":"script"}}"#
         ));
         assert!(!discovery_only(
             r#"{"action":"operations","operations":{"action":"invoke"}}"#
