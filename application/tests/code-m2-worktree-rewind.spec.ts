@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   applicationFailure,
   invokeApplication,
@@ -61,8 +61,24 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
   const rootTmp = realpathSync(mkdtempSync(join(tmpdir(), "morphz-code-m2-e2e-")));
   const worktreesBase = join(rootTmp, "worktrees-home");
   const repoDir = join(rootTmp, "m2-repo");
+  const apiDir = join(rootTmp, "svc-api");
+  const webDir = join(rootTmp, "svc-web");
+  const refDir1 = join(rootTmp, "ref-one");
+  const refDir2 = join(rootTmp, "ref-two");
   mkdirSync(join(repoDir, "src"), { recursive: true });
   mkdirSync(join(repoDir, "dist"), { recursive: true });
+  mkdirSync(apiDir, { recursive: true });
+  mkdirSync(webDir, { recursive: true });
+  mkdirSync(refDir1, { recursive: true });
+  mkdirSync(refDir2, { recursive: true });
+  writeFileSync(join(apiDir, "package.json"), '{"name":"svc-api"}\n');
+  writeFileSync(join(webDir, "package.json"), '{"name":"svc-web"}\n');
+  writeFileSync(join(refDir1, "README.md"), "# Ref One\n");
+  writeFileSync(join(refDir2, "README.md"), "# Ref Two\n");
+
+  const pendingPickSelections = new Map<string, Map<string, string>>();
+  const pickQueue: string[][] = [[apiDir, webDir], [refDir1]];
+  const chooseQueue: string[][] = [[refDir2]];
 
   const prevWorktreesDir = process.env.MORPHZ_WORKTREES_DIR;
   process.env.MORPHZ_WORKTREES_DIR = worktreesBase;
@@ -348,18 +364,97 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     return buildDynamicMsg(activeProj, activeConv);
   });
 
+  await page.exposeBinding("__codeM2PickDirectories", () => {
+    const paths = pickQueue.shift();
+    if (!paths || paths.length === 0) return null;
+    const selectionId = randomUUID();
+    const itemMap = new Map<string, string>();
+    const items = paths.map((p) => {
+      const id = randomUUID();
+      itemMap.set(id, p);
+      return { id, name: basename(p) || p, path: p };
+    });
+    pendingPickSelections.set(selectionId, itemMap);
+    return { selectionId, items };
+  });
+
+  await page.exposeBinding(
+    "__codeM2CommitSelection",
+    (
+      _src,
+      selections: { selectionId: string; itemIds: string[] }[],
+      projectId: string,
+      conversationId?: string | null,
+    ) => {
+      const resolved: string[] = [];
+      for (const batch of selections) {
+        const map = pendingPickSelections.get(batch.selectionId);
+        if (!map) continue;
+        for (const id of batch.itemIds) {
+          const p = map.get(id);
+          if (p) resolved.push(p);
+        }
+        pendingPickSelections.delete(batch.selectionId);
+      }
+      if (resolved.length === 0) return [];
+      return messageHost.localFiles!.selectDirectories(
+        resolved,
+        projectId,
+        conversationId ?? undefined,
+        localAccess,
+      );
+    },
+  );
+
+  await page.exposeBinding("__codeM2DiscardSelection", (_src, ids: string[]) => {
+    for (const id of ids) pendingPickSelections.delete(id);
+  });
+
+  await page.exposeBinding(
+    "__codeM2ChooseDirectories",
+    (_src, projectId: string, conversationId?: string | null) => {
+      const paths = chooseQueue.shift();
+      if (!paths || paths.length === 0) return null;
+      return messageHost.localFiles!.selectDirectories(
+        paths,
+        projectId,
+        conversationId ?? undefined,
+        localAccess,
+      );
+    },
+  );
+
   await page.addInitScript(() => {
     const streamListeners = new Set<(event: unknown) => void>();
     const activePlatformIds = new Set<string>();
     const bridge = window as unknown as {
       __codeM2HostInvoke: (req: ApplicationInvocation) => Promise<ApplicationReply>;
       __codeM2InitialMessage: () => Promise<LiveMessage>;
+      __codeM2PickDirectories: () => Promise<unknown>;
+      __codeM2CommitSelection: (
+        selections: { selectionId: string; itemIds: string[] }[],
+        projectId: string,
+        conversationId?: string | null,
+      ) => Promise<unknown[]>;
+      __codeM2DiscardSelection: (ids: string[]) => Promise<void>;
+      __codeM2ChooseDirectories: (
+        projectId: string,
+        conversationId?: string | null,
+      ) => Promise<unknown[] | null>;
     };
     Object.defineProperty(window, "morphzDesktop", {
       configurable: true,
       value: {
         directories: {
-          choose: async () => [],
+          pick: () => bridge.__codeM2PickDirectories(),
+          commitSelection: (
+            selections: { selectionId: string; itemIds: string[] }[],
+            projectId: string,
+            conversationId?: string | null,
+          ) => bridge.__codeM2CommitSelection(selections, projectId, conversationId),
+          discardSelection: (ids: string[]) => bridge.__codeM2DiscardSelection(ids),
+          choose: (projectId: string, conversationId?: string | null) =>
+            bridge.__codeM2ChooseDirectories(projectId, conversationId),
         },
         application: {
           invoke: (req: ApplicationInvocation) => bridge.__codeM2HostInvoke(req),
@@ -554,7 +649,7 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     });
     // Trigger workspace refresh and open Rewind on cp-m2-1 -> conflict dialog must block in-place & show 从此步分叉
     await inspector.getByRole("button", { name: "刷新工作区状态" }).click();
-    await codeSidebar.getByRole("button", { name: "M2 Code Project" }).click();
+    await codeSidebar.getByRole("button", { name: /^M2 Code Project\b/ }).click();
     await page.waitForTimeout(200);
     await cpBar.getByRole("button", { name: "回滚到此步前" }).click();
     const conflictDialog = page.getByRole("dialog", { name: /从此步分叉/ });
@@ -567,6 +662,56 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
       "export const count = 2;\n",
     );
     await expect(codeSidebar.getByText(/fork-in-m2-1/)).toBeVisible();
+
+    // 5b. Unified 「+ 添加项目」: create multi-directory project + add existing project + append dir
+    await codeSidebar.getByRole("button", { name: "添加项目", exact: true }).click();
+    const addProjectDialog = page.getByRole("dialog", { name: "添加项目到 Code" });
+    await expect(addProjectDialog).toBeVisible();
+    await expect(
+      addProjectDialog.getByRole("checkbox", { name: /使用独立上下文/ }),
+    ).toBeChecked();
+    await addProjectDialog.getByRole("button", { name: "选择目录…" }).click();
+    const pickedList = addProjectDialog.getByRole("list", { name: "已选工作目录" });
+    await expect(pickedList.getByText("svc-api", { exact: true })).toBeVisible();
+    await expect(pickedList.getByText("svc-web", { exact: true })).toBeVisible();
+    const nameInput = addProjectDialog.getByPlaceholder("输入项目名称，或先选择目录自动填充");
+    await expect(nameInput).toHaveValue("svc-api");
+    await nameInput.fill("Multi Dir Workspace");
+    await page.screenshot({
+      path: join(ARTIFACT_SCREENSHOTS_DIR, "code-m2-add-project-dialog.png"),
+    });
+    await addProjectDialog.getByRole("button", { name: "创建并打开" }).click();
+    await expect(addProjectDialog).toHaveCount(0);
+    await expect(
+      codeSidebar.getByRole("button", { name: "Multi Dir Workspace 独立" }),
+    ).toBeVisible();
+    await expect(codeSidebar.getByRole("button", { name: "svc-api" })).toBeVisible();
+    await expect(codeSidebar.getByRole("button", { name: "svc-web" })).toBeVisible();
+    await codeSidebar.getByRole("button", { name: "svc-web" }).click();
+
+    // Bind an existing project ("Existing Reference Project") to Code + append 2nd directory
+    await codeSidebar.getByRole("button", { name: "添加项目", exact: true }).click();
+    await expect(addProjectDialog).toBeVisible();
+    await addProjectDialog.getByRole("button", { name: "已有项目" }).click();
+    const existingSelect = addProjectDialog.getByLabel("选择已有项目");
+    await existingSelect.selectOption("proj-existing-m2");
+    await expect(existingSelect).toHaveValue("proj-existing-m2");
+    await addProjectDialog.getByRole("button", { name: "选择目录…" }).click();
+    await expect(
+      addProjectDialog
+        .getByRole("list", { name: "已选工作目录" })
+        .getByText("ref-one", { exact: true }),
+    ).toBeVisible();
+    await addProjectDialog.getByRole("button", { name: "添加到 Code" }).click();
+    await expect(addProjectDialog).toHaveCount(0);
+    await expect(
+      codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" }),
+    ).toBeVisible();
+    await codeSidebar
+      .getByRole("button", { name: "为 Existing Reference Project 添加目录" })
+      .click();
+    await expect(codeSidebar.getByRole("button", { name: "ref-one" })).toBeVisible();
+    await expect(codeSidebar.getByRole("button", { name: "ref-two" })).toBeVisible();
     await page.waitForTimeout(400);
 
     // 6. Healthy idle zero polling & Hidden Code zero I/O

@@ -162,8 +162,8 @@ export function sidebarCapabilityForKey(
       expandable: true,
       maxDepth: 2,
       primaryAction: {
-        id: "choose-code-directory",
-        label: "打开目录",
+        id: "add-code-project",
+        label: "添加项目",
         icon: "plus",
       },
     };

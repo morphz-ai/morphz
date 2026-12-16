@@ -125,16 +125,16 @@ export function CodeRewindDialog({
       aria-label={modeTitle(mode)}
     >
       <DialogHeader>
-        <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
           <DialogTitle>{modeTitle(mode)}</DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="code-dialog-description">
             目标轮次：{turnTitle || checkpoint.inputId}
           </DialogDescription>
         </div>
         <DialogClose onClick={onClose} disabled={submitting} />
       </DialogHeader>
 
-      <DialogBody className="flex flex-col gap-3">
+      <DialogBody className="flex flex-col gap-3 overflow-x-hidden">
         <div className="code-rewind-summary-bar">
           {checkpoint.isGitRepo ? (
             <>

@@ -24,9 +24,10 @@ const {
   ClipboardItem,
   safeStorage,
 } = require("electron");
-const { dirname, join, isAbsolute, resolve } = require("node:path");
+const { basename, dirname, join, isAbsolute, resolve } = require("node:path");
 const { tmpdir } = require("node:os");
-const { existsSync, lstatSync, writeFileSync } = require("node:fs");
+const { existsSync, lstatSync, realpathSync, writeFileSync } = require("node:fs");
+const { randomUUID } = require("node:crypto");
 const {
   trustedMainURL,
   webPreferences,
@@ -1546,6 +1547,154 @@ else {
           throw new Error("只能打开不含登录凭据的 HTTP 或 HTTPS 链接。");
         await shell.openExternal(parsed.href);
       });
+      const pendingDirectorySelections = new Map();
+      const SELECTION_TTL_MS = 10 * 60 * 1000;
+      const prunePendingSelections = () => {
+        const now = Date.now();
+        for (const [key, entry] of pendingDirectorySelections) {
+          if (entry.expiresAt <= now) {
+            pendingDirectorySelections.delete(key);
+          }
+        }
+        while (pendingDirectorySelections.size >= 32) {
+          const oldest = pendingDirectorySelections.keys().next().value;
+          if (!oldest) break;
+          pendingDirectorySelections.delete(oldest);
+        }
+      };
+
+      ipcMain.handle("directories:pick", async (event) => {
+        requireMain(event);
+        if (connection?.mode !== "local" || !host) {
+          throw new Error("仅本机桌面端支持选择目录。");
+        }
+        const before = await application.call("platform.bootstrap");
+        const result = await dialog.showOpenDialog(window, {
+          title: "选择代码目录",
+          buttonLabel: "选择目录",
+          message: "选择一个或多个本机目录加入项目工作区。",
+          properties: ["openDirectory", "multiSelections"],
+        });
+        requireMain(event);
+        if (result.canceled || !result.filePaths[0]) return null;
+        const current = await application.call("platform.bootstrap");
+        if (
+          current.csrfToken !== before.csrfToken ||
+          current.principalId !== before.principalId
+        ) {
+          throw new Error("身份已切换，请重新选择目录。");
+        }
+        prunePendingSelections();
+        const itemMap = new Map();
+        const items = [];
+        const seen = new Set();
+        for (const rawPath of result.filePaths.slice(0, 32)) {
+          if (typeof rawPath !== "string" || !isAbsolute(rawPath)) continue;
+          try {
+            const rawStat = lstatSync(rawPath);
+            if (rawStat.isSymbolicLink() || !rawStat.isDirectory()) continue;
+            const realPath = realpathSync(rawPath);
+            if (seen.has(realPath)) continue;
+            seen.add(realPath);
+            const itemId = randomUUID();
+            itemMap.set(itemId, realPath);
+            items.push({
+              id: itemId,
+              name: basename(realPath) || realPath,
+              path: realPath,
+            });
+          } catch {
+            // Skip unreadable directory entries
+          }
+        }
+        if (items.length === 0) return null;
+        const selectionId = randomUUID();
+        pendingDirectorySelections.set(selectionId, {
+          principalId: current.principalId,
+          items: itemMap,
+          expiresAt: Date.now() + SELECTION_TTL_MS,
+        });
+        return { selectionId, items };
+      });
+
+      ipcMain.handle(
+        "directories:commitSelection",
+        async (event, selections, projectId, conversationId) => {
+          requireMain(event);
+          if (
+            connection?.mode !== "local" ||
+            !host ||
+            typeof projectId !== "string" ||
+            !/^[a-zA-Z0-9_-]{1,100}$/.test(projectId) ||
+            (conversationId !== null &&
+              conversationId !== undefined &&
+              (typeof conversationId !== "string" ||
+                !/^[a-zA-Z0-9_-]{1,100}$/.test(conversationId)))
+          ) {
+            throw new Error("目录授权范围无效。");
+          }
+          if (!Array.isArray(selections)) {
+            throw new Error("目录选择参数无效。");
+          }
+          const current = await application.call("platform.bootstrap");
+          const now = Date.now();
+          const resolvedPaths = [];
+          const seen = new Set();
+          const consumedIds = [];
+          for (const batch of selections.slice(0, 16)) {
+            if (!batch || typeof batch.selectionId !== "string") continue;
+            const entry = pendingDirectorySelections.get(batch.selectionId);
+            if (!entry || entry.expiresAt <= now) {
+              pendingDirectorySelections.delete(batch.selectionId);
+              throw new Error("目录选择已过期，请重新选择目录。");
+            }
+            if (entry.principalId !== current.principalId) {
+              throw new Error("身份已切换，请重新选择目录。");
+            }
+            consumedIds.push(batch.selectionId);
+            const ids = Array.isArray(batch.itemIds) ? batch.itemIds.slice(0, 32) : [];
+            for (const itemId of ids) {
+              if (typeof itemId !== "string") continue;
+              const targetPath = entry.items.get(itemId);
+              if (!targetPath || seen.has(targetPath)) continue;
+              seen.add(targetPath);
+              resolvedPaths.push(targetPath);
+              if (resolvedPaths.length >= 32) break;
+            }
+            if (resolvedPaths.length >= 32) break;
+          }
+          if (resolvedPaths.length === 0) {
+            for (const id of consumedIds) pendingDirectorySelections.delete(id);
+            return [];
+          }
+          const scopeParams = conversationId
+            ? { projectId, conversationId }
+            : { projectId };
+          await application.call("directories.scope", scopeParams, {
+            identityGeneration: current.csrfToken,
+          });
+          const granted = host.localFiles.selectDirectories(
+            resolvedPaths,
+            projectId,
+            conversationId ?? undefined,
+            {
+              principalId: current.principalId,
+              actantId: current.actantId,
+            },
+          );
+          for (const id of consumedIds) pendingDirectorySelections.delete(id);
+          return granted;
+        },
+      );
+
+      ipcMain.handle("directories:discardSelection", (event, selectionIds) => {
+        requireMain(event);
+        if (!Array.isArray(selectionIds)) return;
+        for (const id of selectionIds.slice(0, 32)) {
+          if (typeof id === "string") pendingDirectorySelections.delete(id);
+        }
+      });
+
       ipcMain.handle(
         "directories:choose",
         async (event, projectId, conversationId) => {

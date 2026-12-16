@@ -57,9 +57,30 @@ export type CodeWorkspaceController = {
   capability: WorkspaceCodeCapability;
   invalidationBus: AppInvalidationBus;
   privateStore: AppPrivateStore;
+  isProjectWorkspace: boolean;
   supported: boolean;
   canChooseDirectory: boolean;
   choosingDirectory: boolean;
+  addProjectDialogOpen: boolean;
+  addProjectDialogTab: "create" | "existing";
+  openAddProjectDialog: (tab?: "create" | "existing") => void;
+  closeAddProjectDialog: () => void;
+  addProjectDirectory: (targetProjectId: string) => Promise<DirectoryGrant[]>;
+  addProjectToCode: (
+    params:
+      | {
+          mode: "create";
+          title: string;
+          contextMode: "isolated" | "shared";
+          selections?: { selectionId: string; itemIds: string[] }[];
+        }
+      | {
+          mode: "existing";
+          projectId: string;
+          projectTitle: string;
+          selections?: { selectionId: string; itemIds: string[] }[];
+        },
+  ) => Promise<{ projectId: string; grantId: string | null }>;
   grants: DirectoryGrant[];
   workspaces: CodeWorkspaceEntry[];
   workspacesLoading: boolean;
@@ -171,6 +192,7 @@ export function useCodeWorkspaceController(options: {
   client: WorkspaceClient;
   projectId: string;
   conversationId?: string;
+  isProjectWorkspace?: boolean;
   messages: readonly LiveMessage[];
   knownGrants?: readonly DirectoryGrant[];
   canAuthorizeDirectories: boolean;
@@ -191,6 +213,7 @@ export function useCodeWorkspaceController(options: {
     client,
     projectId,
     conversationId,
+    isProjectWorkspace = false,
     messages,
     knownGrants,
     canAuthorizeDirectories,
@@ -203,6 +226,21 @@ export function useCodeWorkspaceController(options: {
     onSwitchWorkspace,
     onDirectoriesChanged,
   } = options;
+
+  const [addProjectDialogOpen, setAddProjectDialogOpen] = useState(false);
+  const [addProjectDialogTab, setAddProjectDialogTab] = useState<
+    "create" | "existing"
+  >("create");
+  const openAddProjectDialog = useCallback(
+    (tab: "create" | "existing" = "create") => {
+      setAddProjectDialogTab(tab);
+      setAddProjectDialogOpen(true);
+    },
+    [],
+  );
+  const closeAddProjectDialog = useCallback(() => {
+    setAddProjectDialogOpen(false);
+  }, []);
 
   const boot = client.boot;
   const supported = Boolean(boot?.capabilities.localFiles);
@@ -657,47 +695,184 @@ export function useCodeWorkspaceController(options: {
     return touched;
   }, [messages, focusedThreadId, selectedGrant?.path]);
 
+  const addProjectDirectory = useCallback(
+    async (targetProjectId: string): Promise<DirectoryGrant[]> => {
+      const dirs = window.morphzDesktop?.directories;
+      if (!dirs) {
+        onNotice?.("当前环境不支持本机目录选择，请在桌面端打开。");
+        return [];
+      }
+      setChoosingDirectory(true);
+      try {
+        const before =
+          targetProjectId === projectId
+            ? new Set(grants.map((g) => g.grantId))
+            : new Set<string>();
+        const picked = await dirs.choose(targetProjectId, null);
+        if (!picked || picked.length === 0) return [];
+        directoriesListCache.lists.clear();
+        await client.refresh?.();
+        await refreshWorkspaces();
+        let addedGrantId = picked[0]?.grantId ?? null;
+        if (targetProjectId === projectId) {
+          const updated = await refreshDirectories();
+          const newlyAdded = updated.find((g) => !before.has(g.grantId));
+          addedGrantId = newlyAdded?.grantId ?? addedGrantId;
+        }
+        onDirectoriesChanged?.();
+        if (addedGrantId) {
+          privateStore.set(
+            `selected-grant:${targetProjectId}:${targetProjectId}`,
+            { grantId: addedGrantId },
+            selectedGrantStoreSchema,
+          );
+          if (targetProjectId === projectId && !conversationId) {
+            selectGrant(addedGrantId);
+          }
+        }
+        if (
+          onSwitchWorkspace &&
+          (targetProjectId !== projectId || conversationId !== targetProjectId || !codeActive)
+        ) {
+          await onSwitchWorkspace({
+            kind: "project",
+            projectId: targetProjectId,
+            conversationId: targetProjectId,
+          });
+        }
+        invalidationBus.publish({
+          reason: "access-changed",
+          domains: ["workspace-code"],
+          projectId: targetProjectId,
+          ...(addedGrantId ? { grantId: addedGrantId } : {}),
+          accessChanged: true,
+          at: new Date().toISOString(),
+        });
+        onNotice?.("已为项目添加工作目录。");
+        return picked;
+      } catch (error) {
+        onNotice?.(error instanceof Error ? error.message : "添加项目目录失败。");
+        return [];
+      } finally {
+        setChoosingDirectory(false);
+      }
+    },
+    [
+      projectId,
+      conversationId,
+      grants,
+      client,
+      privateStore,
+      refreshWorkspaces,
+      refreshDirectories,
+      onDirectoriesChanged,
+      selectGrant,
+      onSwitchWorkspace,
+      codeActive,
+      invalidationBus,
+      onNotice,
+    ],
+  );
+
+  const addProjectToCode = useCallback(
+    async (
+      params:
+        | {
+            mode: "create";
+            title: string;
+            contextMode: "isolated" | "shared";
+            selections?: { selectionId: string; itemIds: string[] }[];
+          }
+        | {
+            mode: "existing";
+            projectId: string;
+            projectTitle: string;
+            selections?: { selectionId: string; itemIds: string[] }[];
+          },
+    ): Promise<{ projectId: string; grantId: string | null }> => {
+      let targetProjectId: string;
+      let targetTitle: string;
+      if (params.mode === "create") {
+        const trimmedTitle = params.title.trim();
+        if (!trimmedTitle) {
+          throw new Error("请输入项目名称。");
+        }
+        const created = await client.execute({
+          type: "create-project",
+          title: trimmedTitle,
+          contextMode: params.contextMode,
+        });
+        targetProjectId = created.entityId;
+        targetTitle = trimmedTitle;
+      } else {
+        targetProjectId = params.projectId;
+        targetTitle = params.projectTitle;
+      }
+
+      const dirs = window.morphzDesktop?.directories;
+      let granted: DirectoryGrant[] = [];
+      if (params.selections && params.selections.length > 0 && dirs?.commitSelection) {
+        granted = await dirs.commitSelection(params.selections, targetProjectId, null);
+      } else if (dirs?.choose) {
+        granted = (await dirs.choose(targetProjectId, null)) ?? [];
+      }
+
+      directoriesListCache.lists.clear();
+      await client.refresh?.();
+      await refreshWorkspaces();
+      onDirectoriesChanged?.();
+
+      const firstGrantId = granted[0]?.grantId ?? null;
+      if (firstGrantId) {
+        privateStore.set(
+          `selected-grant:${targetProjectId}:${targetProjectId}`,
+          { grantId: firstGrantId },
+          selectedGrantStoreSchema,
+        );
+      }
+      if (onSwitchWorkspace) {
+        await onSwitchWorkspace({
+          kind: "project",
+          projectId: targetProjectId,
+          conversationId: targetProjectId,
+        });
+      } else if (firstGrantId) {
+        selectGrant(firstGrantId);
+      }
+      invalidationBus.publish({
+        reason: "access-changed",
+        domains: ["workspace-code"],
+        projectId: targetProjectId,
+        ...(firstGrantId ? { grantId: firstGrantId } : {}),
+        accessChanged: true,
+        at: new Date().toISOString(),
+      });
+      onNotice?.(
+        params.mode === "create"
+          ? `已创建项目「${targetTitle}」并加入 Code。`
+          : `已将项目「${targetTitle}」添加到 Code。`,
+      );
+      return { projectId: targetProjectId, grantId: firstGrantId };
+    },
+    [
+      client,
+      privateStore,
+      refreshWorkspaces,
+      onDirectoriesChanged,
+      onSwitchWorkspace,
+      selectGrant,
+      invalidationBus,
+      onNotice,
+    ],
+  );
+
   const chooseDirectory = useCallback(async () => {
-    if (!window.morphzDesktop?.directories) {
-      onNotice?.("当前环境不支持本机目录选择，请在桌面端打开。");
+    if (isProjectWorkspace) {
+      await addProjectDirectory(projectId);
       return;
     }
-    setChoosingDirectory(true);
-    try {
-      const before = new Set(grants.map((g) => g.grantId));
-      await window.morphzDesktop.directories.choose(
-        projectId,
-        conversationId ?? null,
-      );
-      directoriesListCache.lists.deleteByPrefix(
-        `${boot?.csrfToken ?? "anon"}:${projectId}:`,
-      );
-      const updated = await refreshDirectories();
-      await refreshWorkspaces();
-      const added = updated.find((g) => !before.has(g.grantId));
-      if (added) selectGrant(added.grantId);
-      onDirectoriesChanged?.();
-      if (!codeActive) {
-        onOpenCodeApp?.();
-      }
-    } catch (error) {
-      onNotice?.(error instanceof Error ? error.message : "选择工作区目录失败。");
-    } finally {
-      setChoosingDirectory(false);
-    }
-  }, [
-    grants,
-    projectId,
-    conversationId,
-    boot?.csrfToken,
-    refreshDirectories,
-    refreshWorkspaces,
-    selectGrant,
-    onDirectoriesChanged,
-    codeActive,
-    onOpenCodeApp,
-    onNotice,
-  ]);
+    openAddProjectDialog("create");
+  }, [isProjectWorkspace, addProjectDirectory, projectId, openAddProjectDialog]);
 
   const promoteToProject = useCallback(
     async (params: {
@@ -1026,8 +1201,15 @@ export function useCodeWorkspaceController(options: {
     invalidationBus,
     privateStore,
     supported,
+    isProjectWorkspace,
     canChooseDirectory,
     choosingDirectory,
+    addProjectDialogOpen,
+    addProjectDialogTab,
+    openAddProjectDialog,
+    closeAddProjectDialog,
+    addProjectDirectory,
+    addProjectToCode,
     grants,
     workspaces,
     workspacesLoading,

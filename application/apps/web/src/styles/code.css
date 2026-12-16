@@ -180,6 +180,10 @@
 .code-rewind-notice.is-warning{border-color:color-mix(in srgb,var(--studio-approval-ink) 45%,var(--studio-hairline));background:color-mix(in srgb,var(--studio-approval-ink) 10%,transparent)}
 .code-conflict-list{margin:6px 0 0;padding-left:16px;display:flex;flex-direction:column;gap:4px;font-size:var(--text-xs)}
 .code-conflict-list li{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.code-picked-dir-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;max-height:180px;overflow-y:auto}
+.code-picked-dir-item{display:flex;align-items:center;gap:8px;min-width:0;padding:6px 10px;border:1px solid var(--studio-hairline);border-radius:var(--radius-control);background:var(--studio-surface-subtle)}
+.app .create-dialog.code-dialog{overflow-x:hidden}
+.app .create-dialog>header p.code-dialog-description{white-space:normal;overflow:visible;text-overflow:clip}
 
 @container (max-width:510px){.code-list{padding-inline:10px}.code-payload{margin-left:4px;padding-left:8px}.code-status{max-width:72px}.code-step>summary{gap:5px;padding-inline:3px}.code-prompt{max-width:100%}}
 }

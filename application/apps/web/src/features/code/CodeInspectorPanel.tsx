@@ -215,18 +215,34 @@ export function CodeInspectorPanel({
     return (
       <div className="code-inspector">
         <EmptyState
-          title="尚未授权代码目录"
-          description="选择一个本机项目目录后，即可在右侧查看 Git 变更、文件树，并直接在主画布审阅 Diff。"
+          title={
+            controller.isProjectWorkspace
+              ? "项目尚未配置代码目录"
+              : "尚未添加代码项目"
+          }
+          description={
+            controller.isProjectWorkspace
+              ? "为当前项目添加一个或多个本地目录后，即可在右侧查看 Git 变更、文件树，并直接在主画布审阅 Diff。"
+              : "新建或关联已有项目并绑定本机目录后，即可在右侧查看 Git 变更、文件树与分支。"
+          }
           action={
-            controller.canChooseDirectory ? (
+            controller.canChooseDirectory || !controller.isProjectWorkspace ? (
               <Button
                 variant="primary"
                 size="sm"
                 type="button"
                 disabled={controller.choosingDirectory}
-                onClick={() => void controller.chooseDirectory()}
+                onClick={() =>
+                  controller.isProjectWorkspace
+                    ? void controller.chooseDirectory()
+                    : controller.openAddProjectDialog("create")
+                }
               >
-                {controller.choosingDirectory ? "选择中…" : "打开工作区目录"}
+                {controller.choosingDirectory
+                  ? "选择中…"
+                  : controller.isProjectWorkspace
+                    ? "添加项目目录"
+                    : "添加项目到 Code"}
               </Button>
             ) : undefined
           }

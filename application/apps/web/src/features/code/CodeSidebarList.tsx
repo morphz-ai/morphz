@@ -28,6 +28,7 @@ import {
   Select,
 } from "../../components/ui/index.js";
 import { cn } from "../../lib/utils.js";
+import { CodeAddProjectDialog } from "./CodeAddProjectDialog.js";
 import type { CodeWorkspaceController } from "./useCodeWorkspaceController.js";
 
 function sanitizeSlugPreview(raw: string): string {
@@ -209,6 +210,16 @@ export function CodeSidebarList({
             ? controller.gitStatus.entries.length
             : 0;
         const worktreesForEntry = isEntryScope ? controller.worktrees : [];
+        const wtByGrantId = new Map(
+          worktreesForEntry
+            .filter((wt): wt is WorkspaceWorktreeInfo & { grantId: string } =>
+              Boolean(wt.grantId),
+            )
+            .map((wt) => [wt.grantId, wt]),
+        );
+        const hasDistinctDirs =
+          entry.grants.length > 1 &&
+          (!isEntryScope || entry.grants.some((g) => !wtByGrantId.has(g.grantId)));
 
         return (
           <div
@@ -224,6 +235,7 @@ export function CodeSidebarList({
                   "sidebar-channel-item h-auto min-h-8 flex-1 min-w-0 justify-start gap-2 rounded-[8px] px-2 py-1 text-left text-[13px] font-normal text-ink-secondary hover:bg-hover hover:text-ink",
                   codeAppSelected &&
                     isEntryScope &&
+                    !hasDistinctDirs &&
                     worktreesForEntry.length <= 1 &&
                     "bg-[var(--nav-selected)] font-medium text-ink [box-shadow:var(--nav-selected-outline)] hover:bg-[var(--nav-selected)]",
                 )}
@@ -244,12 +256,26 @@ export function CodeSidebarList({
                     独立
                   </Badge>
                 )}
-                {dirtyCount > 0 && worktreesForEntry.length <= 1 && (
+                {dirtyCount > 0 && !hasDistinctDirs && worktreesForEntry.length <= 1 && (
                   <Badge variant="default" className="shrink-0 text-[11px]">
                     {dirtyCount}
                   </Badge>
                 )}
               </Button>
+
+              {entry.kind === "project" && controller.canChooseDirectory && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  type="button"
+                  title="为项目添加目录"
+                  aria-label={`为 ${entry.projectTitle} 添加目录`}
+                  disabled={controller.choosingDirectory}
+                  onClick={() => void controller.addProjectDirectory(entry.projectId)}
+                >
+                  <Plus size={12} aria-hidden="true" />
+                </Button>
+              )}
 
               {entry.kind === "quick" && (
                 <Button
@@ -272,106 +298,175 @@ export function CodeSidebarList({
               )}
             </div>
 
-            {isGitActive && (
+            {isEntryScope && (hasDistinctDirs || isGitActive) && (
               <div className="code-sidebar-worktrees">
-                {worktreesForEntry.map((wt) => {
-                  const isActiveWt =
-                    codeAppSelected &&
-                    ((wt.grantId && controller.selectedGrantId === wt.grantId) ||
-                      wt.isCurrent);
-                  const branchLabel = wt.branch ?? (wt.detached ? "HEAD 游离" : wt.name);
-                  return (
-                    <div key={wt.worktreeId} className="code-sidebar-worktree-row">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        type="button"
-                        className={cn(
-                          "code-sidebar-worktree-btn",
-                          isActiveWt && "is-selected",
-                        )}
-                        title={wt.path}
-                        onClick={() => {
-                          if (wt.grantId) {
-                            controller.selectWorkspace(entry, wt.grantId);
-                            onSelectWorkspace(wt.grantId);
-                          }
-                        }}
-                      >
-                        <GitBranch size={12} className="shrink-0" aria-hidden="true" />
-                        <span className="min-w-0 flex-1 truncate">{branchLabel}</span>
-                        {wt.isMain && (
-                          <Badge variant="default" className="text-[11px]">
-                            主
-                          </Badge>
-                        )}
-                        {(wt.dirtyCount ?? 0) > 0 && (
-                          <Badge variant="default" className="text-[11px]">
-                            {wt.dirtyCount}
-                          </Badge>
-                        )}
-                      </Button>
-                      {!wt.isMain && (
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          type="button"
-                          aria-label={`删除 Worktree ${branchLabel}`}
-                          onClick={() => {
-                            setDeleteWtTarget({
-                              grantId: primaryGrant.grantId,
-                              worktree: wt,
-                            });
-                            setDeleteForce(false);
-                            setDeleteError("");
-                          }}
-                        >
-                          <Trash2 size={12} aria-hidden="true" />
-                        </Button>
-                      )}
-                    </div>
-                  );
-                })}
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  type="button"
-                  className="code-sidebar-new-wt w-full justify-start px-2"
-                  onClick={() => {
-                    setCreateWtTarget({
-                      grantId: primaryGrant.grantId,
-                      repoName: primaryGrant.name,
-                    });
-                    setWtBranch("");
-                    setWtBaseRef(controller.gitStatus?.branch ?? "");
-                    setWtPath("");
-                    setWtError("");
-                  }}
-                >
-                  <Plus size={12} aria-hidden="true" />
-                  <span>新建 Worktree</span>
-                </Button>
+                {hasDistinctDirs
+                  ? entry.grants.map((grant) => {
+                      const matchedWt = wtByGrantId.get(grant.grantId);
+                      const isSelected =
+                        codeAppSelected && controller.selectedGrantId === grant.grantId;
+                      const label = matchedWt?.branch
+                        ? `${grant.name} · ${matchedWt.branch}`
+                        : grant.name;
+                      const rowDirty = matchedWt?.dirtyCount ?? 0;
+                      return (
+                        <div key={grant.grantId} className="code-sidebar-worktree-row">
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            type="button"
+                            className={cn(
+                              "code-sidebar-worktree-btn",
+                              isSelected && "is-selected",
+                            )}
+                            title={grant.path}
+                            onClick={() => {
+                              controller.selectWorkspace(entry, grant.grantId);
+                              onSelectWorkspace(grant.grantId);
+                            }}
+                          >
+                            {matchedWt ? (
+                              <GitBranch size={12} className="shrink-0" aria-hidden="true" />
+                            ) : (
+                              <Folder size={12} className="shrink-0" aria-hidden="true" />
+                            )}
+                            <span className="min-w-0 flex-1 truncate">{label}</span>
+                            {matchedWt?.isMain && (
+                              <Badge variant="default" className="text-[11px]">
+                                主
+                              </Badge>
+                            )}
+                            {rowDirty > 0 && (
+                              <Badge variant="default" className="text-[11px]">
+                                {rowDirty}
+                              </Badge>
+                            )}
+                          </Button>
+                          {matchedWt && !matchedWt.isMain && (
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              type="button"
+                              aria-label={`删除 Worktree ${matchedWt.branch ?? grant.name}`}
+                              onClick={() => {
+                                setDeleteWtTarget({
+                                  grantId: controller.selectedGrantId ?? primaryGrant.grantId,
+                                  worktree: matchedWt,
+                                });
+                                setDeleteForce(false);
+                                setDeleteError("");
+                              }}
+                            >
+                              <Trash2 size={12} aria-hidden="true" />
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })
+                  : worktreesForEntry.map((wt) => {
+                      const isActiveWt =
+                        codeAppSelected &&
+                        ((wt.grantId && controller.selectedGrantId === wt.grantId) ||
+                          wt.isCurrent);
+                      const branchLabel = wt.branch ?? (wt.detached ? "HEAD 游离" : wt.name);
+                      return (
+                        <div key={wt.worktreeId} className="code-sidebar-worktree-row">
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            type="button"
+                            className={cn(
+                              "code-sidebar-worktree-btn",
+                              isActiveWt && "is-selected",
+                            )}
+                            title={wt.path}
+                            onClick={() => {
+                              if (wt.grantId) {
+                                controller.selectWorkspace(entry, wt.grantId);
+                                onSelectWorkspace(wt.grantId);
+                              }
+                            }}
+                          >
+                            <GitBranch size={12} className="shrink-0" aria-hidden="true" />
+                            <span className="min-w-0 flex-1 truncate">{branchLabel}</span>
+                            {wt.isMain && (
+                              <Badge variant="default" className="text-[11px]">
+                                主
+                              </Badge>
+                            )}
+                            {(wt.dirtyCount ?? 0) > 0 && (
+                              <Badge variant="default" className="text-[11px]">
+                                {wt.dirtyCount}
+                              </Badge>
+                            )}
+                          </Button>
+                          {!wt.isMain && (
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              type="button"
+                              aria-label={`删除 Worktree ${branchLabel}`}
+                              onClick={() => {
+                                setDeleteWtTarget({
+                                  grantId: primaryGrant.grantId,
+                                  worktree: wt,
+                                });
+                                setDeleteForce(false);
+                                setDeleteError("");
+                              }}
+                            >
+                              <Trash2 size={12} aria-hidden="true" />
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })}
+                {isGitActive && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    type="button"
+                    className="code-sidebar-new-wt w-full justify-start px-2"
+                    onClick={() => {
+                      const targetGrant =
+                        entry.grants.find((g) => g.grantId === controller.selectedGrantId) ??
+                        primaryGrant;
+                      setCreateWtTarget({
+                        grantId: targetGrant.grantId,
+                        repoName: targetGrant.name,
+                      });
+                      setWtBranch("");
+                      setWtBaseRef(controller.gitStatus?.branch ?? "");
+                      setWtPath("");
+                      setWtError("");
+                    }}
+                  >
+                    <Plus size={12} aria-hidden="true" />
+                    <span>新建 Worktree</span>
+                  </Button>
+                )}
               </div>
             )}
           </div>
         );
       })}
 
-      {controller.canChooseDirectory && (
-        <Button
-          variant="ghost"
-          size="sm"
-          type="button"
-          disabled={controller.choosingDirectory}
-          className="h-auto min-h-8 w-full justify-start gap-2 rounded-[8px] px-2 py-1 text-left text-[12px] font-normal text-ink-secondary hover:bg-hover hover:text-ink"
-          onClick={() => void controller.chooseDirectory()}
-        >
-          <Plus size={14} className="shrink-0" aria-hidden="true" />
-          <span className="truncate">
-            {controller.choosingDirectory ? "选择中…" : "打开目录"}
-          </span>
-        </Button>
-      )}
+      <Button
+        variant="ghost"
+        size="sm"
+        type="button"
+        disabled={controller.choosingDirectory}
+        className="h-auto min-h-8 w-full justify-start gap-2 rounded-[8px] px-2 py-1 text-left text-[12px] font-normal text-ink-secondary hover:bg-hover hover:text-ink"
+        onClick={() => controller.openAddProjectDialog("create")}
+      >
+        <Plus size={14} className="shrink-0" aria-hidden="true" />
+        <span className="truncate">添加项目</span>
+      </Button>
+
+      <CodeAddProjectDialog
+        controller={controller}
+        availableProjects={availableProjects}
+      />
 
       {/* Create Worktree Dialog */}
       <Dialog
@@ -379,18 +474,19 @@ export function CodeSidebarList({
         onClose={() => setCreateWtTarget(null)}
         busy={wtSubmitting}
         size="sm"
+        className="code-dialog"
         aria-label="新建 Git Worktree"
       >
         <DialogHeader>
-          <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
             <DialogTitle>新建 Git Worktree</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="code-dialog-description">
               为并行分支创建独立工作目录，主工作区保持当前进度不受影响。
             </DialogDescription>
           </div>
           <DialogClose onClick={() => setCreateWtTarget(null)} disabled={wtSubmitting} />
         </DialogHeader>
-        <DialogBody className="flex flex-col gap-3">
+        <DialogBody className="flex flex-col gap-3 overflow-x-hidden">
           <Field>
             <span>分支名称</span>
             <Input
@@ -450,20 +546,21 @@ export function CodeSidebarList({
         onClose={() => setDeleteWtTarget(null)}
         busy={deleteSubmitting}
         size="sm"
+        className="code-dialog"
         aria-label="删除 Worktree"
       >
         <DialogHeader>
-          <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
             <DialogTitle>删除 Worktree</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="code-dialog-description">
               将移除磁盘工作目录并回收目录读写授权，Git 分支历史不会丢失。
             </DialogDescription>
           </div>
           <DialogClose onClick={() => setDeleteWtTarget(null)} disabled={deleteSubmitting} />
         </DialogHeader>
-        <DialogBody className="flex flex-col gap-3">
+        <DialogBody className="flex flex-col gap-3 overflow-x-hidden">
           <p className="text-[13px] text-ink">
-            目标路径：<code className="font-mono">{deleteWtTarget?.worktree.path}</code>
+            目标路径：<code className="font-mono break-all">{deleteWtTarget?.worktree.path}</code>
           </p>
           {(deleteWtTarget?.worktree.dirtyCount ?? 0) > 0 && (
             <label className="flex items-center gap-2 text-[13px] text-ink">
@@ -507,18 +604,19 @@ export function CodeSidebarList({
         onClose={() => setPromoteTarget(null)}
         busy={promoteSubmitting}
         size="sm"
+        className="code-dialog"
         aria-label="关联到项目"
       >
         <DialogHeader>
-          <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
             <DialogTitle>关联到项目</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="code-dialog-description">
               为当前目录启用项目级独立上下文、事项与资料库协作。
             </DialogDescription>
           </div>
           <DialogClose onClick={() => setPromoteTarget(null)} disabled={promoteSubmitting} />
         </DialogHeader>
-        <DialogBody className="flex flex-col gap-3">
+        <DialogBody className="flex flex-col gap-3 overflow-x-hidden">
           <div className="code-segmented-pair self-start" role="group" aria-label="关联方式">
             <Button
               variant={promoteMode === "create" ? "secondary" : "ghost"}

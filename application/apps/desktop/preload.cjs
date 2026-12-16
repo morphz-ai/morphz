@@ -208,6 +208,16 @@ contextBridge.exposeInMainWorld(
       close: (pageId) => ipcRenderer.invoke("browser:close", pageId),
     }),
     directories: Object.freeze({
+      pick: () => ipcRenderer.invoke("directories:pick"),
+      commitSelection: (selections, projectId, conversationId) =>
+        ipcRenderer.invoke(
+          "directories:commitSelection",
+          selections,
+          projectId,
+          conversationId ?? null,
+        ),
+      discardSelection: (selectionIds) =>
+        ipcRenderer.invoke("directories:discardSelection", selectionIds),
       choose: (projectId, conversationId) =>
         ipcRenderer.invoke(
           "directories:choose",

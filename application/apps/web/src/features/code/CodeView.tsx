@@ -537,10 +537,14 @@ export function CodeView({
                 size="xs"
                 type="button"
                 disabled={workspace.choosingDirectory}
-                onClick={() => void workspace.chooseDirectory()}
+                onClick={() =>
+                  workspace.isProjectWorkspace
+                    ? void workspace.chooseDirectory()
+                    : workspace.openAddProjectDialog("create")
+                }
               >
                 <FolderOpen size={13} aria-hidden="true" />
-                <span>打开目录</span>
+                <span>{workspace.isProjectWorkspace ? "添加目录" : "添加项目"}</span>
               </Button>
             ) : null}
 

@@ -5353,6 +5353,7 @@ function WorkspaceApp({
     client,
     projectId: project?.id ?? conversationProjectId,
     conversationId,
+    isProjectWorkspace: Boolean(project && spaceKind(project) === "project"),
     messages: replies,
     knownGrants:
       directoryState.scope === directoryScope && directoryState.ready
@@ -6126,9 +6127,9 @@ function WorkspaceApp({
                     setCreatingProject(true);
                     return;
                   }
-                  if (key === CODE_SIDEBAR_KEY && actionId === "choose-code-directory") {
+                  if (key === CODE_SIDEBAR_KEY && actionId === "add-code-project") {
                     setMobileNavOpen(false);
-                    void codeWorkspace.chooseDirectory();
+                    codeWorkspace.openAddProjectDialog("create");
                   }
                 }}
                 onReorder={reorderSidebarPin}

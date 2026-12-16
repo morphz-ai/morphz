@@ -61,6 +61,17 @@ export type LocalAgentToolInfo = {
   outboundNote: string;
 };
 
+export type PickedDirectoryItem = {
+  id: string;
+  name: string;
+  path: string;
+};
+
+export type PickedDirectoryBatch = {
+  selectionId: string;
+  items: PickedDirectoryItem[];
+};
+
 declare global {
   interface Window {
     morphzDesktop?: {
@@ -224,6 +235,15 @@ declare global {
       };
       signalStartupReady?: () => void;
       directories?: {
+        pick?: () => Promise<PickedDirectoryBatch | null>;
+        commitSelection?: (
+          selections: { selectionId: string; itemIds: string[] }[],
+          projectId: string,
+          conversationId?: string | null,
+        ) => Promise<
+          import("../../../packages/core/src/local-files.js").DirectoryGrant[]
+        >;
+        discardSelection?: (selectionIds: string[]) => Promise<void>;
         choose(
           projectId: string,
           conversationId?: string | null,
