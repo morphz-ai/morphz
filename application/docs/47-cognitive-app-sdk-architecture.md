@@ -30,7 +30,7 @@ Morphz 的认知应用不是运行在通用桌面里的任意第三方插件，�
 |---|---|---|---|---|
 | **Layer 0：平台内核基座** | `对话`（`morphz.dialogue`）、`事项`（`morphz.inbox`）、`资料`（`morphz.objects`）、`项目`（`morphz.projects`） | **不走第三方 SDK**；作为宿主底座暴露底层原语，仅严格遵守同一 UI 槽位规范 | **不可卸载**（核心 4 应用） | 承载 Platform 真相与权限门禁；SDK 向外提供的对象目录、事项、项目与对话消息流正是由这 4 个内核面供给，强行自举会造成循环依赖。详见 [`core-surface-applications.ts`](../apps/web/src/core-surface-applications.ts) |
 | **Layer 1：系统特权应用** | `浏览器`（`morphz.browser`）、`终端`（`morphz.terminal`）、`活动监视器`（`morphz.monitor`）、`认知`（`morphz.cognition`）、`协作`（`morphz.collaborators`） | **UI 槽位与数据投影对齐 SDK 契约**；底层使用宿主受控特权驱动（不走 1 MB iframe / 外部 HTTP） | **可卸载／重装** | 相当于操作系统的「浏览器 / 终端 / 活动监视器 / 系统协作」。强依赖 Electron guest WebContentsView、本机 PTY、Runtime 管理员遥测/图谱直连或本机 CLI 发现与 Token 签发 |
-| **Layer 2：标准认知应用** | `Code`（`morphz.code`）、`写作`（`morphz.writing`）、`阅读`（`morphz.reader`）、`剧本工作室`（`morphz.script-studio`） | **v1 演进目标：全面迁移至 SDK**，作为第一方标杆实现 | **可卸载／重装** | `Code` 检验纯消息与执行流投影视图；`写作` 检验文档读写、顶栏动作与 AI 辅助；`阅读` 检验原件分块、划词引用与右栏批注；`剧本工作室` 检验独立领域存储与声明式 Harness |
+| **Layer 2：标准认知应用** | `Code`（`morphz.code`）、`写作`（`morphz.writing`）、`阅读`（`morphz.reader`）、`剧本工作室`（`morphz.script-studio`） | **v1 演进目标：全面迁移至 SDK**，作为第一方标杆实现 | **可卸载／重装** | `Code` 检验多线程编程流、右栏单槽变更/文件树、受控工作区与认知版本能力，以及随包 Coding Harness（详见 [`48-code-cognitive-application-architecture.md`](./48-code-cognitive-application-architecture.md)）；`写作` 检验文档读写、顶栏动作与 AI 辅助；`阅读` 检验原件分块、划词引用与右栏批注；`剧本工作室` 检验独立领域存储与声明式 Harness |
 
 ### 同契约、双传输机制（Same Contract, Two Transports）
 
@@ -49,7 +49,7 @@ Morphz 的认知应用不是运行在通用桌面里的任意第三方插件，�
 
 | 形态 | 架构组成 | 通信链路 | 典型场景 | 当前实现状态 |
 |---|---|---|---|---|
-| **形态 A：纯前端离线沙箱应用**<br>（Air-Gapped / Zero-Backend） | 仅含前端静态资产包 + 宿主机托管的 App-Private Store；**无后端进程、零网络** | `iframe ↔ Host` 纯内存 `MessagePort` 双向调用；私有数据落宿主机本地隔离库 | `Code` 类消息视角看板、记忆图谱浏览器、复盘/统计仪表盘、私人笔记/卡片、交互式阅读增强视图 | **v1 升级为第一等公民**（待实现离线全读授权与 App-Private Store） |
+| **形态 A：纯前端离线沙箱应用**<br>（Air-Gapped / Zero-Backend） | 仅含前端静态资产包 + 宿主机托管的 App-Private Store；**无后端进程、零网络** | `iframe ↔ Host` 纯内存 `MessagePort` 双向调用；私有数据落宿主机本地隔离库 | 只读消息视角看板、记忆图谱浏览器、复盘/统计仪表盘、私人笔记/卡片、交互式阅读增强视图 | **v1 升级为第一等公民**（待实现离线全读授权与 App-Private Store） |
 | **形态 B：本机工具进程应用**<br>（Local Process） | 受沙箱约束的前端 UI（可选）+ 本机运行的可执行服务／MCP 式适配进程 | 前端走 `MessagePort` → 宿主受权代理 → **stdio / Unix Socket / Named Pipe** 连接本机子进程 | 本地 Python 数据分析、音视频处理、本机 Git 仓库分析、本地模型工作流 | **v1 规划目标**（替代手改 0600 JSON 与 `127.0.0.1` 例外配置，同时兼容 Windows） |
 | **形态 C：外部服务连接型应用**<br>（Remote HTTPS / Connected） | 可选沙箱 UI + 作者独立运行在云端／企业内网的 HTTPS 领域服务与数据库 | `MessagePort` → Host `CognitiveAppGateway` → **HTTPS + Host Delegation / 托管凭据**（OAuth2 PKCE 或 API Key Vault） | Notion、Linear、GitHub、飞书多维表格、企业内部系统同步与工作流对接 | **v0.3 已落地原型闭环**（目前需通过绑定文件接入；OAuth2/自助 Vault 列为后续演进） |
 
@@ -185,8 +185,8 @@ Morphz 的认知应用不是运行在通用桌面里的任意第三方插件，�
 
 ### ④ 底部悬浮输入框（Composer 关联与引用）
 - **上下文关联策略**：应用声明 `composer.association`：
-  - `"none"`：不关联当前应用（如 `Code`、`活动监视器`、`认知`，直接作为全局对话入口）；
-  - `"app"`：关联当前应用与数据连接（如 `写作`、`协作` 选中伙伴后）；
+  - `"none"`：不关联当前应用（如 `活动监视器`、`认知`，直接作为全局对话入口）；
+  - `"app"`：关联当前应用、选中线程/Worktree 或数据连接（如 `Code`、`写作`、`协作` 选中伙伴后）；
   - `"object"`：关联当前打开的原件对象与版本（如 `资料`、`阅读`）。
 - **富选区引用（TextQuote & Anchor）**：将 `compose()` 从纯文字草稿扩展为支持可选结构化 `TextQuote`（含可审计只读摘录文本、评论草稿、结构化来源定位，对齐现有阅读器批注与网页划词，同样接受控制字符净化且绝不自动发送）。
 
@@ -197,7 +197,7 @@ Morphz 的认知应用不是运行在通用桌面里的任意第三方插件，�
 > **核心架构决策**：Morphz **不向认知应用开放自由的应用间 PubSub（发布-订阅）事件总线**；而是提供两类严格受权、宿主托管、支持断点续追的受控流原语——**`ConversationStream`（复用权威消息数据）** 与 **`AppInvalidationStream`（宿主单向失效提示）**。
 
 ### 7.1 为什么不做通用自由 PubSub？
-1. **断线丢失与数据副本反模式**：自由 PubSub 本质上是易失的（Ephemeral）。应用新打开、页面刷新或从后台恢复时拿不到历史事件，必然诱导每个应用自己再缓存一份聊天记录副本——这违背「平台唯一权威真相」。现有内置 `Code` 应用已经用实践证明了更优解：它零独立数据库，直接将权威会话消息与工具步骤实时投影成编程步骤视图。
+1. **断线丢失与数据副本反模式**：自由 PubSub 本质上是易失的（Ephemeral）。应用新打开、页面刷新或从后台恢复时拿不到历史事件，必然诱导每个应用自己再缓存一份聊天记录副本——这违背「平台唯一权威真相」。现有内置 `Code` 应用已经验证了这一原则：不另建聊天记录副本库，直接将权威会话消息与工具步骤实时投影成编程步骤视图（迁移后的新版 `Code` 在 `App-Private Store` 中也仅保存 Worktree、检查点索引与未发送批注等轻量应用元数据，同样绝不复制聊天正文）。
 2. **违背「隐藏页零订阅」铁律**：依赖 PubSub 维护本地状态的应用切到后台后不敢断开连接，否则会漏事件，造成浏览器／Runtime 内存与连接数爆炸。
 3. **安全与权限边界失控**：任意 Topic 互通很容易在已授权应用与低信任应用之间形成隐蔽通道（Covert Channel），让 `accessChanged` 权限回收与 Air-Gapped 隔离形同虚设。
 4. **跨应用协同已有更干净的锚点**：Morphz 内应用之间的正式协作本来就应该经由**可追溯的版本化对象（`content_entries`）、事项（`tasks`）与 Agent 工具编排**完成，每一步都有命令账本与回执可核查，不需要脆弱的前端内存广播。
@@ -271,8 +271,8 @@ Morphz 的认知应用不是运行在通用桌面里的任意第三方插件，�
   1. 修复 `cognitive-document-consumer.ts` 漏传 `bindProject` 的现网接线缺陷；
   2. 抽象左侧栏声明式子树接口、右侧栏通用单槽所有权机制（解除对 `monitor` / `annotations` 的硬编码）与顶栏声明式动作槽；
   3. 定义并实现 `ConversationStream`（四档权限与隐藏自动停流）与 `AppInvalidationStream`，并在 Gateway 层落地声明式 `authority` 硬拦截；
-  4. 建立 In-Process Transport，优先将 **`Code`**（验证纯消息流 + 执行步骤投影）和 **`写作`**（验证文档读写 + 顶栏声明动作 + `workspace`/全局作用域）迁移对齐 SDK 契约。
-- **验收标准**：迁移前后行为、有界请求数、隐藏零 I/O 与 E2E 回归零退化；`Code` 无独立库、隐藏即释放订阅。
+  4. 建立 In-Process Transport，优先将 **`Code`**（对齐 [`48-code-cognitive-application-architecture.md`](./48-code-cognitive-application-architecture.md)，验证多线程编程流、右栏单槽、`TextQuote` 与随包 Coding Harness，并同步反向沉淀 `workspace:fs/git/checkpoint` 与 `runtime:cognitive-version` 两类受控能力域）和 **`写作`**（验证文档读写 + 顶栏声明动作 + `workspace`/全局作用域）迁移对齐 SDK 契约。
+- **验收标准**：迁移前后行为、有界请求数、隐藏零 I/O 与 E2E 回归零退化；`Code` 隐藏即释放实时订阅，私有元数据严禁复制对话正文。
 
 #### Phase 2：Air-Gapped 第一等公民与开发者套件发布
 - **核心交付**：

@@ -16,6 +16,7 @@ MorphzWork 仅保留为旧仓库、兼容路径与历史文档中的称呼。实
 
 - 现行 前端 UI 视觉规范、Design Token 与右栏单槽治理以 [`DESIGN.md`](../DESIGN.md) 与 [UI 设计规范](./16-ui-design-standard.md) 为准（原 2026-10-03 视觉探索稿已撤回并删除）。
 - 认知应用 SDK v1、内置应用三层分层、纯离线 Air-Gapped 沙箱隔离、UI 扩展槽位与受控消息流／失效流规划以 [认知应用 SDK 与隔离架构规范](./47-cognitive-app-sdk-architecture.md) 为准；已实现的 `0.3.0` 远端自管领域契约实现边界以 [第三方认知应用接入契约](./42-third-party-cognitive-app-contract.md) 为准。
+- `Code`（`morphz.code`）氛围编程认知应用的产品形态、多线程并发呈现、双轨协同回滚、Coding Harness 与 SDK v1 标杆迁移契约以 [Code 认知应用产品与架构规范](./48-code-cognitive-application-architecture.md) 为准。
 - 前端另有[共享宿主与业务基础](./24-shared-application-host.md)及[前端整体架构](./41-frontend-architecture.md)（审计与迁移提案）；不能将提案文档直接等同于工程落地，完成范围查阅[实施记录](./13-implementation-status.md)。
 
 ## 文档范围
@@ -26,6 +27,7 @@ MorphzWork 仅保留为旧仓库、兼容路径与历史文档中的称呼。实
 
 - [前端视觉与组件架构指南（DESIGN.md）](../DESIGN.md)：Design Token、UI 原语、控件归属与右侧栏单槽（固有 4 页签 + 至多 1 应用槽）权威规范。
 - [认知应用 SDK 与隔离架构规范（v1 规划）](./47-cognitive-app-sdk-architecture.md)：内置应用三层模型、纯离线 Air-Gapped 沙箱四道防线、UI 四大槽位与消息流架构。
+- [Code 认知应用产品与架构规范（v1 规划）](./48-code-cognitive-application-architecture.md)：氛围编程工作台四区布局、多线程并发呈现、认知版本与文件双轨回滚、Coding Harness 底座及 SDK v1 迁移契约。
 - [第三方认知应用接入契约（0.3.0 实现边界）](./42-third-party-cognitive-app-contract.md)：已落地的独立领域服务契约、不可变定义、授权模型与接入 Quickstart。
 - [认知应用原件输入来源](./43-cognitive-app-input-provenance.md)：精确原件与显式应用目标在草稿、投递、Runtime IO 中的流转规则。
 - [执行读取与来源权威](./46-execution-read-and-provenance.md)：前台用户输入 vs 后台自主执行的来源校验契约。
