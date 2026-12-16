@@ -2,8 +2,8 @@
 
 ## 范围与权威 owner
 
-本文补充 `42-third-party-cognitive-app-contract.md`，说明精确原件引用和显式应用上下文如何贯穿草稿、不可变投递、Runtime 输入与历史。
-它不新增应用数据库、不复制原件、不改变既有内置 Artifact 的数值版本。共享工作区的原件打开、历史导航和草稿已通过受控浏览器验收；第三方可执行 GUI、完整跨宿主链和用户原 App 尚未完成验收。
+本文补充 `42-third-party-cognitive-app-contract.md`，说明精确原件引用和显式应用上下文如何贯穿草稿、不可变投递、Runtime 输入与历史（统一 SDK v1 架构见 [认知应用 SDK 与隔离架构规范](./47-cognitive-app-sdk-architecture.md)）。
+它不新增应用数据库、不复制原件、不改变既有内置 Artifact 的数值版本。本文最初编写时第三方可执行 GUI 与完整跨宿主链尚未完成验收；后续隔离跨宿主与 Web 验收记录已更新在 `42-third-party-cognitive-app-contract.md#最新交付与剩余`。
 
 GUI 的 `openObject` 是可终结源 Document 的精确导航。真实原 layout owner
 必须先提交获权原件对象引用、完整 locator、读取 epoch 与目的地，之后源

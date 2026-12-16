@@ -1,6 +1,8 @@
 # 第三方认知应用接入契约
 
-日期：2026-10-05（实施证据续至 2026-10-06）。这是 Morphz Application 的实验接入契约，不是 Runtime 或 HNS 的新标准。
+日期：2026-10-05（实施证据续至 2026-10-06；2026-12-16 补充定位索引与卸载能力说明）。这是 Morphz Application 已落地的 `0.3.0` 外部领域服务实验接入契约，不是 Runtime 或 HNS 的新标准。
+
+> **架构定位说明（2026-12-16）**：本文描述已实现落地的 **形态 C（作者自管独立后端服务 / Connected App，`0.3.0`）** 契约与分层验收记录。包含 **形态 A（纯离线 Air-Gapped 沙箱第一等公民）**、**形态 B（本机受管工具进程）**、内置应用三层分层、四大 UI 扩展槽位及受控 `ConversationStream` / `AppInvalidationStream` 的统一 v1 演进架构见 [认知应用 SDK 与隔离架构规范](./47-cognitive-app-sdk-architecture.md)。
 
 ## 新建意图贡献约定（2026-10-06）
 
@@ -88,7 +90,7 @@ profile 的一次稳定只读复制和私有副本解码，对照停止后 basel
 没有自动连接第三方真实账户或扩大原许可，准确证据见最新实施记录。
 
 SDK 仍为 private 的实验包，未发布 npm；公网部署、应用市场、SaaS OAuth、
-签名发行及 Windows 私有配置 ACL 不在本轮交付。作者最低 Node 24.13 的
+签名发行及 Windows 私有配置 ACL 不在本轮交付。后续在「应用管理」界面（原工作台）已补齐针对认知应用登记的 `cognitive-apps.uninstall` 及历史 UI-only 包的 `apps.uninstall` 卸载与精确重装闭环；同时代码审计确认 `apps/web/src/host/cognitive-document-consumer.ts` 构造 `createCognitiveBrowserRouter` 时存在漏传第 9 个方法 `bindProject` 的现网接线缺口，已在 `47` 排期修复。作者最低 Node 24.13 的
 单独验收尚无证据，示例当前实际验证版本为 25.8.1。详细运行和权限限制见
 下文[连接安全与本人授权](#连接安全与本人授权)，不是接入成功后可忽略的门禁。
 
@@ -115,14 +117,14 @@ SDK 仍为 private 的实验包，未发布 npm；公网部署、应用市场、
    `MORPHZ_APP_COGNITIVE_CREDENTIAL_*` 环境引用提供。不放入声明、HTML、
    Client、模型、项目 `.env` 或作者公开包。本机示例 HTTP 必须另作明确的
    numeric loopback／固定端口批准；不把该例外当生产 HTTPS 身份验收。
-4. Human 在实际登录／HPA 和项目成员权限下，从工作台明确安装文件或登记
+4. Human 在实际登录／HPA 和项目成员权限下，从「应用管理」明确安装文件或登记
    已安装的精确定义，查看声明后设置「数据访问权限」，再以服务提供方的
    公开标识建立本人数据连接。这是应用资料权限，不是禁用 Agent 或每次
    创作批准。安装、grant、connect 分别核验，不会互相隐式开启；界面不填写
-   私有地址或密钥。API 对接用下文十个 `cognitive-apps.*` 方法，不能自报
+   私有地址或密钥。API 对接用下文十个 `cognitive-apps.*` 方法（另含后续补充的 `cognitive-apps.uninstall`），不能自报
    actor、tenant、凭据或 Host proof。
 5. 选择确切版本和本人连接。无 GUI 应用用于本次未发送输入；GUI 从同一
-   Dock／工作台明确打开，经 Human 的七项窗口 API（含只读 locate）和
+   Dock／应用管理明确打开，经 Human 的七项窗口 API（含只读 locate）和
    完整字节门取得固定 Document。恢复不猜 viewId、不默认选第一条连接，
    关闭 GUI 不取消已受理的 Runtime／作者工作。compose 只准备原草稿；
    原件打开保留确切版本且可销毁源 Document，不保证作者收到导航回应。

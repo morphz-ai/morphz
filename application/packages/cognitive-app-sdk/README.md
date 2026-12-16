@@ -192,8 +192,9 @@ prompt 是可编辑的用户草稿，不是系统指令、权限或调用。仅�
 菜单选项固定的是准确应用与数据连接，operationId 是发现来源，不是强制
 调用。详情见 docs/42 中的新建意图贡献约定。
 
-`0.2.0` 改变 Browser 的内部生命周期契约，不改变 `morphz-domain/v1` 或
-`morphz-cognitive-ui/v1` 的八方法业务 wire。已安装的 `0.1.0` HTML／SHA
+1. 真实接口现状：`bindProject` 为 `0.3.0` Browser SDK 新增的第 9 个客户端方法（用于请求宿主将外部对象关联到 Morphz 项目），注：当前宿主 `apps/web/src/host/cognitive-document-consumer.ts` 漏传该 port 回调，将在后续补齐；`README` 下文与部分旧注释中的「八方法」系沿用早先表述。
+2. `0.2.0` 改变 Browser 的内部生命周期契约，不改变 `morphz-domain/v1` 或
+`morphz-cognitive-ui/v1` 原有八方法的核心 wire。已安装的 `0.1.0` HTML／SHA
 不会由 Host 注入代码或改写：GUI 作者应显式重新打包 SDK，生成新原字节
 SHA，并通过现有一致的应用版本／UI packageVersion／定义 hash 升级与授权。
 旧资料、旧绑定和原版本仍保留。仅使用领域协议的 headless 作者不必为
@@ -218,3 +219,7 @@ Host 精确 UI 字节 gate、领域 Gateway 和生产 GUI owner 已另阶段分�
 公网 TLS／真实第三方账户、市场／OAuth 和
 公开发布也不由上述测试证明。本包不包含 Host 网关、安装管理或作者
 Service 脚手架，不赋予任意网络或宿主代码执行权限。
+
+## v1 演进规划
+
+面向后续迭代，SDK 计划新增对**纯离线 Air-Gapped 沙箱（零后端＋全量隐私只读授权＋App-Private Store）**、**本机工具进程**、**UI 扩展槽位（左栏声明式子树／顶栏动作／右栏单槽）**、**受控 `ConversationStream` 与 `AppInvalidationStream`**，以及 `@morphz/cognitive-app-sdk/server` 开发套件的支持。详见仓库架构规范 `application/docs/47-cognitive-app-sdk-architecture.md`。

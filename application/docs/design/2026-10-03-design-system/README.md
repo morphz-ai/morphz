@@ -1,8 +1,8 @@
 # 前端工程提案与历史探索材料
 
-日期：2026-10-03。状态：视觉规范已撤回；工程提案仍待评审、尚未落地。不是新的生产界面，不代表原 App 验收通过。
+日期：2026-10-03。状态：原视觉规范探索稿已撤回并删除（现行视觉与组件权威规范见 [`DESIGN.md`](../../../DESIGN.md)）；工程提案仍待评审、尚未落地。不是新的生产界面，不代表原 App 验收通过。
 
-- [已撤回的视觉探索稿](../../design-system-exploration-withdrawn-2026-10-03.md)：只供历史追溯，其中数值及 MUST 等文字不产生规范效力，不作为后续 UI 实现依据。
+- 已撤回的视觉探索稿（原 2026-10-03 探索文稿已删除，现行规范见 [`DESIGN.md`](../../../DESIGN.md)）
 - [前端整体架构](../../41-frontend-architecture.md)：已有基础、职责层、状态所有权、查询与事件、展示投影、CSS 所有权及渐进迁移。
 - [职责图](./frontend-architecture.html)：只列主要调用依赖，不是完整数据流或业务执行时序；只读展示投影不直接依赖查询模块。
 - [图的浏览器检查记录](./frontend-architecture.visual-check.json)及[明暗截图](./frontend-architecture.visual-check.html)。
