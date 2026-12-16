@@ -43,6 +43,12 @@ const {
 } = require("./appearance.cjs");
 const { rendererURL } = require("./development.cjs");
 const { registerApplicationBridge } = require("./application-bridge.cjs");
+const {
+  airGappedPartitionName,
+  configureAirGappedSession,
+  createControlledDesktopProxy,
+  guardAirGappedWebContents,
+} = require("./airgapped-partition.cjs");
 const { registerWritingBridge } = require("./writing-bridge.cjs");
 const {
   createComposerFileSelections,
@@ -1878,3 +1884,10 @@ else {
     },
   });
 }
+
+module.exports = {
+  airGappedPartitionName,
+  configureAirGappedSession,
+  createControlledDesktopProxy,
+  guardAirGappedWebContents,
+};

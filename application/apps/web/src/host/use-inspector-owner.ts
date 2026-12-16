@@ -59,3 +59,38 @@ export function useInspectorOwner({state, storage, foreground, instance, artifac
     foregroundDocument: !!document,
   };
 }
+
+export type GenericInspectorOwner = "monitor" | "annotations" | `app:${string}`;
+
+export function resolveGenericInspectorOwner(input: {
+  readonly activeAppId?: string | null;
+  readonly activeAppDeclaresInspector?: boolean;
+  readonly preferredOwner?: GenericInspectorOwner | null;
+  readonly monitorOpen: boolean;
+  readonly annotationsAvailable: boolean;
+  readonly annotationsOpen: boolean;
+}): GenericInspectorOwner | null {
+  const appOwner: GenericInspectorOwner | null =
+    input.activeAppId && input.activeAppDeclaresInspector
+      ? `app:${input.activeAppId}`
+      : null;
+  if (input.preferredOwner === "monitor" && input.monitorOpen) return "monitor";
+  if (
+    input.preferredOwner === "annotations" &&
+    input.annotationsAvailable &&
+    input.annotationsOpen
+  ) {
+    return "annotations";
+  }
+  if (
+    input.preferredOwner &&
+    input.preferredOwner === appOwner &&
+    appOwner !== null
+  ) {
+    return appOwner;
+  }
+  if (input.annotationsAvailable && input.annotationsOpen) return "annotations";
+  if (appOwner) return appOwner;
+  if (input.monitorOpen) return "monitor";
+  return null;
+}

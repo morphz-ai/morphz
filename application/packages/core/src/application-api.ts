@@ -325,6 +325,10 @@ export const applicationMethods = [
   "workspace-code.turn-diff-files",
   "workspace-code.rewind-turn",
   "workspace-code.undo-rewind",
+  "app-private-store.get",
+  "app-private-store.set",
+  "app-private-store.remove",
+  "app-private-store.list",
 ] as const;
 export type ApplicationMethod = (typeof applicationMethods)[number];
 export type ApplicationFailure = {

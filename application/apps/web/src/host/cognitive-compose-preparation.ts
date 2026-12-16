@@ -16,7 +16,10 @@ import {
   parseBrowserRequest,
   type BrowserContext,
 } from "../../../../packages/cognitive-app-sdk/src/browser-wire.js";
-import type { OperationResourceReference } from "../../../../packages/cognitive-app-sdk/src/protocol.js";
+import {
+  sanitizeComposedText,
+  type OperationResourceReference,
+} from "../../../../packages/cognitive-app-sdk/src/protocol.js";
 import { updateComposerDraft } from "../composer-drafts.js";
 import { chooseCognitiveApplication } from "./cognitive-application-choice.js";
 import {
@@ -116,7 +119,8 @@ export function composeCognitiveViewDraft(
     if (!selected.ok) return selected;
     if (typeof request.text !== "string" || typeof latest.body !== "string")
       return { ok: false, error: "应用输入格式无效，原草稿已保留。" };
-    const body = [latest.body, request.text].filter(Boolean).join("\n");
+    const safeText = sanitizeComposedText(request.text);
+    const body = [latest.body, safeText].filter(Boolean).join("\n");
     if (body.length > 30000)
       return { ok: false, error: "追加后正文超过 30000 字，原草稿已保留。" };
     const previousSlot = Object.getOwnPropertyDescriptor(

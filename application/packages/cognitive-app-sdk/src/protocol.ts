@@ -2,6 +2,7 @@ import { z } from "zod";
 
 // Author wire data only. This module installs nothing and grants no authority.
 export const cognitiveAppFormat = "morphz-cognitive-app/v1" as const;
+export const cognitiveAppV1Format = "morphz-cognitive-app/v1.1" as const;
 export const domainProtocol = "morphz-domain/v1" as const;
 export const jsonSchemaDialect =
   "https://json-schema.org/draft/2020-12/schema" as const;
@@ -61,6 +62,74 @@ export type JsonSchema = SchemaMetadata &
       }
   );
 export type OperationScope = "project" | "objects";
+export type ExtendedOperationScope = OperationScope | "workspace";
+export type TrustTier = "air-gapped" | "connected";
+export type OperationAuthority =
+  | "human-only"
+  | "foreground-delegable"
+  | "autonomous-allowed";
+export type ConversationReadTier = "none" | "app-scoped" | "project" | "all";
+export type CognitiveAppCapability =
+  | "memory:read"
+  | "conversation:read:app-scoped"
+  | "conversation:read:project"
+  | "conversation:read:all"
+  | "execution:read"
+  | "objects:read"
+  | "projects:read"
+  | "tasks:read"
+  | "tasks:write"
+  | "storage:private"
+  | "desktop:file-pick"
+  | "desktop:export"
+  | "workspace:fs"
+  | "workspace:git"
+  | "workspace:checkpoint"
+  | "runtime:cognitive-version";
+export type ShellSlotDeclarations = {
+  readonly sidebar?: {
+    readonly enabled: boolean;
+    readonly title?: string;
+    readonly maxPageSize?: number;
+  };
+  readonly inspector?: {
+    readonly enabled: boolean;
+    readonly title: string;
+    readonly icon:
+      | "activity"
+      | "annotations"
+      | "outline"
+      | "book"
+      | "layers"
+      | "code";
+  };
+  readonly toolbar?: { readonly maxActions?: number };
+  readonly composer?: { readonly association: "none" | "app" | "object" };
+};
+export type UiAssetEntry = {
+  readonly path: string;
+  readonly mediaType: string;
+  readonly sha256: string;
+  readonly byteLength: number;
+};
+export type OperationBusinessReason = {
+  readonly code: string;
+  readonly field?: string;
+  readonly detail?: string;
+};
+export type AsyncCommandProgress = {
+  readonly state:
+    | "accepted"
+    | "running"
+    | "committed"
+    | "rejected"
+    | "cancelled";
+  readonly percent?: number;
+  readonly message?: string;
+  readonly cursor?: string;
+  readonly reason?: OperationBusinessReason;
+  readonly result?: JsonValue;
+};
 /** Optional author discovery hint. Selecting it prepares editable user text,
  * never permission, system instructions or automatic operation execution. */
 export type OperationCompose = {
@@ -74,6 +143,7 @@ export type OperationDefinition = {
   readonly description: string;
   readonly effect: "read" | "write" | "execute";
   readonly scope: OperationScope;
+  readonly authority?: OperationAuthority;
   readonly inputSchema: JsonSchema;
   readonly outputSchema: JsonSchema;
   readonly compose?: OperationCompose;
@@ -653,4 +723,691 @@ export function parseOperationResources(
     "Resource object IDs must be unique.",
   );
   return resources;
+}
+
+export const v1UiAssetLimits = Object.freeze({
+  maxAssetBytes: 4 * 1024 * 1024,
+  maxTotalBytes: 16 * 1024 * 1024,
+  maxAssets: 128,
+} as const);
+
+export type ExtendedOperationDefinition = {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly effect: "read" | "write" | "execute";
+  readonly scope: ExtendedOperationScope;
+  readonly authority?: OperationAuthority;
+  readonly async?: boolean;
+  readonly inputSchema: JsonValue;
+  readonly outputSchema: JsonValue;
+  readonly compose?: OperationCompose;
+};
+
+export type CognitiveAppManifestV1 = {
+  readonly format: typeof cognitiveAppFormat | typeof cognitiveAppV1Format;
+  readonly protocol: typeof domainProtocol;
+  readonly id: string;
+  readonly version: string;
+  readonly title: string;
+  readonly description: string;
+  readonly icon: "layers" | "document" | "globe" | "code" | "book" | "film";
+  readonly iconImage?: string;
+  readonly trustTier: TrustTier;
+  readonly capabilities: readonly CognitiveAppCapability[];
+  readonly shellSlots?: ShellSlotDeclarations;
+  readonly harness: { readonly id: string; readonly version: string } | null;
+  readonly ui: {
+    readonly packageVersion: string;
+    readonly sha256: string;
+    readonly entry?: string;
+    readonly assets?: readonly UiAssetEntry[];
+  } | null;
+  readonly operations: readonly ExtendedOperationDefinition[];
+};
+
+/** Resolves effective invocation authority without loosening read/write defaults. */
+export function resolveOperationAuthority(operation: {
+  readonly effect: "read" | "write" | "execute";
+  readonly authority?: OperationAuthority;
+}): OperationAuthority {
+  if (operation.authority) return operation.authority;
+  return operation.effect === "read"
+    ? "autonomous-allowed"
+    : "foreground-delegable";
+}
+
+function isSafeRegexPattern(pattern: string): boolean {
+  if (pattern.length === 0 || pattern.length > 200) return false;
+  // Reject classic nested-quantifier ReDoS constructs statically before RegExp compilation.
+  if (/\([^)]*[+*][^)]*\)[+*{]/.test(pattern)) return false;
+  if (/(\.\*|\.\+)[+*]/.test(pattern)) return false;
+  try {
+    new RegExp(pattern, "u");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const v1MetadataKeys = new Set([
+  "type",
+  "$schema",
+  "$defs",
+  "title",
+  "description",
+  "enum",
+]);
+const v1TypeKeys: Record<string, readonly string[]> = {
+  string: ["minLength", "maxLength", "pattern"],
+  number: ["minimum", "maximum"],
+  integer: ["minimum", "maximum"],
+  boolean: [],
+  null: [],
+  array: ["items", "minItems", "maxItems"],
+  object: ["properties", "required", "additionalProperties"],
+};
+
+/** Relaxed SDK v1.1 JSON Schema parser: preserves strict depth/property/byte budgets
+ * while allowing non-recursive local `$defs`/`$ref`, deterministic `oneOf` (<=16), and safe `pattern`. */
+export function parseOperationSchemaV1(input: unknown): JsonValue {
+  requireJson(input, { bytes: protocolLimits.schemaBytes, label: "Schema" });
+  requireCondition(record(input), "$schema: schema must be an object.");
+  let propertyCount = 0;
+  const defs = own(input, "$defs") ? input.$defs : undefined;
+  if (defs !== undefined) {
+    requireCondition(record(defs), "$schema.$defs: $defs must be an object.");
+    requireCondition(
+      Object.keys(defs).length <= 32,
+      "$schema.$defs: exceeds 32 definitions.",
+    );
+  }
+  const resolvingDefs = new Set<string>();
+  const validatedDefs = new Set<string>();
+
+  function resolveRef(refValue: unknown, path: string): Record<string, unknown> {
+    requireCondition(
+      typeof refValue === "string" && refValue.startsWith("#/$defs/"),
+      `${path}: $ref must target local #/$defs/<name>.`,
+    );
+    const defName = refValue.slice("#/$defs/".length);
+    requireCondition(
+      /^[A-Za-z0-9_-]{1,64}$/.test(defName),
+      `${path}: invalid $defs target name.`,
+    );
+    const defsObj = record(defs) ? defs : null;
+    requireCondition(
+      defsObj !== null && own(defsObj, defName) && record(defsObj[defName]),
+      `${path}: missing $defs target ${defName}.`,
+    );
+    requireCondition(
+      !resolvingDefs.has(defName),
+      `${path}: recursive $ref cycle detected at ${defName}.`,
+    );
+    const target = defsObj[defName] as Record<string, unknown>;
+    if (!validatedDefs.has(defName)) {
+      resolvingDefs.add(defName);
+      visit(target, 2, `#/$defs/${defName}`);
+      resolvingDefs.delete(defName);
+      validatedDefs.add(defName);
+    }
+    return target;
+  }
+
+  function visit(value: unknown, depth: number, path: string) {
+    requireCondition(
+      depth <= protocolLimits.schemaDepth,
+      `${path}: schema depth exceeds 16 (root=1).`,
+    );
+    requireCondition(record(value), `${path}: schema must be an object.`);
+    if (own(value, "$schema"))
+      requireCondition(
+        depth === 1 && value.$schema === jsonSchemaDialect,
+        `${path}: $schema is allowed only at the root with the canonical 2020-12 URI.`,
+      );
+    if (own(value, "$defs")) {
+      requireCondition(depth === 1, `${path}: $defs is only allowed at root.`);
+    }
+    if (own(value, "$ref")) {
+      const allowedRefKeys =
+        depth === 1
+          ? new Set(["$ref", "$schema", "$defs", "title", "description"])
+          : new Set(["$ref", "title", "description"]);
+      for (const k of Object.keys(value)) {
+        requireCondition(
+          allowedRefKeys.has(k),
+          `${path}: $ref cannot be combined with keyword ${k}.`,
+        );
+      }
+      resolveRef(value.$ref, path);
+      return;
+    }
+    if (own(value, "oneOf")) {
+      const allowedOneOfKeys =
+        depth === 1
+          ? new Set(["oneOf", "$schema", "$defs", "title", "description"])
+          : new Set(["oneOf", "title", "description"]);
+      for (const k of Object.keys(value)) {
+        requireCondition(
+          allowedOneOfKeys.has(k),
+          `${path}: oneOf cannot be combined with keyword ${k}.`,
+        );
+      }
+      requireCondition(
+        Array.isArray(value.oneOf) &&
+          value.oneOf.length >= 1 &&
+          value.oneOf.length <= 16,
+        `${path}: oneOf must contain 1..16 branch schemas.`,
+      );
+      value.oneOf.forEach((branch, index) =>
+        visit(branch, depth + 1, `${path}.oneOf[${index}]`),
+      );
+      return;
+    }
+
+    const type = value.type;
+    requireCondition(
+      typeof type === "string" && own(v1TypeKeys, type),
+      `${path}: unsupported or missing schema type.`,
+    );
+    const allowed = new Set([...v1MetadataKeys, ...v1TypeKeys[type]!]);
+    for (const key of Object.keys(value))
+      requireCondition(
+        allowed.has(key),
+        `${path}: unsupported schema keyword ${key}.`,
+      );
+    for (const key of ["title", "description"])
+      if (own(value, key))
+        requireCondition(
+          typeof value[key] === "string",
+          `${path}: ${key} must be a string.`,
+        );
+    if (own(value, "enum")) {
+      requireCondition(
+        Array.isArray(value.enum) &&
+          value.enum.length > 0 &&
+          value.enum.length <= protocolLimits.enumValues,
+        `${path}: enum must contain 1..128 values.`,
+      );
+      const values = value.enum as JsonValue[];
+      for (let index = 0; index < values.length; index++) {
+        requireCondition(
+          matchesType(type, values[index]),
+          `${path}: enum value must match ${type}.`,
+        );
+        requireCondition(
+          !values
+            .slice(0, index)
+            .some((prior) => sameJson(prior, values[index]!)),
+          `${path}: duplicate enum value.`,
+        );
+      }
+    }
+    if (type === "string" && own(value, "pattern")) {
+      requireCondition(
+        typeof value.pattern === "string" && isSafeRegexPattern(value.pattern),
+        `${path}: invalid or unsafe regex pattern.`,
+      );
+    }
+    const bounded = (minimum: string, maximum: string, integer: boolean) => {
+      for (const key of [minimum, maximum])
+        if (own(value, key)) {
+          const bound = value[key];
+          requireCondition(
+            typeof bound === "number" &&
+              Number.isFinite(bound) &&
+              (!integer || (Number.isInteger(bound) && bound >= 0)),
+            `${path}: invalid ${key}.`,
+          );
+        }
+      if (own(value, minimum) && own(value, maximum))
+        requireCondition(
+          (value[minimum] as number) <= (value[maximum] as number),
+          `${path}: minimum exceeds maximum.`,
+        );
+    };
+    if (type === "string") bounded("minLength", "maxLength", true);
+    if (type === "number" || type === "integer")
+      bounded("minimum", "maximum", false);
+    if (type === "array") {
+      bounded("minItems", "maxItems", true);
+      requireCondition(
+        own(value, "items"),
+        `${path}: array items schema is required.`,
+      );
+      visit(value.items, depth + 1, `${path}.items`);
+    }
+    if (type === "object") {
+      requireCondition(
+        record(value.properties),
+        `${path}: object properties are required.`,
+      );
+      requireCondition(
+        value.additionalProperties === false,
+        `${path}: additionalProperties must be false.`,
+      );
+      const keys = Object.keys(value.properties);
+      propertyCount += keys.length;
+      requireCondition(
+        propertyCount <= protocolLimits.schemaProperties,
+        `${path}: cumulative schema properties exceed 128.`,
+      );
+      if (own(value, "required")) {
+        requireCondition(
+          Array.isArray(value.required) &&
+            value.required.every(
+              (key) =>
+                typeof key === "string" &&
+                own(value.properties as object, key),
+            ),
+          `${path}: required must name declared properties.`,
+        );
+        requireCondition(
+          new Set(value.required).size === value.required.length,
+          `${path}: duplicate required property.`,
+        );
+      }
+      for (const key of keys)
+        visit(value.properties[key], depth + 1, `${path}.properties.${key}`);
+    }
+  }
+  if (defs) {
+    for (const defName of Object.keys(defs)) {
+      if (!validatedDefs.has(defName)) {
+        resolvingDefs.add(defName);
+        visit(defs[defName], 2, `#/$defs/${defName}`);
+        resolvingDefs.delete(defName);
+        validatedDefs.add(defName);
+      }
+    }
+  }
+  visit(input, 1, "$schema");
+  return input as JsonValue;
+}
+
+/** Pure SDK v1.1 value validator supporting non-recursive `$defs`/`$ref`, deterministic `oneOf`, and safe `pattern`. */
+export function validateOperationValueV1(
+  schemaInput: unknown,
+  value: unknown,
+): JsonValue {
+  const root = parseOperationSchemaV1(schemaInput) as Record<string, unknown>;
+  const actualValue = parseProtocolValue(value);
+  const defs = (
+    own(root, "$defs") && record(root.$defs) ? root.$defs : {}
+  ) as Record<string, unknown>;
+
+  function visit(
+    current: Record<string, unknown>,
+    actual: JsonValue,
+    path: string,
+    depth: number,
+  ) {
+    requireCondition(
+      depth <= protocolLimits.schemaDepth + 8,
+      `${path}: schema evaluation depth exceeded.`,
+    );
+    if (own(current, "$ref") && typeof current.$ref === "string") {
+      const defName = current.$ref.slice("#/$defs/".length);
+      const target = defs[defName] as Record<string, unknown>;
+      visit(target, actual, path, depth + 1);
+      return;
+    }
+    if (own(current, "oneOf") && Array.isArray(current.oneOf)) {
+      let matched = 0;
+      for (const branch of current.oneOf) {
+        try {
+          visit(branch as Record<string, unknown>, actual, path, depth + 1);
+          matched++;
+        } catch {
+          /* try remaining branches */
+        }
+      }
+      requireCondition(
+        matched === 1,
+        matched === 0
+          ? `${path}: value does not match any oneOf branch.`
+          : `${path}: value matches ${matched} oneOf branches (must match exactly 1).`,
+      );
+      return;
+    }
+    const type = current.type as string;
+    requireCondition(
+      matchesType(type, actual),
+      `${path}: value must match ${type}.`,
+    );
+    if (Array.isArray(current.enum))
+      requireCondition(
+        (current.enum as JsonValue[]).some((allowed) =>
+          sameJson(allowed, actual),
+        ),
+        `${path}: value is not in enum.`,
+      );
+    switch (type) {
+      case "string": {
+        const text = actual as string;
+        const length = [...text].length;
+        requireCondition(
+          current.minLength === undefined ||
+            length >= (current.minLength as number),
+          `${path}: string is too short.`,
+        );
+        requireCondition(
+          current.maxLength === undefined ||
+            length <= (current.maxLength as number),
+          `${path}: string is too long.`,
+        );
+        if (typeof current.pattern === "string") {
+          requireCondition(
+            new RegExp(current.pattern, "u").test(text),
+            `${path}: string does not match required pattern.`,
+          );
+        }
+        break;
+      }
+      case "number":
+      case "integer":
+        requireCondition(
+          current.minimum === undefined ||
+            (actual as number) >= (current.minimum as number),
+          `${path}: number is below minimum.`,
+        );
+        requireCondition(
+          current.maximum === undefined ||
+            (actual as number) <= (current.maximum as number),
+          `${path}: number is above maximum.`,
+        );
+        break;
+      case "array": {
+        const items = actual as readonly JsonValue[];
+        requireCondition(
+          current.minItems === undefined ||
+            items.length >= (current.minItems as number),
+          `${path}: array is too short.`,
+        );
+        requireCondition(
+          current.maxItems === undefined ||
+            items.length <= (current.maxItems as number),
+          `${path}: array is too long.`,
+        );
+        const itemSchema = current.items as Record<string, unknown>;
+        items.forEach((item, index) =>
+          visit(itemSchema, item, `${path}[${index}]`, depth + 1),
+        );
+        break;
+      }
+      case "object": {
+        const object = actual as { readonly [key: string]: JsonValue };
+        const props = current.properties as Record<
+          string,
+          Record<string, unknown>
+        >;
+        for (const key of (current.required as string[] | undefined) ?? [])
+          requireCondition(
+            own(object, key),
+            `${path}: missing required property ${key}.`,
+          );
+        for (const key of Object.keys(object)) {
+          requireCondition(
+            own(props, key),
+            `${path}: undeclared property ${key}.`,
+          );
+          visit(props[key]!, object[key]!, `${path}.${key}`, depth + 1);
+        }
+        break;
+      }
+    }
+  }
+  visit(root, actualValue, "$value", 1);
+  return actualValue;
+}
+
+const capabilityEnum = z.enum([
+  "memory:read",
+  "conversation:read:app-scoped",
+  "conversation:read:project",
+  "conversation:read:all",
+  "execution:read",
+  "objects:read",
+  "projects:read",
+  "tasks:read",
+  "tasks:write",
+  "storage:private",
+  "desktop:file-pick",
+  "desktop:export",
+  "workspace:fs",
+  "workspace:git",
+  "workspace:checkpoint",
+  "runtime:cognitive-version",
+]);
+
+const uiAssetShape = z
+  .object({
+    path: portableText
+      .min(1)
+      .max(300)
+      .refine((value) => !value.startsWith("/") && !value.includes("..")),
+    mediaType: portableText.min(1).max(120),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    byteLength: z
+      .number()
+      .int()
+      .min(1)
+      .max(v1UiAssetLimits.maxAssetBytes),
+  })
+  .strict();
+
+const shellSlotsShape = z
+  .object({
+    sidebar: z
+      .object({
+        enabled: z.boolean(),
+        title: name.optional(),
+        maxPageSize: z.number().int().min(1).max(200).optional(),
+      })
+      .strict()
+      .optional(),
+    inspector: z
+      .object({
+        enabled: z.boolean(),
+        title: name,
+        icon: z.enum([
+          "activity",
+          "annotations",
+          "outline",
+          "book",
+          "layers",
+          "code",
+        ]),
+      })
+      .strict()
+      .optional(),
+    toolbar: z
+      .object({
+        maxActions: z.number().int().min(0).max(8).optional(),
+      })
+      .strict()
+      .optional(),
+    composer: z
+      .object({
+        association: z.enum(["none", "app", "object"]),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+const v11OperationShape = z
+  .object({
+    id: reference,
+    title: name,
+    description: portableText.max(500),
+    effect: z.enum(["read", "write", "execute"]),
+    scope: z.enum(["workspace", "project", "objects"]),
+    authority: z
+      .enum(["human-only", "foreground-delegable", "autonomous-allowed"])
+      .optional(),
+    async: z.boolean().optional(),
+    inputSchema: z.unknown(),
+    outputSchema: z.unknown(),
+    compose: z
+      .object({
+        kind: z.literal("create"),
+        label: name,
+        prompt: portableText
+          .min(1)
+          .max(500)
+          .refine((value) => value.trim().length > 0)
+          .optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+const v11DefinitionShape = z
+  .object({
+    format: z.literal(cognitiveAppV1Format),
+    protocol: z.literal(domainProtocol),
+    id: z.string().regex(/^[a-z][a-z0-9.-]{2,80}$/),
+    version: exactVersion,
+    title: name,
+    description: portableText.max(500),
+    icon: z.enum(["layers", "document", "globe", "code", "book", "film"]),
+    iconImage: z
+      .string()
+      .max(180000)
+      .regex(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/)
+      .optional(),
+    trustTier: z.enum(["air-gapped", "connected"]),
+    capabilities: z.array(capabilityEnum).max(32),
+    shellSlots: shellSlotsShape.optional(),
+    harness: z.object({ id: name, version: name }).strict().nullable(),
+    ui: z
+      .object({
+        packageVersion: exactVersion,
+        sha256: z.string().regex(/^[a-f0-9]{64}$/),
+        entry: portableText.min(1).max(300).optional(),
+        assets: z
+          .array(uiAssetShape)
+          .min(1)
+          .max(v1UiAssetLimits.maxAssets)
+          .optional(),
+      })
+      .strict()
+      .nullable(),
+    operations: z.array(v11OperationShape).max(protocolLimits.operations),
+  })
+  .strict();
+
+/** Validates either frozen v1 definitions or v1.1 definitions with trust-tier,
+ * one-way data diode conflict checks, multi-asset UI packages, and relaxed schemas. */
+export function parseCognitiveAppManifestV1(
+  input: unknown,
+): CognitiveAppManifestV1 {
+  if (record(input) && input.format === cognitiveAppFormat) {
+    const v1 = parseCognitiveAppDefinition(input);
+    return {
+      ...v1,
+      trustTier: "connected",
+      capabilities: [],
+      operations: v1.operations.map((op) => ({ ...op })),
+    };
+  }
+  requireJson(input, {
+    bytes: protocolLimits.definitionBytes,
+    label: "Definition",
+  });
+  const parsed = v11DefinitionShape.parse(input);
+  requireCondition(
+    new Set(parsed.operations.map((operation) => operation.id)).size ===
+      parsed.operations.length,
+    "Operation IDs must be unique.",
+  );
+  requireCondition(
+    parsed.operations.every(
+      (operation) =>
+        operation.compose === undefined ||
+        (operation.scope !== "objects" && operation.effect !== "read"),
+    ),
+    "Creation compose hints require a workspace or project write/execute operation.",
+  );
+
+  const caps = new Set(parsed.capabilities);
+  requireCondition(
+    caps.size === parsed.capabilities.length,
+    "Capabilities must be unique.",
+  );
+  // Policy conflict gate: connected apps cannot hold sensitive memory or full-conversation capabilities.
+  if (parsed.trustTier === "connected") {
+    requireCondition(
+      !caps.has("memory:read") && !caps.has("conversation:read:all"),
+      "Connected applications cannot declare memory:read or conversation:read:all.",
+    );
+  }
+  // One-way data diode: full-read air-gapped apps cannot write shared workspace/task state.
+  if (
+    parsed.trustTier === "air-gapped" &&
+    (caps.has("memory:read") || caps.has("conversation:read:all"))
+  ) {
+    requireCondition(
+      !caps.has("tasks:write"),
+      "Full-read air-gapped applications cannot declare shared write capabilities (tasks:write).",
+    );
+  }
+  // Multi-asset total size and uniqueness check.
+  if (parsed.ui?.assets) {
+    const seenPaths = new Set<string>();
+    let totalBytes = 0;
+    for (const asset of parsed.ui.assets) {
+      requireCondition(
+        !seenPaths.has(asset.path),
+        `Duplicate UI asset path: ${asset.path}`,
+      );
+      seenPaths.add(asset.path);
+      totalBytes += asset.byteLength;
+      requireCondition(
+        totalBytes <= v1UiAssetLimits.maxTotalBytes,
+        `UI multi-asset bundle exceeds ${v1UiAssetLimits.maxTotalBytes}-byte budget.`,
+      );
+    }
+  }
+
+  return {
+    ...parsed,
+    operations: parsed.operations.map((operation) => ({
+      ...operation,
+      inputSchema: parseOperationSchemaV1(operation.inputSchema),
+      outputSchema: parseOperationSchemaV1(operation.outputSchema),
+    })),
+  };
+}
+
+/** One-way data diode sanitization for UI compose() text: strips invisible/zero-width
+ * and control characters (preserving \n and \t) and neutralizes fake system boundaries. */
+export function sanitizeComposedText(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    // Strip zero-width & bidi override characters (U+200B..U+200F, U+202A..U+202E, U+2060..U+206F, U+FEFF)
+    if (
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2060 && code <= 0x206f) ||
+      code === 0xfeff
+    ) {
+      continue;
+    }
+    // Strip C0 controls (except \t=0x09, \n=0x0A, \r=0x0D normalized later) and C1 controls (0x7F, 0x80..0x9F)
+    if (
+      (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) ||
+      (code >= 0x7f && code <= 0x9f)
+    ) {
+      continue;
+    }
+    out += text[i]!;
+  }
+  return out
+    .replaceAll("\r\n", "\n")
+    .replace(/<\s*\/?\s*SYSTEM_MESSAGE\s*>/gi, "[system-boundary]")
+    .replace(/<\|im_start\|>|<\|im_end\|>/gi, "[role-boundary]");
 }

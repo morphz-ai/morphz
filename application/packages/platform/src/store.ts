@@ -147,10 +147,42 @@ import {
   parseProtocolValue,
   parseWireJson,
   type CognitiveAppDefinition,
+  type ConversationReadTier,
   type JsonValue,
+  type OperationAuthority,
   type OperationDefinition,
   type OperationResourceReference,
+  type TrustTier,
 } from "../../cognitive-app-sdk/src/protocol.js";
+import {
+  createAsyncJob,
+  deleteAppPrivateStoreEntry,
+  getAppPrivateStoreEntry,
+  getAsyncJob,
+  getCognitiveAppTrustPolicy,
+  getTransportConfig,
+  listAppPrivateStoreEntries,
+  listAsyncJobs,
+  listUiPackageAssets,
+  putUiPackageAsset,
+  readBoundedPrivacyProjection,
+  requestCancelAsyncJob,
+  setAppPrivateStoreEntry,
+  updateAsyncJob,
+  upsertCognitiveAppTrustPolicy,
+  upsertTransportConfig,
+  v26MigrationSql,
+  type AppPrivateStoreEntry,
+  type AppPrivateStorePage,
+  type AppUiPackageAssetRecord,
+  type BoundedPrivacyProjectionPage,
+  type CognitiveAppAsyncJobRecord,
+  type CognitiveAppAsyncJobStatus,
+  type CognitiveAppTransportConfigRecord,
+  type CognitiveAppTransportKind,
+  type CognitiveAppTransportMode,
+  type CognitiveAppTrustPolicy,
+} from "./cognitive-app-sdk-store.js";
 import {
   canonicalJsonBytes,
   domainWireLimits,
@@ -2223,8 +2255,24 @@ export class PlatformStore {
     q: Query,
     prepared: PreparedCognitiveActor,
     projectId: string,
-    operation: OperationDefinition,
+    operation: OperationDefinition & { readonly authority?: OperationAuthority },
   ) {
+    const sourceKind = prepared.domainActor.source.kind;
+    if (operation.authority === "human-only" && sourceKind !== "human") {
+      throw new PlatformStorageError(
+        "forbidden",
+        "该操作仅允许前台人类直接执行。",
+      );
+    }
+    if (
+      operation.authority === "foreground-delegable" &&
+      sourceKind === "task-run"
+    ) {
+      throw new PlatformStorageError(
+        "forbidden",
+        "后台自主任务禁止执行需前台授权的操作。",
+      );
+    }
     if (operation.effect === "read")
       await this.assertProjectReader(
         q,
@@ -3721,6 +3769,8 @@ export class PlatformStore {
         "aeb02f54e98efd75fbf535e10659e0e46c8f4d4e12e04d3869c61ed8e4023879";
       const v24SchemaSha256 =
         "9df30a905686c17d8f64a676171d09790b71bed03cbd118f6b97c3da25648c91";
+      const v25SchemaSha256 =
+        "a89e1cf1ee74728fd688636658b95b1b68bb400206737edf4dc255880ea81043";
       const v23SchemaSha256 =
         "1640f92831e9016488ce209c0070d8e62b3c6dabaf00d53ff93325ad8ecda4d9";
       if (versions.length > 1)
@@ -3767,7 +3817,8 @@ export class PlatformStore {
           version !== 22 &&
           version !== 23 &&
           version !== 24 &&
-          version !== 25
+          version !== 25 &&
+          version !== 26
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3812,7 +3863,8 @@ export class PlatformStore {
           (version === 22 && installedHash !== v22SchemaSha256) ||
           (version === 23 && installedHash !== v23SchemaSha256) ||
           (version === 24 && installedHash !== v24SchemaSha256) ||
-          (version === 25 && installedHash !== schemaSha256)
+          (version === 25 && installedHash !== v25SchemaSha256) ||
+          (version === 26 && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
@@ -4420,10 +4472,19 @@ export class PlatformStore {
           await this.migrateNullableTaskAssignees(q);
           const advanced = await q.change(
             "UPDATE platform_schema_version SET version=25,schema_sha256=? WHERE version=24 AND schema_sha256=?",
-            [schemaSha256, v24SchemaSha256],
+            [v25SchemaSha256, v24SchemaSha256],
           );
           if (advanced !== 1)
             throw new PlatformStorageError("conflict", "事项负责人迁移未能确认旧版本。");
+        }
+        if (version < 26) {
+          await q.exec(v26MigrationSql);
+          const advanced = await q.change(
+            "UPDATE platform_schema_version SET version=26,schema_sha256=? WHERE version=25 AND schema_sha256=?",
+            [schemaSha256, v25SchemaSha256],
+          );
+          if (advanced !== 1)
+            throw new PlatformStorageError("conflict", "认知应用 SDK v1 结构迁移未能确认旧版本。");
         }
         try {
           await verifySchemaObjects(q, this.backend.kind, platformSchemaSql, [
@@ -4441,7 +4502,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(25,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(26,?)",
         [schemaSha256],
       );
     });
@@ -25117,6 +25178,401 @@ export class PlatformStore {
         throw new PlatformStorageError("not_found", "协作者调用记录不存在。");
       return this.parseCollaboratorInvocationRow(rows[0]);
     }, "read");
+  }
+
+  private sdkFail: (
+    code: "invalid" | "forbidden" | "not_found" | "conflict",
+    message: string,
+  ) => never = (code, message) => {
+    throw new PlatformStorageError(code, message);
+  };
+
+  async verifyCognitiveOperationAuthority(
+    access: PlatformActor,
+    input: {
+      readonly projectId: string;
+      readonly effect: "read" | "write" | "execute";
+      readonly authority: OperationAuthority;
+    },
+  ): Promise<void> {
+    const prepared = await this.prepareCognitiveActor(access);
+    await this.transaction(async (q) => {
+      await this.assertCognitiveOperationPolicy(q, prepared, input.projectId, {
+        id: "authority-check",
+        title: "Authority check",
+        description: "Authority check",
+        scope: "project",
+        effect: input.effect,
+        authority: input.authority,
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        outputSchema: { type: "object", properties: {}, additionalProperties: false },
+      });
+    }, "read");
+  }
+
+  async getAppPrivateStoreEntry(
+    access: PlatformActor,
+    input: {
+      readonly appId: string;
+      readonly scopeKey: string;
+      readonly storeKey: string;
+    },
+  ): Promise<AppPrivateStoreEntry | null> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权访问应用私有存储。");
+    return this.transaction(
+      (q) =>
+        getAppPrivateStoreEntry(
+          q,
+          this.sdkFail,
+          actor.tenantId,
+          actor.principalId,
+          input.appId,
+          input.scopeKey,
+          input.storeKey,
+        ),
+      "read",
+    );
+  }
+
+  async setAppPrivateStoreEntry(
+    access: PlatformActor,
+    input: {
+      readonly appId: string;
+      readonly scopeKey: string;
+      readonly storeKey: string;
+      readonly valueJson: string;
+    },
+  ): Promise<AppPrivateStoreEntry> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权写入应用私有存储。");
+    const now = new Date().toISOString();
+    return this.transaction((q) =>
+      setAppPrivateStoreEntry(
+        q,
+        this.sdkFail,
+        actor.tenantId,
+        actor.principalId,
+        input.appId,
+        input.scopeKey,
+        input.storeKey,
+        input.valueJson,
+        now,
+      ),
+    );
+  }
+
+  async deleteAppPrivateStoreEntry(
+    access: PlatformActor,
+    input: {
+      readonly appId: string;
+      readonly scopeKey: string;
+      readonly storeKey: string;
+    },
+  ): Promise<boolean> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权删除应用私有存储。");
+    return this.transaction((q) =>
+      deleteAppPrivateStoreEntry(
+        q,
+        this.sdkFail,
+        actor.tenantId,
+        actor.principalId,
+        input.appId,
+        input.scopeKey,
+        input.storeKey,
+      ),
+    );
+  }
+
+  async listAppPrivateStoreEntries(
+    access: PlatformActor,
+    input: {
+      readonly appId: string;
+      readonly scopeKey: string;
+      readonly afterKey?: string;
+      readonly limit?: number;
+    },
+  ): Promise<AppPrivateStorePage> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权列举应用私有存储。");
+    return this.transaction(
+      (q) =>
+        listAppPrivateStoreEntries(
+          q,
+          this.sdkFail,
+          actor.tenantId,
+          actor.principalId,
+          input.appId,
+          input.scopeKey,
+          { afterKey: input.afterKey, limit: input.limit },
+        ),
+      "read",
+    );
+  }
+
+  async getCognitiveAppTrustPolicy(
+    access: PlatformActor,
+    appId: string,
+  ): Promise<CognitiveAppTrustPolicy> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权读取信任策略。");
+    return this.transaction(
+      (q) =>
+        getCognitiveAppTrustPolicy(
+          q,
+          this.sdkFail,
+          actor.tenantId,
+          actor.principalId,
+          appId,
+        ),
+      "read",
+    );
+  }
+
+  async setCognitiveAppTrustPolicy(
+    access: PlatformActor,
+    input: {
+      readonly appId: string;
+      readonly trustTier: TrustTier;
+      readonly conversationReadTier: ConversationReadTier;
+      readonly allowMemoryRead?: boolean;
+      readonly allowNetworkEgress?: boolean;
+      readonly allowedEgressHosts?: readonly string[];
+      readonly allowWorkspaceFiles?: boolean;
+    },
+  ): Promise<CognitiveAppTrustPolicy> {
+    const prepared = await this.prepareCognitiveActor(access, true);
+    const now = new Date().toISOString();
+    return this.transaction((q) =>
+      upsertCognitiveAppTrustPolicy(
+        q,
+        this.sdkFail,
+        prepared.actor.tenantId,
+        prepared.actor.principalId,
+        input,
+        now,
+      ),
+    );
+  }
+
+  async readCognitiveAppPrivacyProjection(
+    access: PlatformActor,
+    input: {
+      readonly appId: string;
+      readonly projectId?: string;
+      readonly requestedTier?: ConversationReadTier;
+      readonly afterUpdatedAt?: string;
+      readonly afterConversationId?: string;
+      readonly limit?: number;
+    },
+  ): Promise<BoundedPrivacyProjectionPage> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权读取受保护投影。");
+    return this.transaction(
+      (q) =>
+        readBoundedPrivacyProjection(
+          q,
+          this.sdkFail,
+          actor.tenantId,
+          actor.principalId,
+          input.appId,
+          input,
+        ),
+      "read",
+    );
+  }
+
+  async putUiPackageAsset(
+    access: PlatformActor,
+    asset: AppUiPackageAssetRecord,
+  ): Promise<AppUiPackageAssetRecord> {
+    const prepared = await this.prepareCognitiveActor(access, true);
+    return this.transaction((q) =>
+      putUiPackageAsset(q, this.sdkFail, prepared.actor.tenantId, asset),
+    );
+  }
+
+  async listUiPackageAssets(
+    access: PlatformActor,
+    input: {
+      readonly appId: string;
+      readonly packageVersion: string;
+      readonly afterPath?: string;
+      readonly limit?: number;
+    },
+  ) {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权读取安装包资源。");
+    return this.transaction(
+      (q) =>
+        listUiPackageAssets(
+          q,
+          this.sdkFail,
+          actor.tenantId,
+          input.appId,
+          input.packageVersion,
+          { afterPath: input.afterPath, limit: input.limit },
+        ),
+      "read",
+    );
+  }
+
+  async createCognitiveAppAsyncJob(
+    access: PlatformActor,
+    input: {
+      readonly jobId: string;
+      readonly commandId: string;
+      readonly appId: string;
+      readonly projectId: string;
+      readonly progressMessage?: string;
+    },
+  ): Promise<CognitiveAppAsyncJobRecord> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权创建异步任务。");
+    const now = new Date().toISOString();
+    return this.transaction((q) =>
+      createAsyncJob(
+        q,
+        this.sdkFail,
+        actor.tenantId,
+        { ...input, ownerPrincipalId: actor.principalId },
+        now,
+      ),
+    );
+  }
+
+  async updateCognitiveAppAsyncJob(
+    access: PlatformActor,
+    input: {
+      readonly jobId: string;
+      readonly expectedRevision: number;
+      readonly status: CognitiveAppAsyncJobStatus;
+      readonly progressPercent?: number | null;
+      readonly progressMessage?: string | null;
+      readonly resultSummaryJson?: string | null;
+      readonly errorMessage?: string | null;
+    },
+  ): Promise<CognitiveAppAsyncJobRecord> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权更新异步任务。");
+    const now = new Date().toISOString();
+    return this.transaction((q) =>
+      updateAsyncJob(
+        q,
+        this.sdkFail,
+        actor.tenantId,
+        actor.principalId,
+        input,
+        now,
+      ),
+    );
+  }
+
+  async requestCancelCognitiveAppAsyncJob(
+    access: PlatformActor,
+    jobId: string,
+  ): Promise<CognitiveAppAsyncJobRecord> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权取消异步任务。");
+    const now = new Date().toISOString();
+    return this.transaction((q) =>
+      requestCancelAsyncJob(
+        q,
+        this.sdkFail,
+        actor.tenantId,
+        actor.principalId,
+        jobId,
+        now,
+      ),
+    );
+  }
+
+  async getCognitiveAppAsyncJob(
+    access: PlatformActor,
+    jobId: string,
+  ): Promise<CognitiveAppAsyncJobRecord | null> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权读取异步任务。");
+    return this.transaction(
+      (q) =>
+        getAsyncJob(q, this.sdkFail, actor.tenantId, actor.principalId, jobId),
+      "read",
+    );
+  }
+
+  async listCognitiveAppAsyncJobs(
+    access: PlatformActor,
+    input: {
+      readonly appId: string;
+      readonly afterUpdatedAt?: string;
+      readonly afterJobId?: string;
+      readonly limit?: number;
+    },
+  ) {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权列举异步任务。");
+    return this.transaction(
+      (q) =>
+        listAsyncJobs(
+          q,
+          this.sdkFail,
+          actor.tenantId,
+          actor.principalId,
+          input.appId,
+          input,
+        ),
+      "read",
+    );
+  }
+
+  async getCognitiveAppTransportConfig(
+    access: PlatformActor,
+    hostBindingId: string,
+  ): Promise<CognitiveAppTransportConfigRecord | null> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权读取传输配置。");
+    return this.transaction(
+      (q) =>
+        getTransportConfig(q, this.sdkFail, actor.tenantId, hostBindingId),
+      "read",
+    );
+  }
+
+  async setCognitiveAppTransportConfig(
+    access: PlatformActor,
+    input: {
+      readonly hostBindingId: string;
+      readonly transportMode: CognitiveAppTransportMode;
+      readonly transportKind: CognitiveAppTransportKind;
+      readonly endpointRef?: string | null;
+      readonly commandJson?: string | null;
+    },
+  ): Promise<CognitiveAppTransportConfigRecord> {
+    const prepared = await this.prepareCognitiveActor(access, true);
+    const now = new Date().toISOString();
+    return this.transaction((q) =>
+      upsertTransportConfig(
+        q,
+        this.sdkFail,
+        prepared.actor.tenantId,
+        input,
+        now,
+      ),
+    );
   }
 
   async close() {

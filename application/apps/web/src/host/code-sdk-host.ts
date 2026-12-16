@@ -315,3 +315,58 @@ export function createWorkspaceCodeCapability(options: {
     },
   };
 }
+
+export function createPlatformAppPrivateStore(options: {
+  readonly appId: string;
+  readonly scopeKey?: string;
+  readonly call?: ApplicationCallFn;
+}) {
+  const call = options.call ?? applicationCall;
+  const scopeKey = options.scopeKey ?? "default";
+  return {
+    async get<T>(key: string, schema: z.ZodType<T>): Promise<T | null> {
+      const entry = (await call("app-private-store.get", {
+        appId: options.appId,
+        scopeKey,
+        storeKey: key,
+      })) as { valueJson?: string } | null;
+      if (!entry || typeof entry.valueJson !== "string") return null;
+      try {
+        const parsed = schema.safeParse(JSON.parse(entry.valueJson));
+        return parsed.success ? parsed.data : null;
+      } catch {
+        return null;
+      }
+    },
+    async set<T>(key: string, value: T, schema: z.ZodType<T>): Promise<void> {
+      const checked = schema.parse(value);
+      const valueJson = JSON.stringify(checked);
+      if (new TextEncoder().encode(valueJson).byteLength > inProcessSdkLimits.maxPrivateStoreBytes) {
+        throw new Error(
+          `Private store entry exceeds ${inProcessSdkLimits.maxPrivateStoreBytes} bytes.`,
+        );
+      }
+      await call("app-private-store.set", {
+        appId: options.appId,
+        scopeKey,
+        storeKey: key,
+        valueJson,
+      });
+    },
+    async remove(key: string): Promise<void> {
+      await call("app-private-store.remove", {
+        appId: options.appId,
+        scopeKey,
+        storeKey: key,
+      });
+    },
+    list(params?: { readonly afterKey?: string; readonly limit?: number }) {
+      return call("app-private-store.list", {
+        appId: options.appId,
+        scopeKey,
+        ...(params?.afterKey !== undefined ? { afterKey: params.afterKey } : {}),
+        ...(params?.limit !== undefined ? { limit: params.limit } : {}),
+      });
+    },
+  };
+}

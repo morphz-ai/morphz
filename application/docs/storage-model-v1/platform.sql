@@ -1076,3 +1076,99 @@ CREATE INDEX collaborator_invocations_running
   ON collaborator_invocations(tenant_id, owner_principal_id, status, updated_at DESC)
   WHERE status = 'running';
 -- END collaborator-outbound-invocations-v24
+
+-- BEGIN cognitive-app-sdk-v1-v26
+CREATE TABLE app_private_store (
+  tenant_id TEXT NOT NULL,
+  app_id TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  scope_key TEXT NOT NULL CHECK (length(scope_key) BETWEEN 1 AND 200),
+  store_key TEXT NOT NULL CHECK (length(store_key) BETWEEN 1 AND 200),
+  value_json TEXT NOT NULL CHECK (length(value_json) BETWEEN 2 AND 262144),
+  revision BIGINT NOT NULL CHECK (revision > 0),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, app_id, principal_id, scope_key, store_key),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id)
+);
+CREATE INDEX idx_app_private_store_scope
+  ON app_private_store(tenant_id, principal_id, app_id, scope_key, store_key);
+
+CREATE TABLE cognitive_app_trust_policies (
+  tenant_id TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  app_id TEXT NOT NULL,
+  trust_tier TEXT NOT NULL CHECK (trust_tier IN ('air-gapped','connected')),
+  conversation_read_tier TEXT NOT NULL CHECK (conversation_read_tier IN ('none','app-scoped','project','all')),
+  allow_memory_read BIGINT NOT NULL DEFAULT 0 CHECK (allow_memory_read IN (0,1)),
+  allow_network_egress BIGINT NOT NULL DEFAULT 0 CHECK (allow_network_egress IN (0,1)),
+  allowed_egress_hosts_json TEXT NOT NULL DEFAULT '[]' CHECK (length(allowed_egress_hosts_json) BETWEEN 2 AND 16384),
+  allow_workspace_files BIGINT NOT NULL DEFAULT 0 CHECK (allow_workspace_files IN (0,1)),
+  revision BIGINT NOT NULL CHECK (revision > 0),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, principal_id, app_id),
+  CHECK (trust_tier = 'air-gapped' OR conversation_read_tier <> 'all'),
+  CHECK (trust_tier = 'air-gapped' OR allow_memory_read = 0),
+  CHECK (trust_tier = 'connected' OR (allow_network_egress = 0 AND allowed_egress_hosts_json = '[]')),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id)
+);
+CREATE INDEX idx_cognitive_app_trust_policies_tier
+  ON cognitive_app_trust_policies(tenant_id, trust_tier, principal_id, app_id);
+
+CREATE TABLE app_ui_package_assets (
+  tenant_id TEXT NOT NULL,
+  app_id TEXT NOT NULL,
+  package_version TEXT NOT NULL,
+  asset_path TEXT NOT NULL CHECK (length(asset_path) BETWEEN 1 AND 300),
+  content_type TEXT NOT NULL CHECK (length(content_type) BETWEEN 1 AND 120),
+  store_id TEXT NOT NULL,
+  artifact_id TEXT NOT NULL,
+  artifact_revision BIGINT NOT NULL CHECK (artifact_revision > 0),
+  sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+  byte_length BIGINT NOT NULL CHECK (byte_length BETWEEN 1 AND 10000000),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, app_id, package_version, asset_path),
+  FOREIGN KEY (tenant_id, app_id, package_version)
+    REFERENCES app_ui_packages(tenant_id, app_id, package_version)
+);
+CREATE INDEX idx_app_ui_package_assets_pkg
+  ON app_ui_package_assets(tenant_id, app_id, package_version, asset_path);
+
+CREATE TABLE cognitive_app_async_jobs (
+  tenant_id TEXT NOT NULL,
+  job_id TEXT NOT NULL CHECK (length(job_id) BETWEEN 1 AND 100),
+  command_id TEXT NOT NULL,
+  app_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  owner_principal_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('queued','running','completed','failed','cancelled')),
+  progress_percent BIGINT CHECK (progress_percent IS NULL OR progress_percent BETWEEN 0 AND 100),
+  progress_message TEXT CHECK (progress_message IS NULL OR length(progress_message) <= 500),
+  cancel_requested BIGINT NOT NULL DEFAULT 0 CHECK (cancel_requested IN (0,1)),
+  result_summary_json TEXT CHECK (result_summary_json IS NULL OR length(result_summary_json) BETWEEN 2 AND 65536),
+  error_message TEXT CHECK (error_message IS NULL OR length(error_message) <= 1000),
+  revision BIGINT NOT NULL CHECK (revision > 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, job_id),
+  FOREIGN KEY (tenant_id, command_id)
+    REFERENCES cognitive_app_commands(tenant_id, command_id),
+  FOREIGN KEY (tenant_id, project_id) REFERENCES projects(tenant_id, project_id)
+);
+CREATE INDEX idx_cognitive_app_async_jobs_cursor
+  ON cognitive_app_async_jobs(tenant_id, owner_principal_id, app_id, updated_at DESC, job_id DESC);
+
+CREATE TABLE cognitive_app_transport_configs (
+  tenant_id TEXT NOT NULL,
+  host_binding_id TEXT NOT NULL CHECK (length(host_binding_id) BETWEEN 1 AND 200),
+  transport_mode TEXT NOT NULL CHECK (transport_mode IN ('in-process','local-ipc','remote-http')),
+  transport_kind TEXT NOT NULL CHECK (transport_kind IN ('builtin','unix-socket','named-pipe','stdio','https','http-loopback')),
+  endpoint_ref TEXT CHECK (endpoint_ref IS NULL OR length(endpoint_ref) BETWEEN 1 AND 500),
+  command_json TEXT CHECK (command_json IS NULL OR length(command_json) BETWEEN 2 AND 16384),
+  revision BIGINT NOT NULL CHECK (revision > 0),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, host_binding_id),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id)
+);
+CREATE INDEX idx_cognitive_app_transport_configs_mode
+  ON cognitive_app_transport_configs(tenant_id, transport_mode, host_binding_id);
+-- END cognitive-app-sdk-v1-v26

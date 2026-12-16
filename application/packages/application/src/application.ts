@@ -957,6 +957,27 @@ export class Application {
 }
 
 /** The trusted host supplies identity; caller data can never choose Principal. */
+const appPrivateStoreKeyArgsSchema = z
+  .object({
+    appId: z.string().min(1).max(200),
+    scopeKey: z.string().min(1).max(200),
+    storeKey: z.string().min(1).max(200),
+  })
+  .strict();
+const appPrivateStoreSetArgsSchema = appPrivateStoreKeyArgsSchema
+  .extend({
+    valueJson: z.string().min(2).max(262_144),
+  })
+  .strict();
+const appPrivateStoreListArgsSchema = z
+  .object({
+    appId: z.string().min(1).max(200),
+    scopeKey: z.string().min(1).max(200),
+    afterKey: z.string().min(1).max(200).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  })
+  .strict();
+
 export class ApplicationSession {
   constructor(
     private application: Application,
@@ -4595,6 +4616,57 @@ export class ApplicationSession {
       files.revoke(grantId, projectId, this.access, true);
     }
   }
+  private async withPlatformPrivateStore<T>(
+    run: (platform: PlatformStore, actor: Parameters<PlatformStore["getAppPrivateStoreEntry"]>[0]) => Promise<T>,
+  ): Promise<T> {
+    this.active();
+    this.assertForegroundHuman();
+    const platform =
+      this.options.platformDocuments?.platform ??
+      this.options.platformScripts?.platform ??
+      this.options.platformTaskRuns?.store;
+    const authority =
+      this.options.cognitiveApps?.authority ??
+      this.options.platformDocuments?.authority ??
+      this.options.platformWork?.authority ??
+      this.options.platformTaskRuns?.authority;
+    if (!platform || !authority) {
+      throw new ApplicationUnavailable("当前环境未配置应用私有存储服务。");
+    }
+    return authority.withSession(
+      this.access,
+      () => this.active(),
+      (actor) => {
+        this.active();
+        return run(platform, actor);
+      },
+    );
+  }
+  async appPrivateStoreGet(raw: unknown) {
+    const req = appPrivateStoreKeyArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.getAppPrivateStoreEntry(actor, req),
+    );
+  }
+  async appPrivateStoreSet(raw: unknown) {
+    const req = appPrivateStoreSetArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.setAppPrivateStoreEntry(actor, req),
+    );
+  }
+  async appPrivateStoreRemove(raw: unknown) {
+    const req = appPrivateStoreKeyArgsSchema.parse(raw);
+    const removed = await this.withPlatformPrivateStore((platform, actor) =>
+      platform.deleteAppPrivateStoreEntry(actor, req),
+    );
+    return { removed };
+  }
+  async appPrivateStoreList(raw: unknown) {
+    const req = appPrivateStoreListArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.listAppPrivateStoreEntries(actor, req),
+    );
+  }
   private async resolveWorkspaceCodeGrant(request: {
     projectId: string;
     conversationId?: string;
@@ -7828,6 +7900,14 @@ export function invokeApplication(
       return session.workspaceCodeRewindTurn(params);
     case "workspace-code.undo-rewind":
       return session.workspaceCodeUndoRewind(params);
+    case "app-private-store.get":
+      return session.appPrivateStoreGet(params);
+    case "app-private-store.set":
+      return session.appPrivateStoreSet(params);
+    case "app-private-store.remove":
+      return session.appPrivateStoreRemove(params);
+    case "app-private-store.list":
+      return session.appPrivateStoreList(params);
     case "models":
       return session.models();
     case "model-settings.read":

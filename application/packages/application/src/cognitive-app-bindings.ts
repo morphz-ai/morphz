@@ -44,6 +44,32 @@ const approvalSchema = z
     port: z.number().int().min(1).max(65535),
   })
   .strict();
+const localTransportSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("unix-socket"),
+      socketPath: z.string().min(1).max(500).refine((s) => !s.includes("\0")),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("named-pipe"),
+      pipePath: z
+        .string()
+        .regex(/^\\\\\.\\pipe\\[A-Za-z0-9._-]{1,200}$/),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("stdio"),
+      command: z.string().min(1).max(300).refine((s) => !s.includes("\0")),
+      args: z.array(z.string().max(500)).max(32).optional(),
+    })
+    .strict(),
+]);
+export type CognitiveAppLocalTransportDeclaration = Readonly<
+  z.infer<typeof localTransportSchema>
+>;
 const entrySchema = tupleSchema
   .extend({
     baseUrl: z.string().min(1).max(2048),
@@ -53,6 +79,7 @@ const entrySchema = tupleSchema
       .regex(/^MORPHZ_APP_COGNITIVE_CREDENTIAL_[A-Z0-9_]+$/),
     current: z.boolean(),
     approvedLoopback: approvalSchema.optional(),
+    transport: localTransportSchema.optional(),
   })
   .strict();
 const configSchema = z
@@ -132,30 +159,46 @@ function unchanged(before: BigIntStats, after: BigIntStats) {
     before.ctimeNs === after.ctimeNs
   );
 }
-function readSnapshot(filename: string): readonly Route[] {
+function readSnapshot(
+  filename: string,
+  verifyWindowsAcl?: (targetPath: string) => boolean,
+): readonly Route[] {
   let fd: number | undefined;
   try {
-    // No Windows ACL support is claimed. FIFO/non-regular files cannot block open.
-    if (
-      process.platform === "win32" ||
+    // Require explicit verified Windows ACL checker when running on win32;
+    // fail closed by default when no verified ACL check is provided.
+    if (process.platform === "win32") {
+      if (typeof verifyWindowsAcl !== "function" || !verifyWindowsAcl(filename)) {
+        unavailable();
+      }
+    } else if (
       typeof process.getuid !== "function" ||
       !constants.O_NOFOLLOW ||
       !constants.O_NONBLOCK
-    )
+    ) {
       unavailable();
+    }
     fd = openSync(
       filename,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      constants.O_RDONLY |
+        (constants.O_NOFOLLOW ?? 0) |
+        (constants.O_NONBLOCK ?? 0),
     );
     const before = fstatSync(fd, { bigint: true });
-    const permissions = before.mode & 0o7777n;
-    if (
-      !before.isFile() ||
-      before.uid !== BigInt(process.getuid()) ||
-      (permissions !== 0o600n && permissions !== 0o400n) ||
-      before.size > BigInt(maxFileBytes)
-    )
+    if (process.platform !== "win32") {
+      const permissions = before.mode & 0o7777n;
+      const uid = typeof process.getuid === "function" ? process.getuid() : -1;
+      if (
+        !before.isFile() ||
+        uid < 0 ||
+        before.uid !== BigInt(uid) ||
+        (permissions !== 0o600n && permissions !== 0o400n) ||
+        before.size > BigInt(maxFileBytes)
+      )
+        unavailable();
+    } else if (!before.isFile() || before.size > BigInt(maxFileBytes)) {
       unavailable();
+    }
     const bytes = Buffer.alloc(maxFileBytes + 1);
     let length = 0;
     while (length < bytes.byteLength) {
@@ -291,12 +334,14 @@ function capability<P extends string, M extends Record<string, Request>>(
 export class CognitiveAppBindings {
   readonly #filename: string;
   readonly #readSecret: (name: string) => string | undefined;
+  readonly #verifyWindowsAcl?: (targetPath: string) => boolean;
   #cachedSnapshot:
     | { stat: BigIntStats; routes: readonly Route[] }
     | undefined;
   constructor(options: {
     filename: string;
     readSecret?: (name: string) => string | undefined;
+    verifyWindowsAcl?: (targetPath: string) => boolean;
   }) {
     if (
       typeof options.filename !== "string" ||
@@ -306,6 +351,7 @@ export class CognitiveAppBindings {
       unavailable();
     this.#filename = options.filename;
     this.#readSecret = options.readSecret ?? ((name) => process.env[name]);
+    this.#verifyWindowsAcl = options.verifyWindowsAcl;
   }
   #snapshot(): readonly Route[] {
     if (
@@ -331,7 +377,7 @@ export class CognitiveAppBindings {
     }
     try {
       const stat = lstatSync(this.#filename, { bigint: true });
-      const routes = readSnapshot(this.#filename);
+      const routes = readSnapshot(this.#filename, this.#verifyWindowsAcl);
       this.#cachedSnapshot = { stat, routes };
       return routes;
     } catch (error) {

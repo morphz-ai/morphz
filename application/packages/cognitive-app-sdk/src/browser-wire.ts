@@ -6,6 +6,7 @@ import {
   parseOperationResources,
   parseProtocolValue,
   parseWireJson,
+  sanitizeComposedText,
   validateOperationValue,
   type CognitiveAppDefinition,
   type JsonValue,
@@ -123,6 +124,177 @@ export function parseBrowserNavigationState(
 ): BrowserNavigationState {
   return navigation.parse(detached(input));
 }
+
+export const extendedNavigationStateBytes = 4096;
+const forbiddenNavigationTopKeys = new Set([
+  "body",
+  "draft",
+  "content",
+  "raw",
+  "secret",
+]);
+
+/** Relaxed SDK v1.1 NavigationState: accepts arbitrary bounded plain JSON <= 4 KiB
+ * while forbidding document body/draft payloads at top level. */
+export function parseExtendedNavigationState(
+  input: unknown,
+): Record<string, JsonValue> {
+  const value = parseWireJson(detached(input));
+  check(
+    value !== null && typeof value === "object" && !Array.isArray(value),
+    "Extended navigation state must be a plain JSON object.",
+  );
+  for (const key of Object.keys(value)) {
+    check(
+      !forbiddenNavigationTopKeys.has(key),
+      `Extended navigation state forbids business payload key '${key}'.`,
+    );
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
+  check(
+    bytes <= extendedNavigationStateBytes,
+    `Extended navigation state exceeds ${extendedNavigationStateBytes}-byte budget.`,
+  );
+  return value as Record<string, JsonValue>;
+}
+
+const textQuoteShape = z
+  .object({
+    id: id,
+    text: z.string().min(1).max(4000).refine(isPortableText),
+    comment: z.string().max(2000).refine(isPortableText).optional(),
+    path: z.string().max(512).refine(isPortableText).optional(),
+    line: z.number().int().min(1).optional(),
+    endLine: z.number().int().min(1).optional(),
+    side: z.enum(["old", "new"]).optional(),
+  })
+  .strict();
+export type BrowserTextQuote = z.infer<typeof textQuoteShape>;
+
+const toolbarActionShape = z
+  .object({
+    id: id,
+    label: z.string().min(1).max(60).refine(isPortableText),
+    kind: z.enum(["button", "segmented", "search", "status"]),
+    icon: z
+      .enum([
+        "activity",
+        "annotations",
+        "outline",
+        "book",
+        "layers",
+        "code",
+        "play",
+        "refresh",
+        "terminal",
+        "globe",
+      ])
+      .optional(),
+    active: z.boolean().optional(),
+    disabled: z.boolean().optional(),
+  })
+  .strict();
+export type DeclarativeToolbarAction = z.infer<typeof toolbarActionShape>;
+
+const conversationProjectionItemShape = z
+  .object({
+    id: opaque,
+    role: z.enum(["user", "assistant", "system", "tool"]),
+    timestamp,
+    text: z.string().max(16_000).refine(isPortableText),
+    projectId: id.nullable().optional(),
+    conversationId: id.nullable().optional(),
+    redacted: z.boolean().optional(),
+  })
+  .strict();
+export type ConversationProjectionItem = z.infer<
+  typeof conversationProjectionItemShape
+>;
+
+const appInvalidationMessageShape = z
+  .object({
+    type: z.literal("invalidated"),
+    reason: opaque,
+    domains: z
+      .array(
+        z.enum([
+          "projects",
+          "tasks",
+          "content",
+          "conversations",
+          "executions",
+          "workspace",
+          "private-store",
+        ]),
+      )
+      .max(16),
+    objectIds: z.array(opaque).max(64).optional(),
+    expectedRevision: revision.optional(),
+    accessChanged: z.boolean().default(false),
+  })
+  .strict();
+export type AppInvalidationMessage = z.infer<
+  typeof appInvalidationMessageShape
+>;
+
+const privateStoreEntryShape = z
+  .object({
+    key: z.string().min(1).max(200).refine(isPortableText),
+    value: z.unknown(),
+    revision,
+    updatedAt: timestamp,
+  })
+  .strict();
+export type PrivateStoreEntry = {
+  readonly key: string;
+  readonly value: JsonValue;
+  readonly revision: number;
+  readonly updatedAt: string;
+};
+
+export type DesktopFilePickResult = {
+  readonly cancelled: boolean;
+  readonly files: readonly {
+    readonly name: string;
+    readonly size: number;
+    readonly mediaType?: string;
+    readonly token: string;
+  }[];
+};
+
+export type DesktopExportRequest = {
+  readonly suggestedName: string;
+  readonly mediaType: string;
+  readonly content: string;
+};
+
+export function parseBrowserTextQuotes(
+  input: unknown,
+): readonly BrowserTextQuote[] {
+  return z.array(textQuoteShape).max(32).parse(detached(input));
+}
+export function parseDeclarativeToolbarActions(
+  input: unknown,
+): readonly DeclarativeToolbarAction[] {
+  return z.array(toolbarActionShape).max(8).parse(detached(input));
+}
+export function parseConversationProjectionItem(
+  input: unknown,
+): ConversationProjectionItem {
+  return conversationProjectionItemShape.parse(detached(input));
+}
+export function parseAppInvalidationMessage(
+  input: unknown,
+): AppInvalidationMessage {
+  return appInvalidationMessageShape.parse(detached(input));
+}
+export function parsePrivateStoreEntry(input: unknown): PrivateStoreEntry {
+  const raw = privateStoreEntryShape.parse(detached(input));
+  const value = parseWireJson(raw.value);
+  const bytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
+  check(bytes <= 65_536, "Private store value exceeds 64 KiB budget.");
+  return { ...raw, value };
+}
 function same(actual: unknown, expected: unknown) {
   check(
     new TextDecoder().decode(canonicalJsonBytes(actual)) ===
@@ -172,8 +344,9 @@ const requestShape = z.discriminatedUnion("method", [
   z
     .object({
       method: z.literal("compose"),
-      text: z.string().max(30_000),
+      text: z.string().max(30_000).transform(sanitizeComposedText),
       object: resource.optional(),
+      quotes: z.array(textQuoteShape).max(32).optional(),
     })
     .strict(),
   z

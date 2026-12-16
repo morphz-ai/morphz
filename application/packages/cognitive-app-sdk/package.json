@@ -28,6 +28,14 @@
     "./in-process": {
       "types": "./dist/in-process.d.ts",
       "import": "./dist/in-process.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
+    },
+    "./tokens": {
+      "types": "./dist/tokens.d.ts",
+      "import": "./dist/tokens.js"
     }
   },
   "files": [

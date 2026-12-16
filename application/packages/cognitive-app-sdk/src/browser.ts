@@ -4,14 +4,21 @@ import {
   parseBrowserMessage,
   parseBrowserRequest,
   parseBrowserResult,
+  type AppInvalidationMessage,
   type BrowserContext,
   type BrowserHostErrorCode,
   type BrowserMethod,
   type BrowserRequest,
   type BrowserRequestFor,
   type BrowserResultMap,
+  type ConversationProjectionItem,
+  type DeclarativeToolbarAction,
+  type DesktopExportRequest,
+  type DesktopFilePickResult,
+  type PrivateStoreEntry,
 } from "./browser-wire.js";
 import { canonicalJsonBytes } from "./domain-wire.js";
+import { sanitizeComposedText, type JsonValue } from "./protocol.js";
 
 export * from "./browser-wire.js";
 export type BrowserErrorCode =
@@ -503,7 +510,11 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
     invoke: (input) => request("invoke", input),
     readObject: (input) => request("readObject", input),
     openObject: (input) => request("openObject", input),
-    compose: (input) => request("compose", input),
+    compose: (input) =>
+      request("compose", {
+        ...input,
+        text: sanitizeComposedText(input.text),
+      }),
     saveState: (input) => request("saveState", input),
     bindProject: (input) => request("bindProject", input),
     commandStatus: (commandId) => request("commandStatus", { commandId }),
@@ -537,4 +548,80 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
     retire("disposed");
   }
   return connected;
+}
+
+export type BrowserPrivateStoreClient = Readonly<{
+  get(key: string): Promise<PrivateStoreEntry | null>;
+  set(
+    key: string,
+    value: JsonValue,
+    expectedRevision?: number,
+  ): Promise<PrivateStoreEntry>;
+  delete(key: string): Promise<boolean>;
+  list(params?: {
+    afterKey?: string;
+    limit?: number;
+  }): Promise<{ entries: readonly PrivateStoreEntry[]; nextCursor: string | null }>;
+}>;
+
+export type BrowserConversationStreamClient = Readonly<{
+  listItems(params?: {
+    cursor?: string;
+    limit?: number;
+  }): Promise<{
+    items: readonly ConversationProjectionItem[];
+    nextCursor: string | null;
+  }>;
+  subscribe(
+    onItem: (item: ConversationProjectionItem) => void,
+  ): () => void;
+}>;
+
+export type CognitiveBrowserV1Extensions = Readonly<{
+  privateStore: BrowserPrivateStoreClient;
+  conversationStream: BrowserConversationStreamClient;
+  onInvalidated(listener: (event: AppInvalidationMessage) => void): () => void;
+  setToolbarActions(actions: readonly DeclarativeToolbarAction[]): Promise<void>;
+  desktop: Readonly<{
+    pickFiles(options?: {
+      multiple?: boolean;
+      accept?: readonly string[];
+    }): Promise<DesktopFilePickResult>;
+    exportFile(request: DesktopExportRequest): Promise<{ exported: boolean }>;
+  }>;
+}>;
+
+/** Wraps a Host-provided visibility-aware v1 adapter so hidden tabs pause
+ * ConversationStream delivery automatically without manual author boilerplate. */
+export function createVisibilityGuardedStream(
+  raw: BrowserConversationStreamClient,
+  isHidden: () => boolean = () =>
+    typeof document !== "undefined" && document.hidden === true,
+): BrowserConversationStreamClient {
+  return Object.freeze({
+    listItems: (params) => raw.listItems(params),
+    subscribe(onItem) {
+      let unsub: (() => void) | null = null;
+      const sync = () => {
+        if (isHidden()) {
+          unsub?.();
+          unsub = null;
+        } else if (!unsub) {
+          unsub = raw.subscribe(onItem);
+        }
+      };
+      sync();
+      const onVisibility = () => sync();
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", onVisibility);
+      }
+      return () => {
+        if (typeof document !== "undefined") {
+          document.removeEventListener("visibilitychange", onVisibility);
+        }
+        unsub?.();
+        unsub = null;
+      };
+    },
+  });
 }

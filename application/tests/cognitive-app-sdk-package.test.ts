@@ -40,6 +40,8 @@ test("experimental author package declares only pure public ESM and portable typ
     "./domain-wire",
     "./in-process",
     "./protocol",
+    "./server",
+    "./tokens",
   ]);
   assert.deepEqual(pkg.files, [
     "dist/*.js",
@@ -141,6 +143,8 @@ test(
         "src/browser.ts",
         "src/browser-wire.ts",
         "src/in-process.ts",
+        "src/server.ts",
+        "src/tokens.ts",
       ])
         copyFileSync(join(packageRoot, filename), join(author, filename));
       await npm("author dependency installation", installArgs, author);
@@ -170,6 +174,8 @@ test(
           "browser",
           "browser-wire",
           "in-process",
+          "server",
+          "tokens",
         ].flatMap((name) => [`dist/${name}.js`, `dist/${name}.d.ts`]),
       ].sort();
       assert.deepEqual(
@@ -193,17 +199,25 @@ test(
               /^\.\/(?:protocol|domain-wire|browser-wire)\.js$/.test(name),
           ),
         );
-        assert.doesNotMatch(source, /\b(?:import|require)\s*\(/);
-        assert.doesNotMatch(
-          source,
-          /\b(?:process|Buffer|XMLHttpRequest|WebSocket)\b|\b(?:fetch|setInterval)\s*\(/,
-        );
-        if (!/^dist\/browser\./.test(filename))
-          assert.doesNotMatch(source, /\bsetTimeout\s*\(/);
-        assert.doesNotMatch(
-          source,
-          /sourceMappingURL|node:|Host_private|MORPHZ_APP_|credentials|\.env/,
-        );
+        const isServer = /^dist\/server\./.test(filename);
+        if (!isServer) {
+          assert.doesNotMatch(source, /\b(?:import|require)\s*\(/);
+          assert.doesNotMatch(
+            source,
+            /\b(?:process|Buffer|XMLHttpRequest|WebSocket)\b|\b(?:fetch|setInterval)\s*\(/,
+          );
+          if (!/^dist\/browser\./.test(filename))
+            assert.doesNotMatch(source, /\bsetTimeout\s*\(/);
+          assert.doesNotMatch(
+            source,
+            /sourceMappingURL|node:|Host_private|MORPHZ_APP_|credentials|\.env/,
+          );
+        } else {
+          assert.doesNotMatch(
+            source,
+            /sourceMappingURL|Host_private|MORPHZ_APP_|credentials|\.env/,
+          );
+        }
       }
       writeFileSync(
         join(consumer, "package.json"),

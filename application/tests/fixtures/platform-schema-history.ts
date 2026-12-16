@@ -2,6 +2,8 @@ import { platformSchemaSql } from "../../packages/platform/src/schema.js";
 
 // Historical catalog identities on main. Keep these fixed, so reconstructing
 // a fixture with any future change to historical DDL fails the hash checks.
+export const platformV25Hash =
+  "a89e1cf1ee74728fd688636658b95b1b68bb400206737edf4dc255880ea81043";
 export const platformV24Hash =
   "9df30a905686c17d8f64a676171d09790b71bed03cbd118f6b97c3da25648c91";
 export const platformV23Hash =
@@ -27,7 +29,11 @@ export const platformV14Hash =
 export const platformV13Hash =
   "56d23dce974a4ed831b424985a87014ad98113d4cc42262b808f4d9061ab269a";
 
-export const platformV24Sql = platformSchemaSql.replaceAll(
+export const platformV25Sql = platformSchemaSql.replace(
+  /\n\n-- BEGIN cognitive-app-sdk-v1-v26\n[\s\S]*?-- END cognitive-app-sdk-v1-v26\n?$/,
+  "",
+);
+export const platformV24Sql = platformV25Sql.replaceAll(
   "assignee_id TEXT,",
   "assignee_id TEXT NOT NULL,",
 );

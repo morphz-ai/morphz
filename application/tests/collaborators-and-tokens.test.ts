@@ -96,7 +96,7 @@ test("Platform SQLite 从 v22 迁移到 v23 创建协作者与令牌表并保留
             .prepare("SELECT version,schema_sha256 FROM platform_schema_version")
             .get(),
         },
-        { version: 25, schema_sha256: schemaHash(platformSchemaSql) },
+        { version: 26, schema_sha256: schemaHash(platformSchemaSql) },
       );
       const tables = check
         .prepare(

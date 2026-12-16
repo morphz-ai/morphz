@@ -16,7 +16,7 @@ export const cognitiveDocumentBootstrapProtocol =
 export const cognitiveDocumentWireWindow = 16;
 export const cognitiveDocumentFacadeName = "__morphzCognitiveDocument";
 export const cognitiveDocumentBootstrapPolicy =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 // Static trusted code: author bytes never occur in this JavaScript source.
 // The original native port and observer remain lexical, not on the facade.

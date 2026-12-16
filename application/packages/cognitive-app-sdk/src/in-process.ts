@@ -438,6 +438,81 @@ export interface WorkspaceCodeCapability {
     commandId: string;
     signal?: AbortSignal;
   }): Promise<CodeUndoRewindResult>;
+  revertFile?(params: {
+    grantId: string;
+    relativePath: string;
+    targetId?: string;
+    commandId: string;
+    signal?: AbortSignal;
+  }): Promise<{ reverted: boolean; backupId: string }>;
+  revertHunk?(params: {
+    grantId: string;
+    relativePath: string;
+    hunkIndex: number;
+    expectedSha256?: string;
+    targetId?: string;
+    commandId: string;
+    signal?: AbortSignal;
+  }): Promise<{ reverted: boolean; afterSha256: string }>;
+  detectVerifyCommands?(params: {
+    grantId: string;
+    targetId?: string;
+    signal?: AbortSignal;
+  }): Promise<readonly { id: string; label: string; command: string; source: string }[]>;
+  runVerifyCommand?(params: {
+    grantId: string;
+    command: string;
+    targetId?: string;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  }): Promise<{
+    ok: boolean;
+    exitCode: number | null;
+    durationMs: number;
+    outputTail: string;
+    truncated: boolean;
+    ranAt: string;
+  }>;
+  cleanupCheckpoints?(params: {
+    grantId?: string;
+    maxKeepRefs?: number;
+    maxAgeDays?: number;
+    signal?: AbortSignal;
+  }): Promise<{ prunedRefs: number; prunedBackups: number; prunedRows: number }>;
+}
+
+export interface ConversationProjectionStream {
+  listItems(params?: {
+    cursor?: string;
+    limit?: number;
+    signal?: AbortSignal;
+  }): Promise<{
+    items: readonly {
+      id: string;
+      role: "user" | "assistant" | "system" | "tool";
+      timestamp: string;
+      text: string;
+      projectId: string | null;
+    }[];
+    nextCursor: string | null;
+  }>;
+  subscribe(
+    onItem: (item: {
+      id: string;
+      role: "user" | "assistant" | "system" | "tool";
+      timestamp: string;
+      text: string;
+      projectId: string | null;
+    }) => void,
+  ): () => void;
+}
+
+export interface InProcessAppHostContext {
+  readonly appId: string;
+  readonly version: string;
+  readonly privateStore: AppPrivateStore;
+  readonly invalidation: AppInvalidationBus;
+  readonly conversationStream?: ConversationProjectionStream;
 }
 
 export const codeAppViewStateSchema = z
