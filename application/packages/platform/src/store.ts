@@ -971,6 +971,10 @@ export type ProjectRetirementRun = {
   taskId: string;
   taskTitle: string;
   runNumber: number;
+  requestIntervalSeconds: number | null;
+  sourceWatchOpen: boolean;
+  bridgeStopRequested: boolean;
+  bridgeControlPending: string | null;
   runtime: TaskRunLink["runtime"];
   access: { principalId: string; actantId: string };
 };
@@ -11824,11 +11828,16 @@ export class PlatformStore {
         run_number: number | string;
         project_id: string | null;
         task_title: string | null;
+        request_interval_seconds: number | string | null;
+        bridge_source_stopped: number | string;
+        bridge_stop_requested: number | string;
+        bridge_control_pending: string | null;
+        has_watch_sources: number | string;
         runtime_session_id: string;
         runtime_schedule_id: string;
         runtime_thread_id: string;
       }>(
-        "SELECT l.sequence,l.task_id,l.run_number,v.project_id,COALESCE(t.title,v.title) AS task_title,l.runtime_session_id,l.runtime_schedule_id,l.runtime_thread_id FROM task_run_links l LEFT JOIN task_versions v ON v.tenant_id=l.tenant_id AND v.task_id=l.task_id AND v.revision=l.task_revision LEFT JOIN tasks t ON t.tenant_id=l.tenant_id AND t.task_id=l.task_id WHERE l.tenant_id=? AND (v.project_id=? OR v.project_id IS NULL) AND l.sequence>? ORDER BY l.sequence LIMIT 50",
+        "SELECT l.sequence,l.task_id,l.run_number,v.project_id,COALESCE(t.title,v.title) AS task_title,l.request_interval_seconds,l.bridge_source_stopped,l.bridge_stop_requested,l.bridge_control_pending,CASE WHEN EXISTS(SELECT 1 FROM task_run_watch_sources w WHERE w.tenant_id=l.tenant_id AND w.task_id=l.task_id AND w.run_number=l.run_number) THEN 1 ELSE 0 END AS has_watch_sources,l.runtime_session_id,l.runtime_schedule_id,l.runtime_thread_id FROM task_run_links l LEFT JOIN task_versions v ON v.tenant_id=l.tenant_id AND v.task_id=l.task_id AND v.revision=l.task_revision LEFT JOIN tasks t ON t.tenant_id=l.tenant_id AND t.task_id=l.task_id WHERE l.tenant_id=? AND (v.project_id=? OR v.project_id IS NULL) AND l.sequence>? ORDER BY l.sequence LIMIT 50",
         [actor.tenantId, projectId, afterSequence],
       );
       const result: ProjectRetirementRun[] = [];
@@ -11860,6 +11869,15 @@ export class PlatformStore {
           taskId: row.task_id,
           taskTitle: row.task_title ?? row.task_id,
           runNumber: safeInteger(row.run_number, "事项执行次数"),
+          requestIntervalSeconds: nullableSafeInteger(
+            row.request_interval_seconds,
+            "周期秒数",
+          ),
+          sourceWatchOpen:
+            Number(row.bridge_source_stopped) !== 1 &&
+            Number(row.has_watch_sources) === 1,
+          bridgeStopRequested: Number(row.bridge_stop_requested) === 1,
+          bridgeControlPending: row.bridge_control_pending,
           runtime: {
             sessionId: row.runtime_session_id,
             scheduleId,

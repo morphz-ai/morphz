@@ -166,7 +166,7 @@ export function formatRetirementInterval(seconds: number): string {
   return `${seconds} 秒`;
 }
 
-export function describeProjectRetirementBlocker(status: {
+export type ProjectRetirementRunStatus = {
   schedule: {
     status: z.infer<typeof projectRetirementScheduleStatusSchema>;
     intervalSeconds: number | null;
@@ -174,8 +174,63 @@ export function describeProjectRetirementBlocker(status: {
   thread: {
     lifecycle: z.infer<typeof projectRetirementThreadLifecycleSchema>;
   };
-}): string {
+};
+
+export type ProjectRetirementRunLinkState = {
+  requestIntervalSeconds?: number | null;
+  sourceWatchOpen?: boolean;
+  bridgeStopRequested?: boolean;
+  bridgeControlPending?: string | null;
+};
+
+/**
+ * Runtime permanently leaves fired one-shot schedules (`intervalSeconds === null`)
+ * in `dispatched` status; their completion is determined by terminal thread
+ * lifecycle plus absence of open watch sources or pending bridge controls.
+ */
+export function isProjectRetirementRunBlocking(
+  status: ProjectRetirementRunStatus,
+  link?: ProjectRetirementRunLinkState,
+): boolean {
+  const requestIntervalSeconds = link?.requestIntervalSeconds ?? null;
+  const settledOneShotSchedule =
+    status.schedule.status === "dispatched" &&
+    status.schedule.intervalSeconds === null &&
+    requestIntervalSeconds === null;
+  const terminalSchedule =
+    status.schedule.status === "completed" ||
+    status.schedule.status === "cancelled" ||
+    settledOneShotSchedule;
+  const activePeriodicSchedule =
+    status.schedule.status !== "cancelled" &&
+    (status.schedule.intervalSeconds !== null ||
+      requestIntervalSeconds !== null);
+
+  return (
+    !["completed", "failed", "cancelled"].includes(status.thread.lifecycle) ||
+    !terminalSchedule ||
+    activePeriodicSchedule ||
+    Boolean(link?.sourceWatchOpen) ||
+    Boolean(link?.bridgeStopRequested) ||
+    (link?.bridgeControlPending !== undefined &&
+      link.bridgeControlPending !== null)
+  );
+}
+
+function describePendingBridgeControl(pending: string): string {
+  if (pending === "pause") return "暂停控制尚未确认";
+  if (pending === "resume") return "恢复控制尚未确认";
+  if (pending === "cancel") return "取消控制尚未确认";
+  return "执行控制尚未确认";
+}
+
+export function describeProjectRetirementBlocker(
+  status: ProjectRetirementRunStatus,
+  link?: ProjectRetirementRunLinkState,
+): string {
   const parts: string[] = [];
+  const effectiveIntervalSeconds =
+    status.schedule.intervalSeconds ?? link?.requestIntervalSeconds ?? null;
   if (status.thread.lifecycle === "open") {
     parts.push("执行中");
   }
@@ -183,19 +238,34 @@ export function describeProjectRetirementBlocker(status: {
     parts.push("排队等待执行");
   } else if (status.schedule.status === "paused") {
     parts.push("已暂停（需取消安排）");
-  } else if (status.schedule.status === "dispatched") {
+  } else if (
+    status.schedule.status === "dispatched" &&
+    (status.thread.lifecycle === "open" || effectiveIntervalSeconds !== null)
+  ) {
     parts.push("已派发执行");
   } else if (
     status.schedule.status === "completed" &&
-    status.schedule.intervalSeconds !== null
+    effectiveIntervalSeconds !== null
   ) {
     parts.push("周期安排未取消");
   }
   if (
-    status.schedule.intervalSeconds !== null &&
-    status.schedule.intervalSeconds > 0
+    status.schedule.status !== "cancelled" &&
+    effectiveIntervalSeconds !== null &&
+    effectiveIntervalSeconds > 0
   ) {
-    parts.push(`周期：每 ${formatRetirementInterval(status.schedule.intervalSeconds)}`);
+    parts.push(`周期：每 ${formatRetirementInterval(effectiveIntervalSeconds)}`);
+  }
+  if (link?.sourceWatchOpen) {
+    parts.push("来源变更关注尚未停止");
+  }
+  if (link?.bridgeStopRequested) {
+    parts.push("停止执行尚未确认");
+  } else if (
+    link?.bridgeControlPending !== undefined &&
+    link.bridgeControlPending !== null
+  ) {
+    parts.push(describePendingBridgeControl(link.bridgeControlPending));
   }
   return parts.length > 0 ? parts.join(" · ") : "执行或安排尚未结束";
 }

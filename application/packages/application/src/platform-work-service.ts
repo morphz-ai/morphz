@@ -32,6 +32,7 @@ import { morphzAgentAccess } from "../../core/src/model.js";
 import {
   describeProjectRetirementBlocker,
   formatProjectRetirementBlockedMessage,
+  isProjectRetirementRunBlocking,
   type ProjectRetirementBlocker,
   type ProjectRetirementConflictDetails,
 } from "../../core/src/projects.js";
@@ -1014,12 +1015,13 @@ export class PlatformWorkService {
           const status = await runtime
             .taskRunStatusReader()
             .inspect(run.runtime, run.access);
-          if (
-            status.thread.lifecycle === "open" ||
-            !["completed", "cancelled"].includes(status.schedule.status) ||
-            (status.schedule.status !== "cancelled" &&
-              status.schedule.intervalSeconds !== null)
-          ) {
+          const linkState = {
+            requestIntervalSeconds: run.requestIntervalSeconds,
+            sourceWatchOpen: run.sourceWatchOpen,
+            bridgeStopRequested: run.bridgeStopRequested,
+            bridgeControlPending: run.bridgeControlPending,
+          };
+          if (isProjectRetirementRunBlocking(status, linkState)) {
             if (blockers.length >= MAX_RETIREMENT_BLOCKERS) {
               hasMoreBlockers = true;
               break scanRuns;
@@ -1032,9 +1034,10 @@ export class PlatformWorkService {
               scheduleId: run.runtime.scheduleId,
               scheduleStatus: status.schedule.status,
               threadLifecycle: status.thread.lifecycle,
-              intervalSeconds: status.schedule.intervalSeconds,
+              intervalSeconds:
+                status.schedule.intervalSeconds ?? run.requestIntervalSeconds,
               notBefore: status.schedule.notBefore,
-              reason: describeProjectRetirementBlocker(status),
+              reason: describeProjectRetirementBlocker(status, linkState),
             });
           }
         }

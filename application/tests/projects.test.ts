@@ -954,3 +954,405 @@ test("非项目成员尝试归档受阻断项目时仍被权限拒绝且不泄�
     await f.close();
   }
 });
+
+test("一次性任务在 Runtime 保持 dispatched 且线程终态时允许归档，进行中与周期性 dispatched 仍阻断", async () => {
+  const f = await platformRuntimeHostFixture();
+  try {
+    const projectId = f.projectId;
+    const oneShotTaskId = "one-shot-task";
+    await f.session().createPlatformTask({
+      commandId: randomUUID(),
+      taskId: oneShotTaskId,
+      projectId,
+      title: "明天去赶集",
+      description: "一次性任务多轮执行",
+      assigneeId: "morphz-agent",
+    });
+
+    // 模拟同一个一次性任务先后执行 2 轮，Runtime schedule 状态均为 dispatched + interval_seconds: null
+    const runStates = new Map<
+      string,
+      {
+        lifecycle: "open" | "completed" | "failed";
+        scheduleId: string;
+        sessionId: string;
+        threadId: string;
+        notBefore: string;
+      }
+    >();
+    let currentTaskRevision = 1;
+    let priorObservation:
+      | {
+          source: "runtime";
+          runtime: { sessionId: string; scheduleId: string; threadId: string };
+          schedule: { status: string; intervalSeconds?: number | null };
+          thread: { lifecycle: string };
+        }
+      | undefined;
+    for (let run = 1; run <= 2; run += 1) {
+      const admission = await f.domains.work.authority.withSession(
+        localAccess,
+        () => {},
+        (actor) =>
+          f.domains.content.platform.requestTaskRun(
+            actor,
+            {
+              commandId: randomUUID(),
+              taskId: oneShotTaskId,
+              expectedRevision: currentTaskRevision,
+              sessionId: `one-shot-session-${run}`,
+              intent: `第 ${run} 轮`,
+              notBefore: "2026-09-30T00:00:00.000Z",
+            },
+            priorObservation,
+          ),
+      );
+      currentTaskRevision += 1;
+      const threadId = `one-shot-thread-${run}`;
+      const receipt = {
+        schedule: {
+          id: admission.request.id,
+          thread_id: threadId,
+          revision: 1,
+          status: "dispatched" as const,
+          not_before: admission.request.not_before,
+          interval_seconds: null,
+        },
+        thread: {
+          thread_id: threadId,
+          session_id: admission.sessionId,
+          root_turn_id: `client-schedule-${admission.request.id}`,
+          lifecycle: run === 1 ? ("completed" as const) : ("open" as const),
+        },
+      };
+      await f.domains.content.platform.confirmTaskRun(
+        f.store.identity(),
+        admission.eventId,
+        receipt,
+      );
+      runStates.set(admission.request.id, {
+        lifecycle: run === 1 ? "completed" : "open",
+        scheduleId: admission.request.id,
+        sessionId: admission.sessionId,
+        threadId,
+        notBefore: admission.request.not_before,
+      });
+      priorObservation = {
+        source: "runtime",
+        runtime: {
+          sessionId: admission.sessionId,
+          scheduleId: admission.request.id,
+          threadId,
+        },
+        schedule: { status: "dispatched", intervalSeconds: null },
+        thread: { lifecycle: "completed" },
+      };
+    }
+
+    // 同步再建一个周期性事项（dispatched + interval_seconds: 60）验证不会被误放行
+    const periodicTaskId = "periodic-dispatched-task";
+    await f.session().createPlatformTask({
+      commandId: randomUUID(),
+      taskId: periodicTaskId,
+      projectId,
+      title: "周期派发任务",
+      description: "周期任务 dispatched 仍需阻断",
+      assigneeId: "morphz-agent",
+      everySeconds: 60,
+    });
+    const periodicAdmission = await f.domains.work.authority.withSession(
+      localAccess,
+      () => {},
+      (actor) =>
+        f.domains.content.platform.requestTaskRun(actor, {
+          commandId: randomUUID(),
+          taskId: periodicTaskId,
+          expectedRevision: 1,
+          sessionId: "periodic-dispatched-session",
+          intent: "周期派发",
+          notBefore: "2026-09-30T00:00:00.000Z",
+          intervalSeconds: 60,
+        }),
+    );
+    let periodicScheduleStatus: "dispatched" | "cancelled" = "dispatched";
+    await f.domains.content.platform.confirmTaskRun(
+      f.store.identity(),
+      periodicAdmission.eventId,
+      {
+        schedule: {
+          id: periodicAdmission.request.id,
+          thread_id: "periodic-dispatched-thread",
+          revision: 1,
+          status: "dispatched",
+          not_before: periodicAdmission.request.not_before,
+          interval_seconds: 60,
+        },
+        thread: {
+          thread_id: "periodic-dispatched-thread",
+          session_id: periodicAdmission.sessionId,
+          root_turn_id: `client-schedule-${periodicAdmission.request.id}`,
+          lifecycle: "completed",
+        },
+      },
+    );
+
+    f.runtime.taskRunStatusReader = () =>
+      new RuntimeTaskRunStatusReader(async (path) => {
+        const schedMatch = /\/schedules\/([^/]+)$/.exec(path);
+        if (schedMatch) {
+          const id = decodeURIComponent(schedMatch[1]!);
+          if (id === periodicAdmission.request.id) {
+            return {
+              id,
+              thread_id: "periodic-dispatched-thread",
+              revision: 2,
+              status: periodicScheduleStatus,
+              not_before: periodicAdmission.request.not_before,
+              interval_seconds: 60,
+            };
+          }
+          const entry = runStates.get(id)!;
+          return {
+            id,
+            thread_id: entry.threadId,
+            revision: 2,
+            status: "dispatched",
+            not_before: entry.notBefore,
+            interval_seconds: null,
+          };
+        }
+        const turnMatch = /\/turns\/client-schedule-([^/]+)\/thread$/.exec(path);
+        const id = decodeURIComponent(turnMatch![1]!);
+        if (id === periodicAdmission.request.id) {
+          return {
+            thread_id: "periodic-dispatched-thread",
+            session_id: periodicAdmission.sessionId,
+            root_turn_id: `client-schedule-${id}`,
+            revision: 2,
+            lifecycle: "completed",
+          };
+        }
+        const entry = runStates.get(id)!;
+        return {
+          thread_id: entry.threadId,
+          session_id: entry.sessionId,
+          root_turn_id: `client-schedule-${id}`,
+          revision: 2,
+          lifecycle: entry.lifecycle,
+        };
+      });
+
+    // 阶段 A：第 2 轮一次性任务还在 open + 周期任务为 dispatched -> 两项均阻断
+    await assert.rejects(
+      () =>
+        f.session().changePlatformProjectState({
+          commandId: randomUUID(),
+          projectId,
+          expectedRevision: 1,
+          state: "archived",
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof PlatformStorageError);
+        const parsed = projectRetirementConflictDetailsSchema.parse(err.details);
+        assert.equal(parsed.blockers.length, 2);
+        assert.equal(parsed.blockers[0]!.taskTitle, "明天去赶集");
+        assert.equal(parsed.blockers[0]!.runNumber, 2);
+        assert.equal(parsed.blockers[0]!.reason, "执行中 · 已派发执行");
+        assert.equal(parsed.blockers[1]!.taskTitle, "周期派发任务");
+        assert.equal(parsed.blockers[1]!.reason, "已派发执行 · 周期：每 1 分钟");
+        return true;
+      },
+    );
+
+    // 阶段 B：第 2 轮一次性任务变为 failed（终态），仅剩周期性 dispatched 仍必须阻断
+    for (const entry of runStates.values()) {
+      if (entry.lifecycle === "open") entry.lifecycle = "failed";
+    }
+    await assert.rejects(
+      () =>
+        f.session().changePlatformProjectState({
+          commandId: randomUUID(),
+          projectId,
+          expectedRevision: 1,
+          state: "archived",
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof PlatformStorageError);
+        const parsed = projectRetirementConflictDetailsSchema.parse(err.details);
+        assert.equal(parsed.blockers.length, 1);
+        assert.equal(parsed.blockers[0]!.taskTitle, "周期派发任务");
+        assert.equal(parsed.blockers[0]!.reason, "已派发执行 · 周期：每 1 分钟");
+        return true;
+      },
+    );
+
+    // 阶段 C：周期任务明确取消后，所有一次性 dispatched + 终态轮次均可归档，且历史记录保留
+    periodicScheduleStatus = "cancelled";
+    assert.equal(
+      await f.session().changePlatformProjectState({
+        commandId: randomUUID(),
+        projectId,
+        expectedRevision: 1,
+        state: "archived",
+      }),
+      projectId,
+    );
+    const archivedProject = await f.session().getPlatformProject({ projectId });
+    assert.ok(archivedProject.archivedAt);
+    const links = await f.domains.work.authority.withSession(
+      localAccess,
+      () => {},
+      (actor) => f.domains.content.platform.listTaskRunLinks(actor, oneShotTaskId),
+    );
+    assert.equal(links.length, 2);
+  } finally {
+    await f.close();
+  }
+});
+
+test("含未停止来源关注的一次性任务即使在 dispatched+completed 时仍阻断归档，确认停止后放行", async () => {
+  const f = await platformRuntimeHostFixture();
+  try {
+    const projectId = f.projectId;
+    const watchedDoc = await f.session().createPlatformDocument({
+      commandId: randomUUID(),
+      objectId: "watched-source-doc",
+      projectId,
+      title: "被关注资料",
+      markdown: "初始内容",
+    });
+    const taskId = "watched-one-shot-task";
+    await f.session().createPlatformTask({
+      commandId: randomUUID(),
+      taskId,
+      projectId,
+      title: "来源变更触发任务",
+      description: "带 watchSourceIds 的一次性执行",
+      assigneeId: "morphz-agent",
+      watchSourceIds: [watchedDoc.contentId],
+    });
+    const admission = await f.domains.work.authority.withSession(
+      localAccess,
+      () => {},
+      (actor) =>
+        f.domains.content.platform.requestTaskRun(
+          actor,
+          {
+            commandId: randomUUID(),
+            taskId,
+            expectedRevision: 1,
+            sessionId: "watched-one-shot-session",
+            intent: "监听来源并执行",
+            notBefore: "2026-09-30T00:00:00.000Z",
+          },
+          undefined,
+          async () => "doc-v1",
+        ),
+    );
+    const receipt = {
+      schedule: {
+        id: admission.request.id,
+        thread_id: "watched-one-shot-thread",
+        revision: 1,
+        status: "dispatched" as const,
+        not_before: admission.request.not_before,
+        interval_seconds: null,
+      },
+      thread: {
+        thread_id: "watched-one-shot-thread",
+        session_id: admission.sessionId,
+        root_turn_id: `client-schedule-${admission.request.id}`,
+        lifecycle: "completed" as const,
+      },
+    };
+    await f.domains.content.platform.confirmTaskRun(
+      f.store.identity(),
+      admission.eventId,
+      receipt,
+    );
+    f.runtime.taskRunStatusReader = () =>
+      new RuntimeTaskRunStatusReader(async (path) => {
+        if (path.endsWith("/schedules/" + admission.request.id)) {
+          return { ...receipt.schedule, revision: 2 };
+        }
+        return { ...receipt.thread, revision: 2 };
+      });
+
+    // 1) bridge_source_stopped = 0 且存在 task_run_watch_sources -> 阻断
+    await assert.rejects(
+      () =>
+        f.session().changePlatformProjectState({
+          commandId: randomUUID(),
+          projectId,
+          expectedRevision: 1,
+          state: "archived",
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof PlatformStorageError);
+        const parsed = projectRetirementConflictDetailsSchema.parse(err.details);
+        assert.equal(parsed.blockers.length, 1);
+        assert.equal(parsed.blockers[0]!.taskTitle, "来源变更触发任务");
+        assert.equal(parsed.blockers[0]!.reason, "来源变更关注尚未停止");
+        return true;
+      },
+    );
+
+    // 2) 请求停止执行但未由 Runtime 确认 -> 仍阻断
+    await f.domains.work.authority.withSession(
+      localAccess,
+      () => {},
+      (actor) => f.domains.content.platform.requestTaskRunStop(actor, taskId, 1, 1),
+    );
+    await assert.rejects(
+      () =>
+        f.session().changePlatformProjectState({
+          commandId: randomUUID(),
+          projectId,
+          expectedRevision: 1,
+          state: "archived",
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof PlatformStorageError);
+        const parsed = projectRetirementConflictDetailsSchema.parse(err.details);
+        assert.equal(parsed.blockers.length, 1);
+        assert.equal(
+          parsed.blockers[0]!.reason,
+          "来源变更关注尚未停止 · 停止执行尚未确认",
+        );
+        return true;
+      },
+    );
+
+    // 3) 确认停止后（bridge_source_stopped = 1, bridge_stop_requested = 0）-> 归档放行
+    const pendingStops = await f.domains.content.platform.pendingTaskRunStops(
+      f.store.identity(),
+    );
+    assert.equal(pendingStops.length, 1);
+    await f.domains.content.platform.confirmTaskRunStop(
+      f.store.identity(),
+      pendingStops[0]!,
+      {
+        source: "runtime",
+        runtime: pendingStops[0]!.runtime,
+        schedule: {
+          revision: 2,
+          status: "dispatched",
+          notBefore: admission.request.not_before,
+          intervalSeconds: null,
+        },
+        thread: { lifecycle: "completed" },
+      },
+    );
+    assert.equal(
+      await f.session().changePlatformProjectState({
+        commandId: randomUUID(),
+        projectId,
+        expectedRevision: 1,
+        state: "archived",
+      }),
+      projectId,
+    );
+  } finally {
+    await f.close();
+  }
+});
