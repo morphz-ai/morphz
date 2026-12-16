@@ -357,7 +357,11 @@ pub(in crate::provider) fn build_openai_responses_request(
             continue;
         }
         if let Some(segmented) = segmented_model_text(message) {
-            prompt_cache_key = segmented.prompt_cache_key.clone();
+            // Only the leading segment receives the provider's routing key.
+            // Later fragments around native images share that same cohort.
+            if prompt_cache_key.is_none() {
+                prompt_cache_key = segmented.prompt_cache_key.clone();
+            }
             if prompt_cache_wire_mode == PromptCacheWireMode::ImplicitMessageBoundaries {
                 // Do not reuse the explicit-breakpoint planner here. Its
                 // moving four-boundary window would regroup old text as the

@@ -1191,6 +1191,7 @@ impl Orchestrator {
         };
         let continuation_messages = continuation.messages.clone();
         let fresh_image_hashes = thread_images::fresh_hashes(&context, &continuation.media);
+        let repeated_reads = thread_images::repeated_reads(&context);
         if !continuation.delivered_output_ids.is_empty() {
             context = self
                 .build_activation_context(
@@ -1547,7 +1548,7 @@ impl Orchestrator {
         } else {
             self.retained_read_images(&context, &continuation, fresh_image_hashes).await?
         };
-        measurement_messages.extend_from_slice(&retained_images);
+        measurement_messages.extend(retained_images.iter().map(|(_, m)| m.clone()));
         measurement_messages.extend_from_slice(&continuation_messages);
         // Pressure measurement and Provider requests use the same stable route
         // contract. Critical/final phases narrow execution admission below,
@@ -1702,7 +1703,7 @@ impl Orchestrator {
         if bounded_critical_projection {
             retained_images.clear();
         }
-        messages.extend_from_slice(&retained_images);
+        messages.extend(retained_images.iter().map(|(_, m)| m.clone()));
         messages.extend(continuation_messages_for_projection(
             &continuation_messages,
             bounded_critical_projection,
@@ -2778,6 +2779,11 @@ impl Orchestrator {
                     binding_changed = true;
                 }
             }
+            let mut physical = thread_images::PhysicalRequest::plain(&protocol_messages, &retained_images);
+            if let Some(delta) = full_fallback.as_ref().filter(|d| split_state && d.encoded_len > 2) {
+                physical.interleave(&retained_images, &continuation, &repeated_reads, delta.encoded_len)?;
+                binding_changed = true;
+            }
             // Returning a receipt or adding a correction/reasoning suffix can
             // change admission *after* the original Context was measured.
             // Compare both encodings with the very same physical suffix.
@@ -2789,7 +2795,7 @@ impl Orchestrator {
                     &context, &canonical, &tools, &request_policy.model_alias,
                 ).await;
                 let candidate = self.measure_receipt_delta_candidate(
-                    &context, &protocol_messages, &tools, &request_policy.model_alias, full_count.as_ref(),
+                    &context, &physical.messages, &tools, &request_policy.model_alias, full_count.as_ref(),
                 ).await.filter(|m| DeltaFallback::fits_rescue_budget(fallback.pressure_rescue, full_count.as_ref(), m));
                 if candidate.is_some() {
                     full_tokens = full_count.as_ref().map(|c|c.tokens as u64);
@@ -2805,6 +2811,7 @@ impl Orchestrator {
                     prompt_cache_lineage_step_to_persist = None;
                     delta_reason = DeltaReason::LateBudget;
                     request_prompt_measurement = full_count;
+                    physical = thread_images::PhysicalRequest::plain(&protocol_messages, &retained_images);
                 }
             } else if restored_full || binding_changed {
                 request_prompt_measurement = self.count_encoding_tokens(
@@ -2833,7 +2840,7 @@ impl Orchestrator {
                 session_id,
                 &model_attempt_id,
                 &context,
-                &protocol_messages,
+                &physical.messages,
                 &tools,
                 &request_input_ids,
             )
@@ -2887,7 +2894,7 @@ impl Orchestrator {
                     session_id,
                     &model_attempt_id,
                     ModelCompletionInput {
-                        retained_images: &retained_images,
+                        retained_images: &physical.retained,
                         peer_activations: &context.concurrent_activations,
                         cost_view: Some(crate::context_economics::View {
                             full: if full_fallback.is_some() {full_tokens} else {request_prompt_measurement.as_ref().map(|c|c.tokens as u64)},
@@ -2904,7 +2911,7 @@ impl Orchestrator {
                             // attempt even when the local loop restarts at zero.
                             retry: model_attempt_id != attempt_id || bounded_critical_projection,
                         }),
-                        messages: protocol_messages.clone(),
+                        messages: physical.messages,
                         tools: tools.clone(),
                         prompt_measurement: (request_index == 0)
                             .then(|| request_prompt_measurement.clone())

@@ -676,10 +676,10 @@ impl ToolContinuationEnvelope {
         system: &Message,
         context: Message,
         deltas: &[PromptCacheStructuredDelta],
-        retained_images: &[Message],
+        retained_images: &[(String, Message)],
     ) -> Vec<Message> {
         let mut request = vec![system.clone(), context];
-        request.extend_from_slice(retained_images);
+        request.extend(retained_images.iter().map(|(_, m)| m.clone()));
         if !self.media.is_empty() {
             request.extend(deltas.iter().filter_map(|delta| {
                 let &(index, _) = self.media.get(&delta.observation_id)?;

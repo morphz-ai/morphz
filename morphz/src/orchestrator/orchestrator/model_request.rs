@@ -486,7 +486,6 @@ impl Orchestrator {
         // The concrete provider's limits are only known after routing. Old
         // evidence can yield, but never remove a newly requested attachment.
         if !retained_images.is_empty()
-            && messages.get(2..2 + retained_images.len()) == Some(retained_images)
             && usage.as_ref().map_or(true, |u| {
                 crate::model_input::validate_model_input_usage(
                     *u,
@@ -496,15 +495,33 @@ impl Orchestrator {
                 .is_err()
             })
         {
-            let history = messages
-                .drain(2..2 + retained_images.len())
-                .collect::<Vec<_>>();
+            // Historical pixels can be interleaved with immutable text. Keep
+            // the original positions and remove only the ones that do not fit.
+            let priority: HashMap<_, _> = retained_images
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(recency, i)| (i, recency))
+                .collect();
+            let mut positions = Vec::with_capacity(messages.len());
+            let mut history = Vec::new();
+            for (i, message) in std::mem::take(&mut messages).into_iter().enumerate() {
+                if priority.contains_key(&i)
+                    && message.name.as_deref() == Some(crate::llm::MODEL_ATTACHMENT_MESSAGE_NAME)
+                {
+                    history.push((i, message));
+                } else {
+                    positions.push(i);
+                    messages.push(message);
+                }
+            }
+            history.sort_unstable_by_key(|(i, _)| priority[i]);
             let current = crate::model_input::inspect_model_input_messages(&messages)
                 .map_err(ModelCompletionError::internal)?;
             let mut occupied =
                 bound_usage(&messages, current).map_err(ModelCompletionError::internal)?;
-            let mut keep = Vec::new();
-            for image in history.into_iter().rev() {
+            let mut keep = positions.into_iter().zip(messages).collect::<Vec<_>>();
+            for (index, image) in history.into_iter().rev() {
                 // Each retained message is one image. Reserve space for all
                 // new outputs first, then take the newest images that fit.
                 let one = std::slice::from_ref(&image);
@@ -523,11 +540,12 @@ impl Orchestrator {
                     )
                     .is_ok()
                 {
-                    keep.push(image);
+                    keep.push((index, image));
                     occupied = next;
                 }
             }
-            messages.splice(2..2, keep.into_iter().rev());
+            keep.sort_unstable_by_key(|(index, _)| *index);
+            messages = keep.into_iter().map(|(_, m)| m).collect();
             usage = Ok(occupied);
             // Don't calibrate future prompts against the pre-trim envelope.
             prompt_measurement = None;
