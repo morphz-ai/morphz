@@ -73,8 +73,13 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
             host = next(t for t in request["tools"] if t["name"] == "host_morphz")
             properties = host["parameters"]["properties"]
             folded = {
-                "reader", "workTask", "profile", "applications", "cognitive",
-                "collaborators", "conversationSearch",
+                "reader",
+                "workTask",
+                "profile",
+                "applications",
+                "cognitive",
+                "collaborators",
+                "conversationSearch",
             }
             require(folded.isdisjoint(properties), "folded branch back on the wire")
             for field in ("script", "browser"):
@@ -82,11 +87,13 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
                 require(
                     shape["type"] == "object"
                     and shape.get("description")
-                    and "properties" not in shape and "oneOf" not in shape,
+                    and "properties" not in shape
+                    and "oneOf" not in shape,
                     "direct action lost its compact signature",
                 )
             lookup = next(
-                shape for shape in properties["operations"]["oneOf"]
+                shape
+                for shape in properties["operations"]["oneOf"]
                 if shape["properties"]["action"].get("const") == "schema"
             )
             require(
@@ -314,9 +321,16 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
             "seed or observation changed after lookup",
         )
         requests = [
-            ("host_morphz", {"action": "operations", "operations": {
-                "action": "schema", **args,
-            }})
+            (
+                "host_morphz",
+                {
+                    "action": "operations",
+                    "operations": {
+                        "action": "schema",
+                        **args,
+                    },
+                },
+            )
             for args in (
                 {"field": "script"},
                 {"field": "script", "variant": "command.create-item"},
@@ -344,10 +358,95 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
         return wire[1]
 
 
+def check_maintenance(binary):
+    """A real receipt, not prose, is the boundary for a new Chat segment."""
+    with (
+        TemporaryDirectory() as temp,
+        environment(
+            binary, "gpt-6.3-astra", "registered", Path(temp), respond, short_idle=True
+        ) as env,
+    ):
+        meter, ipc, conn, _, _ = env
+        work = (
+            "host_morphz",
+            {
+                "action": "operations",
+                "operations": {
+                    "action": "invoke",
+                    "operationId": "work-tasks.list",
+                    "parameters": {},
+                },
+            },
+        )
+
+        def send(label, expected, *calls, posture=None, maintenance=0):
+            meter.plan = list(calls)
+            msg = ipc({"id": label, "text": label, "posture": posture})
+            events, replies, wire, state = run_turn(env, msg, timeout=40)
+            require([r["posture"] for r in wire] == expected, label + " route")
+            require(len(replies) == 1 and not meter.plan, label + " delivery")
+            require(state["maintenance"] == maintenance, label + " transactions")
+            require(state["total"] == 0, label + " unexpected write")
+            return [
+                p["posture_reason"]
+                for k, p in events
+                if k == "runtime/model_attempt_state" and p["state"] == "queued"
+            ]
+
+        def tx(version, operation):
+            return (
+                "context_tx",
+                {
+                    "transaction": f"(context-tx (base-version {version}) (reason done) {operation})",
+                },
+            )
+
+        def target():
+            return conn.execute(
+                """SELECT rowid FROM events WHERE topic='chat/tool_output'
+                   AND payload->>'tool_name'='host_morphz' ORDER BY rowid DESC LIMIT 1"""
+            ).fetchone()[0]
+
+        send("initial", ["chat"])
+        send(
+            "query",
+            ["chat", "work", "work"],
+            ("morph", {"to": "work", "reason": "read tasks"}),
+            work,
+        )
+        time.sleep(1.1)
+        for i in range(4):
+            send(f"follow-{i}", ["work"])
+        send("append", ["work", "work"], tx(0, "(checkpoint example)"), maintenance=1)
+        send("no-retire", ["work"])
+        reasons = send(
+            "retire", ["work", "chat"], tx(1, f"(retire @e{target()})"), maintenance=1
+        )
+        require(
+            reasons[-1] == "context_maintenance", "late or unexplained return to Chat"
+        )
+        send("plain", ["chat"])
+        send("resume", ["work", "work"], work, posture="work")
+        send("active", ["work", "work"], tx(2, f"(retire @e{target()})"), maintenance=1)
+        send("still-working", ["work"])
+        send("explicit", ["work", "work"], work, posture="work")
+        for i in range(3):
+            send(f"still-hot-{i}", ["work"])
+        send(
+            "pinned",
+            ["work", "work"],
+            tx(3, f"(retire @e{target()})"),
+            posture="work",
+            maintenance=1,
+        )
+        send("force-chat", ["chat"], posture="chat")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", type=Path, required=True)
     binary = parser.parse_args().bin.resolve()
+    check_maintenance(binary)
     full, lean = [check(binary, v) for v in ("full", "discovery")]
     require(
         full["schema"] != lean["schema"] and full["native"] == lean["native"],
@@ -366,5 +465,5 @@ if __name__ == "__main__":
         "Flash must discover actions without changing native tools",
     )
     print(
-        "Typed chat, posture, idempotency, upgrade, delivery, discovery and stable work prefixes passed"
+        "Typed chat, posture, maintenance, idempotency, upgrade, delivery, discovery and stable work prefixes passed"
     )

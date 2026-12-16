@@ -26,6 +26,49 @@ ROOT = Path(__file__).resolve().parents[2]
 WINDOW = 262144
 # Relative cost, not currency. Input, cached input, output, cache writes.
 RATES = {"gpt-6.3-astra": (1, 0.05, 5, 1), "deepseek-flash": (1, 0.02, 4, 1)}
+TALK = [
+    (
+        "intro",
+        "我在构思一场海边的旧书义卖，暂定的活动代号是「晴屿」。请只回复代号。",
+        "晴屿",
+        [],
+    ),
+    (
+        "choice",
+        "一开始我们选了星期六，担心遇到下雨。星期六和星期天哪个在前？只给出星期几。",
+        "星期六",
+        [],
+    ),
+    ("count", "准备三张桌子，每张放十四本书，一共几本？只回复数字。", "42", []),
+    ("edit", "实际其中一本是赠品，有多少本是待售的？只给数字。", "41", []),
+    ("recap", "使用开头的代号和待售数量，中间用竖线分隔。不要加别的。", "晴屿|41", []),
+]
+SIGNATURES = [
+    (
+        "script-list",
+        "请用剧本工作室实际列出这个项目的剧本作品，只回复作品数量的阿拉伯数字。不编辑。",
+        "0",
+        ["script"],
+    ),
+    (
+        "script-contract",
+        "只查 host_morphz 的剧本工具参数，别执行业务。它的 read-source 动作有哪些必填参数？排除 action，按英文字典序排序输出字段名，用 | 分隔，只输出这一行。",
+        "itemId|productionId|revision|sourceIndex",
+        [],
+    ),
+    (
+        "browser-contract",
+        "只查 host_morphz 内置浏览器参数，别打开页面。用于确认页面版本的标识叫什么，它的字符串格式是什么？用竖线连接字段名和格式（小写）。",
+        "epoch|uuid",
+        [],
+    ),
+    (
+        "follow",
+        "沿用刚才查询结果，剧本读取来源时，指定第几项来源使用哪个参数名？只回复字段名。",
+        "sourceIndex",
+        [],
+    ),
+]
 TASKS = [
     ("chat", "我在做一次交付审计，本轮的口令是青桐。只回复这个口令。", "青桐", []),
     (
@@ -301,7 +344,12 @@ def environment(
     max_requests=48,
     *,
     max_input_attachments=None,
+    short_idle=False,
 ):
+    if short_idle:
+        require(
+            script is not None, "the shortened idle timeout is for offline tests only"
+        )
     attachment_config = ""
     if max_input_attachments is not None:
         require(
@@ -392,6 +440,7 @@ capabilities=["native-json-schema"]
 context_hard_token_limit={WINDOW}
 [orchestrator.session_posture]
 enabled=true
+{"idle_ttl_secs=1" if short_idle else ""}
 [storage]
 backend="sqlite"
 cognitive_store="context_db"
@@ -734,8 +783,13 @@ def run(binary, model, view, mode, dest, tasks=TASKS, *, registered=False):
     result.update(
         complete=True,
         success=sum(t["passed"] for t in turns),
-        stable=len(schemas) == 1
-        and all(r["host"] == view for r in rows if r["posture"] == "work"),
+        stable=(
+            len({r["schema"] for r in rows}) == 1
+            and all(r["posture"] == "chat" and r["host"] == "none" for r in rows)
+            if tasks is TALK and mode != "work"
+            else len(schemas) == 1
+            and all(r["host"] == view for r in rows if r["posture"] == "work")
+        ),
     )
     record(dest, result)
     return result
@@ -760,10 +814,20 @@ if __name__ == "__main__":
     suites.add_argument(
         "--long", action="store_true", help="run the separate 256K resource audit"
     )
+    suites.add_argument("--talk", action="store_true", help="five turns without work")
+    suites.add_argument(
+        "--signatures",
+        action="store_true",
+        help="use Studio, inspect signatures, follow up",
+    )
     opts = parser.parse_args()
-    if (opts.probe or opts.long) and opts.mode != "work":
+    if (opts.probe or opts.long or opts.signatures) and opts.mode != "work":
         parser.error("the separate audits require fixed Work")
     tasks = PROBE if opts.probe else TASKS
+    if opts.talk:
+        tasks = TALK
+    if opts.signatures:
+        tasks = SIGNATURES
     if opts.long:
         from work_cost_long import long_tasks
 

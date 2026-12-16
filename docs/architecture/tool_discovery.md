@@ -1,8 +1,8 @@
 # 工具按需加载与稳定的模型请求
 
-2026-12-16 · 首版已实现。验证方法、实测结果和适用范围见[能力与成本回归](work_cost_regression.md)。配套设计见 [Morph to Work 的请求级选择](morph_to_work.md)。
+2026-12-16 · Desktop 已启用按需参数。验证方法、实测结果和适用范围见[能力与成本回归](work_cost_regression.md)。配套设计见 [Morph to Work 的请求级选择](morph_to_work.md)。
 
-事项与 Reader 在全部模型、协议和混合回退路线上默认按需展示参数。模型切换不改变可用操作、授权或业务校验。各模型的[能力与成本对照](work_cost_regression.md)分开记录。
+事项、Reader、个人资料、应用、认知应用、协作者和对话搜索在全部模型、协议和混合回退路线上默认按需展示参数。剧本和浏览器保留直调入口，详细参数可以单独查询。模型切换不改变可用操作、授权或业务校验。各模型的[能力与成本对照](work_cost_regression.md)分开记录。
 
 **Work 启动时就能使用获准的能力。模型知道操作和参数时直接调用，缺什么再查什么。** 详细参数只在需要时进入当前工作上下文。一次查询不会改变后续请求的工具数组，不会切换线程，也不会导致相邻用户或其他 Agent 获得新权限。
 
@@ -57,11 +57,13 @@
 
 Runtime 保留 [Tool 的完整定义](../../morphz/src/tool/core.rs#L397) 和 [Yao 使用的签名](../../morphz/src/sexpr_eval.rs#L685)。增加只供模型组装使用的投影步骤。已授权的工具集先执行现有模型、计划、Harness、线程和交付范围收窄，再对剩余工具生成模型视图，最后由 [Session IO](../../morphz/src/session_io/native.rs#L117) 注入 `_morphz`。不能从精简视图反推执行权限。初始 Work、Chat 升级、重试、恢复及受限求值都要使用一致的投影函数。
 
-TypeScript 在完整 `definition` 中附带 `model_projection` 规则。规则只允许收起顶层可选字段和相应的动作枚举值。两组共用说明和只读操作的最小调用签名，必填参数由实际的输入校验器推导。禁止新增工具、改写重试选择器、修改路由或扩大合法输入。Runtime 注册时一次生成并校验，保持原始根对象、`additionalProperties`、必要字段和有效的 `$ref`，移除无引用定义。收起的分支若有共享必填项、悬空引用或覆盖缺口，该候选不得启用。
+TypeScript 在完整 `definition` 中附带 `model_projection` 规则。七类业务中有 44 个原有调用形状可经 `operations` 执行，去掉它们在模型输入中重复出现的可选字段与动作名。原始 Host 仍按完整 Schema 校验。常用的最小读参数从相同的输入校验器生成。
+
+对于不能等价转成业务操作的剧本和内置浏览器，`compact.objects` 只缩短模型所见的对象声明。Runtime 核对查询可达性、完整字段集合与必填项。必填字段、路由选择器、查询入口和直接动作的名字均保持不变。精简说明和参数在注册时确定，查询结果进入本次任务的观察，不重排模型请求的 `tools`。
 
 [本地 IPC](../../application/packages/application/src/host-tools-ipc.ts) 与 [HTTP Host](../../application/packages/application/src/agent-tools.ts) 使用同一个注册函数。[Runtime](../../morphz/src/host_tools/projection.rs) 在读取清单时校验规则。旧版 `ToolDefinition` 读取器忽略嵌套的展示元数据，继续看见完整工具。新读取器拒绝未知规则版本、必填项缺失、悬空引用和不完整的发现入口。私有路径、认证、作用域和原子替换不变。[离线 Harness 校验](../../application/scripts/generate-harness-tool-schema.ts) 继续从完整定义生成。
 
-首批规则的示意如下。它由 Host 构建流程生成，只存在于受信注册中，模型、第三方业务参数和具体工具结果都没有修改它的入口。
+只折叠两个域的最小规则如下。完整注册见 [workModelProjection](../../application/packages/application/src/agent-tools.ts)。它由 Host 构建流程生成，只存在于受信注册中，模型、第三方业务参数和具体工具结果都没有修改它的入口。
 
 ```json
 {
@@ -115,6 +117,22 @@ Host 在已授权范围内匹配 ID、标题和受控同义词。精确 ID 优�
 ### 路径 D　上层已知意图
 
 后续可以在实际发起的应用命令或精确 Harness 已经绑定某项操作时，随本轮输入提供这一项所需的最小参数说明，从而省掉一次 describe。只允许受信绑定给出候选 ID，说明由已验证的注册表提供。普通页面停留、正文关键词、附件内容和最近用过哪个应用都不能触发预取或执行。缺少可靠绑定时走 A、B、C。这项增益单独测量。
+
+### 路径 E　查看直调参数
+
+可直接列出剧本作品，无需查询目录。
+
+```json
+{"action":"script","script":{"action":"list"}}
+```
+
+需要查看某个写操作时，仍使用同一个 `host_morphz`。省略 `variant` 只返回有限的剧本操作名。指定后只返回这一项的输入结构，包含嵌套命令。浏览器只有一个顶层结构，查询时使用 `"field":"browser"` 并省略 `variant`。
+
+```json
+{"action":"operations","operations":{"action":"schema","field":"script","variant":"command.create-item"}}
+```
+
+查询不能附带待执行参数。原始请求仍须独立通过来源、项目、版本、用户接管和授权校验。前台工具声明不因查询动态增加，目录查询也不算实际工作。受限的阅读器委派不能查询这两个领域。模型主动核对完整参数可能多用一轮，需要按全程费用复核。
 
 ## 5. 权限、失败与上下文
 

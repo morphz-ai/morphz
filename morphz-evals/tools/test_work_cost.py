@@ -11,6 +11,8 @@ from unittest.mock import patch
 
 from work_cost import (
     RATES,
+    SIGNATURES,
+    TALK,
     TASKS,
     WINDOW,
     aggregate,
@@ -99,6 +101,32 @@ def update(data):
 
 
 class Accounting(unittest.TestCase):
+    def test_pure_chat_and_signature_probes_reject_other_actions(self):
+        for suite in (TALK, SIGNATURES):
+            chat = suite is TALK
+            sample = report(mode="auto" if chat else "work")
+            sample["fixture"] = digest(suite)
+            sample["turns"] = sample["turns"][: len(suite)]
+            for i, (turn, (label, _, _, wanted)) in enumerate(
+                zip(sample["turns"], suite)
+            ):
+                r = row(i)
+                if chat:
+                    r.update(posture="chat", host="none", schema="chat")
+                turn.update(
+                    label=label,
+                    observed=[{"op": op, "ok": True} for op in wanted],
+                    attempts=[r],
+                    total=0,
+                    writes=0,
+                )
+            check_report(update(sample))
+            sample["turns"][-1]["observed"].append(
+                {"op": "work-tasks.comment", "ok": True}
+            )
+            with self.assertRaises(ValueError):
+                check_report(sample)
+
     def test_zero_first_write_and_paid_retry(self):
         first = row(0)
         retry = dict(row(1), input=900, cached=810, write=10, retry=True)

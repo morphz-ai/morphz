@@ -9,7 +9,17 @@ import json
 import sys
 from pathlib import Path
 
-from work_cost import PROBE, RATES, TASKS, WINDOW, aggregate, digest, require
+from work_cost import (
+    PROBE,
+    RATES,
+    SIGNATURES,
+    TALK,
+    TASKS,
+    WINDOW,
+    aggregate,
+    digest,
+    require,
+)
 from work_cost_continuity import analyze, checkpoints, study_rows
 
 
@@ -31,13 +41,24 @@ def check_report(report):
         "missing route or executable fingerprint",
     )
     turns = report["turns"]
-    tasks = PROBE if report["fixture"] == digest(PROBE) else TASKS
-    if report["fixture"] != digest(tasks):
+    tasks = next(
+        (
+            suite
+            for suite in (TASKS, PROBE, TALK, SIGNATURES)
+            if report["fixture"] == digest(suite)
+        ),
+        None,
+    )
+    long_audit = tasks is None
+    if long_audit:
         from work_cost_long import long_tasks
 
         tasks = long_tasks()
     require(report["fixture"] == digest(tasks), "task or oracle changed")
-    require(tasks is TASKS or report["mode"] == "work", "separate audits require Work")
+    require(
+        tasks is TASKS or tasks is TALK or report["mode"] == "work",
+        "separate audits require Work",
+    )
     require(report["rates"] == list(RATES[report["model"]]), "unrecognized rate card")
     require(
         [t["label"] for t in turns] == [x[0] for x in tasks],
@@ -77,17 +98,35 @@ def check_report(report):
             "missed automatic upgrade",
         )
     work = [r for r in rows if r["posture"] == "work"]
+    chat_only = tasks is TALK and report["mode"] != "work"
+    if chat_only:
+        require(not work, "unprompted upgrade during chat")
+    if tasks is TALK:
+        require(
+            all(not t["observed"] and len(t["attempts"]) == 1 for t in turns),
+            "unexpected tool call or extra request during chat",
+        )
+    if tasks is SIGNATURES:
+        require(
+            all(
+                op["op"] in ("lookup.schema", "script")
+                for t in turns
+                for op in t["observed"]
+            ),
+            "unexpected operation in signature audit",
+        )
+    segment = rows if chat_only else work
     require(
-        len({r["schema"] for r in work}) == 1
+        len({r["schema"] for r in segment}) == 1
         and all(r["host"] == report["view"] for r in work),
         "unexpected tool drift",
     )
     # Only the bounded emergency projection deliberately leaves Delta.
     # It uses the unsplit routing key. Still bill every request, require
     # recovery to the *original* key and flag new rescues below.
-    require(len({r["native"] for r in work}) == 1, "native schema drift")
+    require(len({r["native"] for r in segment}) == 1, "native schema drift")
     routed = {}
-    for r in work:
+    for r in segment:
         rescue = r.get("reason") == "critical_projection"
         if rescue:
             require(
@@ -97,7 +136,7 @@ def check_report(report):
         else:
             require(
                 r.get("cache_key") and r["cache_key"] != digest(None),
-                "missing work cache key",
+                "missing cache key",
             )
         require(
             routed.setdefault(rescue, r["cache_key"]) == r["cache_key"],
@@ -121,10 +160,10 @@ def check_report(report):
         "chat exposes Work tools",
     )
     require(
-        any(r.get("delta") and r.get("matched", 0) >= 2 for r in work),
-        "no work prefix reuse",
+        any(r.get("delta") and r.get("matched", 0) >= 2 for r in segment),
+        "no stable prefix reuse",
     )
-    if tasks is not TASKS and tasks is not PROBE:
+    if long_audit:
         require(
             all(t["writes"] == t["total"] == 0 for t in turns),
             "unexpected long-task mutation",
@@ -155,17 +194,17 @@ def check_report(report):
             r.get("reason") == "critical_projection" for r in period
         )
     if any("cache_wire" in r for r in rows):
-        for r in work:
+        for r in segment:
             if r.get("reason") != "critical_projection":
                 require(
                     checkpoints(r.get("cache_wire"))
                     and r["cache_wire"]["items"] == r.get("items"),
-                    "missing or invalid work wire receipt",
+                    "missing or invalid wire receipt",
                 )
         continuity = analyze(list(study_rows(report)))
         # Pair details are reproducible from receipts; keep CI output bounded.
         metrics["continuity"] = {k: v for k, v in continuity.items() if k != "pairs"}
-    return metrics, work[0]["native"]
+    return metrics, segment[0]["native"]
 
 
 def cost_difference(a, b, rates):
