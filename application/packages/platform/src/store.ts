@@ -8704,6 +8704,7 @@ export class PlatformStore {
     now: string,
     runtimeInputId = actor.runtimeInputId,
     bumpNavigation = true,
+    navigationEffectsOverride?: readonly (keyof NavigationRevisions)[],
   ) {
     await q.change(
       "INSERT INTO command_receipts(tenant_id,command_id,request_hash,actor_principal_id,actor_actant_id,runtime_input_id,operation,result_ref,committed_at) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -8723,12 +8724,25 @@ export class PlatformStore {
     await this.advanceNavigation(
       q,
       actor.tenantId,
-      this.navigationEffects(operation),
+      navigationEffectsOverride ?? this.navigationEffects(operation),
     );
     // Creation can make a previously inaccessible candidate readable without
     // invalidating every existing navigation cache, which retains its scope.
     if (operation === "create-project" || operation === "create-project-for-content")
       markSqlAccessChanged(q);
+  }
+
+  /** Archiving/restoring a project retains member read access and must not
+   * advance `access_revision` or wipe active client projections. Only
+   * deletion transitions (into or out of `deleted`) affect readable access. */
+  private projectStateNavigationEffects(
+    previousState: "active" | "archived" | "deleted",
+    nextState: "active" | "archived" | "deleted",
+  ): (keyof NavigationRevisions)[] {
+    if (previousState !== "deleted" && nextState !== "deleted") {
+      return ["projects", "conversations", "tasks", "content"];
+    }
+    return ["projects", "conversations", "tasks", "content", "access"];
   }
 
   /** Enumerate business effects, not event-name prefixes or outbox delivery.
@@ -11941,6 +11955,12 @@ export class PlatformStore {
         actor.tenantId,
         request.projectId,
       );
+      const previousState =
+        current.deleted_at !== null
+          ? "deleted"
+          : current.archived_at !== null
+            ? "archived"
+            : "active";
       const changed = await q.change(
         "UPDATE projects SET archived_at=?,deleted_at=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND project_id=? AND revision=?",
         [
@@ -11962,6 +11982,9 @@ export class PlatformStore {
         "change-project-state",
         request.projectId,
         now,
+        actor.runtimeInputId,
+        true,
+        this.projectStateNavigationEffects(previousState, request.state),
       );
       await q.change(
         "DELETE FROM project_retirements WHERE tenant_id=? AND project_id=? AND command_id=?",
@@ -12040,6 +12063,9 @@ export class PlatformStore {
         "change-project-state",
         request.projectId,
         now,
+        actor.runtimeInputId,
+        true,
+        this.projectStateNavigationEffects(currentState, request.state),
       );
       return request.projectId;
     });

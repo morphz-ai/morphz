@@ -1356,3 +1356,110 @@ test("含未停止来源关注的一次性任务即使在 dispatched+completed �
     await f.close();
   }
 });
+
+test("归档与恢复不推进 access_revision（保留历史只读且拒绝写入/越权），删除与从已删除恢复仍推进 access_revision", async () => {
+  const f = await platformRuntimeHostFixture();
+  try {
+    const projectId = f.projectId;
+    const doc = await f.session().createPlatformDocument({
+      commandId: randomUUID(),
+      objectId: "archive-nav-doc",
+      projectId,
+      title: "归档保留历史文档",
+      markdown: "历史内容",
+    });
+
+    const navBefore = await f.domains.work.authority.withSession(
+      localAccess,
+      () => {},
+      (actor) => f.domains.content.platform.conversationNavigation(actor),
+    );
+    assert.ok(navBefore.projectIds.includes(projectId));
+
+    // 1) 归档：推进 projects/conversations/tasks/content，不推进 access
+    await f.session().changePlatformProjectState({
+      commandId: randomUUID(),
+      projectId,
+      expectedRevision: 1,
+      state: "archived",
+    });
+    const navArchived = await f.domains.work.authority.withSession(
+      localAccess,
+      () => {},
+      (actor) => f.domains.content.platform.conversationNavigation(actor),
+    );
+    assert.equal(navArchived.revisions.access, navBefore.revisions.access);
+    assert.equal(navArchived.revisions.projects, navBefore.revisions.projects + 1);
+    assert.equal(navArchived.revisions.conversations, navBefore.revisions.conversations + 1);
+    assert.equal(navArchived.revisions.tasks, navBefore.revisions.tasks + 1);
+    assert.equal(navArchived.revisions.content, (navBefore.revisions.content ?? 0) + 1);
+    assert.ok(navArchived.projectIds.includes(projectId));
+
+    // 归档项目仍保留只读历史，但拒绝写入新对象
+    assert.equal(
+      (
+        await f
+          .session()
+          .readPlatformDocument({ contentId: doc.contentId, revision: 1 })
+      ).markdown,
+      "历史内容",
+    );
+    await assert.rejects(
+      () =>
+        f.session().createPlatformDocument({
+          commandId: randomUUID(),
+          objectId: "write-during-archive",
+          projectId,
+          title: "禁止写入",
+          markdown: "nope",
+        }),
+      { code: "forbidden" },
+    );
+
+    // 2) 从归档恢复：同样不推进 access
+    await f.session().changePlatformProjectState({
+      commandId: randomUUID(),
+      projectId,
+      expectedRevision: 2,
+      state: "active",
+    });
+    const navRestored = await f.domains.work.authority.withSession(
+      localAccess,
+      () => {},
+      (actor) => f.domains.content.platform.conversationNavigation(actor),
+    );
+    assert.equal(navRestored.revisions.access, navArchived.revisions.access);
+    assert.equal(navRestored.revisions.projects, navArchived.revisions.projects + 1);
+
+    // 3) 删除项目与从已删除恢复：必须推进 access 并从可读 projectIds 移除/加回
+    await f.session().changePlatformProjectState({
+      commandId: randomUUID(),
+      projectId,
+      expectedRevision: 3,
+      state: "deleted",
+    });
+    const navDeleted = await f.domains.work.authority.withSession(
+      localAccess,
+      () => {},
+      (actor) => f.domains.content.platform.conversationNavigation(actor),
+    );
+    assert.equal(navDeleted.revisions.access, navRestored.revisions.access + 1);
+    assert.ok(!navDeleted.projectIds.includes(projectId));
+
+    await f.session().changePlatformProjectState({
+      commandId: randomUUID(),
+      projectId,
+      expectedRevision: 4,
+      state: "active",
+    });
+    const navRecovered = await f.domains.work.authority.withSession(
+      localAccess,
+      () => {},
+      (actor) => f.domains.content.platform.conversationNavigation(actor),
+    );
+    assert.equal(navRecovered.revisions.access, navDeleted.revisions.access + 1);
+    assert.ok(navRecovered.projectIds.includes(projectId));
+  } finally {
+    await f.close();
+  }
+});

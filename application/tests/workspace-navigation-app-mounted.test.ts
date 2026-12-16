@@ -208,6 +208,8 @@ window.appNavigationFixture={
  report(){return {host:latest&&hostIds.get(latest.host.navigation.navigationGeneration),generation:latest?.host.navigation.navigationGeneration.current,
   prefs:latest?.host.prefs,notice:document.querySelector('.workspace')?.getAttribute('data-notice')??'',private:!!document.querySelector('#private'),connection:!!document.querySelector('.connection-screen'),startup:!!document.querySelector('.startup-workspace-shell'),
   splash:document.querySelector('.startup-splash-overlay')?.getAttribute('data-phase')??'',
+  refreshingShell:document.querySelector('.startup-workspace-shell')?.getAttribute('data-refreshing')??'',
+  refreshStatus:document.querySelector('.workspace-refresh-status')?.textContent??'',
   chrome:document.querySelector('meta[name="theme-color"]')?.getAttribute('content')??'',
   dialog:!!document.querySelector('dialog[open]'),alert:document.querySelector('[role=alert]')?.textContent??'',
   heading:document.querySelector('.connection-screen h1')?.textContent??'',events,suspendedRenders,
@@ -224,6 +226,7 @@ window.appNavigationFixture={
   if(action==='identity')render(boot(value,value,true));
   if(action==='session')render(boot('A','rotated',true));
   if(action==='logout')render(null,true);
+  if(action==='reconnect'){startupError='';render(null,false);}
   if(action==='human')flushSync(()=>latest.prefer({view:'inbox',projectId:'first-project'}));
   if(action==='old-private')flushSync(()=>oldPrivate.prefer({view:'dialogue'}));
   if(action==='resolve')await completeReactWork(()=>pending.shift().resolve({commandId:'create-command',entityId:'created-project',workspaceRevision:2}));
@@ -251,6 +254,8 @@ type Report = {
   connection: boolean;
   startup: boolean;
   splash: string;
+  refreshingShell: string;
+  refreshStatus: string;
   chrome: string;
   dialog: boolean;
   alert: string;
@@ -512,7 +517,7 @@ test(
           assert.equal(offline.splash, "");
           assert.equal(offline.private, false);
           assert.equal(offline.connection, true);
-          assert.equal(offline.chrome, "#ececef");
+          assert.equal(offline.chrome, "#f3f3f6");
           assert.equal(offline.host, first.host);
           assert.deepEqual(offline.events.commands, []);
         }),
@@ -534,6 +539,9 @@ test(
           assert.equal(hidden.private, false);
           assert.equal(hidden.dialog, false);
           assert.equal(hidden.startup, true);
+          assert.equal(hidden.refreshingShell, "true");
+          assert.equal(hidden.splash, "");
+          assert.equal(hidden.chrome, "#f3f3f6");
           assert.equal(hidden.connection, false);
           assert.equal(hidden.host, first.host);
           const offline = await action("offline");
@@ -554,7 +562,7 @@ test(
             done.prefs.selectedConversations?.["created-project"],
             "local-dialogue",
           );
-          assert.equal(done.prefs.interactions?.["created-project"], "recent");
+          assert.equal(done.prefs.interactions?.["created-project"], "hidden");
           assert.deepEqual(done.events.liveCreated, []);
           assert.equal(done.events.privateEffects.length, effects);
           assert.ok(done.events.writes.length > restored.events.writes.length);
@@ -677,6 +685,55 @@ test(
           const done = await action("resolve");
           assert.equal(done.host, first.host);
           assert.equal(done.prefs.projectId, "created-project");
+        }),
+    );
+    await context.test(
+      "cold-start and post-logout login show StartupSplashOverlay, whereas in-session boot clears stay quiet without 3D splash",
+      () =>
+        scene(async (action, report) => {
+          const initial = await report();
+          assert.equal(initial.private, true);
+          assert.equal(initial.splash, "");
+
+          // 1) In-session boot clear (e.g. access_revision refresh / clearProtectedProjection):
+          // unmounts private tree immediately, never mounts StartupSplashOverlay, and shows
+          // lightweight refresh indicator only after 300ms.
+          const clearing = await action("clear");
+          assert.equal(clearing.private, false);
+          assert.equal(clearing.startup, true);
+          assert.equal(clearing.refreshingShell, "true");
+          assert.equal(clearing.splash, "");
+          assert.equal(clearing.refreshStatus, "");
+          assert.equal(clearing.chrome, "#f3f3f6");
+          assert.equal(clearing.host, initial.host);
+
+          await new Promise((resolve) => setTimeout(resolve, 360));
+          const slowRefresh = await report();
+          assert.equal(slowRefresh.splash, "");
+          assert.equal(slowRefresh.refreshingShell, "true");
+          assert.equal(slowRefresh.refreshStatus, "正在同步工作空间…");
+
+          const recovered = await action("restore");
+          assert.equal(recovered.private, true);
+          assert.equal(recovered.splash, "");
+          assert.equal(recovered.host, initial.host);
+
+          // 2) Full logout resets identity; re-entering connection before boot triggers
+          // first-launch StartupSplashOverlay again.
+          const loggedOut = await action("logout");
+          assert.equal(loggedOut.heading, "登录 Morphz");
+          assert.equal(loggedOut.private, false);
+
+          const freshConnecting = await action("reconnect");
+          assert.equal(freshConnecting.private, false);
+          assert.equal(freshConnecting.startup, true);
+          assert.equal(freshConnecting.refreshingShell, "");
+          assert.equal(freshConnecting.splash, "visible");
+          assert.equal(freshConnecting.chrome, "#f3f6fa");
+
+          const relogged = await action("restore");
+          assert.equal(relogged.private, true);
+          assert.notEqual(relogged.host, initial.host);
         }),
     );
   },

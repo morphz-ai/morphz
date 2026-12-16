@@ -153,7 +153,8 @@ const browserFilesAppAdapter = cognitiveSubmissionAppAdapter.replace(
 );
 const requestSettingsAppAdapter = browserFilesAppAdapter
   .replace("({\nrender:", "({\nlastOrdinaryInput, render:")
-  .replace("selectedDraft, draft,", "selectedDraft, draft: { ...draft, model: chosenModel, reasoningEffort: chosenReasoning },")
+  .replace("render: { project,", "render: { project: codeActiveProject,")
+  .replace("selectedDraft, draft,", "selectedDraft, draft: mergedComposerDraft,")
   .replace("evaluation: sessionEvaluation.enabled ? { prepareInput: sessionEvaluation.prepareInput } : undefined,", `
     replies,
     execution: {
@@ -560,6 +561,7 @@ function checkedConsumption(
   algorithms: boolean,
   current = false,
   profile: SubmissionProfile = "request-settings",
+  currentAppOrder = current,
 ) {
   verifySubmissionCommands(ownerText, algorithms, current, profile);
   const parsed = parseSubmission(appText);
@@ -680,7 +682,7 @@ function checkedConsumption(
   const siblings = workspace.body!.statements,
     index = siblings.indexOf(statement);
   assert.ok(
-    current
+    currentAppOrder
       ? index > 0 &&
           siblings.some(
             (node) =>
@@ -838,7 +840,7 @@ export function verifySubmissionConsumption(
   appText: string,
   ownerText = submissionOwnerText,
 ) {
-  checkedConsumption(appText, ownerText, false);
+  checkedConsumption(appText, ownerText, false, false, "request-settings", true);
 }
 
 // Raw-current seam only: no inverse, whole-App hash or module inventory.

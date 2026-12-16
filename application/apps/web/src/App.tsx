@@ -518,71 +518,6 @@ export function App() {
     : resolveSplashTheme(appearanceHint ?? (systemDark ? "dark" : "light"));
   const splashReady =
     Boolean(client.boot) && (!client.initialHistoryPending || historyWaitCapped);
-  useLayoutEffect(() => {
-    if (freshWelcomePending || appSplashActive || (client.boot && !splashReady)) {
-      const dark = freshWelcomePending || splashTheme === "dark";
-      syncBrowserChromeTheme(
-        resolveBrowserChromeColor({
-          splashActive: true,
-          welcomePending: freshWelcomePending,
-          effectiveDark: dark,
-        }),
-        {
-          keepSplashPaint: true,
-          colorScheme: resolveBrowserChromeScheme({
-            splashActive: true,
-            welcomePending: freshWelcomePending,
-            effectiveDark: dark,
-          }),
-        },
-      );
-      return;
-    }
-    if (client.boot) return;
-    if (client.authenticationRequired || client.error) {
-      syncBrowserChromeTheme(
-        resolveBrowserChromeColor({
-          splashActive: false,
-          welcomePending: false,
-          effectiveDark: systemDark,
-        }),
-        {
-          keepSplashPaint: false,
-          colorScheme: resolveBrowserChromeScheme({
-            splashActive: false,
-            welcomePending: false,
-            effectiveDark: systemDark,
-          }),
-        },
-      );
-      return;
-    }
-    const dark = splashTheme === "dark";
-    syncBrowserChromeTheme(
-      resolveBrowserChromeColor({
-        splashActive: true,
-        welcomePending: false,
-        effectiveDark: dark,
-      }),
-      {
-        keepSplashPaint: true,
-        colorScheme: resolveBrowserChromeScheme({
-          splashActive: true,
-          welcomePending: false,
-          effectiveDark: dark,
-        }),
-      },
-    );
-  }, [
-    freshWelcomePending,
-    appSplashActive,
-    splashTheme,
-    systemDark,
-    Boolean(client.boot),
-    splashReady,
-    client.authenticationRequired,
-    client.error,
-  ]);
   useEffect(() => {
     if (typeof window === "undefined" || typeof document === "undefined") return;
     const vv = window.visualViewport;
@@ -743,6 +678,74 @@ export function App() {
     identity?.csrfToken !== nextIdentity?.csrfToken
   )
     setIdentity(nextIdentity);
+  const inSessionRefresh = Boolean(nextIdentity) && !client.boot;
+  useLayoutEffect(() => {
+    if (freshWelcomePending || appSplashActive || (client.boot && !splashReady)) {
+      const dark = freshWelcomePending || splashTheme === "dark";
+      syncBrowserChromeTheme(
+        resolveBrowserChromeColor({
+          splashActive: true,
+          welcomePending: freshWelcomePending,
+          effectiveDark: dark,
+        }),
+        {
+          keepSplashPaint: true,
+          colorScheme: resolveBrowserChromeScheme({
+            splashActive: true,
+            welcomePending: freshWelcomePending,
+            effectiveDark: dark,
+          }),
+        },
+      );
+      return;
+    }
+    if (client.boot) return;
+    if (client.authenticationRequired || client.error || inSessionRefresh) {
+      const dark = inSessionRefresh ? splashTheme === "dark" : systemDark;
+      syncBrowserChromeTheme(
+        resolveBrowserChromeColor({
+          splashActive: false,
+          welcomePending: false,
+          effectiveDark: dark,
+        }),
+        {
+          keepSplashPaint: false,
+          colorScheme: resolveBrowserChromeScheme({
+            splashActive: false,
+            welcomePending: false,
+            effectiveDark: dark,
+          }),
+        },
+      );
+      return;
+    }
+    const dark = splashTheme === "dark";
+    syncBrowserChromeTheme(
+      resolveBrowserChromeColor({
+        splashActive: true,
+        welcomePending: false,
+        effectiveDark: dark,
+      }),
+      {
+        keepSplashPaint: true,
+        colorScheme: resolveBrowserChromeScheme({
+          splashActive: true,
+          welcomePending: false,
+          effectiveDark: dark,
+        }),
+      },
+    );
+  }, [
+    freshWelcomePending,
+    appSplashActive,
+    splashTheme,
+    systemDark,
+    Boolean(client.boot),
+    splashReady,
+    inSessionRefresh,
+    client.authenticationRequired,
+    client.error,
+  ]);
   if (freshWelcomePending) {
     const isMacDesktop =
       typeof navigator !== "undefined" &&
@@ -803,8 +806,10 @@ export function App() {
 }
 function WorkspaceConnection({
   client,
+  inSessionRefresh = false,
 }: {
   client: ReturnType<typeof useWorkspace>;
+  inSessionRefresh?: boolean;
 }) {
   const cloudBridge =
     typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
@@ -815,6 +820,7 @@ function WorkspaceConnection({
   const isColdStartError = isColdStartErrorCode(client.errorCode);
   const [coldStartRetryCycle, setColdStartRetryCycle] = useState(0);
   const [coldStartRetryExhausted, setColdStartRetryExhausted] = useState(false);
+  const [showRefreshStatus, setShowRefreshStatus] = useState(false);
   const refreshRef = useRef(client.refresh);
   refreshRef.current = client.refresh;
 
@@ -886,12 +892,44 @@ function WorkspaceConnection({
       (showCloudRecovery &&
         (cloudState?.loginFlow || cloudState?.account?.inviteRequired)),
   );
+  useEffect(() => {
+    if (!inSessionRefresh || showBlockingCard) {
+      setShowRefreshStatus(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowRefreshStatus(true), 300);
+    return () => window.clearTimeout(timer);
+  }, [inSessionRefresh, showBlockingCard]);
   const isMacDesktop =
     typeof navigator !== "undefined" &&
     /Electron\//.test(navigator.userAgent) &&
     /Mac|iPhone|iPad/.test(navigator.platform);
 
   if (!showBlockingCard) {
+    if (inSessionRefresh) {
+      return (
+        <div
+          className="startup-workspace-shell"
+          data-desktop={isMacDesktop ? "mac" : undefined}
+          data-refreshing="true"
+        >
+          {showRefreshStatus && (
+            <div
+              className="workspace-refresh-status"
+              role="status"
+              aria-live="polite"
+            >
+              <LoaderCircle
+                className="connection-spinner"
+                size={16}
+                aria-hidden="true"
+              />
+              <span>正在同步工作空间…</span>
+            </div>
+          )}
+        </div>
+      );
+    }
     return (
       <div
         className="startup-workspace-shell"
@@ -1080,7 +1118,7 @@ function WorkspaceNavigationHost({
           splashHolding={splashHolding}
         />
       ) : (
-        <WorkspaceConnection client={client} />
+        <WorkspaceConnection client={client} inSessionRefresh />
       )}
     </>
   );

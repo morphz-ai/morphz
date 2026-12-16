@@ -1647,12 +1647,47 @@ function exchangeInputToolContract(
           "useExchangeControllerFocus(exchangeController);",
           "input retirement retains original focus/retirement seam",
         );
-        assert.ok(
-          workspace
-            .body!.statements[slot + 1]?.getText()
-            .startsWith("const collaborationVisible"),
-          "input retirement precedes original collaboration derivation",
-        );
+        if (!current) {
+          assert.ok(
+            workspace
+              .body!.statements[slot + 1]?.getText()
+              .startsWith("const collaborationVisible"),
+            "input retirement precedes original collaboration derivation",
+          );
+        } else {
+          const expectedIntervening = oneFunction(
+            parse({
+              Intervening: `function expected() {
+                const surfaceForeground = !historyVisible && creating !== "document";
+                const inspectorOwner = useInspectorOwner({
+                  state, storage: host.storage, foreground: surfaceForeground && !cognitiveRequested,
+                  instance: activeInstance, artifact, revision: prefs.artifactRevision ?? null,
+                  standalone: !applicationWorkspaceOpen,
+                  onOpenMonitor: () => selectSubjectView("monitor"),
+                });
+                const ownerPanel = inspectorOwner.panel;
+                const requestedSubject = subjectInspectorView(prefs);
+                const subjectView = requestedSubject === "monitor" || requestedSubject === "annotations"
+                  ? ownerPanel ?? "activity"
+                  : requestedSubject;
+              }`,
+            }).get("Intervening")!,
+            "expected",
+          ).body!.statements;
+          assert.deepEqual(
+            workspace.body!.statements
+              .slice(slot + 1, slot + 1 + expectedIntervening.length)
+              .map(scalarSyntax),
+            expectedIntervening.map(scalarSyntax),
+            "input retirement preserves exact intervening inspector-owner derivation",
+          );
+          assert.ok(
+            workspace
+              .body!.statements[slot + 1 + expectedIntervening.length]?.getText()
+              .startsWith("const collaborationVisible"),
+            "input retirement precedes original collaboration derivation",
+          );
+        }
         const expected = adapter.nodes
           .filter(isCallExpression)
           .find((node) => node.expression.getText() === name)!;
@@ -2248,71 +2283,6 @@ function currentNavigationApp(archived: string) {
         : resolveSplashTheme(appearanceHint ?? (systemDark ? "dark" : "light"));
       const splashReady =
         Boolean(client.boot) && (!client.initialHistoryPending || historyWaitCapped);
-      useLayoutEffect(() => {
-        if (freshWelcomePending || appSplashActive || (client.boot && !splashReady)) {
-          const dark = freshWelcomePending || splashTheme === "dark";
-          syncBrowserChromeTheme(
-            resolveBrowserChromeColor({
-              splashActive: true,
-              welcomePending: freshWelcomePending,
-              effectiveDark: dark,
-            }),
-            {
-              keepSplashPaint: true,
-              colorScheme: resolveBrowserChromeScheme({
-                splashActive: true,
-                welcomePending: freshWelcomePending,
-                effectiveDark: dark,
-              }),
-            },
-          );
-          return;
-        }
-        if (client.boot) return;
-        if (client.authenticationRequired || client.error) {
-          syncBrowserChromeTheme(
-            resolveBrowserChromeColor({
-              splashActive: false,
-              welcomePending: false,
-              effectiveDark: systemDark,
-            }),
-            {
-              keepSplashPaint: false,
-              colorScheme: resolveBrowserChromeScheme({
-                splashActive: false,
-                welcomePending: false,
-                effectiveDark: systemDark,
-              }),
-            },
-          );
-          return;
-        }
-        const dark = splashTheme === "dark";
-        syncBrowserChromeTheme(
-          resolveBrowserChromeColor({
-            splashActive: true,
-            welcomePending: false,
-            effectiveDark: dark,
-          }),
-          {
-            keepSplashPaint: true,
-            colorScheme: resolveBrowserChromeScheme({
-              splashActive: true,
-              welcomePending: false,
-              effectiveDark: dark,
-            }),
-          },
-        );
-      }, [
-        freshWelcomePending,
-        appSplashActive,
-        splashTheme,
-        systemDark,
-        Boolean(client.boot),
-        splashReady,
-        client.authenticationRequired,
-        client.error,
-      ]);
       useEffect(() => {
         if (typeof window === "undefined" || typeof document === "undefined") return;
         const vv = window.visualViewport;
@@ -2446,7 +2416,75 @@ function currentNavigationApp(archived: string) {
           delete root.dataset.welcomePending;
         }
       }, [freshWelcomePending]);`);
-  expected = changed(expected, "  if (client.authenticationRequired) {\n    return <WorkspaceLogin", `  if (freshWelcomePending) {
+  expected = changed(expected, "  if (client.authenticationRequired) {\n    return <WorkspaceLogin", `  const inSessionRefresh = Boolean(nextIdentity) && !client.boot;
+  useLayoutEffect(() => {
+    if (freshWelcomePending || appSplashActive || (client.boot && !splashReady)) {
+      const dark = freshWelcomePending || splashTheme === "dark";
+      syncBrowserChromeTheme(
+        resolveBrowserChromeColor({
+          splashActive: true,
+          welcomePending: freshWelcomePending,
+          effectiveDark: dark,
+        }),
+        {
+          keepSplashPaint: true,
+          colorScheme: resolveBrowserChromeScheme({
+            splashActive: true,
+            welcomePending: freshWelcomePending,
+            effectiveDark: dark,
+          }),
+        },
+      );
+      return;
+    }
+    if (client.boot) return;
+    if (client.authenticationRequired || client.error || inSessionRefresh) {
+      const dark = inSessionRefresh ? splashTheme === "dark" : systemDark;
+      syncBrowserChromeTheme(
+        resolveBrowserChromeColor({
+          splashActive: false,
+          welcomePending: false,
+          effectiveDark: dark,
+        }),
+        {
+          keepSplashPaint: false,
+          colorScheme: resolveBrowserChromeScheme({
+            splashActive: false,
+            welcomePending: false,
+            effectiveDark: dark,
+          }),
+        },
+      );
+      return;
+    }
+    const dark = splashTheme === "dark";
+    syncBrowserChromeTheme(
+      resolveBrowserChromeColor({
+        splashActive: true,
+        welcomePending: false,
+        effectiveDark: dark,
+      }),
+      {
+        keepSplashPaint: true,
+        colorScheme: resolveBrowserChromeScheme({
+          splashActive: true,
+          welcomePending: false,
+          effectiveDark: dark,
+        }),
+      },
+    );
+  }, [
+    freshWelcomePending,
+    appSplashActive,
+    splashTheme,
+    systemDark,
+    Boolean(client.boot),
+    splashReady,
+    inSessionRefresh,
+    client.authenticationRequired,
+    client.error,
+  ]);
+  if (freshWelcomePending) {
     const isMacDesktop = typeof navigator !== "undefined" &&
       /Electron\\//.test(navigator.userAgent) &&
       /Mac|iPhone|iPad/.test(navigator.platform);
@@ -2529,6 +2567,15 @@ function currentNavigationApp(archived: string) {
   }
   expected = changed(expected, "<PrivateNavigationBoundary client={client} host={host} />",
     "<PrivateNavigationBoundary client={client} host={host} initialCloudState={initialCloudState} splashHolding={splashHolding} />");
+  expected = changed(
+    expected,
+    `      ) : (
+        <WorkspaceConnection client={client} />
+      )}`,
+    `      ) : (
+        <WorkspaceConnection client={client} inSessionRefresh />
+      )}`,
+  );
   return changed(expected, "<WorkspaceApp client={client} host={host} origin={origin} />",
     "<WorkspaceApp client={client} host={host} origin={origin} initialCloudState={initialCloudState} splashHolding={splashHolding} />");
 }
@@ -2827,6 +2874,29 @@ function hostStableSurfaces(host: Parsed, app: Parsed) {
       "enabled&&toolbarTarget&&createPortal(toolbar,toolbarTarget)",
       "actual toolbar portal target and visibility",
     );
+    const effects = (parsed: Parsed) =>
+      parsed.nodes
+        .filter(isCallExpression)
+        .filter(
+          (node) =>
+            /MutationObserver/.test(node.getText()) &&
+            ["useLayoutEffect", "useEffect"].includes(
+              node.expression.getText(),
+            ),
+        );
+    assert.ok(
+      effects(original).length > 0,
+      "original appearance observer recipe present",
+    );
+    for (const expected of effects(original))
+      assert.ok(
+        effects(host).some(
+          (actual) =>
+            JSON.stringify(scalarSyntax(actual)) ===
+            JSON.stringify(scalarSyntax(expected)),
+        ),
+        "original appearance observer recipe",
+      );
     const surfaces = app.nodes
       .filter(isJsxOpeningElement)
       .filter((node) =>
@@ -4419,6 +4489,7 @@ nodeTest("the presentation-only startup sibling cannot own or outlive navigation
     changed(rawSources.app, "setHistoryWaitCapped(true), 2200", "setHistoryWaitCapped(true), 22000"),
     changed(rawSources.app, "splashHolding={!splashReady || appSplashActive}", "splashHolding={Boolean(nextIdentity)}"),
     changed(rawSources.app, "useState(readAppearanceHint)", "useState(() => client.boot)"),
+    changed(rawSources.app, "const inSessionRefresh = Boolean(nextIdentity) && !client.boot;", "const inSessionRefresh = Boolean(client.boot) && !nextIdentity;"),
     changed(rawSources.app, 'window.removeEventListener("storage", storageChanged);', ""),
     changed(rawSources.app, 'vv?.removeEventListener("resize", syncViewport);', ""),
   ]) {
@@ -4435,6 +4506,11 @@ nodeTest("first-launch presentation state cannot replace the Boot identity or en
       rawSources.app,
       "      {client.boot ? (",
       "      {client.boot || initialCloudState ? (",
+    ),
+    changed(
+      rawSources.app,
+      "<WorkspaceConnection client={client} inSessionRefresh />",
+      "<WorkspaceConnection client={client} inSessionRefresh={Boolean(client.boot)} />",
     ),
     changed(
       rawSources.app,
@@ -4723,6 +4799,24 @@ nodeTest(
         splashHolding={splashHolding}
       />
       <NavigationOriginLifetime origin={origin} />`,
+        },
+      ],
+      36: [
+        {
+          from: "subjectOpen:\n        p.subjectOpen === true || (p.subjectOpen === undefined && p.collaboration === true),",
+          to: "subjectOpen: true,",
+        },
+      ],
+      57: [
+        {
+          from: "hidden={!isCurrent}",
+          to: "hidden={false}",
+        },
+      ],
+      61: [
+        {
+          from: "{enabled && toolbarTarget && createPortal(toolbar, toolbarTarget)}",
+          to: "{toolbarTarget && createPortal(toolbar, toolbarTarget)}",
         },
       ],
       70: [

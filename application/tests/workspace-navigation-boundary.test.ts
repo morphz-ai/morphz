@@ -520,9 +520,13 @@ function ownership(
     "host-contract.tsx": current
       ? changed(
           changed(
-            hostContract,
-            "<PrivateNavigationBoundary client={client} host={host}/>",
-            "<PrivateNavigationBoundary client={client} host={host} initialCloudState={initialCloudState} splashHolding={splashHolding}/>",
+            changed(
+              hostContract,
+              "<PrivateNavigationBoundary client={client} host={host}/>",
+              "<PrivateNavigationBoundary client={client} host={host} initialCloudState={initialCloudState} splashHolding={splashHolding}/>",
+            ),
+            "<WorkspaceConnection client={client}/>",
+            "<WorkspaceConnection client={client} inSessionRefresh/>",
           ),
           "<WorkspaceApp client={client} host={host} origin={origin}/>",
           "<WorkspaceApp client={client} host={host} origin={origin} initialCloudState={initialCloudState} splashHolding={splashHolding}/>",
@@ -1940,6 +1944,17 @@ test("new Host/private lifecycle rejects lost scope/session/updater checks, dupl
       assert.ok(
         ownership(owner, candidate).includes("actual-protected-branch-and-first-null-sibling-order"),
         `Presentation forwarding cannot replace the original authority: ${value}`,
+      );
+    }
+    const refreshPort = "<WorkspaceConnection client={client} inSessionRefresh />";
+    for (const value of [
+      "<WorkspaceConnection client={client} inSessionRefresh={!!client.boot} />",
+      "<WorkspaceConnection client={client} inSessionRefresh={host.isCurrentHost()} />",
+    ]) {
+      const candidate = changed(app, refreshPort, value);
+      assert.ok(
+        ownership(owner, candidate).includes("actual-protected-branch-and-first-null-sibling-order"),
+        `In-session refresh flag cannot leak protected boot/host authority: ${value}`,
       );
     }
   }

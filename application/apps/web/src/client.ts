@@ -1058,6 +1058,7 @@ export function useWorkspace() {
     null,
   );
   const [runtimeStreamEnabled, setRuntimeStreamEnabled] = useState(false);
+  const bootedIdentityRef = useRef<string | null>(null);
   const changeOwner = useRef<ChangeIdentity | null>(null);
   const current = useRef<Boot | null>(null),
     inputSends = useRef(new Map<string, Promise<Receipt>>()),
@@ -1431,7 +1432,7 @@ export function useWorkspace() {
         const recentContentIds = contentVisits(
           local.readLocal<unknown>("recent-content", []),
         ).map((visit) => visit.artifactId);
-        const navigation = prefetchedNavigation ?? await
+        let navigation = prefetchedNavigation ?? await
           source.navigationRuntime(signal, requestedScope, {
             refreshActivity,
             activityCursor,
@@ -1444,7 +1445,22 @@ export function useWorkspace() {
           // Permission loss must clear displayed projections even when a
           // later page request fails. Unsubmitted local drafts are untouched.
           clearProtectedProjection(controller);
-          requestedScope = null;
+          if (requestedScope !== null) {
+            requestedScope = null;
+            const unscopedNavigation = await source.navigationRuntime(
+              signal,
+              null,
+            );
+            navigation =
+              navigation.activityPage &&
+              !unscopedNavigation.activityPage &&
+              unscopedNavigation.revisions.access === navigation.revisions.access
+                ? {
+                    ...unscopedNavigation,
+                    activityPage: navigation.activityPage,
+                  }
+                : unscopedNavigation;
+          }
         }
         const mergedInstances = cloudProjection
           ? mergeWithLocalBuiltinAppViews({ scope, serverInstances: instances })
@@ -1603,7 +1619,12 @@ export function useWorkspace() {
                 setOnline(true);
                 setError("");
                 setErrorCode("");
-                setInitialHistoryPending(true);
+                const sameBootedSession =
+                  bootedIdentityRef.current ===
+                  `${source.boot.centerId}:${source.boot.principalId}:${source.boot.csrfToken}`;
+                if (!sameBootedSession) {
+                  setInitialHistoryPending(true);
+                }
               }
             : undefined,
         );
@@ -1863,6 +1884,7 @@ export function useWorkspace() {
                 draftOwner,
               );
             publishHistoryScope(resolvedScope);
+            bootedIdentityRef.current = `${value.centerId}:${value.principalId}:${value.csrfToken}`;
             setBoot(value);
             executionApprovalReader.pruneCommitted(
               startedApprovalReconcileVersion,
@@ -2196,6 +2218,9 @@ export function useWorkspace() {
     storageScope("disconnected", "anonymous");
   }
   useEffect(() => {
+    if (authenticationRequired) {
+      bootedIdentityRef.current = null;
+    }
     syncWorkspaceCacheScope(
       boot && !authenticationRequired
         ? `${boot.centerId}:${boot.principalId}:${boot.csrfToken}:${protectedReadGeneration.current}`

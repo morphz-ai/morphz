@@ -2612,11 +2612,15 @@ async function exerciseProjectRetirementFence(store: PlatformStore) {
   assert.equal((await store.getProject(alice, request.projectId)).revision, 2);
   assert.ok((await store.getProject(alice, request.projectId)).archived_at);
   const archivedNavigation = await store.conversationNavigation(alice);
-  for (const key of ["projects", "conversations", "tasks", "access"] as const)
+  for (const key of ["projects", "conversations", "tasks", "content"] as const)
     assert.equal(
       archivedNavigation.revisions[key],
-      navigationBefore.revisions[key] + 1,
+      (navigationBefore.revisions[key] ?? 0) + 1,
     );
+  assert.equal(
+    archivedNavigation.revisions.access,
+    navigationBefore.revisions.access,
+  );
   await store.changeProjectState(alice, {
     commandId: "restore-fenced-project",
     projectId: request.projectId,
@@ -2628,10 +2632,44 @@ async function exerciseProjectRetirementFence(store: PlatformStore) {
     null,
   );
   const restoredNavigation = await store.conversationNavigation(alice);
-  for (const key of ["projects", "conversations", "tasks", "access"] as const)
+  for (const key of ["projects", "conversations", "tasks", "content"] as const)
     assert.equal(
       restoredNavigation.revisions[key],
-      archivedNavigation.revisions[key] + 1,
+      (archivedNavigation.revisions[key] ?? 0) + 1,
+    );
+  assert.equal(
+    restoredNavigation.revisions.access,
+    archivedNavigation.revisions.access,
+  );
+  const deleteRequest = {
+    commandId: "delete-fenced-project",
+    projectId: request.projectId,
+    expectedRevision: 3,
+    state: "deleted" as const,
+    now: "2026-09-25T00:08:00.000Z",
+  };
+  assert.equal(await store.beginProjectRetirement(alice, deleteRequest), "fenced");
+  assert.equal(
+    await store.completeProjectRetirement(alice, deleteRequest),
+    request.projectId,
+  );
+  const deletedNavigation = await store.conversationNavigation(alice);
+  for (const key of ["projects", "conversations", "tasks", "content", "access"] as const)
+    assert.equal(
+      deletedNavigation.revisions[key],
+      (restoredNavigation.revisions[key] ?? 0) + 1,
+    );
+  await store.changeProjectState(alice, {
+    commandId: "restore-deleted-fenced-project",
+    projectId: request.projectId,
+    expectedRevision: 4,
+    state: "active",
+  });
+  const recoveredDeletedNavigation = await store.conversationNavigation(alice);
+  for (const key of ["projects", "conversations", "tasks", "content", "access"] as const)
+    assert.equal(
+      recoveredDeletedNavigation.revisions[key],
+      (deletedNavigation.revisions[key] ?? 0) + 1,
     );
 }
 

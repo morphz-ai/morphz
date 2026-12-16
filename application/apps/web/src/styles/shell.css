@@ -2778,6 +2778,19 @@
     z-index: var(--z-floating);
   }
 
+  .startup-workspace-shell[data-refreshing="true"] {
+    display: grid;
+    place-items: center;
+  }
+
+  .workspace-refresh-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--studio-muted);
+  }
+
   html[data-startup-paint="splash"]:not([data-native-material="sidebar"])
     .startup-workspace-shell {
     background: var(--studio-browser-chrome, var(--studio-splash-light-void));

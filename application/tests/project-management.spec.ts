@@ -1,9 +1,29 @@
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { createAppServer } from "../apps/service/src/http.js";
+import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
+import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { openInput } from "./interaction-helpers.js";
+import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
+
+function readAccessRevision(directory: string): number {
+  const db = new DatabaseSync(join(directory, "platform.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    const row = db
+      .prepare("SELECT access_revision FROM navigation_heads LIMIT 1")
+      .get() as { access_revision: number | bigint } | undefined;
+    if (!row) throw new Error("navigation_heads 缺少记录");
+    return Number(row.access_revision);
+  } finally {
+    db.close();
+  }
+}
 
 function seedExistingNamedConversation(projectTitle: string) {
   const { directory } = JSON.parse(
@@ -337,4 +357,319 @@ test("归档阻断时明确列出具体事项标题、执行/周期状态与上�
   await expect(
     page.getByLabel("打开项目：" + title, { exact: true }),
   ).toBeVisible();
+});
+
+test("接入 Runtime 的真实归档与恢复不重播开屏且不推进 access_revision；删除、恢复已删除与权限刷新清场也不重播开屏", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const tracker = {
+      observing: false,
+      splashReappearCount: 0,
+      splashPaintReappearCount: 0,
+    };
+    Reflect.set(window, "__morphzSplashTracker", tracker);
+    const observer = new MutationObserver(() => {
+      if (!tracker.observing) return;
+      if (document.querySelector(".startup-splash-overlay")) {
+        tracker.splashReappearCount += 1;
+      }
+      if (document.documentElement.dataset.startupPaint === "splash") {
+        tracker.splashPaintReappearCount += 1;
+      }
+    });
+    const attach = () => {
+      if (!document.documentElement) return;
+      observer.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["data-startup-paint"],
+      });
+    };
+    if (document.documentElement) attach();
+    else window.addEventListener("DOMContentLoaded", attach, { once: true });
+  });
+
+  const f = await platformRuntimeHostFixture();
+  const probe = createServer();
+  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((done) => probe.close(() => done()));
+  const origin = `http://127.0.0.1:${port}`;
+  const server = createAppServer(f.store, {
+    port,
+    webRoot: resolve("dist/web"),
+    runtime: f.runtime,
+    platformWork: f.domains.work,
+    workspaceChanges: f.domains.workspaceChanges,
+    platformDocuments: f.domains.content,
+    platformScripts: f.domains.content,
+    platformReader: f.domains.reader,
+    messageAttachments: f.domains.messageAttachments,
+    images: f.domains.images,
+    uiPackages: f.domains.uiPackages,
+    cognitiveApps: f.domains.cognitiveApps,
+    bookmarkDomain: f.domains.browser,
+    notifications: f.domains.notifications,
+    platformTaskRuns: f.domains.taskRuns(f.runtime),
+  });
+  await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
+
+  try {
+    await page.goto(origin);
+    await expect(
+      page.getByRole("button", { name: "新建项目", exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".startup-splash-overlay")).toHaveCount(0);
+
+    const client = new HttpApplicationClient(origin);
+    const platform = await PlatformClient.connect(client);
+    const csrfOpts = { identityGeneration: platform.boot.csrfToken };
+    const title = "TEST 真实全栈归档恢复 " + Date.now();
+    await create(page, title);
+    await directory(page);
+    await expect(
+      page.getByLabel("打开项目：" + title, { exact: true }),
+    ).toBeVisible();
+
+    // 开启初次就绪后的开屏重现监测，并给当前 .app 实例打上挂载标记
+    await page.evaluate(() => {
+      const tracker = Reflect.get(window, "__morphzSplashTracker") as {
+        observing: boolean;
+        splashReappearCount: number;
+        splashPaintReappearCount: number;
+      };
+      tracker.observing = true;
+      tracker.splashReappearCount = 0;
+      tracker.splashPaintReappearCount = 0;
+      const appRoot = document.querySelector(".app");
+      if (!appRoot) throw new Error("未找到已挂载的 .app 根节点");
+      appRoot.setAttribute("data-e2e-workspace-mount", "initial");
+    });
+    const baseAccessRevision = readAccessRevision(f.directory);
+
+    // 1) 真实 UI/API 归档（active -> archived）：不推进 access_revision、不卸载 .app、不重播开屏
+    await page
+      .locator(".project-card")
+      .getByLabel("项目操作：" + title, { exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "归档项目：" + title, exact: true })
+      .click();
+    const archiveResponse = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === "/api/platform/projects/state" &&
+        res.request().method() === "POST" &&
+        res.status() === 200,
+    );
+    await page
+      .getByRole("dialog", { name: "归档项目", exact: true })
+      .getByRole("button", { name: "归档项目", exact: true })
+      .click();
+    await archiveResponse;
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(
+      page.getByLabel("打开项目：" + title, { exact: true }),
+    ).toHaveCount(0);
+    await page.getByLabel("项目范围", { exact: true }).selectOption("archived");
+    await expect(
+      page.getByLabel("打开项目：" + title, { exact: true }),
+    ).toBeVisible();
+    expect(readAccessRevision(f.directory)).toBe(baseAccessRevision);
+    expect(
+      await page.locator(".app").getAttribute("data-e2e-workspace-mount"),
+    ).toBe("initial");
+
+    // 2) 真实 UI/API 从已归档恢复（archived -> active）：同样不推进 access_revision、不卸载 .app、不重播开屏
+    await page
+      .locator(".project-card")
+      .getByLabel("项目操作：" + title, { exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "恢复项目：" + title, exact: true })
+      .click();
+    const restoreArchivedResponse = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === "/api/platform/projects/state" &&
+        res.request().method() === "POST" &&
+        res.status() === 200,
+    );
+    await page
+      .getByRole("dialog", { name: "恢复项目", exact: true })
+      .getByRole("button", { name: "恢复项目", exact: true })
+      .click();
+    await restoreArchivedResponse;
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.getByLabel("项目范围", { exact: true }).selectOption("active");
+    await expect(
+      page.getByLabel("打开项目：" + title, { exact: true }),
+    ).toBeVisible();
+    expect(readAccessRevision(f.directory)).toBe(baseAccessRevision);
+    expect(
+      await page.locator(".app").getAttribute("data-e2e-workspace-mount"),
+    ).toBe("initial");
+
+    // 3) 真实 UI/API 删除（active -> deleted）：必须推进 access_revision 并清场重挂载 .app，但绝不重播开屏
+    await page
+      .locator(".project-card")
+      .getByLabel("项目操作：" + title, { exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "删除项目：" + title, exact: true })
+      .click();
+    const deleteResponse = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === "/api/platform/projects/state" &&
+        res.request().method() === "POST" &&
+        res.status() === 200,
+    );
+    const bootstrapAfterDelete = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === "/api/platform/bootstrap" &&
+        res.status() === 200,
+    );
+    await page
+      .getByRole("dialog", { name: "删除项目", exact: true })
+      .getByRole("button", { name: "删除项目", exact: true })
+      .click();
+    await Promise.all([deleteResponse, bootstrapAfterDelete]);
+    await expect(page.locator(".app")).toBeVisible();
+    await expect(page.locator(".app")).not.toHaveAttribute(
+      "data-e2e-workspace-mount",
+      /.+/,
+    );
+    expect(readAccessRevision(f.directory)).toBeGreaterThan(baseAccessRevision);
+    await page.getByLabel("项目范围", { exact: true }).selectOption("deleted");
+    await expect(
+      page.getByLabel("打开项目：" + title, { exact: true }),
+    ).toBeVisible();
+
+    // 4) 真实 UI/API 从已删除恢复（deleted -> active）：同样推进 access_revision 并清场重挂载，不重播开屏
+    const accessBeforeRestoreDeleted = readAccessRevision(f.directory);
+    await page.evaluate(() => {
+      document
+        .querySelector(".app")!
+        .setAttribute("data-e2e-workspace-mount", "before-restore-deleted");
+    });
+    await page
+      .locator(".project-card")
+      .getByLabel("恢复项目：" + title, { exact: true })
+      .click();
+    const restoreDeletedResponse = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === "/api/platform/projects/state" &&
+        res.request().method() === "POST" &&
+        res.status() === 200,
+    );
+    const bootstrapAfterRestoreDeleted = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === "/api/platform/bootstrap" &&
+        res.status() === 200,
+    );
+    await page
+      .getByRole("dialog", { name: "恢复项目", exact: true })
+      .getByRole("button", { name: "恢复项目", exact: true })
+      .click();
+    await Promise.all([restoreDeletedResponse, bootstrapAfterRestoreDeleted]);
+    await expect(page.locator(".app")).toBeVisible();
+    await expect(page.locator(".app")).not.toHaveAttribute(
+      "data-e2e-workspace-mount",
+      /.+/,
+    );
+    expect(readAccessRevision(f.directory)).toBeGreaterThan(
+      accessBeforeRestoreDeleted,
+    );
+    await page.getByLabel("项目范围", { exact: true }).selectOption("active");
+    await expect(
+      page.getByLabel("打开项目：" + title, { exact: true }),
+    ).toBeVisible();
+
+    // 5) 真实 access_revision 刷新（collaborators.create & collaborators.revoke）触发清场重挂载而不重播开屏
+    const accessBeforeCollab = readAccessRevision(f.directory);
+    await page.evaluate(() => {
+      document
+        .querySelector(".app")!
+        .setAttribute("data-e2e-workspace-mount", "before-collab");
+    });
+    const collabName = "E2E 协作者 " + Date.now();
+    const refreshAfterCollabCreate = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === "/api/platform/bootstrap" &&
+        res.status() === 200,
+    );
+    const createdCollab = (await client.call(
+      "collaborators.create",
+      { name: collabName, kind: "agent" },
+      csrfOpts,
+    )) as { collaborator: { id: string } };
+    await refreshAfterCollabCreate;
+    await expect(page.locator(".app")).toBeVisible();
+    await expect(page.locator(".app")).not.toHaveAttribute(
+      "data-e2e-workspace-mount",
+      /.+/,
+    );
+    expect(readAccessRevision(f.directory)).toBeGreaterThan(accessBeforeCollab);
+
+    // collaborators.revoke 仅更新 collaborators.status 与 navigation_heads.access_revision，
+    // workspaceChangeVersion 不对 collaborators 表做摘要，因此带外撤销通过前台唤醒触发权威刷新。
+    const accessBeforeRevoke = readAccessRevision(f.directory);
+    await page.evaluate(() => {
+      document
+        .querySelector(".app")!
+        .setAttribute("data-e2e-workspace-mount", "before-revoke");
+    });
+    await client.call(
+      "collaborators.revoke",
+      { collaboratorId: createdCollab.collaborator.id },
+      csrfOpts,
+    );
+    expect(readAccessRevision(f.directory)).toBeGreaterThan(accessBeforeRevoke);
+    const refreshAfterCollabRevoke = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === "/api/platform/bootstrap" &&
+        res.status() === 200,
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await refreshAfterCollabRevoke;
+    await expect(page.locator(".app")).toBeVisible();
+    await expect(page.locator(".app")).not.toHaveAttribute(
+      "data-e2e-workspace-mount",
+      /.+/,
+    );
+
+    const renamed = title + " 已复核";
+    await page
+      .locator(".project-card")
+      .getByLabel("项目操作：" + title, { exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "重命名项目：" + title, exact: true })
+      .click();
+    await page.getByLabel("项目名称", { exact: true }).fill(renamed);
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "保存", exact: true })
+      .click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.getByLabel("搜索项目", { exact: true }).fill(renamed);
+    await expect(
+      page.getByLabel("打开项目：" + renamed, { exact: true }),
+    ).toBeVisible();
+
+    const trackerResult = await page.evaluate(
+      () =>
+        Reflect.get(window, "__morphzSplashTracker") as {
+          splashReappearCount: number;
+          splashPaintReappearCount: number;
+        },
+    );
+    expect(trackerResult.splashReappearCount).toBe(0);
+    expect(trackerResult.splashPaintReappearCount).toBe(0);
+  } finally {
+    server.closeStreams();
+    server.closeAllConnections();
+    await new Promise<void>((done) => server.close(() => done()));
+    await f.close();
+  }
 });
