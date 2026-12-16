@@ -202,6 +202,7 @@ test("minimal read signatures cover every folded domain without exposing write d
     }
   }
   assert.ok(Buffer.byteLength(workToolDefinition.description) <= 16_000);
+  assert.ok(Buffer.byteLength(workModelProjection.compact.description) <= 16_000);
 });
 test("known list signatures need no lookup and preserve defaults", async () => {
   const { op, call, seen } = directory();
