@@ -583,7 +583,7 @@ export function BrowserHost({
   return (
     <section className="browser-host">
       <div className="browser-toolbar">
-        {returnLabel === "工作台" && onReturnDialogue ? (
+        {returnLabel === "应用管理" && onReturnDialogue ? (
           <Button
             unstyled
             className="application-return"

@@ -3208,6 +3208,18 @@ export function createAppServer(
           );
           return;
         }
+        if (url.pathname === "/api/platform/apps/uninstall") {
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          json(
+            res,
+            200,
+            await business.uninstallUiPackage(await jsonBody(req, 16 * 1024)),
+          );
+          return;
+        }
         if (url.pathname.startsWith("/api/platform/app-views/")) {
           if (req.headers["content-type"] !== "application/json") {
             json(res, 415, { message: "需要 JSON 请求。" });

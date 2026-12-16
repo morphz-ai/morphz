@@ -8,6 +8,7 @@ import {
   parseCognitiveAppCatalog,
   parseCognitiveAppDescription,
   parseCognitiveAppInstalled,
+  parseCognitiveAppUninstalled,
   parseCognitiveAppGrant,
   parseCognitiveAppConnection,
   parseCognitiveAppReadResult,
@@ -214,6 +215,13 @@ function response<M extends CognitiveAppMethod>(
       const input = request as CognitiveAppRequestMap["recover"];
       const parsed = parseCognitiveAppCommandResult(value);
       check(parsed.commandId === input.commandId);
+      result = parsed;
+      break;
+    }
+    case "uninstall": {
+      const input = request as CognitiveAppRequestMap["uninstall"];
+      const parsed = parseCognitiveAppUninstalled(value);
+      matchesDefinition(parsed, input);
       result = parsed;
       break;
     }
@@ -448,6 +456,10 @@ export function createCognitiveAppClient(transport: CognitiveAppTransport) {
     ) => call("commandStatus", input, signal),
     recover: (input: CognitiveAppRequestMap["recover"], signal?: AbortSignal) =>
       call("recover", input, signal),
+    uninstall: (
+      input: CognitiveAppRequestMap["uninstall"],
+      signal?: AbortSignal,
+    ) => call("uninstall", input, signal),
     allCatalog,
   };
 }

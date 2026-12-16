@@ -63,6 +63,9 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
   await expect(nav.getByRole("button", { name: "工作台", exact: true })).toHaveCount(
     0,
   );
+  await expect(
+    nav.getByRole("button", { name: "应用管理", exact: true }),
+  ).toHaveCount(0);
   // Only one "项目" heading/row exists (duplicate .sidebar-section removed).
   await expect(page.locator(".sidebar-section")).toHaveCount(0);
   await expect(page.locator(".sidebar .sidebar-project-list")).toBeVisible();

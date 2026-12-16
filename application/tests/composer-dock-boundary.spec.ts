@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { readerApplication } from "../packages/core/src/applications.js";
+import { monitorApplication } from "../packages/core/src/applications.js";
 import {
   openInput,
   composerAction,
@@ -14,7 +14,6 @@ test("应用 Dock 与单底栏分工清楚；内部菜单保留草稿，外部�
 }) => {
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = await openInput(page);
   await input.fill("TEST Dock 和输入边界，不发送");
   await input.evaluate((element) => (element.dataset.dockMount = "original"));
@@ -47,7 +46,7 @@ test("应用 Dock 与单底栏分工清楚；内部菜单保留草稿，外部�
   const launcher = page.getByRole("group", { name: "选择应用", exact: true });
   await expect(launcher).toBeVisible();
   await launcher
-    .getByRole("button", { name: "在工作台管理应用", exact: true })
+    .getByRole("button", { name: "管理应用", exact: true })
     .focus();
   await expect(input).toHaveAttribute("data-dock-mount", "original");
   await expect(input).toHaveValue("TEST Dock 和输入边界，不发送");
@@ -103,7 +102,6 @@ test("当前目录不可见的应用固定偏好，在增删可见快捷入口�
 }) => {
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await openInput(page);
   const unavailable = "app-in-another-work-scene@1";
   await page.evaluate((unavailable) => {
@@ -121,12 +119,12 @@ test("当前目录不可见的应用固定偏好，在增删可见快捷入口�
   await openInput(page);
   await page.getByRole("button", { name: "全部应用", exact: true }).click();
   const launcher = page.getByRole("group", { name: "选择应用", exact: true });
-  const readerTile = launcher.getByRole("button", {
-    name: "打开阅读",
+  const monitorTile = launcher.getByRole("button", {
+    name: "打开活动监视器",
     exact: true,
   });
   await expect(launcher.locator(".application-dock-pin")).toHaveCount(0);
-  await openAppShortcutMenuItem(page, readerTile, "固定到 Dock");
+  await openAppShortcutMenuItem(page, monitorTile, "固定到 Dock");
   const pins = () =>
     page.evaluate(() => {
       const key = Object.keys(localStorage).find((key) =>
@@ -138,9 +136,9 @@ test("当前目录不可见的应用固定偏好，在增删可见快捷入口�
     .poll(pins)
     .toEqual([
       unavailable,
-      `${readerApplication.id}@${readerApplication.version}`,
+      `${monitorApplication.id}@${monitorApplication.version}`,
     ]);
-  await openAppShortcutMenuItem(page, readerTile, "从 Dock 移除");
+  await openAppShortcutMenuItem(page, monitorTile, "从 Dock 移除");
   await expect.poll(pins).toEqual([unavailable]);
   await page.keyboard.press("Escape");
   await expect(page.locator(".application-dock-shortcut")).toHaveCount(1);

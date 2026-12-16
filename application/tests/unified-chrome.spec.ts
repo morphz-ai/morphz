@@ -86,7 +86,7 @@ test("页面标题与操作共用顶栏，内容无第二层标题区；窄窗�
 
     await openWorkspaceDesk(page);
     await expect(
-      bar.getByRole("heading", { name: "工作台", exact: true }),
+      bar.getByRole("heading", { name: "应用管理", exact: true }),
     ).toBeVisible();
     await expect(
       bar.getByRole("button", { name: "安装应用", exact: true }),

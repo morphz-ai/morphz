@@ -16,6 +16,7 @@ export const cognitiveAppApplicationMethods = [
   "cognitive-apps.read-object",
   "cognitive-apps.command-status",
   "cognitive-apps.recover",
+  "cognitive-apps.uninstall",
 ] as const;
 export const cognitiveAppApplicationRoutes = Object.freeze({
   "cognitive-apps.list": {
@@ -57,6 +58,10 @@ export const cognitiveAppApplicationRoutes = Object.freeze({
   "cognitive-apps.recover": {
     method: "recover",
     path: "/api/platform/cognitive-apps/recover",
+  },
+  "cognitive-apps.uninstall": {
+    method: "uninstall",
+    path: "/api/platform/cognitive-apps/uninstall",
   },
 } as const satisfies Record<
   (typeof cognitiveAppApplicationMethods)[number],
@@ -123,6 +128,7 @@ export const applicationMethods = [
   "bookmarks.command",
   "apps.list",
   "apps.install",
+  "apps.uninstall",
   "app-views.list",
   "app-views.launch",
   "app-views.save",

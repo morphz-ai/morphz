@@ -303,6 +303,14 @@ export async function executePlatformOperation(
     await source.installUiPackage(commandId, op.manifest);
     return finishOther(`${op.manifest.id}@${op.manifest.version}`);
   }
+  if (op.type === "uninstall-application") {
+    await source.uninstallUiPackage(
+      commandId,
+      op.applicationId,
+      op.applicationVersion,
+    );
+    return finishOther(`${op.applicationId}@${op.applicationVersion}`);
+  }
   if (op.type === "create-project") {
     // The command identity is also the new object identity. A lost response
     // must never create a second object when the saved command is retried.

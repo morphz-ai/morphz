@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname } from "node:path";
@@ -1278,6 +1279,11 @@ function normalizeContentRow(
 /** Platform-owned relations only. No App body, user file bytes or Runtime Session. */
 export class PlatformStore {
   private gate: Promise<unknown> = Promise.resolve();
+  private readonly activeTransaction = new AsyncLocalStorage<{
+    q: Query;
+    mode: "read" | "write";
+    closed: boolean;
+  }>();
   private readonly sqlChanges: SqlChangeSource;
   private constructor(
     private readonly backend: Backend,
@@ -1607,6 +1613,102 @@ export class PlatformStore {
       if (registered.changed)
         await this.advanceNavigation(q, actor.tenantId, ["access"]);
       return registered.version;
+    });
+  }
+
+  /** Uninstall a cognitive application registration for the authenticated Human. */
+  async uninstallCognitiveApp(
+    access: PlatformActor,
+    request: {
+      commandId: string;
+      appId: string;
+      version: string;
+      expectedDefinitionHash: string;
+      now?: string;
+    },
+  ): Promise<{
+    uninstalled: true;
+    appId: string;
+    version: string;
+    definitionHash: string;
+  }> {
+    let input: typeof request;
+    try {
+      input = z
+        .object({
+          commandId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
+          appId: z.string().regex(/^[a-z][a-z0-9.-]{2,80}$/),
+          version: z.string().max(100).regex(/^\d+\.\d+\.\d+$/),
+          expectedDefinitionHash: z.string().regex(/^[a-f0-9]{64}$/),
+          now: z.iso.datetime().optional(),
+        })
+        .strict()
+        .parse(JSON.parse(JSON.stringify(parseWireJson(request))));
+    } catch {
+      throw new PlatformStorageError("invalid", "认知应用卸载请求无效。");
+    }
+    const { actor } = await this.prepareCognitiveActor(access, true);
+    const hash = fingerprint({
+      actor,
+      operation: "uninstall-cognitive-app",
+      commandId: input.commandId,
+      appId: input.appId,
+      version: input.version,
+      expectedDefinitionHash: input.expectedDefinitionHash,
+    });
+    const entity = `${input.appId}@${input.version}`;
+    const prior = await this.priorReceipt(actor, input.commandId, hash);
+    if (prior) {
+      if (prior !== entity)
+        throw new PlatformStorageError(
+          "conflict",
+          "应用卸载原回执与精确版本不一致。",
+        );
+      return {
+        uninstalled: true,
+        appId: input.appId,
+        version: input.version,
+        definitionHash: input.expectedDefinitionHash,
+      };
+    }
+    return this.transaction(async (q) => {
+      const replay = await this.replay(q, actor, input.commandId, hash);
+      if (replay) {
+        if (replay !== entity)
+          throw new PlatformStorageError(
+            "conflict",
+            "应用卸载原回执与精确版本不一致。",
+          );
+        return {
+          uninstalled: true as const,
+          appId: input.appId,
+          version: input.version,
+          definitionHash: input.expectedDefinitionHash,
+        };
+      }
+      const now = input.now ?? new Date().toISOString();
+      const result = await this.cognitiveRegistry(
+        q,
+        actor,
+      ).uninstallOwnRegistration({
+        appId: input.appId,
+        version: input.version,
+        expectedDefinitionHash: input.expectedDefinitionHash,
+        now,
+      });
+      await this.receipt(
+        q,
+        actor,
+        input.commandId,
+        hash,
+        "uninstall-cognitive-app",
+        entity,
+        now,
+        null,
+        false,
+      );
+      await this.advanceNavigation(q, actor.tenantId, ["access"]);
+      return result;
     });
   }
 
@@ -3376,6 +3478,13 @@ export class PlatformStore {
     work: (q: Query) => Promise<T>,
     mode: "read" | "write" = "write",
   ): Promise<T> {
+    const active = this.activeTransaction.getStore();
+    if (active && !active.closed) {
+      if (mode === "read") {
+        return work(active.q);
+      }
+      throw new Error("禁止在已有事务内重入写事务。");
+    }
     if (this.backend.kind === "sqlite") {
       const database = this.backend.database;
       const writeGateKey = this.backend.writeGateKey;
@@ -3385,7 +3494,13 @@ export class PlatformStore {
           database.exec(mode === "read" ? "BEGIN" : "BEGIN IMMEDIATE");
           try {
             const q = sqliteQuery(database);
-            const result = await work(q);
+            const frame = { q, mode, closed: false };
+            let result: T;
+            try {
+              result = await this.activeTransaction.run(frame, () => work(q));
+            } finally {
+              frame.closed = true;
+            }
             database.exec("COMMIT");
             publishSqlCommit(q, this.sqlChanges);
             return result;
@@ -3419,7 +3534,13 @@ export class PlatformStore {
         `${beginSql}; SET LOCAL search_path TO "${this.backend.schema}", pg_catalog`,
       );
       const q = postgresQuery(client);
-      const result = await work(q);
+      const frame = { q, mode, closed: false };
+      let result: T;
+      try {
+        result = await this.activeTransaction.run(frame, () => work(q));
+      } finally {
+        frame.closed = true;
+      }
       await prepareSqlCommit(q, this.sqlChanges);
       await client.query("COMMIT");
       publishSqlCommit(q, this.sqlChanges);
@@ -3445,6 +3566,10 @@ export class PlatformStore {
         (q) => q.all<T>(buildSql((name) => name), values),
         "read",
       );
+    }
+    const active = this.activeTransaction.getStore();
+    if (active && !active.closed) {
+      return active.q.all<T>(buildSql((name) => name), values);
     }
     const schema = this.backend.schema;
     const sql = buildSql((name) => `"${schema}"."${name}"`);
@@ -8636,6 +8761,8 @@ export class PlatformStore {
       case "revoke-collaborator":
       case "create-api-token":
       case "revoke-api-token":
+      case "uninstall-ui-package":
+      case "uninstall-cognitive-app":
         return ["access"];
       case "record-content":
       case "refresh-content":
@@ -16671,6 +16798,99 @@ export class PlatformStore {
         "install-ui-package",
         result,
         installedAt,
+      );
+      return result;
+    });
+  }
+
+  /** Uninstall a legacy UI-only package owned by the authenticated Human and
+   * close its open legacy windows. Bundled morphz.* apps and cognitive apps
+   * cannot be uninstalled via this endpoint. */
+  async uninstallUiPackage(
+    access: PlatformActor,
+    request: {
+      commandId: string;
+      appId: string;
+      version: string;
+      now?: string;
+    },
+  ): Promise<string> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError(
+        "forbidden",
+        "仅本人可以卸载第三方应用包。",
+      );
+    requireId(request.commandId, "操作标识");
+    requireAppId(request.appId);
+    if (!/^\d+\.\d+\.\d+$/.test(request.version))
+      throw new PlatformStorageError("invalid", "应用版本无效。");
+    if (request.appId.startsWith("morphz."))
+      throw new PlatformStorageError(
+        "forbidden",
+        "内置应用不可通过此接口卸载。",
+      );
+    const hash = fingerprint({
+      actor,
+      operation: "uninstall-ui-package",
+      commandId: request.commandId,
+      appId: request.appId,
+      version: request.version,
+    });
+    const result = `${request.appId}@${request.version}`;
+    const prior = await this.priorReceipt(actor, request.commandId, hash);
+    if (prior) return prior;
+    const updatedAt = request.now ?? new Date().toISOString();
+    return this.transaction(async (q) => {
+      const replay = await this.replay(q, actor, request.commandId, hash);
+      if (replay) return replay;
+      const existing = await q.all(
+        "SELECT 1 AS present FROM app_ui_packages WHERE tenant_id=? AND app_id=? AND package_version=? AND installed_by_principal_id=? LIMIT 1",
+        [actor.tenantId, request.appId, request.version, actor.principalId],
+      );
+      if (!existing.length)
+        throw new PlatformStorageError(
+          "not_found",
+          "未找到已安装的该应用版本。",
+        );
+      const cognitive = await q.all(
+        "SELECT 1 AS present FROM cognitive_app_versions WHERE tenant_id=? AND app_id=? AND version=? LIMIT 1",
+        [actor.tenantId, request.appId, request.version],
+      );
+      if (cognitive.length)
+        throw new PlatformStorageError(
+          "conflict",
+          "此应用属于认知应用，请通过认知应用卸载。",
+        );
+      await q.change(
+        `UPDATE app_view_instances
+            SET status='closed',revision=revision+1,updated_at=?
+          WHERE tenant_id=? AND owner_principal_id=? AND status='open'
+            AND app_id=? AND package_version=?
+            AND NOT EXISTS (
+              SELECT 1 FROM cognitive_app_view_bindings b
+               WHERE b.tenant_id=app_view_instances.tenant_id AND b.view_id=app_view_instances.view_id
+            )`,
+        [
+          updatedAt,
+          actor.tenantId,
+          actor.principalId,
+          request.appId,
+          request.version,
+        ],
+      );
+      await q.change(
+        "DELETE FROM app_ui_packages WHERE tenant_id=? AND app_id=? AND package_version=? AND installed_by_principal_id=?",
+        [actor.tenantId, request.appId, request.version, actor.principalId],
+      );
+      await this.receipt(
+        q,
+        actor,
+        request.commandId,
+        hash,
+        "uninstall-ui-package",
+        result,
+        updatedAt,
       );
       return result;
     });

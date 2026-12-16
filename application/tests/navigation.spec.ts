@@ -16,7 +16,7 @@ test("工作台与项目拥有独立空间；应用恢复、对话归属和各�
   const nav = page.getByRole("navigation", { name: "主导航" });
   await openApplicationLauncher(page);
   await expect(
-    page.getByRole("heading", { name: "工作台", exact: true }),
+    page.getByRole("heading", { name: "应用管理", exact: true }),
   ).toBeVisible();
   for (const label of ["导航甲", "导航乙"]) {
     await page.getByRole("button", { name: "新建项目", exact: true }).click();

@@ -505,7 +505,7 @@ function verify(values: typeof sources) {
     ["activeView", "foreground&&isCurrent"],
     ["onReturn", "()=>onActivate(null)"],
     ["onClose", "()=>voidclose(instance)"],
-    ["returnLabel", 'spaceKind(instanceSpace)==="desk"?"工作台":"项目"'],
+    ["returnLabel", 'spaceKind(instanceSpace)==="desk"?"应用管理":"项目"'],
     ["fallback", "isCurrent?children:null"],
   ] as const)
     assert.equal(

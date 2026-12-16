@@ -21,6 +21,7 @@ import {
   verifyCognitiveAppUiBytes,
 } from "../../platform/src/cognitive-app-ui-proof.js";
 import {
+  PlatformStorageError,
   type PlatformActor,
   type PlatformAuthorityVerifier,
   type PlatformStore,
@@ -210,21 +211,49 @@ export class UiPackageService {
       manifest.id,
       manifest.version,
     );
-    const version = await this.scoped(
-      actor,
-      artifactId,
-      "write",
-      (credential) =>
-        this.store.put({
-          credential,
-          commandId: `ui_${commandId}`,
-          artifactId,
-          baseRevision: 0,
-          mime,
-          expectedSha256: createHash("sha256").update(bytes).digest("hex"),
-          bytes,
-        }),
-    );
+    const expectedSha256 = createHash("sha256").update(bytes).digest("hex");
+    let version;
+    try {
+      version = await this.scoped(
+        actor,
+        artifactId,
+        "write",
+        (credential) =>
+          this.store.put({
+            credential,
+            commandId: `ui_${commandId}`,
+            artifactId,
+            baseRevision: 0,
+            mime,
+            expectedSha256,
+            bytes,
+          }),
+      );
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        error.message !== "Artifact 基准版本冲突。"
+      )
+        throw error;
+      const existing = await this.scoped(
+        actor,
+        artifactId,
+        "read",
+        (credential) =>
+          this.store.verifyVersion({
+            credential,
+            artifactId,
+            revision: 1,
+          }),
+      );
+      if (
+        existing.sha256 !== expectedSha256 ||
+        existing.byteLength !== bytes.length ||
+        existing.mime !== mime
+      )
+        throw error;
+      version = existing;
+    }
     await this.scoped(actor, artifactId, "read", (credential) =>
       this.store.verifyVersion({
         credential,
@@ -236,6 +265,20 @@ export class UiPackageService {
       commandId,
       header: uiPackageHeader(manifest),
       storeVersion: version,
+    });
+  }
+
+  async uninstall(
+    actor: PlatformActor,
+    commandId: string,
+    appId: string,
+    version: string,
+  ) {
+    await this.human(actor);
+    return this.platform.uninstallUiPackage(actor, {
+      commandId,
+      appId,
+      version,
     });
   }
 
@@ -281,12 +324,37 @@ export class UiPackageService {
     )
       throw new DomainError("invalid", "认知应用界面字节不符合精确声明。");
     const principal = await this.human(access);
-    await this.install(access, commandId, manifest);
-    const entry = await this.platform.uiPackage(
-      access,
-      definition.id,
-      definition.version,
-    );
+    let existingEntry: Awaited<ReturnType<PlatformStore["uiPackage"]>> | null =
+      null;
+    try {
+      const candidate = await this.platform.uiPackage(
+        access,
+        definition.id,
+        definition.version,
+      );
+      if (
+        candidate.installedByPrincipalId === principal.principalId &&
+        candidate.sha256 === definition.ui.sha256 &&
+        candidate.byteLength === submittedBytes.length &&
+        canonicalJsonBytes(candidate.header).toString() ===
+          canonicalJsonBytes(uiPackageHeader(manifest)).toString()
+      ) {
+        existingEntry = candidate;
+      }
+    } catch (error) {
+      if (!(error instanceof PlatformStorageError && error.code === "not_found"))
+        throw error;
+    }
+    if (!existingEntry) {
+      await this.install(access, commandId, manifest);
+    }
+    const entry =
+      existingEntry ??
+      (await this.platform.uiPackage(
+        access,
+        definition.id,
+        definition.version,
+      ));
     if (
       entry.installedByPrincipalId !== principal.principalId ||
       entry.storeId !== this.store.storeId ||

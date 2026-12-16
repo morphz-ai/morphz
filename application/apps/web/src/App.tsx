@@ -193,10 +193,18 @@ import {
   cognitiveAvailabilityReason,
   cognitiveApplicationTargets,
   presentationKey,
+  presentationTitle,
   projectApplicationPresentation,
   type ApplicationPresentationEntry,
   type CognitiveApplicationEntry,
 } from "./application-presentation.js";
+import {
+  addUninstalledApplication,
+  filterInstalledApplications,
+  isUninstallableApplication,
+  removeUninstalledApplication,
+  uninstalledBuiltinApplications,
+} from "./application-management-model.js";
 import {
   pinnedPresentationApplications,
 } from "./application-dock-model.js";
@@ -437,7 +445,7 @@ const labels: Record<View, string> = {
   dialogue: "对话",
   inbox: "事项",
   content: "资料",
-  desk: "工作台",
+  desk: "应用管理",
   projects: "项目",
 };
 export function App() {
@@ -1897,7 +1905,7 @@ function WorkspaceApp({
   const cognitiveApplications = applicationDirectory.entries.filter(
     (entry) => entry.kind === "cognitive",
   );
-  const visibleApplicationDirectory = useMemo(
+  const eligibleApplicationDirectory = useMemo(
     () => ({
       entries: filterExperimentalPresentationEntries(
         applicationDirectory.entries,
@@ -1909,6 +1917,19 @@ function WorkspaceApp({
       ),
     }),
     [applicationDirectory, prefs.experimentalApps],
+  );
+  const visibleApplicationDirectory = useMemo(
+    () => ({
+      entries: filterInstalledApplications(
+        eligibleApplicationDirectory.entries,
+        prefs.uninstalledApplications,
+      ),
+      quickEntries: filterInstalledApplications(
+        eligibleApplicationDirectory.quickEntries,
+        prefs.uninstalledApplications,
+      ),
+    }),
+    [eligibleApplicationDirectory, prefs.uninstalledApplications],
   );
   const cognitiveChoiceScopeKey = JSON.stringify([
     client.boot!.centerId,
@@ -5015,6 +5036,19 @@ function WorkspaceApp({
   const hasDesktopBrowser =
     !client.boot?.capabilities.cloudWorkspaceProjection ||
     (typeof window !== "undefined" && Boolean(window.morphzDesktop?.browser));
+  const reinstallableBuiltinEntries = useMemo(
+    () =>
+      uninstalledBuiltinApplications(
+        eligibleApplicationDirectory.entries,
+        prefs.uninstalledApplications,
+        { hasDesktopBrowser },
+      ),
+    [
+      eligibleApplicationDirectory.entries,
+      prefs.uninstalledApplications,
+      hasDesktopBrowser,
+    ],
+  );
   const sidebarCatalogEntries = useMemo(
     () => catalogWithCoreSurfaceEntries(visibleApplicationDirectory.entries),
     [visibleApplicationDirectory.entries],
@@ -5246,7 +5280,7 @@ function WorkspaceApp({
       } else {
         openDeskManagementWithNotice(
           cognitiveAvailabilityReason(entry) ||
-            "请先在工作台启用或连接该应用。",
+            "请先在应用管理中启用或连接该应用。",
         );
       }
       return;
@@ -5301,6 +5335,82 @@ function WorkspaceApp({
   function removeSidebarPin(key: string) {
     const next = removeSidebarApplication(prefs.sidebarApplications, key);
     prefer({ sidebarApplications: next });
+  }
+  async function uninstallApplication(entry: ApplicationPresentationEntry) {
+    if (!isUninstallableApplication(entry)) return;
+    if (entry.kind === "ui-only") {
+      await client.execute({
+        type: "uninstall-application",
+        applicationId: entry.application.id,
+        applicationVersion: entry.application.version,
+      });
+    } else if (entry.kind === "cognitive") {
+      await client.cognitiveManagement.uninstall({
+        commandId: crypto.randomUUID(),
+        appId: entry.metadata.appId,
+        version: entry.metadata.version,
+        expectedDefinitionHash: entry.metadata.definitionHash,
+      });
+    } else {
+      await closeRunningApplication(entry.key);
+    }
+    const pinChanges: Partial<Preferences> = {};
+    if (entry.kind === "cognitive" && activeCognitiveKey === entry.key) {
+      pinChanges.cognitiveLocation = null;
+    }
+    if (entry.kind === "ui-only" && prefs.applications) {
+      const removedInstanceIds = new Set(
+        openRunningInstances
+          .filter(
+            (inst) =>
+              inst.applicationId === entry.application.id &&
+              inst.applicationVersion === entry.application.version,
+          )
+          .map((inst) => inst.id),
+      );
+      if (removedInstanceIds.size > 0) {
+        const nextApps = { ...prefs.applications };
+        let changed = false;
+        for (const [wsId, instId] of Object.entries(nextApps)) {
+          if (instId && removedInstanceIds.has(instId)) {
+            nextApps[wsId] = null;
+            changed = true;
+          }
+        }
+        if (changed) pinChanges.applications = nextApps;
+      }
+    }
+    if (prefs.sidebarApplications?.includes(entry.key)) {
+      pinChanges.sidebarApplications = removeSidebarApplication(
+        prefs.sidebarApplications,
+        entry.key,
+      );
+    }
+    if (prefs.dockApplications?.includes(entry.key)) {
+      pinChanges.dockApplications = removeDockApplication(
+        prefs.dockApplications,
+        entry.key,
+      );
+    }
+    if (entry.kind === "builtin") {
+      pinChanges.uninstalledApplications = addUninstalledApplication(
+        prefs.uninstalledApplications,
+        entry.key,
+      );
+    }
+    if (Object.keys(pinChanges).length > 0) {
+      prefer(pinChanges);
+    }
+    setNotice(`已卸载「${presentationTitle(entry)}」`);
+  }
+  function reinstallBuiltinApplication(entry: ApplicationPresentationEntry) {
+    prefer({
+      uninstalledApplications: removeUninstalledApplication(
+        prefs.uninstalledApplications,
+        entry.key,
+      ),
+    });
+    setNotice(`已重新安装「${presentationTitle(entry)}」`);
   }
   function toggleDockPin(entry: ApplicationPresentationEntry) {
     const key = presentationKey(entry);
@@ -6357,6 +6467,9 @@ function WorkspaceApp({
                   onSidebarDragState={setSidebarDragState}
                   selectedCognitiveKey={cognitiveInputEntry?.key}
                   onToggleDockPin={toggleDockPin}
+                  reinstallableApplications={reinstallableBuiltinEntries}
+                  onUninstallApplication={uninstallApplication}
+                  onReinstallApplication={reinstallBuiltinApplication}
                   renderProjectHub={({ recent }) => (
                     <ProjectHub
                       client={client}
@@ -6952,7 +7065,6 @@ function WorkspaceApp({
                                   [owner.id]: null,
                                 },
                               });
-                            setManageApplicationsTrigger((n) => n + 1);
                           }}
                           onOpenCoreSurface={openCoreSurface}
                           onLaunch={launchDockApplication}

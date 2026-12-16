@@ -185,7 +185,7 @@ test("多应用启动、对象协作及状态恢复；创建项目不转换工�
   await page.goto("/");
   await launcher(page);
   await expect(
-    page.getByRole("heading", { name: "工作台", exact: true }),
+    page.getByRole("heading", { name: "应用管理", exact: true }),
   ).toBeVisible();
   const projects = await (
     await page.request.get("/api/platform/projects?limit=100")
@@ -195,10 +195,9 @@ test("多应用启动、对象协作及状态恢复；创建项目不转换工�
   ).id;
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
-  await page.getByLabel("其他内容创作", { exact: true }).click();
-  await page.getByRole("button", { name: "手动写文档", exact: true }).click();
+  await page.getByRole("button", { name: "直接写文档", exact: true }).click();
   await page.getByLabel("新对象标题", { exact: true }).fill("空间原文");
   await page.getByLabel("新文档正文").fill("应用共享的版本化对象。");
   await page.getByRole("button", { name: "创建", exact: true }).click();
@@ -213,10 +212,6 @@ test("多应用启动、对象协作及状态恢复；创建项目不转换工�
     await expect(page.locator(".exchange-panel > .conversation")).toBeHidden();
   };
   await content();
-  await openWorkspaceDesk(page);
-  await page
-    .getByRole("button", { name: "继续打开：空间原文", exact: true })
-    .click();
   await openWorkspaceDesk(page);
   await page
     .getByLabel("应用包文件")
@@ -380,7 +375,7 @@ test("多应用启动、对象协作及状态恢复；创建项目不转换工�
   });
   await openWorkspaceDesk(page);
   await expect(
-    page.getByRole("heading", { name: "工作台", exact: true }),
+    page.getByRole("heading", { name: "应用管理", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("region", { name: "应用", exact: true }),

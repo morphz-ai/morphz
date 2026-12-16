@@ -24202,6 +24202,74 @@ button.needs-input::before,
   flex-shrink: 0;
 }
 
+.app-core-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 540;
+  line-height: 1.4;
+  vertical-align: middle;
+  background: color-mix(in oklab, var(--studio-accent-soft) 55%, var(--studio-surface-subtle));
+  border: 1px solid color-mix(in oklab, var(--studio-accent) 22%, var(--studio-hairline));
+  color: var(--studio-accent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.app .application-tile-available {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 100%;
+  padding: 20px 14px 16px;
+  background: color-mix(in srgb, var(--studio-surface-subtle) 65%, transparent);
+  border: 1px dashed var(--studio-border);
+  border-radius: var(--radius-card);
+  text-align: center;
+}
+
+.application-tile-available-info {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+
+.application-tile-available-info :is(strong, small) {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.application-tile-available-info strong {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 14px;
+  font-weight: 560;
+  line-height: 1.35;
+  color: var(--studio-ink);
+}
+
+.application-tile-available-info small {
+  font-size: 12px;
+  line-height: 1.45;
+  max-width: 100%;
+  color: var(--studio-muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
 .settings-labs-section {
   display: flex;
   flex-direction: column;

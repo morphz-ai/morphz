@@ -15,9 +15,9 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
   await page.goto("/");
   await expect(page.locator(".wordmark")).toHaveText("Morphz");
   await openApplicationLauncher(page);
-  await expect(page).toHaveTitle("工作台 — Morphz");
+  await expect(page).toHaveTitle("应用管理 — Morphz");
   await expect(
-    page.getByRole("button", { name: "应用启动台", exact: true }),
+    page.getByRole("heading", { name: "应用管理", exact: true }),
   ).toBeVisible();
   // This test center starts empty. Create the project through the same UI that
   // the workflow under test uses, instead of assuming a legacy workspace seed.

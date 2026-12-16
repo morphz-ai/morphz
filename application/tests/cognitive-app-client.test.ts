@@ -158,6 +158,12 @@ test("Cognitive client uses the ten fixed logical operations and existing public
     readObject: objectRead,
     commandStatus: facts(),
     recover: command(),
+    uninstall: {
+      uninstalled: true,
+      appId: definition.id,
+      version: definition.version,
+      definitionHash: hash,
+    },
   };
   const signal = new AbortController().signal;
   const transport: CognitiveAppTransport = async (method, _params, actual) => {
@@ -223,6 +229,18 @@ test("Cognitive client uses the ten fixed logical operations and existing public
   );
   assert.deepEqual(await client.commandStatus(status, signal), facts());
   assert.deepEqual(await client.recover(status, signal), command());
+  assert.deepEqual(
+    await client.uninstall(
+      {
+        commandId: "command",
+        appId: definition.id,
+        version: definition.version,
+        expectedDefinitionHash: hash,
+      },
+      signal,
+    ),
+    responses.uninstall,
+  );
   assert.deepEqual(calls, [
     "cognitive-apps.list",
     "cognitive-apps.describe",
@@ -234,6 +252,7 @@ test("Cognitive client uses the ten fixed logical operations and existing public
     "cognitive-apps.read-object",
     "cognitive-apps.command-status",
     "cognitive-apps.recover",
+    "cognitive-apps.uninstall",
   ]);
 });
 

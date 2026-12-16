@@ -123,11 +123,11 @@ export function cognitiveAvailabilityReason(entry: CognitiveApplicationEntry) {
     case "project-unavailable":
       return "当前项目不可用于新输入。";
     case "installation-inactive":
-      return "应用安装已停用或不可用，可在工作台管理。";
+      return "应用安装已停用或不可用，可在应用管理中设置。";
     case "not-granted":
-      return "尚未允许数据访问，可在工作台管理。";
+      return "尚未允许数据访问，可在应用管理中设置。";
     case "no-active-connection":
-      return "没有已启用的数据连接，可在工作台管理。";
+      return "没有已启用的数据连接，可在应用管理中设置。";
   }
 }
 

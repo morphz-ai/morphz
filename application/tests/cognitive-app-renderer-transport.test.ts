@@ -175,6 +175,12 @@ test("UNIT renderer/preload: all ten allowlisted DTOs are detached before the fi
     },
     { ...target, commandId },
     { ...target, commandId },
+    {
+      commandId,
+      appId: target.appId,
+      version: target.version,
+      expectedDefinitionHash: "a".repeat(64),
+    },
   ];
   const seen: ApplicationInvocation[] = [];
   await withBridge(
@@ -509,6 +515,7 @@ test("UNIT actual Local composition: renderer → real Local/Application/HPA →
     readObject: unsupported,
     commandStatus: unsupported,
     recover: unsupported,
+    uninstall: unsupported,
     invoke: async (actor, value) => {
       const actual = await verifier.resolveActor(actor);
       assert.equal(actual?.principalId, localAccess.principalId);

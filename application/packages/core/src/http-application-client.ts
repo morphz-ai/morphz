@@ -445,6 +445,7 @@ export class HttpApplicationClient {
       case "cognitive-apps.read-object":
       case "cognitive-apps.command-status":
       case "cognitive-apps.recover":
+      case "cognitive-apps.uninstall":
         path = cognitive!.path;
         post(params);
         break;
@@ -555,6 +556,10 @@ export class HttpApplicationClient {
         break;
       case "apps.install":
         path = "/api/platform/apps/install";
+        post(params);
+        break;
+      case "apps.uninstall":
+        path = "/api/platform/apps/uninstall";
         post(params);
         break;
       case "app-views.list":
