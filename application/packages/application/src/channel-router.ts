@@ -19,6 +19,7 @@ import {
   channelLoginStartRequestSchema,
   channelManualClaimRequestSchema,
   channelVerifyCodeRequestSchema,
+  wechatDeliveryUncertainty,
   type ChannelAccountView,
   type ChannelCatalogEntry,
   type ChannelDeliveryView,
@@ -187,10 +188,12 @@ export type ChannelRouterOptions = {
   resolveOwnerAccess: (principalId: string) => AccessContext | null;
   humanIsCurrent: (access: AccessContext) => boolean | Promise<boolean>;
   retryDelaysMs?: readonly number[];
+  wechatReceiptTimeoutMs?: number;
   onError?: (error: unknown, context?: string) => void;
 };
 
 export class ChannelRouter {
+  private readonly receiptTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private stopped = false;
   private stayRunning = false;
   private sseDispose: (() => void) | null = null;
@@ -309,6 +312,8 @@ export class ChannelRouter {
       clearTimeout(timer);
     }
     this.retryTimers.clear();
+    for (const timer of this.receiptTimers.values()) clearTimeout(timer);
+    this.receiptTimers.clear();
     this.pendingClaimCodes.clear();
     this.claimHintSentAt.clear();
     for (const sub of [...this.subscribers]) {
@@ -724,6 +729,9 @@ export class ChannelRouter {
         throw new DomainError("not_found", "投递记录不存在。");
       if (delivery.state !== "failed" && delivery.state !== "quarantined")
         return delivery;
+      const uncertainty = wechatDeliveryUncertainty(delivery);
+      if (account.channel === "wechat" && uncertainty)
+        throw new DomainError("conflict", uncertainty);
 
       let text: string | null =
         this.deliveryTextCache.get(delivery.deliveryId)?.text ?? null;
@@ -916,11 +924,25 @@ export class ChannelRouter {
     }
   }
 
+  private scheduleGatewayReconnect(): void {
+    if (!this.shouldStayRunning() || this.sseReconnectTimer || this.sseDispose)
+      return;
+    this.sseReconnectTimer = setTimeout(() => {
+      this.sseReconnectTimer = null;
+      void this.ensureGatewayAndEvents().catch((err) => {
+        this.options.onError?.(err, "sseReconnect");
+        this.scheduleGatewayReconnect();
+      });
+    }, 1500);
+    this.sseReconnectTimer.unref?.();
+  }
+
   private async ensureGatewayAndEvents(): Promise<void> {
     if (this.stopped) return;
     await this.options.supervisor.ensureRunning();
     if (this.sseDispose || this.stopped) return;
     if (this.sseConnecting) return this.sseConnecting;
+    let disconnected = false;
     this.sseConnecting = this.options.supervisor
       .subscribeEvents({
         lastEventId: this.lastSseEventId,
@@ -933,22 +955,13 @@ export class ChannelRouter {
           }
         },
         onDisconnect: () => {
+          disconnected = true;
           this.sseDispose = null;
-          if (!this.stopped && this.shouldStayRunning()) {
-            if (!this.sseReconnectTimer) {
-              this.sseReconnectTimer = setTimeout(() => {
-                this.sseReconnectTimer = null;
-                void this.ensureGatewayAndEvents().catch((err) =>
-                  this.options.onError?.(err, "sseReconnect"),
-                );
-              }, 1500);
-              this.sseReconnectTimer.unref?.();
-            }
-          }
+          this.scheduleGatewayReconnect();
         },
       })
       .then((dispose) => {
-        if (this.stopped) {
+        if (this.stopped || disconnected) {
           dispose();
           return;
         }
@@ -1007,6 +1020,16 @@ export class ChannelRouter {
         }
         // Lookup owning account safely via internal account lookup.
         const accounts = await this.findAccountByIdInternal(item.accountId);
+        if (accounts?.channel === "wechat") {
+          // Even a legacy pending row may already have left the gateway.
+          // A lost final receipt isn't evidence that nothing was sent.
+          try {
+            await this.settleUnconfirmedWechat(accounts, item.deliveryId, "restart");
+          } catch (err) {
+            this.options.onError?.(err, "recoverWechatReceipt");
+          }
+          continue;
+        }
         if (
           !accounts ||
           !this.belongsToSession(accounts, item) ||
@@ -1924,6 +1947,68 @@ export class ChannelRouter {
     }
   }
 
+  private clearReceiptTimer(id: string) {
+    const timer = this.receiptTimers.get(id);
+    if (timer) clearTimeout(timer);
+    this.receiptTimers.delete(id);
+  }
+
+  private async settleUnconfirmedWechat(
+    account: ChannelAccountView,
+    deliveryId: string,
+    reason: "timeout" | "restart" | "dispatch" | "disabled",
+  ) {
+    const updated =
+      await this.options.platform.updateChannelDeliveryStateInternal(
+        this.options.tenantId,
+        deliveryId,
+        {
+          state: reason === "disabled" ? "failed" : "quarantined",
+          onlyUnsettled: true,
+          gateway: {
+            channel: "wechat",
+            externalAccountId: account.externalAccountId,
+          },
+          errorClass:
+            reason === "disabled"
+              ? "dispatch-disabled"
+              : `wechat-outcome-unknown:${reason}`,
+        },
+      );
+    if (!updated) return;
+    this.deliveryTextCache.delete(deliveryId);
+    this.broadcastToOwner(await this.ownerOfAccount(updated.accountId), {
+      type: "delivery_receipt",
+      accountId: updated.accountId,
+      deliveryId,
+      runtimeInputId: updated.runtimeInputId,
+      runtimeEventSeq: updated.runtimeEventSeq,
+      state: updated.state,
+      errorClass: updated.errorClass,
+    });
+  }
+
+  private watchWechatReceipt(
+    account: ChannelAccountView,
+    deliveryId: string,
+    text: string,
+  ) {
+    // iLink delivers sequential 3500-byte chunks. Allow a UTF-8 boundary
+    // and connection retry for each. No polling and no replay on timeout.
+    const parts = Math.max(1, Math.ceil(Buffer.byteLength(text) / 3497));
+    const wait = this.options.wechatReceiptTimeoutMs ?? 30_000 + 31_000 * parts;
+    this.clearReceiptTimer(deliveryId);
+    const timer = setTimeout(() => {
+      this.receiptTimers.delete(deliveryId);
+      if (!this.stopped)
+        void this.settleUnconfirmedWechat(account, deliveryId, "timeout").catch(
+          (err) => this.options.onError?.(err, "wechatReceiptTimeout"),
+        );
+    }, wait);
+    timer.unref?.();
+    this.receiptTimers.set(deliveryId, timer);
+  }
+
   private async dispatchOutboundToGateway(
     account: ChannelAccountView,
     deliveryId: string,
@@ -1937,7 +2022,11 @@ export class ChannelRouter {
     recovery?: ChannelDeliveryView,
   ): Promise<void> {
     if (this.stopped) return;
-    if (autoOrigin && !(await this.stillAllowed(account, autoOrigin))) return;
+    if (autoOrigin && !(await this.stillAllowed(account, autoOrigin))) {
+      if (!this.stopped && account.channel === "wechat")
+        await this.settleUnconfirmedWechat(account, deliveryId, "disabled");
+      return;
+    }
     if (recovery) {
       // Runtime may have been slow enough for an earlier send to settle.
       const live = await this.options.platform.findChannelDeliveryInternal(
@@ -1964,6 +2053,8 @@ export class ChannelRouter {
       );
     }
 
+    // A terminal event can arrive before the HTTP 202.
+    if (account.channel === "wechat") this.watchWechatReceipt(account, deliveryId, text);
     try {
       await this.options.supervisor.deliverOutbound({
         delivery_id: deliveryId,
@@ -1977,6 +2068,15 @@ export class ChannelRouter {
         ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {}),
       });
     } catch (error) {
+      if (account.channel === "wechat") {
+        this.clearReceiptTimer(deliveryId);
+        if (!(error instanceof GatewayHttpError && [400, 401, 409].includes(error.status))) {
+          await this.settleUnconfirmedWechat(account, deliveryId, "dispatch");
+          if (rethrowOnFailure)
+            throw new ApplicationUnavailable("微信发送结果未知，请先核对微信中的消息。");
+          return;
+        }
+      }
       const errorClass =
         error instanceof GatewayHttpError && error.status === 409
           ? "account_not_running"
@@ -1987,6 +2087,7 @@ export class ChannelRouter {
           deliveryId,
           {
             state: "failed",
+            onlyUnsettled: true,
             errorClass,
             incrementAttempt: true,
           },
@@ -2099,6 +2200,7 @@ export class ChannelRouter {
       );
     if (!updated) return;
 
+    this.clearReceiptTimer(receipt.delivery_id);
     const ownerPrincipalId = await this.ownerOfAccount(updated.accountId);
 
     if (ownerPrincipalId) {

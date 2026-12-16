@@ -464,8 +464,11 @@ const requestSchema = z
     target: z.string().max(512).optional(),
   })
   .strict();
-export type AgentToolArguments = z.infer<typeof requestSchema>;
-export const hostOperations = applicationOperations(requestSchema.shape);
+// Only the strict per-operation parameter schemas may select a destination.
+// Keep projectId out of the outer invocation and all other tool actions.
+const invokedRequestSchema = requestSchema.extend({ projectId: id.optional() });
+export type AgentToolArguments = z.infer<typeof invokedRequestSchema>;
+export const hostOperations = applicationOperations(invokedRequestSchema.shape);
 const platformOperationIds = new Set([
   "profile.read",
   "profile.update",
@@ -593,6 +596,7 @@ const platformOperationParameters: Record<string, z.ZodObject> = {
     .strict(),
   "content.list": z
     .object({
+      projectId: id.optional(),
       cursor: platformCursor.optional(),
       limit: z.number().int().min(1).max(50).default(20),
       archived: searchSchema.shape.archived,
@@ -600,6 +604,7 @@ const platformOperationParameters: Record<string, z.ZodObject> = {
     .strict(),
   "content.search": z
     .object({
+      projectId: id.optional(),
       query: searchSchema.shape.query,
       offset: searchSchema.shape.offset,
       limit: searchSchema.shape.limit,
@@ -613,6 +618,7 @@ const platformOperationParameters: Record<string, z.ZodObject> = {
     .strict(),
   "content.annotate": z
     .object({
+      projectId: id.optional(),
       artifactId: id,
       revision: z.number().int().positive(),
       quote: z.string().min(1).max(10000),
@@ -1487,7 +1493,7 @@ export class AgentTools {
         }
         const invoked = {
           ...envelope,
-          arguments: requestSchema.parse(
+          arguments: invokedRequestSchema.parse(
             hostOperations.invoke(
               request.operationId,
               platformOperationParameters[request.operationId]?.parse(

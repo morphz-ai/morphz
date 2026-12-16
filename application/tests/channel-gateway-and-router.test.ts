@@ -67,6 +67,9 @@ class MockMorphlinkGateway {
   runningAccounts = new Set<string>();
   rejectNextOutboundAs409 = false;
   autoEmitDeliveryReceipt = true;
+  nextAcceptance: "wrong-id" | "disconnect" | null = null;
+  rejectNextSubscription = false;
+  readonly cursors: string[] = [];
 
   private sseClients = new Set<http.ServerResponse>();
   private eventSeq = 1;
@@ -91,6 +94,12 @@ class MockMorphlinkGateway {
       const method = req.method ?? "GET";
 
       if (method === "GET" && path === "/v1/events") {
+        this.cursors.push(String(req.headers["last-event-id"] ?? ""));
+        if (this.rejectNextSubscription) {
+          this.rejectNextSubscription = false;
+          res.writeHead(503).end();
+          return;
+        }
         res.writeHead(200, {
           "Content-Type": "text/event-stream; charset=utf-8",
           "Cache-Control": "no-cache",
@@ -207,6 +216,13 @@ class MockMorphlinkGateway {
       if (method === "POST" && path === "/v1/outbound/deliveries") {
         const body = await readHttpJson(req);
         this.outbounds.push(body);
+        if (this.nextAcceptance) {
+          const mode = this.nextAcceptance;
+          this.nextAcceptance = null;
+          if (mode === "disconnect") res.destroy();
+          else res.writeHead(202).end(JSON.stringify({ accepted: true, delivery_id: "different" }));
+          return;
+        }
         if (this.rejectNextOutboundAs409) {
           this.rejectNextOutboundAs409 = false;
           res.writeHead(409, { "Content-Type": "application/json" });
@@ -248,6 +264,10 @@ class MockMorphlinkGateway {
     for (const res of this.sseClients) res.end();
     this.sseClients.clear();
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
+  }
+
+  disconnectSubscribers() {
+    for (const res of this.sseClients) res.end();
   }
 
   pushEvent(eventName: string, payload: Record<string, unknown>) {
@@ -2075,6 +2095,205 @@ test("Host 启动恢复：pending 出站交付在重启后重放且不重复投�
   } finally {
     await gateway.close();
     await runtimeMock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("微信：受理、回执丢失、断线重连、迟到确认、重启与部分发送都不重复投递", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-wx-receipt-"));
+  const gateway = new MockMorphlinkGateway();
+  const remote = new MockMorphzRuntime({ advertiseChannelV17: true });
+  await gateway.start();
+  await remote.start();
+  const open = async () => {
+    const store = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+      mode: "transport",
+    });
+    const runtime = new RuntimeBridge(
+      store,
+      {
+        url: remote.url,
+        token: remote.gatewayToken,
+        operatorToken: remote.operatorToken,
+        namespace: remote.namespace,
+        identityMode: "trusted_gateway",
+      },
+      undefined,
+      false,
+    );
+    const domains = await openApplicationDomainsHost(dir, store, undefined, {
+      channels: {
+        wechatReceiptTimeoutMs: 300,
+        externalEndpoint: {
+          transport: "tcp",
+          url: gateway.url,
+          token: gateway.token,
+        },
+      },
+    });
+    const binding = domains.bindRuntime(runtime);
+    runtime.start();
+    await binding.channels.start();
+    const session = new Application(store, {
+      runtime,
+      channels: domains.channels,
+      platformWork: domains.work,
+      platformDocuments: domains.content,
+      platformScripts: domains.content,
+      platformReader: domains.reader,
+      workspaceChanges: domains.workspaceChanges,
+    }).session(localAccess);
+    return {
+      runtime,
+      session,
+      store,
+      platform: domains.content.platform,
+      async close() {
+        await binding.channels.stop();
+        await binding.dispatcher.stop();
+        await runtime.stop();
+        await domains.close();
+        store.close();
+      },
+    };
+  };
+  let host = await open();
+  try {
+    const login = await host.session.startChannelLogin({
+      channel: "wechat",
+      mode: "qr",
+    });
+    gateway.confirmLogin(login.loginId, {
+      external_account_id: "fixture_wx",
+      display_name: "微信模拟",
+      owner_peer_id: "fixture_owner",
+      credential_file: "wechat/fixture_wx.json",
+    });
+    await waitFor(
+      async () =>
+        (await host.session.listChannelAccounts({})).accounts.length === 1,
+    );
+    const account = (await host.session.listChannelAccounts({})).accounts[0]!;
+    const accountId = account.accountId;
+    const sessionId = host.runtime.channelSessionId(
+      account.projectId,
+      account.conversationId,
+    );
+    const find = (id: string) =>
+      host.platform.findChannelDeliveryInternal(host.store.identity(), id);
+    const receipt = (id: string, reason?: string, external = "fixture_wx") =>
+      gateway.pushEvent("delivery_receipt", {
+        type: "delivery_receipt",
+        channel: "wechat",
+        external_account_id: external,
+        delivery_id: id,
+        status: reason ? "quarantined" : "delivered",
+        reason_class: reason,
+      });
+    let round = 0;
+    const send = async (
+      text: string,
+      acceptance: "wrong-id" | "disconnect" | null = null,
+    ) => {
+      const index = round++;
+      const replyId = `turn-${index}`;
+      gateway.pushEvent("inbound_message", {
+        type: "inbound_message",
+        channel: "wechat",
+        external_account_id: "fixture_wx",
+        external_message_id: `input-${index}`,
+        chat_kind: "dm",
+        peer_id: "fixture_owner",
+        channel_principal: "fixture_owner",
+        text: `合成请求 ${index}`,
+        attachments: [],
+        can_stream: false,
+        reply_turn_id: replyId,
+      });
+      await waitFor(() => remote.receivedMessages.length > index);
+      gateway.nextAcceptance = acceptance;
+      remote.emitFinalReply(
+        sessionId,
+        remote.receivedMessages[index]!.eventId,
+        text,
+      );
+      const outbound = () =>
+        gateway.outbounds.find(
+          (o) => o.mode === "final_reply" && o.text === text,
+        );
+      await waitFor(() => Boolean(outbound()));
+      assert.equal(outbound()!.reply_to_message_id, replyId);
+      return String(outbound()!.delivery_id);
+    };
+    gateway.autoEmitDeliveryReceipt = false;
+    const first = await send("长".repeat(1592) + "!");
+    assert.equal((await find(first))?.state, "pending");
+    receipt(first, undefined, "wrong-account");
+    await waitFor(
+      async () =>
+        (await find(first))?.errorClass === "wechat-outcome-unknown:timeout",
+    );
+    await assert.rejects(
+      host.session.retryChannelDelivery({
+        accountId,
+        commandId: randomUUID(),
+        deliveryId: first,
+      }),
+      /结果未知/,
+    );
+    receipt(first);
+    await waitFor(async () => (await find(first))?.state === "delivered");
+
+    const partial = await send("分段".repeat(800));
+    await waitFor(
+      async () =>
+        (await find(partial))?.errorClass === "wechat-outcome-unknown:timeout",
+    );
+    receipt(partial, "send-rejected:ilink=-2:part=2/2");
+    await waitFor(
+      async () =>
+        (await find(partial))?.errorClass === "send-rejected:ilink=-2:part=2/2",
+    );
+    await assert.rejects(
+      host.session.retryChannelDelivery({
+        accountId,
+        commandId: randomUUID(),
+        deliveryId: partial,
+      }),
+      /前 1 段/,
+    );
+    for (const fault of ["wrong-id", "disconnect"] as const) {
+      const id = await send(`合成回执 ${fault}`, fault);
+      await waitFor(
+        async () =>
+          (await find(id))?.errorClass === "wechat-outcome-unknown:dispatch",
+      );
+    }
+    const count = gateway.cursors.length;
+    gateway.rejectNextSubscription = true;
+    gateway.disconnectSubscribers();
+    await waitFor(() => gateway.cursors.length >= count + 2);
+    assert.ok(gateway.cursors.at(-1));
+    gateway.autoEmitDeliveryReceipt = true;
+    const good = await send("重连后的消息");
+    await waitFor(async () => (await find(good))?.state === "delivered");
+    gateway.autoEmitDeliveryReceipt = false;
+    const pending = await send("重启前已经发给网关");
+    await host.close();
+    host = await open();
+    assert.equal(
+      (await find(pending))?.errorClass,
+      "wechat-outcome-unknown:restart",
+    );
+    assert.equal((await find(first))?.state, "delivered");
+    assert.equal(
+      gateway.outbounds.filter((o) => o.mode === "final_reply").length,
+      round,
+    );
+  } finally {
+    await host.close();
+    await gateway.close();
+    await remote.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -69,6 +69,12 @@ export class RuntimePlatformAuthority {
     private readonly options: {
       now?: () => number;
       taskRuns?: TaskRunAuthority;
+      authorizeInputAction?: (
+        actor: PlatformActor,
+        inputId: string,
+        projectId: string,
+        action: string,
+      ) => Promise<void>;
     } = {},
   ) {}
 
@@ -107,6 +113,7 @@ export class RuntimePlatformAuthority {
         delegatedReaderContextId?: string;
       },
       identity: RuntimePlatformIdentity,
+      authorizeAction?: (action: string) => Promise<void>,
     ) => Promise<T>,
     allowDelegatedReader = false,
   ): Promise<T> {
@@ -155,8 +162,10 @@ export class RuntimePlatformAuthority {
       expiresAt: this.now() + 60_000,
     });
     try {
+      const actor = { credential };
+      const check = this.options.authorizeInputAction;
       return await work(
-        { credential },
+        actor,
         {
           kind: issuedSource.kind,
           projectId:
@@ -172,6 +181,9 @@ export class RuntimePlatformAuthority {
             : {}),
         },
         identity,
+        issuedSource.kind === "input" && check
+          ? (action) => check(actor, issuedSource.inputId, issuedSource.projectId, action)
+          : undefined,
       );
     } finally {
       this.issued.delete(credential);

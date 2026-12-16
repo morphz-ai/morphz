@@ -12310,6 +12310,90 @@ export class PlatformStore {
     );
   }
 
+  /** Resolve a foreground conversation's default catalog without changing the
+   * executor's scope. The actual operation still checks the destination ACL. */
+  async agentContentProject(
+    access: PlatformActor,
+    requested?: string,
+    purpose: "read" | "create" | "reference" = "read",
+  ): Promise<{ projectId: string; title: string }> {
+    const actor = await this.authorize(access);
+    const sourceId = actor.scopeProjectId;
+    if (actor.kind !== "agent" || !sourceId)
+      throw new PlatformStorageError("forbidden", "缺少原始输入的项目范围。");
+    if (requested !== undefined) requireId(requested, "项目标识");
+    return this.transaction(async (q) => {
+      const grant = this.collaboratorOf(actor);
+      const owner = grant?.ownerPrincipalId ?? actor.principalId;
+      const source = (
+        await q.all<{
+          kind: string;
+          owner_principal_id: string | null;
+          title: string;
+        }>(
+          "SELECT kind,owner_principal_id,title FROM projects WHERE tenant_id=? AND project_id=? AND archived_at IS NULL AND deleted_at IS NULL",
+          [actor.tenantId, sourceId],
+        )
+      )[0];
+      if (!source)
+        throw new PlatformStorageError("forbidden", "原始对话空间不可用。");
+      if (actor.runtimeTaskRun || source.kind !== "dialogue") {
+        if (requested !== undefined && requested !== sourceId)
+          throw new PlatformStorageError(
+            "forbidden",
+            "不能超出原始输入的项目范围。",
+          );
+        return { projectId: sourceId, title: source.title };
+      }
+      if (source.owner_principal_id !== owner)
+        throw new PlatformStorageError("forbidden", "无权访问这个对话空间。");
+      if (grant) await this.assertCollaboratorAgentExecutor(q, actor, grant);
+      else await this.assertMember(q, actor, sourceId, false);
+      if (requested !== undefined) {
+        // An explicit but unavailable destination must never become unfiled.
+        if (grant)
+          await this.assertCollaboratorContentProjectAllowed(
+            q,
+            actor,
+            grant,
+            requested,
+            purpose === "create",
+          );
+        else await this.assertMember(q, actor, requested, false);
+        const [project] = await q.all<{
+          kind: string;
+          owner_principal_id: string | null;
+          title: string;
+        }>(
+          "SELECT kind,owner_principal_id,title FROM projects WHERE tenant_id=? AND project_id=? AND archived_at IS NULL AND deleted_at IS NULL",
+          [actor.tenantId, requested],
+        );
+        // A native read carries a catalog reference, which can point at the
+        // owner's unfiled desk as well as an explicitly authorized project.
+        if (
+          project?.kind !== "project" &&
+          !(
+            purpose === "reference" &&
+            project?.kind === "desk" &&
+            project.owner_principal_id === owner
+          )
+        )
+          throw new PlatformStorageError(
+            "invalid",
+            "请指定有效且可访问的项目。",
+          );
+        return { projectId: requested, title: project.title };
+      }
+      const desks = await q.all<{ project_id: string; title: string }>(
+        "SELECT project_id,title FROM projects WHERE tenant_id=? AND owner_principal_id=? AND kind='desk' AND archived_at IS NULL AND deleted_at IS NULL LIMIT 2",
+        [actor.tenantId, owner],
+      );
+      if (desks.length !== 1)
+        throw new PlatformStorageError("conflict", "未归项目资料空间不可用。");
+      return { projectId: desks[0]!.project_id, title: desks[0]!.title };
+    }, "read");
+  }
+
   private async assertContentDestination(
     q: Query,
     tenantId: string,
@@ -20831,8 +20915,12 @@ export class PlatformStore {
     )
       throw new PlatformStorageError("invalid", "搜索分页或关键词无效。");
     return this.transaction(async (q) => {
-      if (options.projectId)
-        await this.assertProjectReader(q, actor, options.projectId);
+      if (options.projectId) {
+        const grant = this.collaboratorOf(actor);
+        if (actor.kind === "agent" && grant)
+          await this.assertCollaboratorContentProjectAllowed(q, actor, grant, options.projectId, false);
+        else await this.assertProjectReader(q, actor, options.projectId);
+      }
       const { fromWhere, values } = await this.contentFilter(q, actor, options);
       const count = await q.all<{ count: number | string } & Row>(
         `SELECT COUNT(*) AS count ${fromWhere}`,
@@ -23632,6 +23720,7 @@ export class PlatformStore {
     update: {
       state: ChannelDeliveryState;
       gateway?: { channel: ChannelKind; externalAccountId: string };
+      onlyUnsettled?: boolean;
       errorClass?: string | null;
       incrementAttempt?: boolean;
       now?: string;
@@ -23678,12 +23767,22 @@ export class PlatformStore {
           ],
         )
       )[0];
+      // Only a matching gateway receipt can refine a local timeout. A replay
+      // must not override a confirmed outcome or trigger another send.
+      const detailAfterTimeout =
+        !update.onlyUnsettled &&
+        update.gateway?.channel === "wechat" &&
+        current?.state === "quarantined" &&
+        current.error_class?.startsWith("wechat-outcome-unknown:") &&
+        update.state === "quarantined" &&
+        !!cleanError && !cleanError.startsWith("wechat-outcome-unknown:");
       if (
         !current ||
+        (update.onlyUnsettled && current.state !== "pending" && current.state !== "streaming") ||
         current.state === "delivered" ||
-        current.state === update.state ||
         update.state === "pending" ||
-        (current.state === "quarantined" && update.state !== "delivered")
+        (!detailAfterTimeout && (current.state === update.state ||
+          (current.state === "quarantined" && update.state !== "delivered")))
       )
         return null;
       const nextAttempts =

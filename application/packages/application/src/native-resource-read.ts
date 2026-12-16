@@ -360,11 +360,7 @@ async function objectPage(
   const { content } = domain;
   const { ref, select, view } = request;
   const entry = await content.platform.content(actor, ref.id);
-  if (
-    entry.project_id !== scope.projectId ||
-    entry.availability !== "available"
-  )
-    denied();
+  if (entry.availability !== "available") denied();
   const revision = Number(ref.revision ?? entry.observed_version_ref);
   if (
     !Number.isSafeInteger(revision) ||
@@ -380,6 +376,11 @@ async function objectPage(
   const delegated = scope.delegatedReaderContextId !== undefined;
   if (delegated && !book && !document) denied();
   const table = isObject && entry.kind === "interactive";
+  if (entry.project_id !== scope.projectId) {
+    if (delegated || scope.platformSource !== "input" || (!document && !table))
+      denied();
+    await content.platform.agentContentProject(actor, entry.project_id, "reference");
+  }
   if (!table && (select.columns || select.query !== undefined || select.sort))
     invalid("仅表格支持列、筛选和排序。");
   let result: Fragment;
@@ -423,7 +424,7 @@ async function objectPage(
     const original = object.content;
     if (
       object.contentId !== ref.id ||
-      object.projectId !== scope.projectId ||
+      object.projectId !== entry.project_id ||
       original.kind !== entry.kind ||
       object.revision !== revision
     )
@@ -468,7 +469,7 @@ async function objectPage(
   }
   const current = await content.platform.content(actor, ref.id);
   if (
-    current.project_id !== scope.projectId ||
+    current.project_id !== entry.project_id ||
     current.availability !== "available" ||
     current.instance_id !== entry.instance_id ||
     current.app_object_id !== entry.app_object_id ||
@@ -589,7 +590,7 @@ export function readResource(
   const position = positionOf(route, request);
   return domain.authority.withInvocation(
     route,
-    async (actor, source, identity) => {
+    async (actor, source, identity, authorizeAction) => {
       if (
         !scope.platform ||
         source.projectId !== scope.projectId ||
@@ -598,6 +599,7 @@ export function readResource(
         source.delegatedReaderContextId !== scope.delegatedReaderContextId
       )
         denied();
+      await authorizeAction?.("native-read");
       const page = files
         ? await filePage(
             domain,

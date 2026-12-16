@@ -111,7 +111,7 @@ async function openIsolatedBackend(backend: "sqlite" | "postgres") {
   return { dir, schema, pool, openStore, close };
 }
 
-test("v13 到 v15 增量迁移保留既有个人空间并建立通道四表与 channels_revision", async () => {
+test("v13 迁移至当前版本保留既有个人空间并建立通道四表与 channels_revision", async () => {
   const dir = mkdtempSync(join(tmpdir(), "morphz-ch-v13-mig-"));
   const dbPath = join(dir, "platform.sqlite");
   try {
@@ -147,7 +147,7 @@ test("v13 到 v15 增量迁移保留既有个人空间并建立通道四表与 c
       const row = upgraded
         .prepare("SELECT version,schema_sha256 FROM platform_schema_version")
         .get() as { version: number; schema_sha256: string };
-      assert.equal(row.version, 22);
+      assert.equal(row.version, 26);
       assert.equal(row.schema_sha256, schemaHash(platformSchemaSql));
     } finally {
       upgraded.close();

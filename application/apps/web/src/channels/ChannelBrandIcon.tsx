@@ -177,7 +177,16 @@ export function channelStatusPresentation(account: ChannelAccountView): {
 }
 
 export function deliveryErrorExplanation(errorClass: string | null): string {
+  if (errorClass && /^send-rejected:ilink=-14(?::|$)/.test(errorClass))
+    return "微信登录已过期，请重新扫码登录";
+  if (errorClass?.startsWith("send-rejected:"))
+    return "微信接口拒绝了这条消息";
+  if (errorClass?.startsWith("send-connect-failed"))
+    return "未连接到微信，请检查网络";
   switch (errorClass) {
+    case "dispatch-disabled":
+      return "发送前通道设置已变化，消息未发送";
+    case "reply-context-unavailable":
     case "context_token_missing":
     case "context_token_expired":
     case "no_context_token":

@@ -248,7 +248,7 @@ export class PlatformAgentTools {
   inputProject(route: HostInvocation, scope: ToolScope) {
     return this.domain.authority.withInvocation(
       route,
-      async (actor, source) => {
+      async (actor, source, identity) => {
         if (
           !scope.platform ||
           source.projectId !== scope.projectId ||
@@ -257,6 +257,9 @@ export class PlatformAgentTools {
           (source.inputId ?? undefined) !== scope.inputId
         )
           throw new DomainError("forbidden", "项目来源与当前输入不一致。");
+        // A collaborator's signed input belongs to the owner's dialogue.
+        // Reading that input grants no access to the owner's project metadata.
+        if (identity.collaborator) return undefined;
         const project = await this.domain.work.getProject(actor, {
           projectId: source.projectId,
         });
@@ -281,22 +284,9 @@ export class PlatformAgentTools {
 
   /** read-input must not become a back door to a stopped fixed workflow. */
   async assertInputReadable(route: HostInvocation) {
-    const studio = this.domain.content.studio;
-    if (!studio) return;
-    await this.domain.authority.withInvocation(route, async (actor, source) => {
-      if (!source.inputId) return;
-      const preparation = await studio.findPreparation({
-        credential: actor.credential,
-        projectId: source.projectId,
-        inputId: source.inputId,
-      });
-      if (preparation)
-        await studio.assertPreparedInputReadable({
-          credential: actor.credential,
-          productionId: preparation.generation.productionId,
-          inputId: source.inputId,
-        });
-    });
+    await this.domain.authority.withInvocation(route, async (_, _source, _identity, authorizeAction) =>
+      authorizeAction?.("read-input"),
+    );
   }
 
   readResource(route: HostInvocation, scope: ToolScope, read: NativeRead) {
@@ -383,7 +373,7 @@ export class PlatformAgentTools {
       throw new DomainError("forbidden", "本次委派只可读取当前项目的读物。");
     return this.domain.authority.withInvocation(
       route,
-      async (actor, source, identity) => {
+      async (actor, source, identity, authorizeAction) => {
         if (
           !scope.platform ||
           source.projectId !== scope.projectId ||
@@ -393,6 +383,7 @@ export class PlatformAgentTools {
           source.delegatedReaderContextId !== scope.delegatedReaderContextId
         )
           throw new DomainError("forbidden", "工具来源与当前输入不一致。");
+        await authorizeAction?.(args.action);
         return this.execute(
           actor,
           route,
@@ -534,17 +525,6 @@ export class PlatformAgentTools {
         ? this.domain.browser.waitForResult(result.id)
         : result;
     }
-    if (
-      args.action !== "script" &&
-      platformSource !== "task-run" &&
-      inputId &&
-      (await content?.studio?.findPreparation({
-        credential: actor.credential,
-        projectId,
-        inputId,
-      }))
-    )
-      throw new DomainError("forbidden", "固定剧本生成只能使用本次剧本工具。");
     if (args.action === "reader-import") {
       const reader = this.domain.reader;
       const readInput = this.domain.inputForInvocation;
@@ -3178,8 +3158,20 @@ export class PlatformAgentTools {
         note: "已提交执行请求；这不是执行完成。请读取实际 Runtime 状态和结果。",
       };
     }
+    // A channel and a collaborator both enter via the owner's dialogue.
+    // Never substitute a destination for the signed invocation scope.
+    const resolveContentProject = (requested?: string) =>
+      content.platform.agentContentProject(
+        actor, requested,
+        args.action === "create-document" || args.action === "create-interactive"
+          ? "create"
+          : "read",
+      );
+    const contentProject = async (requested?: string) =>
+      (await resolveContentProject(requested)).projectId;
     if (args.action === "search") {
       if (!args.query) throw new DomainError("invalid", "需要搜索关键词。");
+      const catalog = await resolveContentProject(args.projectId);
       const archived =
         platformSource === "task-run"
           ? "exclude"
@@ -3193,7 +3185,8 @@ export class PlatformAgentTools {
             work,
             objectsInstanceId: content.instanceIds.objects,
             provider: content.provider,
-            ...(this.domain.reader
+            ...(identity.collaborator ? { collaboratorCatalog: catalog } : {}),
+            ...(this.domain.reader && !identity.collaborator
               ? {
                   reader: this.domain.reader,
                   ...(content.instanceIds.reader
@@ -3205,7 +3198,7 @@ export class PlatformAgentTools {
           actor,
           {
             query: args.query,
-            projectId,
+            projectId: catalog.projectId,
             offset: args.offset ?? 0,
             limit: Math.min(args.limit ?? 20, 50),
             includeTitles: args.includeTitles,
@@ -3231,7 +3224,7 @@ export class PlatformAgentTools {
           : (args.archived ?? "exclude");
       const limit = Math.min(args.limit ?? 20, 99);
       const rows = await work.listContent(actor, {
-        projectId,
+        projectId: await contentProject(args.projectId),
         archived,
         limit: limit + 1,
         ...(args.cursor
@@ -3342,7 +3335,7 @@ export class PlatformAgentTools {
         instanceId: content.instanceIds.objects,
         commandId: this.commandId(route),
         objectId: stableId("platform-agent-document", this.commandId(route)),
-        projectId,
+        projectId: await contentProject(args.projectId),
         title: args.title,
         markdown: args.markdown,
       });
@@ -3366,7 +3359,7 @@ export class PlatformAgentTools {
       });
       const entry = await content.platform.content(actor, args.artifactId);
       if (
-        entry.project_id !== projectId ||
+        entry.project_id !== (await contentProject(args.projectId)) ||
         entry.instance_id !== content.instanceIds.objects ||
         entry.kind !== "document"
       )
@@ -3396,7 +3389,7 @@ export class PlatformAgentTools {
         instanceId: content.instanceIds.objects,
         commandId: this.commandId(route),
         objectId: stableId("platform-agent-interactive", this.commandId(route)),
-        projectId,
+        projectId: await contentProject(args.projectId),
         title: args.title,
         content: args.interactive,
       });
@@ -3420,7 +3413,7 @@ export class PlatformAgentTools {
         );
       const entry = await content.platform.content(actor, args.artifactId);
       if (
-        entry.project_id !== projectId ||
+        entry.project_id !== (await contentProject(args.projectId)) ||
         entry.instance_id !== content.instanceIds.objects ||
         entry.kind !== "interactive"
       )
@@ -3450,7 +3443,7 @@ export class PlatformAgentTools {
         throw new DomainError("invalid", "需要表格的目录内容 ID。");
       const entry = await content.platform.content(actor, args.artifactId);
       if (
-        entry.project_id !== projectId ||
+        entry.project_id !== (await contentProject(args.projectId)) ||
         entry.instance_id !== content.instanceIds.objects ||
         entry.kind !== "interactive"
       )
@@ -3481,7 +3474,7 @@ export class PlatformAgentTools {
         );
       const entry = await content.platform.content(actor, args.artifactId);
       if (
-        entry.project_id !== projectId ||
+        entry.project_id !== (await contentProject(args.projectId)) ||
         entry.instance_id !== content.instanceIds.objects ||
         entry.kind === "task"
       )

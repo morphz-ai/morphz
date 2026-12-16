@@ -272,7 +272,7 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     "read",
     "list",
     "",
-    "archived contentOnly sort offset cursor limit",
+    "archived contentOnly sort offset cursor limit projectId",
   );
   simple(
     "content.search",
@@ -280,20 +280,21 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     "read",
     "search",
     "query",
-    "offset limit includeTitles kind kinds appIds archived sort",
+    "offset limit includeTitles kind kinds appIds archived sort projectId",
   );
   simple(
     "content.create-document",
-    "保存文档、报告或 Markdown 表格",
+    "保存文档、报告或 Markdown 表格。个人对话默认存入未归项目，指定 projectId 时仅写入获授权的项目",
     "write",
     "create-document",
     "title markdown",
+    "projectId",
   );
   add(
     "content.revise-document",
     "精确局部修订文档（优先 edits），保留版本；全文重写才用 markdown 与 title",
     "write",
-    fields("artifactId revision", "title markdown edits").superRefine(
+    fields("artifactId revision", "title markdown edits projectId").superRefine(
       refineDocumentRevision,
     ),
     (params) => ({ action: "revise-document", ...params }),
@@ -383,7 +384,7 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     "write",
     "annotate",
     "artifactId revision quote body",
-    "page",
+    "page projectId",
   );
   simple(
     "table.create",
@@ -391,6 +392,7 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     "write",
     "create-interactive",
     "title interactive",
+    "projectId",
   );
   simple(
     "table.revise",
@@ -398,6 +400,7 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     "write",
     "revise-interactive",
     "artifactId revision title interactive",
+    "projectId",
   );
   simple(
     "table.patch",
@@ -405,6 +408,7 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     "write",
     "patch-interactive",
     "artifactId revision rowOperations",
+    "projectId",
   );
   simple(
     "tasks.list",

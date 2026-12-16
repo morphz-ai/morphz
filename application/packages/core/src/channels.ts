@@ -298,6 +298,25 @@ export const channelDeliveryViewSchema = z
   .strict();
 export type ChannelDeliveryView = z.infer<typeof channelDeliveryViewSchema>;
 
+/** A whole-message replay could duplicate an accepted message or a prefix. */
+export function wechatDeliveryUncertainty(
+  delivery: Pick<ChannelDeliveryView, "state" | "errorClass">,
+): string | null {
+  if (delivery.state !== "quarantined") return null;
+  const reason = delivery.errorClass ?? "";
+  const part = /:part=(\d+)\/(\d+)$/.exec(reason);
+  const uncertain =
+    reason.startsWith("send-outcome-uncertain") ||
+    reason.startsWith("wechat-outcome-unknown");
+  if (part && Number(part[1]) > 1) {
+    const confirmed = Number(part[1]) - 1;
+    return `微信已确认前 ${confirmed} 段，第 ${part[1]} 段${uncertain ? "发送结果未知" : "未能发送"}。未重复发送全文。`;
+  }
+  return uncertain
+    ? "微信发送结果未知。请先核对微信中的消息，避免重复发送。"
+    : null;
+}
+
 export const channelLiveEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("connected"),

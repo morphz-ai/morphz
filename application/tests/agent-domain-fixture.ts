@@ -102,6 +102,8 @@ export async function agentDomainFixture(
       route: HostInvocation;
       inputId: string;
       projectId: string;
+      authorActantId: string;
+      channel?: "wechat";
       text: string;
       selection: string;
       reading?: ReadingInput;
@@ -133,6 +135,7 @@ export async function agentDomainFixture(
   };
   const runtime = {
     teamIdentity: false,
+    principalId: (id: string) => `morphz:collab:${id}`,
     bindPlatformInputAuthority() {},
     bindPlatformReadAuthority() {},
     bindMessageAttachments() {},
@@ -222,13 +225,14 @@ export async function agentDomainFixture(
                 io_version: "1",
                 client_message_id: root.inputId,
                 message: {
-                  format: { id: "morphz.application.input", version: "1" },
+                  format: { id: "morphz.application.input", version: root.channel ? "17" : "1" },
                   content: {
                     encoding: "json",
                     value: storedData({
                       input_id: root.inputId,
                       workspace_id: root.projectId,
-                      author_actant_id: localAccess.actantId,
+                      author_actant_id: root.authorActantId,
+                      ...(root.channel ? { channel_origin: { channel: root.channel, account_id: "wx-test" } } : {}),
                       text: root.text,
                       selection: root.selection,
                       ...(root.directories
@@ -283,6 +287,8 @@ export async function agentDomainFixture(
     reading?: ReadingInput,
     source?: {
       inputId?: string;
+      collaborator?: { principal_id: string; actant_id: string };
+      channel?: "wechat";
       scriptGeneration?: ScriptGeneration;
       directories?: DirectoryGrant[];
       attachments?: InputAttachment[];
@@ -295,7 +301,9 @@ export async function agentDomainFixture(
       tool_call_id: "fixture-call",
       session_id: "fixture-shared-session",
       context_id: "fixture-shared-context",
-      principal_id: "fixture-runtime-human",
+      principal_id: source?.collaborator
+        ? `morphz:collab:${source.collaborator.principal_id}`
+        : "fixture-runtime-human",
       agent_id: "fixture-runtime-agent",
       thread_id: `thread_${inputId}`,
       target_id: "fixture-target",
@@ -304,6 +312,8 @@ export async function agentDomainFixture(
       route,
       inputId,
       projectId: ownerProjectId,
+      authorActantId: source?.collaborator?.actant_id ?? localAccess.actantId,
+      ...(source?.channel ? { channel: source.channel } : {}),
       text,
       selection,
       ...(source?.directories
@@ -328,7 +338,7 @@ export async function agentDomainFixture(
       input_id: root.inputId,
       workspace_id: root.projectId,
       conversation_id: root.projectId,
-      author_actant_id: localAccess.actantId,
+      author_actant_id: root.authorActantId,
       text: root.text,
       selection: root.selection,
       ...(root.directories

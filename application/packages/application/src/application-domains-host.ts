@@ -305,6 +305,7 @@ export async function openApplicationDomainsHost(
       binaryPath?: string;
       resourcesPath?: string;
       externalEndpoint?: ChannelGatewayEndpoint;
+      wechatReceiptTimeoutMs?: number;
       readOwnerApproval?: (centerId: string, principalId: string) => Promise<unknown>;
     };
   } = {},
@@ -440,6 +441,25 @@ export async function openApplicationDomainsHost(
         };
       },
       {
+        // Only the host can bind an input to a fixed workflow. An ordinary
+        // conversation can acquire that binding mid-turn, including before a
+        // restart. Checking it must never authorize or hydrate an app original.
+        async authorizeInputAction(actor, inputId, projectId, action) {
+          if (action === "script" || !studio ||
+              !(await studio.hasPreparedInput(tenantId, inputId))) return;
+          if (action !== "read-input")
+            throw new PlatformStorageError("forbidden", "固定剧本生成只能使用本次剧本工具。");
+          const preparation = await studio.findPreparation({
+            credential: actor.credential, projectId, inputId,
+          });
+          if (!preparation)
+            throw new PlatformStorageError("forbidden", "本次输入的固定生成记录不可用。");
+          await studio.assertPreparedInputReadable({
+            credential: actor.credential,
+            productionId: preparation.generation.productionId,
+            inputId,
+          });
+        },
         taskRuns: {
           sourceEventForRuntime: (sessionId, clientMessageId) =>
             platform.taskRunSourceEventForRuntime(
@@ -2083,6 +2103,7 @@ export async function openApplicationDomainsHost(
           messageAttachments: contentMessageAttachments,
           runtime,
           supervisor: channelSupervisor,
+          wechatReceiptTimeoutMs: options.channels?.wechatReceiptTimeoutMs,
           ownerApproval: !identity && readOwnerApproval
             ? async (principalId) => {
                 const settings = sharedComposerPreferencesSchema.safeParse(

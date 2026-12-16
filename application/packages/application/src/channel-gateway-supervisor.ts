@@ -607,6 +607,7 @@ export class ChannelGatewaySupervisor {
     return new Promise<T>((resolveReq, rejectReq) => {
       const req = http.request(reqOptions, (res) => {
         const chunks: Buffer[] = [];
+        res.on("error", rejectReq);
         res.on("data", (chunk: Buffer) => chunks.push(chunk));
         res.on("end", () => {
           const rawText = Buffer.concat(chunks).toString("utf8");
@@ -738,7 +739,12 @@ export class ChannelGatewaySupervisor {
   async deliverOutbound(
     request: GatewayOutboundRequest,
   ): Promise<{ accepted: boolean; delivery_id: string }> {
-    return this.requestJson("POST", "/v1/outbound/deliveries", request);
+    const result = await this.requestJson<{ accepted: boolean; delivery_id: string }>(
+      "POST", "/v1/outbound/deliveries", request,
+    );
+    if (result?.accepted !== true || result.delivery_id !== request.delivery_id)
+      throw new Error("消息网关未确认对应的投递请求。");
+    return result;
   }
 
   /** Subscribes to `/v1/events` SSE with `Last-Event-ID` replay support. */
@@ -752,6 +758,16 @@ export class ChannelGatewaySupervisor {
     let activeReq: http.ClientRequest | null = null;
     let activeRes: http.IncomingMessage | null = null;
     let queue = Promise.resolve();
+    let disconnected = false;
+    const disconnect = (error?: unknown) => {
+      if (closed || disconnected) return;
+      disconnected = true;
+      // Drain frames already received before handing the cursor to reconnect.
+      // Explicit disposal (e.g. logout) still cancels queued work.
+      void queue.then(() => {
+        if (!closed) options.onDisconnect?.(error);
+      });
+    };
 
     const path = options.lastEventId
       ? `/v1/events?last_event_id=${encodeURIComponent(options.lastEventId)}`
@@ -853,16 +869,8 @@ export class ChannelGatewaySupervisor {
           buffer += chunk;
           flushFrames();
         });
-        res.on("end", () => {
-          if (closed) return;
-          closed = true;
-          options.onDisconnect?.();
-        });
-        res.on("error", (err) => {
-          if (closed) return;
-          closed = true;
-          options.onDisconnect?.(err);
-        });
+        res.on("end", () => disconnect());
+        res.on("error", disconnect);
       });
       activeReq = req;
       req.on("error", (err) => {
@@ -871,10 +879,7 @@ export class ChannelGatewaySupervisor {
           rejectOpen(err);
           return;
         }
-        if (!closed) {
-          closed = true;
-          options.onDisconnect?.(err);
-        }
+        disconnect(err);
       });
       req.end();
     });

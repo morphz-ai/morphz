@@ -396,6 +396,257 @@ for (const backend of ["sqlite", "postgres"] as const) {
   );
 }
 
+const contentOperation = (
+  operation: string,
+  parameters: Record<string, unknown>,
+) => ({
+  action: "operations",
+  operations: {
+    action: "invoke",
+    operationId: "content." + operation,
+    parameters,
+  },
+});
+
+const readDocument = (id: string) => ({
+  action: "native-read",
+  read: {
+    protocol: 1,
+    ref: { source: "host:morphz-objects", id },
+    view: "text",
+    select: { limit: 500 },
+    cursor: null,
+  },
+});
+
+async function contentAgent(backend: "sqlite" | "postgres") {
+  if (backend === "sqlite") return agentDomainFixture();
+  const schema = "wx_catalog_" + randomUUID().replaceAll("-", "");
+  const admin = new Pool({ connectionString: postgresUrl! });
+  await admin.query(`CREATE SCHEMA "${schema}"`);
+  const cleanup = async () => {
+    try {
+      await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
+    } finally {
+      await admin.end();
+    }
+  };
+  const f = await agentDomainFixture({
+    storage: {
+      platform: { kind: "postgres", connectionString: postgresUrl!, schema },
+    },
+  }).catch(async (error) => {
+    await cleanup();
+    throw error;
+  });
+  return {
+    ...f,
+    close: async () => {
+      try {
+        await f.close();
+      } finally {
+        await cleanup();
+      }
+    },
+  };
+}
+
+for (const backend of ["sqlite", "postgres"] as const) {
+  const options = { skip: backend === "postgres" && !postgresUrl };
+  test(
+    `${backend}: 普通和微信对话默认保存到未归项目，查回、修订和指定项目均沿用原身份`,
+    options,
+    async (t) => {
+      const f = await contentAgent(backend);
+      try {
+        t.mock.method(f.domains.content.studio!, "findPreparation", () => {
+          throw new Error("普通资料不应打开剧本工作室的生成记录");
+        });
+        const spaces = await f.withHuman((actor) =>
+          f.domains.work.service.ensurePersonalSpaces(actor),
+        );
+        const route = f.input(
+          spaces.dialogueId,
+          "整理测试资料",
+          "",
+          undefined,
+          { channel: "wechat" },
+        );
+        const chat = f.input(spaces.dialogueId);
+        const save = (input: typeof route, title: string, projectId?: string) =>
+          f.call<{ contentId: string; receipt: string }>(
+            contentOperation("create-document", {
+              title,
+              markdown: "测试原文",
+              ...(projectId ? { projectId } : {}),
+            }),
+            input,
+          );
+        const saved = await save(route, "微信样例");
+        assert.ok(saved.receipt);
+        const other = await save(chat, "普通对话");
+        const filed = await save(route, "明确归属", f.projectId);
+        const scoped = await save(f.route, "项目对话");
+        for (const item of [saved, other, filed]) {
+          const original = await f.call<{ value: { text: string } }>(
+            readDocument(item.contentId),
+            route,
+          );
+          assert.equal(original.value.text, "测试原文");
+        }
+        await assert.rejects(f.call(readDocument(saved.contentId), f.route));
+        const list = (projectId?: string) =>
+          f.call<{ items: { id: string }[] }>(
+            contentOperation("list", projectId ? { projectId } : {}),
+            route,
+          );
+        assert.deepEqual(
+          new Set((await list()).items.map((c) => c.id)),
+          new Set([saved.contentId, other.contentId]),
+        );
+        assert.deepEqual(
+          new Set((await list(f.projectId)).items.map((c) => c.id)),
+          new Set([filed.contentId, scoped.contentId]),
+        );
+        const found = await f.call<{ hits: { artifactId: string }[] }>(
+          { action: "search", query: "微信样例" },
+          route,
+        );
+        assert.ok(found.hits.some((h) => h.artifactId === saved.contentId));
+        await f.call(
+          {
+            action: "revise-document",
+            artifactId: saved.contentId,
+            revision: 1,
+            title: "更新",
+            markdown: "测试修订",
+          },
+          chat,
+        );
+        await assert.rejects(
+          save(route, "错误项目", "missing-id"),
+          /项目|权限/,
+        );
+        await assert.rejects(save(f.route, "越界", spaces.deskId), /范围/);
+        const rows = await f.withHuman((actor) =>
+          f.domains.work.service.listContent(actor),
+        );
+        assert.equal(rows.length, 4);
+        assert.equal(
+          rows.filter((row) => row.projectId === spaces.deskId).length,
+          2,
+        );
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
+  test(
+    `${backend}: 协作者对话遵守未归项目权限及项目白名单，拒绝写入后不转存`,
+    options,
+    async () => {
+      const f = await contentAgent(backend);
+      try {
+        const platform = f.domains.content.platform;
+        const spaces = await f.withHuman((actor) =>
+          f.domains.work.service.ensurePersonalSpaces(actor),
+        );
+        const makeRoute = async (write: boolean) => {
+          const { collaborator } = await f.withHuman((actor) =>
+            platform.createCollaborator(actor, {
+              name: write ? "测试作者" : "仅指定项目",
+              kind: "agent",
+              role: "开发",
+              projectAccess: "selected",
+              projectIds: write ? [] : [f.projectId],
+              unfiledDocAccess: write ? "write" : "none",
+              scopes: ["docs:read", "docs:write"],
+            }),
+          );
+          return {
+            id: collaborator.collaborator_id,
+            route: f.input(spaces.dialogueId, "测试", "", undefined, {
+              collaborator,
+            }),
+          };
+        };
+        const { route: writer, id: writerId } = await makeRoute(true);
+        const { route: limited } = await makeRoute(false);
+        const input = await f.call<{
+          input: { text: string };
+          project?: unknown;
+        }>({ action: "read-input" }, writer);
+        assert.equal(input.input.text, "测试");
+        assert.equal(input.project, undefined);
+        const params = { title: "测试资料", markdown: "测试原文" };
+        const args = contentOperation("create-document", params);
+        const inProject = contentOperation("create-document", {
+          ...params,
+          projectId: f.projectId,
+        });
+        await assert.rejects(f.call(args, limited), /无权|授权/);
+        await assert.rejects(f.call(inProject, writer), /无权|授权/);
+        const saved = await f.call<{ contentId: string }>(args, writer);
+        const filed = await f.call<{ contentId: string }>(inProject, limited);
+        const read = (id: string, route: typeof limited) =>
+          f.call<{ value: { text: string } }>(readDocument(id), route);
+        assert.equal(
+          (await read(saved.contentId, writer)).value.text,
+          "测试原文",
+        );
+        assert.equal(
+          (await read(filed.contentId, limited)).value.text,
+          "测试原文",
+        );
+        await assert.rejects(read(saved.contentId, limited));
+        await assert.rejects(read(filed.contentId, writer));
+        const search = (route: typeof limited, projectId?: string) =>
+          f.call<{ hits: { artifactId: string }[] }>(
+            contentOperation("search", {
+              query: "测试原文",
+              ...(projectId ? { projectId } : {}),
+            }),
+            route,
+          );
+        assert.deepEqual(
+          (await search(writer)).hits.map((h) => h.artifactId),
+          [saved.contentId],
+        );
+        assert.deepEqual(
+          (await search(limited, f.projectId)).hits.map((h) => h.artifactId),
+          [filed.contentId],
+        );
+        await assert.rejects(search(writer, f.projectId));
+        await assert.rejects(search(limited));
+        const list = await f.call<{ items: { id: string }[] }>(
+          { action: "list" },
+          writer,
+        );
+        assert.deepEqual(
+          list.items.map((row) => row.id),
+          [saved.contentId],
+        );
+        await assert.rejects(f.call({ action: "list" }, limited), /无权|授权/);
+        await f.withHuman((actor) =>
+          platform.updateCollaborator(actor, writerId, {
+            unfiledDocAccess: "none",
+          }),
+        );
+        await assert.rejects(read(saved.contentId, writer));
+        await assert.rejects(search(writer));
+        await assert.rejects(f.call(args, writer));
+        const rows = await f.withHuman((actor) =>
+          f.domains.work.service.listContent(actor),
+        );
+        assert.equal(rows.length, 2);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+}
+
 test("Agent 正式工具不能在沟通或事项空间落原件，不留下私库孤儿", async () => {
   const f = await agentDomainFixture();
   try {
@@ -406,14 +657,14 @@ test("Agent 正式工具不能在沟通或事项空间落原件，不留下私�
       const route = f.input(projectId);
       await assert.rejects(
         f.call(
-          {
-            action: "create-document",
+          contentOperation("create-document", {
+            projectId,
             title: "禁止 Agent 原件",
             markdown: "原文",
-          },
+          }),
           route,
         ),
-        /内容只能/,
+        /内容只能|有效且可访问的项目/,
       );
       await assert.rejects(
         f.call(

@@ -957,25 +957,28 @@ test("1-2. 对话侧栏默认折叠零请求、健康空闲零轮询，展开按
     page.locator('[data-channel-composer-hint="telegram"]'),
   ).toHaveCount(0);
 
-  // Regression guard: Inbox `.task-view-tabs button` glyphs stay pixel-centered without base button padding leakage
+  // Inbox now uses text segments. Guard the label center and the compact
+  // horizontal inset against leakage from the base button styles.
   await nav.locator('[data-sidebar-key="morphz.inbox@1.0.0"]').click();
-  const taskViewTabs = page.locator(".task-view-tabs");
+  const taskViewTabs = page.getByRole("group", { name: "事项负责人", exact: true });
   await expect(taskViewTabs).toBeVisible();
   const taskTabButtons = taskViewTabs.locator("button");
-  expect(await taskTabButtons.count()).toBeGreaterThanOrEqual(2);
+  await expect(taskTabButtons).toHaveText(["全部", "我的", "智能体", "未指派"]);
   for (const tabBtn of await taskTabButtons.all()) {
     const geom = await tabBtn.evaluate((btn) => {
-      const svg = btn.querySelector("svg")!;
+      const label = document.createRange();
+      label.selectNodeContents(btn);
       const b = btn.getBoundingClientRect();
-      const s = svg.getBoundingClientRect();
+      const s = label.getBoundingClientRect();
       return {
-        bw: b.width,
+        horizontalInset: (b.width - s.width) / 2,
         bh: b.height,
         dx: Math.abs(s.left + s.width / 2 - (b.left + b.width / 2)),
         dy: Math.abs(s.top + s.height / 2 - (b.top + b.height / 2)),
       };
     });
-    expect(geom.bw).toBeLessThanOrEqual(29);
+    expect(geom.horizontalInset).toBeGreaterThanOrEqual(8);
+    expect(geom.horizontalInset).toBeLessThanOrEqual(11.5);
     expect(geom.bh).toBeLessThanOrEqual(29);
     expect(geom.dx).toBeLessThanOrEqual(1);
     expect(geom.dy).toBeLessThanOrEqual(1);
@@ -1110,10 +1113,35 @@ test("3-6. 人工接管切换、消息来源与 quarantined 一键重推、零�
   const failedBadge = page.locator('[data-delivery-id="deliv_q_1"]');
   await expect(failedBadge).toContainText("未能同步到微信");
   await expect(failedBadge).toContainText("请先在微信发一条消息，恢复同步后再试");
+  await page.screenshot({path: test.info().outputPath("wechat-retry.png"), animations:"disabled"});
 
   await failedBadge.getByRole("button", { name: "重试同步", exact: true }).click();
   await expect.poll(() => mock.state.retryDeliveryCalls.length).toBe(1);
   await expect(failedBadge).toContainText("正在同步到微信…");
+
+  for (const [errorClass, description] of [
+    ["wechat-outcome-unknown:timeout", "微信发送结果未知"],
+    ["send-rejected:ilink=-2:part=2/2", "微信已确认前 1 段，第 2 段未能发送"],
+  ] as const) {
+    await mock.emitChannelEvent({
+      type: "delivery_receipt", accountId: "acc_wx_1", deliveryId: "deliv_q_1",
+      runtimeInputId: "in_wx_1", runtimeEventSeq: null, state: "quarantined", errorClass,
+    });
+    await expect(failedBadge).toContainText(description);
+    await expect(failedBadge.getByRole("button")).toHaveCount(0);
+    const state = errorClass.startsWith("send-rejected") ? "partial" : "unknown";
+    const originalSize = page.viewportSize()!;
+    for (const size of [originalSize, { width: 390, height: 844 }]) {
+      await page.setViewportSize(size);
+      await expect(failedBadge).toBeVisible();
+      expect(await failedBadge.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.left >= 0 && rect.right <= window.innerWidth && el.scrollWidth <= el.clientWidth;
+      })).toBe(true);
+      await page.screenshot({path: test.info().outputPath(`wechat-${state}-${size.width}.png`), animations:"disabled"});
+    }
+    await page.setViewportSize(originalSize);
+  }
 
   await mock.emitChannelEvent({
     type: "delivery_receipt",

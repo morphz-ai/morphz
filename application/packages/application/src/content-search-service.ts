@@ -40,6 +40,9 @@ type SearchDomain = {
   work: PlatformWorkService;
   objectsInstanceId: string;
   provider: () => ApplicationProviderRoute;
+  // Host-resolved metadata only. A document grant does not grant access to
+  // the owner's personal apps, project instructions or membership list.
+  collaboratorCatalog?: { projectId: string; title: string };
   reader?: ReaderSearchProvider;
   readerInstanceId?: string;
 };
@@ -83,12 +86,17 @@ export async function searchContent(
   raw: unknown,
 ): Promise<SearchResult> {
   const request = searchSchema.parse(raw);
-  const owner = await domain.platform.authorizePersonalApplicationAtRoute(
-    actor,
-    domain.objectsInstanceId,
-    "morphz.objects",
-    domain.provider(),
-  );
+  const catalog = domain.collaboratorCatalog;
+  if (catalog && catalog.projectId !== request.projectId)
+    throw new DomainError("forbidden", "只能在授权资料范围内搜索。");
+  const authorize = () => catalog
+    ? domain.platform.authorizeApplicationProject(
+        actor, domain.objectsInstanceId, "morphz.objects", catalog.projectId, domain.provider(),
+      )
+    : domain.platform.authorizePersonalApplicationAtRoute(
+        actor, domain.objectsInstanceId, "morphz.objects", domain.provider(),
+      );
+  const owner = await authorize();
   // This also validates an explicitly requested project, even when the app
   // or type filter means there can be no Objects body result.
   const titles = await domain.work.searchContentTitles(actor, {
@@ -283,12 +291,7 @@ export async function searchContent(
   }
   // The route may have moved while the two independent stores were queried.
   // An exact open rechecks the app version again before attaching a quote.
-  await domain.platform.authorizePersonalApplicationAtRoute(
-    actor,
-    domain.objectsInstanceId,
-    "morphz.objects",
-    domain.provider(),
-  );
+  await authorize();
   if (request.sort)
     selectedBodies.sort((a, b) => {
       const sort = request.sort!;
@@ -309,7 +312,7 @@ export async function searchContent(
     if (!projectTitles.has(row.projectId)) {
       projectTitles.set(
         row.projectId,
-        (await domain.platform.getProject(actor, row.projectId)).title,
+        catalog?.title ?? (await domain.platform.getProject(actor, row.projectId)).title,
       );
     }
   }

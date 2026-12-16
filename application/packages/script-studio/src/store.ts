@@ -2054,6 +2054,19 @@ export class ScriptStudioStore {
     );
   }
 
+  /** Host policy only. An ordinary conversation can acquire a workflow lock
+   * mid-turn. Check its durable binding without opening an app or an original. */
+  async hasPreparedInput(tenantId: string, inputId: string): Promise<boolean> {
+    return this.transaction(
+      async (q) =>
+        (await q.all(
+          "SELECT 1 AS bound FROM script_preparations WHERE tenant_id=? AND input_id=? LIMIT 1",
+          [tenantId, inputId],
+        )).length > 0,
+      true,
+    );
+  }
+
   async findPreparation(request: {
     credential: string;
     projectId: string;

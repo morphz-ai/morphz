@@ -76,7 +76,6 @@ import { AddExecutionNodeDialog } from "./AddExecutionNodeDialog.js";
 import { ComposerContextCapacity } from "./ComposerContextCapacity.js";
 import { ConnectionDetails } from "./ConnectionDetails.js";
 import { SettingsDialog, type SettingsSection } from "./SettingsDialog.js";
-import { CHANNEL_UI_META } from "./channels/ChannelBrandIcon.js";
 import { ChannelOnboardingDialog } from "./channels/ChannelOnboardingDialog.js";
 import { DialogueChannelList } from "./channels/DialogueChannelList.js";
 import { DialogueChannelSwitcher } from "./channels/DialogueChannelSwitcher.js";
@@ -7296,12 +7295,7 @@ function WorkspaceApp({
                         : undefined
                     }
                     retryingDeliveryIds={retryingDeliveryIds}
-                    activeChannelName={
-                      dialogueCanvas &&
-                      activeChannelAccount
-                        ? CHANNEL_UI_META[activeChannelAccount.channel].name
-                        : undefined
-                    }
+                    activeChannelKind={dialogueCanvas ? activeChannelAccount?.channel : undefined}
                     onPickStarterPrompt={
                       projectStatus(project) === "active" &&
                       !selectedConversation?.archivedAt

@@ -62,7 +62,11 @@ import {
   type ReplyReceipt,
 } from "./conversation-read.js";
 import type { LiveMessage } from "../../../packages/core/src/live-conversation.js";
-import type { ChannelDeliveryView } from "../../../packages/core/src/channels.js";
+import {
+  wechatDeliveryUncertainty,
+  type ChannelDeliveryView,
+  type ChannelKind,
+} from "../../../packages/core/src/channels.js";
 import {
   CHANNEL_UI_META,
   ChannelBrandIcon,
@@ -196,7 +200,7 @@ export function Conversation({
   channelDeliveries,
   onRetryChannelDelivery,
   retryingDeliveryIds,
-  activeChannelName,
+  activeChannelKind,
   observationMode = false,
   observationPartnerName,
   observationPartnerKind,
@@ -215,7 +219,7 @@ export function Conversation({
   channelDeliveries?: ReadonlyMap<string, ChannelDeliveryView>;
   onRetryChannelDelivery?: (deliveryId: string) => void | Promise<void>;
   retryingDeliveryIds?: ReadonlySet<string>;
-  activeChannelName?: string;
+  activeChannelKind?: ChannelKind;
   searchProjectId?: string;
   notice?: ReactNode;
   onOpenQuote?: (quote: TextQuote) => void;
@@ -1898,7 +1902,9 @@ export function Conversation({
                           if (!matched || matched.state === "delivered") {
                             return null;
                           }
-                          const channelLabel = activeChannelName || "通道";
+                          const channelLabel = activeChannelKind
+                            ? CHANNEL_UI_META[activeChannelKind].name
+                            : "通道";
                           if (
                             matched.state === "pending" ||
                             matched.state === "streaming"
@@ -1912,6 +1918,9 @@ export function Conversation({
                               </span>
                             );
                           }
+                          const uncertainty = activeChannelKind === "wechat"
+                            ? wechatDeliveryUncertainty(matched)
+                            : null;
                           const retrying = Boolean(
                             retryingDeliveryIds?.has(matched.deliveryId),
                           );
@@ -1921,10 +1930,9 @@ export function Conversation({
                               data-delivery-id={matched.deliveryId}
                             >
                               <span>
-                                未能同步到{channelLabel} ·{" "}
-                                {deliveryErrorExplanation(matched.errorClass)}
+                                {uncertainty ?? `未能同步到${channelLabel} · ${deliveryErrorExplanation(matched.errorClass)}`}
                               </span>
-                              {onRetryChannelDelivery && (
+                              {!uncertainty && onRetryChannelDelivery && (
                                 <Button
                                   type="button"
                                   variant="link"
