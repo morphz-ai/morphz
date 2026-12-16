@@ -607,6 +607,13 @@ export const operationSchema = z.discriminatedUnion("type", [
     .strict(),
   z
     .object({
+      type: z.literal("uninstall-application"),
+      applicationId: z.string(),
+      applicationVersion: z.string(),
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal("launch-application"),
       workspaceId: id,
       applicationId: z.string(),

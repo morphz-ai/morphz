@@ -1043,6 +1043,12 @@ export class PlatformClient {
     return id.parse(await this.call("apps.install", { commandId, manifest }));
   }
 
+  async uninstallUiPackage(commandId: string, appId: string, version: string) {
+    return id.parse(
+      await this.call("apps.uninstall", { commandId, appId, version }),
+    );
+  }
+
   async appViews(signal?: AbortSignal) {
     const prefilled = this.startupPrefill?.appViews;
     if (prefilled) {

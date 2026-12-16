@@ -1790,9 +1790,80 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
     return { ...connectionDto(row), hostBindingId: row.host_binding_id };
   }
 
+  /** Uninstall a registered cognitive application version for the current Human.
+   * Immutable versions, grants, connections and admitted command receipts are
+   * preserved for audit integrity; active grants, open views and orphaned active
+   * connections are disabled/closed and the registration is removed. */
+  async function uninstallOwnRegistration(request: {
+    appId: string;
+    version: string;
+    expectedDefinitionHash: string;
+    now: string;
+  }): Promise<{
+    uninstalled: true;
+    appId: string;
+    version: string;
+    definitionHash: string;
+  }> {
+    app(request.appId);
+    versionId(request.version);
+    time(request.now);
+    if (!/^[a-f0-9]{64}$/.test(request.expectedDefinitionHash))
+      fail("invalid", "应用定义校验值无效。");
+    await advisory("grant", [principalId, request.appId, request.version]);
+    const own = (
+      await q.all<{ definition_hash: string }>(
+        `SELECT definition_hash FROM cognitive_app_registrations WHERE tenant_id=? AND principal_id=? AND app_id=? AND version=? AND definition_hash=?${exclusive}`,
+        [
+          tenantId,
+          principalId,
+          request.appId,
+          request.version,
+          request.expectedDefinitionHash,
+        ],
+      )
+    )[0];
+    if (!own) fail("not_found", "本人尚未安装或登记此精确应用版本。");
+    await q.change(
+      "UPDATE cognitive_app_grants SET state='disabled',revision=revision+1,updated_at=? WHERE tenant_id=? AND principal_id=? AND app_id=? AND version=? AND state='active'",
+      [request.now, tenantId, principalId, request.appId, request.version],
+    );
+    await q.change(
+      "UPDATE app_view_instances SET status='closed',revision=revision+1,updated_at=? WHERE tenant_id=? AND owner_principal_id=? AND status='open' AND app_id=? AND package_version=?",
+      [request.now, tenantId, principalId, request.appId, request.version],
+    );
+    await q.change(
+      "DELETE FROM cognitive_app_registrations WHERE tenant_id=? AND principal_id=? AND app_id=? AND version=? AND definition_hash=?",
+      [
+        tenantId,
+        principalId,
+        request.appId,
+        request.version,
+        request.expectedDefinitionHash,
+      ],
+    );
+    const remaining = await q.all(
+      "SELECT 1 AS present FROM cognitive_app_registrations WHERE tenant_id=? AND principal_id=? AND app_id=? LIMIT 1",
+      [tenantId, principalId, request.appId],
+    );
+    if (!remaining.length) {
+      await q.change(
+        "UPDATE cognitive_app_connections SET state='disabled',revision=revision+1,updated_at=? WHERE tenant_id=? AND owner_principal_id=? AND app_id=? AND state='active'",
+        [request.now, tenantId, principalId, request.appId],
+      );
+    }
+    return {
+      uninstalled: true,
+      appId: request.appId,
+      version: request.version,
+      definitionHash: request.expectedDefinitionHash,
+    };
+  }
+
   return {
     installVersion,
     registerInstalled,
+    uninstallOwnRegistration,
     readRegisteredDefinition,
     changeOwnGrant,
     ensureAuthority,

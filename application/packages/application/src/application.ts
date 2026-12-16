@@ -4578,6 +4578,28 @@ export class ApplicationSession {
         domain.service.install(actor, request.commandId, request.manifest),
     );
   }
+  uninstallUiPackage(raw: unknown) {
+    const request = z
+      .object({
+        commandId: identifier,
+        appId: z.string().regex(/^[a-z][a-z0-9.-]{2,80}$/),
+        version: z.string().max(100).regex(/^\d+\.\d+\.\d+$/),
+      })
+      .strict()
+      .parse(raw);
+    const domain = this.uiPackages();
+    return domain.authority.withSession(
+      this.access,
+      () => this.active(),
+      (actor) =>
+        domain.service.uninstall(
+          actor,
+          request.commandId,
+          request.appId,
+          request.version,
+        ),
+    );
+  }
   applicationView(raw: unknown) {
     const value = z
       .string()
@@ -6633,6 +6655,8 @@ export function invokeApplication(
       return session.listUiPackages();
     case "apps.install":
       return session.installUiPackage(params);
+    case "apps.uninstall":
+      return session.uninstallUiPackage(params);
     case "app-views.list":
       return session.listPlatformAppViews();
     case "app-views.launch":

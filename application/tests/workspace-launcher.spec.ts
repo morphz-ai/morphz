@@ -53,6 +53,7 @@ const seed = async (
   source: PlatformClient,
   projectId: string,
   title: string,
+  sourceAppId?: string,
 ) => {
   const created = await source.createDocument({
     commandId: randomUUID(),
@@ -60,11 +61,12 @@ const seed = async (
     projectId,
     title,
     markdown: title + "的原始正文",
+    ...(sourceAppId ? { sourceAppId } : {}),
   });
   return (created as { contentId: string }).contentId;
 };
 const read = async (page: Page, title: string) => {
-  await nav(page, "内容库");
+  await nav(page, "资料");
   await page.getByLabel("内容范围", { exact: true }).selectOption("all");
   await page.getByLabel("搜索内容", { exact: true }).fill(title);
   await page.getByLabel("打开内容：" + title, { exact: true }).click();
@@ -80,26 +82,35 @@ const setup = async (page: Page) => {
   return { source, desk, prefix: "TEST 继续工作 " + randomUUID().slice(0, 8) };
 };
 
-test("启动台明确区分继续工作和应用；没有访问记录不拿新建内容凑数", async ({
+test("应用管理不再展示继续工作；项目概览没有访问记录不拿新建内容凑数", async ({
   page,
 }) => {
   const { source, desk, prefix } = await setup(page);
-  for (let i = 0; i < 5; i++) await seed(source, desk.id, prefix + i);
+  const projectTitle = prefix + "项目";
+  const projectId = await source.createProject(
+    projectTitle,
+    randomUUID(),
+    randomUUID(),
+  );
+  await seed(source, desk.id, prefix + "desk");
+  await seed(source, projectId, prefix + "proj");
   await page.reload();
   await home(page);
-  const recent = page.getByRole("region", { name: "继续工作", exact: true });
-  await expect(recent.getByRole("heading", { name: "继续工作" })).toBeVisible();
-  await expect(recent).toContainText("最近打开的内容");
-  await expect(recent).toContainText("暂无最近打开的内容");
-  await expect(recent.getByRole("button")).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "继续工作", exact: true }),
+  ).toHaveCount(0);
   const apps = page.getByRole("region", { name: "应用", exact: true });
   await expect(
-    apps.getByRole("heading", { name: "应用", exact: true }),
+    apps.getByRole("heading", { name: "已安装", exact: true }),
   ).toBeVisible();
   await expect(
     apps.getByRole("button", { name: "浏览器 1.0.0" }),
   ).toBeVisible();
-  await expect(recent.getByRole("list", { name: "应用列表" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: projectTitle, exact: true }).click();
+  await expect(
+    page.getByRole("list", { name: "最近打开的内容", exact: true }),
+  ).toHaveCount(0);
 });
 
 test("本空间内容固定进入列表，继续工作和应用标签保留明确阅读与草稿", async ({
@@ -255,27 +266,36 @@ test("内容入口失败保留原位置，迟到回执不抢回后来选择的�
 test("真实打开顺序、重复访问、刷新与键盘继续；正文草稿和会话不改变", async ({
   page,
 }) => {
-  const { source, desk, prefix } = await setup(page);
+  const { source, prefix } = await setup(page);
+  const projectTitle = prefix + "最近项目";
+  const projectId = await source.createProject(
+    projectTitle,
+    randomUUID(),
+    randomUUID(),
+  );
   const a = prefix + "旧报告",
     b = prefix + "阅读笔记";
-  await seed(source, desk.id, a);
-  await seed(source, desk.id, b);
-  await seed(source, desk.id, prefix + "新建但没看过");
+  await seed(source, projectId, a);
+  await seed(source, projectId, b);
+  await seed(source, projectId, prefix + "新建但没看过");
   await page.reload();
   const before = await snapshot(page, source);
   await read(page, a);
   await read(page, b);
   const input = await openInput(page);
   await input.fill("TEST 阅读笔记未发送的想法");
-  await home(page);
+  const openHub = async () => {
+    await page
+      .getByRole("navigation", { name: "主导航" })
+      .getByRole("button", { name: projectTitle, exact: true })
+      .click();
+    const back = page
+      .getByRole("banner")
+      .getByRole("button", { name: projectTitle, exact: true });
+    if (await back.isVisible()) await back.click();
+  };
+  await openHub();
   await expect(titles(page)).toHaveText([b, a]);
-  await expect(page.locator(".workspace-recent-meta").first()).toContainText(
-    "文档",
-  );
-  await expect(page.locator(".workspace-recent time").first()).toHaveAttribute(
-    "datetime",
-    /T/,
-  );
   await page.reload();
   await expect(titles(page)).toHaveText([b, a]);
   const openA = page.getByRole("button", {
@@ -285,12 +305,10 @@ test("真实打开顺序、重复访问、刷新与键盘继续；正文草稿�
   await openA.focus();
   await page.keyboard.press("Enter");
   await expect(page.locator(".object-paper > h1")).toHaveText(a);
-  await home(page);
+  await openHub();
   await expect(titles(page)).toHaveText([a, b]);
-  // The workspace now retains A in its content application. Reading B in the
-  // global catalog and returning through that application must not promote A.
   await read(page, b);
-  await home(page);
+  await openHub();
   await expect(titles(page)).toHaveText([b, a]);
   await page
     .getByRole("button", { name: "继续打开：" + b, exact: true })
@@ -300,7 +318,7 @@ test("真实打开顺序、重复访问、刷新与键盘继续；正文草稿�
   expect(await snapshot(page, source)).toEqual(before);
 });
 
-test("工作台汇总最近内容、项目只看本项目；后台更新不会伪装成打开", async ({
+test("项目概览只看本项目；后台更新不会伪装成打开", async ({
   page,
 }) => {
   const { source, desk, prefix } = await setup(page);
@@ -309,18 +327,23 @@ test("工作台汇总最近内容、项目只看本项目；后台更新不会�
     randomUUID(),
     randomUUID(),
   );
-  const a = prefix + "工作台报告",
-    b = prefix + "工作台笔记",
-    c = prefix + "项目报告";
-  const id = await seed(source, desk.id, a);
-  await seed(source, desk.id, b);
-  await seed(source, projectId, c);
+  const otherId = await source.createProject(
+    prefix + "另一项目",
+    randomUUID(),
+    randomUUID(),
+  );
+  const a = prefix + "项目报告",
+    b = prefix + "项目笔记",
+    c = prefix + "其他内容";
+  const id = await seed(source, projectId, a);
+  await seed(source, projectId, b);
+  await seed(source, otherId, c);
   await page.reload();
   await read(page, a);
   await read(page, b);
   await read(page, c);
-  await home(page);
-  await expect(titles(page)).toHaveText([c, b, a]);
+  await page.getByRole("button", { name: prefix + "项目", exact: true }).click();
+  await expect(titles(page)).toHaveText([b, a]);
   await source.reviseDocument({
     commandId: randomUUID(),
     contentId: id,
@@ -329,27 +352,42 @@ test("工作台汇总最近内容、项目只看本项目；后台更新不会�
     markdown: "后台更新正文",
   });
   await page.reload();
-  await expect(titles(page)).toHaveText([c, b, a + "（更新）"]);
+  await expect(titles(page)).toHaveText([b, a + "（更新）"]);
   await page
-    .getByRole("button", { name: prefix + "项目", exact: true })
+    .getByRole("button", { name: prefix + "另一项目", exact: true })
     .click();
   await expect(titles(page)).toHaveText([c]);
-  await home(page);
-  await expect(titles(page)).toHaveText([c, b, a + "（更新）"]);
+  expect(desk.id).toBeTruthy();
 });
 
 test("打开失败不更改最近顺序，重试成功才前移；迟到打开不抢回导航", async ({
   page,
 }) => {
-  const { source, desk, prefix } = await setup(page);
+  const { source, prefix } = await setup(page);
+  const projectTitle = prefix + "失败恢复项目";
+  const projectId = await source.createProject(
+    projectTitle,
+    randomUUID(),
+    randomUUID(),
+  );
   const a = prefix + "A",
     b = prefix + "B";
-  const id = await seed(source, desk.id, a);
-  await seed(source, desk.id, b);
+  const id = await seed(source, projectId, a);
+  await seed(source, projectId, b);
   await page.reload();
   await read(page, a);
   await read(page, b);
-  await home(page);
+  const openHub = async () => {
+    await page
+      .getByRole("navigation", { name: "主导航" })
+      .getByRole("button", { name: projectTitle, exact: true })
+      .click();
+    const back = page
+      .getByRole("banner")
+      .getByRole("button", { name: projectTitle, exact: true });
+    if (await back.isVisible()) await back.click();
+  };
+  await openHub();
   let fail = true;
   let release!: () => void;
   let hold = false;
@@ -396,48 +434,34 @@ test("打开失败不更改最近顺序，重试成功才前移；迟到打开�
   await expect(
     page.getByRole("heading", { name: "项目", exact: true }),
   ).toBeVisible();
-  await home(page);
+  await openHub();
   await expect(titles(page)).toHaveText([b, a]);
   hold = false;
   await page
     .getByRole("button", { name: "继续打开：" + a, exact: true })
     .click();
   await expect(page.locator(".object-paper > h1")).toHaveText(a);
-  await home(page);
+  await openHub();
   await expect(titles(page)).toHaveText([a, b]);
 });
 
-test("长标题、亮暗与窄窗下分区和内容入口清楚可达", async ({ page }) => {
-  const { source, desk, prefix } = await setup(page);
-  const title = prefix + "用于验证长标题的阅读笔记".repeat(5);
-  await seed(source, desk.id, title);
-  await page.reload();
-  await read(page, title);
+test("亮暗与窄窗下应用管理分区清楚可达且无横向溢出", async ({ page }) => {
+  await setup(page);
   await home(page);
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
     for (const width of [1440, 760, 390]) {
       await page.setViewportSize({ width, height: 960 });
-      const recent = page.getByRole("region", {
-        name: "继续工作",
-        exact: true,
-      });
-      await expect(recent).toBeVisible();
-      await expect(recent.getByRole("button")).toBeVisible();
-      const section = await recent.boundingBox();
-      const apps = await page
-        .getByRole("region", { name: "应用", exact: true })
-        .boundingBox();
-      expect(apps!.y).toBeGreaterThan(section!.y + section!.height);
+      await expect(
+        page.getByRole("region", { name: "继续工作", exact: true }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("region", { name: "应用", exact: true }),
+      ).toBeVisible();
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= innerWidth,
         ),
-      ).toBe(true);
-      expect(
-        await recent
-          .getByRole("button")
-          .evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
       ).toBe(true);
       await page.screenshot({
         path: `test-results/workspace-launcher-${colorScheme}-${width}.png`,
@@ -455,9 +479,9 @@ test("查找应用和清除筛选保持启动台的原有应用和顺序", async
     .getByRole("listitem");
   await expect(apps.first()).toBeVisible();
   const before = await apps.allTextContents();
-  await search.fill("剧本工作室");
+  await search.fill("活动监视器");
   await expect(apps).toHaveCount(1);
-  await expect(apps).toContainText("剧本工作室");
+  await expect(apps).toContainText("活动监视器");
   await search.fill("TEST-No-Such-Application");
   await expect(page.getByText("未找到匹配的应用")).toBeVisible();
   await search.press("Escape");
@@ -468,11 +492,24 @@ test("查找应用和清除筛选保持启动台的原有应用和顺序", async
 test("写作目录按标题跨页查找，保留项目边界和当前文稿", async ({ page }) => {
   const { source, desk, prefix } = await setup(page);
   const first = prefix + " 拂晓";
-  await seed(source, desk.id, first);
-  for (let i = 0; i < 20; i++) await seed(source, desk.id, prefix + " 稿 " + i);
+  await seed(source, desk.id, first, "morphz.writing");
+  for (let i = 0; i < 20; i++)
+    await seed(source, desk.id, prefix + " 稿 " + i, "morphz.writing");
   const other = randomUUID();
   await source.createProject(prefix + " 其他项目", randomUUID(), other);
   await seed(source, other, first + " 其他项目");
+  await page
+    .getByRole("button", { name: "用户菜单", exact: true })
+    .filter({ visible: true })
+    .click();
+  await page
+    .getByRole("group", { name: "用户菜单", exact: true })
+    .getByRole("button", { name: "设置", exact: true })
+    .click();
+  const labSettings = page.getByRole("dialog", { name: "设置", exact: true });
+  await labSettings.getByRole("button", { name: "实验室", exact: true }).click();
+  await labSettings.getByRole("switch", { name: "显示实验性应用" }).click();
+  await labSettings.getByRole("button", { name: "关闭设置" }).click();
   await home(page);
   await page
     .locator(".application-grid")
@@ -481,19 +518,30 @@ test("写作目录按标题跨页查找，保留项目边界和当前文稿", as
     .click();
   const title = page.getByLabel("文稿标题", { exact: true });
   await title.fill(prefix + " 正在写");
-  await page.locator("#documents").click();
-  const rows = page.locator("#library-items .library-item");
+  await page
+    .locator(".topbar .writing-topbar-tools")
+    .getByRole("button", { name: "文稿", exact: true })
+    .click();
+  const libraryDialog = page.getByRole("dialog", { name: "文稿", exact: true });
+  await expect(libraryDialog).toBeVisible();
+  const rows = libraryDialog.locator(".writing-library-list li");
   await expect(rows).toHaveCount(20);
   await expect(rows.filter({ hasText: first })).toHaveCount(0);
-  const search = page.getByLabel("查找文稿");
+  const search = libraryDialog.getByLabel("查找文稿", { exact: true });
   await search.fill(first);
   await expect(rows).toHaveCount(1);
-  await expect(rows.locator(".name")).toHaveText(first);
-  await expect(page.locator("#more-documents")).toBeHidden();
-  await search.press("Escape");
+  await expect(
+    rows.locator(".writing-library-item-title"),
+  ).toHaveText(first);
+  await expect(
+    libraryDialog.getByRole("button", { name: "继续加载", exact: true }),
+  ).toHaveCount(0);
+  await libraryDialog.getByRole("button", { name: "清除文稿搜索", exact: true }).click();
   await expect(search).toHaveValue("");
   await expect(rows).toHaveCount(20);
-  await search.press("Escape");
-  await expect(page.locator("#library")).toBeHidden();
+  await libraryDialog
+    .getByRole("button", { name: "关闭文稿目录", exact: true })
+    .click();
+  await expect(libraryDialog).toHaveCount(0);
   await expect(title).toHaveValue(prefix + " 正在写");
 });

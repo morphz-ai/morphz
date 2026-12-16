@@ -29,6 +29,7 @@ export class UnsentOperationError extends Error {}
 export function operationMayCommitBeforeError(operation: Operation): boolean {
   return (
     operation.type === "install-application" ||
+    operation.type === "uninstall-application" ||
     operation.type === "launch-application" ||
     operation.type === "set-application-state" ||
     operation.type === "close-application" ||

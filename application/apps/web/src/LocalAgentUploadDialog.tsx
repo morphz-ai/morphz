@@ -325,7 +325,7 @@ export function LocalAgentUploadDialog({
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground">文档资料与工作台</span>
+                      <span className="text-muted-foreground">文档资料与应用</span>
                       <span className="font-mono font-medium text-foreground">
                         {formatBytes(preflight.breakdown.documentsAndWorkspaceBytes)}
                       </span>

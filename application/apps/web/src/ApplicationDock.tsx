@@ -735,7 +735,7 @@ export function ApplicationDock({
                   onManage();
                 }}
               >
-                在工作台管理应用
+                管理应用
               </Button>
             </>
           )}

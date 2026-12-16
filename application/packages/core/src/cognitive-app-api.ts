@@ -152,6 +152,14 @@ const schemas = {
     .strict(),
   commandStatus: commandTarget,
   recover: commandTarget,
+  uninstall: z
+    .object({
+      commandId: id,
+      appId,
+      version,
+      expectedDefinitionHash: hash,
+    })
+    .strict(),
 };
 export type CognitiveAppInstallRequest =
   | {
@@ -317,6 +325,9 @@ const listShape = z
 const installedShape = z
   .object({ appId, version, definitionHash: hash })
   .strict();
+const uninstalledShape = z
+  .object({ uninstalled: z.literal(true), appId, version, definitionHash: hash })
+  .strict();
 const descriptionShape = z
   .object({
     definition: z.unknown(),
@@ -338,6 +349,7 @@ export type CognitiveAppGrantDto = z.infer<typeof grantShape>;
 export type CognitiveAppConnectionDto = z.infer<typeof connectionShape>;
 export type CognitiveAppCatalogDto = z.infer<typeof listShape>;
 export type CognitiveAppInstalledDto = z.infer<typeof installedShape>;
+export type CognitiveAppUninstalledDto = z.infer<typeof uninstalledShape>;
 export type CognitiveAppDescriptionDto = {
   definition: CognitiveAppDefinition;
   definitionHash: string;
@@ -359,6 +371,7 @@ export type CognitiveAppResponseMap = {
   readObject: DomainObjectReadResponse;
   commandStatus: BrowserCommandFacts;
   recover: BrowserCommandResult;
+  uninstall: CognitiveAppUninstalledDto;
 };
 const summary = resource
   .extend({
@@ -486,6 +499,10 @@ export const parseCognitiveAppInstalled = (
   input: unknown,
 ): CognitiveAppInstalledDto =>
   installedShape.parse(JSON.parse(JSON.stringify(parseWireJson(input))));
+export const parseCognitiveAppUninstalled = (
+  input: unknown,
+): CognitiveAppUninstalledDto =>
+  uninstalledShape.parse(JSON.parse(JSON.stringify(parseWireJson(input))));
 export const parseCognitiveAppGrant = (input: unknown): CognitiveAppGrantDto =>
   grantShape.parse(JSON.parse(JSON.stringify(parseWireJson(input))));
 export const parseCognitiveAppConnection = (

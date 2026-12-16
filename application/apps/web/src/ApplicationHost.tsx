@@ -10,12 +10,12 @@ import {
 import { createPortal } from "react-dom";
 import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
 import {
-  Film,
   MoreHorizontal,
   PanelLeft,
   PanelLeftClose,
   Pin,
   PinOff,
+  Trash2,
   Upload,
 } from "lucide-react";
 import {
@@ -32,16 +32,13 @@ import {
   operationSchema,
   spaceKind,
 } from "../../../packages/core/src/model.js";
-import { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
 import { NavigationIcon } from "./NavigationIcon.js";
 import {
   catalogContentEntries,
-  listingKind,
   type CatalogContentEntry,
 } from "./catalog-content-entries.js";
 import {
   recentContent,
-  contentVisitTime,
   type ContentVisit,
 } from "./recent-content.js";
 import type { WorkspaceClient } from "./client.js";
@@ -72,6 +69,7 @@ import {
   type CoreSurfaceView,
 } from "./core-surface-applications.js";
 import { isExperimentalPresentationEntry } from "./experimental-applications.js";
+import { isUninstallableApplication } from "./application-management-model.js";
 import {
   catalogWithCoreSurfaceEntries,
   isSidebarPinnableEntry,
@@ -128,7 +126,7 @@ export function ApplicationHost({
   manageTrigger,
   onManageTriggered,
   renderBuiltin,
-  onOpenRecent,
+  onOpenRecent: _onOpenRecent,
   onReturnDialogue,
   applicationDirectory,
   cognitiveChoiceScopeKey,
@@ -146,6 +144,9 @@ export function ApplicationHost({
   renderProjectHub,
   activeAppTitleClickable = false,
   onActiveAppTitleClick,
+  reinstallableApplications = [],
+  onUninstallApplication,
+  onReinstallApplication,
 }: {
   client: WorkspaceClient;
   workspaceId: string;
@@ -191,6 +192,9 @@ export function ApplicationHost({
   }) => ReactNode;
   activeAppTitleClickable?: boolean;
   onActiveAppTitleClick?: (appId: string) => void;
+  reinstallableApplications?: readonly ApplicationPresentationEntry[];
+  onUninstallApplication?(entry: ApplicationPresentationEntry): Promise<void>;
+  onReinstallApplication?(entry: ApplicationPresentationEntry): void;
 }) {
   const state = client.boot!.workspace;
   const space = state.projects.find((p) => p.id === workspaceId)!;
@@ -231,25 +235,30 @@ export function ApplicationHost({
       entry.kind === "cognitive" ? [entry.metadata] : [],
     );
   const [busy, setBusy] = useState(false),
-    [installing, setInstalling] = useState<ApplicationManifest | null>(null);
+    [installing, setInstalling] = useState<ApplicationManifest | null>(null),
+    [uninstalling, setUninstalling] =
+      useState<ApplicationPresentationEntry | null>(null),
+    [uninstallBusy, setUninstallBusy] = useState(false),
+    [uninstallError, setUninstallError] = useState("");
   const [appToolbarTarget, setAppToolbarTarget] =
     useState<HTMLDivElement | null>(null);
   const [managing, setManaging] = useState(false);
   const [appQuery, setAppQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
   const term = appQuery.trim().toLocaleLowerCase();
-  const matches = term
-    ? applications.filter((app) =>
-        [
-          presentationTitle(app),
-          presentationKey(app),
-          presentationVersion(app),
-          app.kind === "cognitive"
-            ? cognitiveAvailabilityReason(app)
-            : applicationDescription(app.application),
-        ].some((field) => field.toLocaleLowerCase().includes(term)),
-      )
-    : applications;
+  const matchesEntry = (app: ApplicationPresentationEntry) =>
+    [
+      presentationTitle(app),
+      presentationKey(app),
+      presentationVersion(app),
+      app.kind === "cognitive"
+        ? cognitiveAvailabilityReason(app)
+        : applicationDescription(app.application),
+    ].some((field) => field.toLocaleLowerCase().includes(term));
+  const matches = term ? applications.filter(matchesEntry) : applications;
+  const reinstallMatches = term
+    ? reinstallableApplications.filter(matchesEntry)
+    : reinstallableApplications;
   useEffect(() => setAppQuery(""), [space.id, active?.id]);
 
   type TileDragGesture = {
@@ -418,7 +427,7 @@ export function ApplicationHost({
         </h1>
       ) : (
         <h1 className="toolbar-title">
-          {activeApp ? activeApp.title : "工作台"}
+          {activeApp ? activeApp.title : "应用管理"}
         </h1>
       )}
       {projectControls}
@@ -469,61 +478,10 @@ export function ApplicationHost({
             renderProjectHub({ recent })
           ) : !active ? (
             <div className="application-launcher">
-          <section className="workspace-section" aria-label="继续工作">
-            <div className="workspace-section-heading">
-              <h2>继续工作</h2>
-              <span>最近打开的内容</span>
-            </div>
-            {recent.length ? (
-              <ul className="workspace-recent" aria-label="最近打开的内容">
-                {recent.map(({ entry, openedAt }) => (
-                  <li key={entry.value.id}>
-                    <Button
-                      unstyled
-                      onClick={() => onOpenRecent(entry)}
-                      aria-label={`继续打开：${entry.value.title}`}
-                      title={`${entry.value.title} · ${listingKind(entry) === "script" ? "剧本" : (kindLabel[listingKind(entry) as keyof typeof kindLabel] ?? "内容")} · ${contentVisitTime(openedAt)} 打开`}
-                    >
-                      {listingKind(entry) === "script" ? (
-                        <Film />
-                      ) : (
-                        <ObjectIcon
-                          kind={
-                            listingKind(entry) as Parameters<
-                              typeof ObjectIcon
-                            >[0]["kind"]
-                          }
-                        />
-                      )}
-                      <span className="workspace-recent-text">
-                        <span className="workspace-recent-title">
-                          {entry.value.title}
-                        </span>
-                        <span className="workspace-recent-meta">
-                          <span>
-                            {listingKind(entry) === "script"
-                              ? "剧本"
-                              : (kindLabel[
-                                  listingKind(entry) as keyof typeof kindLabel
-                                ] ?? "内容")}
-                          </span>
-                          <time dateTime={new Date(openedAt).toISOString()}>
-                            {contentVisitTime(openedAt)}
-                          </time>
-                        </span>
-                      </span>
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="workspace-recent-empty">暂无最近打开的内容</p>
-            )}
-          </section>
           <section className="workspace-section" aria-label="应用">
             <div className="workspace-section-heading">
               <div className="workspace-section-title-group">
-                <h2>应用</h2>
+                <h2>已安装</h2>
                 <span className="workspace-section-count">
                   {term
                     ? `${matches.length} / ${applications.length}`
@@ -544,7 +502,7 @@ export function ApplicationHost({
                     size="sm"
                     onClick={() => setManaging(true)}
                   >
-                    管理应用
+                    接入应用
                   </Button>
                 )}
               </div>
@@ -559,12 +517,16 @@ export function ApplicationHost({
                 const key = presentationKey(app);
                 const title = presentationTitle(app);
                 const coreView = coreSurfaceForKey(key);
+                const uninstallable =
+                  Boolean(onUninstallApplication) &&
+                  isUninstallableApplication(app);
                 const sidebarEligible =
                   Boolean(onToggleSidebarPin) && isSidebarPinnableEntry(app);
                 const dockEligible =
                   Boolean(onToggleDockPin) &&
                   (app.kind !== "cognitive" ||
                     app.inputAvailability === "selectable");
+                const hasMenu = sidebarEligible || dockEligible || uninstallable;
                 const inSidebar = Boolean(sidebarPinnedKeys?.includes(key));
                 const inDock = Boolean(dockPinnedKeys?.includes(key));
                 const tileDisabled =
@@ -763,6 +725,7 @@ export function ApplicationHost({
                         {app.kind === "cognitive"
                           ? ` ${presentationVersion(app)}`
                           : ""}
+                        {coreView && <span className="app-core-badge">内置</span>}
                         {isExperimentalPresentationEntry(app) && (
                           <span className="app-experimental-badge">实验版</span>
                         )}
@@ -776,7 +739,7 @@ export function ApplicationHost({
                           : applicationDescription(app.application)}
                       </small>
                     </Button>
-                    {(sidebarEligible || dockEligible) && (
+                    {hasMenu && (
                       <div className="application-tile-menu">
                         <ComposerOptions
                           label={`管理${title}快捷入口`}
@@ -812,6 +775,20 @@ export function ApplicationHost({
                                   },
                                 ]
                               : []),
+                            ...(uninstallable
+                              ? [
+                                  {
+                                    id: "uninstall",
+                                    label: "卸载应用",
+                                    icon: <Trash2 />,
+                                    destructive: true,
+                                    onSelect: () => {
+                                      setUninstallError("");
+                                      setUninstalling(app);
+                                    },
+                                  },
+                                ]
+                              : []),
                           ]}
                         />
                       </div>
@@ -820,7 +797,7 @@ export function ApplicationHost({
                 );
               })}
             </div>
-            {term && !matches.length && (
+            {term && !matches.length && !reinstallMatches.length && (
               <div className="workspace-search-empty">
                 <p className="workspace-recent-empty" role="status">
                   未找到匹配的应用
@@ -839,6 +816,76 @@ export function ApplicationHost({
               </div>
             )}
           </section>
+          {reinstallMatches.length > 0 && (
+            <section className="workspace-section" aria-label="可重新安装">
+              <div className="workspace-section-heading">
+                <div className="workspace-section-title-group">
+                  <h2>可重新安装</h2>
+                  <span className="workspace-section-count">
+                    {term
+                      ? `${reinstallMatches.length} / ${reinstallableApplications.length}`
+                      : `${reinstallMatches.length} 个应用`}
+                  </span>
+                </div>
+              </div>
+              <div
+                className="application-grid application-grid-available"
+                role="list"
+                aria-label="可重新安装的应用"
+              >
+                {reinstallMatches.map((app) => {
+                  const key = presentationKey(app);
+                  const title = presentationTitle(app);
+                  return (
+                    <div
+                      role="listitem"
+                      key={key}
+                      className="application-tile-wrap"
+                    >
+                      <div className="application-tile-available">
+                        <div className="application-tile-available-info">
+                          <span className="application-icon">
+                            {app.kind === "builtin" ? (
+                              <AppIcon app={app.application} presentation="tile" />
+                            ) : (
+                              <ApplicationImage
+                                app={
+                                  app.kind === "cognitive"
+                                    ? app.metadata
+                                    : app.application
+                                }
+                              />
+                            )}
+                          </span>
+                          <strong>
+                            {title}
+                            {isExperimentalPresentationEntry(app) && (
+                              <span className="app-experimental-badge">
+                                实验版
+                              </span>
+                            )}
+                          </strong>
+                          <small>
+                            {app.kind === "cognitive"
+                              ? cognitiveAvailabilityReason(app)
+                              : applicationDescription(app.application)}
+                          </small>
+                        </div>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          aria-label={`安装 ${title}`}
+                          onClick={() => onReinstallApplication?.(app)}
+                        >
+                          安装
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
           <span className="sr-only" role="status" aria-live="polite">
             {dragAnnouncement}
           </span>
@@ -920,7 +967,7 @@ export function ApplicationHost({
                   className="text-button"
                   onClick={() => onActivate(null)}
                 >
-                  {spaceKind(instanceSpace) === "desk" ? "返回工作台" : "返回项目"}
+                  {spaceKind(instanceSpace) === "desk" ? "返回应用管理" : "返回项目"}
                 </Button>
               </section>
             ) : app.ui.type === "builtin" ? (
@@ -934,7 +981,7 @@ export function ApplicationHost({
                 onReturnDialogue,
                 onClose: () => void close(instance),
                 returnLabel:
-                  spaceKind(instanceSpace) === "desk" ? "工作台" : "项目",
+                  spaceKind(instanceSpace) === "desk" ? "应用管理" : "项目",
                 fallback: isCurrent ? children : null,
                 toolbarTarget:
                   foreground && isCurrent ? appToolbarTarget : null,
@@ -1001,6 +1048,70 @@ export function ApplicationHost({
             setInstalling(null);
           }}
         />
+      )}
+      {uninstalling && (
+        <Dialog
+          className="application-uninstall"
+          busy={uninstallBusy}
+          onClose={() => {
+            if (!uninstallBusy) setUninstalling(null);
+          }}
+          aria-label="确认卸载应用"
+          size="sm"
+        >
+          <DialogHeader>
+            <DialogTitle>卸载 {presentationTitle(uninstalling)}</DialogTitle>
+            <DialogClose
+              aria-label="取消卸载"
+              disabled={uninstallBusy}
+              onClick={() => setUninstalling(null)}
+            />
+          </DialogHeader>
+          <DialogBody className="gap-2.5">
+            <p className="text-[13px] text-foreground">
+              {uninstalling.kind === "builtin"
+                ? "卸载后将关闭当前打开的窗口，并从左侧栏和 Dock 移除。随时可以在下方「可重新安装」中恢复。"
+                : uninstalling.kind === "ui-only"
+                  ? "卸载后将关闭相关窗口并删除此应用包。"
+                  : "卸载后将停用数据访问权限并从已安装列表移除，已有历史记录会保留。"}
+            </p>
+            {uninstallError && (
+              <p role="alert" className="form-error">
+                {uninstallError}
+              </p>
+            )}
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              variant="secondary"
+              disabled={uninstallBusy}
+              onClick={() => setUninstalling(null)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={uninstallBusy}
+              onClick={async () => {
+                if (!onUninstallApplication) return;
+                setUninstallBusy(true);
+                setUninstallError("");
+                try {
+                  await onUninstallApplication(uninstalling);
+                  setUninstalling(null);
+                } catch (e) {
+                  setUninstallError(
+                    e instanceof Error ? e.message : "卸载应用失败。",
+                  );
+                } finally {
+                  setUninstallBusy(false);
+                }
+              }}
+            >
+              {uninstallBusy ? "卸载中…" : "确认卸载"}
+            </Button>
+          </DialogFooter>
+        </Dialog>
       )}
       {managing &&
         enabled &&

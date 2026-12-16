@@ -1032,7 +1032,7 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
   await dock.getByRole("button", { name: "全部应用", exact: true }).click();
   const catalog = page.getByRole("group", { name: "选择应用", exact: true });
   await expect(
-    catalog.getByRole("button", { name: "在工作台管理应用", exact: true }),
+    catalog.getByRole("button", { name: "管理应用", exact: true }),
   ).toBeVisible();
   // Programmatic opening focuses the panel, not the first app. Otherwise the
   // first entry's :focus-within falsely exposes its secondary pin at rest.
@@ -1249,7 +1249,7 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
   ).toBe(true);
   await page.screenshot({ path: "test-results/application-dock-390.png" });
   await catalog
-    .getByRole("button", { name: "在工作台管理应用", exact: true })
+    .getByRole("button", { name: "管理应用", exact: true })
     .click();
   await expect(catalog).not.toBeVisible();
   await expect(

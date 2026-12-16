@@ -876,7 +876,7 @@ test("窄宽与 CSS 200% 下悬浮两组不碰撞，更多菜单和 Launcher 持
     const launcher = page.getByRole("group", { name: "选择应用", exact: true });
     await expect(launcher).toBeVisible();
     await launcher
-      .getByRole("button", { name: "在工作台管理应用", exact: true })
+      .getByRole("button", { name: "管理应用", exact: true })
       .focus();
     // At CSS 200% the open launcher may legitimately cover the workspace
     // heading. This checks leaving the launcher while its control has focus,
@@ -892,7 +892,7 @@ test("窄宽与 CSS 200% 下悬浮两组不碰撞，更多菜单和 Launcher 持
     await page.mouse.move(1, 1);
     await expect(
       launcher.getByRole("button", {
-        name: "在工作台管理应用",
+        name: "管理应用",
         exact: true,
       }),
     ).toBeFocused();

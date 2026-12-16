@@ -147,6 +147,7 @@ export function CognitiveAppManager({
   const [connectionAttempt, setConnectionAttempt] =
     useState<ConnectionAttempt | null>(null);
   const [forgetConfirmation, setForgetConfirmation] = useState(false);
+  const [uninstallConfirming, setUninstallConfirming] = useState(false);
   useLayoutEffect(() => {
     latest.current = { catalog, management };
   });
@@ -180,6 +181,7 @@ export function CognitiveAppManager({
     attemptRef.current = null;
     setConnectionAttempt(null);
     setForgetConfirmation(false);
+    setUninstallConfirming(false);
     return () => {
       lifetime.current.active = false;
       lifetime.current.epoch++;
@@ -338,6 +340,7 @@ export function CognitiveAppManager({
     if (pending.current?.kind === "write") return;
     cancelRead();
     setMode(next);
+    setUninstallConfirming(false);
     setNotice(null);
   }
   const [lastInstalledApp, setLastInstalledApp] = useState<{
@@ -363,6 +366,7 @@ export function CognitiveAppManager({
     setServiceId("");
     setDataAuthorityId("");
     setForgetConfirmation(false);
+    setUninstallConfirming(false);
     const ticket = begin("read", key);
     if (!ticket) return;
     try {
@@ -425,6 +429,39 @@ export function CognitiveAppManager({
       setNotice({
         kind: result.refreshed ? "saved" : "warning",
         text: result.refreshed ? "已保存" : "已保存，目录刷新失败。",
+      });
+    } catch (error) {
+      report(ticket, error);
+    } finally {
+      finish(ticket);
+    }
+  }
+  async function uninstallSelected() {
+    const entry = latest.current.catalog.versions.find(
+      (item) => keyOf(item) === selection.current,
+    );
+    if (!entry || !description || keyOf(entry) !== selectedKey) return;
+    const ticket = begin("write", keyOf(entry));
+    if (!ticket) return;
+    try {
+      const request = parseCognitiveAppRequest("uninstall", {
+        commandId: crypto.randomUUID(),
+        appId: entry.appId,
+        version: entry.version,
+        expectedDefinitionHash: entry.definitionHash,
+      });
+      const api = latest.current.management;
+      const result = await manage(ticket, () =>
+        api.uninstall(request, ticket.controller.signal),
+      );
+      check(ticket);
+      selection.current = null;
+      setSelectedKey(null);
+      setPreview(null);
+      setUninstallConfirming(false);
+      setNotice({
+        kind: result.refreshed ? "saved" : "warning",
+        text: result.refreshed ? "已卸载应用" : "已卸载应用，目录刷新失败。",
       });
     } catch (error) {
       report(ticket, error);
@@ -1201,6 +1238,53 @@ export function CognitiveAppManager({
                                 </div>
                               </form>
                             </details>
+                          </section>
+                          <section
+                            className="cognitive-app-manager-section"
+                            aria-label="卸载应用"
+                          >
+                            <h4>卸载应用</h4>
+                            {uninstallConfirming ? (
+                              <div
+                                className="cognitive-app-manager-forget"
+                                role="group"
+                                aria-label="确认卸载认知应用"
+                              >
+                                <p>
+                                  卸载后将停用数据访问权限并从已安装列表移除，已有历史记录会保留。
+                                </p>
+                                <div className="cognitive-app-manager-action-row justify-end">
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={Boolean(busy)}
+                                    onClick={() => setUninstallConfirming(false)}
+                                  >
+                                    取消
+                                  </Button>
+                                  <Button
+                                    variant="destructive"
+                                    size="sm"
+                                    disabled={Boolean(busy)}
+                                    onClick={() => void uninstallSelected()}
+                                  >
+                                    确认卸载
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="cognitive-app-manager-action-row">
+                                <p>从此工作空间移除此应用版本。</p>
+                                <Button
+                                  variant="destructive"
+                                  size="sm"
+                                  disabled={Boolean(busy)}
+                                  onClick={() => setUninstallConfirming(true)}
+                                >
+                                  卸载应用
+                                </Button>
+                              </div>
+                            )}
                           </section>
                         </>
                       ) : (

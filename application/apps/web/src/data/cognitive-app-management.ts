@@ -31,7 +31,12 @@ type ManagementDescriptionRequest = Extract<
   CognitiveAppRequestMap["describe"],
   { mode: "registered-management" }
 >;
-type Mutation = "install" | "grant" | "connect" | "connectionState";
+type Mutation =
+  | "install"
+  | "grant"
+  | "connect"
+  | "connectionState"
+  | "uninstall";
 type Method = Mutation | "describe";
 
 /** Local presentation budgets, not Host concurrency or transaction guarantees. */
@@ -291,6 +296,10 @@ export function createCognitiveAppManagement(
         input: CognitiveAppRequestMap["connectionState"],
         signal?: AbortSignal,
       ) => run("connectionState", input, signal),
+      uninstall: (
+        input: CognitiveAppRequestMap["uninstall"],
+        signal?: AbortSignal,
+      ) => run("uninstall", input, signal),
     },
     observeIdentity,
     invalidateAccess,

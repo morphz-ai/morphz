@@ -1,4 +1,5 @@
 import type { InputDispatchMode } from "../../../packages/core/src/model.js";
+import { sanitizeUninstalledApplications } from "./application-management-model.js";
 
 export const sendGestures = ["primary", "option", "modifier"] as const;
 export type SendGesture = (typeof sendGestures)[number];
@@ -51,6 +52,7 @@ export type InterfacePreferences = {
   activityListCompact?: boolean;
   sidebarApplications?: string[];
   sidebarExpandedApps?: Record<string, boolean>;
+  uninstalledApplications?: string[];
 };
 
 function sanitizeSidebarApplications(value: unknown): string[] | undefined {
@@ -103,6 +105,9 @@ export function interfacePreferences(value: unknown): InterfacePreferences {
       : BACKDROP_INTENSITY_DEFAULT;
   const sidebarApplications = sanitizeSidebarApplications(p.sidebarApplications);
   const sidebarExpandedApps = sanitizeSidebarExpandedApps(p.sidebarExpandedApps);
+  const uninstalledApplications = sanitizeUninstalledApplications(
+    p.uninstalledApplications,
+  );
   return {
     appearance:
       p.appearance === "light" || p.appearance === "dark"
@@ -138,6 +143,9 @@ export function interfacePreferences(value: unknown): InterfacePreferences {
       : {}),
     ...(sidebarApplications !== undefined ? { sidebarApplications } : {}),
     ...(sidebarExpandedApps !== undefined ? { sidebarExpandedApps } : {}),
+    ...(uninstalledApplications !== undefined
+      ? { uninstalledApplications }
+      : {}),
   };
 }
 

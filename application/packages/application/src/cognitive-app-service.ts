@@ -3,6 +3,7 @@ import {
   parseCognitiveAppCatalog,
   parseCognitiveAppDescription,
   parseCognitiveAppInstalled,
+  parseCognitiveAppUninstalled,
   parseCognitiveAppGrant,
   parseCognitiveAppConnection,
   parseCognitiveAppReadResult,
@@ -560,6 +561,16 @@ export function createCognitiveAppService(options: {
         );
         return publicCommand(result, after.command);
       });
+    },
+    uninstall(actor: PlatformActor, input: unknown) {
+      return run("uninstall", actor, input, async (access, request) =>
+        parseCognitiveAppUninstalled(
+          await platform.uninstallCognitiveApp(access, {
+            ...request,
+            now: new Date().toISOString(),
+          }),
+        ),
+      );
     },
   };
 }

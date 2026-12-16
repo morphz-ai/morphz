@@ -50,7 +50,7 @@ export async function openWorkspaceDesk(page: Page) {
     (await titleLocator.count()) > 0
       ? (await titleLocator.first().textContent())?.trim() ?? null
       : null;
-  if (toolbarTitle !== "对话" && toolbarTitle !== "工作台") {
+  if (toolbarTitle !== "对话" && toolbarTitle !== "应用管理") {
     if (await returnDialogue.isVisible()) {
       await returnDialogue.click();
     } else {
@@ -70,17 +70,11 @@ export async function openWorkspaceDesk(page: Page) {
   await expect(allApps).toBeVisible();
   await allApps.click();
   const manage = page.getByRole("button", {
-    name: "在工作台管理应用",
+    name: "管理应用",
     exact: true,
   });
   await expect(manage).toBeVisible();
   await manage.click();
-  const closeManager = page.getByRole("button", {
-    name: "关闭应用管理",
-    exact: true,
-  });
-  await expect(closeManager).toBeVisible();
-  await closeManager.click();
   await expect(page.locator("dialog[open]")).toHaveCount(0);
 }
 
@@ -96,7 +90,11 @@ export async function openAppShortcutMenuItem(
 }
 
 export async function navigateWorkspace(page: Page, name: string | RegExp) {
-  if (name === "工作台" || (name instanceof RegExp && name.test("工作台"))) {
+  if (
+    name === "工作台" ||
+    name === "应用管理" ||
+    (name instanceof RegExp && (name.test("工作台") || name.test("应用管理")))
+  ) {
     await openWorkspaceDesk(page);
     return;
   }
