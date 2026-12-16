@@ -172,11 +172,18 @@ impl Client for AttachmentClient {
                     base64::engine::general_purpose::STANDARD.decode(&actual[0].data_base64)?;
                 assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
                 if self.case == AttachmentCase::DeltaImage {
-                    assert_eq!(messages.len(), 3);
+                    // System, closed Seed + tool fact, native image, current evaluation.
+                    assert_eq!(messages.len(), 4);
                     let encoded = morphz::llm::segmented_model_text(&messages[1]).unwrap();
-                    assert!(encoded.visible_text().contains("read-first"));
+                    assert!(encoded.parts.last().unwrap().text.contains("read-first"));
+                    assert!(encoded.parts.iter().all(|part| part.cache_boundary_after));
+                    assert_eq!(model_attachments(&messages[2]).unwrap(), actual);
+                    let status = morphz::llm::segmented_model_text(&messages[3]).unwrap();
+                    assert!(!status.parts.is_empty());
+                    assert!(status.parts.iter().all(|part| !part.cache_boundary_after));
+                    assert!(status.visible_text().contains("evaluation-environment"));
                     assert!(!encoded.visible_text().contains(&actual[0].data_base64));
-                    assert!(!encoded.parts.last().unwrap().cache_boundary_after);
+                    assert!(!status.visible_text().contains(&actual[0].data_base64));
                 } else {
                     assert_eq!(tool_receipt(&messages, "read-first")["status"], "success");
                 }

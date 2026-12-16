@@ -22,6 +22,7 @@ from work_cost import (
 )
 from work_cost_continuity import analyze, selected
 from work_cost_gate import check_report, compare
+from work_cost_images import variants
 from work_cost_long import long_tasks
 from work_cost_matrix import comparison_summary, matrix
 from work_cost_proxy import audit
@@ -461,6 +462,32 @@ class CacheContinuityTests(unittest.TestCase):
                 list(selected(path, [1, 3]))
             with self.assertRaisesRegex(ValueError, "increasing"):
                 list(selected(path, [2, 1]))
+
+
+class ImageProbeTests(unittest.TestCase):
+    def test_swapping_a_card_changes_only_the_chosen_image(self):
+        items = []
+        for i in range(30):
+            items += [
+                {"role": "user", "content": f"delta {i}"},
+                {
+                    "role": "user",
+                    "content": [{"type": "input_image", "image_url": str(i)}],
+                },
+            ]
+        items.append({"role": "user", "content": "status"})
+        q = {"model": MODEL, "input": items, "prompt_cache_key": "test", "tools": []}
+        original = copy.deepcopy(q)
+        results = dict(variants(q, list(range(1, 60, 2)), ["RGBY"] * 30))
+        self.assertEqual(q, original)
+        self.assertEqual(results["original"], original)
+        for n in (30, 15, 1):
+            variant = copy.deepcopy(results[f"change_{n}"])
+            slot = variant["input"][2 * n - 1]["content"][0]
+            self.assertTrue(slot["image_url"].startswith("data:image/png;base64,"))
+            slot["image_url"] = str(n - 1)
+            self.assertEqual(variant, original)
+        self.assertEqual(results["text_only"], {**q, "input": items[::2]})
 
 
 if __name__ == "__main__":

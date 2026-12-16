@@ -65,10 +65,10 @@ def chart(code):
     )
 
 
-def image_urls(request):
+def image_items(request):
     return [
-        x["image_url"]
-        for item in request["input"]
+        (i, x["image_url"])
+        for i, item in enumerate(request["input"])
         if isinstance(item.get("content"), list)
         for x in item["content"]
         if x["type"] == "input_image"
@@ -84,7 +84,7 @@ def check_image_budget(binary, limit):
     }
 
     def inspect(handler, q, meta):
-        meta["seen"] = [labels.get(url, "unknown") for url in image_urls(q)]
+        meta["seen"] = [labels.get(url, "unknown") for _, url in image_items(q)]
         # Reopening a path after delivery would change the actual evidence.
         if meta["seen"] == ["A"] and len(handler.server.rows) == 2:
             (work / "A.png").write_bytes(chart("RBGY"))
@@ -198,9 +198,11 @@ def fixture(binary, code, live, out, history=0, both=False, recall=False):
         def gate(q, meta):
             n = len(meter.rows) - boundary
             meta["dispatch"] = n
-            images = image_urls(q)
+            images = image_items(q)
             meta["images"] = len(images)
-            meta["image_owners"] = [known.get(s, "unknown") for s in images]
+            meta["image_owners"] = [known.get(s, "unknown") for _, s in images]
+            if images:
+                meta["image_prefix"] = digest(q["input"][: images[0][0] + 1])
             text = json.dumps(q["input"], ensure_ascii=False)
             meta["recall_metadata"] = any(
                 field in text
@@ -333,6 +335,7 @@ def fixture(binary, code, live, out, history=0, both=False, recall=False):
                     {
                         "reason": p["context_shadow"]["view"]["delta_reason"],
                         "images": by_request[r].get("images", 0),
+                        "image_prefix": by_request[r].get("image_prefix"),
                         "image_owners": by_request[r].get("image_owners", []),
                         "recall_metadata": by_request[r].get("recall_metadata", False),
                         "seal_visible": by_request[r].get("seal_visible", False),
@@ -566,6 +569,15 @@ if __name__ == "__main__":
         )
         if args.recall:
             require(current[-1]["reason"] == "retired", "missing retirement fence")
+            owner_prefixes = [
+                a["image_prefix"]
+                for a in current
+                if a["thread"] == "owner" and a["images"]
+            ]
+            require(
+                len(owner_prefixes) == 5 and len(set(owner_prefixes)) == 1,
+                "recall or rereading shifted the first visible copy of the image",
+            )
             for limit in (1, 2):
                 check_image_budget(args.bin.resolve(), limit)
             print("Verified immutable read snapshots with one and two image slots")
