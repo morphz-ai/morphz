@@ -8,6 +8,8 @@ const {
   buildCodesignArgs,
   LOCAL_DEV_CERT_NAME,
   parseCodeSigningIdentities,
+  parseCodeSigningIdentityEntries,
+  resolveMacReleaseSigningConfig: resolveReleaseSigning,
   resolveMacSigningConfig: resolveSigning,
 } = require("../scripts/mac-codesign.mjs");
 
@@ -18,6 +20,14 @@ function resolveMacSigningConfig(options: {
   readPin?: () => string | undefined;
 }) {
   return resolveSigning({ readPin: () => undefined, ...options });
+}
+
+function resolveMacReleaseSigningConfig(options: {
+  env: Record<string, string>;
+  listIdentityEntries: () => Array<{ sha1: string; name: string }>;
+  readPin?: () => string | undefined;
+}) {
+  return resolveReleaseSigning({ readPin: () => undefined, ...options });
 }
 
 test("a pinned development leaf survives builds and never silently becomes ad hoc", () => {
@@ -199,4 +209,91 @@ test("buildCodesignArgs includes fixed runtime identifier ai.morphz.runtime", ()
 test("the packaged channel gateway has a distinct, stable signing identity", () => {
   assert.equal(desktopIdentity.morphlinkId, "ai.morphz.morphlink");
   assert.notEqual(desktopIdentity.morphlinkId, desktopIdentity.runtimeId);
+});
+
+test("parseCodeSigningIdentityEntries extracts SHA-1 fingerprints and display names", () => {
+  const sample = `
+  1) 0123456789abcdef0123456789abcdef01234567 "Morphz Local Dev"
+  2) fedcba9876543210fedcba9876543210fedcba98 "Developer ID Application: Example Corp (TEAM123456)"
+     2 valid identities found
+`;
+  assert.deepEqual(parseCodeSigningIdentityEntries(sample), [
+    {
+      sha1: "0123456789ABCDEF0123456789ABCDEF01234567",
+      name: "Morphz Local Dev",
+    },
+    {
+      sha1: "FEDCBA9876543210FEDCBA9876543210FEDCBA98",
+      name: "Developer ID Application: Example Corp (TEAM123456)",
+    },
+  ]);
+});
+
+test("resolveMacReleaseSigningConfig upgrades pinned Developer ID SHA-1 to hardened runtime + TSA timestamp", () => {
+  const devIdPin = "325c0bb8c33b645f3e9b7a48ab087a8a8bc0a70a";
+  const localPin = "bedc711f222e61a53f0d524292d59c1d63e1dba9";
+  const entries = [
+    { sha1: localPin.toUpperCase(), name: LOCAL_DEV_CERT_NAME },
+    {
+      sha1: devIdPin.toUpperCase(),
+      name: "Developer ID Application: Beijing Xinbian Yuan Technology Co., Ltd (H99ZCCQFQJ)",
+    },
+  ];
+  assert.deepEqual(
+    resolveMacReleaseSigningConfig({
+      env: {},
+      listIdentityEntries: () => entries,
+      readPin: () => devIdPin + "\n",
+    }),
+    {
+      identity: devIdPin.toUpperCase(),
+      displayName:
+        "Developer ID Application: Beijing Xinbian Yuan Technology Co., Ltd (H99ZCCQFQJ)",
+      mode: "developer-id",
+      timestampFlags: ["--timestamp"],
+      hardenedRuntime: true,
+      source: "local-pin-developer-id",
+    },
+  );
+  assert.deepEqual(
+    resolveMacReleaseSigningConfig({
+      env: {},
+      listIdentityEntries: () => entries,
+      readPin: () => localPin + "\n",
+    }),
+    {
+      identity: localPin.toUpperCase(),
+      displayName: localPin.toUpperCase(),
+      mode: "local-cert",
+      timestampFlags: ["--timestamp=none"],
+      hardenedRuntime: false,
+      source: "local-pin",
+    },
+  );
+});
+
+test("buildCodesignArgs includes hardened runtime and entitlements only when requested", () => {
+  assert.deepEqual(
+    buildCodesignArgs({
+      identity: "325C0BB8C33B645F3E9B7A48AB087A8A8BC0A70A",
+      identifier: desktopIdentity.bundleId,
+      hardenedRuntime: true,
+      entitlementsPath: "/tmp/entitlements.mac.plist",
+      timestampFlags: ["--timestamp"],
+      targetPath: "/tmp/Morphz.app",
+    }),
+    [
+      "--force",
+      "--sign",
+      "325C0BB8C33B645F3E9B7A48AB087A8A8BC0A70A",
+      "--identifier",
+      "ai.morphz.desktop",
+      "--options",
+      "runtime",
+      "--entitlements",
+      "/tmp/entitlements.mac.plist",
+      "--timestamp",
+      "/tmp/Morphz.app",
+    ],
+  );
 });

@@ -6,21 +6,28 @@ const { localSigningPin } = development;
 export const LOCAL_DEV_CERT_NAME = "Morphz Local Dev";
 
 /**
+ * Parses `security find-identity -v -p codesigning` output into `{ sha1, name }` entries.
+ */
+export function parseCodeSigningIdentityEntries(output) {
+  if (typeof output !== "string" || !output.trim()) return [];
+  const entries = [];
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"/.exec(line);
+    if (match?.[1] && match?.[2]) {
+      entries.push({ sha1: match[1].toUpperCase(), name: match[2] });
+    }
+  }
+  return entries;
+}
+
+/**
  * Parses `security find-identity -v -p codesigning` output into display names.
  */
 export function parseCodeSigningIdentities(output) {
-  if (typeof output !== "string" || !output.trim()) return [];
-  const names = [];
-  for (const line of output.split(/\r?\n/)) {
-    const match = /^\s*\d+\)\s+[0-9A-Fa-f]{40}\s+"([^"]+)"/.exec(line);
-    if (match?.[1]) {
-      names.push(match[1]);
-    }
-  }
-  return names;
+  return parseCodeSigningIdentityEntries(output).map((entry) => entry.name);
 }
 
-export function listLocalCodeSigningIdentities() {
+export function listLocalCodeSigningIdentityEntries() {
   if (process.platform !== "darwin") return [];
   try {
     const output = execFileSync(
@@ -28,10 +35,14 @@ export function listLocalCodeSigningIdentities() {
       ["find-identity", "-v", "-p", "codesigning"],
       { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
     );
-    return parseCodeSigningIdentities(output);
+    return parseCodeSigningIdentityEntries(output);
   } catch {
     return [];
   }
+}
+
+export function listLocalCodeSigningIdentities() {
+  return listLocalCodeSigningIdentityEntries().map((entry) => entry.name);
 }
 
 /**
@@ -151,17 +162,76 @@ export function resolveMacSigningConfig({
   };
 }
 
+/**
+ * Resolves release signing metadata on top of `resolveMacSigningConfig()`,
+ * detecting Developer ID certificates even when selected via `local-codesign.sha1`.
+ */
+export function resolveMacReleaseSigningConfig({
+  env = process.env,
+  listIdentityEntries = listLocalCodeSigningIdentityEntries,
+  readPin = localSigningPin,
+} = {}) {
+  let cachedEntries = null;
+  const getEntries = () => {
+    if (cachedEntries === null) {
+      cachedEntries = listIdentityEntries();
+    }
+    return cachedEntries;
+  };
+  const base = resolveMacSigningConfig({
+    env,
+    listIdentities: () => getEntries().map((entry) => entry.name),
+    readPin,
+  });
+  if (base.source === "local-pin") {
+    const matched = getEntries().find(
+      (entry) => entry.sha1.toUpperCase() === base.identity.toUpperCase(),
+    );
+    if (matched && /^Developer ID Application:/i.test(matched.name)) {
+      return {
+        identity: base.identity,
+        displayName: matched.name,
+        mode: "developer-id",
+        timestampFlags: ["--timestamp"],
+        hardenedRuntime: true,
+        source: "local-pin-developer-id",
+      };
+    }
+  }
+  if (base.mode === "developer-id") {
+    return {
+      ...base,
+      displayName: base.identity,
+      timestampFlags: ["--timestamp"],
+      hardenedRuntime: true,
+    };
+  }
+  return {
+    ...base,
+    displayName: base.identity,
+    hardenedRuntime: false,
+  };
+}
+
 export function buildCodesignArgs({
   identity,
   identifier,
   timestampFlags = [],
+  hardenedRuntime = false,
+  entitlementsPath = null,
   targetPath,
 }) {
+  const normalizedEntitlements =
+    typeof entitlementsPath === "string" && entitlementsPath.trim()
+      ? entitlementsPath
+      : null;
   return [
     "--force",
     "--sign",
     identity,
     ...(identifier ? ["--identifier", identifier] : []),
+    ...(hardenedRuntime ? ["--options", "runtime"] : []),
+    ...(normalizedEntitlements ? ["--entitlements", normalizedEntitlements] : []),
     ...timestampFlags,
     targetPath,
   ];

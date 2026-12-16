@@ -30,7 +30,7 @@ if [[ -z "$identity" || "$identity" == [Aa][Uu][Tt][Oo] ]]; then
   fi
 fi
 flags=(--options runtime --timestamp=none)
-if [[ "$identity" == "Developer ID Application:"* ]]; then flags=(--options runtime --timestamp); fi
+if [[ "$identity" == "Developer ID Application:"* || "${MORPHZ_CODESIGN_TIMESTAMP:-}" == "1" ]]; then flags=(--options runtime --timestamp); fi
 if [[ "$identity" == "-" ]]; then
   echo "Ad-hoc signature. macOS may require screen and accessibility approval again after a rebuild." >&2
 fi
