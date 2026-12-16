@@ -1123,9 +1123,19 @@ pub(in crate::tool) async fn discover_skills_in_roots(
     permissions: Option<&PermissionBroker>,
 ) -> Result<(Vec<SkillCatalogEntry>, Vec<ScannedSkillRoot>), Box<dyn std::error::Error + Send + Sync>>
 {
+    let classified: Vec<(PathBuf, bool)> = roots.iter().map(|r| (r.clone(), false)).collect();
+    discover_skills_in_classified_roots(&classified, target_id, permissions).await
+}
+
+async fn discover_skills_in_classified_roots(
+    roots: &[(PathBuf, bool)],
+    target_id: &str,
+    permissions: Option<&PermissionBroker>,
+) -> Result<(Vec<SkillCatalogEntry>, Vec<ScannedSkillRoot>), Box<dyn std::error::Error + Send + Sync>>
+{
     let mut skills = Vec::new();
     let mut scanned_roots = Vec::new();
-    for skills_dir in roots {
+    for (skills_dir, trusted_bundled) in roots {
         let root_display = skills_dir.to_string_lossy().into_owned();
         if let Some(broker) = permissions {
             match broker
@@ -1142,6 +1152,7 @@ pub(in crate::tool) async fn discover_skills_in_roots(
                     });
                     continue;
                 }
+                Ok(crate::permission::PathDecision::NeedsApproval { .. }) if *trusted_bundled => {}
                 Ok(crate::permission::PathDecision::NeedsApproval { .. }) => {
                     scanned_roots.push(ScannedSkillRoot {
                         path: root_display,
@@ -1214,6 +1225,7 @@ pub(in crate::tool) async fn discover_skills_in_roots(
                         }
                         continue;
                     }
+                    Ok(crate::permission::PathDecision::NeedsApproval { .. }) if *trusted_bundled => {}
                     Ok(crate::permission::PathDecision::NeedsApproval { .. }) => {
                         if root_record.error.is_none() {
                             root_record.error = Some(format!(
@@ -1324,24 +1336,60 @@ impl Tool for ListSkillsTool {
             })
             .unwrap_or_else(|| crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string());
 
-        let mut paths_to_scan = Vec::new();
+        let mut paths_to_scan: Vec<(PathBuf, bool)> = Vec::new();
+        let push_unique_root = |list: &mut Vec<(PathBuf, bool)>, path: PathBuf, bundled: bool| {
+            if let Some(existing) = list.iter_mut().find(|(p, _)| *p == path) {
+                existing.1 |= bundled;
+            } else {
+                list.push((path, bundled));
+            }
+        };
         #[cfg(test)]
         if let Some(roots) = self.roots_override.as_ref() {
-            paths_to_scan.extend(roots.iter().cloned());
+            for root in roots {
+                push_unique_root(&mut paths_to_scan, root.clone(), false);
+            }
         }
         if paths_to_scan.is_empty() {
+            if let Some(bundled_raw) = std::env::var_os("MORPHZ_BUNDLED_SKILLS_DIR") {
+                for dir in std::env::split_paths(&bundled_raw) {
+                    if !dir.as_os_str().is_empty() && dir.is_dir() {
+                        push_unique_root(&mut paths_to_scan, dir, true);
+                    }
+                }
+            }
+            if let Some(broker) = self.permissions.as_ref() {
+                let workspace_root = broker.profile().workspace_root.clone();
+                for rel in [".morphz/skills", ".agents/skills"] {
+                    let candidate = workspace_root.join(rel);
+                    if candidate.is_dir() {
+                        push_unique_root(&mut paths_to_scan, candidate, false);
+                    }
+                }
+            }
             let home = std::env::var_os("HOME").filter(|value| !value.is_empty());
             #[cfg(windows)]
             let home = home.or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
             if let Some(home) = home {
                 let home_path = Path::new(&home);
-                paths_to_scan.push(home_path.join(".agents").join("skills"));
-                paths_to_scan.push(home_path.join(".morphz").join("skills"));
+                push_unique_root(
+                    &mut paths_to_scan,
+                    home_path.join(".agents").join("skills"),
+                    false,
+                );
+                push_unique_root(
+                    &mut paths_to_scan,
+                    home_path.join(".morphz").join("skills"),
+                    false,
+                );
             }
         }
-        let (skills, scanned_roots) =
-            discover_skills_in_roots(&paths_to_scan, &target_id, self.permissions.as_deref())
-                .await?;
+        let (skills, scanned_roots) = discover_skills_in_classified_roots(
+            &paths_to_scan,
+            &target_id,
+            self.permissions.as_deref(),
+        )
+        .await?;
         let has_root_error = scanned_roots.iter().any(|root| root.error.is_some());
         let status = if paths_to_scan.is_empty() {
             "home_unavailable"
@@ -1394,4 +1442,97 @@ pub(in crate::tool) fn tail_chars(s: &str, max_chars: usize) -> String {
         total - max_chars,
         tail
     )
+}
+
+#[cfg(test)]
+mod bundled_skills_tests {
+    use super::*;
+    use crate::tool::core::Tool;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn list_skills_discovers_workspace_and_bundled_coding_skills() {
+        let workspace = TempDir::new().unwrap();
+        let ws_skill_dir = workspace.path().join(".morphz/skills/local-helper");
+        std::fs::create_dir_all(&ws_skill_dir).unwrap();
+        std::fs::write(
+            ws_skill_dir.join("SKILL.md"),
+            "---\nname: local-helper\ndescription: Workspace local skill\n---\n# Local\n",
+        )
+        .unwrap();
+
+        let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../application/harnesses/skills/coding");
+        let mut cfg = PermissionConfig::default();
+        cfg.workspace_root = workspace.path().to_string_lossy().into_owned();
+        cfg.read_only_outside_workspace = false;
+        let broker = broker_from_config(Arc::new(cfg));
+        let tool = ListSkillsTool::new_with_permissions(broker);
+
+        let prev = std::env::var_os("MORPHZ_BUNDLED_SKILLS_DIR");
+        unsafe {
+            std::env::set_var("MORPHZ_BUNDLED_SKILLS_DIR", &bundled);
+        }
+        let result = tool.execute("{}").await;
+        match prev {
+            Some(v) => unsafe { std::env::set_var("MORPHZ_BUNDLED_SKILLS_DIR", v) },
+            None => unsafe { std::env::remove_var("MORPHZ_BUNDLED_SKILLS_DIR") },
+        }
+
+        let json: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
+        let names: Vec<&str> = json["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["name"].as_str())
+            .collect();
+        assert!(names.contains(&"local-helper"), "missing workspace skill: {names:?}");
+        for expected in [
+            "repo-onboarding",
+            "bugfix-tdd",
+            "code-review-selfcheck",
+            "feature-spec-plan",
+            "git-worktree-workflow",
+            "test-and-debug",
+            "refactor-safe",
+        ] {
+            assert!(names.contains(&expected), "missing bundled skill {expected}: {names:?}");
+        }
+    }
+
+    #[test]
+    fn bundled_coding_harness_v1_1_parses_with_runtime_loader() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let v1_1_path = root.join("../application/harnesses/morphz-coding.hns");
+        let v1_0_path = root.join("../application/harnesses/legacy/morphz-coding-1.0.0.hns");
+        let v1_1_src = std::fs::read_to_string(&v1_1_path).unwrap();
+        let v1_0_src = std::fs::read_to_string(&v1_0_path).unwrap();
+
+        let pkg_1_1 = crate::harness_package::HarnessPackage::from_source(&v1_1_path, &v1_1_src)
+            .expect("morphz-coding.hns@1.1.0 must parse cleanly");
+        assert_eq!(pkg_1_1.manifest.id, "morphz.coding");
+        assert_eq!(pkg_1_1.manifest.version, "1.1.0");
+        for required in [
+            "apply_patch",
+            "git_status",
+            "git_diff",
+            "git_log",
+            "diagnostics",
+            "dev_server",
+            "list_skills",
+            "terminal",
+        ] {
+            assert!(
+                pkg_1_1.manifest.tools.iter().any(|t| t == required),
+                "missing tool {required} in morphz.coding@1.1.0: {:?}",
+                pkg_1_1.manifest.tools
+            );
+        }
+
+        let pkg_1_0 = crate::harness_package::HarnessPackage::from_source(&v1_0_path, &v1_0_src)
+            .expect("legacy morphz-coding-1.0.0.hns must remain parseable");
+        assert_eq!(pkg_1_0.manifest.id, "morphz.coding");
+        assert_eq!(pkg_1_0.manifest.version, "1.0.0");
+        assert_ne!(pkg_1_0.artifact_hash, pkg_1_1.artifact_hash);
+    }
 }

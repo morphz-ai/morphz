@@ -315,7 +315,7 @@ export const codeApplication: ApplicationManifest = {
   description: "在当前对话中跟进编程步骤，查看工具执行、文件写入和命令结果。",
   icon: "code",
   permissions: [],
-  harness: { id: "morphz.coding", version: "1.0.0" },
+  harness: { id: "morphz.coding", version: "1.1.0" },
   ui: { type: "builtin", view: "code", presentation: "workspace" },
 };
 

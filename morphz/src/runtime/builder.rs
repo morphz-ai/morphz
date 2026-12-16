@@ -1304,6 +1304,25 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
         Arc::clone(permissions),
         Arc::clone(bus),
     )));
+    registry.register(Arc::new(ApplyPatchTool::new_with_runtime(
+        Arc::clone(permissions),
+        Arc::clone(bus),
+    )));
+    registry.register(Arc::new(GitStatusTool::new_with_permissions(Arc::clone(
+        permissions,
+    ))));
+    registry.register(Arc::new(GitDiffTool::new_with_permissions(Arc::clone(
+        permissions,
+    ))));
+    registry.register(Arc::new(GitLogTool::new_with_permissions(Arc::clone(
+        permissions,
+    ))));
+    registry.register(Arc::new(DiagnosticsTool::new_with_permissions(Arc::clone(
+        permissions,
+    ))));
+    registry.register(Arc::new(DevServerTool::new_with_permissions(Arc::clone(
+        permissions,
+    ))));
     registry.register(Arc::new(ListFilesTool::new_with_permissions(Arc::clone(
         permissions,
     ))));

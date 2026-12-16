@@ -8,7 +8,10 @@ const {
   runtimeId,
   verifyPinnedSignature,
 } = require("./mac-development.cjs");
-const { installBundledHarnesses } = require("./bundled-harnesses.cjs");
+const {
+  defaultBundledSkillsDir,
+  installBundledHarnesses,
+} = require("./bundled-harnesses.cjs");
 
 const PREFERRED_PORT_START = 48190;
 const PREFERRED_PORT_END = 48210;
@@ -453,6 +456,7 @@ class ManagedRuntimeManager {
         return { started: true, alreadyRunning: true };
       }
 
+      const bundledSkillsDir = defaultBundledSkillsDir();
       this._stopping = false;
       const env = safeEnv(this.env, {
         MORPHZ_HOME: prepared.runtimeHome,
@@ -462,6 +466,9 @@ class ManagedRuntimeManager {
         MORPHZ_SERVER_IDENTITY_MODE: "trusted-gateway",
         MORPHZ_SERVER_IDENTITY_PROVIDER_ID: "morphz-host",
         MORPHZ_SERVER_IDENTITY_SERVICE_TOKEN_ENV: "MORPHZ_API_TOKEN",
+        ...(existsSync(bundledSkillsDir)
+          ? { MORPHZ_BUNDLED_SKILLS_DIR: bundledSkillsDir }
+          : {}),
         ...(existsSync(prepared.hostToolsPath)
           ? { MORPHZ_HOST_TOOLS_FILE: prepared.hostToolsPath }
           : {}),

@@ -132,7 +132,8 @@ pub(in crate::runtime) use crate::secret_store::{
 };
 pub(in crate::runtime) use crate::timer::TimerEngine;
 pub(in crate::runtime) use crate::tool::{
-    BackgroundTaskScheduler, CheckTaskAfterTool, DelegateTool, EditFileTool, ExecuteCommandTool,
+    ApplyPatchTool, BackgroundTaskScheduler, CheckTaskAfterTool, DelegateTool, DevServerTool,
+    DiagnosticsTool, EditFileTool, ExecuteCommandTool, GitDiffTool, GitLogTool, GitStatusTool,
     KillTaskTool, ListFilesTool, ListSecretsTool, ListSkillsTool, ListTasksTool, PrincipalTool,
     ReadFileTool, Registry, ScheduleTxTool, SearchTool, SendMessageTool, SessionSignalTool,
     TaskStatusTool, ThreadScheduler, Tool, WriteFileTool,

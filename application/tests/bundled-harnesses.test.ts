@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,11 +7,15 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const {
+  defaultBundledSkillsDir,
+  defaultHarnessesDir,
   installBundledHarnesses,
   listBundledHarnesses,
   parseManifestRef,
 } = require("../apps/desktop/bundled-harnesses.cjs") as {
   parseManifestRef: (source: string) => { id: string; version: string } | null;
+  defaultHarnessesDir: () => string;
+  defaultBundledSkillsDir: () => string;
   listBundledHarnesses: (dir?: string) => Array<{
     filename: string;
     id: string;
@@ -110,4 +114,46 @@ test("bundled-harnesses idempotently skips installed harnesses, installs missing
   });
   assert.equal(fallback.failed.length, 2);
   assert.ok(warnings.length >= 2);
+});
+
+test("repo bundled morphz.coding harness v1.1.0, legacy 1.0.0 archive, and 7 coding SKILL.md bundles are intact", () => {
+  const harnessesDir = defaultHarnessesDir();
+  const active = listBundledHarnesses(harnessesDir);
+  const coding = active.find((h) => h.id === "morphz.coding");
+  assert.ok(coding, "morphz.coding harness must be bundled at top level");
+  assert.equal(coding.version, "1.1.0");
+  for (const toolName of [
+    "apply_patch",
+    "git_status",
+    "git_diff",
+    "git_log",
+    "diagnostics",
+    "dev_server",
+    "list_skills",
+    "terminal",
+  ]) {
+    assert.ok(coding.source.includes(toolName), `morphz.coding must declare ${toolName}`);
+  }
+  assert.ok(
+    existsSync(join(harnessesDir, "legacy", "morphz-coding-1.0.0.hns")),
+    "legacy 1.0.0 archive must be preserved",
+  );
+
+  const skillsDir = defaultBundledSkillsDir();
+  assert.ok(existsSync(skillsDir));
+  const skillDirs = readdirSync(skillsDir).sort();
+  assert.deepEqual(skillDirs, [
+    "bugfix-tdd",
+    "code-review-selfcheck",
+    "feature-spec-plan",
+    "git-worktree-workflow",
+    "refactor-safe",
+    "repo-onboarding",
+    "test-and-debug",
+  ]);
+  for (const skill of skillDirs) {
+    const body = readFileSync(join(skillsDir, skill, "SKILL.md"), "utf8");
+    assert.match(body, new RegExp(`^---\\s*\\n[\\s\\S]*?name:\\s*${skill}\\b`), `${skill}/SKILL.md frontmatter name`);
+    assert.match(body, /\ndescription:\s*.+/, `${skill}/SKILL.md frontmatter description`);
+  }
 });

@@ -12,6 +12,10 @@ function defaultHarnessesDir() {
   return resolve(__dirname, "..", "..", "harnesses");
 }
 
+function defaultBundledSkillsDir() {
+  return resolve(__dirname, "..", "..", "harnesses", "skills", "coding");
+}
+
 function listBundledHarnesses(harnessesDir = defaultHarnessesDir()) {
   if (!harnessesDir || !existsSync(harnessesDir)) return [];
   const entries = readdirSync(harnessesDir).sort();
@@ -123,6 +127,7 @@ async function installBundledHarnesses({
 module.exports = {
   parseManifestRef,
   defaultHarnessesDir,
+  defaultBundledSkillsDir,
   listBundledHarnesses,
   installBundledHarnesses,
 };

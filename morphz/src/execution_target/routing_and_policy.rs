@@ -660,7 +660,8 @@ pub fn remote_target_approval_requirement(
         .map(std::path::PathBuf::from);
     let mut requested = CapabilityDelta::default();
     match tool_name {
-        "read" | "list_files" | "search" | "list_skills" => {
+        "read" | "list_files" | "search" | "list_skills" | "git_status" | "git_diff" | "git_log"
+        | "diagnostics" => {
             if let Some(path) = path.clone() {
                 requested.read_roots.push(path);
             }
@@ -676,6 +677,34 @@ pub fn remote_target_approval_requirement(
         "write" | "edit" => {
             if let Some(path) = path.clone() {
                 requested.write_roots.push(path);
+            }
+        }
+        "apply_patch" => {
+            if let Some(ops) = object.get("operations").and_then(serde_json::Value::as_array) {
+                for op in ops {
+                    for key in ["path", "from", "to"] {
+                        if let Some(raw) = op.get(key).and_then(serde_json::Value::as_str) {
+                            let trimmed = raw.trim();
+                            if !trimmed.is_empty() {
+                                let buf = std::path::PathBuf::from(trimmed);
+                                if !requested.write_roots.contains(&buf) {
+                                    requested.write_roots.push(buf);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        "dev_server" => {
+            let action = object
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if matches!(action, "start" | "restart") {
+                if let Some(cwd_path) = path.clone() {
+                    requested.write_roots.push(cwd_path);
+                }
             }
         }
         "exec" => {

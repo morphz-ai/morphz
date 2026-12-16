@@ -244,7 +244,7 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
       connected: true,
       harnesses: [
         ...existingHarnesses.filter((h) => h.id !== "morphz.coding"),
-        { id: "morphz.coding", version: "1.0.0" },
+        { id: "morphz.coding", version: "1.1.0" },
       ],
       activity: {
         available: true,

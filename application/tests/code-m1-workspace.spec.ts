@@ -158,7 +158,7 @@ test("Code M1 左栏目录、右栏工作区单槽、分屏 Diff/轻编辑与隐
       connected: true,
       harnesses: [
         ...existingHarnesses.filter((h) => h.id !== "morphz.coding"),
-        { id: "morphz.coding", version: "1.0.0" },
+        { id: "morphz.coding", version: "1.1.0" },
       ],
       activity: {
         available: true,

@@ -90,7 +90,18 @@ impl ExecutionTargetDispatcher {
     ) -> Result<Vec<PathBuf>, TargetExecutionError> {
         if !matches!(
             tool,
-            "read" | "write" | "list_files" | "search" | "edit" | "exec"
+            "read"
+                | "write"
+                | "list_files"
+                | "search"
+                | "edit"
+                | "exec"
+                | "apply_patch"
+                | "git_status"
+                | "git_diff"
+                | "git_log"
+                | "diagnostics"
+                | "dev_server"
         ) || crate::permission::write_roots::current().is_none()
         {
             return Ok(Vec::new());

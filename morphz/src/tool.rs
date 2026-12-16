@@ -196,9 +196,13 @@ tokio::task_local! {
 mod background_scheduler;
 mod background_tasks;
 mod core;
+mod dev_server;
+mod diagnostics;
 mod exec;
 mod filesystem;
+mod git;
 mod messaging;
+mod patch;
 mod schedule_tx;
 mod tasks_and_discovery;
 mod thread_scheduler;
@@ -216,13 +220,17 @@ pub use self::core::{
     PrincipalTool, Registry, Tool, ToolCausalRoute, ToolExecutionClass, ToolExecutionJobContext,
     ToolExecutionResult, ToolExecutionRouting, ToolOutputChunk,
 };
+pub use self::dev_server::DevServerTool;
+pub use self::diagnostics::DiagnosticsTool;
 pub use self::exec::ExecuteCommandTool;
 pub(crate) use self::exec::{
     edge_exec_secret_requirement, exec_requested_secret_env, managed_exec_background_request,
     terminate_process_tree, validate_secret_env_names, SandboxPermissionMode,
 };
 pub use self::filesystem::{EditFileTool, ListFilesTool, ReadFileTool, SearchTool, WriteFileTool};
+pub use self::git::{GitDiffTool, GitLogTool, GitStatusTool};
 pub use self::messaging::{SendMessageTool, SessionSignalTool};
+pub use self::patch::ApplyPatchTool;
 pub(crate) use self::schedule_tx::scheduled_occurrence_root;
 pub use self::schedule_tx::ScheduleTxTool;
 pub use self::tasks_and_discovery::{
@@ -248,7 +256,7 @@ pub(in crate::tool) use self::background_tasks::isolate_injected_secret_output;
 pub(in crate::tool) use self::background_tasks::{
     atomic_write_text, background_check_due_payload, background_check_due_payload_from_job,
     background_execution_snapshot, bounded_text, diff_line_count, drain_exec_output_monitors,
-    mark_background_task_terminal, monitor_pipe, prune_background_task_history,
+    mark_background_task_terminal, monitor_pipe, prefix_lines, prune_background_task_history,
     publish_file_change, read_text_snapshot, replacement_diff, sha256_hex,
     terminate_local_background_process, ExecutionBuffer, FileChangeRecord,
     EXEC_OUTPUT_DRAIN_TIMEOUT, MAX_TASK_WAIT_SECS,
