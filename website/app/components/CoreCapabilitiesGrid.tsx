@@ -1,51 +1,30 @@
 import Link from "next/link";
+import { LinkArrow } from "./LinkArrow";
 import type { Locale } from "@/lib/docs";
 import { sitePath } from "@/lib/site";
 import { CodeHighlight } from "./CodeHighlight";
+import { DemoShowcase } from "./DemoShowcase";
 
 const copy = {
   zh: {
     memory: {
-      kicker: "01 · 上下文事务",
-      titleTop: "不用有损摘要，",
-      titleBottom: "以事务演进结构化认知",
-      lead: "推进任务的同时，模型也可以在同一次响应中通过 context_tx 修订认知帧，按需将已吸收日志退回只读历史。",
+      titleTop: "日志留在历史里，",
+      titleBottom: "结论留在上下文里",
+      lead: "Morphz 将原始对话记录与活跃认知状态分离。测试通过后，智能体可以保留结论，下一轮不用重读整份日志。",
       points: [
-        ["增量事务修订", "derive / revise / relate 按条增改认知帧并留存来源，整笔校验提交"],
-        ["分阶段无损退役", "已读观察立即移出输入，普通帧经整理期或 supersedes 后退出，原文保留"],
-        ["沿认知图召回", "按词、时间或沿来源与关系逐跳查回原件，需要时 restore 调回"],
+        ["逐条修订", "模型提出认知帧修改，内核整笔校验并提交。"],
+        ["移出已读日志", "已吸收的日志退出下一轮输入，原文仍保留在历史中。"],
+        ["按需找回", "按关键词或时间检索，或沿来源引用找回原文。"],
       ],
-      stageHead: "一次上下文事务 · v12 → v13",
-      retiredId: "@e42 · 回归测试日志",
-      retiredMeta: "已吸收并移出活动上下文 · 原文仍可召回",
-      retiredBadge: "RETIRED",
-      derivedName: "frame: test-result",
-      derivedMeta: "回归测试通过 · from @e42",
-      relationLabel: "supports",
-      revisedName: "frame: release",
-      revisedBefore: "等待测试",
-      revisedAfter: "准备打包",
-      codeLabel: "context-tx",
-      code: `(context-tx
-  (base-version 12)
-  (reason "absorbed test log")
-  (derive test-result
-    (from @e42) (tests passed))
-  (revise release
-    (goal ship-v1) (stage packaging))
-  (relate test-result supports release)
-  (retire @e42))`,
-      stageFoot: "整笔校验提交 · 任一步不合法则整笔拒绝，原始事件留在只读历史",
       docLabel: "上下文与召回文档",
       docHref: "/docs/contexts-and-recall",
       blogLabel: "阅读文章",
       blogHref: "/blog/context-and-memory",
     },
     concurrency: {
-      kicker: "02 · 并发与多会话",
       titleTop: "同一个智能体，",
-      titleBottom: "多条线程并行推进而不阻塞对话",
-      lead: "通过 schedule_tx 安排并行工作线程与汇合依赖；测试等待结果时，其他线程与实时对话继续推进。",
+      titleBottom: "多线程并行，对话不中断",
+      lead: "运行回归测试的同时，另两条线程可以检查兼容性、整理发布说明。你随时可以追问进度。",
       stageHead: "准备一次发布 · 并行线程与汇合",
       stageMeta: "时间 →",
       workLanes: [
@@ -92,7 +71,6 @@ const copy = {
       blogHref: "/blog/one-agent-multiple-threads",
     },
     execution: {
-      kicker: "03 · 多端接入与决策执行分离",
       titleTop: "多台设备共用同一个大脑，",
       titleBottom: "工具留在各自环境安全执行",
       lead: "认知、任务与会话由同一个智能体服务统一维护；不同终端接入同一状态，各台设备各自保留文件、工具与权限。",
@@ -130,7 +108,6 @@ const copy = {
       blogHref: "/blog/separating-decisions-from-execution",
     },
     apps: {
-      kicker: "04 · 认知应用与 Yao",
       titleTop: "给智能体安装专业工作方法，",
       titleBottom: "同时保留它对项目的记忆",
       lead: "把工作约定、参考知识与类型化 S 表达式程序打包为 .hns；按任务切换方法，不重置已有认知。",
@@ -167,43 +144,20 @@ $ morphz objective create --harness=file-review@1.0.0 "审阅 README.md"`,
   },
   en: {
     memory: {
-      kicker: "01 · CONTEXT TRANSACTIONS",
-      titleTop: "Evolve structured cognition",
-      titleBottom: "without lossy compaction",
-      lead: "While advancing a task, a model turn can also update Frames via context_tx and retire consumed logs to read-only history.",
+      titleTop: "Keep the conclusion,",
+      titleBottom: "not the entire log",
+      lead: "Separate raw conversation history from active cognitive state. Once tests pass, the agent can keep the result without reading the full log again on every turn.",
       points: [
         ["Atomic Frame edits", "Derive, revise, and relate Frames with provenance in one validated context_tx"],
         ["Staged retire", "Consumed logs exit active input immediately; Frames cool down or get superseded"],
         ["Graph & text recall", "Search by term or time, or traverse provenance links back to source; restore on demand"],
       ],
-      stageHead: "CONTEXT TRANSACTION · v12 → v13",
-      retiredId: "@e42 · test-output.log",
-      retiredMeta: "Absorbed & retired from active input · still recallable",
-      retiredBadge: "RETIRED",
-      derivedName: "frame: test-result",
-      derivedMeta: "tests passed · from @e42",
-      relationLabel: "supports",
-      revisedName: "frame: release",
-      revisedBefore: "testing",
-      revisedAfter: "packaging",
-      codeLabel: "context-tx",
-      code: `(context-tx
-  (base-version 12)
-  (reason "absorbed test log")
-  (derive test-result
-    (from @e42) (tests passed))
-  (revise release
-    (goal ship-v1) (stage packaging))
-  (relate test-result supports release)
-  (retire @e42))`,
-      stageFoot: "Atomic commit · invalid steps reject the whole tx; raw events stay intact",
       docLabel: "Contexts & recall docs",
       docHref: "/docs/contexts-and-recall",
       blogLabel: "Read article",
       blogHref: "/blog/context-and-memory",
     },
     concurrency: {
-      kicker: "02 · CONCURRENCY & SESSIONS",
       titleTop: "One shared agent,",
       titleBottom: "many causal threads advancing in parallel",
       lead: "Schedule parallel threads and join dependencies via schedule_tx — waits pause only their branch, never live chat.",
@@ -253,7 +207,6 @@ $ morphz objective create --harness=file-review@1.0.0 "审阅 README.md"`,
       blogHref: "/blog/one-agent-multiple-threads",
     },
     execution: {
-      kicker: "03 · MULTI-DEVICE & SEPARATED EXECUTION",
       titleTop: "One agent brain across devices,",
       titleBottom: "tools stay in their native environments",
       lead: "One Morphz Agent service holds cognition, tasks, and sessions; terminals share that state while each device keeps its own files, tools, and permissions.",
@@ -291,7 +244,6 @@ $ morphz objective create --harness=file-review@1.0.0 "审阅 README.md"`,
       blogHref: "/blog/separating-decisions-from-execution",
     },
     apps: {
-      kicker: "04 · COGNITIVE APPS & YAO",
       titleTop: "Install reusable domain methods",
       titleBottom: "while keeping the agent’s own memory",
       lead: "Package contracts, references, and typed Yao programs as .hns bundles — switch methods without resetting memory.",
@@ -338,7 +290,6 @@ export function CoreCapabilitiesGrid({ locale }: { locale: Locale }) {
         <div className="ms-band__inner">
           <div className="ms-feature-split ms-feature-split--visual">
             <div className="ms-feature-split__copy">
-              <span className="ms-kicker ms-kicker--dot">{t.memory.kicker}</span>
               <h2 id="ms-memory-title">
                 {locale === "zh" ? (
                   <>
@@ -363,60 +314,17 @@ export function CoreCapabilitiesGrid({ locale }: { locale: Locale }) {
 
               <div className="ms-feature-links">
                 <Link className="os-inline-link" href={sitePath(locale, t.memory.docHref)}>
-                  {t.memory.docLabel} <span aria-hidden="true">→</span>
+                  {t.memory.docLabel} <LinkArrow />
                 </Link>
                 <Link className="ms-sub-link" href={sitePath(locale, t.memory.blogHref)}>
-                  {t.memory.blogLabel} <span aria-hidden="true">→</span>
+                  {t.memory.blogLabel} <LinkArrow />
                 </Link>
               </div>
             </div>
 
-            <figure className="ms-stage-canvas" aria-label={t.memory.stageHead}>
-              <div className="ms-stage-canvas__bar">
-                <span>{t.memory.stageHead}</span>
-                <code>{t.memory.codeLabel}</code>
-              </div>
-
-              <div className="ms-memory-flow">
-                <div className="ms-memory-diff">
-                  <div className="ms-frame-chip ms-frame-chip--retired">
-                    <div className="ms-frame-chip__top">
-                      <code>{t.memory.retiredId}</code>
-                      <em>{t.memory.retiredBadge}</em>
-                    </div>
-                    <span>{t.memory.retiredMeta}</span>
-                  </div>
-
-                  <div className="ms-memory-arrow" aria-hidden="true">↓ derive &amp; retire</div>
-
-                  <div className="ms-frame-chip ms-frame-chip--active">
-                    <code>{t.memory.derivedName}</code>
-                    <span>{t.memory.derivedMeta}</span>
-                  </div>
-
-                  <div className="ms-memory-rel" aria-hidden="true">
-                    <span>↓ {t.memory.relationLabel}</span>
-                  </div>
-
-                  <div className="ms-frame-chip ms-frame-chip--active">
-                    <code>{t.memory.revisedName}</code>
-                    <div className="ms-frame-diff">
-                      <del>{t.memory.revisedBefore}</del>
-                      <i aria-hidden="true">→</i>
-                      <b>{t.memory.revisedAfter}</b>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="ms-memory-code">
-                  <pre>
-                    <CodeHighlight code={t.memory.code} lang="yao" />
-                  </pre>
-                </div>
-              </div>
-
-              <div className="ms-stage-canvas__foot">{t.memory.stageFoot}</div>
-            </figure>
+            <div className="dev-film" id="demo">
+              <DemoShowcase locale={locale} />
+            </div>
           </div>
         </div>
       </section>
@@ -426,7 +334,6 @@ export function CoreCapabilitiesGrid({ locale }: { locale: Locale }) {
         <div className="ms-band__inner">
           <header className="ms-arch-head">
             <div>
-              <span className="ms-kicker ms-kicker--dot">{t.concurrency.kicker}</span>
               <h2 id="ms-concurrency-title">
                 {locale === "zh" ? (
                   <>
@@ -511,13 +418,13 @@ export function CoreCapabilitiesGrid({ locale }: { locale: Locale }) {
 
           <div className="ms-feature-links ms-feature-links--row">
             <Link className="os-inline-link" href={sitePath(locale, t.concurrency.docHref)}>
-              {t.concurrency.docLabel} <span aria-hidden="true">→</span>
+              {t.concurrency.docLabel} <LinkArrow />
             </Link>
             <Link className="ms-sub-link" href={sitePath(locale, t.concurrency.lifeHref)}>
-              {t.concurrency.lifeLabel} <span aria-hidden="true">→</span>
+              {t.concurrency.lifeLabel} <LinkArrow />
             </Link>
             <Link className="ms-sub-link" href={sitePath(locale, t.concurrency.blogHref)}>
-              {t.concurrency.blogLabel} <span aria-hidden="true">→</span>
+              {t.concurrency.blogLabel} <LinkArrow />
             </Link>
           </div>
         </div>
@@ -559,7 +466,6 @@ export function CoreCapabilitiesGrid({ locale }: { locale: Locale }) {
             </div>
 
             <div className="ms-feature-split__copy">
-              <span className="ms-kicker ms-kicker--dot">{t.execution.kicker}</span>
               <h2 id="ms-exec-title">
                 {locale === "zh" ? (
                   <>
@@ -584,10 +490,10 @@ export function CoreCapabilitiesGrid({ locale }: { locale: Locale }) {
 
               <div className="ms-feature-links">
                 <Link className="os-inline-link" href={sitePath(locale, t.execution.docHref)}>
-                  {t.execution.docLabel} <span aria-hidden="true">→</span>
+                  {t.execution.docLabel} <LinkArrow />
                 </Link>
                 <Link className="ms-sub-link" href={sitePath(locale, t.execution.blogHref)}>
-                  {t.execution.blogLabel} <span aria-hidden="true">→</span>
+                  {t.execution.blogLabel} <LinkArrow />
                 </Link>
               </div>
             </div>
@@ -600,7 +506,6 @@ export function CoreCapabilitiesGrid({ locale }: { locale: Locale }) {
         <div className="ms-band__inner">
           <div className="ms-feature-split ms-feature-split--visual">
             <div className="ms-feature-split__copy">
-              <span className="ms-kicker ms-kicker--dot">{t.apps.kicker}</span>
               <h2 id="ms-apps-title">
                 {locale === "zh" ? (
                   <>
@@ -625,10 +530,10 @@ export function CoreCapabilitiesGrid({ locale }: { locale: Locale }) {
 
               <div className="ms-feature-links">
                 <Link className="os-inline-link" href={sitePath(locale, t.apps.docHref)}>
-                  {t.apps.docLabel} <span aria-hidden="true">→</span>
+                  {t.apps.docLabel} <LinkArrow />
                 </Link>
                 <Link className="ms-sub-link" href={sitePath(locale, t.apps.blogHref)}>
-                  {t.apps.blogLabel} <span aria-hidden="true">→</span>
+                  {t.apps.blogLabel} <LinkArrow />
                 </Link>
               </div>
             </div>

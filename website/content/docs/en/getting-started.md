@@ -22,13 +22,13 @@ Sandboxed local command execution on Linux requires the administrator-installed 
 macOS and Linux:
 
 ```bash
-curl -fsSL https://morphz.ai/install.sh | sh -s -- setup
+curl -fsSL https://morphz.dev/install.sh | sh -s -- setup
 ```
 
 Windows PowerShell:
 
 ```powershell
-irm https://morphz.ai/install.ps1 | iex
+irm https://morphz.dev/install.ps1 | iex
 morphz setup
 ```
 

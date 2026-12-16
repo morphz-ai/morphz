@@ -22,13 +22,13 @@ Linux 上执行受隔离的本地命令需要由管理员安装 Morphz 隔离服
 macOS 与 Linux：
 
 ```bash
-curl -fsSL https://morphz.ai/install.sh | sh -s -- setup
+curl -fsSL https://morphz.dev/install.sh | sh -s -- setup
 ```
 
 Windows PowerShell：
 
 ```powershell
-irm https://morphz.ai/install.ps1 | iex
+irm https://morphz.dev/install.ps1 | iex
 morphz setup
 ```
 

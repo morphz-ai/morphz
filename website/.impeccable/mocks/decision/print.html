@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Morphz 开源智能体运行时</title>
+<style>
+*{box-sizing:border-box}
+html:root{width:100%;height:100%;background:#f5f0dd}html body{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scale(min(calc(100vw / 1440px),calc(100vh / 900px)))}
+html,body{width:1440px;height:900px;margin:0;overflow:hidden}
+body{--ink:#123ab5;--pink:#fa3974;--yellow:#ffca24;--paper:#f5f0dd;background:var(--paper);color:var(--ink);font:700 18px/1.3 "Helvetica Neue","PingFang SC",sans-serif;position:relative}
+::selection{background:var(--yellow);color:var(--ink)}
+svg.sheet,.dust{position:absolute;inset:0;pointer-events:none}
+.dust{z-index:5}
+header,h1,aside,nav,section,footer{position:absolute}
+header{left:54px;top:41px;display:flex;align-items:center;gap:17px;font-size:21px}
+header b{letter-spacing:-.04em;font-weight:900;font-size:28px;margin-left:-7px}
+h1{left:51px;top:121px;margin:0;font-size:59px;line-height:1.09;letter-spacing:-.04em;-webkit-text-stroke:1.5px}
+aside{right:0;top:0;width:96px;height:900px;background:var(--paper);border-left:1px solid var(--ink);display:flex;flex-direction:column;align-items:center}
+aside a{width:100%;text-align:center;height:74px;display:grid;place-items:center;font-size:18px}
+aside .local{height:200px;writing-mode:vertical-rl;display:flex;justify-content:space-evenly;align-items:center;letter-spacing:.08em;background:var(--yellow);font-size:22px}
+aside .local svg{transform:rotate(90deg)}
+aside .lang{border-top:1px solid}
+aside .sun{margin-top:auto}
+aside .docs{margin-top:12px}
+section{left:55px;right:154px;top:635px;display:flex;gap:26px;align-items:center;height:77px}
+section .start{font-size:24px;display:flex;align-items:center;gap:30px}
+section code{color:var(--paper);font:600 18px/1.2 Menlo,monospace}
+section .cmd{display:flex;align-items:center;justify-content:space-between;color:var(--paper);background:var(--ink);width:749px;padding:24px}
+section .copy{display:flex;align-items:center;gap:9px}
+section .connect{margin-left:auto;display:flex;align-items:center;gap:14px;padding-block:6px;border-bottom:2px solid}
+footer{top:766px;left:55px;right:151px;display:flex;justify-content:space-between;align-items:center;height:107px;border-top:2px solid}
+footer span{display:flex;align-items:center;gap:16px;font-size:21px}
+footer b{font-size:37px;letter-spacing:-.04em;font-weight:900}
+footer .old{color:#be2258}
+footer .src{background:var(--yellow);padding:7px 17px;transform:rotate(-2deg)}
+footer .src b{font-size:25px}
+footer .tag{font-size:16px}
+footer svg,section svg,aside svg{fill:none;stroke:currentColor;stroke-width:2.4}
+</style>
+<body>
+<svg class="sheet" width="1344" height="900" viewBox="0 0 1344 900" aria-hidden="true">
+ <defs>
+  <path id="mark" d="M8 4 48 40 38 40 38 70 8 92ZM88 4 48 40 58 40 58 70 88 92Z"/>
+  <path id="type" fill-rule="evenodd" d="
+    M0 0H92L141 164L189 0H280V252H215V93L168 252H111L65 93V252H0Z
+    M399 50C468 50 504 93 504 153S468 257 399 257S293 214 293 153S329 50 399 50Z
+    M398 102C373 102 362 123 362 153S373 205 398 205S435 183 435 153S424 102 398 102Z
+    M517 55H582V92C592 62 617 48 648 53V116C609 111 585 124 585 161V252H517Z
+    M659 55H725V78C745 53 765 50 786 50C837 50 869 92 869 151C869 217 835 257 786 257C760 257 740 247 727 230V314H659Z
+    M763 103C738 103 725 123 725 153S738 204 763 204S800 183 800 153S788 103 763 103Z
+    M882 0H950V79C968 58 987 50 1014 50C1057 50 1082 77 1082 125V252H1014V144C1014 120 1006 107 984 107C962 107 950 122 950 146V252H882Z
+    M1095 55H1272V103L1182 201H1277V252H1091V204L1180 106H1095Z"/>
+  <clipPath id="knockout">
+   <use href="#mark" transform="translate(550 -142)scale(8.45)"/>
+   <use href="#mark" transform="translate(697 -35)scale(8.45)"/>
+  </clipPath>
+  <pattern id="dots" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+   <circle cx="3" cy="3" r="1.7" fill="#123ab5"/>
+  </pattern>
+  <pattern id="fibre" width="73" height="73" patternUnits="userSpaceOnUse">
+   <path id="specks" stroke="#f8f3dd" d="M5 71h0.8M64 14h0.9M48 48h0.9M47 24h0.9M68 63h0.3M51 37h1.6M40 7h1.5M39 72h0.8M14 62h0.5M5 43h1.3M15 42h0.6M30 36h1.6M24 51h1.1M38 15h1.0M14 23h0.9M35 24h1.0M21 40h0.2M66 12h1.6M6 29h1.1M50 16h1.4M29 2h0.9M35 19h0.8M33 17h1.3M0 61h0.1M35 39h0.2M60 0h1.5M33 25h1.2M47 16h1.0M7 43h1.3M63 10h0.5M9 41h0.2M34 11h0.9M35 33h1.5M13 62h1.6M20 25h1.3M54 70h0.4M19 64h1.5M69 53h1.1M38 14h1.6M65 69h0.0M39 9h1.5M22 65h0.2M27 23h0.6M7 7h0.7M33 66h0.1M13 13h0.6M69 65h0.2M24 53h1.5M26 56h0.2M13 59h0.9M7 21h1.0M30 31h0.2M52 13h1.2M68 29h0.4M30 53h0.5M51 50h1.5M23 46h1.4M4 11h1.3M68 38h0.3M71 29h1.5M57 70h0.9M43 51h0.4M13 48h1.4M64 67h1.5M24 58h1.0M7 7h0.4M52 55h0.6M64 57h0.7M67 10h1.6M64 5h1.5M8 48h0.1M53 15h0.5M62 49h1.6M9 36h0.8M55 24h0.7M29 29h0.3M44 57h1.5M17 29h1.0M33 47h1.3M51 66h1.5M67 18h0.8M0 66h1.4M6 55h0.1M25 24h1.4M40 7h1.3M4 14h1.4M55 60h0.1M51 32h1.0M56 62h1.2M1 39h0.0M15 61h0.4M70 66h1.3M3 57h0.8M70 38h0.7M23 54h0.8M14 3h0.9M62 27h0.9M54 64h0.0M54 71h1.0M70 22h0.9M30 44h1.5M31 64h1.3M48 15h1.0M42 67h1.1M51 10h1.3M65 8h0.3M70 14h0.5M67 45h0.6M71 27h0.3M22 42h1.1M0 24h1.0M18 33h0.2M22 34h1.6M66 14h0.2M30 37h0.4M59 16h1.1M10 63h0.3M53 45h0.6M1 71h0.2M46 25h1.5M34 0h1.2M1 1h1.1M47 64h0.8M40 38h1.5M49 68h1.3M28 18h1.0M17 42h0.2M27 19h1.4M20 9h1.5M21 50h0.5M69 35h1.1M61 32h0.2M12 5h0.3M32 47h0.9M6 46h0.0M16 14h0.7M38 3h1.3M24 26h0.4M0 33h0.2M39 6h0.3M40 40h0.9M47 64h0.4M65 21h1.6M44 20h0.5M11 31h0.8M62 3h0.2M71 54h0.4M20 62h0.9M70 2h0.3M37 63h0.7M1 53h0.5M69 8h1.5M16 39h0.7M23 25h0.0M16 30h1.6M68 60h1.5M60 22h1.4M39 35h0.4M4 14h0.8M21 65h1.5M11 7h1.0M14 66h0.8M52 10h1.0M41 7h0.9M19 56h1.5M70 44h1.3M43 32h1.1M32 65h1.0M68 15h0.7M66 71h0.7M64 21h1.2M31 29h1.4M69 9h1.4M19 25h0.6M68 57h1.2M34 26h0.5M63 70h0.8M5 65h1.3M70 13h0.7M4 41h1.4M15 56h0.1M30 24h1.6M37 46h1.2M11 31h0.4M10 41h0.0M25 42h1.3M26 4h1.2M44 68h0.3M61 34h0.8M31 46h1.4M53 54h0.3M16 3h1.4M13 54h1.5M68 16h1.0M72 37h1.0M28 18h0.7M4 43h1.4M41 28h0.1M71 12h0.2M52 5h0.8M28 18h0.3M14 21h0.8M70 35h0.8M46 24h0.0M27 23h1.3M21 27h1.4M53 8h1.4M72 16h1.5M41 42h1.1M29 41h0.0M8 65h1.0M21 28h0.7M22 38h1.5M1 34h0.1M25 54h0.7M35 56h0.1M3 20h1.0M71 11h1.3M7 19h1.3M59 42h0.3M3 55h0.5M21 25h1.2M6 3h0.3M13 71h1.2M70 33h1.0M6 41h1.5M62 4h0.8M20 64h0.1M0 39h0.2M34 54h1.3M14 58h1.5M72 10h0.3M12 55h0.5M23 3h1.6M59 6h0.3M35 26h1.5M15 53h1.1M18 66h0.4M15 48h0.9M3 30h0.6M48 51h0.6M8 6h0.3M55 46h0.5M55 1h1.0M32 41h0.5M56 41h1.5M10 13h0.1M16 14h0.4M14 66h1.4M29 36h0.9M11 57h1.6M8 2h1.1M45 72h1.4M18 19h1.1M16 6h0.1M32 42h0.9M4 42h0.7M32 45h1.4M2 5h0.8M26 70h0.7M60 22h0.6M54 43h0.6M47 37h1.6M40 39h0.1M44 51h0.7M45 67h1.4M58 34h1.1M44 52h0.9M20 3h0.2M1 42h0.1M58 22h1.0M34 18h1.5M46 49h1.5M9 54h0.0M8 25h0.5M54 21h0.4M50 24h0.4M56 25h0.9M15 17h0.7M28 30h1.3M11 40h0.7M6 5h0.6M17 59h1.0M42 43h0.3M9 8h1.6M64 16h1.6M68 31h0.7M5 72h0.6M6 67h0.5M36 63h1.3M31 28h0.9M36 38h1.3M8 29h1.5M14 51h1.6M26 42h1.6M56 56h1.3M5 30h0.1M29 8h0.4M63 39h0.4M54 22h1.3M6 28h1.0M52 68h0.1M49 47h1.6M70 6h0.7M33 49h0.6M31 16h1.6M66 6h0.8M33 29h0.1M53 8h0.6M37 34h0.3M48 46h0.5M57 17h0.8M62 30h0.9M67 40h1.1M69 24h1.4M40 4h0.8M31 70h1.2M28 17h0.2M4 34h0.3M21 8h0.9M26 25h0.3M41 4h1.6M69 39h0.3M66 51h0.5M61 37h0.5M55 24h0.9M0 32h1.4M6 54h1.5M38 70h1.2M56 41h1.3M49 31h0.3M2 12h1.3M50 44h0.8M4 2h0.7M46 45h1.2M25 43h0.1M26 9h0.1M71 37h0.5M32 13h0.6M41 37h0.2M62 16h0.9M7 59h0.6M39 30h1.1M7 17h0.4M59 0h0.1M32 59h1.4M64 72h0.6M32 63h1.5M48 66h0.1M48 6h1.5M6 25h1.1M47 59h0.5M49 70h1.0M28 56h1.0M9 8h1.2M61 44h0.3M6 28h0.0M4 69h0.2M1 31h1.3M51 36h1.4M12 11h1.4M25 5h0.4M45 16h0.9M41 0h1.2M72 23h1.5"/>
+   <use href="#specks" transform="rotate(90 36 36)" style="filter:brightness(.2)" opacity=".45"/>
+  </pattern>
+  <path id="arrow" d="M1 15H31 M19 3L31 15L19 27"/>
+  <path id="thin" d="M0 10H70M61 1L70 10L61 19"/>
+ </defs>
+ <circle fill="#ffca24" cx="985" cy="147" r="133"/>
+ <circle fill="url(#dots)" cx="1024" cy="141" r="133"/>
+ <use href="#mark" transform="translate(697 -35)scale(8.45)" fill="#fa3974" style="mix-blend-mode:multiply"/>
+ <use href="#mark" transform="translate(550 -142)scale(8.45)" fill="#1644cf" style="mix-blend-mode:multiply"/>
+ <use href="#type" transform="translate(58 300)scale(.979 .995)" fill="#fa3974" stroke="#fa3974" stroke-width="3"/>
+ <use href="#type" transform="translate(54 303)scale(.979 .995)" fill="#123ab5"/>
+ <g clip-path="url(#knockout)">
+   <use href="#type" transform="translate(54 303)scale(.979 .995)" fill="#f5f0dd"/>
+ </g>
+</svg>
+<header><svg width="35" height="39" viewBox="6 0 86 96"><use href="#mark" fill="currentColor"/></svg><b>Morphz</b>开源智能体运行时</header>
+<h1>让智能体的上下文<br>可以逐次修订。</h1>
+<aside>
+ <a class="local">本地试跑<svg width="34" height="30"><use href="#arrow"/></svg></a>
+ <a class="docs">文档</a><a>下载</a><a>源码</a>
+ <a class="sun"><svg width="25" height="25" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 1 1 0 18z" fill="currentColor"/></svg></a><a class="lang">EN</a>
+</aside>
+<section>
+ <a class="start">本地试跑<svg width="34" height="30"><use href="#arrow"/></svg></a>
+ <div class="cmd"><code>curl -fsSL https://morphz.dev/install.sh | sh -s -- setup</code><a class="copy"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M8 8H21V21H8ZM4 16H2V2H16V4"/></svg>复制</a></div>
+ <a class="connect">接入现有系统<svg width="24" height="24" viewBox="0 0 32 32"><use href="#arrow" transform="rotate(-45 16 15)"/></svg></a>
+</section>
+<footer>
+ <span class="tag">发布任务示例</span>
+ <span class="old"><b>v12</b>等待测试</span>
+ <svg width="73" height="20"><use href="#thin"/></svg>
+ <span class="src"><b>@e42</b>回归测试通过</span>
+ <svg width="73" height="20"><use href="#thin"/></svg>
+ <span><b>v13</b>准备打包</span>
+</footer>
+<svg class="dust" width="1440" height="900" aria-hidden="true"><rect width="1440" height="900" fill="url(#fibre)" opacity=".21"/></svg>
+</body>
+</html>

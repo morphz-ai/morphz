@@ -9,15 +9,15 @@ type Platform = "macos" | "linux" | "windows";
 const platforms = {
   macos: {
     label: "macOS",
-    command: "curl -fsSL https://morphz.ai/install.sh | sh -s -- setup",
+    command: "curl -fsSL https://morphz.dev/install.sh | sh -s -- setup",
   },
   linux: {
     label: "Linux",
-    command: "curl -fsSL https://morphz.ai/install.sh | sh -s -- setup",
+    command: "curl -fsSL https://morphz.dev/install.sh | sh -s -- setup",
   },
   windows: {
     label: "Windows",
-    command: "irm https://morphz.ai/install.ps1 | iex\nmorphz setup",
+    command: "irm https://morphz.dev/install.ps1 | iex\nmorphz setup",
   },
 } as const;
 

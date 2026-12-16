@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { LinkArrow } from "./LinkArrow";
 import type { Locale } from "@/lib/docs";
 import { onlineExperiencePublished } from "@/lib/public-experience";
 import { sitePath, SITE_LINKS } from "@/lib/site";
@@ -72,9 +73,9 @@ export function SiteFooter({ locale }: { locale: Locale }) {
         <section>
           <span>{t.ecosystem}</span>
           <div className="site-footer__links">
-            <a href={SITE_LINKS.source}>{t.source}<span aria-hidden="true">↗</span></a>
-            <a href={SITE_LINKS.releases}>{t.releases}<span aria-hidden="true">↗</span></a>
-            <a href={SITE_LINKS.newvar} target="_blank" rel="noopener noreferrer">{t.enterprise}<span aria-hidden="true">↗</span></a>
+            <a href={SITE_LINKS.source}>{t.source}<LinkArrow external /></a>
+            <a href={SITE_LINKS.releases}>{t.releases}<LinkArrow external /></a>
+            <a href={SITE_LINKS.newvar} target="_blank" rel="noopener noreferrer">{t.enterprise}<LinkArrow external /></a>
           </div>
         </section>
       </div>

@@ -19,7 +19,7 @@ const variants = [
   { id: "c", title: "工作入口优先", detail: "先输入任务，技术内容留在同页" },
 ] as const;
 
-const install = "curl -fsSL https://morphz.ai/install.sh | sh -s -- setup";
+const install = "curl -fsSL https://morphz.dev/install.sh | sh -s -- setup";
 const prompts = ["帮我研究一个技术方案", "一起推进我的开源项目", "整理我这周的工作"];
 
 function Mark({ size = 29 }: { size?: number }) {
@@ -82,7 +82,7 @@ function InstallBlock() {
   const [platform, setPlatform] = useState<"unix" | "windows">("unix");
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
-  const command = platform === "unix" ? install : "irm https://morphz.ai/install.ps1 | iex\nmorphz setup";
+  const command = platform === "unix" ? install : "irm https://morphz.dev/install.ps1 | iex\nmorphz setup";
   async function copy() {
     try { await navigator.clipboard.writeText(command); setCopied(true); setCopyFailed(false); }
     catch { setCopyFailed(true); }

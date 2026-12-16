@@ -1,38 +1,24 @@
 import Link from "next/link";
+import { LinkArrow } from "./LinkArrow";
 import "../os-home.css";
 import type { Locale } from "@/lib/docs";
-import { onlineExperiencePublished } from "@/lib/public-experience";
 import { homeJsonLd } from "@/lib/seo";
 import { sitePath, SITE_LINKS } from "@/lib/site";
 import { CoreCapabilitiesGrid } from "./CoreCapabilitiesGrid";
-import { DemoShowcase } from "./DemoShowcase";
 import { HeroCommandBar } from "./HeroCommandBar";
 import { HowToUseSection } from "./HowToUseSection";
 import { JsonLd } from "./JsonLd";
 import { SiteFooter } from "./SiteFooter";
 import { SiteHeader } from "./SiteHeader";
-import { SkyBackdrop } from "./SkyBackdrop";
+import { RevisionExample } from "./RevisionExample";
 
 const content = {
   zh: {
-    statusMeta: "开源智能体运行时 · Apache-2.0",
-    titleTop: "面向持久智能体的",
-    titleBottom: "结构化上下文运行时",
-    lead: "将原始对话记录与活跃认知状态分离——模型负责语义推理与提议，确定性内核负责上下文事务、并发调度与跨设备受控执行。",
+    titleTop: "让智能体的上下文",
+    titleBottom: "可以逐次修订。",
+    lead: "Morphz 是开源智能体运行时。模型提出修改，内核校验后提交。每次修订都能追溯到原始记录。",
+    localCta: "本地试跑",
     integrateCta: "接入现有系统",
-    localGuideCta: "本地试跑指南",
-    githubCta: "GitHub",
-    paperCta: "阅读论文",
-    experience: "认识 Morphz · 我的 Agent",
-    heroSpecs: [
-      "独立运行 · 可嵌入系统（CLI / API / SDK）",
-      "SQLite / PostgreSQL 存储",
-      "原生 OS 沙箱",
-      "OpenAI · Anthropic · Gemini",
-      "Apache-2.0",
-    ],
-
-    evidenceKicker: "实测证据与开放体系",
     evidenceTitle: "跨任务实测、开放规范与源码边界",
     evidenceLead: "所有核心主张附公开评测脚本、双语预印本、开放规范草案与透明 Rust 源码。",
     benchTitle: "STATE-Bench 跨任务经验复用实测对比",
@@ -96,24 +82,11 @@ const content = {
     enterpriseAction: "前往 newvar.ai",
   },
   en: {
-    statusMeta: "OPEN-SOURCE AGENT RUNTIME · APACHE-2.0",
-    titleTop: "Structured",
-    titleBottom: "context for durable agents",
-    lead: "Separate raw conversation history from active cognitive state — models handle semantic reasoning while a deterministic kernel governs context transactions, concurrency, and cross-device execution.",
+    titleTop: "Context your",
+    titleBottom: "agent can revise.",
+    lead: "Morphz is an open-source agent runtime. The model proposes a change, the kernel validates it, and each revision links back to its source.",
+    localCta: "Run locally",
     integrateCta: "Integrate into your stack",
-    localGuideCta: "Local trial guide",
-    githubCta: "GitHub",
-    paperCta: "Read paper",
-    experience: "Meet Morphz · My Agent",
-    heroSpecs: [
-      "Standalone & Embeddable (CLI / API / SDK)",
-      "SQLite / PostgreSQL storage",
-      "Native OS sandboxes",
-      "OpenAI · Anthropic · Gemini",
-      "Apache-2.0",
-    ],
-
-    evidenceKicker: "EVIDENCE & OPEN STANDARDS",
     evidenceTitle: "Cross-task benchmarks, open specs, and source boundaries",
     evidenceLead: "Reproducible benchmarks, bilingual preprint, open draft specifications, and transparent Rust modules.",
     benchTitle: "STATE-Bench cross-task experience reuse",
@@ -181,7 +154,6 @@ const content = {
 export function LandingPage({ locale }: { locale: Locale }) {
   const t = content[locale];
   const docs = sitePath(locale, "/docs");
-  const gettingStarted = sitePath(locale, "/docs/getting-started");
   const download = sitePath(locale, "/download");
   const paper = sitePath(locale, "/paper");
 
@@ -198,59 +170,23 @@ export function LandingPage({ locale }: { locale: Locale }) {
       <SiteHeader locale={locale} />
 
       <main id="main-content" tabIndex={-1}>
-        {/* Screen 1 & 2: Airy Sky Hero + Clean 16:9 Cinema Stage */}
-        <div className="os-sky-stage">
-          <SkyBackdrop />
-
-          <section className="ms-hero">
-            <div className="os-editorial-kicker">
-              <i aria-hidden="true" />
-              <span>{t.statusMeta}</span>
-              <i aria-hidden="true" />
+        <section className="dev-intro" aria-labelledby="dev-title">
+          <div className="dev-intro__inner">
+            <div className="dev-intro__spread">
+              <div className="dev-intro__copy">
+                <h1 id="dev-title">{t.titleTop}<br />{t.titleBottom}</h1>
+                <p>{t.lead}</p>
+                <div className="dev-actions">
+                  <a className="dev-primary" href="#install">{t.localCta}</a>
+                  <a className="dev-link" href="#quickstart">{t.integrateCta}</a>
+                </div>
+              </div>
+              <RevisionExample locale={locale} />
             </div>
-
-            <h1>
-              {locale === "en" ? (
-                <>
-                  <span className="os-h1-serif">{t.titleTop}</span>{" "}
-                  <span>context</span>
-                  <span className="os-h1-line">for durable agents</span>
-                </>
-              ) : (
-                <>
-                  <span className="os-h1-serif-zh">{t.titleTop}</span>
-                  <span className="os-h1-line">{t.titleBottom}</span>
-                </>
-              )}
-            </h1>
-
-            <p className="ms-hero__lead">{t.lead}</p>
-
             <HeroCommandBar locale={locale} />
+          </div>
+        </section>
 
-            <div className="home-actions">
-              <a className="home-button home-button--primary" href="#quickstart">{t.integrateCta}</a>
-              <Link className="home-button" href={gettingStarted}>{t.localGuideCta}</Link>
-              <a className="home-button" href={SITE_LINKS.source}>{t.githubCta}</a>
-              {onlineExperiencePublished() && (
-                <Link className="home-button" href={sitePath(locale, "/product")}>{t.experience}</Link>
-              )}
-              <Link className="home-link" href={paper}>{t.paperCta}</Link>
-            </div>
-
-            <ul className="ms-hero-specs" aria-label={locale === "zh" ? "核心工程特性" : "Core runtime specs"}>
-              {t.heroSpecs.map((spec) => (
-                <li key={spec}>{spec}</li>
-              ))}
-            </ul>
-
-            <div className="ms-hero-cinema" id="demo">
-              <DemoShowcase locale={locale} />
-            </div>
-          </section>
-        </div>
-
-        {/* Screens 3–6: Four Authentic Core Mechanisms */}
         <CoreCapabilitiesGrid locale={locale} />
 
         {/* Screen 7: How to Integrate & Use (4 Paths + Verified Contract Code) */}
@@ -260,7 +196,6 @@ export function LandingPage({ locale }: { locale: Locale }) {
         <section className="ms-band ms-band--white" id="evidence" aria-labelledby="ms-evidence-title">
           <div className="ms-band__inner">
             <header className="ms-section__head">
-              <span className="ms-kicker">{t.evidenceKicker}</span>
               <h2 id="ms-evidence-title">{t.evidenceTitle}</h2>
               <p>{t.evidenceLead}</p>
             </header>
@@ -299,7 +234,7 @@ export function LandingPage({ locale }: { locale: Locale }) {
                       target="_blank"
                       rel="noopener noreferrer"
                     >
-                      {t.benchReportLabel} <span aria-hidden="true">↗</span>
+                      {t.benchReportLabel} <LinkArrow external />
                     </a>
                   </div>
                 </div>
@@ -320,7 +255,7 @@ export function LandingPage({ locale }: { locale: Locale }) {
                     <Link href={evidenceHref(kind)} key={title}>
                       <code>{tag}</code>
                       <span>{title}</span>
-                      <b aria-hidden="true">→</b>
+                      <LinkArrow />
                     </Link>
                   ))}
                 </nav>
@@ -368,7 +303,7 @@ export function LandingPage({ locale }: { locale: Locale }) {
               <h2>{t.desktopTitle}</h2>
               <p>{t.desktopLead}</p>
               <Link className="os-inline-link" href={download}>
-                {t.desktopAction} <span aria-hidden="true">→</span>
+                {t.desktopAction} <LinkArrow />
               </Link>
             </div>
             <div>
@@ -380,7 +315,7 @@ export function LandingPage({ locale }: { locale: Locale }) {
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                {t.enterpriseAction} <span aria-hidden="true">↗</span>
+                {t.enterpriseAction} <LinkArrow external />
               </a>
             </div>
           </div>

@@ -2,6 +2,7 @@
 
 import { useRef, useState, type KeyboardEvent } from "react";
 import Link from "next/link";
+import { LinkArrow } from "./LinkArrow";
 import type { Locale } from "@/lib/docs";
 import { sitePath } from "@/lib/site";
 import { CodeHighlight } from "./CodeHighlight";
@@ -11,10 +12,8 @@ export type QuickstartTabId = "cli" | "http" | "ts" | "rust";
 
 const copy = {
   zh: {
-    kicker: "开发者接入工作台",
-    titleTop: "本地直接运行，",
-    titleBottom: "或用 HTTP / WS 接入任意业务栈",
-    lead: "本地命令行直接上手，或嵌入既有业务栈，按需选择接入方式。",
+    title: "从本地运行到系统接入",
+    lead: "用 HTTP 发送消息，通过 WebSocket 接收事件。也可以选择命令行、TypeScript 或 Rust 示例。",
     modes: [
       {
         num: "CLI",
@@ -51,8 +50,8 @@ const copy = {
         note: "安装并完成 setup 后会自动打开内置 Web 控制台即可直接使用；下方其余命令按需调用，不必依次执行",
         code: `# 安装预编译二进制并进入配置向导
 # 默认自动打开内置 Web 控制台，配置完成即可直接使用（SSH 环境自动切换 --tui）
-curl -fsSL https://morphz.ai/install.sh | sh -s -- setup
-# Windows PowerShell: irm https://morphz.ai/install.ps1 | iex; morphz setup
+curl -fsSL https://morphz.dev/install.sh | sh -s -- setup
+# Windows PowerShell: irm https://morphz.dev/install.ps1 | iex; morphz setup
 
 # ── 以下常用命令按需使用（非必须依次执行） ──
 
@@ -190,9 +189,7 @@ while let Some(event) = stream.recv().await {
     ],
   },
   en: {
-    kicker: "INTEGRATION WORKBENCH",
-    titleTop: "Run locally in minutes,",
-    titleBottom: "or wire any stack over HTTP & WebSocket",
+    title: "From local runs to integration",
     lead: "Start directly from the CLI, or embed into your stack — choose the integration path that fits your workflow.",
     modes: [
       {
@@ -230,8 +227,8 @@ while let Some(event) = stream.recv().await {
         note: "Setup opens the embedded Web Dashboard automatically so you can work immediately; use the other commands on demand",
         code: `# Install the verified binary and run Setup
 # Opens the embedded Web Dashboard automatically (--tui over SSH)
-curl -fsSL https://morphz.ai/install.sh | sh -s -- setup
-# Windows PowerShell: irm https://morphz.ai/install.ps1 | iex; morphz setup
+curl -fsSL https://morphz.dev/install.sh | sh -s -- setup
+# Windows PowerShell: irm https://morphz.dev/install.ps1 | iex; morphz setup
 
 # ── Common commands on demand (no need to run sequentially) ──
 
@@ -371,7 +368,7 @@ while let Some(event) = stream.recv().await {
 
 export function HowToUseSection({ locale }: { locale: Locale }) {
   const t = copy[locale];
-  const [activeTab, setActiveTab] = useState<QuickstartTabId>("cli");
+  const [activeTab, setActiveTab] = useState<QuickstartTabId>("http");
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const current = t.tabs.find((tab) => tab.id === activeTab) ?? t.tabs[0];
   const docs = sitePath(locale, "/docs");
@@ -395,18 +392,7 @@ export function HowToUseSection({ locale }: { locale: Locale }) {
       <div className="ms-band__inner">
         <header className="ms-workbench-head">
           <div>
-            <span className="ms-kicker ms-kicker--badge">{t.kicker}</span>
-            <h2 id="ms-quickstart-title">
-              {locale === "zh" ? (
-                <>
-                  {t.titleTop}
-                  <br />
-                  {t.titleBottom}
-                </>
-              ) : (
-                `${t.titleTop} ${t.titleBottom}`
-              )}
-            </h2>
+            <h2 id="ms-quickstart-title">{t.title}</h2>
           </div>
           <p>{t.lead}</p>
         </header>
@@ -451,12 +437,12 @@ export function HowToUseSection({ locale }: { locale: Locale }) {
                 </div>
 
                 <div className="ms-inline-links">
-                  <Link className="os-inline-link" href={`${docs}/api-and-sdk`}>{t.apiDocLabel} <span aria-hidden="true">→</span></Link>
-                  <Link className="os-inline-link" href={download}>{t.downloadAll} <span aria-hidden="true">→</span></Link>
+                  <Link className="os-inline-link" href={`${docs}/api-and-sdk`}>{t.apiDocLabel} <LinkArrow /></Link>
+                  <Link className="os-inline-link" href={download}>{t.downloadAll} <LinkArrow /></Link>
                   {t.docsLinks.map(([label, slug]) => (
                     <Link className="os-inline-link" href={`${docs}/${slug}`} key={slug}>
                       <h3>{label}</h3>
-                      <span aria-hidden="true">→</span>
+                      <LinkArrow />
                     </Link>
                   ))}
                 </div>
@@ -476,13 +462,15 @@ export function HowToUseSection({ locale }: { locale: Locale }) {
                         type="button"
                         role="tab"
                         aria-selected={isSelected}
+                        aria-label={tab.label}
                         aria-controls={`quickstart-tabpanel-${tab.id}`}
                         tabIndex={isSelected ? 0 : -1}
                         data-active={isSelected ? "true" : "false"}
                         onClick={() => setActiveTab(tab.id)}
                         onKeyDown={(event) => handleTabKeyDown(event, index)}
                       >
-                        {tab.label}
+                        <span>{tab.label}</span>
+                        <span>{{ cli: "CLI", http: "HTTP", ts: "TS", rust: "Rust" }[tab.id]}</span>
                       </button>
                     );
                   })}

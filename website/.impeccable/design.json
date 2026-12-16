@@ -1,0 +1,297 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-12T04:28:52.759Z",
+  "title": "Design System: Morphz.dev Developer Homepage",
+  "extensions": {
+    "colorMeta": {
+      "ink": {
+        "role": "primary",
+        "displayName": "Ink",
+        "tonalRamp": ["oklch(15% 0.0384 214.86)", "oklch(26% 0.0384 214.86)", "oklch(38% 0.0384 214.86)", "oklch(49% 0.0384 214.86)", "oklch(61% 0.0384 214.86)", "oklch(72% 0.0384 214.86)", "oklch(84% 0.0384 214.86)", "oklch(95% 0.0384 214.86)"]
+      },
+      "action": {
+        "role": "primary",
+        "displayName": "Jade",
+        "tonalRamp": ["oklch(15% 0.0825 182.29)", "oklch(26% 0.0825 182.29)", "oklch(38% 0.0825 182.29)", "oklch(49% 0.0825 182.29)", "oklch(61% 0.0825 182.29)", "oklch(72% 0.0825 182.29)", "oklch(84% 0.0825 182.29)", "oklch(95% 0.0825 182.29)"]
+      },
+      "insertion": {
+        "role": "secondary",
+        "displayName": "Mint insertion",
+        "tonalRamp": ["oklch(15% 0.0503 164.24)", "oklch(26% 0.0503 164.24)", "oklch(38% 0.0503 164.24)", "oklch(49% 0.0503 164.24)", "oklch(61% 0.0503 164.24)", "oklch(72% 0.0503 164.24)", "oklch(84% 0.0503 164.24)", "oklch(95% 0.0503 164.24)"]
+      },
+      "insertion-ink": {
+        "role": "secondary",
+        "displayName": "Insertion ink",
+        "tonalRamp": ["oklch(15% 0.0766 171.95)", "oklch(26% 0.0766 171.95)", "oklch(38% 0.0766 171.95)", "oklch(49% 0.0766 171.95)", "oklch(61% 0.0766 171.95)", "oklch(72% 0.0766 171.95)", "oklch(84% 0.0766 171.95)", "oklch(95% 0.0766 171.95)"]
+      },
+      "focus": {
+        "role": "secondary",
+        "displayName": "Cyan focus",
+        "tonalRamp": ["oklch(15% 0.0949 208.01)", "oklch(26% 0.0949 208.01)", "oklch(38% 0.0949 208.01)", "oklch(49% 0.0949 208.01)", "oklch(61% 0.0949 208.01)", "oklch(72% 0.0949 208.01)", "oklch(84% 0.0949 208.01)", "oklch(95% 0.0949 208.01)"]
+      },
+      "ground": {
+        "role": "neutral",
+        "displayName": "Celadon paper",
+        "tonalRamp": ["oklch(15% 0.0128 172.36)", "oklch(26% 0.0128 172.36)", "oklch(38% 0.0128 172.36)", "oklch(49% 0.0128 172.36)", "oklch(61% 0.0128 172.36)", "oklch(72% 0.0128 172.36)", "oklch(84% 0.0128 172.36)", "oklch(95% 0.0128 172.36)"]
+      },
+      "sheet": {
+        "role": "neutral",
+        "displayName": "Revision sheet",
+        "tonalRamp": ["oklch(15% 0.0041 121.56)", "oklch(26% 0.0041 121.56)", "oklch(38% 0.0041 121.56)", "oklch(49% 0.0041 121.56)", "oklch(61% 0.0041 121.56)", "oklch(72% 0.0041 121.56)", "oklch(84% 0.0041 121.56)", "oklch(95% 0.0041 121.56)"]
+      },
+      "mist": {
+        "role": "neutral",
+        "displayName": "Mist",
+        "tonalRamp": ["oklch(15% 0.0050 165.01)", "oklch(26% 0.0050 165.01)", "oklch(38% 0.0050 165.01)", "oklch(49% 0.0050 165.01)", "oklch(61% 0.0050 165.01)", "oklch(72% 0.0050 165.01)", "oklch(84% 0.0050 165.01)", "oklch(95% 0.0050 165.01)"]
+      },
+      "soft-ink": {
+        "role": "neutral",
+        "displayName": "Soft ink",
+        "tonalRamp": ["oklch(15% 0.0381 211.27)", "oklch(26% 0.0381 211.27)", "oklch(38% 0.0381 211.27)", "oklch(49% 0.0381 211.27)", "oklch(61% 0.0381 211.27)", "oklch(72% 0.0381 211.27)", "oklch(84% 0.0381 211.27)", "oklch(95% 0.0381 211.27)"]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted ink",
+        "tonalRamp": ["oklch(15% 0.0251 196.38)", "oklch(26% 0.0251 196.38)", "oklch(38% 0.0251 196.38)", "oklch(49% 0.0251 196.38)", "oklch(61% 0.0251 196.38)", "oklch(72% 0.0251 196.38)", "oklch(84% 0.0251 196.38)", "oklch(95% 0.0251 196.38)"]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Light rule",
+        "tonalRamp": ["oklch(15% 0.0159 177.05)", "oklch(26% 0.0159 177.05)", "oklch(38% 0.0159 177.05)", "oklch(49% 0.0159 177.05)", "oklch(61% 0.0159 177.05)", "oklch(72% 0.0159 177.05)", "oklch(84% 0.0159 177.05)", "oklch(95% 0.0159 177.05)"]
+      },
+      "line-strong": {
+        "role": "neutral",
+        "displayName": "Strong rule",
+        "tonalRamp": ["oklch(15% 0.0252 177.48)", "oklch(26% 0.0252 177.48)", "oklch(38% 0.0252 177.48)", "oklch(49% 0.0252 177.48)", "oklch(61% 0.0252 177.48)", "oklch(72% 0.0252 177.48)", "oklch(84% 0.0252 177.48)", "oklch(95% 0.0252 177.48)"]
+      },
+      "shell": {
+        "role": "neutral",
+        "displayName": "Shell",
+        "tonalRamp": ["oklch(15% 0.0378 212.23)", "oklch(26% 0.0378 212.23)", "oklch(38% 0.0378 212.23)", "oklch(49% 0.0378 212.23)", "oklch(61% 0.0378 212.23)", "oklch(72% 0.0378 212.23)", "oklch(84% 0.0378 212.23)", "oklch(95% 0.0378 212.23)"]
+      },
+      "shell-ink": {
+        "role": "neutral",
+        "displayName": "Shell text",
+        "tonalRamp": ["oklch(15% 0.0129 185.10)", "oklch(26% 0.0129 185.10)", "oklch(38% 0.0129 185.10)", "oklch(49% 0.0129 185.10)", "oklch(61% 0.0129 185.10)", "oklch(72% 0.0129 185.10)", "oklch(84% 0.0129 185.10)", "oklch(95% 0.0129 185.10)"]
+      },
+      "code": {
+        "role": "neutral",
+        "displayName": "Code",
+        "tonalRamp": ["oklch(15% 0.0154 248.65)", "oklch(26% 0.0154 248.65)", "oklch(38% 0.0154 248.65)", "oklch(49% 0.0154 248.65)", "oklch(61% 0.0154 248.65)", "oklch(72% 0.0154 248.65)", "oklch(84% 0.0154 248.65)", "oklch(95% 0.0154 248.65)"]
+      },
+      "code-ink": {
+        "role": "neutral",
+        "displayName": "Code text",
+        "tonalRamp": ["oklch(15% 0.0126 228.93)", "oklch(26% 0.0126 228.93)", "oklch(38% 0.0126 228.93)", "oklch(49% 0.0126 228.93)", "oklch(61% 0.0126 228.93)", "oklch(72% 0.0126 228.93)", "oklch(84% 0.0126 228.93)", "oklch(95% 0.0126 228.93)"]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Chinese display",
+        "purpose": "Opening proposition in Noto Serif SC."
+      },
+      "display-en": {
+        "displayName": "English display",
+        "purpose": "Opening proposition in Source Serif 4."
+      },
+      "headline": {
+        "displayName": "Feature headline",
+        "purpose": "Chinese feature bands; change families by locale."
+      },
+      "title": {
+        "displayName": "Sheet title",
+        "purpose": "Task name in the revision caption."
+      },
+      "body": {
+        "displayName": "Opening paragraph",
+        "purpose": "Chinese introduction; English uses tighter leading."
+      },
+      "label": {
+        "displayName": "Action label",
+        "purpose": "Primary and secondary links."
+      },
+      "version": {
+        "displayName": "Reference",
+        "purpose": "Source and version identifiers."
+      },
+      "command": {
+        "displayName": "Command",
+        "purpose": "Selectable installer text."
+      }
+    },
+    "shadows": [
+      {
+        "name": "sheet",
+        "value": "0 3px 5px rgb(13 56 51 / .025), 0 22px 44px -21px rgb(9 45 41 / .2)",
+        "purpose": "Separate the revision sheet from the ground."
+      },
+      {
+        "name": "header-light",
+        "value": "0 8px 28px rgba(13, 46, 56, .06)",
+        "purpose": "Scrolled sticky header in light mode."
+      },
+      {
+        "name": "header-dark",
+        "value": "0 8px 28px rgba(0, 0, 0, .36)",
+        "purpose": "Scrolled sticky header in dark mode."
+      },
+      {
+        "name": "menu-light",
+        "value": "0 18px 44px rgba(13, 46, 56, .14)",
+        "purpose": "Open mobile menu in light mode."
+      },
+      {
+        "name": "menu-dark",
+        "value": "0 22px 48px rgba(0, 0, 0, .62)",
+        "purpose": "Open mobile menu in dark mode."
+      }
+    ],
+    "motion": [
+      {
+        "name": "action",
+        "value": "background-color .16s",
+        "purpose": "Primary hover."
+      },
+      {
+        "name": "disclosure",
+        "value": "transform .18s ease",
+        "purpose": "Rotate the transaction chevron."
+      },
+      {
+        "name": "detail",
+        "value": "revision-read .2s ease-out",
+        "purpose": "Reveal details from 4px above when motion is allowed."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "install",
+        "value": "1080px"
+      },
+      {
+        "name": "feature-stack",
+        "value": "1020px"
+      },
+      {
+        "name": "intro-stack",
+        "value": "900px"
+      },
+      {
+        "name": "menu",
+        "value": "780px"
+      },
+      {
+        "name": "compact-bands",
+        "value": "720px"
+      },
+      {
+        "name": "phone",
+        "value": "620px"
+      },
+      {
+        "name": "narrow-command",
+        "value": "380px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Run locally",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Filled anchor to the local installer.",
+      "html": "<a class=\"ds-run\" href=\"#install\">Run locally</a>",
+      "css": ".ds-run{display:inline-flex;align-items:center;min-height:48px;padding:0 25px;border-radius:5px;text-decoration:none;background:light-dark(#102f36, #e6f4f2);color:light-dark(#fdfefb, #102225);font:600 16px var(--font-geist-sans, \"Geist Variable\"), \"PingFang SC\", \"Microsoft YaHei\", sans-serif;transition:background-color .16s}.ds-run:hover{background:light-dark(#00675c, #75e1cb)}.ds-run:focus-visible{outline:2px solid var(--accent, light-dark(#168997, #56d0de));outline-offset:2px}"
+    },
+    {
+      "name": "Integration link",
+      "kind": "button",
+      "refersTo": "link-secondary",
+      "description": "Underlined alternative beside the primary action.",
+      "html": "<a class=\"ds-integrate\" href=\"#quickstart\">Integrate into your stack</a>",
+      "css": ".ds-integrate{display:inline-flex;align-items:center;min-height:48px;color:light-dark(#102f36, #e6f4f2);font:600 16px var(--font-geist-sans, \"Geist Variable\"), \"PingFang SC\", \"Microsoft YaHei\", sans-serif;text-decoration:underline;text-decoration-color:light-dark(#b5cbc5, #395355);text-underline-offset:5px;transition:color .16s,text-decoration-color .16s}.ds-integrate:hover{color:light-dark(#00675c, #75e1cb);text-decoration-color:currentColor}.ds-integrate:focus-visible{outline:2px solid var(--accent, light-dark(#168997, #56d0de));outline-offset:2px}"
+    },
+    {
+      "name": "Project links",
+      "kind": "nav",
+      "refersTo": "nav-link",
+      "description": "A sample of the links beside the mark.",
+      "html": "<nav class=\"ds-nav\" aria-label=\"Primary navigation\"><a href=\"/en/blog\">Articles</a><a href=\"/en/docs\">Docs</a><a href=\"/en/download\">Download</a></nav>",
+      "css": ".ds-nav{display:flex;gap:4px;align-items:center;background:light-dark(#e8f3ef, #0c1d20)}.ds-nav a{padding:7px 13px;border-radius:999px;color:light-dark(#29484e, #c0d4d2);font:520 13.5px var(--font-geist-sans, \"Geist Variable\"), \"PingFang SC\", \"Microsoft YaHei\", sans-serif;text-decoration:none;transition:color .16s ease,background-color .16s ease}.ds-nav a:hover{color:light-dark(#102f36, #e6f4f2);background:light-dark(rgba(16,48,58,.065),rgba(213,231,234,.09))}.ds-nav a:focus-visible{outline:2px solid var(--accent, light-dark(#168997, #56d0de));outline-offset:2px}"
+    },
+    {
+      "name": "Installation platforms",
+      "kind": "button",
+      "refersTo": "platform-choice",
+      "description": "The selected platform has a jade underline.",
+      "html": "<div class=\"ds-platforms\" role=\"group\" aria-label=\"Choose your platform\"><button type=\"button\" aria-pressed=\"true\">macOS · Linux</button><button type=\"button\" aria-pressed=\"false\">Windows</button></div>",
+      "css": ".ds-platforms{display:flex;gap:18px}.ds-platforms button{font:510 14px/40px var(--font-geist-sans, \"Geist Variable\"), \"PingFang SC\", \"Microsoft YaHei\", sans-serif;background:transparent;color:light-dark(#536868, #a1b8b7);padding:0;border:0;border-bottom:2px solid transparent;cursor:pointer}.ds-platforms button:is(:hover,[aria-pressed=true]){color:light-dark(#00675c, #75e1cb);border-bottom-color:currentColor}.ds-platforms button:focus-visible{outline:2px solid var(--accent, light-dark(#168997, #56d0de));outline-offset:2px}"
+    },
+    {
+      "name": "Transaction disclosure",
+      "kind": "button",
+      "refersTo": "transaction-toggle",
+      "description": "The chevron turns when the transaction opens.",
+      "html": "<button type=\"button\" aria-expanded=\"false\" class=\"ds-tx\">View transaction<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" aria-hidden=\"true\"><path d=\"m3 6 5 5 5-5\" stroke=\"currentColor\" stroke-width=\"1.6\"/></svg></button>",
+      "css": ".ds-tx{display:inline-flex;gap:6px;align-items:center;min-height:40px;padding:0;border:0;background:transparent;color:light-dark(#00675c, #75e1cb);font:580 14px var(--font-geist-sans, \"Geist Variable\"), \"PingFang SC\", \"Microsoft YaHei\", sans-serif;cursor:pointer}.ds-tx:hover,.ds-tx[aria-expanded=true]{text-decoration:underline;text-underline-offset:4px}.ds-tx svg{transition:transform .18s ease}.ds-tx[aria-expanded=true] svg{transform:rotate(180deg)}.ds-tx:focus-visible{outline:2px solid var(--accent, light-dark(#168997, #56d0de));outline-offset:2px}"
+    },
+    {
+      "name": "Copy command",
+      "kind": "button",
+      "refersTo": "copy-button",
+      "description": "Copy feedback changes the label and outlines the control in mint.",
+      "html": "<div class=\"ds-terminal\"><button class=\"ds-copy\" type=\"button\" data-state=\"idle\" aria-label=\"Copy macOS · Linux command\"><svg aria-hidden=\"true\" viewBox=\"0 0 15 15\" width=\"15\" height=\"15\" fill=\"none\" stroke=\"currentColor\"><rect x=\"3.5\" y=\"3.5\" width=\"10\" height=\"10\" rx=\"1.5\"/><rect x=\".5\" y=\".5\" width=\"6\" height=\"6\" rx=\"1.5\" /></svg>Copy</button></div>",
+      "css": ".ds-terminal{background:light-dark(#102f35, #081517);padding:12px 14px;border-radius:5px}.ds-copy{display:inline-flex;align-items:center;gap:9px;border-radius:4px;min-height:38px;padding:0 10px;border:1px solid #517076;color:#effbf9;background:transparent;cursor:pointer;font:560 13px/1 var(--font-geist-sans, \"Geist Variable\"), \"PingFang SC\", \"Microsoft YaHei\", sans-serif;transition:color .16s ease,border-color .16s ease,transform .14s ease}.ds-copy rect:last-child{fill:light-dark(#102f35, #081517)}.ds-copy:is(:hover,[data-state=copied]){color:#9aefd6;border-color:currentColor}.ds-copy:focus-visible{outline:2px solid var(--accent, light-dark(#168997, #56d0de));outline-offset:2px}.ds-copy:active{transform:translateY(1px)}"
+    },
+    {
+      "name": "Installer",
+      "kind": "custom",
+      "refersTo": "command-bar",
+      "description": "A shell line with the prompt excluded from text selection.",
+      "html": "<div class=\"ds-command\"><span aria-hidden=\"true\">$</span><code><span>curl -fsSL</span> <span>https://morphz.dev/install.sh</span> <span>| sh -s -- setup</span></code><button class=\"ds-copy\" type=\"button\" data-state=\"idle\" aria-label=\"Copy macOS · Linux command\"><svg aria-hidden=\"true\" viewBox=\"0 0 15 15\" width=\"15\" height=\"15\" fill=\"none\" stroke=\"currentColor\"><rect x=\"3.5\" y=\"3.5\" width=\"10\" height=\"10\" rx=\"1.5\"/><rect x=\".5\" y=\".5\" width=\"6\" height=\"6\" rx=\"1.5\" /></svg>Copy</button></div>",
+      "css": ".ds-command{display:flex;gap:14px;flex-wrap:wrap;align-items:center;padding:12px 14px 12px 22px;border-radius:5px;background:light-dark(#102f35, #081517);color:#effbf9}.ds-command>span{font:460 clamp(13px,1.17vw,15px)/1.6 var(--font-geist-mono, \"Geist Mono Variable\", monospace);color:#8bdac5;user-select:none}.ds-command code{font:460 clamp(13px,1.17vw,15px)/1.6 var(--font-geist-mono, \"Geist Mono Variable\", monospace);user-select:all}.ds-command code span{white-space:nowrap}.ds-command .ds-copy{margin-left:auto}.ds-copy{display:inline-flex;align-items:center;gap:9px;border-radius:4px;min-height:38px;padding:0 10px;border:1px solid #517076;color:#effbf9;background:transparent;cursor:pointer;font:560 13px/1 var(--font-geist-sans, \"Geist Variable\"), \"PingFang SC\", \"Microsoft YaHei\", sans-serif;transition:color .16s ease,border-color .16s ease,transform .14s ease}.ds-copy rect:last-child{fill:light-dark(#102f35, #081517)}.ds-copy:is(:hover,[data-state=copied]){color:#9aefd6;border-color:currentColor}.ds-copy:focus-visible{outline:2px solid var(--accent, light-dark(#168997, #56d0de));outline-offset:2px}.ds-copy:active{transform:translateY(1px)}"
+    },
+    {
+      "name": "Revision sheet",
+      "kind": "card",
+      "refersTo": "revision-sheet",
+      "description": "The narrow revision layout links the updated stage back to its source.",
+      "html": "<figure class=\"ds-sheet\" lang=\"zh\"><figcaption><strong>发布任务</strong><span>修订示例</span><code>v12 → v13</code></figcaption><div class=\"ds-changes\"><div class=\"ds-row\"><code>@e42</code><span>回归测试通过</span></div><div class=\"ds-row ds-before\"><code>v12</code><del>等待测试</del></div><div class=\"ds-row ds-now\"><code>v13</code><strong>准备打包</strong><button type=\"button\" aria-label=\"依据 @e42\" aria-expanded=\"false\">依据 <code>@e42</code></button></div></div><p>日志已移出当前上下文，仍可查阅原文。</p></figure>",
+      "css": ".ds-sheet{margin:0;padding:0 16px;border-radius:5px;background:light-dark(#fdfefb, #102225);color:light-dark(#102f36, #e6f4f2);font-family:var(--font-geist-sans, \"Geist Variable\"), \"PingFang SC\", \"Microsoft YaHei\", sans-serif;box-shadow:0 3px 5px rgb(13 56 51 / .025), 0 22px 44px -21px rgb(9 45 41 / .2)}.ds-sheet figcaption{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:60px;border-bottom:1px solid light-dark(#b5cbc5, #395355)}.ds-sheet figcaption strong{font-size:17px;font-weight:670;letter-spacing:-.02em}.ds-sheet figcaption span{font-size:12px;color:light-dark(#536868, #a1b8b7)}.ds-sheet code{font:500 13px/1.5 var(--font-geist-mono, \"Geist Mono Variable\", monospace)}.ds-sheet figcaption code{margin-left:auto;font-size:12px}.ds-changes{padding:12px 0}.ds-row{display:grid;grid-template-columns:64px minmax(0,1fr) auto;align-items:center;position:relative;min-height:48px;padding:4px 8px;font-size:15px;line-height:1.5}.ds-row>code{padding-left:16px}.ds-row:before,.ds-row:after{content:\"\";position:absolute;left:12px;width:1px;height:100%;background:light-dark(#b5cbc5, #395355)}.ds-row:after{width:7px;height:7px;left:8px;border-radius:50%;border:1.5px solid currentColor;background:light-dark(#fdfefb, #102225)}.ds-row:first-child:before{height:50%;bottom:0}.ds-before{color:light-dark(#536868, #a1b8b7)}.ds-before del{text-decoration-thickness:1px}.ds-now{color:light-dark(#075745, #99f2cd);background:light-dark(#c8f1dd, #14493c);border-radius:3px}.ds-now:before{height:50%;top:0;background:currentColor;opacity:.48}.ds-now:after{background:currentColor}.ds-now button{display:inline-flex;gap:4px;align-items:center;min-height:40px;padding:0;border:none;background:transparent;color:inherit;cursor:pointer;font:580 13px var(--font-geist-sans, \"Geist Variable\"), \"PingFang SC\", \"Microsoft YaHei\", sans-serif;text-decoration:underline dotted;text-underline-offset:5px}.ds-now button:is(:hover,[aria-expanded=true]){text-decoration-style:solid;text-underline-offset:4px}.ds-now button:focus-visible{outline:2px solid var(--accent, light-dark(#168997, #56d0de));outline-offset:2px}.ds-changes:has(button:is(:hover,:focus-visible,[aria-expanded=true])) .ds-row:before{background:light-dark(#00675c, #75e1cb);opacity:1}.ds-changes:has(button:is(:hover,:focus-visible,[aria-expanded=true])) .ds-row:first-child code{color:light-dark(#00675c, #75e1cb);font-weight:700}.ds-sheet p{margin:0;padding:10px 0;border-top:1px solid light-dark(#b5cbc5, #395355);font:400 13px/1.7 var(--font-geist-sans, \"Geist Variable\"), \"PingFang SC\", \"Microsoft YaHei\", sans-serif;color:light-dark(#29484e, #c0d4d2)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Engineering Change Review",
+    "overview": "On the Morphz.dev homepage, the reader can trace a change from its source to its new wording. A serif heading introduces the idea. A ruled sheet puts the earlier version and its replacement within a few lines of each other.\n\nOpen margins leave room to read the proposition. Inside the sheet, compact rows align identifiers and keep the source beside the new text. The same hierarchy holds in Chinese and English, in light and dark themes.",
+    "keyCharacteristics": [
+      "Celadon paper, dark ink and one mint insertion.",
+      "Local serif headings, sans-serif explanations and monospaced evidence.",
+      "A fine line connects the source, old version and new version."
+    ],
+    "rules": [
+      {
+        "name": "The Insertion Rule",
+        "body": "Mark the new version with mint, bold text and a filled node. Keep the old version legible under a single strike.",
+        "section": "colors"
+      },
+      {
+        "name": "The Literal Text Rule",
+        "body": "Keep version numbers, source references and commands in mono, even inside a sentence or control.",
+        "section": "typography"
+      },
+      {
+        "name": "The Paper Rule",
+        "body": "Lift the sheet as a whole. Keep its rows on the same plane.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep the earlier version, replacement and source readable together.",
+      "Do preserve the distinction between an example and a live result."
+    ],
+    "donts": [
+      "Don't give the integration link the same filled treatment as local setup.",
+      "Don't truncate the command or include the shell prompt in copied text."
+    ]
+  }
+}

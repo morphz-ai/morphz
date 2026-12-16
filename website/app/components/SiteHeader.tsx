@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { LinkArrow } from "./LinkArrow";
 import type { Locale } from "@/lib/docs";
 import { onlineExperiencePublished } from "@/lib/public-experience";
 import { sitePath, SITE_LINKS } from "@/lib/site";
@@ -114,7 +115,7 @@ export function SiteHeader({
                   {label}
                 </Link>
               ))}
-              <a href={SITE_LINKS.source}>{t.source}<span aria-hidden="true">↗</span></a>
+              <a href={SITE_LINKS.source}>{t.source}<LinkArrow external /></a>
             </nav>
           </details>
 

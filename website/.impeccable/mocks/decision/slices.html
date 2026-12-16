@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Morphz · 记忆切片</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@700;800&family=Noto+Sans+SC:wght@500;600;700&display=swap');
+*{box-sizing:border-box}
+html:root{width:100%;height:100%;background:#e9eff5}html body{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scale(min(calc(100vw / 1440px),calc(100vh / 900px)))}
+html,body{margin:0;width:1440px;height:900px;overflow:hidden}
+body{position:relative;background:radial-gradient(ellipse at 54% 39%,#fff 0%,#fcfdff 31%,#edf3f8 73%,#e5edf5);color:#091e3e;font:500 16px 'Noto Sans SC',sans-serif}
+header,section,aside,footer{position:absolute}
+header,footer,nav,.brand,a,button,code {display:flex;align-items:center}
+header,footer{left:68px;right:68px;justify-content:space-between}
+header{top:36px}
+.brand{font:800 31px Manrope,sans-serif;letter-spacing:-.04em}
+.brand svg{margin-right:10px}
+.brand span{margin:5px 0 0 23px;letter-spacing:.035em;font:500 15px 'Noto Sans SC',sans-serif}
+nav{gap:40px;font-size:16px}
+nav b{font:700 16px Manrope,sans-serif}
+a{gap:7px}a svg,button svg,code svg{width:21px;height:21px;stroke:currentColor;stroke-width:1.65;fill:none}
+section{left:68px;top:258px}
+h1{font:600 68px/1.24 'Noto Sans SC',sans-serif;letter-spacing:-.04em;margin:0}
+h1 strong{color:#143aeb;font-weight:600}
+aside{left:1171px;top:210px}
+aside span{position:absolute;top:-92px;display:block;font-size:14px;color:#455974;margin-bottom:5px}
+aside div{height:168px;font-size:21px}
+aside b{font:500 16px Menlo,monospace;display:block;line-height:34px}
+aside div:first-child{color:#143aeb}
+footer{top:773px;border-top:1px solid #aebdcc;height:112px;gap:36px}
+button{background:#143aeb;color:white;font:inherit;padding:16px 24px;border:0;gap:38px;border-radius:4px}
+code{font:16px Menlo,monospace;gap:18px;margin-right:auto}
+code svg{margin-left:10px}
+code b{color:#143aeb}
+footer a{gap:20px}
+</style>
+<body>
+<svg role="img" aria-label="发布任务示例，v12 等待测试，记录 @e42 回归测试通过，v13 准备打包" width="1440" height="900" viewBox="0 0 1440 900">
+<defs>
+<path id="emblem" d="M8 4 48 40 38 40 38 70 8 92ZM88 4 48 40 58 40 58 70 88 92Z"/>
+<rect id="sheet" x="-249" y="-183" width="498" height="366" rx="17"/>
+<linearGradient id="rim" ><stop offset="0%" stop-color="#426b89"/><stop offset="1%" stop-color="#edffff"/><stop offset="2%" stop-color="#6892af"/><stop offset="6%" stop-color="#faffff"/><stop offset="11%" stop-color="#0d314b"/><stop offset="14%" stop-color="#79bcc5"/><stop offset="17%" stop-color="#08283e"/><stop offset="19%" stop-color="#80b9c9"/><stop offset="22%" stop-color="#f7ffff"/><stop offset="25%" stop-color="#718b9e"/><stop offset="26%" stop-color="#d8f1fc"/><stop offset="30%" stop-color="#fbffff"/><stop offset="39%" stop-color="#6293a9"/><stop offset="47%" stop-color="#123a5d"/><stop offset="51%" stop-color="#3a668a"/><stop offset="53%" stop-color="#a9d4e9"/><stop offset="55%" stop-color="#75afc9"/><stop offset="56%" stop-color="#153859"/><stop offset="60%" stop-color="#183952"/><stop offset="66%" stop-color="#68b4cf"/><stop offset="67%" stop-color="#ecffff"/><stop offset="69%" stop-color="#217490"/><stop offset="75%" stop-color="#98cbdc"/><stop offset="78%" stop-color="#173652"/><stop offset="82%" stop-color="#6195af"/><stop offset="84%" stop-color="#104c6e"/><stop offset="87%" stop-color="#92b2df"/><stop offset="91%" stop-color="#f4ffff"/><stop offset="93%" stop-color="#78c7df"/><stop offset="98%" stop-color="#23597a"/><stop offset="100%" stop-color="#a0ede4"/></linearGradient>
+<linearGradient id="ice" x1="0" x2=".84" y1="0" y2=".92"><stop offset="0%" stop-color="#b4d7f0" stop-opacity=".68"/><stop offset="9%" stop-color="#f5ffff" stop-opacity=".73"/><stop offset="21%" stop-color="#84b5c5" stop-opacity=".23"/><stop offset="33%" stop-color="#eefeff" stop-opacity=".5"/><stop offset="40%" stop-color="#ffffff" stop-opacity=".9"/><stop offset="46%" stop-color="#84adbe" stop-opacity=".34"/><stop offset="53%" stop-color="#84a4c2" stop-opacity=".22"/><stop offset="68%" stop-color="#dceffc" stop-opacity=".3"/><stop offset="72%" stop-color="#97c3ea" stop-opacity=".35"/><stop offset="86%" stop-color="#ffffff" stop-opacity=".54"/><stop offset="94%" stop-color="#fcfdff" stop-opacity=".81"/><stop offset="100%" stop-color="#82bfea" stop-opacity=".72"/></linearGradient>
+<linearGradient id="laser" ><stop offset="0%" stop-color="#020d51"/><stop offset="1%" stop-color="#74dafe"/><stop offset="2%" stop-color="#071e94"/><stop offset="6%" stop-color="#697ffa"/><stop offset="12%" stop-color="#99ecff"/><stop offset="16%" stop-color="#071ec8"/><stop offset="24%" stop-color="#0a2cce"/><stop offset="35%" stop-color="#137cf0"/><stop offset="41%" stop-color="#d6ffff"/><stop offset="43%" stop-color="#0155e2"/><stop offset="54%" stop-color="#01096e"/><stop offset="65%" stop-color="#248aed"/><stop offset="69%" stop-color="#a4ecff"/><stop offset="71%" stop-color="#3ab2ff"/><stop offset="74%" stop-color="#051ce1"/><stop offset="86%" stop-color="#00087e"/><stop offset="92%" stop-color="#0129ec"/><stop offset="96%" stop-color="#1ca7ff"/><stop offset="100%" stop-color="#060da1"/></linearGradient>
+<linearGradient id="cobalt" x1="0" x2=".94" y1=".1" y2=".7"><stop offset="0%" stop-color="#81dfff"/><stop offset="7%" stop-color="#296dfa"/><stop offset="16%" stop-color="#1446ff"/><stop offset="42%" stop-color="#0626ed"/><stop offset="52%" stop-color="#001bcd"/><stop offset="65%" stop-color="#073cff"/><stop offset="81%" stop-color="#337bfd"/><stop offset="94%" stop-color="#2a42f4"/><stop offset="100%" stop-color="#0415d6"/></linearGradient>
+<g id="glass"><use href="#sheet" fill="none" stroke="url(#rim)" stroke-width="2.8" transform="translate(0 10.8)" opacity="0.9"/><use href="#sheet" fill="none" stroke="url(#rim)" stroke-width="3.4" transform="translate(0 8.100000000000001)" opacity="0.7"/><use href="#sheet" fill="none" stroke="url(#rim)" stroke-width="3.4" transform="translate(0 5.4)" opacity="0.7"/><use href="#sheet" fill="none" stroke="url(#rim)" stroke-width="3.4" transform="translate(0 2.7)" opacity="0.7"/><use href="#sheet" fill="url(#ice)" opacity="1"/><use href="#sheet" fill="none" stroke="url(#rim)" stroke-width="2.3" opacity="1"/><rect x="-246" y="-180" width="492" height="360" rx="14" fill="none" stroke="white" opacity=".85" stroke-width="1.65"/></g>
+<g id="blue"><use href="#sheet" fill="none" stroke="url(#laser)" stroke-width="2.8" transform="translate(0 18.900000000000002)" opacity="0.9"/><use href="#sheet" fill="none" stroke="url(#laser)" stroke-width="3.4" transform="translate(0 16.200000000000003)" opacity="0.7"/><use href="#sheet" fill="none" stroke="url(#laser)" stroke-width="3.4" transform="translate(0 13.5)" opacity="0.7"/><use href="#sheet" fill="none" stroke="url(#laser)" stroke-width="3.4" transform="translate(0 10.8)" opacity="0.7"/><use href="#sheet" fill="none" stroke="url(#laser)" stroke-width="3.4" transform="translate(0 8.100000000000001)" opacity="0.7"/><use href="#sheet" fill="none" stroke="url(#laser)" stroke-width="3.4" transform="translate(0 5.4)" opacity="0.7"/><use href="#sheet" fill="none" stroke="url(#laser)" stroke-width="3.4" transform="translate(0 2.7)" opacity="0.7"/><use href="#sheet" fill="url(#cobalt)" opacity="1"/><use href="#sheet" fill="none" stroke="url(#laser)" stroke-width="2.3" opacity="1"/><rect x="-246" y="-180" width="492" height="360" rx="14" fill="none" stroke="white" opacity=".85" stroke-width="1.65"/><use href="#emblem" transform="rotate(-90) translate(-53 -53) scale(1.1)" fill="#c7f2ff" opacity=".88"/><rect x="-233" y="-167" width="466" height="334" rx="6" fill="none" stroke="#def9ff" opacity=".56"/></g>
+<filter id="blur" x="-1" y="-2" width="3" height="5"><feGaussianBlur stdDeviation="22"/></filter>
+</defs>
+<g filter="url(#blur)"><ellipse cx="778" cy="702" rx="243" ry="26" fill="#194569" opacity=".24"/><ellipse cx="759" cy="690" rx="169" ry="21" fill="#152840" opacity=".25"/></g>
+<g transform="translate(44 -4) rotate(-8 735 425)">
+<use href="#glass" transform="translate(700.00 585.0) scale(1 .395) rotate(-38.0)" opacity="1"/>
+<use href="#glass" transform="translate(701.25 576.3) scale(1 .395) rotate(-34.8)" opacity="1"/>
+<use href="#glass" transform="translate(702.50 567.6) scale(1 .395) rotate(-31.5)" opacity="1"/>
+<use href="#glass" transform="translate(703.75 558.9) scale(1 .395) rotate(-28.3)" opacity="1"/>
+<use href="#glass" transform="translate(705.00 550.2) scale(1 .395) rotate(-25.1)" opacity="1"/>
+<use href="#glass" transform="translate(706.25 541.5) scale(1 .395) rotate(-21.9)" opacity="1"/>
+<use href="#glass" transform="translate(707.50 532.7) scale(1 .395) rotate(-18.6)" opacity="1"/>
+<use href="#glass" transform="translate(708.75 524.0) scale(1 .395) rotate(-15.4)" opacity="1"/>
+<use href="#glass" transform="translate(710.00 515.3) scale(1 .395) rotate(-12.2)" opacity="1"/>
+<use href="#glass" transform="translate(711.25 506.6) scale(1 .395) rotate(-9.0)" opacity="1"/>
+<use href="#glass" transform="translate(712.50 497.9) scale(1 .395) rotate(-5.7)" opacity="1"/>
+<use href="#glass" transform="translate(713.75 489.2) scale(1 .395) rotate(-2.5)" opacity="1"/>
+<use href="#glass" transform="translate(715.00 480.5) scale(1 .395) rotate(0.7)" opacity="1"/>
+<use href="#glass" transform="translate(716.25 471.8) scale(1 .395) rotate(3.9)" opacity="1"/>
+<use href="#glass" transform="translate(717.50 463.1) scale(1 .395) rotate(7.2)" opacity="1"/>
+<use href="#glass" transform="translate(718.75 454.4) scale(1 .395) rotate(10.4)" opacity="1"/>
+<use href="#glass" transform="translate(720.00 445.6) scale(1 .395) rotate(13.6)" opacity="1"/>
+<use href="#glass" transform="translate(721.25 436.9) scale(1 .395) rotate(16.8)" opacity="1"/>
+<use href="#glass" transform="translate(722.50 428.2) scale(1 .395) rotate(20.1)" opacity="1"/>
+<use href="#glass" transform="translate(723.75 419.5) scale(1 .395) rotate(23.3)" opacity="1"/>
+<use href="#glass" transform="translate(725.00 410.8) scale(1 .395) rotate(26.5)" opacity="1"/>
+<use href="#glass" transform="translate(726.25 402.1) scale(1 .395) rotate(29.7)" opacity="1"/>
+<use href="#glass" transform="translate(727.50 393.4) scale(1 .395) rotate(33.0)" opacity="1"/>
+<use href="#glass" transform="translate(728.75 384.7) scale(1 .395) rotate(36.2)" opacity="1"/>
+<use href="#glass" transform="translate(730.00 376.0) scale(1 .395) rotate(39.4)" opacity="1"/>
+<use href="#glass" transform="translate(731.25 367.3) scale(1 .395) rotate(42.6)" opacity="1"/>
+<use href="#glass" transform="translate(732.50 358.5) scale(1 .395) rotate(45.9)" opacity="1"/>
+<use href="#glass" transform="translate(733.75 349.8) scale(1 .395) rotate(49.1)" opacity="1"/>
+<use href="#glass" transform="translate(735.00 341.1) scale(1 .395) rotate(52.3)" opacity="1"/>
+<use href="#glass" transform="translate(736.25 332.4) scale(1 .395) rotate(55.5)" opacity="1"/>
+<use href="#glass" transform="translate(737.50 323.7) scale(1 .395) rotate(58.8)" opacity="1"/>
+<use href="#glass" transform="translate(738.75 315.0) scale(1 .395) rotate(62.0)" opacity="1"/>
+<ellipse cx="772" cy="321" rx="168" ry="58" fill="#032af7" opacity=".49" filter="url(#blur)"/>
+<use href="#glass" transform="translate(740 315) scale(1 .395) rotate(62)" opacity="0.68"/>
+<use href="#blue" transform="translate(823 219) scale(1 .395) rotate(62)" opacity="1"/>
+</g>
+<g stroke="#566e85" fill="none" stroke-width="1">
+<path d="M1097 207L1121 230H1152" stroke="#143aeb"/><path d="M995 370L1090 399H1152"/><path d="M980 545L1087 567H1152"/>
+</g><g fill="#143aeb" stroke="white" stroke-width="2"><circle cx="1097" cy="207" r="5"/><circle cx="995" cy="370" r="5"/><circle cx="980" cy="545" r="5"/></g></svg>
+<header><div class="brand"><svg viewBox="0 0 96 96" width="39" height="39"><use href="#emblem" fill="#143aeb"/></svg>Morphz<span>开源智能体运行时</span></div>
+<nav><a>文档</a><a>下载</a><a>源码<svg viewBox="0 0 24 24"><path d="M6 18 18 6M6 6H18V18"/></svg></a><b>EN</b></nav></header>
+<section><h1>让智能体的<br>上下文可以<br><strong>逐次修订。</strong></h1></section>
+<aside><div><b>v13</b>准备打包</div><div><b>@e42</b>回归测试通过</div><div><b>v12</b>等待测试</div><span>发布任务示例</span></aside>
+<footer><button>本地试跑<svg viewBox="0 0 24 24"><path d="M3 12H21M13 4L21 12L13 20"/></svg></button>
+<code><b>$</b>curl -fsSL https://morphz.dev/install.sh | sh -s -- setup<svg viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="1"/><path d="M15 5V3H3V15H5"/></svg></code>
+<a>接入现有系统<svg viewBox="0 0 24 24"><path d="M3 12H21M13 4L21 12L13 20"/></svg></a></footer>
+</body></html>

@@ -25,7 +25,7 @@ test("renders the finished Chinese and English home pages", async () => {
   assert.equal(zhResponse.status, 200);
   assert.equal(enResponse.status, 200);
   const [zh, en] = await Promise.all([zhResponse.text(), enResponse.text()]);
-  assert.match(zh, /面向持久智能体的结构化上下文运行时/);
+  assert.match(zh, /让智能体的上下文<br\s*\/>可以逐次修订。/);
   assert.match(zh, /将原始对话记录与活跃认知状态分离/);
   assert.match(zh, /接入现有系统/);
   assert.match(zh, /本地试跑指南/);
@@ -38,11 +38,11 @@ test("renders the finished Chinese and English home pages", async () => {
   assert.match(zh, /从对话补全，到结构化上下文求值/);
   assert.match(zh, /原理解析 · 3:04/);
   assert.match(zh, /运行实录 · 1:17/);
-  assert.match(zh, /不用有损摘要，(?:<br\s*\/>)?以事务演进结构化认知/);
-  assert.match(zh, /同一个智能体，(?:<br\s*\/>)?多条线程并行推进而不阻塞对话/);
+  assert.match(zh, /日志留在历史里，(?:<br\s*\/>)?结论留在上下文里/);
+  assert.match(zh, /同一个智能体，(?:<br\s*\/>)?多线程并行，对话不中断/);
   assert.match(zh, /多台设备共用同一个大脑，(?:<br\s*\/>)?工具留在各自环境安全执行/);
   assert.match(zh, /给智能体安装专业工作方法，(?:<br\s*\/>)?同时保留它对项目的记忆/);
-  assert.match(zh, /本地直接运行，(?:<br\s*\/>)?或用 HTTP \/ WS 接入任意业务栈/);
+  assert.match(zh, /从本地运行到系统接入/);
   assert.match(zh, /\/api\/contexts/);
   assert.match(zh, /\/api\/sessions/);
   assert.match(zh, /\/api\/auth\/ticket/);
@@ -59,11 +59,11 @@ test("renders the finished Chinese and English home pages", async () => {
   assert.match(zh, /morphz-structured-context-zh-20261026-v6\.vtt/);
   assert.match(zh, /href="\/docs\/execution-lifecycle"[^>]*><h3>并发与目标/);
   assert.match(zh, /href="\/docs\/execution-targets"[^>]*><h3>执行与安全/);
-  assert.match(zh, /curl -fsSL https:\/\/morphz\.ai\/install\.sh \| sh/);
-  assert.match(zh, /aria-label="切换安装或服务启动命令"/);
+  assert.match(zh.replace(/<[^>]+>/g, ""), /curl -fsSL https:\/\/morphz\.dev\/install\.sh \| sh/);
+  assert.match(zh, /aria-label="选择安装系统"/);
   assert.match(zh, /macOS · Linux/);
   assert.match(zh, /Windows/);
-  assert.match(zh, /HTTP 服务/);
+  assert.match(zh.replace(/<[^>]+>/g, ""), /morphz serve/);
   assert.match(zh, /href="https:\/\/newvar\.ai"/);
   assert.doesNotMatch(zh, /cargo build --release/);
   assert.match(zh, /aria-label="切换到英文"[^>]*>EN<\/a>/);
@@ -72,7 +72,7 @@ test("renders the finished Chinese and English home pages", async () => {
   assert.doesNotMatch(zh, /兼容 MCP|四级时限授权|\[host_tools\]|5 大领域|分层 MVCC|分层 Frame MVCC|Frame MVCC|原生三端沙箱/);
   assert.doesNotMatch(zh, /会话结束，/);
   assert.doesNotMatch(zh, /Mind 不被压缩|NO MIND COMPACTION|挂载同一 Context|已同步|证据路径|先看结果|再追问|为什么能做到|不会被包装|论文实验继续运行|准备开源发布/);
-  assert.match(en, /A Structured Context Runtime for durable agents/);
+  assert.match(en, /Context your<br\s*\/>agent can revise\./);
   assert.match(en, /Separate raw conversation history from active cognitive state/);
   assert.match(en, /Integrate into your stack/);
   assert.match(en, /Local trial guide/);
@@ -81,11 +81,11 @@ test("renders the finished Chinese and English home pages", async () => {
   assert.match(en, /From Chat Completion to Structured Context Evaluation/);
   assert.match(en, /Explainer · 3:04/);
   assert.match(en, /Runtime film · 1:17/);
-  assert.match(en, /Evolve structured cognition(?:\s|<br\s*\/>)+without lossy compaction/);
+  assert.match(en, /Keep the conclusion,(?:\s|<br\s*\/>)+not the entire log/);
   assert.match(en, /One shared agent,(?:\s|<br\s*\/>)+many causal threads advancing in parallel/);
   assert.match(en, /One agent brain across devices,(?:\s|<br\s*\/>)+tools stay in their native environments/);
   assert.match(en, /Install reusable domain methods(?:\s|<br\s*\/>)+while keeping the agent’s own memory/);
-  assert.match(en, /Run locally in minutes,(?:\s|<br\s*\/>)+or wire any stack over HTTP &amp; WebSocket/);
+  assert.match(en, /From local runs to integration/);
   assert.match(en, /Standalone Runtime \(CLI \+ Embedded Dashboard\)/);
   assert.match(en, /Minimal HTTP \/ WS Contract \(Any Language\)/);
   assert.match(en, /\/api\/auth\/ticket/);
@@ -95,8 +95,8 @@ test("renders the finished Chinese and English home pages", async () => {
   assert.match(en, /morphz-structured-context-en-20261026-v6\.mp4/);
   assert.match(en, /morphz-structured-context-en-20261026-v6\.vtt/);
   assert.match(en, /poster="\/video\/morphz-structured-context-en-20261026-v6\.jpg"/);
-  assert.match(en, /curl -fsSL https:\/\/morphz\.ai\/install\.sh \| sh/);
-  assert.match(en, /aria-label="Switch install or server command"/);
+  assert.match(en.replace(/<[^>]+>/g, ""), /curl -fsSL https:\/\/morphz\.dev\/install\.sh \| sh/);
+  assert.match(en, /aria-label="Choose your platform"/);
   assert.match(en, /href="\/en\/docs\/execution-lifecycle"[^>]*><h3>Concurrency and goals/);
   assert.match(en, /href="\/en\/docs\/execution-targets"[^>]*><h3>Execution and safety/);
   assert.match(en, /href="https:\/\/newvar\.ai"/);
@@ -513,8 +513,8 @@ test("renders the bilingual paper and native distribution pages", async () => {
   assert.match(html[2], /Windows/);
   assert.doesNotMatch(html[2], /独立执行节点客户端/);
   assert.doesNotMatch(html[3], /standalone Execution Target client/);
-  assert.match(html[2], /curl -fsSL https:\/\/morphz\.ai\/install\.sh \| sh/);
-  assert.match(html[2], /irm https:\/\/morphz\.ai\/install\.ps1 \| iex/);
+  assert.match(html[2], /curl -fsSL https:\/\/morphz\.dev\/install\.sh \| sh/);
+  assert.match(html[2], /irm https:\/\/morphz\.dev\/install\.ps1 \| iex/);
   assert.match(html[3], /GitHub Releases/);
 
   for (const filename of [
