@@ -35,6 +35,7 @@ python3 -B morphz-evals/tools/work_cost_wire.py --bin target/release/morphz
 reports="$(mktemp -d)"
 python3 -B morphz-evals/tools/work_cost_media.py --bin target/release/morphz --out "$reports/media-peer.json"
 python3 -B morphz-evals/tools/work_cost_media.py --bin target/release/morphz --out "$reports/media-dual.json" --both-images --history 4 --recall
+python3 -B morphz-evals/tools/work_cost_images.py --bin target/release/morphz --out "$reports/sequence.json"
 ```
 
 付费对照使用专用 `MORPHZ_EVAL_BASE_URL` 和 `MORPHZ_EVAL_KEY`，端点应支持 Responses 流式协议、所测模型和明确的缓存用量。由受信环境提供凭据。脚本不读取现有 Agent 配置，也不会让 Host 和 Runtime 继承上游密钥。每次选择新目录。以下命令会实际消耗模型额度，长任务可能累计数百万至上千万输入 Token。
@@ -46,11 +47,20 @@ python3 -Bu morphz-evals/tools/work_cost_matrix.py \
 
 省略 `--long` 只验应用任务和执行记录。可使用 `--model deepseek-flash` 或 `--model gpt-6.3-astra` 单独跑一方。单独审计某个用例时用 `work_cost.py --help` 查看组合。零命中保留在内，无额外预热。不要删除失败样本或用重复调用制造热启动。
 
-并发读图单独运行。上面的两条离线命令已加入 Application CI，指定 `--live` 才会访问真实模型。可用 `--code GYBR --history 12` 在前 12 轮审计全部答对后触发并发。两条线程共享会话，各自从 Work 开始。测试只调整请求发出的时机，核对同一次唤醒确实先收到了后台任务完成通知、再收到读图结果。每次用独立输出路径。
+并发读图单独运行。上面的并发和连续读图离线检查已加入 Application CI，指定 `--live` 才会访问真实模型。可用 `--code GYBR --history 12` 在前 12 轮审计全部答对后触发并发。两条线程共享会话，各自从 Work 开始。测试只调整请求发出的时机，核对同一次唤醒确实先收到了后台任务完成通知、再收到读图结果。每次用独立输出路径。
 
 按实际发送顺序匹配 HTTP 请求摘要与 Runtime 用量。旧报告的 `one_shot` 要求每份图片回执只传一次。现在的 `continuous` 逐笔核对图片字节和所属线程，并要求主线程取得批次号后，无需重新读图就能在同一次请求中看到原图和批次号。区分本轮读图结果数 `new_images` 与实际发送图片数 `images`。另一条线程只会收到自己读的图。对比前要求任务摘要、模型、线路、推理档位、窗口、工具定义和权重相同，两边都得完成任务并答对。全程看 `all`，去首请求看 `after_first`，仅观察两线程运行阶段看 `parallel`。不同范围不能相加。
 
 `--recall` 仅用于离线测试。它指定连续召回读图调用和结果、重读同一张图片、退役读图记录，再开启同会话新线程。校验召回仍有结果、计数不会进入模型、没有额外重建、退役后及时移除图片。另以单图和双图上限验证两张图片的优先级，并在读图后覆盖或删除原件。这些检查不计入真实模型成本。运行 `--live` 时省略 `--recall`，由模型自行选择工具。
+
+连续读图用 `work_cost_images.py`。先逐张看 30 张带编号的色卡，再读批次、票号和抽检要求。校验读取顺序、图片字节、对应的工具结果、公共前缀及状态位置。用相同评测脚本分别测试变更前后的二进制，`--layout tail` 只选择旧版验收条件，不改变请求。以下两次运行均产生真实费用。
+
+```sh
+python3 -Bu morphz-evals/tools/work_cost_images.py --bin "$OLD_RUNTIME" --layout tail --live --out "$reports/before.json"
+python3 -Bu morphz-evals/tools/work_cost_images.py --bin "$NEW_RUNTIME" --live --probe --out "$reports/after.json"
+```
+
+`--probe` 在任务结束后额外发出 5 次计费用量诊断。保持最后一次请求的文字、工具和设置不变，依次原样发送、仅反转第 30 张色卡的颜色、仅反转第 15 张、仅反转第 1 张，最后去掉所有图片。每次均从原请求单独构造。结果单存于 `after.probe.json`，不执行返回的工具调用，不计入任务本身。模型端只报告整次请求的缓存读量，诊断用于检验图片位置与缓存边界的关系。
 
 检查正式清单时用 `--registered`，传入的 `--view` 是期望看到的定义。用下面两条命令确认应用启动时的实际选择。每条命令都会请求真实模型，证据与候选对照分开保留。
 
