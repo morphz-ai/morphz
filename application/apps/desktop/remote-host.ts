@@ -274,6 +274,7 @@ export class RemoteApplicationConnection {
           status: error.status,
           code: error.code ?? "remote_error",
           message: error.message,
+          ...(error.details === undefined ? {} : { details: error.details }),
         };
       } else if (
         error instanceof z.ZodError ||

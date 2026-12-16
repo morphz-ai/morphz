@@ -41,6 +41,11 @@ import {
 } from "../../core/src/applications.js";
 import { morphzAgentAccess } from "../../core/src/model.js";
 import {
+  formatProjectRetirementBlockedMessage,
+  type ProjectRetirementBlocker,
+  type ProjectRetirementConflictDetails,
+} from "../../core/src/projects.js";
+import {
   WORK_RELATION_KINDS,
   WORK_RELATION_PAIR_MAX_REASONS,
   WORK_RELATION_REASON_MAX,
@@ -963,6 +968,9 @@ export type TaskRunLink = {
 };
 export type ProjectRetirementRun = {
   sequence: number;
+  taskId: string;
+  taskTitle: string;
+  runNumber: number;
   runtime: TaskRunLink["runtime"];
   access: { principalId: string; actantId: string };
 };
@@ -1026,6 +1034,7 @@ export class PlatformStorageError extends Error {
     readonly code: "invalid" | "forbidden" | "conflict" | "not_found",
     message: string,
     readonly wireCode?: string,
+    readonly details?: unknown,
   ) {
     super(message);
   }
@@ -11776,23 +11785,50 @@ export class PlatformStore {
       );
       if (!fence.length)
         throw new PlatformStorageError("conflict", "项目退役栅栏不存在。");
-      const pending = await q.all(
-        "SELECT 1 AS pending FROM outbox o LEFT JOIN task_versions v ON v.tenant_id=o.tenant_id AND v.task_id=o.aggregate_id AND v.revision=o.aggregate_revision WHERE o.tenant_id=? AND o.event_kind='task.run_requested' AND o.delivered_at IS NULL AND (v.project_id=? OR v.project_id IS NULL) LIMIT 1",
-        [actor.tenantId, projectId],
+      const pending = await q.all<{
+        task_id: string;
+        project_id: string | null;
+        task_title: string | null;
+      }>(
+        "SELECT o.aggregate_id AS task_id,v.project_id,CASE WHEN v.project_id=? THEN COALESCE(t.title,v.title) ELSE NULL END AS task_title FROM outbox o LEFT JOIN task_versions v ON v.tenant_id=o.tenant_id AND v.task_id=o.aggregate_id AND v.revision=o.aggregate_revision LEFT JOIN tasks t ON t.tenant_id=o.tenant_id AND t.task_id=o.aggregate_id WHERE o.tenant_id=? AND o.event_kind='task.run_requested' AND o.delivered_at IS NULL AND (v.project_id=? OR v.project_id IS NULL) ORDER BY o.created_at,o.event_id LIMIT 11",
+        [projectId, actor.tenantId, projectId],
       );
-      if (pending.length)
+      if (pending.length) {
+        const hasMore = pending.length > 10;
+        const blockers: ProjectRetirementBlocker[] = pending
+          .slice(0, 10)
+          .map((row) => ({
+            kind: "pending_request",
+            taskId: row.project_id === projectId ? row.task_id : null,
+            taskTitle: row.project_id === projectId ? (row.task_title ?? row.task_id) : null,
+            reason:
+              row.project_id === projectId
+                ? "存在尚未确认投递到 Runtime 的执行请求"
+                : "存在尚未确认投递且来源项目待核验的执行请求",
+          }));
+        const details: ProjectRetirementConflictDetails = {
+          kind: "project_retirement_blocked",
+          blockers,
+          hasMore,
+        };
         throw new PlatformStorageError(
           "conflict",
-          "项目仍有未确认的事项执行请求。",
+          formatProjectRetirementBlockedMessage(blockers, hasMore),
+          "project_retirement_blocked",
+          details,
         );
+      }
       const rows = await q.all<{
         sequence: number | string;
+        task_id: string;
+        run_number: number | string;
         project_id: string | null;
+        task_title: string | null;
         runtime_session_id: string;
         runtime_schedule_id: string;
         runtime_thread_id: string;
       }>(
-        "SELECT l.sequence,v.project_id,l.runtime_session_id,l.runtime_schedule_id,l.runtime_thread_id FROM task_run_links l LEFT JOIN task_versions v ON v.tenant_id=l.tenant_id AND v.task_id=l.task_id AND v.revision=l.task_revision WHERE l.tenant_id=? AND (v.project_id=? OR v.project_id IS NULL) AND l.sequence>? ORDER BY l.sequence LIMIT 50",
+        "SELECT l.sequence,l.task_id,l.run_number,v.project_id,COALESCE(t.title,v.title) AS task_title,l.runtime_session_id,l.runtime_schedule_id,l.runtime_thread_id FROM task_run_links l LEFT JOIN task_versions v ON v.tenant_id=l.tenant_id AND v.task_id=l.task_id AND v.revision=l.task_revision LEFT JOIN tasks t ON t.tenant_id=l.tenant_id AND t.task_id=l.task_id WHERE l.tenant_id=? AND (v.project_id=? OR v.project_id IS NULL) AND l.sequence>? ORDER BY l.sequence LIMIT 50",
         [actor.tenantId, projectId, afterSequence],
       );
       const result: ProjectRetirementRun[] = [];
@@ -11821,6 +11857,9 @@ export class PlatformStore {
           );
         result.push({
           sequence: safeInteger(row.sequence, "事项执行顺序"),
+          taskId: row.task_id,
+          taskTitle: row.task_title ?? row.task_id,
+          runNumber: safeInteger(row.run_number, "事项执行次数"),
           runtime: {
             sessionId: row.runtime_session_id,
             scheduleId,

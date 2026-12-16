@@ -333,6 +333,7 @@ export type ApplicationFailure = {
   message: string;
   /** Original operation identity; never an invitation to regenerate/retry it. */
   commandId?: string;
+  details?: unknown;
 };
 export type ApplicationReply =
   { ok: true; value: unknown } | { ok: false; error: ApplicationFailure };
@@ -364,6 +365,7 @@ export class ApplicationRequestError extends Error {
     message: string,
     public code?: string,
     public commandId?: string,
+    public details?: unknown,
   ) {
     super(message);
   }

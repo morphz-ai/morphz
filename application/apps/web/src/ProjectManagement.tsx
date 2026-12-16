@@ -2,9 +2,12 @@ import { useRef, useState } from "react";
 import { Archive, ArchiveRestore, Pencil, Trash2 } from "lucide-react";
 import type { Workspace } from "../../../packages/core/src/model.js";
 import {
+  projectRetirementConflictDetailsSchema,
   projectStatus,
   type Project,
+  type ProjectRetirementConflictDetails,
 } from "../../../packages/core/src/projects.js";
+import { RequestError } from "./application-transport.js";
 import type { WorkspaceClient } from "./client.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import {
@@ -84,6 +87,8 @@ export function ProjectActionDialog({
   const pending = useRef(false);
   const [name, setName] = useState(project.title),
     [error, setError] = useState(""),
+    [retirementBlockers, setRetirementBlockers] =
+      useState<ProjectRetirementConflictDetails | null>(null),
     [busy, setBusy] = useState(false);
   const state: Workspace = client.boot!.workspace;
   const count =
@@ -99,6 +104,7 @@ export function ProjectActionDialog({
     pending.current = true;
     setBusy(true);
     setError("");
+    setRetirementBlockers(null);
     try {
       await client.execute({
         type: "update-project",
@@ -117,7 +123,26 @@ export function ProjectActionDialog({
       });
       onSaved(project.id, action);
     } catch (e) {
-      setError((e as Error).message);
+      const parsedDetails =
+        e instanceof RequestError
+          ? projectRetirementConflictDetailsSchema.safeParse(e.details)
+          : null;
+      if (parsedDetails?.success) {
+        setRetirementBlockers(parsedDetails.data);
+        const hasPendingOnly =
+          parsedDetails.data.blockers.length > 0 &&
+          parsedDetails.data.blockers.every(
+            (blocker) => blocker.kind === "pending_request",
+          );
+        setError(
+          hasPendingOnly
+            ? "项目仍有未确认投递的事项执行请求，暂不能归档或删除。"
+            : "项目仍有进行中或周期性的事项执行，暂不能归档或删除。",
+        );
+      } else {
+        setRetirementBlockers(null);
+        setError(e instanceof Error ? e.message : "操作失败，请重试。");
+      }
     } finally {
       pending.current = false;
       setBusy(false);
@@ -129,7 +154,7 @@ export function ProjectActionDialog({
       aria-labelledby="project-action-title"
       busy={busy}
       onClose={onClose}
-      size="sm"
+      size={retirementBlockers ? "md" : "sm"}
     >
       <form
         className="flex flex-col gap-3"
@@ -166,10 +191,57 @@ export function ProjectActionDialog({
             </p>
           </>
         )}
-        {error && (
-          <p role="alert" className="form-error">
-            {error}
-          </p>
+        {retirementBlockers ? (
+          <div role="alert" className="project-retirement-blockers">
+            <p className="project-retirement-blocker-summary">{error}</p>
+            <p className="project-retirement-blocker-hint">
+              请前往该项目的「事项」或右侧栏「定时/安排」手动停止或取消下列阻断项后再试，系统不会自动取消。
+            </p>
+            <ul className="project-retirement-blocker-list">
+              {retirementBlockers.blockers.map((blocker, index) => (
+                <li
+                  key={`${blocker.kind}:${blocker.scheduleId ?? blocker.taskId ?? index}`}
+                  className="project-retirement-blocker-item"
+                >
+                  <div className="project-retirement-blocker-title-row">
+                    <span className="project-retirement-blocker-title">
+                      {blocker.taskTitle ?? "来源未确认的事项执行请求"}
+                    </span>
+                    {blocker.kind === "task_run" && blocker.runNumber ? (
+                      <span className="project-retirement-blocker-run">
+                        第 {blocker.runNumber} 次
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="project-retirement-blocker-meta">
+                    <span>{blocker.reason}</span>
+                    {blocker.scheduleStatus === "queued" && blocker.notBefore ? (
+                      <span>
+                        {" · 计划："}
+                        {new Date(blocker.notBefore).toLocaleString("zh-CN", {
+                          month: "2-digit",
+                          day: "2-digit",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </span>
+                    ) : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {retirementBlockers.hasMore && (
+              <p className="project-retirement-blocker-more">
+                另有更多阻断项未全部列出，请先处理以上事项后重试。
+              </p>
+            )}
+          </div>
+        ) : (
+          error && (
+            <p role="alert" className="form-error">
+              {error}
+            </p>
+          )
         )}
         <DialogFooter>
           <Button variant="secondary" disabled={busy} onClick={onClose}>

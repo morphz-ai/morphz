@@ -2818,6 +2818,26 @@ export function useWorkspace() {
       await refreshAfterMutation();
       return receipt;
     },
+    moveContent: async (
+      request: {
+        commandId: string;
+        contentId: string;
+        targetProjectId: string;
+        expectedRevision: number;
+      },
+      options?: { skipRefresh?: boolean },
+    ) => {
+      const source = platform.current;
+      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      const movedId = await source.moveContent(request);
+      if (!options?.skipRefresh) {
+        await refreshAfterMutation();
+      }
+      return movedId;
+    },
+    refreshAfterContentBatch: async () => {
+      await refreshAfterMutation();
+    },
     storageCandidates: async (
       options?: Parameters<PlatformClient["storageCandidates"]>[0],
       signal?: AbortSignal,

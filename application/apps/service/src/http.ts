@@ -4150,6 +4150,9 @@ export function createAppServer(
         ...(failure.commandId === undefined
           ? {}
           : { commandId: failure.commandId }),
+        ...(failure.details === undefined
+          ? {}
+          : { details: failure.details }),
       });
     }
   });

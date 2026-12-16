@@ -30,6 +30,12 @@ import { toInvocationView } from "./collaborator-invoker.js";
 import type { RuntimeBridge } from "./runtime.js";
 import { morphzAgentAccess } from "../../core/src/model.js";
 import {
+  describeProjectRetirementBlocker,
+  formatProjectRetirementBlockedMessage,
+  type ProjectRetirementBlocker,
+  type ProjectRetirementConflictDetails,
+} from "../../core/src/projects.js";
+import {
   WORK_RELATION_REASON_MAX,
   workRelationKindSchema,
 } from "../../core/src/work-relations.js";
@@ -993,8 +999,11 @@ export class PlatformWorkService {
     if (fence === "completed") return request.projectId;
     try {
       await runtime.assertProjectInputsSettled(request.projectId);
+      const MAX_RETIREMENT_BLOCKERS = 10;
+      const blockers: ProjectRetirementBlocker[] = [];
+      let hasMoreBlockers = false;
       let afterSequence = 0;
-      for (;;) {
+      scanRuns: for (;;) {
         const runs = await this.platform.projectRetirementRuns(
           actor,
           request.projectId,
@@ -1010,14 +1019,40 @@ export class PlatformWorkService {
             !["completed", "cancelled"].includes(status.schedule.status) ||
             (status.schedule.status !== "cancelled" &&
               status.schedule.intervalSeconds !== null)
-          )
-            throw new PlatformStorageError(
-              "conflict",
-              "项目仍有进行中或周期性的事项执行。",
-            );
+          ) {
+            if (blockers.length >= MAX_RETIREMENT_BLOCKERS) {
+              hasMoreBlockers = true;
+              break scanRuns;
+            }
+            blockers.push({
+              kind: "task_run",
+              taskId: run.taskId,
+              taskTitle: run.taskTitle,
+              runNumber: run.runNumber,
+              scheduleId: run.runtime.scheduleId,
+              scheduleStatus: status.schedule.status,
+              threadLifecycle: status.thread.lifecycle,
+              intervalSeconds: status.schedule.intervalSeconds,
+              notBefore: status.schedule.notBefore,
+              reason: describeProjectRetirementBlocker(status),
+            });
+          }
         }
         if (runs.length < 50) break;
         afterSequence = runs.at(-1)!.sequence;
+      }
+      if (blockers.length > 0) {
+        const details: ProjectRetirementConflictDetails = {
+          kind: "project_retirement_blocked",
+          blockers,
+          hasMore: hasMoreBlockers,
+        };
+        throw new PlatformStorageError(
+          "conflict",
+          formatProjectRetirementBlockedMessage(blockers, hasMoreBlockers),
+          "project_retirement_blocked",
+          details,
+        );
       }
       await runtime.assertProjectInputsSettled(request.projectId);
       return await this.platform.completeProjectRetirement(actor, retirement);

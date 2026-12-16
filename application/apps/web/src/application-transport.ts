@@ -327,6 +327,7 @@ async function transportCall(
           reply.error.message,
           reply.error.code,
           commandId,
+          reply.error.details,
         );
       value = reply.value;
     }

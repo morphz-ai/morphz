@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Workspace } from "../../../packages/core/src/model.js";
-import { contentOwnershipTitle } from "../../../packages/core/src/content.js";
+import { buildProjectOptionLabels } from "./project-option-labels.js";
 import {
   listingKind,
   type CatalogContentEntry,
@@ -40,6 +40,7 @@ export function ContentMetadata({
   const [newProjectTitle, setNewProjectTitle] = useState("");
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const projectLabels = buildProjectOptionLabels(projects);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const newProjectInputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -169,7 +170,7 @@ export function ContentMetadata({
                   )
                   .map((p) => (
                     <option value={p.id} key={p.id}>
-                      {contentOwnershipTitle(p)}
+                      {projectLabels.get(p.id) ?? p.title}
                     </option>
                   ))}
                 <option value="new">新建项目…</option>

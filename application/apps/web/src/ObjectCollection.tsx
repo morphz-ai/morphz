@@ -65,6 +65,12 @@ import {
   LibraryPurgeDialog,
   type PurgeOutcome,
 } from "./LibraryPurgeDialog.js";
+import {
+  BatchContentMoveDialog,
+  type BatchMoveItem,
+  type BatchMoveOutcome,
+} from "./BatchContentMoveDialog.js";
+import { buildProjectOptionLabels } from "./project-option-labels.js";
 import { CreateTaskFromContentDialog } from "./features/content/CreateTaskFromContentDialog.js";
 import { LibraryGraphView } from "./features/content/LibraryGraphView.js";
 import {
@@ -250,6 +256,10 @@ export function ObjectCollection({
     mode: "rename" | "move";
   } | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkSelectMode, setBulkSelectMode] = useState(false);
+  const [batchMoveTargets, setBatchMoveTargets] = useState<
+    BatchMoveItem[] | null
+  >(null);
   const [purgeTargets, setPurgeTargets] = useState<PlatformContent[] | null>(
     null,
   );
@@ -353,9 +363,7 @@ export function ObjectCollection({
     return entry ? [entry] : [];
   });
 
-  const ownerTitles = new Map(
-    projects.map((p) => [p.id, contentOwnershipTitle(p)]),
-  );
+  const ownerTitles = buildProjectOptionLabels(projects);
   const deskProject = projects.find(
     (p) => p.kind === "desk" && !p.deletedAt && !p.archivedAt,
   );
@@ -392,6 +400,7 @@ export function ObjectCollection({
     if (next === viewMode) return;
     setViewMode(next);
     setSelectedIds(new Set());
+    if (next === "archived") setBulkSelectMode(false);
     if (next !== "all") setSearchArchived(false);
     if (next === "archived") {
       if (!Object.hasOwn(archivedContentSorts, sort)) {
@@ -879,17 +888,83 @@ export function ObjectCollection({
     const row = catalogById.get(contentId);
     return row ? [row] : [];
   });
+  const selectableBatchItems = new Map<string, BatchMoveItem>();
+  for (const entry of visible) {
+    if (
+      entry.kind === "artifact" &&
+      entry.value.content.kind === "document" &&
+      Boolean(entry.value.content.understanding)
+    ) {
+      continue;
+    }
+    const contentId =
+      entry.kind === "script"
+        ? (entry.value.contentId ?? entry.value.id)
+        : entry.value.id;
+    const row = catalogById.get(contentId);
+    if (!row) continue;
+    const k =
+      entry.kind === "script"
+        ? "script"
+        : entry.kind === "catalog"
+          ? listingKind(entry)
+          : entry.value.content.kind;
+    const itemKindLabel =
+      k === "script"
+        ? "剧本"
+        : k in kindLabel
+          ? kindLabel[k as keyof typeof kindLabel]
+          : "内容";
+    selectableBatchItems.set(row.id, {
+      contentId: row.id,
+      title: row.title,
+      kindLabel: itemKindLabel,
+      sourceProjectId: row.projectId,
+      expectedRevision: row.revision,
+      archived: Boolean(row.archivedAt),
+    });
+  }
+  const selectableActiveRows = visibleCatalogRows.filter((row) =>
+    selectableBatchItems.has(row.id),
+  );
   const selectedRows = visibleCatalogRows.filter((row) =>
     selectedIds.has(row.id),
+  );
+  const selectedBatchMoveItems = selectableActiveRows.flatMap((row) =>
+    selectedIds.has(row.id) ? [selectableBatchItems.get(row.id)!] : [],
   );
   const selectedTotalBytes = selectedRows.reduce(
     (sum, row) => sum + (row.byteLength ?? 0),
     0,
   );
+  const showSelectionChecks = isArchivedMode || bulkSelectMode;
   const allVisibleSelected =
     isArchivedMode &&
     visibleCatalogRows.length > 0 &&
     visibleCatalogRows.every((row) => selectedIds.has(row.id));
+  const allActiveVisibleSelected =
+    bulkSelectMode &&
+    selectableActiveRows.length > 0 &&
+    selectableActiveRows.every((row) => selectedIds.has(row.id));
+
+  function handleBatchMoveCompleted(outcome: BatchMoveOutcome) {
+    const doneIds = new Set([...outcome.succeededIds, ...outcome.skippedIds]);
+    if (outcome.failed.length === 0) {
+      setSelectedIds(new Set());
+      setBulkSelectMode(false);
+      setError("");
+      setFeedbackBanner({
+        message:
+          outcome.skippedIds.length > 0
+            ? `已将 ${outcome.succeededIds.length} 项资料移至「${outcome.targetProjectTitle}」（跳过 ${outcome.skippedIds.length} 项已在目标项目中的资料）`
+            : `已将 ${outcome.succeededIds.length} 项资料移至「${outcome.targetProjectTitle}」`,
+      });
+      return;
+    }
+    setSelectedIds(
+      (prev) => new Set([...prev].filter((id) => !doneIds.has(id))),
+    );
+  }
 
   function handlePurgeCompleted(outcome: PurgeOutcome) {
     setSelectedIds(new Set());
@@ -1145,7 +1220,7 @@ export function ObjectCollection({
                   <option value="all">全部项目</option>
                   {scopedProjects.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {contentOwnershipTitle(p)}
+                      {ownerTitles.get(p.id) ?? contentOwnershipTitle(p)}
                     </option>
                   ))}
                 </Select>
@@ -1270,6 +1345,24 @@ export function ObjectCollection({
                 <span>全选</span>
               </label>
             )}
+            {!isArchivedMode && bulkSelectMode && selectableActiveRows.length > 0 && (
+              <label className="library-select-all">
+                <Checkbox
+                  aria-label="全选当前已加载资料"
+                  checked={allActiveVisibleSelected}
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      setSelectedIds(
+                        new Set(selectableActiveRows.map((row) => row.id)),
+                      );
+                    } else {
+                      setSelectedIds(new Set());
+                    }
+                  }}
+                />
+                <span>全选当前已加载</span>
+              </label>
+            )}
             <span>
               {directory.busy && directory.count === null
                 ? visible.length > 0
@@ -1288,6 +1381,24 @@ export function ObjectCollection({
               </span>
             )}
           </div>
+          {!isArchivedMode && selectableActiveRows.length > 0 && (
+            <div className="library-caption-actions">
+              <Button
+                variant={bulkSelectMode ? "secondary" : "ghost"}
+                size="xs"
+                aria-pressed={bulkSelectMode}
+                disabled={!client.online && !bulkSelectMode}
+                onClick={() => {
+                  setBulkSelectMode((prev) => {
+                    if (prev) setSelectedIds(new Set());
+                    return !prev;
+                  });
+                }}
+              >
+                {bulkSelectMode ? "退出批量" : "批量管理"}
+              </Button>
+            </div>
+          )}
         </div>
 
         {isArchivedMode && selectedIds.size > 0 && (
@@ -1323,6 +1434,48 @@ export function ObjectCollection({
                 onClick={() => setSelectedIds(new Set())}
               >
                 取消选择
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {!isArchivedMode && bulkSelectMode && (
+          <div className="library-batch-bar" role="region" aria-label="批量整理操作">
+            <span className="library-batch-summary">
+              {selectedBatchMoveItems.length > 0
+                ? `已选 ${selectedBatchMoveItems.length} 项`
+                : "请勾选需要移动的资料（仅限当前已加载）"}
+            </span>
+            <div className="library-batch-actions">
+              <Button
+                variant="primary"
+                size="xs"
+                disabled={
+                  busy || !client.online || selectedBatchMoveItems.length === 0
+                }
+                onClick={() => setBatchMoveTargets(selectedBatchMoveItems)}
+              >
+                <FolderOpen className="w-3 h-3" aria-hidden="true" />
+                <span>批量设置项目</span>
+              </Button>
+              {selectedIds.size > 0 && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setSelectedIds(new Set())}
+                >
+                  取消选择
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setBulkSelectMode(false);
+                  setSelectedIds(new Set());
+                }}
+              >
+                退出批量
               </Button>
             </div>
           </div>
@@ -1485,7 +1638,7 @@ export function ObjectCollection({
                     })
                   }
                 >
-                  {isArchivedMode && (
+                  {showSelectionChecks && (
                     <div className="library-row-check">
                       <Checkbox
                         aria-label={`选择资料：${script.title}`}
@@ -1668,7 +1821,7 @@ export function ObjectCollection({
                     })
                   }
                 >
-                  {isArchivedMode && (
+                  {showSelectionChecks && (
                     <div className="library-row-check">
                       <Checkbox
                         aria-label={`选择资料：${a.title}`}
@@ -1884,7 +2037,7 @@ export function ObjectCollection({
                   className={`artifact-card${selectedIds.has(contentId) ? " is-selected" : ""}`}
                   key={contentId}
                 >
-                  {isArchivedMode && row && (
+                  {showSelectionChecks && row && (
                     <div className="library-row-check">
                       <Checkbox
                         aria-label={`选择资料：${p.title}`}
@@ -2063,7 +2216,7 @@ export function ObjectCollection({
                 className={`artifact-card${selectedIds.has(a.id) ? " is-selected" : ""}`}
                 key={a.id}
               >
-                {isArchivedMode && row && (
+                {(isArchivedMode || (bulkSelectMode && !isUnderstanding)) && row && (
                   <div className="library-row-check">
                     <Checkbox
                       aria-label={`选择资料：${a.title}`}
@@ -2443,6 +2596,16 @@ export function ObjectCollection({
           client={client}
           onClose={() => setPurgeTargets(null)}
           onCompleted={handlePurgeCompleted}
+        />
+      )}
+
+      {batchMoveTargets && (
+        <BatchContentMoveDialog
+          items={batchMoveTargets}
+          projects={projects}
+          client={client}
+          onClose={() => setBatchMoveTargets(null)}
+          onCompleted={handleBatchMoveCompleted}
         />
       )}
 

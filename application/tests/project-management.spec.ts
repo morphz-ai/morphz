@@ -257,3 +257,84 @@ test("短项目弹窗与错误保留：名称旁确认，键盘取消，窄窗�
   );
   await page.keyboard.press("Escape");
 });
+
+test("归档阻断时明确列出具体事项标题、执行/周期状态与上限提示，不自动取消", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  const title = "TEST 归档阻断明细 " + Date.now();
+  await create(page, title);
+  await directory(page);
+  await menu(page, title, "归档项目");
+
+  const dialog = page.getByRole("dialog", { name: "归档项目", exact: true });
+  await expect(dialog).toBeVisible();
+
+  await page.route("**/api/platform/projects/state", (route) =>
+    route.fulfill({
+      status: 409,
+      json: {
+        code: "project_retirement_blocked",
+        message:
+          "项目仍有进行中或周期性的事项执行：「每日晨会纪要」（执行中 · 排队等待执行）、「每小时巡检」（已暂停（需取消安排） · 周期：每 1 小时）等。",
+        details: {
+          kind: "project_retirement_blocked",
+          blockers: [
+            {
+              kind: "task_run",
+              taskId: "task-blocker-1",
+              taskTitle: "每日晨会纪要",
+              runNumber: 2,
+              scheduleId: "task_0000000000000000000000000000000000000001",
+              scheduleStatus: "queued",
+              threadLifecycle: "open",
+              intervalSeconds: null,
+              notBefore: "2026-12-16T09:30:00.000Z",
+              reason: "执行中 · 排队等待执行",
+            },
+            {
+              kind: "task_run",
+              taskId: "task-blocker-2",
+              taskTitle: "每小时巡检",
+              runNumber: 5,
+              scheduleId: "task_0000000000000000000000000000000000000002",
+              scheduleStatus: "paused",
+              threadLifecycle: "completed",
+              intervalSeconds: 3600,
+              notBefore: null,
+              reason: "已暂停（需取消安排） · 周期：每 1 小时",
+            },
+          ],
+          hasMore: true,
+        },
+      },
+    }),
+  );
+
+  await dialog.getByRole("button", { name: "归档项目", exact: true }).click();
+
+  const alert = dialog.getByRole("alert");
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText("项目仍有进行中或周期性的事项执行");
+  await expect(alert).toContainText("每日晨会纪要");
+  await expect(alert).toContainText("第 2 次");
+  await expect(alert).toContainText("执行中 · 排队等待执行");
+  await expect(alert).toContainText("每小时巡检");
+  await expect(alert).toContainText("已暂停（需取消安排） · 周期：每 1 小时");
+  await expect(alert).toContainText("另有更多阻断项未全部列出");
+  await expect(alert).toContainText("系统不会自动取消");
+
+  if (process.env.MORPHZ_SAVE_REVIEW_SHOTS === "1") {
+    await page.screenshot({
+      path: "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots/project-archive-blockers.png",
+    });
+  }
+
+  await page.unroute("**/api/platform/projects/state");
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByLabel("打开项目：" + title, { exact: true }),
+  ).toBeVisible();
+});

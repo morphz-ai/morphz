@@ -8,8 +8,10 @@ import { localAccess, type Operation } from "../packages/core/src/model.js";
 import {
   projectActivity,
   projectDirectoryMetrics,
+  projectRetirementConflictDetailsSchema,
   projectStatus,
 } from "../packages/core/src/projects.js";
+import { PlatformStorageError } from "../packages/platform/src/store.js";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
 const input = (projectId: string, conversationId?: string): Operation => ({
   type: "record-input",
@@ -677,6 +679,277 @@ test("管理请求不能绕过目标项目的在途工作；撤销发起用户�
       /权限|失效|身份|授权/,
     );
     f.assertNoLegacyData();
+  } finally {
+    await f.close();
+  }
+});
+
+test("项目归档阻断返回有界明细、超过上限标记 hasMore，且绝不自动取消任务", async () => {
+  const f = await platformRuntimeHostFixture();
+  try {
+    const projectId = f.projectId;
+    const taskIds: string[] = [];
+    const admissions: Array<{
+      taskId: string;
+      eventId: string;
+      scheduleId: string;
+      sessionId: string;
+      notBefore: string;
+      intervalSeconds: number | null;
+    }> = [];
+
+    // 1) 创建 12 个事项（> 10 上限），覆盖未确认请求、paused、open/queued 与周期安排
+    for (let idx = 0; idx < 12; idx += 1) {
+      const taskId = `blocker-task-${idx}`;
+      taskIds.push(taskId);
+      const everySeconds = idx === 2 ? 3600 : idx === 0 ? 60 : undefined;
+      await f.session().createPlatformTask({
+        commandId: randomUUID(),
+        taskId,
+        projectId,
+        title: `阻断事项 ${idx + 1}`,
+        description: "用于验证归档阻断明细",
+        assigneeId: "morphz-agent",
+        ...(everySeconds ? { everySeconds } : {}),
+      });
+    }
+
+    // 先验证 outbox 未确认请求阻断：即使存在 11 条未确认请求，也只返回最多 10 条并标 hasMore = true
+    for (let idx = 0; idx < 11; idx += 1) {
+      const admission = await f.domains.work.authority.withSession(
+        localAccess,
+        () => {},
+        (actor) =>
+          f.domains.content.platform.requestTaskRun(actor, {
+            commandId: randomUUID(),
+            taskId: taskIds[idx]!,
+            expectedRevision: 1,
+            sessionId: `blocker-session-${idx}`,
+            intent: `执行 ${idx + 1}`,
+            notBefore: "2026-09-30T00:00:00.000Z",
+          }),
+      );
+      admissions.push({
+        taskId: taskIds[idx]!,
+        eventId: admission.eventId,
+        scheduleId: admission.request.id,
+        sessionId: admission.sessionId,
+        notBefore: admission.request.not_before,
+        intervalSeconds: idx === 2 ? 3600 : idx === 0 ? 60 : null,
+      });
+    }
+
+    await assert.rejects(
+      () =>
+        f.session().changePlatformProjectState({
+          commandId: randomUUID(),
+          projectId,
+          expectedRevision: 1,
+          state: "archived",
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof PlatformStorageError);
+        assert.equal(err.code, "conflict");
+        assert.equal(err.wireCode, "project_retirement_blocked");
+        assert.match(err.message, /未确认的事项执行请求/);
+        assert.match(err.message, /「阻断事项 \d+」/);
+        const parsed = projectRetirementConflictDetailsSchema.parse(err.details);
+        assert.equal(parsed.blockers.length, 10);
+        assert.equal(parsed.hasMore, true);
+        assert.ok(
+          parsed.blockers.every(
+            (b) =>
+              b.kind === "pending_request" &&
+              b.taskId !== null &&
+              taskIds.includes(b.taskId) &&
+              Boolean(b.taskTitle?.startsWith("阻断事项 ")),
+          ),
+        );
+        return true;
+      },
+    );
+
+    // 确认前 11 条已投递，再加第 12 条也确认，从而测试 runtime task_run_links > 10 阻断与 hasMore
+    const admission12 = await f.domains.work.authority.withSession(
+      localAccess,
+      () => {},
+      (actor) =>
+        f.domains.content.platform.requestTaskRun(actor, {
+          commandId: randomUUID(),
+          taskId: taskIds[11]!,
+          expectedRevision: 1,
+          sessionId: "blocker-session-11",
+          intent: "执行 12",
+          notBefore: "2026-09-30T00:00:00.000Z",
+        }),
+    );
+    admissions.push({
+      taskId: taskIds[11]!,
+      eventId: admission12.eventId,
+      scheduleId: admission12.request.id,
+      sessionId: admission12.sessionId,
+      notBefore: admission12.request.not_before,
+      intervalSeconds: null,
+    });
+
+    for (let idx = 0; idx < admissions.length; idx += 1) {
+      const a = admissions[idx]!;
+      await f.domains.content.platform.confirmTaskRun(
+        f.store.identity(),
+        a.eventId,
+        {
+          schedule: {
+            id: a.scheduleId,
+            thread_id: `blocker-thread-${idx}`,
+            revision: 1,
+            status: idx === 1 ? "paused" : "queued",
+            not_before: a.notBefore,
+            interval_seconds: a.intervalSeconds,
+          },
+          thread: {
+            thread_id: `blocker-thread-${idx}`,
+            session_id: a.sessionId,
+            root_turn_id: `client-schedule-${a.scheduleId}`,
+            lifecycle: idx === 0 ? "open" : "completed",
+          },
+        },
+      );
+    }
+
+    const bySchedule = new Map(
+      admissions.map((a, idx) => [a.scheduleId, { ...a, idx }]),
+    );
+    f.runtime.taskRunStatusReader = () =>
+      new RuntimeTaskRunStatusReader(async (path) => {
+        const schedMatch = /\/schedules\/([^/]+)$/.exec(path);
+        if (schedMatch) {
+          const entry = bySchedule.get(decodeURIComponent(schedMatch[1]!))!;
+          const status =
+            entry.idx === 1
+              ? "paused"
+              : entry.idx === 2
+                ? "completed"
+                : "queued";
+          return {
+            id: entry.scheduleId,
+            thread_id: `blocker-thread-${entry.idx}`,
+            revision: 2,
+            status,
+            not_before: entry.notBefore,
+            interval_seconds: entry.intervalSeconds,
+          };
+        }
+        const turnMatch = /\/turns\/client-schedule-([^/]+)\/thread$/.exec(path);
+        const entry = bySchedule.get(decodeURIComponent(turnMatch![1]!))!;
+        return {
+          thread_id: `blocker-thread-${entry.idx}`,
+          session_id: entry.sessionId,
+          root_turn_id: `client-schedule-${entry.scheduleId}`,
+          revision: 2,
+          lifecycle: entry.idx === 0 ? "open" : "completed",
+        };
+      });
+
+    const task3BeforeRetire = await f
+      .session()
+      .getPlatformTaskVersion({ taskId: taskIds[2]! });
+    // 项目成员尝试归档：返回前 10 个明确阻断项，hasMore = true，涵盖执行中 / 已暂停 / 周期未取消
+    await assert.rejects(
+      () =>
+        f.session().changePlatformProjectState({
+          commandId: randomUUID(),
+          projectId,
+          expectedRevision: 1,
+          state: "archived",
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof PlatformStorageError);
+        assert.equal(err.code, "conflict");
+        assert.equal(err.wireCode, "project_retirement_blocked");
+        assert.match(err.message, /进行中或周期性的事项执行/);
+        const parsed = projectRetirementConflictDetailsSchema.parse(err.details);
+        assert.equal(parsed.blockers.length, 10);
+        assert.equal(parsed.hasMore, true);
+        assert.equal(parsed.blockers[0]!.taskTitle, "阻断事项 1");
+        assert.match(parsed.blockers[0]!.reason, /执行中/);
+        assert.equal(parsed.blockers[0]!.runNumber, 1);
+        assert.equal(parsed.blockers[1]!.taskTitle, "阻断事项 2");
+        assert.match(parsed.blockers[1]!.reason, /已暂停/);
+        assert.equal(parsed.blockers[2]!.taskTitle, "阻断事项 3");
+        assert.match(parsed.blockers[2]!.reason, /周期安排未取消/);
+        assert.match(parsed.blockers[2]!.reason, /每 1 小时/);
+        return true;
+      },
+    );
+
+    // 验证阻断失败后：项目仍未归档，退役栅栏已撤销（仍可正常写入新内容），事项均未被隐式取消
+    const projectAfter = await f.session().getPlatformProject({ projectId });
+    assert.equal(projectAfter.archivedAt, null);
+    assert.equal(projectAfter.revision, 1);
+    const task3After = await f
+      .session()
+      .getPlatformTaskVersion({ taskId: taskIds[2]! });
+    assert.deepEqual(task3After, task3BeforeRetire);
+    assert.notEqual(task3After.execution, "cancelled");
+    await f.session().createPlatformDocument({
+      commandId: randomUUID(),
+      objectId: "after-blocked-retire-doc",
+      projectId,
+      title: "退役栅栏释放后可写",
+      markdown: "ok",
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+test("非项目成员尝试归档受阻断项目时仍被权限拒绝且不泄露事项标题", async () => {
+  const f = await agentDomainFixture({
+    additionalHumans: [{ principalId: "alice", actantId: "alice-human" }],
+  });
+  try {
+    const taskId = "secret-task-1";
+    await f.withHuman((actor) =>
+      f.domains.work.service.createTask(actor, {
+        commandId: randomUUID(),
+        taskId,
+        projectId: f.projectId,
+        title: "机密事项标题不应泄露",
+        description: "desc",
+        assigneeId: "morphz-agent",
+      }),
+    );
+    await f.withHuman((actor) =>
+      f.domains.content.platform.requestTaskRun(actor, {
+        commandId: randomUUID(),
+        taskId,
+        expectedRevision: 1,
+        sessionId: "secret-session",
+        intent: "执行",
+        notBefore: "2026-09-30T00:00:00.000Z",
+      }),
+    );
+    await assert.rejects(
+      () =>
+        f.domains.work.authority.withSession(
+          { principalId: "alice", actantId: "alice-human" },
+          () => {},
+          (aliceActor) =>
+            f.domains.work.service.changeProjectState(aliceActor, {
+              commandId: randomUUID(),
+              projectId: f.projectId,
+              expectedRevision: 1,
+              state: "archived",
+            }),
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof PlatformStorageError);
+        assert.equal(err.code, "forbidden");
+        assert.equal(err.details, undefined);
+        assert.doesNotMatch(err.message, /机密事项标题不应泄露/);
+        return true;
+      },
+    );
   } finally {
     await f.close();
   }

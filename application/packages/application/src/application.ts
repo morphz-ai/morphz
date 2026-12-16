@@ -549,6 +549,9 @@ export function applicationFailure(error: unknown): ApplicationFailure {
           ? error.wireCode
           : error.code,
       message: error.message,
+      ...(error instanceof PlatformStorageError && error.details !== undefined
+        ? { details: error.details }
+        : {}),
     };
   if (error instanceof ApplicationUnavailable)
     return { status: 503, code: "unavailable", message: error.message };

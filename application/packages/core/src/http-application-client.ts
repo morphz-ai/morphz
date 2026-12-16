@@ -147,19 +147,22 @@ const transientCloudErrorCodes = new Set([
 async function parseApplicationFailure(response: Response): Promise<{
   message: string;
   code: string | undefined;
+  details?: unknown;
 }> {
   let message =
     response.status === 401 ? "登录状态已失效，请重新登录。" : "请求失败。";
   let code: string | undefined;
+  let details: unknown;
   try {
     const failure = (await response.json()) as {
       message?: unknown;
       code?: unknown;
       error?: unknown;
+      details?: unknown;
     };
     const nestedError =
       failure?.error && typeof failure.error === "object"
-        ? (failure.error as { code?: unknown; message?: unknown })
+        ? (failure.error as { code?: unknown; message?: unknown; details?: unknown })
         : null;
     if (typeof failure?.code === "string") code = failure.code;
     else if (typeof nestedError?.code === "string") code = nestedError.code;
@@ -173,11 +176,12 @@ async function parseApplicationFailure(response: Response): Promise<{
     ) {
       message = nestedError.message;
     }
+    details = failure?.details ?? nestedError?.details;
   } catch {}
   if (code && transientCloudErrorCodes.has(code)) {
     message = "云端工作空间正在唤醒中，请稍候重试。";
   }
-  return { message, code };
+  return { message, code, ...(details === undefined ? {} : { details }) };
 }
 
 function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
@@ -1682,7 +1686,7 @@ export class HttpApplicationClient {
           originalCommandId,
         );
       if (!response.ok) {
-        const { message, code } = await parseApplicationFailure(response);
+        const { message, code, details } = await parseApplicationFailure(response);
         if (guarded && options.signal?.aborted)
           throw new ApplicationRequestError(
             408,
@@ -1702,6 +1706,7 @@ export class HttpApplicationClient {
           message,
           code,
           originalCommandId,
+          details,
         );
       }
       const receiveView = async () => {
