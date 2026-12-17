@@ -3917,6 +3917,28 @@
       var(--studio-cosmos-void);
   }
 
+  .cosmic-backdrop[data-theme="light"][data-variant="scenery"]
+    .cosmic-backdrop-nebula {
+    background:
+      radial-gradient(
+        60% 52% at 18% 16%,
+        rgba(176, 218, 255, 0.17) 0%,
+        rgba(176, 218, 255, 0) 72%
+      ),
+      radial-gradient(
+        56% 52% at 84% 84%,
+        rgba(198, 212, 248, 0.18) 0%,
+        rgba(198, 212, 248, 0) 74%
+      ),
+      linear-gradient(
+        128deg,
+        rgba(255, 255, 255, 0.36) 0%,
+        rgba(232, 242, 253, 0.21) 48%,
+        rgba(220, 232, 249, 0.28) 100%
+      ),
+      var(--studio-cosmos-void);
+  }
+
   .cosmic-backdrop-canvas {
     position: absolute;
     inset: 0;

@@ -60,6 +60,21 @@ function clamp(x: number, a = 0, b = 1): number {
   return Math.min(b, Math.max(a, x));
 }
 
+export const LIGHT_SCENERY_BACKDROP_INTENSITY_SCALE = 0.5;
+export const MEADOW_BACKDROP_GAIN_MIN = 0.125;
+export const MEADOW_BACKDROP_GAIN_MAX = 1.6;
+
+export function resolveLightSceneryBackdropIntensity(
+  backdropIntensity: number,
+): number {
+  const normalized = clamp(
+    Number.isFinite(backdropIntensity) ? backdropIntensity : 1,
+    0.25,
+    MEADOW_BACKDROP_GAIN_MAX,
+  );
+  return normalized * LIGHT_SCENERY_BACKDROP_INTENSITY_SCALE;
+}
+
 function createPrng(seed: number) {
   let s = seed | 0;
   return () => {
@@ -158,7 +173,7 @@ function createMeadowPlateMaterial(placeholder: THREE.Texture): THREE.ShaderMate
         float windMask = smoothstep(0.62, 0.12, uv.y);
         uv.x += (noise(uv * vec2(5.0, 9.0) + vec2(t * 0.35, 0.0)) - 0.5) * 0.0016 * windMask;
         float b = mix(1.0, uBackdropGain, uSoften);
-        float quiet = clamp((1.0 - b) / 0.75, 0.0, 1.0);
+        float quietMist = clamp(((1.0 - b) / 0.75) * 0.68, 0.0, 0.92);
         float vivid = clamp((b - 1.0) / 0.60, 0.0, 1.0);
         vec3 sharpCol = texture2D(uPlate, uv, uSoften * (3.0 - 1.4 * vivid)).rgb;
         vec3 softCol = texture2D(uLqip, uv).rgb;
@@ -170,7 +185,7 @@ function createMeadowPlateMaterial(placeholder: THREE.Texture): THREE.ShaderMate
         float lumaV = dot(col, vec3(0.2126, 0.7152, 0.0722));
         col = mix(col, vec3(lumaV), uSoften * 0.45 * (1.0 - 0.45 * vivid) * lowMask);
         col = mix(col, uMistColor, uSoften * (0.18 + 0.32 * lowMask) * (1.0 - 0.55 * vivid));
-        col = mix(col, uMistColor, uSoften * quiet * 0.68);
+        col = mix(col, uMistColor, uSoften * quietMist);
         vec2 sd = (vUv - vec2(0.16, 0.86)) * vec2(max(uViewAspect, 0.5), 1.0);
         col += vec3(0.92, 0.96, 1.0) * exp(-dot(sd, sd) * 3.0) * (0.035 + 0.015 * sin(t * 0.4));
         col = mix(col, uEdgeColor, smoothstep(0.84, 1.0, vUv.y) * 0.85);
@@ -430,7 +445,11 @@ export function createSunlitFlowerMeadow(
       plateMat.uniforms.uTime!.value = tAnim;
       plateMat.uniforms.uSoften!.value = isAmbient ? 1 : 0;
       plateMat.uniforms.uBackdropGain!.value = isAmbient
-        ? clamp(Number.isFinite(backdropIntensity) ? backdropIntensity : 1, 0.25, 1.6)
+        ? clamp(
+            Number.isFinite(backdropIntensity) ? backdropIntensity : 1,
+            MEADOW_BACKDROP_GAIN_MIN,
+            MEADOW_BACKDROP_GAIN_MAX,
+          )
         : 1.0;
       if (sharpReadyVariant !== desiredVariant) {
         plateMat.uniforms.uMix!.value = 0;

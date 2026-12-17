@@ -6,6 +6,7 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import {
   createSunlitFlowerMeadow,
   preloadMeadowAssets,
+  resolveLightSceneryBackdropIntensity,
 } from "./flower-meadow-scene.js";
 import { createNightSky } from "./night-sky-scene.js";
 
@@ -812,7 +813,12 @@ export async function mountStartupButterflyEngine(
 
       syncShaftUniforms();
       if (activeTheme === "light") {
-        flowerMeadow.update(worldTime, camera, true, backdropIntensity);
+        flowerMeadow.update(
+          worldTime,
+          camera,
+          true,
+          resolveLightSceneryBackdropIntensity(backdropIntensity),
+        );
         renderer.toneMappingExposure = 0.88 + 0.14 * seg(fadeElapsed, 0.0, 0.65, p3io);
         renderer.render(scene, camera);
       } else {
