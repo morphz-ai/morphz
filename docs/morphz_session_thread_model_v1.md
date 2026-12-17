@@ -123,7 +123,7 @@ Thread 终态与 outcome Event 在一个 SQLite 事务中提交。对于普通 D
 Runtime 重启时也按 Thread 语义恢复：
 
 - 每条新用户消息都把有效发送模式固化为 `interrupt`、`parallel` 或 `follow_up`。未显式选择时，`orchestrator.interrupt_dialogue_on_new_message=true` 解析为 `interrupt`，`false` 解析为严格 `follow_up`；
-- `interrupt` 会原子取消尚未形成 Execution Thread 的 DialogueTurn，并按 Event History 顺序重放尚未回复的输入；若前一轮已经形成物理执行，则不取消它，新 DialogueTurn 与其并发；
+- `interrupt` 仅在前一轮尚未发布公开正文、也未进入物理执行时原子取消可打断的 DialogueTurn，并按事件顺序重放输入。已有公开正文则新一轮按 `parallel` 受理，不取消上一轮。客户端提供的可见前缀经输出 ID、长度、摘要和前序线程代次校验后，按未完成引用进入新输入，不生成第二条历史回复；
 - `context_tx` 维护不跨越物理执行边界：同一 Thread generation 内正在运行、排队或仅留下待领取回执的续跑都可被打断。原子取消整轮的未完成 Activation，再重放已读取或已确认的用户 Signal；已提交的维护事实保留，工具回执不作为用户输入重放。任何先前 Activation 已释放物理执行通道时，整轮不再属于自动打断范围；
 - `parallel` 始终创建独立 DialogueTurn，并在持久化准入和进程内 Dialogue Gate 两层绕过 Session 串行通道；
 - `follow_up` 也创建独立 DialogueTurn，但在根 Event 中保存前一条用户消息的 Thread 因果边，只有该 Thread 已终结且 `delivery_status` 不再是 `pending/deferred` 后才允许求值；
@@ -162,7 +162,7 @@ Runtime 重启时也按 Thread 语义恢复：
 
 ## 7. 已有回归验证
 
-- 同一 Session 两条快速用户消息：首次模型求值最大并发为 1；
+- 同一 Session 连发：未出正文时合并；已出正文允许后发先完，两条回复分别归属各自的用户输入；
 - 同一 Session 的旧工具运行时，新消息先得到回复，工具完成后旧 Work Thread 再继续；
 - 工具 continuation 的 Context 标记为 `kind work`，新用户消息标记为 `kind dialogue`；
 - 不同 Session 继续共享 Context 并行求值；

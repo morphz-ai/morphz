@@ -2034,6 +2034,18 @@ pub(in crate::orchestrator::context) fn render_inbox_observation(
         }
         fields.push(list("input-destination", target));
     }
+    if let Some(reply) = &observation.concurrent_assistant_reply {
+        if let (Some(root), Some(text)) = (reply["root_turn_id"].as_str(), reply["text"].as_str()) {
+            fields.push(list(
+                "concurrent-assistant-reply",
+                vec![
+                    pair("root-turn", atom(root)),
+                    pair("complete", atom("false")),
+                    pair("visible-prefix", atom(text)),
+                ],
+            ));
+        }
+    }
     if let Some(reply) = &observation.interrupted_assistant_reply {
         if let (Some(id), Some(text)) = (reply["id"].as_str(), reply["text"].as_str()) {
             fields.push(list(

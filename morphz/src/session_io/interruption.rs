@@ -9,45 +9,66 @@ pub(crate) fn handle(event: &Event) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-pub(crate) fn excerpt<'a>(
-    event: &'a Event,
-    old: &InterruptedDialogueTurn,
-    generation: i64,
-) -> Option<&'a Value> {
-    let draft = event.payload.get("interrupt_excerpt_candidate")?;
-    (draft["root_turn_id"] == old.root_turn_id
-        && draft["thread_id"] == old.thread_id
-        && draft["thread_generation"].as_i64() == Some(generation))
-    .then_some(draft)
+// The store resolves the actual predecessor under its existing transaction
+// lock. Bind the live stream owner to this admission only, not to a shared DB.
+tokio::task_local! {
+    static BUS: std::sync::Arc<crate::event::InMemoryEventBus>;
 }
 
-pub(crate) fn public_event(event: &Event, draft: &Value) -> Event {
-    Event::new(
-        format!("interrupted_reply_{}", event.id),
-        "Runtime".into(),
-        "runtime_control".into(),
-        "runtime/dialogue_interrupted".into(),
-        json!({
-            "context_id": event.payload.get("context_id"),
-            "session_id": draft["session_id"],
-            "root_turn_id": draft["root_turn_id"],
-            "thread_id": draft["thread_id"],
-            "thread_generation": draft["thread_generation"],
-            "activation_id": draft["activation_id"],
-            "model_attempt_id": draft["model_attempt_id"],
-            "attempt_id": draft["model_attempt_id"],
-            "publication_key": draft["publication_key"],
-            "output_id": draft["output_id"],
-            "first_visible_at": draft["timestamp"],
-            "text": draft["text"],
-            "complete": false,
-            "disposition": "interrupted",
-            "interrupted_by": event.id,
-        })
-        .as_object()
-        .unwrap()
-        .clone(),
-    )
+pub(crate) async fn with_streams<F: std::future::Future>(
+    mode: MessageDispatchMode,
+    bus: &std::sync::Arc<crate::event::InMemoryEventBus>,
+    claim: F,
+) -> F::Output {
+    if mode == MessageDispatchMode::Interrupt {
+        BUS.scope(bus.clone(), claim).await
+    } else {
+        claim.await
+    }
+}
+
+pub(crate) fn has_public_text(session: &str, turn: Option<(&str, u64)>) -> bool {
+    BUS.try_with(|bus| bus.has_public_text(session, turn))
+        .unwrap_or(false)
+}
+
+/// Called after the existing session, Principal and Thread checks, before
+/// cancelling any Activation. A verified prefix is evidence for B, not A's
+/// final answer. No public reply or interrupted lifecycle is created here.
+pub(crate) fn protect_output(
+    event: &mut Event,
+    old: &InterruptedDialogueTurn,
+    generation: i64,
+) -> bool {
+    if let Some(draft) = event.payload.remove("interrupt_excerpt_candidate") {
+        if draft["root_turn_id"] == old.root_turn_id
+            && draft["thread_id"] == old.thread_id
+            && draft["thread_generation"].as_i64() == Some(generation)
+            && draft["session_id"] == event.payload["session_id"]
+        {
+            event.payload.insert(
+                "concurrent_assistant_reply".into(),
+                json!({
+                    "root_turn_id": old.root_turn_id,
+                    "output_id": draft["output_id"],
+                    "text": draft["text"],
+                }),
+            );
+        }
+    } else {
+        // A first delta may have arrived while the request was in transit.
+        // Do not attach text the client did not attest to seeing.
+        let Some(session) = event.payload.get("session_id").and_then(Value::as_str) else {
+            return false;
+        };
+        if !has_public_text(session, Some((&old.root_turn_id, generation as u64))) {
+            return false;
+        }
+    }
+    event
+        .payload
+        .insert("dispatch_mode".into(), json!("parallel"));
+    true
 }
 
 pub(crate) fn admit(
@@ -55,20 +76,12 @@ pub(crate) fn admit(
     interrupted: Option<&InterruptedDialogueTurn>,
     mode: MessageDispatchMode,
 ) -> MessageDispatchMode {
-    let candidate = event.payload.remove("interrupt_excerpt_candidate");
-    if let (Some(old), Some(draft)) = (interrupted, candidate) {
-        if let Some(id) = &old.reply_event_id {
-            event.payload.insert(
-                "interrupted_assistant_reply".into(),
-                json!({
-                    "id": id,
-                    "root_turn_id": old.root_turn_id,
-                    "text": draft["text"],
-                }),
-            );
-        }
-    }
-    if handle(event).is_some() && interrupted.is_none_or(|old| old.reply_event_id.is_some()) {
+    event.payload.remove("interrupt_excerpt_candidate");
+    if interrupted.is_none()
+        && (handle(event).is_some()
+            || (mode == MessageDispatchMode::Interrupt
+                && event.payload.get("dispatch_mode").and_then(Value::as_str) == Some("parallel")))
+    {
         event
             .payload
             .insert("dispatch_mode".into(), json!("parallel"));

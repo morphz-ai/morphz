@@ -1318,6 +1318,7 @@ impl ContextEngine {
             "full"
         };
         ContextObservation {
+            concurrent_assistant_reply: event.payload.get("concurrent_assistant_reply").cloned(),
             interrupted_assistant_reply: event.payload.get("interrupted_assistant_reply").cloned(),
             response_annotation_receipt: None,
             io_resources: if self.typed_chat {

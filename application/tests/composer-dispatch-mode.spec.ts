@@ -72,7 +72,9 @@ test("输入设置对调按键后，刷新仍按同一规则预览、点击和�
   await expect(settings.getByLabel("并发快捷键")).toHaveValue("modifier");
   await page.setViewportSize({ width: 375, height: 800 });
   await page.emulateMedia({ colorScheme: "dark" });
-  await settings.getByLabel("跟进快捷键").scrollIntoViewIfNeeded();
+  await settings.getByLabel("跟进快捷键").evaluate((el) =>
+    el.scrollIntoView({ block: "center", behavior: "instant" }),
+  );
   await expect(settings.getByLabel("跟进快捷键")).toBeInViewport({ ratio: 1 });
   expect(await settings.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
   await settings.screenshot({ path: info.outputPath("narrow.png"), animations: "disabled" });

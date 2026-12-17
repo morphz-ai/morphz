@@ -50,7 +50,7 @@ test(
   "Web and Desktop share one Session and isolate composer choices and interruption",
   {
     skip: process.env.MORPHZ_COMPOSER_REQUEST_E2E !== "1",
-    timeout: 100_000,
+    timeout: 160_000,
   },
   async () => {
     const fixture = await profileActualTransportFixture({
@@ -189,7 +189,7 @@ test(
 
       const first = "REQUEST_ISOLATION_WEB";
       const second = "REQUEST_ISOLATION_DESKTOP";
-      const after = "REQUEST_ISOLATION_CUT";
+      const after = "REQUEST_ISOLATION_VISIBLE_PREFIX";
       const prefix = "这是两端都能看见的半截回复。";
       fixture.hold(first);
       await send(web, first);
@@ -239,16 +239,15 @@ test(
       fixture.hold(after);
       await send(web, after);
       const request3 = await fixture.waitRequest(after);
-      assert.match(
-        JSON.stringify(request3.messages),
-        /interrupted-assistant-reply/,
-      );
-      assert.ok(JSON.stringify(request3.messages).includes(prefix));
-      assert.equal(status(root1), "cancelled");
+      const afterWire = JSON.stringify(request3.messages);
+      assert.match(afterWire, /concurrent-assistant-reply/);
+      assert.doesNotMatch(afterWire, /interrupted-assistant-reply/);
+      assert.ok(afterWire.includes(prefix));
+      assert.equal(status(root1), "open");
       assert.equal(status(root2), "open");
-      await expect(web.getByText("已打断", { exact: true })).toBeVisible();
-      await expect(native.getByText("已打断", { exact: true })).toBeVisible();
-      held.append("此迟到文本不应出现");
+      const ending = "原回复继续到自然结束。";
+      assert.ok(!afterWire.includes(ending));
+      held.append(ending);
       held.finish();
       fixture.releaseWithText(second, "Desktop 独立任务正常结束。");
       fixture.releaseWithText(after, "Web 看到半截后继续。");
@@ -260,14 +259,11 @@ test(
       ).toBeVisible();
       await web.reload();
       await openConversation(web);
-      await expect(web.getByText(prefix, { exact: true })).toHaveCount(1);
-      await expect(web.getByText("已打断", { exact: true })).toBeVisible();
-      await expect(
-        web.getByText("此迟到文本不应出现", { exact: false }),
-      ).toHaveCount(0);
-      console.log(
-        "Web kept and persisted its interrupted text while Desktop completed independently",
-      );
+      await expect(web.getByText(prefix + ending, { exact: true })).toHaveCount(1);
+      await expect(web.getByText(prefix, { exact: true })).toHaveCount(0);
+      await expect(web.getByText("已打断", { exact: true })).toHaveCount(0);
+      assert.equal(status(root1), "completed");
+      console.log("Web preserved its visible prefix without cancelling either window");
 
       const pending = "REQUEST_ISOLATION_PENDING";
       const supplement = "REQUEST_ISOLATION_SUPPLEMENT";
@@ -282,34 +278,130 @@ test(
       assert.equal(status(root4), "cancelled");
       assert.equal(
         fixture.sql(
-          "SELECT id FROM events WHERE topic='runtime/dialogue_interrupted'",
+          "SELECT id FROM events WHERE topic='runtime/dialogue_interrupted' LIMIT 1",
         ).length,
-        1,
+        0,
       );
       fixture.releaseWithText(supplement, "补充已合并。");
       await expect(
         web.getByText("补充已合并。", { exact: true }),
       ).toBeVisible();
 
+      const silent = "REQUEST_ISOLATION_SILENT";
+      const forced = "REQUEST_ISOLATION_EXPLICIT_PARALLEL";
+      fixture.hold(silent);
+      await send(native, silent);
+      const silentRoot = profileFixtureCurrentRootId(await fixture.waitRequest(silent));
+      fixture.hold(forced);
+      await send(native, forced, "Alt+Enter");
+      const forcedRoot = profileFixtureCurrentRootId(await fixture.waitRequest(forced));
+      assert.notEqual(silentRoot, forcedRoot);
+      assert.equal(status(silentRoot), "open");
+      fixture.releaseWithText(forced, "显式并发完成。");
+      await expect(web.getByText("显式并发完成。", { exact: true })).toBeVisible();
+      assert.equal(status(silentRoot), "open");
+      fixture.releaseWithText(silent, "原工作继续完成。");
+      await expect(web.getByText("原工作继续完成。", { exact: true })).toBeVisible();
+
       const continuing = "REQUEST_ISOLATION_PARALLEL_HELD";
-      const parallel = "REQUEST_ISOLATION_EXPLICIT_PARALLEL";
+      const parallel = "REQUEST_ISOLATION_DEFAULT_PARALLEL";
+      const cancelled = "REQUEST_ISOLATION_STOP_ONLY_THIS";
+      const inputId = (root: string, predecessor?: string) => {
+        const [event] = fixture.sql<{ id: string; mode: string; prior: string | null }>(
+          `SELECT json_extract(payload, '$.client_message_id') AS id,
+                  json_extract(payload, '$.dispatch_mode') AS mode,
+                  json_extract(payload, '$.interrupt_if_pending') AS prior
+             FROM events WHERE id = ?`,
+          root,
+        );
+        assert.ok(event?.id);
+        assert.equal(event.mode, "parallel");
+        if (predecessor) assert.equal(event.prior, predecessor);
+        return event.id;
+      };
+      const views = [native, web];
+      const assertPair = async (page: Page, id: string, question: string, answer: string) => {
+        const source = page.locator(`.human-message[data-input-id="${id}"]`);
+        const reply = page.locator(`.agent-reply[data-input-id="${id}"]`);
+        await expect(source).toHaveCount(1);
+        await expect(source).toContainText(question);
+        await expect(reply).toHaveCount(1, { timeout: 15_000 });
+        await expect(reply.getByText(answer, { exact: true })).toBeVisible();
+        await expect(page.getByText(answer, { exact: true })).toHaveCount(1);
+        await expect(reply.getByText("已打断", { exact: true })).toHaveCount(0);
+      };
+      const aPrefix = "甲的第一段，";
+      const aSuffix = "甲的末尾也在。";
+      const bPrefix = "乙的开头，";
+      const bSuffix = "乙先结束。";
       fixture.hold(continuing);
       await send(native, continuing);
       const stillRunning = profileFixtureCurrentRootId(
         await fixture.waitRequest(continuing),
       );
+      const aId = inputId(stillRunning);
+      const a = fixture.beginHeldTextStream(continuing, aPrefix);
+      for (const page of views)
+        await assertPair(page, aId, continuing, aPrefix);
+
+      // Withhold A's suffix until B has finished AND cancelling C has settled.
+      // This cannot pass with a serial queue, regardless of provider speed.
       fixture.hold(parallel);
-      await send(native, parallel, "Alt+Enter");
-      await fixture.waitRequest(parallel);
+      await send(native, parallel);
+      const bRequest = await fixture.waitRequest(parallel);
+      assert.ok(JSON.stringify(bRequest.messages).includes(aPrefix));
+      assert.ok(!JSON.stringify(bRequest.messages).includes(aSuffix));
+      const bRoot = profileFixtureCurrentRootId(bRequest);
+      const bId = inputId(bRoot, aId);
+      assert.notEqual(aId, bId);
+      const b = fixture.beginHeldTextStream(parallel, bPrefix);
+      for (const page of views) {
+        await assertPair(page, bId, parallel, bPrefix);
+        await assertPair(page, aId, continuing, aPrefix);
+      }
+      b.append(bSuffix);
+      b.finish();
+      await expect.poll(() => status(bRoot)).toBe("completed");
       assert.equal(status(stillRunning), "open");
-      fixture.releaseWithText(parallel, "显式并发完成。");
-      fixture.releaseWithText(continuing, "原工作继续完成。");
-      await expect(
-        web.getByText("显式并发完成。", { exact: true }),
-      ).toBeVisible();
-      await expect(
-        web.getByText("原工作继续完成。", { exact: true }),
-      ).toBeVisible();
+      for (const page of views)
+        await assertPair(page, bId, parallel, bPrefix + bSuffix);
+
+      fixture.hold(cancelled);
+      await send(native, cancelled);
+      const cRoot = profileFixtureCurrentRootId(await fixture.waitRequest(cancelled));
+      const cId = inputId(cRoot);
+      assert.equal(new Set([aId, bId, cId]).size, 3);
+      const cSource = native.locator(`.human-message[data-input-id="${cId}"]`);
+      await cSource.hover();
+      await cSource.getByRole("button", { name: "停止这次处理" }).click();
+      await expect.poll(() => status(cRoot), { timeout: 15_000 }).toBe("cancelled");
+      assert.equal(status(stillRunning), "open");
+      a.append(aSuffix);
+      a.finish();
+      await expect.poll(() => status(stillRunning)).toBe("completed");
+      for (const [root, answer] of [
+        [stillRunning, aPrefix + aSuffix],
+        [bRoot, bPrefix + bSuffix],
+      ] as const) {
+        const replies = fixture.sql<{ body: string }>(
+          "SELECT json_extract(payload, '$.text') AS body FROM events WHERE root_turn_id = ? AND topic = 'chat/reply' LIMIT 2",
+          root,
+        );
+        assert.deepEqual(replies.map((r) => r.body), [answer]);
+      }
+      for (const page of views) {
+        const verify = async () => {
+          await assertPair(page, aId, continuing, aPrefix + aSuffix);
+          await assertPair(page, bId, parallel, bPrefix + bSuffix);
+          await expect(page.getByText(aPrefix, { exact: true })).toHaveCount(0);
+          await expect(page.getByText(bPrefix, { exact: true })).toHaveCount(0);
+        };
+        await verify();
+        await page.reload();
+        await openConversation(page);
+        await verify();
+      }
+      console.log("A and B streamed under their own inputs; B finished first, only C stopped, both answers survived both reloads");
 
       const webSettings = await openSettings(web, "输入");
       const nativeSettings = await openSettings(native, "输入");

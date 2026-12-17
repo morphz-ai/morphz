@@ -277,6 +277,7 @@ async fn conditional_interruption_is_scoped(
         )
         .await?;
     assert_eq!(invalid.payload["dispatch_mode"], "parallel");
+    assert!(!invalid.payload.contains_key("concurrent_assistant_reply"));
     assert_eq!(
         store
             .get_thread_activation(&activation)
@@ -286,14 +287,47 @@ async fn conditional_interruption_is_scoped(
         ThreadActivationStatus::Running
     );
 
-    wrong.sha256 = format!("{:x}", Sha256::digest(prefix.as_bytes()));
-    let after = session
+    // A public delta beat a client which had not yet observed it. It protects
+    // the original turn without making unobserved bytes part of the new input.
+    let race = session
         .send_io_as_principal(
-            conditional("conditional-a3", "conditional-a2", Some(wrong)),
+            conditional("conditional-race", "conditional-a2", None),
             PRINCIPAL,
         )
         .await?;
-    assert_eq!(after.payload["interrupted_assistant_reply"]["text"], prefix);
+    assert_eq!(race.payload["dispatch_mode"], "parallel");
+    assert!(!race.payload.contains_key("concurrent_assistant_reply"));
+    wrong.sha256 = format!("{:x}", Sha256::digest(prefix.as_bytes()));
+    let visible = conditional("conditional-a3", "conditional-a2", Some(wrong.clone()));
+    let after = session
+        .send_io_as_principal(visible.clone(), PRINCIPAL)
+        .await?;
+    assert_eq!(after.payload["concurrent_assistant_reply"]["text"], prefix);
+    assert_eq!(
+        after.payload["concurrent_assistant_reply"]["root_turn_id"],
+        supplemented.id
+    );
+    assert!(!after.payload.contains_key("interrupted_assistant_reply"));
+    assert!(!after.payload.contains_key("interrupt_excerpt_candidate"));
+    let duplicate = session.send_io_as_principal(visible, PRINCIPAL).await?;
+    assert_eq!(duplicate.id, after.id);
+    assert_eq!(duplicate.payload, after.payload);
+    let other = session
+        .send_io_as_principal(
+            conditional("wrong-root", "conditional-b1", Some(wrong)),
+            PRINCIPAL,
+        )
+        .await?;
+    assert_eq!(other.payload["dispatch_mode"], "parallel");
+    assert!(!other.payload.contains_key("concurrent_assistant_reply"));
+    assert_eq!(
+        store
+            .get_thread_activation(&peer_activation)
+            .await?
+            .unwrap()
+            .status,
+        ThreadActivationStatus::Running
+    );
     assert_eq!(after.payload["dispatch_mode"], "parallel");
     assert_eq!(
         after.payload["session_io"]["binding"]["execution"]["dispatch_mode"],
@@ -307,17 +341,22 @@ async fn conditional_interruption_is_scoped(
         .query(QueryFilter {
             session_id: Some(session.id().into()),
             topic: Some("runtime/dialogue_interrupted".into()),
+            top_k: Some(1),
             ..Default::default()
         })
         .await?;
-    assert_eq!(outputs.len(), 1);
-    assert_eq!(outputs[0].payload["text"], prefix);
-    assert_eq!(outputs[0].payload["root_turn_id"], supplemented.id);
-    assert_eq!(outputs[0].payload["disposition"], "interrupted");
-    assert_eq!(outputs[0].payload["complete"], false);
+    assert!(outputs.is_empty());
     assert_eq!(
         store.get_thread(&replacement.id).await?.unwrap().lifecycle,
-        ThreadLifecycle::Cancelled
+        ThreadLifecycle::Open
+    );
+    assert_eq!(
+        store
+            .get_thread_activation(&activation)
+            .await?
+            .unwrap()
+            .status,
+        ThreadActivationStatus::Running
     );
     for duplicate in [false, true] {
         let receipt = session
@@ -401,8 +440,64 @@ async fn write_roots_are_not_replayed_across_threads(
     Ok(())
 }
 
+async fn default_ingress_keeps_a_public_reply(
+    runtime: &MorphzRuntime,
+    store: &dyn RuntimeStore,
+) -> Result<(), TestError> {
+    let session = session(runtime, "streaming-default").await?;
+    let first = session.send("A", "User", Some("plain-a".into())).await?;
+    let input = store
+        .query(QueryFilter {
+            event_id: Some(first.event_id.clone()),
+            top_k: Some(1),
+            ..Default::default()
+        })
+        .await?
+        .pop()
+        .unwrap();
+    let activation = running(store, &session, &input).await?;
+    let thread = store.get_thread_by_root(&input.id).await?.unwrap();
+    runtime
+        .publish(Event::new(
+            "plain-public-delta".into(),
+            "TEST".into(),
+            "agent_call".into(),
+            "runtime/model_stream".into(),
+            json!({
+                "context_id": CONTEXT, "session_id": session.id(), "root_turn_id": input.id,
+                "thread_id": thread.id, "thread_generation": thread.generation,
+                "activation_id": activation, "model_attempt_id": "plain-attempt",
+                "model_output_visibility": "public",
+                "stream": {"kind":"text_delta", "text":"streaming A"}
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ))
+        .await?;
+    for duplicate in [false, true] {
+        let b = session.send("B", "User", Some("plain-b".into())).await?;
+        assert_eq!(b.duplicate, duplicate);
+        assert_eq!(
+            b.dispatch_mode,
+            morphz::memory::MessageDispatchMode::Parallel
+        );
+        assert!(!b.interrupted);
+        assert_eq!(
+            store
+                .get_thread_activation(&activation)
+                .await?
+                .unwrap()
+                .status,
+            ThreadActivationStatus::Running
+        );
+    }
+    Ok(())
+}
+
 async fn assertions(store: Arc<dyn RuntimeStore>, workspace: &Path) -> Result<(), TestError> {
     let runtime = runtime(store.clone(), workspace).await?;
+    default_ingress_keeps_a_public_reply(&runtime, store.as_ref()).await?;
     write_roots_are_not_replayed_across_threads(&runtime, store.as_ref()).await?;
     conditional_interruption_is_scoped(&runtime, store.as_ref()).await?;
     for with_reference in [false, true] {

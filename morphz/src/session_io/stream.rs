@@ -103,6 +103,38 @@ mod tests {
         assert!(!late.payload.contains_key("session_io_stream"));
     }
     #[test]
+    fn only_public_body_protects_the_exact_turn_until_terminal() {
+        let streams = Streams::default();
+        let protected = || streams.has_public_text("s", Some(("r", 1)));
+        let emit = |attempt, visibility, kind, text| {
+            let mut e = event("r", attempt, kind, text);
+            e.payload
+                .insert("model_output_visibility".into(), json!(visibility));
+            e.payload.insert("thread_generation".into(), json!(1));
+            streams.observe(&mut e);
+        };
+        emit("private", "internal", "text_delta", "hidden");
+        emit("a", "public", "started", "");
+        emit("a", "public", "reasoning_delta", "thinking");
+        emit("a", "public", "text_snapshot", "");
+        assert!(!protected());
+        emit("a", "public", "text_delta", "正文");
+        assert!(protected());
+        assert!(!streams.has_public_text("other", Some(("r", 1))));
+        assert!(!streams.has_public_text("s", Some(("other", 1))));
+        assert!(!streams.has_public_text("s", Some(("r", 2))));
+        emit("a", "public", "text_delta", &"z".repeat(MAX_DRAFT_BYTES));
+        for i in 0..=MAX_DRAFTS {
+            streams.observe(&mut event("peer", &format!("attempt-{i}"), "started", ""));
+        }
+        assert!(protected());
+        let mut done = event("r", "a", "completed", "");
+        done.topic = "chat/reply".into();
+        streams.observe(&mut done);
+        assert!(!streams.has_public_text("s", None));
+    }
+
+    #[test]
     fn drafts_are_sequenced_bounded_and_terminal_fenced() {
         let stream = Streams::default();
         let mut first = event("r", "m", "started", "");
@@ -259,10 +291,27 @@ mod tests {
 struct State {
     lane_activity: super::lane_activity::LaneActivity,
     drafts: BTreeMap<String, Value>,
+    // A first public byte is irreversible for interruption, even if the UI
+    // draft is replaced, exceeds its byte budget or is evicted under load.
+    published: BTreeMap<String, BTreeMap<String, u64>>,
     order: VecDeque<String>,
     closed: VecDeque<(String, Option<u64>)>,
 }
 impl Streams {
+    pub(crate) fn has_public_text(&self, session: &str, turn: Option<(&str, u64)>) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .published
+            .get(session)
+            .is_some_and(|turns| match turn {
+                Some((root, generation)) => turns.get(root) == Some(&generation),
+                None => !turns.is_empty(),
+            })
+    }
+
     pub fn observe(&self, event: &mut Event) {
         let mut state = self
             .state
@@ -301,6 +350,16 @@ impl Streams {
                 | "plan/infer_result"
                 | "runtime/thread_result"
         ) {
+            if let Some(session) = event.payload.get("session_id").and_then(Value::as_str) {
+                if let Some(turns) = state.published.get_mut(session) {
+                    if generation.is_none() || turns.get(&root) == generation.as_ref() {
+                        turns.remove(&root);
+                    }
+                    if turns.is_empty() {
+                        state.published.remove(session);
+                    }
+                }
+            }
             state.drafts.retain(|_, draft| {
                 draft["root_turn_id"] != root
                     || generation.is_some_and(|generation| {
@@ -356,7 +415,10 @@ impl Streams {
             state.order.push_back(output_id.clone());
             state.drafts.insert(output_id.clone(), json!({"type":"output.started","output_id":output_id,"root_turn_id":root,"session_id":event.payload.get("session_id"),"thread_id":event.payload.get("thread_id"),"thread_generation":event.payload.get("thread_generation"),"activation_id":event.payload.get("activation_id"),"model_attempt_id":attempt,"publication_key":publication,"result_source":event.payload.get("result_source"),"model_output_visibility":event.payload.get("model_output_visibility"),"inference_source":event.payload.get("inference_source"),"timestamp":event.timestamp,"delta_seq":0,"text":"","complete":false}));
         }
-        let draft = state.drafts.get_mut(&output_id).expect("draft inserted");
+        let State {
+            drafts, published, ..
+        } = &mut *state;
+        let draft = drafts.get_mut(&output_id).expect("draft inserted");
         if draft["aborted"] == true {
             return;
         }
@@ -367,6 +429,19 @@ impl Streams {
             }
             "text_delta" | "text_snapshot" => {
                 let text = stream["text"].as_str().unwrap_or_default();
+                if draft["model_output_visibility"] == "public"
+                    && draft["text"].as_str().is_some_and(str::is_empty)
+                    && !text.is_empty()
+                {
+                    if let (Some(session), Some(generation)) =
+                        (draft["session_id"].as_str(), generation)
+                    {
+                        published
+                            .entry(session.into())
+                            .or_default()
+                            .insert(root, generation);
+                    }
+                }
                 let replace = kind == "text_snapshot";
                 let current = if replace {
                     ""

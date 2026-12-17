@@ -398,6 +398,11 @@ impl InMemoryEventBus {
             .map(|streams| streams.snapshots(session))
             .unwrap_or_default()
     }
+    pub(crate) fn has_public_text(&self, session: &str, turn: Option<(&str, u64)>) -> bool {
+        self.session_io_streams
+            .as_ref()
+            .is_some_and(|streams| streams.has_public_text(session, turn))
+    }
     pub(crate) fn session_io_lane_activity(
         &self,
         session: &str,

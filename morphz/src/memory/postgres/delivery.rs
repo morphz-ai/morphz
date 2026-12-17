@@ -359,7 +359,7 @@ async fn interrupt_dialogue_turn_in_tx(
     agent_id: &str,
     context_id: &str,
     session_id: &str,
-    event: &Event,
+    event: &mut Event,
 ) -> Result<Option<InterruptedDialogueTurn>, StoreError> {
     // Interrupt moves the previous inputs to a replacement Thread. Neither
     // side of that replay may carry a request-specific filesystem authority.
@@ -559,15 +559,14 @@ async fn interrupt_dialogue_turn_in_tx(
     {
         return Ok(None);
     }
-    let mut interrupted = InterruptedDialogueTurn {
+    let interrupted = InterruptedDialogueTurn {
         reply_event_id: None,
         activation_id: row.get("activation_id"),
         root_turn_id: row.get("root_turn_id"),
         thread_id: row.get("thread_id"),
     };
     let thread_generation = row.get::<i64, _>("thread_generation");
-    let excerpt = crate::session_io::interruption::excerpt(event, &interrupted, thread_generation);
-    if event.payload.contains_key("interrupt_excerpt_candidate") && excerpt.is_none() {
+    if crate::session_io::interruption::protect_output(event, &interrupted, thread_generation) {
         return Ok(None);
     }
     let replacement_thread_id = stable_thread_id(&event.id);
@@ -576,7 +575,7 @@ async fn interrupt_dialogue_turn_in_tx(
         .get("principal_id")
         .and_then(JsonValue::as_str);
     let now = now_text();
-    if excerpt.is_none() {
+    {
         sqlx::query(
             r#"INSERT INTO threads
                (id, revision, generation, agent_id, context_id, session_id,
@@ -648,13 +647,6 @@ async fn interrupt_dialogue_turn_in_tx(
     .await?;
     if thread.rows_affected() != 1 {
         return Err("DialogueTurn terminated while being interrupted".into());
-    }
-
-    if let Some(excerpt) = excerpt {
-        let reply_event = crate::session_io::interruption::public_event(event, excerpt);
-        append_event_in_tx(tx, &reply_event).await?;
-        interrupted.reply_event_id = Some(reply_event.id);
-        return Ok(Some(interrupted));
     }
 
     sqlx::query(
@@ -1829,8 +1821,14 @@ impl DeliveryIngressStore for PostgresStore {
         }
         // Both ordered fast-path entry points use Session-wide predecessor
         // semantics. An exact client handle must stay in the scoped transaction.
+        let mut connection = self.acquire_observed("claim_message").await?;
+        // A single mutation CTE cannot consult live output after choosing its
+        // predecessor. Only a potentially streaming Interrupt needs the exact
+        // locked check; another turn in this Session need not block it.
         let ordered_fast_path = !capture
             && crate::session_io::interruption::handle(event).is_none()
+            && !(dispatch_mode == MessageDispatchMode::Interrupt
+                && crate::session_io::interruption::has_public_text(session_id, None))
             && !event
                 .payload
                 .contains_key(crate::permission::write_roots::KEY)
@@ -1843,7 +1841,6 @@ impl DeliveryIngressStore for PostgresStore {
                 dispatch_mode,
                 MessageDispatchMode::Interrupt | MessageDispatchMode::FollowUp
             );
-        let mut connection = self.acquire_observed("claim_message").await?;
         if ordered_fast_path {
             if let Some(claim) = claim_ordered_message_fast_path(
                 self,
@@ -2254,7 +2251,7 @@ impl DeliveryIngressStore for PostgresStore {
                     &agent_id,
                     &registry_context_id,
                     session_id,
-                    event,
+                    &mut directed,
                 )
                 .await?
             } else {

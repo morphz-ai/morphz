@@ -19,6 +19,7 @@ test("interface settings normalize absent and invalid stored values without chan
     backdropIntensity: 1,
     sendShortcut: "enter",
     developerMode: false,
+    experimentalApps: false,
   };
   for (const stored of [
     undefined,
@@ -63,6 +64,7 @@ test("interface settings normalize absent and invalid stored values without chan
       backdropIntensity: 1.35,
       sendShortcut: "mod-enter",
       developerMode: true,
+      experimentalApps: false,
     },
   );
   assert.deepEqual(interfacePreferences({ ambientBackdrop: "cosmos", butterflyScale: 1.2 }), {

@@ -1144,6 +1144,9 @@ impl SessionHandle {
             &event,
             dispatch_mode,
         );
+        let pending = crate::session_io::interruption::with_streams(
+            dispatch_mode, &self.runtime.inner.bus, pending,
+        );
         let claim = match &self.runtime.inner.versions {
             Some(versions) if !event.payload.contains_key("lane") => {
                 versions
@@ -1214,19 +1217,19 @@ impl SessionHandle {
             } => {
                 self.runtime.inner.observability.discard_turn(&event_id);
                 discard_message_attachments(prepared_attachments, &event_id).await;
-                let dispatch_mode = if crate::session_io::interruption::handle(&event).is_some() {
-                    committed_mode(&self.io_input_event(&existing_event_id).await?)
+                let accepted = if dispatch_mode == MessageDispatchMode::Interrupt
+                    || event.payload.contains_key(crate::permission::write_roots::KEY)
+                {
+                    Some(self.io_input_event(&existing_event_id).await?)
                 } else {
-                    dispatch_mode
+                    None
                 };
                 Ok(MessageReceipt {
                     write_lease: if event
                         .payload
                         .contains_key(crate::permission::write_roots::KEY)
                     {
-                        crate::permission::write_roots::receipt(
-                            &self.io_input_event(&existing_event_id).await?,
-                        )
+                        accepted.as_ref().and_then(crate::permission::write_roots::receipt)
                     } else {
                         None
                     },
@@ -1234,7 +1237,7 @@ impl SessionHandle {
                     client_message_id,
                     duplicate: true,
                     interrupted: false,
-                    dispatch_mode,
+                    dispatch_mode: accepted.as_ref().map_or(dispatch_mode, committed_mode),
                 })
             }
             MessageClaim::Conflict {

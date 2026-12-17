@@ -435,6 +435,9 @@ pub(in crate::orchestrator::context) struct SnapshotMindRecovery {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextObservation {
+    /// Verified, immutable public prefix at the time of a concurrent input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrent_assistant_reply: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted_assistant_reply: Option<serde_json::Value>,
     /// Derived only for a verified, already visible source in an opted-in Evaluation.

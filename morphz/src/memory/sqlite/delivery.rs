@@ -442,7 +442,7 @@ impl DeliveryIngressStore for SqliteStore {
             };
             let interrupted =
                 if input_destination.is_none() && dispatch_mode == MessageDispatchMode::Interrupt {
-                    interrupt_dialogue_turn_in_transaction(&mut tx, &session, event).await?
+                    interrupt_dialogue_turn_in_transaction(&mut tx, &session, &mut directed).await?
                 } else {
                     None
                 };

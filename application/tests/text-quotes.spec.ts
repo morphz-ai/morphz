@@ -1002,8 +1002,12 @@ test("消息、文档、阅读选文跨页面汇总，翻章不改引用，刷�
   await page.keyboard.press("Escape");
   const drafts = page.getByRole("group", { name: "选文与评论" });
   await expect(drafts.locator(".text-quote-chip")).toHaveCount(2);
+  const labs = await openSettings(page, "实验室");
+  const experimental = labs.getByRole("switch", { name: "显示实验性应用" });
+  if (!(await experimental.isChecked())) await experimental.click();
+  await labs.getByRole("button", { name: "关闭设置" }).click();
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "阅读 1.0.0", exact: true }).click();
+  await page.getByRole("button", { name: /阅读 1\.0\.0/ }).click();
   const back = page.getByRole("button", { name: "全部读物", exact: true });
   await expect(
     back.or(page.getByRole("region", { name: "阅读书库" })),
@@ -1026,7 +1030,7 @@ test("消息、文档、阅读选文跨页面汇总，翻章不改引用，刷�
   await reader.dispatchEvent("mouseup");
   await page
     .getByRole("toolbar", { name: "阅读选文操作" })
-    .getByRole("button", { name: "讨论", exact: true })
+    .getByRole("button", { name: "将选文加入对话", exact: true })
     .click();
   await expect(page.getByLabel("引用 3 的评论（可选）")).toBeFocused();
   await page.getByLabel("引用 3 的评论（可选）").fill("第三处：阅读第一章");
@@ -1092,6 +1096,9 @@ test("编辑中正文选文可评论、回跳，发送不保存或覆盖原文",
     .first()
     .click();
   await page.getByRole("button", { name: "编辑", exact: true }).click();
+  // The native selection API below belongs to the Markdown source textarea.
+  await page.getByRole("toolbar", { name: "Markdown 格式" })
+    .getByRole("button", { name: "源码", exact: true }).click();
   const field = page.getByLabel("文档正文", { exact: true });
   await field.fill("TEST 尚未保存的改写。后半段保留。");
   await field.evaluate((node: HTMLTextAreaElement) => {

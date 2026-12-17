@@ -641,7 +641,7 @@ pub(super) async fn append_dialogue_signal_in_transaction(
 pub(super) async fn interrupt_dialogue_turn_in_transaction(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     session: &SessionRecord,
-    event: &Event,
+    event: &mut Event,
 ) -> Result<Option<InterruptedDialogueTurn>, Box<dyn std::error::Error + Send + Sync>> {
     // Interrupt moves the previous inputs to a replacement Thread. Neither
     // side of that replay may carry a request-specific filesystem authority.
@@ -844,15 +844,14 @@ pub(super) async fn interrupt_dialogue_turn_in_transaction(
     {
         return Ok(None);
     }
-    let mut interrupted = InterruptedDialogueTurn {
+    let interrupted = InterruptedDialogueTurn {
         reply_event_id: None,
         activation_id: row.get("activation_id"),
         root_turn_id: row.get("root_turn_id"),
         thread_id: row.get("thread_id"),
     };
     let thread_generation = row.get::<i64, _>("thread_generation");
-    let excerpt = crate::session_io::interruption::excerpt(event, &interrupted, thread_generation);
-    if event.payload.contains_key("interrupt_excerpt_candidate") && excerpt.is_none() {
+    if crate::session_io::interruption::protect_output(event, &interrupted, thread_generation) {
         return Ok(None);
     }
     let replacement_thread_id = stable_thread_id(&event.id);
@@ -864,7 +863,7 @@ pub(super) async fn interrupt_dialogue_turn_in_transaction(
 
     // The replacement Thread must exist before its replayed Signals are
     // rerouted because thread_signals.thread_id is a foreign key.
-    if excerpt.is_none() {
+    {
         sqlx::query(
             r#"INSERT INTO threads
                (id, revision, generation, agent_id, context_id, session_id,
@@ -940,13 +939,6 @@ pub(super) async fn interrupt_dialogue_turn_in_transaction(
     .await?;
     if thread.rows_affected() != 1 {
         return Err("DialogueTurn 在原子打断期间已经终结".into());
-    }
-
-    if let Some(excerpt) = excerpt {
-        let reply_event = crate::session_io::interruption::public_event(event, excerpt);
-        append_event_in_transaction(tx, &reply_event).await?;
-        interrupted.reply_event_id = Some(reply_event.id);
-        return Ok(Some(interrupted));
     }
 
     // activation_signals.signal_id is globally unique. Remove the obsolete
