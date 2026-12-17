@@ -352,8 +352,12 @@ test("Code M1 左栏目录、右栏工作区单槽、分屏 Diff/轻编辑与隐
     await pane.getByRole("button", { name: "切换统一 Diff" }).click();
 
     const addedLine = pane.locator(".code-diff-line.is-added").first();
-    await addedLine.click();
-    await pane.getByRole("button", { name: "引用到对话" }).click();
+    await expect(pane.getByRole("button", { name: "加入批注" })).toHaveCount(0);
+    await expect(pane.getByRole("region", { name: "待发送批注" })).toHaveCount(0);
+    await addedLine.locator(".code-diff-ln").last().click();
+    const selectionToolbar = page.getByRole("toolbar", { name: "选文操作" });
+    await expect(selectionToolbar).toBeVisible();
+    await selectionToolbar.getByRole("button", { name: "加入对话" }).click();
     await expect(page.getByRole("dialog", { name: "引用 1 的评论" })).toBeVisible();
     await page.getByLabel("引用 1 的评论（可选）").fill("请核对此处问候语改动");
     await page.getByLabel("引用 1 的评论（可选）").press("Escape");

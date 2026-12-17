@@ -22,6 +22,7 @@ import {
   liveToolPresentation,
 } from "../../execution-presentation.js";
 import { useExecutionInspection } from "../execution/useExecutionInspection.js";
+import { quoteSource } from "../../text-quote-dom.js";
 import { CodePayload, EditPreview } from "./CodePayload.js";
 import { commandExit, requestedEdits } from "./code-timeline.js";
 import { operation, operationCounts } from "./code-work.js";
@@ -136,7 +137,16 @@ export function Step({
         <ChevronRight className="code-caret" size={14} />
       </summary>
       {expanded && (
-        <div className="code-payload">
+        <div
+          className="code-payload"
+          {...(projectId
+            ? quoteSource({
+                kind: "surface",
+                projectId,
+                title: detail && detail !== title ? `${title} · ${detail}` : title,
+              })
+            : {})}
+        >
           <div className="code-meta">
             {tool.name} ·{" "}
             {new Date(step.at).toLocaleTimeString("zh-CN", { hour12: false })}

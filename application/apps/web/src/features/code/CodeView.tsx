@@ -27,10 +27,12 @@ import type {
 import { codeApplication } from "../../../../../packages/core/src/applications.js";
 import type { LiveMessage } from "../../../../../packages/core/src/live-conversation.js";
 import { discussionId } from "../../../../../packages/core/src/model.js";
+import type { TextQuoteSource } from "../../../../../packages/core/src/text-quotes.js";
 import { SentTextQuotes } from "../../TextQuotes.js";
 import { EvaluationMessage } from "../../EvaluationMessage.js";
 import { RuntimeMessageError } from "../../RuntimeMessageError.js";
-import type { WorkspaceClient } from "../../client.js";
+import { actorName, type WorkspaceClient } from "../../client.js";
+import { quoteSource } from "../../text-quote-dom.js";
 import { Badge, Button, Card } from "../../components/ui/index.js";
 import { cn } from "../../lib/utils.js";
 import {
@@ -115,6 +117,15 @@ function Output({
       {value}
     </SafeMarkdown>
   );
+  const replySource: TextQuoteSource = {
+    kind: "message",
+    messageId: reply.id,
+    inputId: reply.inputId ?? null,
+    projectId: reply.projectId,
+    conversationId: discussionId(reply),
+    title: "Morphz",
+    createdAt: reply.createdAt,
+  };
   return (
     <div
       className="reply-content understanding-content code-prose"
@@ -127,17 +138,19 @@ function Output({
           : reply.streaming
             ? "输出中"
             : null}
-      {reply.kind === "evaluation" ? (
-        <EvaluationMessage
-          message={reply}
-          renderText={renderText}
-          streaming={reply.streaming}
-        />
-      ) : reply.kind === "error" && reply.failure ? (
-        <RuntimeMessageError message={reply} />
-      ) : (
-        renderText(reply.text)
-      )}
+      <div className="code-prose-body" {...quoteSource(replySource)}>
+        {reply.kind === "evaluation" ? (
+          <EvaluationMessage
+            message={reply}
+            renderText={renderText}
+            streaming={reply.streaming}
+          />
+        ) : reply.kind === "error" && reply.failure ? (
+          <RuntimeMessageError message={reply} />
+        ) : (
+          renderText(reply.text)
+        )}
+      </div>
     </div>
   );
 }
@@ -187,6 +200,19 @@ function Run({
     <Output key={reply.id} client={client} reply={reply} onOpen={onOpen} />
   );
 
+  const inputSource: TextQuoteSource = {
+    kind: "message",
+    messageId: input.id,
+    inputId: input.id,
+    projectId: input.projectId,
+    conversationId: discussionId(input),
+    title:
+      input.author.actantId === client.boot?.actantId
+        ? "我"
+        : actorName(client.boot!.workspace, input.author.actantId),
+    createdAt: input.createdAt,
+  };
+
   return (
     <article className="code-run" data-input-id={input.id}>
       <div className="code-prompt">
@@ -195,9 +221,14 @@ function Run({
           <SentTextQuotes
             quotes={input.textQuotes}
             onOpen={stream.onOpenQuote}
+            message={{ source: inputSource, body: input.body }}
           />
         )}
-        {input.body && <div className="code-input-body">{input.body}</div>}
+        {input.body && (
+          <div className="code-input-body" {...quoteSource(inputSource, 0)}>
+            {input.body}
+          </div>
+        )}
         {input.attachments?.map((file, i) => (
           <span className="code-attachment" key={file.assetId + i}>
             {file.name}

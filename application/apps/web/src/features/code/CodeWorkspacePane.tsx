@@ -5,7 +5,6 @@ import {
   Edit3,
   FileText,
   GitCompare,
-  MessageSquarePlus,
   Rows3,
   Save,
   X,
@@ -24,9 +23,19 @@ import {
   Textarea,
 } from "../../components/ui/index.js";
 import { cn } from "../../lib/utils.js";
-import { useTextQuotes } from "../../TextQuotes.js";
+import { quoteSource } from "../../text-quote-dom.js";
 import { buildSplitDiffRows, parseUnifiedPatch } from "./unified-diff-parser.js";
 import type { CodeWorkspaceController } from "./useCodeWorkspaceController.js";
+
+function selectCodeElementText(el: HTMLElement | null) {
+  if (!el) return;
+  const selection = window.getSelection();
+  if (!selection) return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
 
 function languageFromPath(path: string): string {
   const dot = path.lastIndexOf(".");
@@ -62,7 +71,6 @@ export function CodeWorkspacePane({
   narrow: boolean;
 }) {
   const target = controller.openedPane;
-  const textQuotes = useTextQuotes();
   const [diffLayout, setDiffLayout] = useState<"unified" | "split">("unified");
   const [diffData, setDiffData] = useState<WorkspaceGitDiff | null>(null);
   const [fileData, setFileData] = useState<WorkspaceFileSlice | null>(null);
@@ -72,17 +80,9 @@ export function CodeWorkspacePane({
   const [draftContent, setDraftContent] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
-  const [lineSelection, setLineSelection] = useState<{
-    start: number;
-    end: number;
-    text: string;
-  } | null>(null);
   const [confirmRevertFile, setConfirmRevertFile] = useState(false);
   const [confirmRevertHunkIdx, setConfirmRevertHunkIdx] = useState<number | null>(null);
   const [revertingAction, setRevertingAction] = useState(false);
-  const [annotationDraftOpen, setAnnotationDraftOpen] = useState(false);
-  const [annotationComment, setAnnotationComment] = useState("");
-  const [drawerExpanded, setDrawerExpanded] = useState(true);
 
   const abortRef = useRef<AbortController | null>(null);
 
@@ -95,11 +95,8 @@ export function CodeWorkspacePane({
     setError("");
     setEditing(false);
     setSaveError("");
-    setLineSelection(null);
     setConfirmRevertFile(false);
     setConfirmRevertHunkIdx(null);
-    setAnnotationDraftOpen(false);
-    setAnnotationComment("");
 
     try {
       if (target.kind === "diff") {
@@ -154,87 +151,6 @@ export function CodeWorkspacePane({
 
   const lang = languageFromPath(target.path);
   const reviewed = controller.reviewedPaths.has(target.path);
-
-  function selectCodeLine(lineNumber: number, lineText: string, shiftKey: boolean) {
-    setLineSelection((prev) => {
-      if (shiftKey && prev) {
-        const start = Math.min(prev.start, lineNumber);
-        const end = Math.max(prev.end, lineNumber);
-        return {
-          start,
-          end,
-          text: `${prev.text}\n${lineText}`,
-        };
-      }
-      return { start: lineNumber, end: lineNumber, text: lineText };
-    });
-  }
-
-  function sendQuoteToComposer(anchorEl?: HTMLElement | null) {
-    if (!lineSelection || !textQuotes || !target) return;
-    const range =
-      lineSelection.start === lineSelection.end
-        ? `${target.path}:L${lineSelection.start}`
-        : `${target.path}:L${lineSelection.start}-${lineSelection.end}`;
-    const rect = anchorEl?.getBoundingClientRect();
-    textQuotes.comment({
-      quote: {
-        id: crypto.randomUUID(),
-        source: {
-          kind: "surface",
-          projectId: controller.projectId,
-          title: `${target.path}:${lineSelection.start}-${lineSelection.end}`,
-        },
-        text: `${range}\n${lineSelection.text}`,
-        comment: "",
-      },
-      point: rect ? { x: rect.left, y: rect.bottom } : { x: 24, y: 24 },
-    });
-  }
-
-  function saveLineAnnotation() {
-    if (!lineSelection || !target) return;
-    const trimmed = annotationComment.trim();
-    if (!trimmed) return;
-    controller.addReviewAnnotation({
-      path: target.path,
-      startLine: lineSelection.start,
-      endLine: lineSelection.end,
-      excerpt: lineSelection.text.slice(0, 900),
-      comment: trimmed,
-    });
-    setAnnotationComment("");
-    setAnnotationDraftOpen(false);
-    setLineSelection(null);
-  }
-
-  function sendAllAnnotationsToComposer(anchorEl?: HTMLElement | null) {
-    if (!textQuotes || controller.reviewAnnotations.length === 0) return;
-    const compiled = controller.reviewAnnotations
-      .map((item, idx) => {
-        const range =
-          item.startLine === item.endLine
-            ? `${item.path}:L${item.startLine}`
-            : `${item.path}:L${item.startLine}-${item.endLine}`;
-        return `${idx + 1}. \`${range}\`\n> ${item.excerpt.split("\n")[0] ?? ""}\n批注：${item.comment}`;
-      })
-      .join("\n\n");
-    const rect = anchorEl?.getBoundingClientRect();
-    textQuotes.comment({
-      quote: {
-        id: crypto.randomUUID(),
-        source: {
-          kind: "surface",
-          projectId: controller.projectId,
-          title: `代码批注 · ${controller.reviewAnnotations.length} 处`,
-        },
-        text: compiled,
-        comment: "",
-      },
-      point: rect ? { x: rect.left, y: rect.bottom } : { x: 24, y: 24 },
-    });
-    controller.clearReviewAnnotations();
-  }
 
   async function handleRevertFile() {
     if (!target) return;
@@ -363,28 +279,6 @@ export function CodeWorkspacePane({
         </div>
 
         <div className="code-workspace-pane-actions">
-          {lineSelection && textQuotes && (
-            <>
-              <Button
-                variant="primary"
-                size="xs"
-                type="button"
-                onClick={(e) => sendQuoteToComposer(e.currentTarget)}
-              >
-                <MessageSquarePlus size={12} aria-hidden="true" />
-                <span>引用到对话</span>
-              </Button>
-              <Button
-                variant="secondary"
-                size="xs"
-                type="button"
-                onClick={() => setAnnotationDraftOpen((v) => !v)}
-              >
-                <span>加入批注</span>
-              </Button>
-            </>
-          )}
-
           {target.kind === "diff" ? (
             <>
               <div className="code-segmented-pair" role="group" aria-label="Diff 模式">
@@ -601,41 +495,77 @@ export function CodeWorkspacePane({
                 return diffLayout === "unified" ? (
                   <div key={hunkIdx} className="code-diff-hunk">
                     {hunkHeaderNode}
-                    {hunk.lines.map((line, lineIdx) => {
-                      const lineNum = line.newLine ?? line.oldLine ?? lineIdx + 1;
-                      const isLineSelected =
-                        lineSelection &&
-                        lineNum >= lineSelection.start &&
-                        lineNum <= lineSelection.end;
-                      return (
-                        <Button
-                          key={lineIdx}
-                          variant="ghost"
-                          size="xs"
-                          type="button"
-                          className={cn(
-                            "code-diff-line",
-                            line.kind === "added" && "is-added",
-                            line.kind === "removed" && "is-removed",
-                            isLineSelected && "is-selected",
-                          )}
-                          onClick={(e) => selectCodeLine(lineNum, line.text, e.shiftKey)}
-                        >
-                          <span className="code-diff-ln">{line.oldLine ?? ""}</span>
-                          <span className="code-diff-ln">{line.newLine ?? ""}</span>
-                          <span className="code-diff-sign">
-                            {line.kind === "added"
-                              ? "+"
-                              : line.kind === "removed"
-                                ? "-"
-                                : " "}
-                          </span>
-                          <code className="code-diff-code">
-                            <HighlightedCodeLine text={line.text} language={lang} />
-                          </code>
-                        </Button>
-                      );
-                    })}
+                    <div
+                      className="code-diff-hunk-body"
+                      {...quoteSource({
+                        kind: "surface",
+                        projectId: controller.projectId,
+                        title: `${target.path} · ${hunk.header}`,
+                      })}
+                    >
+                      {hunk.lines.map((line, lineIdx) => {
+                        const lineNum = line.newLine ?? line.oldLine ?? lineIdx + 1;
+                        const isLast = lineIdx === hunk.lines.length - 1;
+                        return (
+                          <div
+                            key={lineIdx}
+                            data-line-number={lineNum}
+                            className={cn(
+                              "code-diff-line",
+                              line.kind === "added" && "is-added",
+                              line.kind === "removed" && "is-removed",
+                            )}
+                          >
+                            <span
+                              className="code-diff-ln"
+                              data-ln={line.oldLine ?? ""}
+                              data-quote-ignore="true"
+                              aria-hidden="true"
+                              onClick={(e) =>
+                                selectCodeElementText(
+                                  e.currentTarget.parentElement?.querySelector<HTMLElement>(
+                                    ".code-diff-code",
+                                  ) ?? null,
+                                )
+                              }
+                            />
+                            <span
+                              className="code-diff-ln"
+                              data-ln={line.newLine ?? ""}
+                              data-quote-ignore="true"
+                              aria-hidden="true"
+                              onClick={(e) =>
+                                selectCodeElementText(
+                                  e.currentTarget.parentElement?.querySelector<HTMLElement>(
+                                    ".code-diff-code",
+                                  ) ?? null,
+                                )
+                              }
+                            />
+                            <span
+                              className="code-diff-sign"
+                              data-sign={
+                                line.kind === "added"
+                                  ? "+"
+                                  : line.kind === "removed"
+                                    ? "-"
+                                    : " "
+                              }
+                              data-quote-ignore="true"
+                              aria-hidden="true"
+                            />
+                            <code className="code-diff-code">
+                              <HighlightedCodeLine text={line.text} language={lang} />
+                            </code>
+                            {!isLast && (
+                              <span className="code-line-eol" aria-hidden="true">
+                                {"\n"}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 ) : (
                   <div key={hunkIdx} className="code-diff-hunk">
@@ -643,34 +573,36 @@ export function CodeWorkspacePane({
                     {buildSplitDiffRows(hunk.lines).map((row, rowIdx) => {
                       const leftNum = row.left?.oldLine ?? rowIdx + 1;
                       const rightNum = row.right?.newLine ?? rowIdx + 1;
-                      const leftSelected = Boolean(
-                        row.left &&
-                          lineSelection &&
-                          leftNum >= lineSelection.start &&
-                          leftNum <= lineSelection.end,
-                      );
-                      const rightSelected = Boolean(
-                        row.right &&
-                          lineSelection &&
-                          rightNum >= lineSelection.start &&
-                          rightNum <= lineSelection.end,
-                      );
                       return (
                         <div key={rowIdx} className="code-diff-split-row">
-                          <button
-                            type="button"
+                          <div
                             className={cn(
                               "code-diff-split-cell",
                               row.left?.kind === "removed" && "is-removed",
-                              leftSelected && "is-selected",
                             )}
-                            onClick={() => {
-                              if (row.left) {
-                                selectCodeLine(leftNum, row.left.text, false);
-                              }
-                            }}
+                            {...(row.left
+                              ? quoteSource({
+                                  kind: "surface",
+                                  projectId: controller.projectId,
+                                  title: `${target.path}:L${leftNum}`,
+                                })
+                              : {})}
                           >
-                            <span className="code-diff-ln">{row.left?.oldLine ?? ""}</span>
+                            <span
+                              className="code-diff-ln"
+                              data-ln={row.left?.oldLine ?? ""}
+                              data-quote-ignore="true"
+                              aria-hidden="true"
+                              onClick={(e) => {
+                                if (row.left) {
+                                  selectCodeElementText(
+                                    e.currentTarget.parentElement?.querySelector<HTMLElement>(
+                                      ".code-diff-code",
+                                    ) ?? null,
+                                  );
+                                }
+                              }}
+                            />
                             <code className="code-diff-code">
                               {row.left ? (
                                 <HighlightedCodeLine text={row.left.text} language={lang} />
@@ -678,21 +610,35 @@ export function CodeWorkspacePane({
                                 " "
                               )}
                             </code>
-                          </button>
-                          <button
-                            type="button"
+                          </div>
+                          <div
                             className={cn(
                               "code-diff-split-cell",
                               row.right?.kind === "added" && "is-added",
-                              rightSelected && "is-selected",
                             )}
-                            onClick={(e) => {
-                              if (row.right) {
-                                selectCodeLine(rightNum, row.right.text, e.shiftKey);
-                              }
-                            }}
+                            {...(row.right
+                              ? quoteSource({
+                                  kind: "surface",
+                                  projectId: controller.projectId,
+                                  title: `${target.path}:L${rightNum}`,
+                                })
+                              : {})}
                           >
-                            <span className="code-diff-ln">{row.right?.newLine ?? ""}</span>
+                            <span
+                              className="code-diff-ln"
+                              data-ln={row.right?.newLine ?? ""}
+                              data-quote-ignore="true"
+                              aria-hidden="true"
+                              onClick={(e) => {
+                                if (row.right) {
+                                  selectCodeElementText(
+                                    e.currentTarget.parentElement?.querySelector<HTMLElement>(
+                                      ".code-diff-code",
+                                    ) ?? null,
+                                  );
+                                }
+                              }}
+                            />
                             <code className="code-diff-code">
                               {row.right ? (
                                 <HighlightedCodeLine text={row.right.text} language={lang} />
@@ -700,7 +646,7 @@ export function CodeWorkspacePane({
                                 " "
                               )}
                             </code>
-                          </button>
+                          </div>
                         </div>
                       );
                     })}
@@ -715,7 +661,14 @@ export function CodeWorkspacePane({
           fileData.binary ? (
             <p className="code-pane-status">二进制文件不支持文本预览。</p>
           ) : editing ? (
-            <div className="code-file-editor">
+            <div
+              className="code-file-editor"
+              {...quoteSource({
+                kind: "surface",
+                projectId: controller.projectId,
+                title: target.path,
+              })}
+            >
               <Textarea
                 aria-label={`编辑 ${target.path}`}
                 value={draftContent}
@@ -729,31 +682,51 @@ export function CodeWorkspacePane({
               {fileData.truncated && (
                 <p className="code-pane-warning">文件较大，仅展示部分内容。</p>
               )}
-              {(fileData.content ?? "").split("\n").map((lineText: string, idx: number) => {
-                const lineNum = fileData.startLine + idx;
-                const isLineSelected =
-                  lineSelection &&
-                  lineNum >= lineSelection.start &&
-                  lineNum <= lineSelection.end;
-                return (
-                  <Button
-                    key={lineNum}
-                    variant="ghost"
-                    size="xs"
-                    type="button"
-                    className={cn(
-                      "code-file-line",
-                      isLineSelected && "is-selected",
-                    )}
-                    onClick={(e) => selectCodeLine(lineNum, lineText, e.shiftKey)}
-                  >
-                    <span className="code-diff-ln">{lineNum}</span>
-                    <code className="code-diff-code">
-                      <HighlightedCodeLine text={lineText} language={lang} />
-                    </code>
-                  </Button>
-                );
-              })}
+              <div
+                className="code-file-lines"
+                {...quoteSource({
+                  kind: "surface",
+                  projectId: controller.projectId,
+                  title: target.path,
+                })}
+              >
+                {(() => {
+                  const lines = (fileData.content ?? "").split("\n");
+                  return lines.map((lineText: string, idx: number) => {
+                    const lineNum = fileData.startLine + idx;
+                    const isLast = idx === lines.length - 1;
+                    return (
+                      <div
+                        key={lineNum}
+                        data-line-number={lineNum}
+                        className="code-file-line"
+                      >
+                        <span
+                          className="code-diff-ln"
+                          data-ln={lineNum}
+                          data-quote-ignore="true"
+                          aria-hidden="true"
+                          onClick={(e) =>
+                            selectCodeElementText(
+                              e.currentTarget.parentElement?.querySelector<HTMLElement>(
+                                ".code-diff-code",
+                              ) ?? null,
+                            )
+                          }
+                        />
+                        <code className="code-diff-code">
+                          <HighlightedCodeLine text={lineText} language={lang} />
+                        </code>
+                        {!isLast && (
+                          <span className="code-line-eol" aria-hidden="true">
+                            {"\n"}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
               {fileData.hasMoreLines && (
                 <Button
                   variant="ghost"
@@ -766,84 +739,6 @@ export function CodeWorkspacePane({
               )}
             </div>
           )
-        )}
-
-        {annotationDraftOpen && lineSelection && (
-          <div className="code-review-annotation-box" role="region" aria-label="添加代码批注">
-            <span className="text-[12px] font-mono">
-              {target.path}:L{lineSelection.start}
-              {lineSelection.end !== lineSelection.start ? `-${lineSelection.end}` : ""}
-            </span>
-            <Textarea
-              aria-label="批注内容"
-              value={annotationComment}
-              onChange={(e) => setAnnotationComment(e.target.value)}
-              rows={2}
-              placeholder="写下修改建议…"
-            />
-            <div className="code-workspace-pane-actions">
-              <Button variant="primary" size="xs" type="button" onClick={saveLineAnnotation}>
-                添加
-              </Button>
-              <Button
-                variant="ghost"
-                size="xs"
-                type="button"
-                onClick={() => setAnnotationDraftOpen(false)}
-              >
-                取消
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {controller.reviewAnnotations.length > 0 && (
-          <div className="code-review-drawer" role="region" aria-label="待发送批注">
-            <div className="code-review-drawer-header">
-              <Button
-                variant="ghost"
-                size="xs"
-                type="button"
-                onClick={() => setDrawerExpanded((v) => !v)}
-              >
-                <span>待发送批注 · {controller.reviewAnnotations.length}</span>
-              </Button>
-              {textQuotes && (
-                <Button
-                  variant="primary"
-                  size="xs"
-                  type="button"
-                  onClick={(e) => sendAllAnnotationsToComposer(e.currentTarget)}
-                >
-                  发送到对话
-                </Button>
-              )}
-            </div>
-            {drawerExpanded && (
-              <ul className="code-review-drawer-list">
-                {controller.reviewAnnotations.map((item) => (
-                  <li key={item.id} className="code-review-drawer-item">
-                    <div className="min-w-0 flex-1">
-                      <div className="font-mono text-[11px]">
-                        {item.path}:L{item.startLine}
-                        {item.endLine !== item.startLine ? `-${item.endLine}` : ""}
-                      </div>
-                      <div className="text-[12px]">{item.comment}</div>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      type="button"
-                      aria-label="删除此条批注"
-                      onClick={() => controller.removeReviewAnnotation(item.id)}
-                    >
-                      <X size={12} />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
         )}
       </div>
     </aside>

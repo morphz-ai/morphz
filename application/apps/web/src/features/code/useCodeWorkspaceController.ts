@@ -37,25 +37,9 @@ import { isFileOperation } from "./code-timeline.js";
 const selectedGrantStoreSchema = z.object({ grantId: z.string().min(1).max(128) }).strict();
 const reviewedPathsStoreSchema = z.array(z.string().min(1).max(1024)).max(200);
 const reviewedHunksStoreSchema = z.array(z.string().min(1).max(1200)).max(500);
-const reviewAnnotationsStoreSchema = z
-  .array(
-    z
-      .object({
-        id: z.string().min(1).max(128),
-        path: z.string().min(1).max(1024),
-        startLine: z.number().int().min(1),
-        endLine: z.number().int().min(1),
-        excerpt: z.string().max(1000),
-        comment: z.string().min(1).max(2000),
-        createdAt: z.string().min(1).max(64),
-      })
-      .strict(),
-  )
-  .max(50);
 const codingOnlyFilterStoreSchema = z.object({ enabled: z.boolean() }).strict();
 const pinnedCodeProjectsSchema = z.array(z.string().min(1).max(128)).max(64);
 
-export type CodeReviewAnnotation = z.infer<typeof reviewAnnotationsStoreSchema>[number];
 export type CodeVerifyCommand = {
   id: string;
   label: string;
@@ -180,10 +164,6 @@ export type CodeWorkspaceController = {
   toggleReviewed: (path: string) => void;
   reviewedHunks: ReadonlySet<string>;
   toggleReviewedHunk: (path: string, hunkIndex: number) => void;
-  reviewAnnotations: readonly CodeReviewAnnotation[];
-  addReviewAnnotation: (item: Omit<CodeReviewAnnotation, "id" | "createdAt">) => void;
-  removeReviewAnnotation: (id: string) => void;
-  clearReviewAnnotations: () => void;
   codingOnlyFilter: boolean;
   toggleCodingOnlyFilter: () => void;
   verifyCommands: readonly CodeVerifyCommand[];
@@ -666,60 +646,6 @@ export function useCodeWorkspaceController(options: {
     },
     [privateStore, selectedGrantId],
   );
-
-  const [reviewAnnotations, setReviewAnnotations] = useState<CodeReviewAnnotation[]>([]);
-  useEffect(() => {
-    if (!selectedGrantId) {
-      setReviewAnnotations([]);
-      return;
-    }
-    setReviewAnnotations(
-      privateStore.get(`review-annotations:${selectedGrantId}`, reviewAnnotationsStoreSchema) ?? [],
-    );
-  }, [privateStore, selectedGrantId]);
-
-  const addReviewAnnotation = useCallback(
-    (item: Omit<CodeReviewAnnotation, "id" | "createdAt">) => {
-      if (!selectedGrantId) return;
-      const entry: CodeReviewAnnotation = {
-        ...item,
-        id: crypto.randomUUID(),
-        createdAt: new Date().toISOString(),
-      };
-      setReviewAnnotations((prev) => {
-        const next = [...prev, entry].slice(-50);
-        privateStore.set(
-          `review-annotations:${selectedGrantId}`,
-          next,
-          reviewAnnotationsStoreSchema,
-        );
-        return next;
-      });
-    },
-    [privateStore, selectedGrantId],
-  );
-
-  const removeReviewAnnotation = useCallback(
-    (id: string) => {
-      if (!selectedGrantId) return;
-      setReviewAnnotations((prev) => {
-        const next = prev.filter((item) => item.id !== id);
-        privateStore.set(
-          `review-annotations:${selectedGrantId}`,
-          next,
-          reviewAnnotationsStoreSchema,
-        );
-        return next;
-      });
-    },
-    [privateStore, selectedGrantId],
-  );
-
-  const clearReviewAnnotations = useCallback(() => {
-    if (!selectedGrantId) return;
-    setReviewAnnotations([]);
-    privateStore.remove(`review-annotations:${selectedGrantId}`);
-  }, [privateStore, selectedGrantId]);
 
   // Scheme A filter defaults OFF so general debugging remains effortless; user may enable anytime.
   const [codingOnlyFilter, setCodingOnlyFilter] = useState<boolean>(() => {
@@ -1646,10 +1572,6 @@ export function useCodeWorkspaceController(options: {
     toggleReviewed,
     reviewedHunks,
     toggleReviewedHunk,
-    reviewAnnotations,
-    addReviewAnnotation,
-    removeReviewAnnotation,
-    clearReviewAnnotations,
     codingOnlyFilter,
     toggleCodingOnlyFilter,
     verifyCommands,
