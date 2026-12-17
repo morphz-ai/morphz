@@ -823,15 +823,12 @@ export function useCodeWorkspaceController(options: {
     setGitLoading(true);
     setGitError("");
     try {
-      const [status, wtList] = await Promise.all([
-        capability.gitStatus({ grantId: selectedGrantId, signal: ac.signal }),
-        capability
-          .listWorktrees({ grantId: selectedGrantId, signal: ac.signal })
-          .catch(() => null),
-      ]);
+      const status = await capability.gitStatus({
+        grantId: selectedGrantId,
+        signal: ac.signal,
+      });
       if (ac.signal.aborted) return;
       setGitStatus(status);
-      if (wtList) setWorktrees(wtList.worktrees);
       staleStatusRef.current = false;
     } catch (error) {
       if (ac.signal.aborted) return;

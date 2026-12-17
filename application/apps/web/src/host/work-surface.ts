@@ -268,24 +268,28 @@ export function deriveWorkSurface<
                     : null))),
       )
     : undefined;
+  const activeProjectScope =
+    codeTargetProject ??
+    (prefs.view === "projects" && prefs.projectOpen
+      ? navigationProject
+      : undefined);
   const selectedConversation =
     selectedDialogueChannel ??
     state?.conversations.find(
       (c) =>
-        prefs.view === "projects" &&
-        prefs.projectOpen &&
-        c.projectId === navigationProject?.id &&
-        c.id === prefs.selectedConversations?.[navigationProject?.id ?? ""] &&
-        (!sharedDefault || c.id !== navigationProject?.id),
+        Boolean(activeProjectScope) &&
+        c.projectId === activeProjectScope?.id &&
+        c.id === prefs.selectedConversations?.[activeProjectScope?.id ?? ""] &&
+        (!sharedDefault || c.id !== activeProjectScope?.id),
     ) ??
     state?.conversations.find((c) => c.id === defaultConversation);
-  const pendingConversation =
-    prefs.view === "projects" && prefs.projectOpen
-      ? conversationDrafts[navigationProject?.id ?? ""]
-      : undefined;
+  const pendingConversation = activeProjectScope
+    ? conversationDrafts[activeProjectScope.id]
+    : undefined;
   const selectedDraft =
+    activeProjectScope &&
     pendingConversation?.id ===
-    prefs.selectedConversations?.[navigationProject?.id ?? ""]
+      prefs.selectedConversations?.[activeProjectScope.id]
       ? pendingConversation
       : undefined;
   const conversationId =

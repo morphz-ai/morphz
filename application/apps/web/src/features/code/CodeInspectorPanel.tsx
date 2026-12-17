@@ -412,9 +412,6 @@ export function CodeInspectorPanel({
               ↑{controller.gitStatus.ahead} ↓{controller.gitStatus.behind}
             </span>
           )}
-          {controller.worktrees.length > 1 && (
-            <Badge variant="default">{controller.worktrees.length} Worktree</Badge>
-          )}
         </div>
       )}
 

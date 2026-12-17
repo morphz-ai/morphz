@@ -5419,11 +5419,32 @@ function WorkspaceApp({
   );
 
   const openCodeWithProject = useCallback(
-    async (targetProjectId: string | null) => {
+    async (targetProjectId: string | null, targetConversationId?: string) => {
       try {
         selectCodeProject(targetProjectId);
         const deskId = personalSpace("desk")?.id;
         if (!deskId) return;
+        const targetProj = targetProjectId
+          ? state?.projects.find((p) => p.id === targetProjectId)
+          : undefined;
+        const teamAuth = Boolean(client.boot?.capabilities.teamAuthentication);
+        const isIsolated = !teamAuth && targetProj?.contextMode === "isolated";
+        const defaultDialogueId = state?.projects.find(
+          (p) =>
+            p.kind === "dialogue" &&
+            p.ownerPrincipalId === client.boot?.principalId,
+        )?.id;
+        const defaultConvId =
+          targetProjectId
+            ? !teamAuth && !isIsolated
+              ? (defaultDialogueId ?? targetProjectId)
+              : targetProjectId
+            : undefined;
+        const resolvedConvId = targetConversationId ?? defaultConvId;
+        const interactionKey =
+          resolvedConvId && targetProjectId && resolvedConvId === defaultConvId
+            ? targetProjectId
+            : resolvedConvId;
         const existing = state?.applicationInstances.find(
           (i) =>
             i.status === "open" &&
@@ -5454,6 +5475,24 @@ function WorkspaceApp({
             ...prefs.applications,
             [deskId]: instanceId,
           },
+          ...(targetProjectId && resolvedConvId
+            ? {
+                selectedConversations: {
+                  [targetProjectId]: resolvedConvId,
+                },
+                ...(interactionKey
+                  ? {
+                      interactions: {
+                        [interactionKey]: targetConversationId
+                          ? prefs.interactions?.[interactionKey] === "history"
+                            ? "history"
+                            : "recent"
+                          : "hidden",
+                      },
+                    }
+                  : {}),
+              }
+            : {}),
         });
         const legacyProjectCodeInstances = openRunningInstances.filter(
           (i) =>
@@ -5478,7 +5517,9 @@ function WorkspaceApp({
       selectCodeProject,
       client,
       prefs.applications,
+      prefs.interactions,
       state?.applicationInstances,
+      state?.projects,
       openRunningInstances,
     ],
   );
@@ -5497,7 +5538,10 @@ function WorkspaceApp({
     client,
     projectId: codeProject?.id ?? project?.id ?? conversationProjectId,
     activeProjectTitle: codeProject?.title ?? null,
-    conversationId,
+    conversationId:
+      codeProject && (selectedDraft || conversationProjectId !== codeProject.id)
+        ? undefined
+        : conversationId,
     isProjectWorkspace: Boolean(codeProject),
     messages: replies,
     knownGrants:
@@ -6397,10 +6441,65 @@ function WorkspaceApp({
                       <CodeSidebarList
                         controller={codeWorkspace}
                         codeAppSelected={codeAppForeground}
+                        client={client}
+                        selectedConversationId={conversationId}
+                        startedIds={startedConversations}
+                        conversationDrafts={conversationDrafts}
+                        discardedDrafts={discardedDrafts}
+                        hasConversationDraft={hasConversationDraft}
+                        defaultDialogueId={personalSpace("dialogue")?.id}
+                        teamAuthentication={
+                          client.boot!.capabilities.teamAuthentication
+                        }
                         availableProjects={codeAvailableProjects}
                         onSelectWorkspace={(grantId) => {
                           setMobileNavOpen(false);
                           if (grantId) codeWorkspace.selectGrant(grantId);
+                        }}
+                        onOpenProject={(pId) => {
+                          setMobileNavOpen(false);
+                          void openCodeWithProject(pId);
+                        }}
+                        onSelectConversation={(pId, convId) => {
+                          setMobileNavOpen(false);
+                          void openCodeWithProject(pId, convId);
+                        }}
+                        onCreateConversation={async (pId, title) => {
+                          setMobileNavOpen(false);
+                          const pending = draftCommands.createConversation(
+                            pId,
+                            title,
+                          );
+                          await openCodeWithProject(pId, pending.id);
+                          requestConversationFocus(
+                            pending.id,
+                            navigationGeneration.current,
+                          );
+                        }}
+                        onManageProject={manageProject}
+                        onDiscardDraft={(id) => {
+                          if (sendPending.current) {
+                            setNotice("消息正在提交，请等待结果后整理草稿。");
+                            return;
+                          }
+                          draftCommands.discardConversation(
+                            id,
+                            () => state?.conversations.find((c) => c.id === id),
+                            (conv) => {
+                              if (conversationId === id) {
+                                void openCodeWithProject(conv.projectId);
+                              }
+                            },
+                          );
+                        }}
+                        onRestoreDraft={(id) => {
+                          draftCommands.restoreConversation(
+                            id,
+                            hasConversationDraft,
+                            (conv) => {
+                              void openCodeWithProject(conv.projectId, id);
+                            },
+                          );
                         }}
                       />
                     );

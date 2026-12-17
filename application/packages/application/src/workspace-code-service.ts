@@ -1105,7 +1105,7 @@ export class WorkspaceCodeService {
         let dirtyCount: number | undefined;
         let ahead: number | undefined;
         let behind: number | undefined;
-        if (!entry.prunable) {
+        if (!entry.prunable && matchedGrant) {
           const st = await runGit(
             entry.normalizedPath,
             ["status", "--porcelain=v2", "--branch", "-z"],
@@ -1640,7 +1640,20 @@ export class WorkspaceCodeService {
     if (params.hasActiveThreads) {
       throw new DomainError("conflict", "该 Worktree 仍有运行中的线程，请先停止后再删除。");
     }
-    if ((target.dirtyCount ?? 0) > 0 && !params.force) {
+    let dirtyCount = target.dirtyCount;
+    if (dirtyCount === undefined && !params.force && !target.prunable) {
+      const st = await runGit(
+        target.path,
+        ["status", "--porcelain=v2", "--branch", "-z"],
+        512 * 1024,
+      );
+      if (st.ok) {
+        dirtyCount = st.stdout
+          .split("\0")
+          .filter((tok) => tok && !tok.startsWith("# ")).length;
+      }
+    }
+    if ((dirtyCount ?? 0) > 0 && !params.force) {
       throw new DomainError(
         "conflict",
         "dirty_worktree: 该 Worktree 存在未提交改动，请勾选强制删除后再继续。",

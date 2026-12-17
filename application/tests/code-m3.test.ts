@@ -24,6 +24,8 @@ import {
   extractPreviewUrls,
   isCodingWorkItem,
 } from "../apps/web/src/features/code/code-work.js";
+import { deriveWorkSurface } from "../apps/web/src/host/work-surface.js";
+import type { Workspace } from "../packages/core/src/model.js";
 
 function git(cwd: string, ...args: string[]) {
   return execFileSync("git", args, {
@@ -263,4 +265,140 @@ test("Code M3 frontend pure helpers: isCodingWorkItem & extractPreviewUrls", () 
     "http://localhost:5173/code",
     "http://127.0.0.1:4173",
   ]);
+});
+
+test("deriveWorkSurface resolves default conversation, named session, and unsent draft inside Code", () => {
+  const codeInstance = {
+    id: "inst_code",
+    workspaceId: "proj_desk",
+    applicationId: "morphz.code",
+    applicationVersion: "1.0.0",
+    revision: 1,
+    state: {},
+    status: "open" as const,
+    createdAt: "2026-12-17T00:00:00.000Z",
+    updatedAt: "2026-12-17T00:00:00.000Z",
+  };
+  const state = {
+    projects: [
+      {
+        id: "proj_desk",
+        kind: "desk",
+        ownerPrincipalId: "human_1",
+        title: "工作台",
+        contextMode: "shared",
+        revision: 1,
+        createdAt: "2026-12-17T00:00:00.000Z",
+        updatedAt: "2026-12-17T00:00:00.000Z",
+      },
+      {
+        id: "proj_dialogue",
+        kind: "dialogue",
+        ownerPrincipalId: "human_1",
+        title: "默认对话",
+        contextMode: "shared",
+        revision: 1,
+        createdAt: "2026-12-17T00:00:00.000Z",
+        updatedAt: "2026-12-17T00:00:00.000Z",
+      },
+      {
+        id: "proj_code_a",
+        kind: "project",
+        ownerPrincipalId: "human_1",
+        title: "Morphz",
+        contextMode: "shared",
+        revision: 1,
+        createdAt: "2026-12-17T00:00:00.000Z",
+        updatedAt: "2026-12-17T00:00:00.000Z",
+      },
+    ],
+    conversations: [
+      {
+        id: "proj_dialogue",
+        projectId: "proj_dialogue",
+        title: "主对话",
+        revision: 1,
+        createdAt: "2026-12-17T00:00:00.000Z",
+        updatedAt: "2026-12-17T00:00:00.000Z",
+      },
+      {
+        id: "conv_named_1",
+        projectId: "proj_code_a",
+        title: "对话 1",
+        revision: 1,
+        createdAt: "2026-12-17T00:00:00.000Z",
+        updatedAt: "2026-12-17T00:00:00.000Z",
+      },
+    ],
+    artifacts: [],
+    inputs: [],
+    applications: [],
+    applicationInstances: [codeInstance],
+  } as unknown as Workspace;
+
+  const baseInput = {
+    state,
+    principalId: "human_1",
+    teamAuthentication: false,
+    scriptLibrary: [],
+    contentScope: "proj_desk",
+    restoredPlace: null,
+    activeCodeProjectId: "proj_code_a",
+  };
+
+  // 1. Project default shared conversation
+  const defaultSurface = deriveWorkSurface({
+    ...baseInput,
+    prefs: {
+      view: "desk",
+      projectId: "proj_desk",
+      projectOpen: false,
+      artifactId: null,
+      applications: { proj_desk: "inst_code" },
+      selectedConversations: { proj_code_a: "proj_dialogue" },
+    },
+    conversationDrafts: {},
+  });
+  assert.equal(defaultSurface.codeProject?.id, "proj_code_a");
+  assert.equal(defaultSurface.conversationId, "proj_dialogue");
+  assert.equal(defaultSurface.selectedDraft, undefined);
+
+  // 2. Named session inside Code project
+  const namedSurface = deriveWorkSurface({
+    ...baseInput,
+    prefs: {
+      view: "desk",
+      projectId: "proj_desk",
+      projectOpen: false,
+      artifactId: null,
+      applications: { proj_desk: "inst_code" },
+      selectedConversations: { proj_code_a: "conv_named_1" },
+    },
+    conversationDrafts: {},
+  });
+  assert.equal(namedSurface.codeProject?.id, "proj_code_a");
+  assert.equal(namedSurface.conversationId, "conv_named_1");
+  assert.equal(namedSurface.selectedDraft, undefined);
+
+  // 3. Newly created unsent draft session inside Code project
+  const draftSurface = deriveWorkSurface({
+    ...baseInput,
+    prefs: {
+      view: "desk",
+      projectId: "proj_desk",
+      projectOpen: false,
+      artifactId: null,
+      applications: { proj_desk: "inst_code" },
+      selectedConversations: { proj_code_a: "conv_draft_2" },
+    },
+    conversationDrafts: {
+      proj_code_a: {
+        id: "conv_draft_2",
+        projectId: "proj_code_a",
+      },
+    },
+  });
+  assert.equal(draftSurface.codeProject?.id, "proj_code_a");
+  assert.equal(draftSurface.conversationId, "conv_draft_2");
+  assert.equal(draftSurface.selectedDraft?.id, "conv_draft_2");
 });

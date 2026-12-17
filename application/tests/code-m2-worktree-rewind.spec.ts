@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Locator } from "@playwright/test";
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -557,7 +556,7 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     await promoteDialog.getByRole("button", { name: "确认关联" }).click();
     await expect(promoteDialog).toHaveCount(0);
     await expect(
-      codeSidebar.getByRole("button", { name: "M2 Code Project 独立" }),
+      codeSidebar.getByRole("button", { name: "M2 Code Project", exact: true }),
     ).toBeVisible();
 
     // 2. Turn Checkpoint bar -> open 本轮变更 Turn Diff
@@ -573,39 +572,13 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     await expect(pane).toBeVisible();
     await expect(pane.getByText("+export const count = 2;")).toBeVisible();
 
-    // 3. + 新建 Worktree under Scheme A MORPHZ_WORKTREES_DIR -> switch -> dirty delete -> force delete
-    await codeSidebar.getByRole("button", { name: "新建 Worktree" }).click();
-    const wtDialog = page.getByRole("dialog", { name: "新建 Git Worktree" });
-    await expect(wtDialog).toBeVisible();
-    await wtDialog.getByPlaceholder("例如 feat/auth-refresh").fill("feat/wt-test");
-    await wtDialog.getByRole("button", { name: "创建并切换" }).click();
-    await expect(wtDialog).toHaveCount(0);
-    await expect(codeSidebar.getByText("feat/wt-test")).toBeVisible();
-
-    const wtDirCreated = join(worktreesBase, "m2-repo", "feat-wt-test");
-    expect(existsSync(wtDirCreated)).toBe(true);
-    writeFileSync(join(wtDirCreated, "uncommitted.txt"), "dirty check\n");
-
-    // Switch back to main worktree and attempt deleting dirty worktree
-    await codeSidebar.getByRole("button", { name: /\bmain\b/ }).first().click();
-    await codeSidebar.getByRole("button", { name: "删除 Worktree feat/wt-test" }).click();
-    const delDialog = page.getByRole("dialog", { name: "删除 Worktree" });
-    await expect(delDialog).toBeVisible();
-    const confirmDelBtn = delDialog.getByRole("button", { name: "确认删除" });
-    const forceCheckbox = delDialog.getByRole("checkbox");
-    if ((await forceCheckbox.count()) > 0) {
-      await expect(confirmDelBtn).toBeDisabled();
-      await forceCheckbox.check();
-      await expect(confirmDelBtn).toBeEnabled();
-      await confirmDelBtn.click();
-    } else {
-      await confirmDelBtn.click();
-      await expect(forceCheckbox).toBeVisible();
-      await forceCheckbox.check();
-      await confirmDelBtn.click();
-    }
-    await expect(delDialog).toHaveCount(0);
-    expect(existsSync(wtDirCreated)).toBe(false);
+    // 3. Code sidebar mirrors Projects session UX: create a new session while staying inside Code, no Worktree buttons exposed
+    await expect(codeSidebar.getByRole("button", { name: "新建 Worktree" })).toHaveCount(0);
+    await codeSidebar.getByRole("button", { name: /新建项目对话：M2 Code Project/ }).click();
+    await expect(codeView).toBeVisible();
+    await expect(
+      codeSidebar.getByRole("button", { name: "M2 Code Project", exact: true }),
+    ).toBeVisible();
 
     // 4. Open Rewind dialog -> screenshot -> execute files-only rewind -> verify disk restored -> Undo -> restored!
     await cpBar.getByRole("button", { name: "回滚到此步前" }).click();

@@ -19,7 +19,7 @@ import {
   type Discussion,
 } from "../../../packages/core/src/model.js";
 import type { WorkspaceClient } from "./client.js";
-import { ComposerOptions } from "./ComposerOptions.js";
+import { ComposerOptions, type ComposerOption } from "./ComposerOptions.js";
 import { Button, Input } from "./components/ui/index.js";
 
 /** Project-local conversations live next to the project they belong to. */
@@ -39,6 +39,7 @@ export function ProjectConversations({
   onDiscardDraft,
   discardedDrafts,
   onRestoreDraft,
+  extraMenuOptions,
 }: {
   client: WorkspaceClient;
   projectId: string;
@@ -55,6 +56,7 @@ export function ProjectConversations({
   onDiscardDraft: (id: string) => void;
   discardedDrafts: { id: string; title: string }[];
   onRestoreDraft: (id: string) => void;
+  extraMenuOptions?: ComposerOption[];
 }) {
   const [expanded, setExpanded] = useState(active);
   const [archived, setArchived] = useState(false);
@@ -195,6 +197,7 @@ export function ProjectConversations({
         <ProjectMenu
           project={state.projects.find((p) => p.id === projectId)!}
           onAction={onManage}
+          extraOptions={extraMenuOptions}
         />
       </div>
       {hasNamed && expanded && (

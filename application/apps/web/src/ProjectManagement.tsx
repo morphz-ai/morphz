@@ -9,7 +9,7 @@ import {
 } from "../../../packages/core/src/projects.js";
 import { RequestError } from "./application-transport.js";
 import type { WorkspaceClient } from "./client.js";
-import { ComposerOptions } from "./ComposerOptions.js";
+import { ComposerOptions, type ComposerOption } from "./ComposerOptions.js";
 import {
   Button,
   Dialog,
@@ -36,9 +36,11 @@ const projectMenuActionLabel: Record<ProjectAction, string> = {
 export function ProjectMenu({
   project,
   onAction,
+  extraOptions = [],
 }: {
   project: Project;
   onAction: (project: Project, action: ProjectAction) => void;
+  extraOptions?: ComposerOption[];
 }) {
   const status = projectStatus(project);
   const actions: ProjectAction[] =
@@ -52,22 +54,25 @@ export function ProjectMenu({
       label={`项目操作：${project.title}`}
       menuLabel="项目操作"
       below
-      options={actions.map((action) => ({
-        label: `${projectActionLabel[action]}：${project.title}`,
-        text: projectMenuActionLabel[action],
-        destructive: action === "delete",
-        icon:
-          action === "rename" ? (
-            <Pencil />
-          ) : action === "archive" ? (
-            <Archive />
-          ) : action === "delete" ? (
-            <Trash2 />
-          ) : (
-            <ArchiveRestore />
-          ),
-        onSelect: () => onAction(project, action),
-      }))}
+      options={[
+        ...actions.map((action) => ({
+          label: `${projectActionLabel[action]}：${project.title}`,
+          text: projectMenuActionLabel[action],
+          destructive: action === "delete",
+          icon:
+            action === "rename" ? (
+              <Pencil />
+            ) : action === "archive" ? (
+              <Archive />
+            ) : action === "delete" ? (
+              <Trash2 />
+            ) : (
+              <ArchiveRestore />
+            ),
+          onSelect: () => onAction(project, action),
+        })),
+        ...extraOptions,
+      ]}
     />
   );
 }
