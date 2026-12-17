@@ -179,6 +179,8 @@ import { ExecutionSidebar } from "./ExecutionSidebar.js";
 import { SubjectSidebar } from "./SubjectSidebar.js";
 import { createMonitorInspectorContribution } from "./features/monitor/MonitorInspector.js";
 import { MonitorSource } from "./features/monitor/MonitorSource.js";
+import { ResourceActionsProvider } from "./resource-actions.js";
+import type { ResourceAddress } from "../../../packages/core/src/resource-address.js";
 import { ComputerStage } from "./ComputerView.js";
 import {
   UserInputDialogHost,
@@ -5350,6 +5352,63 @@ function WorkspaceApp({
   function openCollaboratorConversation(collaborator: CollaboratorView) {
     openCollaboratorInWorkspace(collaborator.id, "chat");
   }
+  async function openResourceReference(ref: ResourceAddress) {
+    if (!origin.isActive()) return;
+    if (ref.kind === "content") {
+      await openUser(ref.id, ref.revision);
+      return;
+    }
+    const generation = navigation.beginIntent();
+    const current = () => origin.isActive() && navigation.isCurrent(generation);
+    try {
+      if (ref.kind === "task") {
+        await client.resolveTaskReference(ref.id);
+        if (!current()) return;
+        setSelectedInboxTask((prev) => ({
+          id: ref.id,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+        navigate("inbox");
+      } else if (ref.kind === "project") {
+        await client.resolveProjectReference(ref.id);
+        if (current()) openProject(ref.id);
+      } else {
+        if (ref.projectId !== dialogueSpace?.id) {
+          await client.resolveProjectReference(ref.projectId);
+          if (!current()) return;
+        }
+        await client.readConversationHistoryPage(
+          ref.projectId,
+          ref.id,
+          undefined,
+          AbortSignal.timeout(15000),
+        );
+        if (!current()) return;
+        if (ref.projectId !== dialogueSpace?.id) {
+          selectConversation(ref.projectId, ref.id);
+        } else if (isCollaboratorConversationId(ref.id)) {
+          const collaborator = client.collaborators.find(
+            (c) => c.conversationId === ref.id,
+          );
+          if (!collaborator) throw new Error("该协作者对话不可用。");
+          openCollaboratorConversation(collaborator);
+        } else {
+          navigate("dialogue");
+          prefer({
+            selectedConversations: {
+              ...prefs.selectedConversations,
+              [ref.projectId]: ref.id,
+            },
+          });
+        }
+      }
+    } catch (error) {
+      if (current())
+        setNotice(
+          error instanceof Error ? error.message : "资源不存在或无权访问。",
+        );
+    }
+  }
   const [activeAppContributionId, setActiveAppContributionId] = useState<string | null>(null);
   const codeAppForeground =
     applicationWorkspaceOpen &&
@@ -6275,6 +6334,7 @@ function WorkspaceApp({
       },
     },
     <MonitorSource scopeKey={JSON.stringify([client.boot?.centerId, client.boot?.principalId])} projectId={project.id} showPanel={() => selectSubjectView("monitor")}>
+    <ResourceActionsProvider open={openResourceReference} notify={setNotice}>
     <div
       className={
         "app " +
@@ -6763,6 +6823,7 @@ function WorkspaceApp({
             !activeChannelAccount ? (
               <DialogueChannelSwitcher
                 revision={channelListRevision}
+                mainProjectId={dialogueSpace?.id}
                 selectedConversationId={selectedDialogueChannelId}
                 onSelectMain={() => openCoreSurface("dialogue")}
                 onSelectChannel={openChannelConversation}
@@ -7091,6 +7152,7 @@ function WorkspaceApp({
                     />
                   ) : artifact ? (
                     <ArtifactEditor
+                      compact={compact}
                       autoOpenWebsite={websiteIntent === artifact.id}
                       titleInToolbar={
                         artifact.content.kind === "pdf" ||
@@ -9122,6 +9184,7 @@ function WorkspaceApp({
         onDismiss={() => setArchiveUndo(null)}
       />
     </div>
+    </ResourceActionsProvider>
     </MonitorSource>,
   );
 }

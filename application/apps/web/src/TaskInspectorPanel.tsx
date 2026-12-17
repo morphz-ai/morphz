@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CopyResourceButton } from "./resource-actions.js";
 import {
   Activity,
   ArrowLeft,
@@ -701,6 +702,7 @@ export function TaskInspectorPanel({
           ) : null}
         </div>
         <div className="task-detail-header-right">
+          <CopyResourceButton resource={{ kind: "task", id: task.id }} />
           {ended && !decisionMode && (
             <Button
               variant="secondary"

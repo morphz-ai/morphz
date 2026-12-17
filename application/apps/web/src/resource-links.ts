@@ -1,3 +1,4 @@
+import { parseResourceAddress } from "../../../packages/core/src/resource-address.js";
 import type { Link, Parent, Root, Text } from "mdast";
 import type { Plugin } from "unified";
 import { SKIP, visit } from "unist-util-visit";
@@ -25,34 +26,9 @@ export function contentLink(value: string): ContentLink | null {
       value,
     );
   if (legacy) return { id: legacy[1]! };
-  try {
-    const url = new URL(value);
-    if (
-      url.protocol !== "morphz:" ||
-      url.host !== "content" ||
-      url.username ||
-      url.password ||
-      url.hash ||
-      !/^\/[a-zA-Z0-9_-]{1,100}$/.test(url.pathname)
-    )
-      return null;
-    const entries = [...url.searchParams];
-    if (
-      entries.length &&
-      (entries.length !== 1 ||
-        entries[0]![0] !== "revision" ||
-        !/^[1-9]\d*$/.test(entries[0]![1]))
-    )
-      return null;
-    const revision = entries.length ? Number(entries[0]![1]) : undefined;
-    if (revision !== undefined && !Number.isSafeInteger(revision)) return null;
-    return {
-      id: url.pathname.slice(1),
-      ...(revision !== undefined ? { revision } : {}),
-    };
-  } catch {
-    return null;
-  }
+  const ref = parseResourceAddress(value);
+  if (ref?.kind !== "content") return null;
+  return { id: ref.id, ...(ref.revision !== undefined ? { revision: ref.revision } : {}) };
 }
 
 /** Execution-target-qualified file references (`morphz://file/<target_id>?path=...`). */
@@ -196,7 +172,7 @@ export function resolveWorkspaceFileLink(
 /** Inline code is literal, so encode once before passing through URL policy. */
 export function literalResourceLink(value: string): string | null {
   if (contentId.test(value)) return `morphz://content/${value}`;
-  if (contentLink(value)) return value;
+  if (parseResourceAddress(value) || contentLink(value)) return value;
   if (targetFileLink(value)) return value;
   if (/^\/(?!\/)/.test(value) || /^[A-Za-z]:[\\/]/.test(value)) {
     const href =
@@ -213,7 +189,7 @@ export function literalResourceLink(value: string): string | null {
 }
 
 const textResourcePattern =
-  /https?:\/\/[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_\/-])content_[a-f0-9]{40}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/file\/[A-Za-z0-9._-]{1,200}\?path=[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_.:\/@<\\-])\/(?!\/)(?:[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]+\/)+[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/.][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]*\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\/-])|(?<![A-Za-z0-9_.:\/@<\\-])[A-Za-z]:(?:[\\\/][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\\\/]+)+\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\\\/-])/g;
+  /https?:\/\/[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_\/-])content_[a-f0-9]{40}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/(?:content|task|project|conversation)\/[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/file\/[A-Za-z0-9._-]{1,200}\?path=[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_.:\/@<\\-])\/(?!\/)(?:[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]+\/)+[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/.][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]*\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\/-])|(?<![A-Za-z0-9_.:\/@<\\-])[A-Za-z]:(?:[\\\/][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\\\/]+)+\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\\\/-])/g;
 
 /** Use the mature Markdown AST. Only semantic IDs and safe plain-text file
  * paths in prose are decorated; URLs, ratios, fences and arbitrary code remain copyable. */
@@ -267,7 +243,7 @@ export const contentReferenceLinks: Plugin<[], Root> = function () {
           href = `morphz://content/${raw}`;
         } else if (raw.startsWith("morphz://")) {
           raw = raw.replace(/[.:!?~]+$/u, "");
-          href = targetFileLink(raw) ? raw : null;
+          href = parseResourceAddress(raw) || targetFileLink(raw) ? raw : null;
         } else {
           href = literalResourceLink(raw);
         }

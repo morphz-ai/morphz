@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { useCopyReference } from "./resource-actions.js";
 import { Archive, ArchiveRestore, Pencil, Trash2 } from "lucide-react";
 import type { Workspace } from "../../../packages/core/src/model.js";
 import {
@@ -43,6 +44,7 @@ export function ProjectMenu({
   extraOptions?: ComposerOption[];
 }) {
   const status = projectStatus(project);
+  const copy = useCopyReference();
   const actions: ProjectAction[] =
     status === "deleted"
       ? ["restore"]
@@ -55,6 +57,7 @@ export function ProjectMenu({
       menuLabel="项目操作"
       below
       options={[
+        ...(status === "deleted" ? [] : [copy({ kind: "project", id: project.id })]),
         ...actions.map((action) => ({
           label: `${projectActionLabel[action]}：${project.title}`,
           text: projectMenuActionLabel[action],

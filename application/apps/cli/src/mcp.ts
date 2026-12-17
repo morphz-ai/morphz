@@ -3,6 +3,7 @@ import type { Readable, Writable } from "node:stream";
 import type { DocumentEdit } from "../../../packages/core/src/document-edits.js";
 import type { CollaboratorScope, WhoamiView } from "../../../packages/core/src/collaborators.js";
 import { MorphzApiClient } from "./client.js";
+import { readDoc, readResource, readTask, resourceTemplates } from "./resources.js";
 
 export interface McpToolDefinition {
   name: string;
@@ -13,6 +14,17 @@ export interface McpToolDefinition {
 }
 
 const TOOL_CATALOG: McpToolDefinition[] = [
+  {
+    name: "morphz_resource_read",
+    description:
+      "Read a morphz:// link directly in the connected center, using your current permissions. Accepts content (optional ?revision=N), task, project or conversation links. No title search needed. Returns metadataOnly for apps with no shared original reader, and the latest page for conversations.",
+    inputSchema: {
+      type: "object",
+      properties: { uri: { type: "string", maxLength: 256, description: "The complete Morphz resource link." } },
+      required: ["uri"],
+      additionalProperties: false,
+    },
+  },
   {
     name: "morphz_whoami",
     description:
@@ -46,7 +58,7 @@ const TOOL_CATALOG: McpToolDefinition[] = [
   {
     name: "morphz_task_get",
     description:
-      "Read detailed information, current version, and discussion/delivery responses for a single task.",
+      "Read one task by ID or morphz://task/<id>, including its current version and discussion/delivery responses.",
     requiredScope: "tasks:read",
     inputSchema: {
       type: "object",
@@ -146,7 +158,7 @@ const TOOL_CATALOG: McpToolDefinition[] = [
   },
   {
     name: "morphz_doc_read",
-    description: "Read the markdown content and metadata of a document.",
+    description: "Read a document by ID or morphz://content/<id> link. A ?revision=N link reads that exact version.",
     requiredScope: "docs:read",
     inputSchema: {
       type: "object",
@@ -345,6 +357,8 @@ function visibleToolsFor(whoami: WhoamiView | null): McpToolDefinition[] {
   }
   const scopes = new Set<string>(whoami.scopes);
   return TOOL_CATALOG.filter((tool) => {
+    if (tool.name === "morphz_resource_read")
+      return resourceTemplates.some(({ scope }) => scopes.has(scope));
     if (tool.ownerOnly && whoami.actorType !== "owner") return false;
     if (tool.requiredScope && !scopes.has(tool.requiredScope)) return false;
     return true;
@@ -393,6 +407,8 @@ export function createMcpHandler(client: MorphzApiClient) {
   async function callTool(name: string, rawArgs: unknown): Promise<unknown> {
     const args = asObj(rawArgs);
     switch (name) {
+      case "morphz_resource_read":
+        return readResource(client, str(args.uri, "uri"));
       case "morphz_whoami":
         return client.whoami();
       case "morphz_tasks_list":
@@ -411,14 +427,8 @@ export function createMcpHandler(client: MorphzApiClient) {
           search: optStr(args.search),
           limit: optNum(args.limit),
         });
-      case "morphz_task_get": {
-        const taskId = str(args.taskId, "taskId");
-        const [task, responses] = await Promise.all([
-          client.getTask(taskId),
-          client.listTaskResponses(taskId, { limit: 50 }),
-        ]);
-        return { task, responses };
-      }
+      case "morphz_task_get":
+        return readTask(client, str(args.taskId, "taskId"));
       case "morphz_task_comment":
         return {
           commandId: await client.commentTask(
@@ -472,10 +482,9 @@ export function createMcpHandler(client: MorphzApiClient) {
           limit: optNum(args.limit),
         });
       case "morphz_doc_read":
-        return client.readDocument(
-          str(args.contentId, "contentId"),
-          optNum(args.revision),
-        );
+        if (args.revision !== undefined && typeof args.revision !== "number")
+          throw new Error("资源版本无效。");
+        return readDoc(client, str(args.contentId, "contentId"), args.revision);
       case "morphz_doc_create":
         return client.createDocument({
           title: str(args.title, "title"),
@@ -628,7 +637,7 @@ export function createMcpHandler(client: MorphzApiClient) {
         id,
         result: {
           protocolVersion,
-          capabilities: { tools: {} },
+          capabilities: { tools: {}, resources: {} },
           serverInfo: { name: "morphz-mcp", version: "0.1.0" },
         },
       };
@@ -636,6 +645,34 @@ export function createMcpHandler(client: MorphzApiClient) {
 
     if (method === "ping") {
       return { jsonrpc: "2.0", id, result: {} };
+    }
+
+    // Listing templates advertises address formats only. Listing resources
+    // must never enumerate a user's catalog, history or projects on connect.
+    if (method === "resources/list")
+      return { jsonrpc: "2.0", id, result: { resources: [] } };
+    if (method === "resources/templates/list") {
+      const who = await client.whoamiCached().catch(() => null);
+      const scopes = new Set<string>(who?.scopes);
+      const resourceTemplatesForCaller = resourceTemplates
+        .filter(({ scope }) => scopes.has(scope))
+        .map(({ name, uriTemplate }) => ({ name, uriTemplate, mimeType: "application/json" }));
+      return { jsonrpc: "2.0", id, result: { resourceTemplates: resourceTemplatesForCaller } };
+    }
+    if (method === "resources/read") {
+      const uri = optStr(asObj(msg.params).uri);
+      if (!uri)
+        return { jsonrpc: "2.0", id, error: { code: -32602, message: "缺少资源链接。" } };
+      try {
+        const value = await readResource(client, uri);
+        const contents = [{ uri, mimeType: "application/json", text: JSON.stringify(value) }];
+        return { jsonrpc: "2.0", id, result: { contents } };
+      } catch (error) {
+        return { jsonrpc: "2.0", id, error: {
+          code: -32002,
+          message: error instanceof Error ? error.message : "资源读取失败。",
+        } };
+      }
     }
 
     if (method === "tools/list") {

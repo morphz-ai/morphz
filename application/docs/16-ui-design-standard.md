@@ -1118,6 +1118,25 @@ GUI 是可选、可按平台适配的界面扩展。当前格式仍是 Morphz �
 
 ### 消息和正文中的资源链接（2026-10-24）
 
+资料、事项、项目和对话共用「复制链接」。在资料列表的右键菜单和详情
+的更多菜单中也能复制资料 ID。通常分享的是随内容更新的地址，引用历史
+原文时选「复制此版本链接」。资料采用内容目录 ID，应用私有 ID 不用来
+代替它。地址只在连接同一个 Morphz 中心时有效，复制不会改变授权。
+
+| 资源 | 地址 |
+| --- | --- |
+| 资料 | `morphz://content/<id>` 或 `morphz://content/<id>?revision=N` |
+| 事项 | `morphz://task/<id>` |
+| 项目 | `morphz://project/<id>` |
+| 对话 | `morphz://conversation/<projectId>/<conversationId>` |
+
+可点击消息中的链接，或在全局搜索中粘贴链接或完整资料 ID 后回车。
+外部协作者可用 MCP 的 `morphz_resource_read` 工具（参数 `uri`）、
+`resources/read` 或 `morphz resources read "<地址>"` 直接读取。
+每次读取都以接收方的权限为准，默认只能读关联资料的协作者仍需从
+获授权的事项关联资料。对话只返回最近一页。缺少通用原件读取接口的
+应用只返回有权查看的目录信息，并标记 `metadataOnly`。
+
 统一沿用安全 Markdown 渲染器及现有链接文字样式，不另建解析器或修改
 消息原文。`morphz://content/<id>` 是应用内导航引用，`?revision=N`
 表示明确的正整数版本；旧 artifact 链接继续可读。普通旧消息中的完整

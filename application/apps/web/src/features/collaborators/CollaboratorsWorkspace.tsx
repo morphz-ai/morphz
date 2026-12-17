@@ -1,3 +1,4 @@
+import { CopyResourceButton } from "../../resource-actions.js";
 import {
   useCallback,
   useEffect,
@@ -1348,6 +1349,9 @@ export function CollaboratorsWorkspace({
 
   const SelectedPartnerIcon = selected?.kind === "agent" ? Bot : UserRound;
 
+  const dialogue = client.boot?.workspace.projects.find(
+    (p) => p.kind === "dialogue" && p.ownerPrincipalId === client.boot?.principalId && !p.deletedAt,
+  );
   const hud = selected ? (
     <div className="collab-toolbar">
       <div className="collab-toolbar-partner">
@@ -1360,6 +1364,11 @@ export function CollaboratorsWorkspace({
         {selected.status === "disabled" && <Badge variant="warning">已暂停</Badge>}
       </div>
       <div className="collab-toolbar-actions">
+        {effectiveTab === "chat" && dialogue && selected.conversationId && (
+          <CopyResourceButton resource={{
+            kind: "conversation", projectId: dialogue.id, id: selected.conversationId,
+          }} />
+        )}
         <TabsList aria-label="伙伴视图">
           <TabsTrigger
             value="chat"

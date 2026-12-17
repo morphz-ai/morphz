@@ -84,6 +84,7 @@ import {
   type LibraryUndoNotice,
 } from "./LibraryUndoToast.js";
 import { WorkspaceToast } from "./WorkspaceNotice.js";
+import { useCopyReference } from "./resource-actions.js";
 import {
   Badge,
   Button,
@@ -270,6 +271,11 @@ export function ObjectCollection({
     kind: string;
   } | null>(null);
   const [taskCreatedMsg, setTaskCreatedMsg] = useState("");
+  const copyReference = useCopyReference();
+  const referenceOptions = (id: string) => [
+    copyReference({kind: "content", id}),
+    copyReference({kind: "content", id}, true),
+  ];
   const [error, setError] = useState("");
   const [feedbackBanner, setFeedbackBanner] = useState<{
     message: string;
@@ -630,6 +636,7 @@ export function ObjectCollection({
         icon: <ArrowRight size={15} />,
         onSelect: () => onOpen(id),
       },
+      ...referenceOptions(row?.id ?? id),
     ];
     if (row && (isArchivedMode || row.archivedAt)) {
       items.push(
@@ -1739,6 +1746,7 @@ export function ObjectCollection({
                           menuLabel="内容操作"
                           below
                           options={[
+                            ...referenceOptions(row.id),
                             starMenuOption(row),
                             pinMenuOption(row),
                             {
@@ -1978,6 +1986,7 @@ export function ObjectCollection({
                                   },
                                 ]
                               : []),
+                            ...referenceOptions(row.id),
                             starMenuOption(row),
                             pinMenuOption(row),
                             {
@@ -2036,6 +2045,12 @@ export function ObjectCollection({
                 <article
                   className={`artifact-card${selectedIds.has(contentId) ? " is-selected" : ""}`}
                   key={contentId}
+                  onContextMenu={(event) =>
+                    openRowContextMenu(event, {
+                      id: contentId, title: p.title, projectId: p.projectId,
+                      kind: "script", entry, row,
+                    })
+                  }
                 >
                   {showSelectionChecks && row && (
                     <div className="library-row-check">
@@ -2142,6 +2157,7 @@ export function ObjectCollection({
                           menuLabel="内容操作"
                           below
                           options={[
+                            ...referenceOptions(contentId),
                             ...(row
                               ? [starMenuOption(row), pinMenuOption(row)]
                               : []),
@@ -2215,6 +2231,12 @@ export function ObjectCollection({
               <article
                 className={`artifact-card${selectedIds.has(a.id) ? " is-selected" : ""}`}
                 key={a.id}
+                onContextMenu={(event) =>
+                  openRowContextMenu(event, {
+                    id: a.id, title: a.title, projectId: a.projectId,
+                    kind: a.content.kind, entry, row,
+                  })
+                }
               >
                 {(isArchivedMode || (bulkSelectMode && !isUnderstanding)) && row && (
                   <div className="library-row-check">
@@ -2377,6 +2399,7 @@ export function ObjectCollection({
                                 },
                               ]
                             : []),
+                          ...referenceOptions(a.id),
                           ...(row
                             ? [starMenuOption(row), pinMenuOption(row)]
                             : []),

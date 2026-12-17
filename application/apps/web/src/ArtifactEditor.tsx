@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState, useRef } from "react";
 import { SelectionActions } from "./SelectionActions.js";
+import { CopyResourceButton, useCopyReference } from "./resource-actions.js";
 import { quoteSource, type QuoteSelection } from "./text-quote-dom.js";
 import { ObjectRelations } from "./ObjectRelations.js";
 import { createPortal } from "react-dom";
@@ -108,6 +109,7 @@ const AUTOSAVE_PREF_KEY = "morphz:doc-autosave";
 type Draft = { title: string; content: Content; baseRevision: number };
 export function ArtifactEditor({
   artifact,
+  compact = false,
   state,
   client,
   onOpen,
@@ -128,6 +130,7 @@ export function ArtifactEditor({
   autoOpenWebsite = false,
 }: {
   artifact: Artifact;
+  compact?: boolean;
   state: Workspace;
   client: WorkspaceClient;
   onOpen: (id: string, revision?: number) => void;
@@ -632,7 +635,26 @@ export function ArtifactEditor({
   const isStarred = Boolean(catalogEntry?.starredAt);
   const isUnderstandingDoc =
     artifact.content.kind === "document" && Boolean(artifact.content.understanding);
+  const copyReference = useCopyReference();
+  const link = { kind: "content" as const, id: artifact.id };
+  const taskAction = {
+    label: "基于此新建事项",
+    icon: <CalendarPlus className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />,
+    onSelect: () => setTaskDialogOpen(true),
+    disabled: !client.online || lifecycleBusy,
+  };
+  const starAction = {
+    label: isStarred ? "取消收藏" : "收藏",
+    icon: <Star className="w-4 h-4" fill={isStarred ? "currentColor" : "none"} strokeWidth={1.75} aria-hidden="true" />,
+    onSelect: () => void toggleStarCurrent(),
+    disabled: !client.online || lifecycleBusy,
+  };
   const detailMoreOptions = [
+    ...(!old && catalogEntry?.appId === "morphz.objects"
+      ? [copyReference({ ...link, revision: shown.revision })]
+      : []),
+    copyReference(link, true),
+    ...(compact ? (catalogEntry ? [taskAction, starAction] : [taskAction]) : []),
     ...(artifact.content.kind === "document" && onOpenReader
       ? [
           {
@@ -873,34 +895,30 @@ export function ArtifactEditor({
         )}
         {!draft && artifact.content.kind !== "task" && (
           <>
-            <Button
+            <CopyResourceButton resource={old ? { ...link, revision: old.revision } : link} />
+            {!compact && <Button
               variant="ghost"
               size="icon-sm"
               className="doc-toolbar-icon-btn hover:bg-hover hover:text-ink"
-              aria-label="基于此新建事项"
-              title="基于此新建事项"
-              disabled={!client.online || lifecycleBusy}
-              onClick={() => setTaskDialogOpen(true)}
+              aria-label={taskAction.label}
+              title={taskAction.label}
+              disabled={taskAction.disabled}
+              onClick={taskAction.onSelect}
             >
-              <CalendarPlus className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
-            </Button>
-            {catalogEntry && (
+              {taskAction.icon}
+            </Button>}
+            {!compact && catalogEntry && (
               <Button
                 variant="ghost"
                 size="icon-sm"
                 className={`doc-toolbar-icon-btn ${isStarred ? "text-brand bg-brand-soft hover:bg-brand-soft" : "hover:bg-hover hover:text-ink"}`}
-                aria-label={isStarred ? "取消收藏" : "收藏"}
+                aria-label={starAction.label}
                 aria-pressed={isStarred}
-                title={isStarred ? "取消收藏" : "收藏"}
-                disabled={!client.online || lifecycleBusy}
-                onClick={() => void toggleStarCurrent()}
+                title={starAction.label}
+                disabled={starAction.disabled}
+                onClick={starAction.onSelect}
               >
-                <Star
-                  className="w-4 h-4"
-                  fill={isStarred ? "currentColor" : "none"}
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
+                {starAction.icon}
               </Button>
             )}
             {detailMoreOptions.length > 0 && (

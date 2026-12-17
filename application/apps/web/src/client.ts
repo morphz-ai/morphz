@@ -2965,7 +2965,9 @@ export function useWorkspace() {
       return result;
     },
     olderHistoryCursor: conversationHistory.olderCursor,
+    resolveTaskReference: contentReads.resolveTaskReference,
     resolveArtifact: contentReads.resolveArtifact,
+    resolveProjectReference: contentReads.resolveProjectReference,
     readArtifactVersionPage: (
       contentId: string,
       beforeRevision?: number,

@@ -20,7 +20,9 @@ import {
 } from "../apps/cli/src/config.js";
 import { MorphzApiClient, MorphzApiError } from "../apps/cli/src/client.js";
 import { runCli } from "../apps/cli/src/main.js";
-import { runMcpServer } from "../apps/cli/src/mcp.js";
+import { createMcpHandler, runMcpServer } from "../apps/cli/src/mcp.js";
+import { readResource } from "../apps/cli/src/resources.js";
+import { resourceAddress } from "../packages/core/src/resource-address.js";
 
 function collectStream() {
   const chunks: string[] = [];
@@ -134,6 +136,7 @@ test("Morphz CLI 与 stdio MCP Server 全链路协同：自动发现、文档读
       return true;
     },
     async createSession() {},
+    setProjectContextMode() {},
     async enqueuePlatformInput(input: {
       inputId: string;
       projectId: string;
@@ -409,7 +412,7 @@ test("Morphz CLI 与 stdio MCP Server 全链路协同：自动发现、文档读
         method: "tools/call",
         params: {
           name: "morphz_task_get",
-          arguments: { taskId },
+          arguments: { taskId: resourceAddress({ kind: "task", id: taskId }) },
         },
       },
       {
@@ -465,6 +468,7 @@ test("Morphz CLI 与 stdio MCP Server 全链路协同：自动发现、文档读
     const toolNames = tools.map((t) => t.name);
     assert.ok(toolNames.includes("morphz_whoami"));
     assert.ok(toolNames.includes("morphz_task_deliver"));
+    assert.ok(toolNames.includes("morphz_resource_read"));
     assert.ok(toolNames.includes("morphz_doc_revise"));
     // Owner-only tools MUST NOT be exposed to collaborator
     assert.equal(toolNames.includes("morphz_task_review"), false);
@@ -512,11 +516,129 @@ test("Morphz CLI 与 stdio MCP Server 全链路协同：自动发现、文档读
     assert.ok(ownerTools.includes("morphz_task_review"));
     assert.ok(ownerTools.includes("morphz_collaborator_create"));
 
+    // Duplicate titles and mutable heads must never influence a copied address.
+    const duplicate = await owner.createPlatformDocument({
+      commandId: randomUUID(),
+      objectId: "cli_doc_other",
+      projectId: spaces.deskId,
+      title: updatedDoc.title,
+      markdown: "同名资料，不能读到这份",
+    });
+    const uri = resourceAddress({ kind: "content", id: docRes.contentId });
+    const first = uri + "?revision=1";
+    const requestsSeen: string[] = [];
+    const scoped = new MorphzApiClient({
+      url: baseUrl,
+      token: collab.plaintext,
+      fetchImpl: (url, init) => {
+        requestsSeen.push(new URL(String(url)).pathname);
+        return fetch(url, init);
+      },
+    });
+    const rpc = createMcpHandler(scoped);
+    const read = (value: string) =>
+      rpc({ id: 8, method: "resources/read", params: { uri: value } });
+    const viaTool = (name: string, args: Record<string, unknown>) =>
+      rpc({ id: 9, method: "tools/call", params: { name, arguments: args } });
+    const pinned = await read(first);
+    const contents = (
+      pinned?.result as { contents: { uri: string; text: string }[] }
+    ).contents;
+    assert.equal(contents[0]?.uri, first);
+    assert.equal(
+      JSON.parse(contents[0]!.text).markdown,
+      "# 初稿\n\n第一部分\n",
+    );
+    assert.deepEqual(requestsSeen, [
+      "/api/platform/content/" + docRes.contentId,
+      "/api/platform/documents/" + docRes.contentId,
+    ]);
+    const direct = await viaTool("morphz_resource_read", { uri });
+    assert.ok(JSON.stringify(direct).includes("MCP 精确修订"));
+    assert.ok(!JSON.stringify(direct).includes(duplicate.contentId));
+    const pinnedDoc = await viaTool("morphz_doc_read", { contentId: first });
+    assert.ok(JSON.stringify(pinnedDoc).includes("初稿"));
+    assert.ok(!JSON.stringify(pinnedDoc).includes("精确修订"));
+    const bad = await viaTool("morphz_doc_read", {
+      contentId: first,
+      revision: 2,
+    });
+    assert.equal((bad?.result as { isError?: boolean }).isError, true);
+    assert.ok((await read(uri + "?revision=9999"))?.error);
+    const taskUri = resourceAddress({ kind: "task", id: taskId });
+    const fromCli = collectStream();
+    assert.equal(
+      await runCli(["resources", "read", taskUri, "--json"], {
+        stdout: fromCli.stream,
+        stderr: collectStream().stream,
+        env,
+      }),
+      0,
+    );
+    assert.equal(JSON.parse(fromCli.text()).task.id, taskId);
+    const convo = resourceAddress({
+      kind: "conversation",
+      projectId: spaces.dialogueId,
+      id: collab.collaborator.conversationId,
+    });
+    assert.ok((await read(convo))?.result);
+    const projectUri = resourceAddress({ kind: "project", id: spaces.deskId });
+    assert.ok((await read(projectUri))?.error);
+    assert.equal(
+      ((await readResource(ownerMcp, projectUri)) as { id: string }).id,
+      spaces.deskId,
+    );
+    const templates = await rpc({ id: 10, method: "resources/templates/list" });
+    assert.match(JSON.stringify(templates), /morphz:\/\/content/);
+    assert.doesNotMatch(JSON.stringify(templates), /morphz:\/\/project\//);
+    assert.deepEqual(
+      (await rpc({ id: 11, method: "resources/list" }))?.result,
+      { resources: [] },
+    );
+    const before = requestsSeen.length;
+    for (const invalid of [
+      "https://example.test/",
+      "morphz://file/other?path=/tmp/a",
+      uri + "?token=x",
+    ]) {
+      assert.ok((await read(invalid))?.error);
+    }
+    assert.equal(requestsSeen.length, before);
+
     // Verify API error mapping keeps structured code
     await assert.rejects(
       () => collabClient.reviewTask(taskId, "accept"),
       (err: unknown) => err instanceof MorphzApiError && err.status === 403,
     );
+    // The default external collaborator sees only linked documents. Copying
+    // an address is not a share operation, even if they saw the original earlier.
+    await owner.updateCollaborator(collab.collaborator.id, {
+      scopes: [...defaultCollaboratorScopes],
+      unfiledDocAccess: "linked",
+    });
+    assert.ok((await read(uri))?.error);
+    await owner.linkPlatformWork({
+      commandId: randomUUID(),
+      fromId: taskId,
+      toId: docRes.contentId,
+      kind: "references",
+      reason: "任务资料",
+    });
+    assert.ok((await read(uri))?.result);
+    assert.ok(
+      (
+        await read(
+          resourceAddress({ kind: "content", id: duplicate.contentId }),
+        )
+      )?.error,
+    );
+    await owner.updateCollaborator(collab.collaborator.id, {
+      scopes: ["tasks:read"],
+    });
+    assert.ok((await read(uri))?.error);
+    assert.ok((await read(taskUri))?.result);
+    await owner.revokeCollaborator(collab.collaborator.id);
+    assert.ok((await read(taskUri))?.error);
   } finally {
     server.closeStreams();
     await new Promise<void>((resolve) => server.close(() => resolve()));

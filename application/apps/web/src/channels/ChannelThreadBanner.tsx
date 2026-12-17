@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { useCopyReference } from "../resource-actions.js";
 import {
   ChevronDown,
   Pause,
@@ -66,6 +67,7 @@ export function ChannelThreadBanner({
   const [busy, setBusy] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const copy = useCopyReference();
   const [renaming, setRenaming] = useState(false);
   const [draftName, setDraftName] = useState(account.displayName);
   const renameInputRef = useRef<HTMLInputElement>(null);
@@ -294,6 +296,7 @@ export function ChannelThreadBanner({
             </div>
           }
           options={[
+            copy({ kind: "conversation", projectId: account.projectId, id: account.conversationId }),
             {
               id: "rename",
               label: "重命名",

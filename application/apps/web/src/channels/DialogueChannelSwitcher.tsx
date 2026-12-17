@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useCopyReference } from "../resource-actions.js";
 import {
   Check,
   ChevronDown,
@@ -163,6 +164,7 @@ function DialogueChannelSwitcherMenu({
  * `DialogueChannelSwitcherMenu` mounts strictly while open, preserving zero-read-when-closed.
  */
 export function DialogueChannelSwitcher({
+  mainProjectId,
   revision,
   selectedConversationId,
   onSelectMain,
@@ -178,11 +180,16 @@ export function DialogueChannelSwitcher({
   onSelectMain: () => void;
   onSelectChannel: (account: ChannelAccountView) => void;
   onAddChannel: () => void;
+  mainProjectId?: string;
   label?: string;
   triggerTitle?: string;
   triggerClassName?: string;
   triggerContent?: ReactNode;
 }) {
+  const copy = useCopyReference();
+  const mainLink = mainProjectId && !selectedConversationId
+    ? copy({ kind: "conversation", projectId: mainProjectId, id: mainProjectId })
+    : null;
   return (
     <ComposerOptions
       below
@@ -195,7 +202,7 @@ export function DialogueChannelSwitcher({
       }
       triggerClassName={triggerClassName}
       menuClassName="dialogue-channel-switcher-menu"
-      options={[]}
+      options={mainLink ? [{ ...mainLink, label: "复制对话链接" }] : []}
       content={(close) => (
         <DialogueChannelSwitcherMenu
           revision={revision}

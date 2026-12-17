@@ -11,6 +11,8 @@ import {
 } from "./config.js";
 import { MorphzApiClient, MorphzApiError } from "./client.js";
 import { runMcpServer } from "./mcp.js";
+import { readDoc, readResource, readTask } from "./resources.js";
+import { readReference } from "../../../packages/core/src/resource-address.js";
 import { runAppCommand } from "./app-commands.js";
 import type {
   CollaboratorScope,
@@ -127,6 +129,7 @@ const HELP_TEXT = `Morphz CLI & MCP Client
   logout
   whoami
   projects list|get <projectId>
+  resources read <morphz://…>
   tasks list|get|create|revise|comment|deliver|review|complete
   tasks list 或 create 可选 --unassigned 或 --assignee <id>
   tasks revise <taskId> (--unassigned | --assignee <id>) [--revision <n>]
@@ -298,6 +301,13 @@ export async function runCli(
       return 0;
     }
 
+    if (cmd === "resources") {
+      if (sub !== "read" || !rest[0]) throw new Error("用法: morphz resources read <morphz://…>");
+      const result = await readResource(makeClient(), rest[0]);
+      printResult(stdout, asJson, result, () => JSON.stringify(result, null, 2));
+      return 0;
+    }
+
     if (cmd === "projects") {
       const client = makeClient();
       if (sub === "list") {
@@ -322,7 +332,7 @@ export async function runCli(
       if (sub === "get") {
         const projectId = rest[0];
         if (!projectId) throw new Error("用法: morphz projects get <projectId>");
-        const project = await client.getProject(projectId);
+        const project = await client.getProject(readReference("project", projectId).id);
         printResult(stdout, asJson, project, () =>
           `${project.id} — ${project.title} (rev ${project.revision})`,
         );
@@ -364,10 +374,7 @@ export async function runCli(
       if (sub === "get") {
         const taskId = rest[0];
         if (!taskId) throw new Error("用法: morphz tasks get <taskId>");
-        const [task, responses] = await Promise.all([
-          client.getTask(taskId),
-          client.listTaskResponses(taskId, { limit: 50 }),
-        ]);
+        const { task, responses } = await readTask(client, taskId);
         printResult(stdout, asJson, { task, responses }, () => {
           const lines = [
             `${task.id} | ${task.title}`,
@@ -492,7 +499,8 @@ export async function runCli(
       if (sub === "read") {
         const contentId = rest[0];
         if (!contentId) throw new Error("用法: morphz docs read <contentId>");
-        const doc = await client.readDocument(
+        const doc = await readDoc(
+          client,
           contentId,
           flagNumber(flags, "revision"),
         );

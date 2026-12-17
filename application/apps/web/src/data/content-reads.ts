@@ -11,6 +11,8 @@ import {
   readContentArtifact,
   readTaskArtifact,
   scriptLibraryEntryFromContent,
+  taskArtifactFromHead,
+  workspaceProject,
   type PlatformNavigationCache,
 } from "../platform-workspace-view.js";
 import { RequestError } from "../application-transport.js";
@@ -123,6 +125,111 @@ export function createContentReads<Projection extends ContentReadProjection>(
     publishScriptLibrary(cache.value.scriptLibrary);
     publishCatalog(contents);
   }
+  /** A link can arrive before the corresponding navigation invalidation. */
+  async function resolveProjectReference(id: string) {
+    const identity = current.current;
+    const source = platform.current;
+    const generation = protectedReadGeneration.current;
+    if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
+      throw new Error("当前无法读取项目。");
+    const project = await source.project(id, AbortSignal.timeout(15000));
+    const latest = current.current;
+    if (
+      generation !== protectedReadGeneration.current ||
+      latest?.csrfToken !== identity.csrfToken ||
+      project.id !== id ||
+      project.deletedAt ||
+      project.kind !== "project"
+    )
+      throw new Error("项目不可用或无权访问。");
+    const existing = latest.workspace.projects.find((item) => item.id === id);
+    if (existing && (existing.revision ?? 0) >= project.revision) {
+      if (existing.deletedAt) throw new Error("项目已删除。");
+      return;
+    }
+    function replace<T extends { id: string }>(rows: T[], value: T): T[] {
+      return rows.some((row) => row.id === id)
+        ? rows.map((row) => (row.id === id ? value : row))
+        : [...rows, value];
+    }
+    const cache = catalogCache.current;
+    if (cache)
+      cache.value = {
+        ...cache.value,
+        projects: replace(cache.value.projects, project),
+      };
+    publishArtifact({
+      ...latest,
+      workspace: {
+        ...latest.workspace,
+        revision: latest.workspace.revision + 1,
+        projects: replace(latest.workspace.projects, workspaceProject(project)),
+      },
+    });
+  }
+
+  async function loadTask(id: string, fullHistory: boolean, revision?: number) {
+    const identity = current.current;
+    const source = platform.current;
+    const generation = protectedReadGeneration.current;
+    if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
+      throw new Error("身份已变化，事项未读取。");
+    const checkRead = () => {
+      if (
+        generation !== protectedReadGeneration.current ||
+        identity.csrfToken !== current.current?.csrfToken
+      )
+        throw new Error("身份或访问范围已变化，事项未读取。");
+    };
+    const signal = AbortSignal.timeout(15000);
+    const head = await source.taskHead(id, signal);
+    checkRead();
+    if (head.id !== id) throw new Error("事项与链接不一致。");
+    const full = fullHistory
+      ? await readTaskArtifact(source, head, true, signal)
+      : taskArtifactFromHead(head);
+    checkRead();
+    if (revision && revision > full.revision)
+      throw new Error("指定版本尚未进入事项目录，请稍后重试。");
+    const latest = current.current;
+    if (!latest || latest.csrfToken !== identity.csrfToken)
+      throw new Error("身份已变化，事项未读取。");
+    const previous = latest.workspace.artifacts.find((item) => item.id === id);
+    if (
+      previous &&
+      (previous.content.kind !== "task" || previous.revision > full.revision)
+    )
+      throw new Error("事项已变化，请重新打开。");
+    if (
+      !fullHistory &&
+      previous?.revision === head.revision &&
+      previous.updatedAt === head.updatedAt &&
+      previous.projectId === head.projectId
+    )
+      return previous;
+    const cache = catalogCache.current;
+    if (cache)
+      cache.value = {
+        ...cache.value,
+        tasks: [...cache.value.tasks.filter((task) => task.id !== id), head],
+      };
+    const updated = {
+      ...latest,
+      workspace: {
+        ...latest.workspace,
+        revision: latest.workspace.revision + 1,
+        artifacts: [
+          ...latest.workspace.artifacts.filter(
+            (artifact) => artifact.id !== id,
+          ),
+          full,
+        ],
+      },
+    };
+    publishArtifact(updated);
+    return full;
+  }
+
   async function resolveArtifact(id: string, revision?: number) {
     const readGeneration = protectedReadGeneration.current;
     const readIdentity = current.current?.csrfToken;
@@ -205,44 +312,7 @@ export function createContentReads<Projection extends ContentReadProjection>(
           throw error;
         // Tasks are Platform objects, not entries in the content catalog.
         // A message link can open one without loading the entire task list.
-        const head = await source.taskHead(id);
-        checkRead();
-        const full = await readTaskArtifact(
-          source,
-          head,
-          true,
-          AbortSignal.timeout(15000),
-        );
-        checkRead();
-        if (revision && revision > full.revision)
-          throw new Error("指定版本尚未进入事项目录，请稍后重试。");
-        const latest = current.current;
-        if (!latest || latest.csrfToken !== identity.csrfToken)
-          throw new Error("身份已变化，事项未读取。");
-        const cache = catalogCache.current;
-        if (cache)
-          cache.value = {
-            ...cache.value,
-            tasks: [
-              ...cache.value.tasks.filter((task) => task.id !== id),
-              head,
-            ],
-          };
-        const updated = {
-          ...latest,
-          workspace: {
-            ...latest.workspace,
-            revision: latest.workspace.revision + 1,
-            artifacts: [
-              ...latest.workspace.artifacts.filter(
-                (artifact) => artifact.id !== id,
-              ),
-              full,
-            ],
-          },
-        };
-        publishArtifact(updated);
-        return full;
+        return loadTask(id, true, revision);
       }
       checkRead();
       rememberContent(entry, identity.csrfToken);
@@ -391,6 +461,8 @@ export function createContentReads<Projection extends ContentReadProjection>(
     countContent,
     readProjectUnderstanding,
     rememberContent,
+    resolveProjectReference,
+    resolveTaskReference: (id: string) => loadTask(id, false),
     resolveArtifact,
     resolveCatalogContent,
   };

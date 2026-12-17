@@ -5,6 +5,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { initialWorkspace } from "../packages/core/src/model.js";
 import {
+  parseResourceAddress, readReference, resourceAddress,
+} from "../packages/core/src/resource-address.js";
+import {
   contentLink,
   localFileLink,
   literalResourceLink,
@@ -101,6 +104,53 @@ test("explicit content revisions and local file paths survive the Markdown URL p
   assert.match(html, /inline-object-link[^>]*>第二版/);
   assert.equal((html.match(/markdown-file-link/g) ?? []).length, 2);
   assert.doesNotMatch(html, /href="file:/);
+});
+
+test("工作区链接只允许精确的 ID 与原件版本，不能附带地址、凭据或其它参数", () => {
+  for (const ref of [
+    { kind: "content", id },
+    { kind: "content", id, revision: 8 },
+    { kind: "task", id: "task-03" },
+    { kind: "project", id: "test_project" },
+    { kind: "conversation", projectId: "space", id: "conv-1" },
+  ] as const) {
+    const uri = resourceAddress(ref);
+    assert.deepEqual(parseResourceAddress(uri), ref);
+    assert.equal(literalResourceLink(uri), uri);
+    const html = render(
+      "看这里：" + uri + "。\n\n[打开](" + uri + ")\n\n`" + uri + "`",
+    );
+    assert.equal(
+      (html.match(/class="inline-object-link/g) ?? []).length,
+      3,
+      uri,
+    );
+    assert.doesNotMatch(render("~~~\n" + uri + "\n~~~"), /inline-object-link/);
+  }
+  for (const path of [
+    "task/../task/x",
+    "task/one?revision=2",
+    "project/one/",
+    "task/foo#",
+    "user@content/key",
+    "content/k?",
+    "content/k?revision=2&revision=2",
+    "content/key?revision=01",
+    "content/key?revision=9007199254740992",
+    "content/x%2Fy",
+    "content/x?token=a",
+    "conversation//name",
+    "conversation/foo",
+    "conversation/foo/name/other",
+    "app/",
+    "file/target?path=/file.txt",
+  ])
+    assert.equal(parseResourceAddress("morphz://" + path), null, path);
+  assert.throws(() => readReference("task", "morphz://content/a"));
+  assert.throws(() =>
+    readReference("content", "morphz://content/a?revision=3", 2),
+  );
+  assert.throws(() => resourceAddress({ kind: "project", id: "../task/a" }));
 });
 
 test("code blocks, URLs, longer identifiers and image destinations are not inferred as content navigation", () => {

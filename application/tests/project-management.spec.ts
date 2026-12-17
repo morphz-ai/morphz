@@ -76,7 +76,7 @@ async function menu(page: Page, title: string, action: string) {
     page
       .getByRole("group", { name: "项目操作", exact: true })
       .getByRole("button"),
-  ).toHaveText(["重命名", "归档", "删除"]);
+  ).toHaveText(["复制链接", "重命名", "归档", "删除"]);
   await page
     .getByRole("group", { name: "项目操作", exact: true })
     .getByRole("button", { name: action + "：" + title, exact: true })
@@ -159,7 +159,7 @@ test("项目管理：改名同步两处，目录往返保留；Runtime 不可达
       .locator(".project-card")
       .getByRole("group", { name: "项目操作", exact: true })
       .getByRole("button"),
-  ).toHaveText(["重命名", "归档", "删除"]);
+  ).toHaveText(["复制链接", "重命名", "归档", "删除"]);
   await page
     .getByRole("button", { name: "归档项目：" + renamed, exact: true })
     .click();

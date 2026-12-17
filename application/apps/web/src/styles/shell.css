@@ -1873,6 +1873,11 @@
     flex-wrap: nowrap;
   }
 
+  /* Toolbar labels stay on one line, while the popover stacks each action. */
+  .topbar .composer-options:popover-open {
+    white-space: normal;
+  }
+
   .page-toolbar-slot button {
     white-space: nowrap;
   }

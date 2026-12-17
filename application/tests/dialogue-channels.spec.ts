@@ -698,7 +698,14 @@ test("1-2. 对话侧栏默认折叠零请求、健康空闲零轮询，展开按
   });
 
   // Expanding 对话 sends exactly 1 request and opens 1 shared SSE stream.
+  // The collaborator and Code sections use the same list styles.
+  const channelList = page.getByRole("region", {
+    name: "消息通道列表",
+    exact: true,
+    includeHidden: true,
+  });
   await page.getByRole("button", { name: "展开对话", exact: true }).click();
+  await expect(channelList).toHaveCount(1);
   await expect(page.getByText("暂未接入外部通道")).toBeVisible();
   expect(mock.state.listAccountsCount).toBe(1);
   await page.waitForTimeout(400);
@@ -706,7 +713,7 @@ test("1-2. 对话侧栏默认折叠零请求、健康空闲零轮询，展开按
 
   // Collapsing 对话 unmounts subtree and closes SSE stream.
   await page.getByRole("button", { name: "收起对话", exact: true }).click();
-  await expect(page.locator(".sidebar-channel-list")).toHaveCount(0);
+  await expect(channelList).toHaveCount(0);
   await expect
     .poll(async () =>
       page.evaluate(
@@ -719,8 +726,7 @@ test("1-2. 对话侧栏默认折叠零请求、健康空闲零轮询，展开按
 
   // Scenario 2A: Plan A — expand 对话 and click bottom "+ 接入通道" -> WeChat QR + PIN verification
   await page.getByRole("button", { name: "展开对话", exact: true }).click();
-  await page
-    .locator(".sidebar-channel-list")
+  await channelList
     .getByRole("button", { name: "接入通道", exact: true })
     .click();
   const dialog = page.getByRole("dialog");

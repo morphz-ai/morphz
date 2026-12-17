@@ -2,11 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import {
   CheckSquare,
   Clapperboard,
+  Link2,
   MessageSquareQuote,
   Search,
   X,
 } from "lucide-react";
 import type { SearchResult } from "../../../packages/core/src/retrieval.js";
+import { parseResourceAddress } from "../../../packages/core/src/resource-address.js";
+import { resourceNames, useResourceActions } from "./resource-actions.js";
+import { literalResourceLink } from "./resource-links.js";
 import type { WorkspaceClient } from "./client.js";
 import { ObjectIcon } from "./ui/ObjectIcon.js";
 import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
@@ -42,6 +46,12 @@ export function SearchDocuments({
   const [selected, setSelected] = useState(0);
   const [query, setQuery] = useState(""),
     [projectId, setProjectId] = useState("");
+  const actions = useResourceActions();
+  const term = query.trim();
+  const address = parseResourceAddress(
+    term.startsWith("content_") ? (literalResourceLink(term) ?? "") : term,
+  );
+  const addressInput = address !== null || /^morphz:\/\//i.test(term);
   const [result, setResult] = useState<SearchResult | null>(null);
   const [scriptHits, setScriptHits] = useState<
     Array<{
@@ -127,7 +137,7 @@ export function SearchDocuments({
     setResult(null);
     setScriptHits([]);
     setError("");
-    if (!query.trim()) {
+    if (!query.trim() || addressInput) {
       setLoading(false);
       return;
     }
@@ -187,7 +197,7 @@ export function SearchDocuments({
       clearTimeout(timer);
       abort.abort();
     };
-  }, [query, projectId, includeArchived, offset, revision, retryAttempt]);
+  }, [query, addressInput, projectId, includeArchived, offset, revision, retryAttempt]);
   useEffect(() => {
     if (resultsContainer.current) resultsContainer.current.scrollTop = 0;
   }, [offset, query]);
@@ -199,7 +209,7 @@ export function SearchDocuments({
     .split(/\s+/u)
     .filter(Boolean);
   const taskHits =
-    taskWords.length > 0 && offset === 0
+    !addressInput && taskWords.length > 0 && offset === 0
       ? (client.boot?.workspace.artifacts ?? [])
           .filter((a) => {
             if (a.content.kind !== "task" || hitIds.has(a.id)) return false;
@@ -218,6 +228,12 @@ export function SearchDocuments({
     ? [...(result?.hits ?? []), ...visibleScriptHits, ...taskHits]
     : recent;
   const openSelected = () => {
+    if (addressInput) {
+      if (!address || !actions) return;
+      onClose();
+      void actions.open(address);
+      return;
+    }
     const item = choices[selected];
     if (!item) return;
     onClose();
@@ -283,11 +299,12 @@ export function SearchDocuments({
             unstyled
             ref={searchInput}
             aria-label="全文搜索"
-            placeholder="搜索内容…"
-            maxLength={200}
+            placeholder="搜索内容或粘贴 Morphz 链接…"
+            maxLength={256}
             value={query}
             onChange={(e) => {
-              setQuery(e.target.value);
+              const value = e.target.value;
+              setQuery(/^morphz:\/\//i.test(value.trim()) ? value : value.slice(0, 200));
               setOffset(0);
             }}
           />
@@ -310,7 +327,7 @@ export function SearchDocuments({
           )}
         </div>
       </div>
-      <div className="search-scope">
+      {!addressInput && <div className="search-scope">
         <Select
           unstyled
           aria-label="搜索项目范围"
@@ -364,8 +381,21 @@ export function SearchDocuments({
                 : `找到 ${(result?.total ?? 0) + visibleScriptHits.length + taskHits.length} 项内容`}
           </p>
         )}
-      </div>
+      </div>}
       <div className="workspace-search-results" ref={resultsContainer}>
+        {addressInput && (address && actions ? (
+          <article data-selected="true">
+            <Button unstyled className="search-result-open" onClick={openSelected}>
+              <Link2 size={16} aria-hidden="true" />
+              <SearchResultHeading
+                title={"打开" + resourceNames[address.kind] + (address.kind === "content" && address.revision ? " · v" + address.revision : "")}
+                sourcePath="按当前账号的权限打开"
+              />
+            </Button>
+          </article>
+        ) : (
+          <p className="search-empty" role="alert">无法识别这个 Morphz 链接，请检查是否复制完整。</p>
+        ))}
         {!query.trim() &&
           recent.map((item, index) => (
             <article
@@ -566,7 +596,7 @@ export function SearchDocuments({
             })}
           </div>
         )}
-        {!loading && !error && choices.length === 0 && (
+        {!addressInput && !loading && !error && choices.length === 0 && (
           <p className="search-empty">
             {query.trim() ? "没有找到匹配内容" : "暂无内容"}
           </p>

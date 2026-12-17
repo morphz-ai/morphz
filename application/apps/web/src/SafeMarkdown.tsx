@@ -12,6 +12,8 @@ import {
   type MouseEvent,
 } from "react";
 import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
+import { parseResourceAddress } from "../../../packages/core/src/resource-address.js";
+import { resourceNames, useResourceActions } from "./resource-actions.js";
 import Markdown from "react-markdown";
 import { MarkdownTable } from "./MarkdownTable.js";
 import { MarkdownTextBlock } from "./MarkdownTextBlock.js";
@@ -371,7 +373,9 @@ function Link({
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const target = contentLink(href);
+  const actions = useResourceActions();
+  const legacy = contentLink(href);
+  const target = parseResourceAddress(href) ?? (legacy && { kind: "content" as const, ...legacy });
   const targetFile = targetFileLink(href);
   const path = localFileLink(href);
   const relative = relativeFileLink(href);
@@ -398,7 +402,11 @@ function Link({
     setBusy(true);
     setError("");
     try {
-      if (target) await onOpen(target.id, target.revision);
+      if (target?.kind === "content") await onOpen(target.id, target.revision);
+      else if (target) {
+        if (!actions) throw new Error("请在 Morphz 工作区中打开这个链接。");
+        await actions.open(target);
+      }
       else {
         const identity = applicationIdentity();
         const requestedPath = targetFile?.path ?? path ?? relative!;
@@ -615,7 +623,9 @@ function Link({
           disabled={busy}
           title={
             target
-              ? `打开内容${target.revision ? ` · v${target.revision}` : ""}`
+              ? target.kind === "content"
+                ? `打开内容${target.revision ? ` · v${target.revision}` : ""}`
+                : "打开" + resourceNames[target.kind]
               : targetFile
                 ? resourceScope &&
                   (typeof window === "undefined" || !window.morphzDesktop)
@@ -1304,6 +1314,7 @@ const MarkdownBody = memo(function MarkdownBody({
       ]}
       urlTransform={(url, key) =>
         webURL(url) ||
+        (key === "href" && parseResourceAddress(url)) ||
         objectLink(url) ||
         /^\/api\/assets\/[a-zA-Z0-9_-]+$/.test(url) ||
         ((key === "href" || key === "src") &&

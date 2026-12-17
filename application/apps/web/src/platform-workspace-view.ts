@@ -1061,6 +1061,34 @@ export async function readPlatformWorkspace(
   };
 }
 
+export function workspaceProject(
+  project: PlatformProject,
+): Workspace["projects"][number] {
+  return {
+    id: project.id,
+    title: project.title,
+    ...(project.description !== undefined
+      ? { description: project.description }
+      : {}),
+    ...(project.instructions !== undefined
+      ? { instructions: project.instructions }
+      : {}),
+    ...(project.contextMode !== undefined
+      ? { contextMode: project.contextMode }
+      : {}),
+    members: project.memberPrincipalIds,
+    createdAt: project.createdAt,
+    kind: project.kind,
+    ...(project.ownerPrincipalId
+      ? { ownerPrincipalId: project.ownerPrincipalId }
+      : {}),
+    revision: project.revision,
+    updatedAt: project.updatedAt,
+    archivedAt: project.archivedAt,
+    deletedAt: project.deletedAt,
+  };
+}
+
 function buildWorkspaceSnapshot(options: {
   boot: PlatformBoot;
   revision: number;
@@ -1141,29 +1169,7 @@ function buildWorkspaceSnapshot(options: {
             : (collaboratorByPrincipal.get(id)?.name ?? id),
     })),
     actants: [...actantsMap.values()],
-    projects: projects.map((project) => ({
-      id: project.id,
-      title: project.title,
-      ...(project.description !== undefined
-        ? { description: project.description }
-        : {}),
-      ...(project.instructions !== undefined
-        ? { instructions: project.instructions }
-        : {}),
-      ...(project.contextMode !== undefined
-        ? { contextMode: project.contextMode }
-        : {}),
-      members: project.memberPrincipalIds,
-      createdAt: project.createdAt,
-      kind: project.kind,
-      ...(project.ownerPrincipalId
-        ? { ownerPrincipalId: project.ownerPrincipalId }
-        : {}),
-      revision: project.revision,
-      updatedAt: project.updatedAt,
-      archivedAt: project.archivedAt,
-      deletedAt: project.deletedAt,
-    })),
+    projects: projects.map(workspaceProject),
     conversations: conversations.map((conversation) => ({
       id: conversation.id,
       projectId: conversation.projectId,

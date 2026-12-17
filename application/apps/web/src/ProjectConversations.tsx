@@ -21,6 +21,7 @@ import {
 import type { WorkspaceClient } from "./client.js";
 import { ComposerOptions, type ComposerOption } from "./ComposerOptions.js";
 import { Button, Input } from "./components/ui/index.js";
+import { useCopyReference } from "./resource-actions.js";
 
 /** Project-local conversations live next to the project they belong to. */
 export function ProjectConversations({
@@ -59,6 +60,7 @@ export function ProjectConversations({
   extraMenuOptions?: ComposerOption[];
 }) {
   const [expanded, setExpanded] = useState(active);
+  const copy = useCopyReference();
   const [archived, setArchived] = useState(false);
   const [showDiscarded, setShowDiscarded] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
@@ -389,6 +391,7 @@ export function ProjectConversations({
                                   onSelect: () =>
                                     void update(c, { archived: !c.archivedAt }),
                                 },
+                                copy({ kind: "conversation", projectId, id: c.id }),
                               ]}
                             />
                           )}

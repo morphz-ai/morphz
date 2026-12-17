@@ -6,7 +6,7 @@ import {
   test,
 } from "./platform-conversation-fixture.js";
 
-async function prepare(page: Page) {
+async function prepare(page: Page, extra = "") {
   let text = "";
   const fixture = await mockPlatformConversation(page, () => ({
     inputs: [],
@@ -44,13 +44,14 @@ async function prepare(page: Page) {
     markdown: "TEST 当前第二版",
   });
   text = [
+    extra,
     `旧消息原 ID：${target.contentId}。`,
     `代码形式：\`${target.contentId}\`。`,
     `[确切第一版](morphz://content/${target.contentId}?revision=1)`,
     `[不可用内容](morphz://content/content_0000000000000000000000000000000000000000)`,
     "[本机测试文件](</tmp/TEST 资源 中文.md>) 与 `/tmp/TEST 100% #?.txt`。",
     "[不存在文件](file:///tmp/TEST-missing-resource.txt)",
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
   let inputs = 0;
   page.on("request", (request) => {
     if (request.method() === "POST" && /\/inputs(?:\?|$)/.test(request.url()))
@@ -67,6 +68,155 @@ async function prepare(page: Page) {
   await expect(root).toBeVisible();
   return { fixture, target, root, inputs: () => inputs, text };
 }
+
+test("资源地址：复制、按权限直达和历史版本在桌面和窄屏一致", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (value: string) => {
+          Reflect.set(window, "copiedLink", value);
+        },
+      },
+    });
+  });
+  const copied = () => page.evaluate(() => Reflect.get(window, "copiedLink"));
+  const shot = async (name: string) => {
+    await expect(page.locator(".workspace-toast")).toHaveCount(0);
+    await page.screenshot({
+      path: test.info().outputPath("address-" + name + ".png"),
+      animations: "disabled",
+    });
+  };
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const taskId = randomUUID();
+  const taskUri = "morphz://task/" + taskId;
+  const { target, root, inputs, fixture } = await prepare(
+    page,
+    "请核对 " + taskUri + "。",
+  );
+  const uri = "morphz://content/" + target.contentId;
+  await button("切换或接入通道").click();
+  await expect(button("复制对话链接")).toBeVisible();
+  await shot("conversation");
+  await button("复制对话链接").click();
+  const conversationUri =
+    "morphz://conversation/" +
+    fixture.scope.projectId +
+    "/" +
+    fixture.scope.conversationId;
+  await expect.poll(copied).toBe(conversationUri);
+  const searches: string[] = [];
+  page.on("request", (request) => {
+    if (
+      /search/.test(request.url()) &&
+      /morphz/i.test(decodeURIComponent(request.url()))
+    )
+      searches.push(request.url());
+  });
+  await fixture.client.createTask({
+    commandId: randomUUID(),
+    projectId: fixture.spaces.inboxId,
+    taskId,
+    title: "测试交付清单",
+    assigneeId: null,
+  });
+  await root.getByRole("button", { name: taskUri, exact: true }).click();
+  const detail = page.locator(".task-detail-pane");
+  await expect(detail).toContainText("测试交付清单");
+  await detail.getByRole("button", { name: "复制链接", exact: true }).click();
+  await expect.poll(copied).toBe(taskUri);
+  await shot("task");
+  await button("资料").click();
+  const row = button("打开内容：TEST 资源目标第二版").first();
+  await expect(row).toBeVisible();
+  await row.click({ button: "right" });
+  const menu = page.getByRole("menuitem", { name: "复制链接", exact: true });
+  await expect(menu).toBeVisible();
+  await shot("context");
+  await menu.click();
+  await expect.poll(copied).toBe(uri);
+  await row.click();
+  await expect(page.locator(".object-paper .document-body")).toHaveText(
+    "TEST 当前第二版",
+  );
+  await button("资料操作：TEST 资源目标第二版").click();
+  await expect(button("复制此版本链接")).toBeVisible();
+  await shot("document");
+  const options = page.getByRole("group", { name: "资料操作" });
+  expect(
+    await options.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  ).toBe(true);
+  await button("复制此版本链接").click();
+  await expect.poll(copied).toBe(uri + "?revision=2");
+  await button("资料操作：TEST 资源目标第二版").click();
+  await button("复制资料 ID").click();
+  await expect.poll(copied).toBe(target.contentId);
+  await button("搜索资料").click();
+  const input = page.getByRole("textbox", { name: "全文搜索" });
+  await input.fill(target.contentId);
+  await expect(page.getByRole("button", { name: /打开资料/ })).toBeVisible();
+  await input.fill(uri + "?revision=1");
+  await expect(
+    page.getByRole("button", { name: /打开资料 · v1/ }),
+  ).toBeVisible();
+  await shot("search");
+  await input.press("Enter");
+  await expect(page.locator(".object-paper .document-body")).toHaveText(
+    "TEST 原始第一版",
+  );
+  await button("复制此版本链接").click();
+  await expect.poll(copied).toBe(uri + "?revision=1");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await shot("history-mobile");
+  const overlapping = await page.locator(".object-toolbar").evaluate((el) => {
+    const other = document.querySelector(".topbar .top-actions");
+    return (
+      !!other &&
+      el.getBoundingClientRect().right > other.getBoundingClientRect().left + 1
+    );
+  });
+  expect(overlapping).toBe(false);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await button("搜索资料").click();
+  await input.fill(uri + "?revision=0");
+  await expect(page.getByText(/无法识别这个 Morphz 链接/)).toBeVisible();
+  await input.press("Enter");
+  await expect(input).toBeVisible();
+  await input.fill(taskUri);
+  await input.press("Enter");
+  await expect(detail).toContainText("测试交付清单");
+  const projectId = randomUUID();
+  await fixture.client.createProject(
+    "资料链接测试项目",
+    randomUUID(),
+    projectId,
+  );
+  await button("搜索资料").click();
+  const projectUri = "morphz://project/" + projectId;
+  await input.fill(projectUri);
+  await input.press("Enter");
+  await expect(page.getByLabel("资料链接测试项目项目主页")).toBeVisible();
+  await page
+    .locator(".topbar")
+    .getByRole("button", { name: "项目操作：资料链接测试项目" })
+    .click();
+  await shot("project");
+  await page
+    .getByRole("group", { name: "项目操作", exact: true })
+    .getByRole("button", { name: "复制链接", exact: true })
+    .click();
+  await expect.poll(copied).toBe(projectUri);
+  await button("搜索资料").click();
+  await input.fill(conversationUri);
+  await input.press("Enter");
+  await expect(root).toBeVisible();
+  expect(searches).toEqual([]);
+  expect(inputs()).toBe(0);
+});
 
 test("old message raw/inline IDs resolve authorized current content; exact revision is not silently replaced", async ({
   page,
