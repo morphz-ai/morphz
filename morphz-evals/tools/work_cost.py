@@ -345,7 +345,10 @@ def environment(
     *,
     max_input_attachments=None,
     short_idle=False,
+    gateway_principal=None,
 ):
+    if gateway_principal:
+        require(script is not None, "test gateway requires offline responses")
     if short_idle:
         require(
             script is not None, "the shortened idle timeout is for offline tests only"
@@ -445,6 +448,12 @@ enabled=true
 backend="sqlite"
 cognitive_store="context_db"
 """)
+        if gateway_principal:
+            with config.open("a", encoding="utf-8") as cfg:
+                cfg.write(
+                    '[server.identity]\nmode="trusted-gateway"\nprovider_id="wire-test"\nservice_token_env="MORPHZ_TEST_GW"\n'
+                )
+            env["MORPHZ_TEST_GW"] = secrets.token_hex(32)
         db = home / "eval.sqlite"
         work = home / "work"
         work.mkdir()
@@ -467,14 +476,18 @@ cognitive_store="context_db"
             addr = "127.0.0.1:" + str(sock.getsockname()[1])
         local = request.build_opener(request.ProxyHandler({}))
 
-        def api(path, body=None, *, method=None):
+        def api(path, body=None, *, method=None, principal=None):
+            headers = {"Content-Type": "application/json"}
+            if gateway_principal and path.split("/", 1)[0] == "sessions":
+                headers["Authorization"] = "Bearer " + env["MORPHZ_TEST_GW"]
+                headers["X-Morphz-Principal"] = principal or gateway_principal
+            else:
+                require(principal is None, "principal must use the test gateway")
+                headers["Authorization"] = "Bearer " + token
             req = request.Request(
                 "http://" + addr + "/api/" + path,
                 None if body is None else json.dumps(body).encode(),
-                {
-                    "Authorization": "Bearer " + token,
-                    "Content-Type": "application/json",
-                },
+                headers,
                 method=method,
             )
             with local.open(req, timeout=12) as res:

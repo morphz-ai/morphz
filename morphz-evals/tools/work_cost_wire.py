@@ -358,12 +358,19 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
         return wire[1]
 
 
-def check_session_scope(binary, private):
+def check_session_scope(binary, private, *, gateway=False):
     """Hold B on the wire while A advances its own seed and tool history."""
+    owner, peer = ("wire-alice", "wire-bob") if gateway else (None, None)
     with (
         TemporaryDirectory() as d,
         environment(
-            binary, "gpt-6.3-astra", "registered", Path(d), respond, max_requests=12
+            binary,
+            "gpt-6.3-astra",
+            "registered",
+            Path(d),
+            respond,
+            max_requests=12,
+            gateway_principal=owner,
         ) as env,
     ):
         meter, ipc, conn, api, sid = env
@@ -381,13 +388,24 @@ def check_session_scope(binary, private):
                 "mount": {"type": "existing_context", "context_id": ctx},
                 "context_sharing": "isolated" if private == "peer" else "shared",
             },
+            principal=peer,
         )
+        if gateway:
+            bindings = conn.execute(
+                "SELECT session_id,principal_id FROM session_principal_bindings "
+                "WHERE session_id IN (?,?) AND unbound_at IS NULL",
+                (sid, other),
+            ).fetchall()
+            require(
+                set(bindings) == {(sid, owner), (other, peer)}, "wrong session owners"
+            )
 
         def isolate(session):
             policy = api(
                 f"sessions/{session}/policy",
                 {"context_sharing": "isolated"},
                 method="PATCH",
+                principal=peer if session == other else owner,
             )
             require(policy["context_sharing"] == "isolated", "scope change rejected")
 
@@ -395,11 +413,18 @@ def check_session_scope(binary, private):
             isolate(sid)
         previous = []
         forbidden = [other, marker, "[event unavailable]"]
+        if gateway:
+            forbidden.append(peer)
 
         def inspect(request, meta):
             body = json.dumps(request["input"])
             meta["parts"] = [digest(item) for item in request["input"]]
-            meta["reader_session"] = sid in body
+            # The gateway's first-encounter state can require a replaceable
+            # final evaluation. Never discount an immutable input/tool step.
+            meta["tail"] = "(operation set-active-evaluation)" in json.dumps(
+                request["input"][-1]
+            )
+            meta["reader_session"] = sid in body or (gateway and owner in body)
             meta["foreign"] = any(token in body for token in forbidden)
             meta["active_peer"] = "(concurrent-activations (activation " in body
             meta["peer_input"] = marker in body
@@ -450,7 +475,7 @@ def check_session_scope(binary, private):
                             sent["parts"][: len(previous)] == previous,
                             "peer changed a previously immutable message",
                         )
-                previous = sent["parts"]
+                previous = sent["parts"][:-1] if sent["tail"] else sent["parts"]
 
         shared = private is None
         turn(1, ["ok"])
@@ -464,9 +489,9 @@ def check_session_scope(binary, private):
 
         meter.plan = [hold]
         try:
-            root = api(f"sessions/{other}/io/messages", message("b", marker))[
-                "event_id"
-            ]
+            root = api(
+                f"sessions/{other}/io/messages", message("b", marker), principal=peer
+            )["event_id"]
             require(entered.wait(15), "peer never reached provider")
             require(
                 meter.rows[-1]["reader_session"] == shared,
@@ -600,6 +625,7 @@ if __name__ == "__main__":
     binary = parser.parse_args().bin.resolve()
     for private in ("current", "peer", None):
         check_session_scope(binary, private)
+        check_session_scope(binary, private, gateway=True)
     check_maintenance(binary)
     full, lean = [check(binary, v) for v in ("full", "discovery")]
     require(
