@@ -6,7 +6,9 @@ pub(super) use delta_mind::MindAdditions;
 
 #[path = "delta_refresh.rs"]
 mod delta_refresh;
-pub(super) use delta_refresh::{seed_turn_permissions, LateInbox};
+#[cfg(test)]
+pub(super) use delta_refresh::seed_turn_permissions;
+pub(super) use delta_refresh::{schedule_permissions, LateInbox};
 
 #[path = "delta_read.rs"]
 mod delta_read;
@@ -1335,6 +1337,58 @@ impl DeltaEvaluation {
     }
 }
 
+/// Bind a late warning only to this request's replaceable state. Never
+/// rewrite a historical input (which may itself contain quoted forms), or
+/// let the compact provider representation become the durable logical step.
+pub(super) fn bind_late_warning(
+    base: &Message,
+    entry: &PromptCacheStructuredDelta,
+    current: &str,
+) -> Option<(Message, String)> {
+    if base.name.as_deref()? != crate::llm::MODEL_DELTA_TAIL_NAME
+        || entry.kind != PromptCacheDeltaKind::TurnEntry
+    {
+        return None;
+    }
+    let view = crate::sexpr::parse(current).ok()?;
+    let warning = named_form(named_form(&view, "kernel")?, "context-pressure")?;
+    if warning.get_path(&["level"])? != &delta_atom("warning") {
+        return None;
+    }
+    let bind = |body: &str| {
+        let mut form = crate::sexpr::parse(body.trim()).ok()?;
+        if form_name(&form)? != "context-delta"
+            || form.get_path(&["operation"])? != &delta_atom("set-active-evaluation")
+        {
+            return None;
+        }
+        let SExpr::List(kernel) = form.get_path_mut(&["kernel"])? else {
+            return None;
+        };
+        kernel.retain(|row| {
+            !matches!(
+                form_name(row),
+                Some("context-pressure" | "patch-context-pressure")
+            )
+        });
+        kernel.push(warning.clone());
+        Some(form.to_string())
+    };
+    let mut text = segmented_model_text(base)?;
+    let tail = text.parts.iter_mut().rev().find(|p| {
+        !p.text
+            .trim_start()
+            .starts_with("(current-response-annotations ")
+    })?;
+    if tail.cache_boundary_after || tail.cache_boundary_candidate_after {
+        return None;
+    }
+    tail.text = format!("\n{}", bind(&tail.text)?);
+    let mut updated = base.clone();
+    updated.content = serde_json::to_string(&text).ok()?;
+    Some((updated, bind(&entry.text)?))
+}
+
 pub(super) fn acknowledge_pressure_recovery(
     forms: &mut [SExpr],
     history: &[PromptCacheStructuredDelta],
@@ -1398,6 +1452,12 @@ pub(super) fn current_evaluation_forms(
             }
         }
         if !preserves_prefix {
+            // Directory activity and Mind additions may be proved together.
+            // Inserting older Inbox rows is a separate order proof that
+            // assumes an unchanged observation-state and Mind.
+            if advance.is_some() {
+                return None;
+            }
             let (seed, req) = refresh?;
             late = LateInbox::prove(&before[1..], &now[1..], seed, req)?;
         }
@@ -1432,7 +1492,13 @@ pub(super) fn current_evaluation_forms(
     }
     let mut forms = Vec::new();
     let mind = match advance {
-        Some((from, to)) => MindAdditions::project(&base, &view, from, to)?,
+        Some((from, to)) => MindAdditions::project(
+            &base,
+            &view,
+            from,
+            to,
+            refresh.map_or(0, |(_, req)| req.retired_observation_ids.len()),
+        )?,
         None => {
             if named_form(&base, "mind") != named_form(&view, "mind")
                 || named_form(old, "version") != named_form(new, "version")
@@ -1458,7 +1524,28 @@ pub(super) fn current_evaluation_forms(
                 ));
                 continue;
             }
-            if !matches!(name, "concurrent-activations" | "background-tasks") {
+            if name == "thread-scheduler" {
+                // Clear only the canonical scheduler projection. An unfamiliar
+                // scheduler may carry state with different replacement rules.
+                let SExpr::List(rows) = field else {
+                    return None;
+                };
+                let sections = ["threads", "thread-groups", "queue"];
+                if rows.len() != sections.len() + 1
+                    || !sections.iter().all(|key| named_form(field, key).is_some())
+                {
+                    return None;
+                }
+                changed.push(delta_list(
+                    name,
+                    sections.map(|key| delta_list(key, Vec::new())).to_vec(),
+                ));
+                continue;
+            }
+            if !matches!(
+                name,
+                "concurrent-activations" | "background-tasks" | "objectives" | "work-assignments"
+            ) {
                 return None;
             }
             changed.push(delta_list(name, Vec::new()));

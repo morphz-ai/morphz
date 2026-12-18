@@ -555,6 +555,10 @@ impl SqliteStore {
         CREATE INDEX IF NOT EXISTS idx_events_session_sequence ON events(session_id);
         CREATE INDEX IF NOT EXISTS idx_events_session_topic
             ON events(session_id, topic);
+        CREATE INDEX IF NOT EXISTS idx_events_session_cache_seed
+            ON events(session_id, json_extract(payload,'$.prompt_cache_transport_seed.session_contract_digest'))
+            WHERE topic='chat/assistant_call' AND type='agent_call'
+              AND json_extract(payload,'$.prompt_cache_transport_seed.session_contract_digest') IS NOT NULL;
         CREATE INDEX IF NOT EXISTS idx_events_context_time ON events(context_id, timestamp);
         CREATE INDEX IF NOT EXISTS idx_events_context_sequence ON events(context_id);
         CREATE INDEX IF NOT EXISTS idx_events_context_topic_time

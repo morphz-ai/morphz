@@ -3,6 +3,60 @@
 use super::*;
 use crate::orchestrator::context::{BackgroundTaskView, ConcurrentActivationView};
 
+/// Scheduler ownership is determined by the active route, not by the
+/// existence of unrelated visible work. An owner can continue a bound
+/// branch, but a first adoption may not acquire its peer's responsibilities.
+pub(in crate::orchestrator::orchestrator) fn schedule_permissions(
+    thread: &ThreadRecord,
+    context: &ContextView,
+    ordinary: bool,
+    split: bool,
+    objective_control: bool,
+    session: &str,
+    root: &str,
+) -> (bool, bool) {
+    let scoped = split
+        && thread.executor_kind == "self"
+        && thread.kind != ThreadKind::Delivery
+        && thread.session_id == session
+        && thread.root_turn_id == root
+        && !objective_control
+        && context.activation.as_ref().is_some_and(|a| {
+            a.session_id == session
+                && a.thread_id.as_deref() == Some(thread.id.as_str())
+                && a.objective_id.is_none()
+                && a.objective_evaluation_id.is_none()
+        });
+    let (first, bound) = seed_turn_permissions(
+        ordinary || scoped,
+        split,
+        session,
+        root,
+        &context.session_working_set.full_session_ids,
+        &context.background_tasks,
+        &context.concurrent_activations,
+    );
+    if !scoped || ordinary {
+        return (first, bound);
+    }
+    let involved = thread.supervision.thread_group_id.is_some()
+        || thread.supervision.parent_thread_id.is_some()
+        || thread.supervision.supervisor_kind == ThreadSupervisorKind::Objective
+        || context
+            .thread_groups
+            .iter()
+            .any(|g| g.supervisor_id == thread.id)
+        || context
+            .schedules
+            .iter()
+            .any(|s| s.thread_id == thread.id || s.source_turn_id == root)
+        || context
+            .work_assignments
+            .iter()
+            .any(|w| w.session_id == session && w.request_id.as_deref().is_none_or(|r| r == root));
+    (first && !involved, bound)
+}
+
 /// (first adoption, continuing a previously proven branch). A background
 /// command may keep its own branch alive, never grant a new branch access.
 /// Only the replaceable evaluation tail can carry read-only peer work.
@@ -18,9 +72,18 @@ pub(in crate::orchestrator::orchestrator) fn seed_turn_permissions(
     let read_only_peer = |id: &str| {
         split_state && !id.is_empty() && id != session && full_sessions.iter().any(|s| s == id)
     };
+    let peer_job = |job: &BackgroundTaskView| {
+        read_only_peer(&job.session_id)
+            || (split_state
+                && job.session_id == session
+                && job
+                    .root_turn_id
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty() && id != root))
+    };
     let bound = ordinary
         && jobs.iter().all(|job| {
-            read_only_peer(&job.session_id)
+            peer_job(job)
                 || (split_state
                     && job.session_id == session
                     && job.root_turn_id.as_deref() == Some(root))
@@ -28,7 +91,7 @@ pub(in crate::orchestrator::orchestrator) fn seed_turn_permissions(
     // Only the split transport discards *all* old evaluations. The current
     // scheduler and pending tools replace the seed's read-only view.
     let first = ordinary
-        && jobs.iter().all(|job| read_only_peer(&job.session_id))
+        && jobs.iter().all(peer_job)
         && (peers.is_empty()
             || (split_state
                 && peers.iter().all(|p| {

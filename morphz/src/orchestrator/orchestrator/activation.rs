@@ -2244,7 +2244,7 @@ impl Orchestrator {
             (!is_same_root || advance.is_some() || pressure_changed)
                 .then_some(seed.context_observation_ids.len()),
             advance,
-            (req.split_state && !is_same_root && advance.is_none()).then_some((seed, req)),
+            (req.split_state && (!is_same_root || advance.is_some())).then_some((seed, req)),
         )
         .ok_or(if advance.is_some() {
             DeltaReason::MindProjectionChanged
@@ -2287,9 +2287,8 @@ impl Orchestrator {
         else {
             return Ok(DeltaLookup::Start(DeltaReason::DirectoryUnavailable));
         };
-        // The directory contains pointers only. Try the latest call and, if
-        // needed, this root’s newest cache-bearing call. A retired peer may
-        // trigger one extra pointer seek inside its own in-flight interval.
+        // Prefer the bound root when a sibling finished later. A new root
+        // can adopt a session branch only after the full admission proof.
         let mut candidate = None;
         let mut reason = DeltaReason::SeedUnavailable;
         let Some((latest, earlier)) = recent_calls.split_last() else {
@@ -2302,8 +2301,18 @@ impl Orchestrator {
                         == Some(u64::from(PROMPT_CACHE_TRANSPORT_SEED_VERSION))
                 })
         });
-        for (call, allow_cross_turn) in
-            std::iter::once((latest, true)).chain(same_root.map(|call| (call, false)))
+        let own = same_root.filter(|_| {
+            latest.payload.get("root_turn_id").and_then(|v| v.as_str()) != Some(req.root_turn_id)
+        });
+        for (call, allow_cross_turn) in own
+            .map(|call| (call, false))
+            .into_iter()
+            .chain(std::iter::once((latest, true)))
+            .chain(
+                same_root
+                    .filter(|_| own.is_none())
+                    .map(|call| (call, false)),
+            )
         {
             if let Some((event, seed)) = self.resolve_session_seed_from_call(&req, call).await? {
                 // A current-root step already referencing this exact seed
@@ -2335,6 +2344,38 @@ impl Orchestrator {
                     }
                     Ok(_) => reason = DeltaReason::CrossTurnBlocked,
                     Err(rejected) => reason = rejected,
+                }
+            }
+        }
+        // An effort/tool switch or a terminal objective call without a cache
+        // pointer must not evict a different contract's most recent Seed.
+        // Seek only this exact Session + contract under the same snapshot.
+        // Never cross a retirement, corrupt lineage or revocation by trying
+        // progressively older seeds. The normal history proof still follows.
+        if candidate.is_none()
+            && req.split_state
+            && req.allow_cross_turn
+            && matches!(
+                reason,
+                DeltaReason::ContractChanged | DeltaReason::SeedUnavailable
+            )
+        {
+            if let Some(pointer) = self
+                .store
+                .read_prompt_cache_events(req.cache_read(PromptCacheWindow::BranchSeed {
+                    contract: req.session_contract_digest,
+                }))
+                .await?
+                .and_then(|mut rows| rows.pop())
+            {
+                if let Some((event, seed)) =
+                    self.resolve_session_seed_from_call(&req, &pointer).await?
+                {
+                    match Self::compatible_seed_evaluation(&req, &event, &seed, false) {
+                        Ok((false, forms)) => candidate = Some((event, seed, false, forms, None)),
+                        Ok((true, _)) => {} // Same-root recovery needs its original call pointer.
+                        Err(rejected) => reason = rejected,
+                    }
                 }
             }
         }

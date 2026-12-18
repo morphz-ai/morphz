@@ -11,6 +11,11 @@ pub enum PromptCacheWindow<'a> {
         root_turn_id: &'a str,
         version: u8,
     },
+    /// Exact contract branch, including after restart or a pointerless
+    /// completion. This is a hint, never permission to replay the transcript.
+    BranchSeed {
+        contract: &'a str,
+    },
     /// A peer completed an old view after a compatible seed was published.
     /// Only seek between its captured frontier and its completion.
     ConcurrentSeed {
@@ -64,7 +69,7 @@ fn projection(window: PromptCacheWindow<'_>, pg: bool) -> &'static str {
             'before_version',payload->'before_version','after_version',payload->'after_version',
             'changes',payload->'changes','scope_hash',payload->'model_command_scope_hash',
             'text',CASE WHEN type='tool_output' THEN payload->>'text' END)::text",
-        (PromptCacheWindow::CallPointers { .. } | PromptCacheWindow::ConcurrentSeed { .. }, false) => "json_object(
+        (PromptCacheWindow::CallPointers { .. } | PromptCacheWindow::BranchSeed { .. } | PromptCacheWindow::ConcurrentSeed { .. }, false) => "json_object(
             'root_turn_id',root_turn_id,
             'view_through',payload->'$.context_view_manifest.event_sequence_upper_bound',
             'view_version',payload->'context_snapshot_version',
@@ -72,7 +77,7 @@ fn projection(window: PromptCacheWindow<'_>, pg: bool) -> &'static str {
             'step_version',json_extract(payload,'$.prompt_cache_lineage_step.version'),
             'seed_event_id',json_extract(payload,'$.prompt_cache_lineage_step.seed_event_id'),
             'seed_event_sequence',json_extract(payload,'$.prompt_cache_lineage_step.seed_event_sequence'))",
-        (PromptCacheWindow::CallPointers { .. } | PromptCacheWindow::ConcurrentSeed { .. }, true) => "jsonb_build_object(
+        (PromptCacheWindow::CallPointers { .. } | PromptCacheWindow::BranchSeed { .. } | PromptCacheWindow::ConcurrentSeed { .. }, true) => "jsonb_build_object(
             'root_turn_id',root_turn_id,
             'view_through',payload#>'{context_view_manifest,event_sequence_upper_bound}',
             'view_version',payload->'context_snapshot_version',
@@ -120,14 +125,24 @@ const RELEVANT: &str = "((type = 'agent_call' AND topic = 'chat/assistant_call')
 // is the durable transaction identity (xmin can be frozen on old rows).
 const PG_VISIBLE: &str = "pg_visible_in_snapshot(append_xid, CAST(";
 
-// The common path still reads at most two pointers. An additional indexed
-// lookup is only requested on a proved late completion.
+// The common path reads at most two pointers. A contract miss, an
+// unanchored call or a proved late completion can trigger another seek.
 // A busy sibling cannot evict the latter. Never read a prior Seed body here.
 pub(super) fn sqlite_query(read: PromptCacheRead<'_>) -> sqlx::QueryBuilder<'static, sqlx::Sqlite> {
     let mut q = sqlx::QueryBuilder::new("WITH RECURSIVE ");
     let through = i64::try_from(read.through).unwrap_or(i64::MAX);
     let body = projection(read.window, false);
     match read.window {
+        PromptCacheWindow::BranchSeed { contract } => {
+            q.push("candidates AS MATERIALIZED (SELECT rowid AS sequence, CAST(")
+                .push(body)
+                .push(" AS BLOB) AS body FROM events INDEXED BY idx_events_session_cache_seed WHERE session_id=")
+                .push_bind(read.session_id.to_owned())
+                .push(" AND topic='chat/assistant_call' AND type='agent_call' AND rowid<=")
+                .push_bind(through)
+                .push(" AND json_extract(payload,'$.prompt_cache_transport_seed.session_contract_digest') IS NOT NULL AND json_extract(payload,'$.prompt_cache_transport_seed.session_contract_digest')=")
+                .push_bind(contract.to_owned()).push(" ORDER BY rowid DESC LIMIT 1");
+        }
         PromptCacheWindow::ConcurrentSeed {
             after,
             context_version,
@@ -208,6 +223,7 @@ pub(super) fn sqlite_query(read: PromptCacheRead<'_>) -> sqlx::QueryBuilder<'sta
                         .push_bind(principal_id.to_owned());
                 }
                 PromptCacheWindow::CallPointers { .. }
+                | PromptCacheWindow::BranchSeed { .. }
                 | PromptCacheWindow::ConcurrentSeed { .. } => unreachable!(),
             }
             q.push(" AND rowid<=")
@@ -236,6 +252,18 @@ pub(super) fn postgres_query(
     let body = projection(read.window, true);
     let session = read.session_id;
     match read.window {
+        PromptCacheWindow::BranchSeed { contract } => {
+            q.push("candidates AS MATERIALIZED (SELECT sequence,convert_to(")
+                .push(body)
+                .push(",'UTF8') AS body FROM events WHERE session_id=")
+                .push_bind(session.to_owned())
+                .push(" AND topic='chat/assistant_call' AND type='agent_call' AND sequence<=")
+                .push_bind(through)
+                .push(" AND payload#>>'{prompt_cache_transport_seed,session_contract_digest}' IS NOT NULL AND payload#>>'{prompt_cache_transport_seed,session_contract_digest}'=")
+                .push_bind(contract.to_owned());
+            visible(&mut q, read.visibility_snapshot);
+            q.push(" ORDER BY sequence DESC LIMIT 1");
+        }
         PromptCacheWindow::ConcurrentSeed {
             after,
             context_version,
@@ -345,6 +373,7 @@ pub(super) fn postgres_query(
                     " ORDER BY context_id,sequence"
                 }
                 PromptCacheWindow::CallPointers { .. }
+                | PromptCacheWindow::BranchSeed { .. }
                 | PromptCacheWindow::ConcurrentSeed { .. } => unreachable!(),
             };
             visible(&mut q, read.visibility_snapshot);

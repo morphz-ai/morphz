@@ -2227,10 +2227,11 @@ impl Orchestrator {
                 && context.schedules.is_empty()
                 && context.thread_groups.is_empty()
                 && context.work_assignments.is_empty();
-            let (allow_cross_turn, allow_bound_turn) = seed_turn_permissions(
-                ordinary_turn, split_state, session_id, &activation.root_turn_id,
-                &context.session_working_set.full_session_ids,
-                &context.background_tasks, &context.concurrent_activations,
+            // Do not conflate eligibility to *omit* scheduler state with
+            // eligibility to replace that state in a new evaluation tail.
+            let (allow_cross_turn, allow_bound_turn) = schedule_permissions(
+                &thread, &context, ordinary_turn, split_state, objective_control_available,
+                session_id, &activation.root_turn_id,
             );
             if !continuation.structured_deltas.is_empty() {
                 let mut seed_known_refs = extract_known_format_definition_refs(
@@ -2833,6 +2834,8 @@ impl Orchestrator {
                 physical.interleave(&retained_images, &continuation, &repeated_reads, delta.encoded_len)?;
                 binding_changed = true;
             }
+            let mut final_budget = None;
+            let mut final_candidate_tokens = None;
             // Returning a receipt or adding a correction/reasoning suffix can
             // change admission *after* the original Context was measured.
             // Compare both encodings with the very same physical suffix.
@@ -2843,9 +2846,82 @@ impl Orchestrator {
                 let full_count = self.count_encoding_tokens(
                     &context, &canonical, &tools, &request_policy.model_alias,
                 ).await;
-                let candidate = self.measure_receipt_delta_candidate(
-                    &context, &physical.messages, &tools, &request_policy.model_alias, full_count.as_ref(),
-                ).await.filter(|m| DeltaFallback::fits_rescue_budget(fallback.pressure_rescue, full_count.as_ref(), m));
+                use crate::context_economics::FinalBudget;
+                let count = self.count_encoding_tokens(
+                    &context, &physical.messages, &tools, &request_policy.model_alias,
+                ).await;
+                let full = full_count.as_ref();
+                let comparable = count.clone().and_then(|m| comparable_delta_measurement(full, m));
+                let mut candidate = count.clone()
+                    .and_then(|m| receipt_delta_candidate_measurement(full, m, &context.pressure))
+                    .filter(|m| DeltaFallback::fits_rescue_budget(fallback.pressure_rescue, full, m));
+                if candidate.is_none() {
+                    let critical = context.pressure.hard_limit.saturating_sub(context.pressure.maintenance_reserve);
+                    final_candidate_tokens = comparable.as_ref().or(count.as_ref()).map(|m| m.tokens as u64);
+                    final_budget = Some(match (full, count.as_ref(), comparable.as_ref()) {
+                        (None, _, _) | (_, None, _) => FinalBudget::MissingCount,
+                        (_, _, None) => FinalBudget::Incomparable,
+                        (Some(f), _, Some(d)) if d.tokens >= critical || f.tokens >= critical => FinalBudget::Critical,
+                        (Some(f), _, Some(d)) if fallback.pressure_rescue && d.tokens > f.tokens => FinalBudget::RescueGrowth,
+                        _ => FinalBudget::WarningRequired,
+                    });
+                    // A return binding or a media layout can move an established
+                    // branch into warning *after* initial admission. Run the same
+                    // coordinator, without another model call or a silent crossing.
+                    if matches!(final_budget, Some(FinalBudget::WarningRequired))
+                        && split_state && request_index == 0 && protocol_errors == 0
+                        && !fallback.pressure_rescue && maintenance_assignment.is_none()
+                        && prompt_cache_lineage_step_to_persist.is_some()
+                    {
+                        if let Some(measured) = delta_warning_crossing(full, count.as_ref(), &context.pressure) {
+                            let mut proposed = context.clone();
+                            self.context_engine.apply_prompt_token_count(&mut proposed, &measured).await?;
+                            let (assignment, lease) = self.plan_maintenance(
+                                &proposed, Some(&measured),
+                                allowed_tool_names.contains("context_tx") && !safety_refusal_recovery_active,
+                                maintenance_epoch,
+                            ).await?;
+                            if lease.is_none() && assignment.is_some() {
+                                candidate = Some(measured);
+                            } else if let Some(entry) = prompt_cache_lineage_step_to_persist.as_mut()
+                                .and_then(|step| step.appended_deltas.last_mut())
+                            {
+                                if let Some((updated, logical)) = bind_late_warning(
+                                    &base_protocol_messages[1], entry, &proposed.sexpr,
+                                ) {
+                                    let mut amended = protocol_messages.clone();
+                                    amended[1] = updated;
+                                    let mut actual = thread_images::PhysicalRequest::plain(&amended, &retained_images);
+                                    actual.interleave(&retained_images, &continuation, &repeated_reads, fallback.encoded_len)?;
+                                    let checked = self.count_encoding_tokens(
+                                        &proposed, &actual.messages, &tools, &request_policy.model_alias,
+                                    ).await;
+                                    candidate = checked.clone().and_then(|m|
+                                        receipt_delta_candidate_measurement(full, m, &proposed.pressure));
+                                    if candidate.is_some() {
+                                        base_protocol_messages[1] = amended[1].clone();
+                                        protocol_messages = amended;
+                                        physical = actual;
+                                        entry.text = logical;
+                                    } else {
+                                        final_candidate_tokens = checked.as_ref().map(|m| m.tokens as u64);
+                                        final_budget = Some(match checked.and_then(|m| comparable_delta_measurement(full, m)) {
+                                            Some(m) if m.tokens >= critical => FinalBudget::Critical,
+                                            _ if final_candidate_tokens.is_none() => FinalBudget::MissingCount,
+                                            _ => FinalBudget::Incomparable,
+                                        });
+                                    }
+                                }
+                            }
+                            if candidate.is_some() {
+                                final_budget = Some(FinalBudget::Coordinated);
+                                maintenance_assignment = assignment;
+                                maintenance_lease = lease;
+                                context = proposed;
+                            }
+                        }
+                    }
+                }
                 if candidate.is_some() {
                     full_tokens = full_count.as_ref().map(|c|c.tokens as u64);
                     request_prompt_measurement = candidate;
@@ -2954,6 +3030,8 @@ impl Orchestrator {
                                 || trigger_event.as_ref().is_some_and(context_tx_output_succeeded)),
                             new_seed: prompt_cache_transport_seed_to_persist.is_some() && request_index == 0,
                             delta_reason: Some(delta_reason),
+                            final_budget,
+                            final_candidate_tokens,
                             maintenance_assignment,
                             critical_at: context.pressure.hard_limit.saturating_sub(context.pressure.maintenance_reserve) as u64,
                             // Reclaiming a frozen Activation starts a new physical

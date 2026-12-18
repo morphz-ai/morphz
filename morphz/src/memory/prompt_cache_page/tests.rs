@@ -137,7 +137,7 @@ async fn sqlite_cache_reads_across_batches_only_with_complete_evidence() {
     }
 }
 
-fn windows() -> [PromptCacheRead<'static>; 7] {
+fn windows() -> [PromptCacheRead<'static>; 8] {
     let read = PromptCacheRead {
         session_id: "sparse",
         max_bytes: 2 * CHUNK_BYTES as usize,
@@ -172,6 +172,10 @@ fn windows() -> [PromptCacheRead<'static>; 7] {
         proof_window(25990),
         proof_window(1),
         PromptCacheRead {
+            window: PromptCacheWindow::BranchSeed { contract: "match" },
+            ..read
+        },
+        PromptCacheRead {
             window: PromptCacheWindow::ConcurrentSeed {
                 after: 1,
                 context_version: 1259,
@@ -196,7 +200,7 @@ fn proof_window(from: u64) -> PromptCacheRead<'static> {
     }
 }
 
-fn expect() -> [Vec<(i64, Option<i64>)>; 7] {
+fn expect() -> [Vec<(i64, Option<i64>)>; 8] {
     [
         vec![(1, Some(2)), (1, Some(26000))],
         vec![(1, Some(2))],
@@ -204,6 +208,7 @@ fn expect() -> [Vec<(i64, Option<i64>)>; 7] {
         vec![(1, Some(26000))],
         vec![(1, Some(25994))],
         vec![(1, Some(25994))],
+        vec![(1, Some(2))],
         vec![(1, Some(2))],
     ]
 }
@@ -215,6 +220,10 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
         type TEXT,topic TEXT,timestamp TEXT,actor TEXT,payload TEXT);
         CREATE INDEX idx_events_session_sequence ON events(session_id);
         CREATE INDEX idx_events_session_topic ON events(session_id,topic);
+        CREATE INDEX IF NOT EXISTS idx_events_session_cache_seed
+            ON events(session_id, json_extract(payload,'$.prompt_cache_transport_seed.session_contract_digest'))
+            WHERE topic='chat/assistant_call' AND type='agent_call'
+              AND json_extract(payload,'$.prompt_cache_transport_seed.session_contract_digest') IS NOT NULL;
         CREATE INDEX idx_events_session_root ON events(session_id,root_turn_id);
         WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n<26000)
         INSERT INTO events SELECT 'event-'||n,CASE WHEN n IN (2,26000) THEN 'sparse' ELSE 'large' END,
@@ -241,6 +250,7 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
         "idx_events_session_sequence (session_id=? AND rowid>? AND rowid<?)",
         "idx_events_context_sequence (context_id=? AND rowid>? AND rowid<?)",
         "idx_events_context_sequence (context_id=? AND rowid>? AND rowid<?)",
+        "idx_events_session_cache_seed",
         "idx_events_session_topic (session_id=? AND topic=? AND rowid>? AND rowid<?)",
     ]) {
         let mut builder = sqlite_query(read);
@@ -378,6 +388,10 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         append_xid xid8 NOT NULL DEFAULT pg_current_xact_id());
         CREATE INDEX idx_pg_events_session_sequence ON events(session_id,sequence);
         CREATE INDEX idx_pg_events_session_topic_sequence ON events(session_id,topic,sequence DESC);
+        CREATE INDEX IF NOT EXISTS idx_pg_events_session_cache_seed
+                    ON events(session_id, (payload#>>'{prompt_cache_transport_seed,session_contract_digest}'), sequence DESC)
+                    WHERE topic='chat/assistant_call' AND type='agent_call'
+                      AND payload#>>'{prompt_cache_transport_seed,session_contract_digest}' IS NOT NULL;
         CREATE INDEX idx_pg_events_session_root_sequence ON events(session_id,root_turn_id,sequence DESC);
         INSERT INTO events(id,session_id,root_turn_id,type,topic,timestamp,actor,payload)
         SELECT 'event-'||n,CASE WHEN n IN (2,26000) THEN 'sparse' ELSE 'large' END,
@@ -405,6 +419,7 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         "idx_pg_events_session_sequence",
         "idx_pg_events_context_sequence",
         "idx_pg_events_context_sequence",
+        "idx_pg_events_session_cache_seed",
         "idx_pg_events_session_topic_sequence",
     ]) {
         let mut builder = postgres_query(read);

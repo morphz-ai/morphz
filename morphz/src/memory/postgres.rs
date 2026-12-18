@@ -611,6 +611,14 @@ impl PostgresStore {
                     store.migrate_event_causal_projection(),
                 )
                 .await?;
+            store.run_versioned_migration("20261218_01_session_cache_seed", async {
+                sqlx::query("CREATE INDEX IF NOT EXISTS idx_pg_events_session_cache_seed
+                    ON events(session_id, (payload#>>'{prompt_cache_transport_seed,session_contract_digest}'), sequence DESC)
+                    WHERE topic='chat/assistant_call' AND type='agent_call'
+                      AND payload#>>'{prompt_cache_transport_seed,session_contract_digest}' IS NOT NULL")
+                    .execute(&store.pool).await?;
+                Ok(())
+            }).await?;
             store
                 .run_versioned_migration(
                     "20261016_01_evaluation_results_timeline",

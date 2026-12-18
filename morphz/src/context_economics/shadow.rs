@@ -52,6 +52,18 @@ pub enum MaintenanceAssignment {
     Ineligible,
 }
 
+/// Post-binding admission evidence. Local counts, never billable usage.
+#[derive(Debug, Copy, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FinalBudget {
+    MissingCount,
+    Incomparable,
+    Critical,
+    WarningRequired,
+    RescueGrowth,
+    Coordinated,
+}
+
 #[derive(Debug, Copy, Clone, Default, Serialize, Deserialize)]
 pub struct View {
     pub full: Option<u64>,
@@ -69,6 +81,10 @@ pub struct View {
     pub delta_reason: Option<DeltaReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maintenance_assignment: Option<MaintenanceAssignment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_budget: Option<FinalBudget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_candidate_tokens: Option<u64>,
     pub retry: bool,
 }
 

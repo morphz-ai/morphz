@@ -1434,6 +1434,50 @@ fn receipt_delta_uses_same_canonical_source_receipt_and_absent_source_falls_back
 }
 
 #[test]
+fn late_warning_keeps_published_messages_and_binds_both_evaluations() {
+    let entry = prompt_cache_turn_entry_delta(
+        "root",
+        "activation",
+        1,
+        vec![
+            crate::sexpr::parse("(kernel (wake (cause user)) (context-pressure (level normal)))")
+                .unwrap(),
+        ],
+    );
+    let part = |s: &str, stable| ModelTextPart {
+        text: s.to_owned(),
+        cache_boundary_after: stable,
+        cache_boundary_candidate_after: false,
+    };
+    let before = part("user quoting (context-pressure (level normal))", true);
+    let annotation = part(
+        "\n(current-response-annotations (execution current))",
+        false,
+    );
+    let mut message = segmented_text_message(
+        "user",
+        SegmentedModelText {
+            parts: vec![before.clone(), part(&entry.text, false), annotation.clone()],
+            prompt_cache_key: Some("original".into()),
+        },
+    )
+    .unwrap();
+    message.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.into());
+    let view = "(context (kernel (context-pressure (level warning) (estimated-tokens 210000))))";
+    let (patched, logical) = bind_late_warning(&message, &entry, view).unwrap();
+    let text = segmented_model_text(&patched).unwrap();
+    assert_eq!(text.parts[0].text, before.text);
+    assert_eq!(text.parts[2].text, annotation.text);
+    assert_eq!(text.prompt_cache_key.as_deref(), Some("original"));
+    assert_eq!(text.parts[1].text.trim(), logical);
+    assert_eq!(logical.matches("(context-pressure ").count(), 1);
+    assert!(logical.contains("(level warning)") && logical.contains("(wake (cause user))"));
+    assert!(bind_late_warning(&message, &entry, &view.replace("warning", "critical")).is_none());
+    message.name = Some(crate::llm::MODEL_APPEND_DELTA_NAME.into());
+    assert!(bind_late_warning(&message, &entry, view).is_none());
+}
+
+#[test]
 fn receipt_delta_measurement_is_an_adoption_gate_not_only_accounting() {
     let pressure = ContextPressure {
         level: "notice".into(),
@@ -3683,6 +3727,78 @@ fn delta_mind_requires_an_exact_projection_and_contiguous_additive_receipts() {
             current_context_message: &current,
             context_message_prefix: "Context:",
         };
+        // A separate version can retire an observation which the reader
+        // never saw. The peer's reason, target and call are not model data.
+        let disjoint = BTreeSet::from(["added".to_owned()]);
+        // Use an unrelated target for this synthetic receipt. The visible
+        // Mind itself must stay identical to the seed.
+        let unchanged = view(2, old, "");
+        let foreign = BTreeSet::from(["hidden-output".to_owned()]);
+        let req_peer = SessionDeltaCacheRequest {
+            context_version: 2,
+            current_context_message: &unchanged,
+            root_turn_id: "reader",
+            retired_observation_ids: &foreign,
+            ..req
+        };
+        let retire = current_evaluation_forms(
+            &seed,
+            &unchanged,
+            "Context:",
+            Some(1),
+            Some((1, 2)),
+            Some((
+                &prompt_cache_transport_seed("l".into(), &seed, BTreeSet::new(), vec![]),
+                &req_peer,
+            )),
+        )
+        .unwrap()
+        .mind;
+        let mut retired_receipt = receipt(1, "retire", "private-reason");
+        let mut parsed: serde_json::Value =
+            serde_json::from_str(retired_receipt.payload["text"].as_str().unwrap()).unwrap();
+        parsed["changes"][0]["target"] = json!("hidden-output");
+        retired_receipt
+            .payload
+            .insert("text".into(), json!(parsed.to_string()));
+        let evidence_rows = evidence(&retired_receipt, 2);
+        assert!(retire.verify(&evidence_rows, observations).is_none());
+        let advanced = retire
+            .verify_shared(&evidence_rows, &[], &req_peer)
+            .unwrap();
+        assert_eq!(advanced.blocks.len(), 1);
+        assert!(advanced.calls.is_empty());
+        assert_eq!(
+            advanced.blocks[0].text,
+            "(context-delta (operation append-mind) (from-version 1) (to-version 2))"
+        );
+        assert!(retire
+            .verify_shared(&evidence_rows[1..], &[], &req_peer)
+            .is_none());
+        assert!(retire
+            .verify_shared(
+                &evidence_rows,
+                &[],
+                &SessionDeltaCacheRequest {
+                    retired_observation_ids: &disjoint,
+                    ..req_peer
+                }
+            )
+            .is_none());
+        let conflicting = [receipt_delta_test_observation("hidden-output", 1)];
+        assert!(retire
+            .verify_shared(
+                &evidence_rows,
+                &[],
+                &SessionDeltaCacheRequest {
+                    context_observations: &conflicting,
+                    ..req_peer
+                }
+            )
+            .is_none());
+        assert!(retire
+            .verify_shared(&evidence(&receipt(1, "revise", "x"), 2), &[], &req_peer)
+            .is_none());
         let shared = plan.verify_shared(&proof, local, &req).unwrap();
         assert_eq!(shared.calls.len(), 1);
         assert_eq!(shared.blocks[1].text, verified.blocks[1].text);
@@ -4517,6 +4633,16 @@ fn delta_state_always_targets_the_seed_and_keeps_whole_single_child_sections() {
         current(&step, &seed).is_none(),
         "removed seed field must rebase"
     );
+    let live = make(100, "a", "(thread-scheduler (threads (thread (id t))) (thread-groups) (queue)) (objectives (objective (id q))) (work-assignments (assignment (id w)))");
+    let settled = current(&live, &seed).unwrap();
+    for cleared in [
+        "(thread-scheduler (threads) (thread-groups) (queue))",
+        "(objectives)",
+        "(work-assignments)",
+    ] {
+        assert!(settled.text.contains(cleared));
+    }
+    assert!(!settled.text.contains("(id "));
     let busy = make(100, "a", "(concurrent-activations (activation (id peer)))");
     let cleared = current(&busy, &seed).unwrap();
     assert!(cleared.is_valid_cached_form());
@@ -5026,7 +5152,18 @@ fn delta_refresh_limits_background_continuations_and_first_peer_use() {
         check(true, false, std::slice::from_ref(&job), &[]),
         (false, false)
     );
+    // An identified peer's work is read-only in the replaceable tail.
+    // Neither legacy state nor work without an owner gets this exemption.
     job.root_turn_id = Some("other".into());
+    assert_eq!(
+        check(true, true, std::slice::from_ref(&job), &[]),
+        (true, true)
+    );
+    assert_eq!(
+        check(true, false, std::slice::from_ref(&job), &[]),
+        (false, false)
+    );
+    job.root_turn_id = Some(String::new());
     assert_eq!(
         check(true, true, std::slice::from_ref(&job), &[]),
         (false, false)
@@ -5895,6 +6032,51 @@ async fn delta_new_root_can_reuse_a_clean_seed_hidden_by_a_late_retired_peer() {
         },
         SessionDeltaCacheRequest {
             current_context_message: &changed,
+            ..req
+        },
+        SessionDeltaCacheRequest {
+            pressure_level: "critical",
+            ..req
+        },
+    ] {
+        assert!(matches!(
+            worker
+                .structured_delta_cache_transport_for_session(denied)
+                .await
+                .unwrap(),
+            DeltaLookup::Start(_)
+        ));
+    }
+    // Objective completion deliberately records a call without a Seed.
+    // It must neither evict an eligible branch nor hide a changed privilege.
+    let prepare = json!({"session_id":"s","root_turn_id":"closure",
+        "tool_calls":[{"function":{"name":"objective_update"}}]});
+    sqlx::query("INSERT INTO events(rowid,id,session_id,root_turn_id,type,topic,timestamp,actor,payload)
+        VALUES(31,'completion','s','closure','agent_call','chat/assistant_call','2026-01-01T00:00:00Z','test',?)")
+        .bind(prepare.to_string()).execute(store.pool()).await.unwrap();
+    let restored = worker
+        .structured_delta_cache_transport_for_session(SessionDeltaCacheRequest { ..req })
+        .await
+        .unwrap();
+    match restored {
+        DeltaLookup::Reuse(env, _) => assert_eq!(env.prompt_cache_seed_event_sequence, Some(20)),
+        DeltaLookup::Start(why) => panic!("pointerless completion blocked the reader: {why:?}"),
+    }
+    for denied in [
+        SessionDeltaCacheRequest {
+            session_contract_digest: "revoked",
+            ..req
+        },
+        SessionDeltaCacheRequest {
+            allow_cross_turn: false,
+            ..req
+        },
+        SessionDeltaCacheRequest {
+            retired_observation_ids: &all_retired,
+            ..req
+        },
+        SessionDeltaCacheRequest {
+            context_observations: &[],
             ..req
         },
         SessionDeltaCacheRequest {

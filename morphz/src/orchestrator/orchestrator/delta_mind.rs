@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(in crate::orchestrator::orchestrator) struct MindAdditions {
     versions: BTreeMap<u64, Rows>,
+    // A version without added rows is only a candidate. It requires proof
+    // from canonical transactions, never just matching visible text.
+    retirement_span: Option<(u64, u64)>,
     references: HashMap<String, usize>,
 }
 
@@ -90,7 +93,13 @@ fn without_reference_count(row: &SExpr) -> Option<(SExpr, usize)> {
 }
 
 impl MindAdditions {
-    pub(super) fn project(base: &SExpr, view: &SExpr, from: u64, to: u64) -> Option<Self> {
+    pub(super) fn project(
+        base: &SExpr,
+        view: &SExpr,
+        from: u64,
+        to: u64,
+        retired_count: usize,
+    ) -> Option<Self> {
         let distance = to.checked_sub(from)?;
         if distance == 0
             || field(named_form(base, "kernel")?, "version")? != from.to_string()
@@ -189,10 +198,13 @@ impl MindAdditions {
                 .relations
                 .push(row.clone());
         }
-        // The authorized rows bound work and allocation, never the numeric
-        // version gap. Every intermediate version needs both a row and proof.
-        if plan.versions.len() as u64 != distance {
-            return None;
+        // No allocation proportional to the numeric version gap.
+        let missing = distance.checked_sub(plan.versions.len() as u64)?;
+        if missing > 0 {
+            if missing > retired_count as u64 {
+                return None;
+            }
+            plan.retirement_span = Some((from, to));
         }
 
         // Compare every earlier field, including all source edges and
@@ -259,11 +271,12 @@ impl MindAdditions {
         &self,
         events: &[Event],
     ) -> bool {
-        events
-            .iter()
-            .filter(|e| e.event_type == TYPE_TOOL_OUTPUT && context_tx_output_succeeded(e))
-            .count()
-            < self.versions.len()
+        self.retirement_span.is_some()
+            || events
+                .iter()
+                .filter(|e| e.event_type == TYPE_TOOL_OUTPUT && context_tx_output_succeeded(e))
+                .count()
+                < self.versions.len()
     }
 
     /// A parallel writer is deliberately outside the active tool transcript.
@@ -279,7 +292,11 @@ impl MindAdditions {
         fn value<'a>(e: &'a Event, key: &str) -> Option<&'a str> {
             e.payload.get(key)?.as_str().filter(|s| !s.is_empty())
         }
-        let mut verified = self.verify(proof, req.context_observations)?;
+        let mut verified = self.verify_receipts(
+            proof,
+            req.context_observations,
+            Some(req.retired_observation_ids),
+        )?;
         let mut by_id = HashMap::new();
         for e in proof {
             if by_id.insert(e.id.as_str(), e).is_some() {
@@ -364,7 +381,9 @@ impl MindAdditions {
             }
             peer_count += 1;
         }
-        (peer_count > 0 && local_count == scoped.len() && verified.calls.len() == local_count)
+        ((peer_count > 0 || self.retirement_span.is_some())
+            && local_count == scoped.len()
+            && verified.calls.len() == local_count)
             .then_some(verified)
     }
 
@@ -373,14 +392,41 @@ impl MindAdditions {
         events: &[Event],
         observations: &[ContextObservation],
     ) -> Option<VerifiedMind> {
+        // A tool output alone must not attest to an invisible retirement.
+        if self.retirement_span.is_some() {
+            return None;
+        }
+        self.verify_receipts(events, observations, None)
+    }
+
+    fn verify_receipts(
+        &self,
+        events: &[Event],
+        observations: &[ContextObservation],
+        retired: Option<&BTreeSet<String>>,
+    ) -> Option<VerifiedMind> {
         let mut result = VerifiedMind::default();
-        if self.versions.is_empty() {
+        if self.versions.is_empty() && self.retirement_span.is_none() {
             return (!events.iter().any(|event| {
                 event.event_type == TYPE_TOOL_OUTPUT && context_tx_output_succeeded(event)
             }))
             .then_some(result);
         }
-        let mut versions = self.versions.iter();
+        let (mut cursor, end) = if let Some(span) = self.retirement_span {
+            span
+        } else {
+            (
+                self.versions.first_key_value()?.0.checked_sub(1)?,
+                *self.versions.last_key_value()?.0,
+            )
+        };
+        let empty = Rows::default();
+        let seen = self.retirement_span.map(|_| {
+            observations
+                .iter()
+                .map(|o| o.id.as_str())
+                .collect::<HashSet<_>>()
+        });
         let ids: HashMap<_, _> = observations
             .iter()
             .map(|o| (o.reference.as_str(), o.id.as_str()))
@@ -389,16 +435,36 @@ impl MindAdditions {
             .iter()
             .filter(|e| e.event_type == TYPE_TOOL_OUTPUT && context_tx_output_succeeded(e))
         {
-            let (&version, rows) = versions.next()?;
+            let version = cursor.checked_add(1)?;
             let receipt: ContextCommit =
                 serde_json::from_str(event.payload.get("text")?.as_str()?).ok()?;
-            if receipt.after_version != version
-                || receipt.before_version.checked_add(1)? != version
+            if version > end
+                || receipt.after_version != version
+                || receipt.before_version != cursor
                 || receipt.transaction_id.is_empty()
-                || !rows.matches(&receipt, &ids)
             {
                 return None;
             }
+            let rows = match self.versions.get(&version) {
+                Some(rows) if rows.matches(&receipt, &ids) => rows,
+                // Only observation retirement may be projected as a version
+                // advance with no added rows. The caller independently checks
+                // the Seed, prior deltas, paired outputs and visible sources.
+                None if !receipt.changes.is_empty()
+                    && retired.zip(seen.as_ref()).is_some_and(|(set, visible)| {
+                        receipt.changes.iter().all(|c| {
+                            c.operation == "retire"
+                                && !c.target.is_empty()
+                                && set.contains(&c.target)
+                                && !visible.contains(c.target.as_str())
+                        })
+                    }) =>
+                {
+                    &empty
+                }
+                _ => return None,
+            };
+            cursor = version;
             let key = (
                 event.payload.get("attempt_id")?.as_str()?.to_owned(),
                 event.payload.get("tool_call_id")?.as_str()?.to_owned(),
@@ -431,7 +497,7 @@ impl MindAdditions {
                 text: delta_list("context-delta", fields).to_string(),
             });
         }
-        versions.next().is_none().then_some(result)
+        (cursor == end).then_some(result)
     }
 }
 
