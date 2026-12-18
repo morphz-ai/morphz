@@ -8,6 +8,7 @@ import type {
 import type { ObjectsStore } from "../../objects/src/store.js";
 import type { ManagedArtifactStore } from "../../managed-artifact-store/src/store.js";
 import {
+  ReaderStorageError,
   ReaderStore,
   readerBookEventId,
   type ReaderAuthorityVerifier,
@@ -964,7 +965,12 @@ export class ReaderService {
     } = {},
   ) {
     const source = await this.trySource(actor, contentId, revision);
-    if (!source) return { marks: [], hasMore: false, nextCursor: null };
+    if (!source) {
+      // A revision without a reading source cannot have issued a cursor.
+      if (filters.after !== undefined)
+        throw new ReaderStorageError("invalid", "标注游标与当前原件或读取范围不符。");
+      return { marks: [], hasMore: false, nextCursor: null };
+    }
     return this.reader.listMarks({
       ...source,
       deleted,
