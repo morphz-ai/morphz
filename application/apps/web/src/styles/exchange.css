@@ -364,7 +364,7 @@
   }
 
   .primary-panel:not([data-dialogue-canvas]):not([data-interaction="history"])
-    .library-results {
+    :is(.library-results, .collection-results) {
     padding-bottom: calc(20px + max(56px, var(--exchange-overlay-height, 0px)));
   }
 

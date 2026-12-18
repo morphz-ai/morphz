@@ -1,4 +1,5 @@
 import { CollectionSearch } from "./CollectionSearch.js";
+import { CollectionCreateButton } from "./components/CollectionCreateButton.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { scopedStorage } from "./client.js";
 import {
@@ -156,17 +157,7 @@ export function ProjectDirectory({
                 )}
               />
             </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="secondary-action"
-              onClick={onCreate}
-              aria-label="创建项目"
-              title="创建项目"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span className="toolbar-action-label">新建</span>
-            </Button>
+            <CollectionCreateButton label="创建项目" onClick={onCreate} />
           </div>,
           toolbarTarget,
         )}
