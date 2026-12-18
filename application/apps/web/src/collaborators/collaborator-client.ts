@@ -98,13 +98,36 @@ export async function revokeApiToken(tokenId: string): Promise<ApiTokenView> {
 }
 
 export async function listCollaboratorInvocations(
-  collaboratorId: string,
-  limit = 20,
-  signal?: AbortSignal,
+  collaboratorIdOrQuery:
+    | string
+    | { collaboratorId?: string; conversationId?: string; limit?: number },
+  limitOrSignal?: number | AbortSignal,
+  maybeSignal?: AbortSignal,
 ): Promise<CollaboratorInvocationView[]> {
+  const payload =
+    typeof collaboratorIdOrQuery === "string"
+      ? {
+          collaboratorId: collaboratorIdOrQuery,
+          limit: typeof limitOrSignal === "number" ? limitOrSignal : 20,
+        }
+      : {
+          ...(collaboratorIdOrQuery.collaboratorId
+            ? { collaboratorId: collaboratorIdOrQuery.collaboratorId }
+            : {}),
+          ...(collaboratorIdOrQuery.conversationId
+            ? { conversationId: collaboratorIdOrQuery.conversationId }
+            : {}),
+          limit: collaboratorIdOrQuery.limit ?? 20,
+        };
+  const signal =
+    typeof collaboratorIdOrQuery === "string"
+      ? maybeSignal
+      : limitOrSignal instanceof AbortSignal
+        ? limitOrSignal
+        : maybeSignal;
   const raw = await applicationCall(
     "collaborators.invocations.list",
-    { collaboratorId, limit },
+    payload,
     { signal },
   );
   return z.array(collaboratorInvocationViewSchema).parse(raw);

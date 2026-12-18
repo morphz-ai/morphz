@@ -4,6 +4,7 @@ import type { CodeCheckpointStore } from "./code-checkpoint-store.js";
 import { SHADOW_REF_PREFIX, type WorkspaceCodeService } from "./workspace-code-service.js";
 import type { CodeConflictingThread } from "../../cognitive-app-sdk/src/in-process.js";
 import type { CollaboratorGrant } from "../../platform/src/store.js";
+import { COLLABORATOR_ROOM_CONTEXT_MARKER } from "./collaborator-room-context.js";
 import {
   DirectoryLeases,
   directoryLeaseSchema,
@@ -14540,6 +14541,7 @@ export class RuntimeBridge {
     newConversation?: { title: string },
     rawInitialEvaluation?: SessionEvaluationDefaults,
     rawTaskDirectoryProofs?: string[],
+    resolveRuntimeBodyContext?: () => Promise<string | null>,
   ) {
     const taskDirectoryProofs =
       taskDirectoryProofsSchema.optional().parse(rawTaskDirectoryProofs);
@@ -14835,20 +14837,64 @@ export class RuntimeBridge {
           .safeParse(previous.request)
           .data?.message?.format?.version
       : undefined;
-    const runtimeInput = collabGrant
-      ? (() => {
-          const roleLabel =
-            collabGrant.kind === "agent" ? "外部协作 Agent" : "外部协作者";
-          const roleSuffix = collabGrant.role ? ` · ${collabGrant.role}` : "";
-          const speakerHeader = `[Host 已验证发言身份：${collabGrant.name} (${roleLabel}${roleSuffix}, actant=${collabGrant.actantId})]`;
-          return {
+    let runtimeInput: RecordedInput = input;
+    if (collabGrant) {
+      const roleLabel =
+        collabGrant.kind === "agent" ? "外部协作 Agent" : "外部协作者";
+      const roleSuffix = collabGrant.role ? ` · ${collabGrant.role}` : "";
+      const speakerHeader = `[Host 已验证发言身份：${collabGrant.name} (${roleLabel}${roleSuffix}, actant=${collabGrant.actantId})]`;
+      runtimeInput = {
+        ...input,
+        body: input.body.trim()
+          ? `${speakerHeader}\n\n${input.body}`
+          : speakerHeader,
+      };
+    } else if (resolveRuntimeBodyContext) {
+      if (previous) {
+        const previousText = z
+          .object({
+            message: z
+              .object({
+                content: z
+                  .object({
+                    value: z.object({ text: z.string().optional() }).optional(),
+                  })
+                  .optional(),
+              })
+              .optional(),
+          })
+          .safeParse(previous.request).data?.message?.content?.value?.text;
+        const markerIndex = previousText
+          ? previousText.indexOf(COLLABORATOR_ROOM_CONTEXT_MARKER)
+          : -1;
+        const expectedTail = `\n\n${input.body}`;
+        if (
+          previousText &&
+          markerIndex >= 0 &&
+          previous.platformSource?.body === input.body &&
+          previousText.endsWith(expectedTail)
+        ) {
+          const prefix = previousText.slice(
+            markerIndex,
+            previousText.length - expectedTail.length,
+          );
+          if (prefix) {
+            runtimeInput = {
+              ...input,
+              body: `${prefix}\n\n${input.body}`,
+            };
+          }
+        }
+      } else {
+        const roomContext = await resolveRuntimeBodyContext().catch(() => null);
+        if (roomContext) {
+          runtimeInput = {
             ...input,
-            body: input.body.trim()
-              ? `${speakerHeader}\n\n${input.body}`
-              : speakerHeader,
+            body: `${roomContext}\n\n${input.body}`,
           };
-        })()
-      : input;
+        }
+      }
+    }
     const prepared = workInputRequest(runtimeInput, model, undefined, undefined, {
       // Unknown during startup. Probe only a bound work input, never
       // ordinary typing, a directed continuation or an admitted retry.

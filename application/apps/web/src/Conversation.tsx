@@ -92,6 +92,7 @@ import {
   Link2,
   Search,
   SquarePen,
+  Forward,
   Image as ImageIcon,
   Bot,
   UserRound,
@@ -209,16 +210,29 @@ export function Conversation({
   observationPartnerName,
   observationPartnerKind,
   observationAgentName,
+  showAgentSpeaker = false,
   unwindowedInputs = false,
+  extraItems,
   afterMessages,
+  onForwardReply,
+  forwardReplyLabel,
 }: {
   dialogueCanvas?: boolean;
   observationMode?: boolean;
   observationPartnerName?: string;
   observationPartnerKind?: "agent" | "human";
   observationAgentName?: string;
+  showAgentSpeaker?: boolean;
   unwindowedInputs?: boolean;
+  extraItems?: Array<{
+    id: string;
+    createdAt: string;
+    versionKey?: string;
+    render: () => ReactNode;
+  }>;
   afterMessages?: ReactNode;
+  onForwardReply?: (replyText: string) => void;
+  forwardReplyLabel?: string;
   onPickStarterPrompt?: (prompt: string) => void;
   channelDeliveries?: ReadonlyMap<string, ChannelDeliveryView>;
   onRetryChannelDelivery?: (deliveryId: string) => void | Promise<void>;
@@ -624,6 +638,7 @@ export function Conversation({
       ...items.map((item) => ({
         ...item,
         scriptOutput: null as ScriptOutput | null,
+        extraItem: null as NonNullable<typeof extraItems>[number] | null,
       })),
       ...scriptOutputs.map((o) => ({
         id: scriptOutputKey(o),
@@ -631,6 +646,15 @@ export function Conversation({
         input: null,
         reply: null,
         scriptOutput: o,
+        extraItem: null as NonNullable<typeof extraItems>[number] | null,
+      })),
+      ...(extraItems ?? []).map((extraItem) => ({
+        id: extraItem.id,
+        createdAt: extraItem.createdAt,
+        input: null,
+        reply: null,
+        scriptOutput: null as ScriptOutput | null,
+        extraItem,
       })),
     ]),
     resultGroups,
@@ -747,7 +771,11 @@ export function Conversation({
           ":" +
           (item.reply?.tool?.status ?? "") +
           ":" +
-          item.reply?.streaming,
+          item.reply?.streaming +
+          ":" +
+          ("extraItem" in item && item.extraItem?.versionKey
+            ? item.extraItem.versionKey
+            : ""),
       )
       .join("|") +
     JSON.stringify([[...waitingResponses], [...continuingResponses]]);
@@ -881,9 +909,11 @@ export function Conversation({
         >
           {timeline.map(
             (
-              { input: item, reply, references, scriptOutput, id, createdAt },
+              entry,
               index,
             ) => {
+              const { input: item, reply, references, scriptOutput, id, createdAt } = entry;
+              const extraItem = "extraItem" in entry ? entry.extraItem : null;
               const date = conversationDate(createdAt);
               const previous = timeline[index - 1];
               const dateDivider = date &&
@@ -912,6 +942,14 @@ export function Conversation({
                 !!previous &&
                 !dateDivider &&
                 (!inputId || inputId !== previousInputId);
+              if (extraItem) {
+                return (
+                  <Fragment key={id}>
+                    {dateDivider}
+                    {extraItem.render()}
+                  </Fragment>
+                );
+              }
               if (scriptOutput) {
                 const catalogEntry = client.contentCatalog.find(
                   (entry) =>
@@ -1607,11 +1645,12 @@ export function Conversation({
                       );
                     })() : (
                       <>
-                        {observationMode &&
+                        {(observationMode || showAgentSpeaker) &&
                           reply?.kind === "reply" &&
                           (!previous ||
                             Boolean(previous.input) ||
                             previous.reply?.kind !== "reply" ||
+                            ("extraItem" in previous && Boolean(previous.extraItem)) ||
                             startsTurn) && (
                             <div
                               className="observation-speaker is-agent"
@@ -1718,6 +1757,26 @@ export function Conversation({
                         }
                       >
                         {reply?.interrupted && <span>已打断</span>}
+                        {!item &&
+                          reply &&
+                          reply.kind === "reply" &&
+                          !reply.streaming &&
+                          reply.text.trim() &&
+                          onForwardReply && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              className="message-forward"
+                              aria-label={forwardReplyLabel || "转发"}
+                              onClick={() =>
+                                onForwardReply(stripAppInlineBlocks(reply.text))
+                              }
+                            >
+                              <Forward size={13} aria-hidden="true" />
+                              <span>{forwardReplyLabel || "转发"}</span>
+                            </Button>
+                          )}
                         <MessageActions
                           createdAt={createdAt}
                           client={client}

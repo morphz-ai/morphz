@@ -2821,6 +2821,7 @@ export function CollaboratorsWorkspace({
           key={selected.id}
           client={client}
           collaborator={selected}
+          collaborators={collaborators}
           agentName={agentName}
           active={active && effectiveTab === "chat"}
           onOpen={onOpenTask}

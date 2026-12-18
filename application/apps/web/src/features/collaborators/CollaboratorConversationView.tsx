@@ -21,8 +21,9 @@ import type {
   CollaboratorInvocationView,
   CollaboratorView,
 } from "../../../../../packages/core/src/collaborators.js";
+import { collaboratorsApplication } from "../../../../../packages/core/src/applications.js";
 import type { ConversationRuntime } from "../../../../../packages/core/src/conversation.js";
-import type { Workspace } from "../../../../../packages/core/src/model.js";
+import { morphzAgentAccess, type Workspace } from "../../../../../packages/core/src/model.js";
 import type { WorkspaceClient } from "../../client.js";
 import {
   cancelCollaboratorInvocation,
@@ -34,7 +35,18 @@ import {
   type CollaboratorWorkspaceDirOption,
 } from "../../collaborators/collaborator-client.js";
 import { buildAntigravityBridgeEnablePrompt } from "../../collaborators/collaborator-helpers.js";
+import {
+  buildExternalPrompt,
+  buildMentionCandidates,
+  collaboratorDriverLabel,
+  detectActiveMentionQuery,
+  filterMentionCandidates,
+  insertMention,
+  parseMentionRouting,
+  type MentionCandidate,
+} from "../../collaborators/collaborator-mentions.js";
 import { copyText } from "../../clipboard-text.js";
+import { BrandMark } from "../../BrandMark.js";
 import { ComposerOptions, type ComposerOption } from "../../ComposerOptions.js";
 import { mergePlatformHistories } from "../../data/conversation-history.js";
 import type { PlatformHistory } from "../../platform-client.js";
@@ -49,6 +61,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  PopoverSurface,
   Textarea,
 } from "../../components/ui/index.js";
 
@@ -67,9 +80,27 @@ function historiesOverlap(left: PlatformHistory, right: PlatformHistory): boolea
   );
 }
 
+function formatInvocationTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function isCollaboratorCallable(collab: CollaboratorView): boolean {
+  return Boolean(
+    collab.status === "active" &&
+      collab.outboundEnabled &&
+      collab.outboundDriver,
+  );
+}
+
 export function CollaboratorConversationView({
   client,
   collaborator,
+  collaborators,
   agentName = "Morphz",
   active,
   onOpen,
@@ -78,6 +109,7 @@ export function CollaboratorConversationView({
 }: {
   client: WorkspaceClient;
   collaborator: CollaboratorView;
+  collaborators?: readonly CollaboratorView[];
   agentName?: string;
   active: boolean;
   onOpen?: (id: string) => void;
@@ -103,9 +135,9 @@ export function CollaboratorConversationView({
   const [loadError, setLoadError] = useState("");
   const [manualRefreshRev, setManualRefreshRev] = useState(0);
   const [invocationsState, setInvocationsState] = useState<{
-    collaboratorId: string;
+    conversationId: string;
     items: CollaboratorInvocationView[];
-  }>({ collaboratorId: collaborator.id, items: [] });
+  }>({ conversationId: collaborator.conversationId, items: [] });
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [bridgeStatus, setBridgeStatus] =
     useState<CollaboratorBridgeStatus | null>(null);
@@ -128,8 +160,14 @@ export function CollaboratorConversationView({
     "inherit" | CollaboratorInvocationPermissionMode
   >("inherit");
   const [promptDraft, setPromptDraft] = useState("");
+  const [caretPos, setCaretPos] = useState(0);
+  const [dismissedMentionStart, setDismissedMentionStart] = useState<number | null>(
+    null,
+  );
+  const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
   const positionsRef = useRef<Map<string, ExchangePosition>>(new Map());
   const headAbortRef = useRef<AbortController | null>(null);
@@ -157,9 +195,9 @@ export function CollaboratorConversationView({
         : { conversationId: collaborator.conversationId, data: null },
     );
     setInvocationsState((prev) =>
-      prev.collaboratorId === collaborator.id
+      prev.conversationId === collaborator.conversationId
         ? prev
-        : { collaboratorId: collaborator.id, items: [] },
+        : { conversationId: collaborator.conversationId, items: [] },
     );
     setExternalSessionsState((prev) =>
       prev.collaboratorId === collaborator.id
@@ -173,24 +211,32 @@ export function CollaboratorConversationView({
     setSelectedCwd(collaborator.outboundDefaultCwd ?? "");
     setPermissionMode("inherit");
     setSubmitError("");
+    setDismissedMentionStart(null);
+    setMentionActiveIndex(0);
   }, [collaborator.conversationId, collaborator.id, collaborator.outboundDefaultCwd]);
 
-  const canDirectInvoke = Boolean(
-    collaborator.status === "active" &&
-      collaborator.outboundEnabled &&
-      collaborator.outboundDriver,
+  const canDirectInvoke = isCollaboratorCallable(collaborator);
+  const anyCallableCollaborator = useMemo(
+    () =>
+      canDirectInvoke ||
+      (collaborators ?? []).some((item) => isCollaboratorCallable(item)),
+    [canDirectInvoke, collaborators],
   );
 
   useEffect(() => {
-    if (!active || !client.online || !canDirectInvoke) return;
+    if (!active || !client.online || !anyCallableCollaborator) return;
     const controller = new AbortController();
-    void getCollaboratorBridgeStatus(collaborator.id, controller.signal)
-      .then((status) => {
-        if (!controller.signal.aborted) setBridgeStatus(status);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setBridgeStatus(null);
-      });
+    if (canDirectInvoke) {
+      void getCollaboratorBridgeStatus(collaborator.id, controller.signal)
+        .then((status) => {
+          if (!controller.signal.aborted) setBridgeStatus(status);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setBridgeStatus(null);
+        });
+    } else {
+      setBridgeStatus(null);
+    }
     void listCollaboratorWorkspaceDirs(controller.signal)
       .then((dirs) => {
         if (controller.signal.aborted) return;
@@ -202,6 +248,7 @@ export function CollaboratorConversationView({
     return () => controller.abort();
   }, [
     active,
+    anyCallableCollaborator,
     client.online,
     canDirectInvoke,
     collaborator.id,
@@ -259,7 +306,9 @@ export function CollaboratorConversationView({
       seen.add(collaborator.outboundDefaultCwd);
       options.push({
         path: collaborator.outboundDefaultCwd,
-        label: collaborator.outboundDefaultCwd.split(/[\\/]+/).filter(Boolean).at(-1) ?? collaborator.outboundDefaultCwd,
+        label:
+          collaborator.outboundDefaultCwd.split(/[\\/]+/).filter(Boolean).at(-1) ??
+          collaborator.outboundDefaultCwd,
       });
     }
     for (const dir of workspaceDirs) {
@@ -280,11 +329,13 @@ export function CollaboratorConversationView({
   }, [directoryOptions]);
 
   const currentInvocations = useMemo(() => {
-    if (invocationsState.collaboratorId !== collaborator.id) return [];
-    return [...invocationsState.items].sort((a, b) =>
-      a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+    if (invocationsState.conversationId !== collaborator.conversationId) {
+      return [];
+    }
+    return [...invocationsState.items].sort(
+      (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
     );
-  }, [invocationsState, collaborator.id]);
+  }, [invocationsState, collaborator.conversationId]);
 
   const externalSessions = useMemo(() => {
     const base =
@@ -295,7 +346,8 @@ export function CollaboratorConversationView({
     const extras: CollaboratorExternalSession[] = [];
     for (let i = currentInvocations.length - 1; i >= 0; i -= 1) {
       const inv = currentInvocations[i];
-      const sid = inv?.externalSessionId;
+      if (!inv || inv.collaboratorId !== collaborator.id) continue;
+      const sid = inv.externalSessionId;
       if (!sid || seen.has(sid)) continue;
       seen.add(sid);
       const firstLine = inv.prompt
@@ -316,7 +368,9 @@ export function CollaboratorConversationView({
   useEffect(() => {
     const pendingInvId = pendingAutoAttachInvocationRef.current;
     if (pendingInvId) {
-      const pending = currentInvocations.find((item) => item.id === pendingInvId);
+      const pending = currentInvocations.find(
+        (item) => item.id === pendingInvId && item.collaboratorId === collaborator.id,
+      );
       if (pending?.externalSessionId) {
         pendingAutoAttachInvocationRef.current = null;
         sessionTouchedRef.current = true;
@@ -327,7 +381,7 @@ export function CollaboratorConversationView({
     if (!sessionTouchedRef.current && externalSessions.length > 0) {
       setSelectedSessionId(externalSessions[0]!.id);
     }
-  }, [currentInvocations, externalSessions]);
+  }, [collaborator.id, currentInvocations, externalSessions]);
 
   const permissionOptions = useMemo(() => {
     const items: Array<{
@@ -352,20 +406,23 @@ export function CollaboratorConversationView({
   );
 
   const loadInvocations = useCallback(() => {
-    if (!active || !client.online) return;
+    if (!active || !client.online || !collaborator.conversationId) return;
     invocationsAbortRef.current?.abort();
     const controller = new AbortController();
     invocationsAbortRef.current = controller;
-    const targetId = collaborator.id;
-    void listCollaboratorInvocations(targetId, 20, controller.signal)
+    const targetConversationId = collaborator.conversationId;
+    void listCollaboratorInvocations(
+      { conversationId: targetConversationId, limit: 30 },
+      controller.signal,
+    )
       .then((items) => {
         if (controller.signal.aborted) return;
-        setInvocationsState({ collaboratorId: targetId, items });
+        setInvocationsState({ conversationId: targetConversationId, items });
       })
       .catch(() => {
         // Non-blocking: inbound dialogue still remains readable.
       });
-  }, [active, client.online, collaborator.id]);
+  }, [active, client.online, collaborator.conversationId]);
 
   useEffect(() => {
     if (!active || !client.online) return;
@@ -518,26 +575,32 @@ export function CollaboratorConversationView({
     streamEnabled,
   );
 
+  const collaboratorsById = useMemo(() => {
+    const map = new Map<string, CollaboratorView>();
+    for (const item of collaborators ?? []) {
+      map.set(item.id, item);
+    }
+    map.set(collaborator.id, collaborator);
+    return map;
+  }, [collaborator, collaborators]);
+
   const scopedWorkspace = useMemo<Workspace | null>(() => {
     const workspace = client.boot?.workspace;
     if (!workspace) return null;
     const existingActants = workspace.actants ?? [];
-    const hasCollaboratorActant = existingActants.some(
-      (a) => a.id === collaborator.actantId,
-    );
-    const actants = hasCollaboratorActant
-      ? existingActants
-      : [
-          ...existingActants,
-          {
-            id: collaborator.actantId,
-            kind: (collaborator.kind === "agent" ? "agent" : "human") as
-              | "agent"
-              | "human",
-            name: collaborator.name,
-            principalId: collaborator.principalId,
-          },
-        ];
+    const knownActantIds = new Set(existingActants.map((a) => a.id));
+    const extraActants = [...collaboratorsById.values()]
+      .filter((item) => !knownActantIds.has(item.actantId))
+      .map((item) => ({
+        id: item.actantId,
+        kind: (item.kind === "agent" ? "agent" : "human") as "agent" | "human",
+        name: item.name,
+        principalId: item.principalId,
+      }));
+    const actants =
+      extraActants.length > 0
+        ? [...existingActants, ...extraActants]
+        : existingActants;
     return {
       ...workspace,
       actants,
@@ -550,14 +613,7 @@ export function CollaboratorConversationView({
         status: "recorded" as const,
       })),
     };
-  }, [
-    client.boot?.workspace,
-    collaborator.actantId,
-    collaborator.kind,
-    collaborator.name,
-    collaborator.principalId,
-    currentHistory,
-  ]);
+  }, [client.boot?.workspace, collaboratorsById, currentHistory]);
 
   const scopedRuntime = useMemo<ConversationRuntime | null>(() => {
     if (!client.boot) return null;
@@ -599,29 +655,67 @@ export function CollaboratorConversationView({
   const resolvedAgentName = agentName.trim() || "Morphz";
   const PartnerIcon = collaborator.kind === "agent" ? Bot : UserRound;
 
-  const permissionLabel = (mode: CollaboratorInvocationView["permissionMode"]) =>
+  const mentionCandidates = useMemo(
+    () =>
+      buildMentionCandidates({
+        agentName: resolvedAgentName,
+        currentCollaborator: collaborator,
+        collaborators,
+      }),
+    [collaborator, collaborators, resolvedAgentName],
+  );
+
+  const defaultMentionCandidate = useMemo(
+    () =>
+      mentionCandidates.find(
+        (candidate) =>
+          candidate.kind === "collaborator" && candidate.id === collaborator.id,
+      ) ?? null,
+    [collaborator.id, mentionCandidates],
+  );
+
+  const activeMention = useMemo(
+    () => detectActiveMentionQuery(promptDraft, caretPos, mentionCandidates),
+    [caretPos, mentionCandidates, promptDraft],
+  );
+
+  const mentionFiltered = useMemo(() => {
+    if (!activeMention || dismissedMentionStart === activeMention.start) {
+      return [];
+    }
+    return filterMentionCandidates(mentionCandidates, activeMention.query);
+  }, [activeMention, dismissedMentionStart, mentionCandidates]);
+
+  const mentionMenuOpen = Boolean(
+    activeMention &&
+      dismissedMentionStart !== activeMention.start &&
+      mentionFiltered.length > 0,
+  );
+  const boundedMentionIndex = Math.min(
+    mentionActiveIndex,
+    Math.max(0, mentionFiltered.length - 1),
+  );
+
+  const routingPreview = useMemo(
+    () =>
+      parseMentionRouting(
+        promptDraft,
+        mentionCandidates,
+        defaultMentionCandidate,
+      ),
+    [defaultMentionCandidate, mentionCandidates, promptDraft],
+  );
+
+  const composerVisible =
+    canDirectInvoke ||
+    (collaborator.status === "active" && Boolean(dialogueSpaceId));
+
+  const permissionLabel = (mode: CollaboratorInvocationPermissionMode) =>
     mode === "readonly"
       ? "只读分析"
       : mode === "full-access"
         ? "完全访问"
         : "工作区读写";
-
-  const driverLabel = (driver: CollaboratorInvocationView["driver"]) => {
-    switch (driver) {
-      case "codex":
-        return "Codex";
-      case "claude-code":
-        return "Claude Code";
-      case "agy":
-        return "Antigravity";
-      case "gemini-cli":
-        return "Gemini CLI";
-      case "cursor-cli":
-        return "Cursor CLI";
-      default:
-        return driver;
-    }
-  };
 
   const formatCwdLeaf = (cwd: string) => {
     const parts = cwd.split(/[\\/]+/).filter(Boolean);
@@ -665,52 +759,216 @@ export function CollaboratorConversationView({
           : "未检测到命令行"
     : "正在检查连接";
 
+  const resolveCollaboratorCwd = useCallback(
+    (targetId: string) => {
+      if (targetId === collaborator.id) {
+        return selectedCwd || collaborator.outboundDefaultCwd || "";
+      }
+      const target = collaboratorsById.get(targetId);
+      return target?.outboundDefaultCwd || selectedCwd || directoryOptions[0]?.path || "";
+    },
+    [
+      collaborator.id,
+      collaborator.outboundDefaultCwd,
+      collaboratorsById,
+      directoryOptions,
+      selectedCwd,
+    ],
+  );
+
+  const externalTargets = useMemo(
+    () =>
+      routingPreview.targets.filter(
+        (target): target is Extract<MentionCandidate, { kind: "collaborator" }> =>
+          target.kind === "collaborator",
+      ),
+    [routingPreview.targets],
+  );
+
+  const allExternalTargetsHaveCwd = useMemo(
+    () => externalTargets.every((target) => Boolean(resolveCollaboratorCwd(target.id))),
+    [externalTargets, resolveCollaboratorCwd],
+  );
+
   const handleSessionMenuOpenChange = useCallback((isOpen: boolean) => {
     if (isOpen) setSessionsRefreshRev((n) => n + 1);
   }, []);
 
-  const handleSendDirectPrompt = useCallback(async () => {
+  const handleSelectMention = useCallback(
+    (candidate: MentionCandidate) => {
+      if (!activeMention) return;
+      const { nextText, nextCaret } = insertMention(
+        promptDraft,
+        activeMention,
+        candidate.name,
+      );
+      setPromptDraft(nextText);
+      setCaretPos(nextCaret);
+      setDismissedMentionStart(null);
+      setMentionActiveIndex(0);
+      if (submitError) setSubmitError("");
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(nextCaret, nextCaret);
+      });
+    },
+    [activeMention, promptDraft, submitError],
+  );
+
+  const handleForwardMorphzReply = useCallback(
+    (replyText: string) => {
+      const cleaned = replyText.trim();
+      if (!cleaned) return;
+      const block = `参考 ${resolvedAgentName} 的意见：\n${cleaned}`;
+      setPromptDraft((prev) => {
+        const next = prev.trim()
+          ? `${prev.trimEnd()}\n\n${block}\n\n`
+          : `${block}\n\n`;
+        requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          el.focus();
+          el.setSelectionRange(next.length, next.length);
+          setCaretPos(next.length);
+        });
+        return next;
+      });
+      setSubmitError("");
+      setDismissedMentionStart(null);
+      onNotice?.("已填入输入框，确认后即可发送");
+    },
+    [onNotice, resolvedAgentName],
+  );
+
+  const handleSendPrompt = useCallback(async () => {
     const trimmed = promptDraft.trim();
-    if (!trimmed || submitting || !client.online || !canDirectInvoke) return;
-    if (!selectedCwd) {
-      setSubmitError("请先在左下角选择工作目录。");
+    if (!trimmed || submitting || !client.online) return;
+
+    const { targets } = parseMentionRouting(
+      trimmed,
+      mentionCandidates,
+      defaultMentionCandidate,
+    );
+    if (targets.length === 0) {
+      setSubmitError(
+        `当前暂无法直接发消息，可输入 @${resolvedAgentName} 在此对话协作，或前往设置开启主动调用。`,
+      );
       return;
     }
+
+    const wantsMorphz = targets.some((target) => target.kind === "morphz");
+    if (wantsMorphz && (!dialogueSpaceId || !client.boot?.runtime.configured)) {
+      setSubmitError("尚未连接本机智能体运行服务，暂无法 @Morphz。");
+      return;
+    }
+
+    const missingCwdTarget = targets.find(
+      (target) =>
+        target.kind === "collaborator" && !resolveCollaboratorCwd(target.id),
+    );
+    if (missingCwdTarget) {
+      setSubmitError(
+        missingCwdTarget.id === collaborator.id
+          ? "请先在左下角选择工作目录。"
+          : `请先在右下角或伙伴设置中为 ${missingCwdTarget.name} 配置工作目录。`,
+      );
+      return;
+    }
+
     setSubmitting(true);
     setSubmitError("");
+
+    const externalPrompt = buildExternalPrompt(trimmed, mentionCandidates);
+
     try {
-      const created = await invokeCollaborator({
-        collaboratorId: collaborator.id,
-        prompt: trimmed,
-        workingDirectory: selectedCwd,
-        permissionMode,
-        ...(selectedSessionId ? { resumeSessionId: selectedSessionId } : {}),
+      const results = await Promise.allSettled(
+        targets.map(async (target) => {
+          if (target.kind === "morphz") {
+            await client.execute(
+              {
+                type: "record-input",
+                projectId: dialogueSpaceId!,
+                conversationId: collaborator.conversationId,
+                artifactId: null,
+                artifactRevision: null,
+                selection: "",
+                body: trimmed,
+                application: {
+                  id: collaboratorsApplication.id,
+                  version: collaboratorsApplication.version,
+                  collaboratorId: collaborator.id,
+                },
+                targetActantId: morphzAgentAccess.actantId,
+              },
+              true,
+              undefined,
+              crypto.randomUUID(),
+            );
+            setManualRefreshRev((n) => n + 1);
+            return { kind: "morphz" as const, target };
+          }
+
+          const targetCwd = resolveCollaboratorCwd(target.id);
+          const isCurrentPartner = target.id === collaborator.id;
+          const created = await invokeCollaborator({
+            collaboratorId: target.id,
+            conversationId: collaborator.conversationId,
+            prompt: externalPrompt,
+            workingDirectory: targetCwd,
+            permissionMode: isCurrentPartner ? permissionMode : "inherit",
+            ...(isCurrentPartner && selectedSessionId
+              ? { resumeSessionId: selectedSessionId }
+              : {}),
+          });
+          if (isCurrentPartner && !selectedSessionId) {
+            pendingAutoAttachInvocationRef.current = created.id;
+          }
+          setInvocationsState((prev) => ({
+            conversationId: collaborator.conversationId,
+            items:
+              prev.conversationId === collaborator.conversationId
+                ? [...prev.items, created]
+                : [created],
+          }));
+          return { kind: "collaborator" as const, target };
+        }),
+      );
+
+      const failures: string[] = [];
+      results.forEach((result, index) => {
+        if (result.status === "rejected") {
+          const targetName = targets[index]?.name ?? "目标对象";
+          const reason =
+            result.reason instanceof Error && result.reason.message
+              ? result.reason.message
+              : "发送失败";
+          failures.push(`${targetName}：${reason}`);
+        }
       });
-      if (!selectedSessionId) {
-        pendingAutoAttachInvocationRef.current = created.id;
+
+      if (failures.length === 0) {
+        setPromptDraft("");
+        setCaretPos(0);
+        setDismissedMentionStart(null);
+      } else {
+        setSubmitError(failures.join("；"));
       }
-      setPromptDraft("");
-      setInvocationsState((prev) => ({
-        collaboratorId: collaborator.id,
-        items:
-          prev.collaboratorId === collaborator.id
-            ? [...prev.items, created]
-            : [created],
-      }));
-    } catch (err) {
-      const message =
-        err instanceof Error && err.message ? err.message : "发送消息失败。";
-      setSubmitError(message);
     } finally {
       setSubmitting(false);
     }
   }, [
-    canDirectInvoke,
-    client.online,
+    client,
+    collaborator.conversationId,
     collaborator.id,
+    defaultMentionCandidate,
+    dialogueSpaceId,
+    mentionCandidates,
     permissionMode,
     promptDraft,
-    selectedCwd,
+    resolveCollaboratorCwd,
+    resolvedAgentName,
     selectedSessionId,
     submitting,
   ]);
@@ -821,43 +1079,52 @@ export function CollaboratorConversationView({
     permissionOptions,
   ]);
 
-  const outboundMessages =
-    currentInvocations.length > 0 && scopedWorkspace ? (
-      <div className="collab-invocations-feed" aria-label="主动调用记录">
-        {currentInvocations.map((inv) => (
-          <div key={inv.id} className="collab-invocation-pair">
+  const invocationTimelineItems = useMemo(() => {
+    if (!scopedWorkspace) return [];
+    return currentInvocations.map((inv) => {
+      const targetCollab = collaboratorsById.get(inv.collaboratorId) ?? collaborator;
+      const TargetIcon = targetCollab.kind === "agent" ? Bot : UserRound;
+      const driverName = collaboratorDriverLabel(inv.driver);
+      const showDriverTag =
+        driverName.toLowerCase() !== targetCollab.name.trim().toLowerCase();
+      const timeLabel = formatInvocationTime(inv.createdAt);
+      const routeText =
+        inv.initiatedByInputId === null
+          ? `我 → ${targetCollab.name}`
+          : `${resolvedAgentName} → ${targetCollab.name}`;
+
+      return {
+        id: `inv:${inv.id}`,
+        createdAt: inv.createdAt,
+        versionKey: `${inv.status}:${inv.updatedAt}:${inv.outputText?.length ?? 0}:${inv.progressText ?? ""}`,
+        render: () => (
+          <div className="collab-invocation-pair" data-invocation-id={inv.id}>
             <article className="message conversation-message human-message collab-invocation-prompt">
               <div className="message-body">
                 <p>{inv.prompt}</p>
               </div>
               <div className="collab-invocation-prompt-meta">
                 <span>
-                  {inv.initiatedByInputId === null
-                    ? `我 · ${driverLabel(inv.driver)}`
-                    : `${resolvedAgentName} 主动调用 · ${driverLabel(inv.driver)}`}
+                  {routeText}
+                  {showDriverTag ? ` · ${driverName}` : ""}
                 </span>
                 <Badge variant="outline">
                   {permissionLabel(inv.permissionMode)}
                 </Badge>
-                {inv.resumedSessionId && (
-                  <Badge variant="accent">续聊</Badge>
-                )}
+                {inv.resumedSessionId && <Badge variant="accent">续聊</Badge>}
                 <span className="collab-invocation-cwd" title={inv.cwd}>
                   {formatCwdLeaf(inv.cwd)}
                 </span>
+                {timeLabel && <time dateTime={inv.createdAt}>{timeLabel}</time>}
               </div>
             </article>
 
             <article className="message conversation-message agent-reply reply collab-invocation-reply">
               <div className="collab-invocation-speaker">
-                <PartnerIcon size={13} aria-hidden="true" />
-                <span>{collaborator.name}</span>
-                {inv.status === "running" && (
-                  <Badge variant="accent">执行中</Badge>
-                )}
-                {inv.status === "failed" && (
-                  <Badge variant="outline">失败</Badge>
-                )}
+                <TargetIcon size={13} aria-hidden="true" />
+                <span>{targetCollab.name}</span>
+                {inv.status === "running" && <Badge variant="accent">执行中</Badge>}
+                {inv.status === "failed" && <Badge variant="outline">失败</Badge>}
                 {inv.status === "cancelled" && (
                   <Badge variant="outline">已取消</Badge>
                 )}
@@ -904,16 +1171,38 @@ export function CollaboratorConversationView({
               ) : (
                 <p className="collab-invocation-error">
                   {inv.errorMessage ||
-                    (inv.status === "cancelled"
-                      ? "调用已取消。"
-                      : "执行未完成。")}
+                    (inv.status === "cancelled" ? "调用已取消。" : "执行未完成。")}
                 </p>
               )}
             </article>
           </div>
-        ))}
-      </div>
-    ) : undefined;
+        ),
+      };
+    });
+  }, [
+    cancellingId,
+    collaborator,
+    collaboratorsById,
+    currentInvocations,
+    handleCancelInvocation,
+    onOpen,
+    resolvedAgentName,
+    scopedWorkspace,
+  ]);
+
+  const mentionRouteSummary = useMemo(() => {
+    if (!routingPreview.explicitMention || routingPreview.targets.length === 0) {
+      return null;
+    }
+    const names = routingPreview.targets.map((target) => target.name);
+    return names.length > 1
+      ? `同时发给 ${names.join(" · ")}`
+      : `发给 ${names[0]}`;
+  }, [routingPreview]);
+
+  const placeholderText = canDirectInvoke
+    ? `向 ${collaborator.name} 发消息，输入 @ 可呼叫 ${resolvedAgentName} 或其他伙伴…`
+    : `输入 @${resolvedAgentName} 或其他伙伴发起协作…`;
 
   return (
     <div className="collab-conversation-shell">
@@ -943,8 +1232,10 @@ export function CollaboratorConversationView({
             title="还没有交流记录"
             description={
               canDirectInvoke
-                ? `可在下方直接向 ${collaborator.name} 发消息，或等待对方在会话中主动连接。`
-                : `${collaborator.name} 接入后发送的消息和 ${resolvedAgentName} 的回复会实时显示在这里。`
+                ? `可在下方直接向 ${collaborator.name} 发消息，或输入 @ 呼叫 ${resolvedAgentName} 及其他伙伴协同。`
+                : composerVisible
+                  ? `输入 @${resolvedAgentName} 可在此与本机智能体协作；前往设置开启主动调用后可直接向 ${collaborator.name} 发消息。`
+                  : `${collaborator.name} 接入后发送的消息和 ${resolvedAgentName} 的回复会实时显示在这里。`
             }
           />
         </div>
@@ -952,7 +1243,11 @@ export function CollaboratorConversationView({
         <Conversation
           key={collaborator.conversationId}
           unwindowedInputs
-          afterMessages={outboundMessages}
+          extraItems={invocationTimelineItems}
+          showAgentSpeaker
+          observationAgentName={resolvedAgentName}
+          onForwardReply={canDirectInvoke ? handleForwardMorphzReply : undefined}
+          forwardReplyLabel={`转给 ${collaborator.name}`}
           inputs={scopedWorkspace.inputs}
           state={scopedWorkspace}
           runtime={scopedRuntime}
@@ -972,43 +1267,156 @@ export function CollaboratorConversationView({
         />
       )}
 
-      {canDirectInvoke ? (
+      {composerVisible ? (
         <div className="collab-direct-composer-dock">
+          {mentionMenuOpen && (
+            <PopoverSurface
+              className="collab-mention-popover"
+              role="listbox"
+              aria-label="选择对话对象"
+            >
+              {mentionFiltered.map((candidate, index) => {
+                const isSelected = index === boundedMentionIndex;
+                const CandidateIcon =
+                  candidate.kind === "collaborator" &&
+                  candidate.collaborator.kind === "human"
+                    ? UserRound
+                    : Bot;
+                return (
+                  <button
+                    key={`${candidate.kind}:${candidate.id}`}
+                    id={`collab-mention-opt-${candidate.id}`}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    className="collab-mention-item"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSelectMention(candidate);
+                    }}
+                    onMouseEnter={() => setMentionActiveIndex(index)}
+                  >
+                    <span className="collab-mention-item-icon" aria-hidden="true">
+                      {candidate.kind === "morphz" ? (
+                        <BrandMark />
+                      ) : (
+                        <CandidateIcon size={14} />
+                      )}
+                    </span>
+                    <span className="collab-mention-item-label">
+                      <span className="collab-mention-item-name">
+                        @{candidate.name}
+                      </span>
+                      <span className="collab-mention-item-sub">
+                        {candidate.subtitle}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </PopoverSurface>
+          )}
+
           <form
             className="composer collab-direct-composer"
             aria-label={`向 ${collaborator.name} 发消息`}
             onSubmit={(e) => {
               e.preventDefault();
-              void handleSendDirectPrompt();
+              void handleSendPrompt();
             }}
           >
+            {mentionRouteSummary && (
+              <div className="collab-mention-route-hint" aria-live="polite">
+                <span>{mentionRouteSummary}</span>
+              </div>
+            )}
+
             <div className="collab-direct-writing">
               <Textarea
+                ref={textareaRef}
                 unstyled
                 aria-label={`输入发送给 ${collaborator.name} 的消息`}
+                aria-expanded={mentionMenuOpen}
+                aria-activedescendant={
+                  mentionMenuOpen && mentionFiltered[boundedMentionIndex]
+                    ? `collab-mention-opt-${mentionFiltered[boundedMentionIndex]!.id}`
+                    : undefined
+                }
                 rows={2}
-                placeholder={`向 ${collaborator.name} 发消息…`}
+                placeholder={placeholderText}
                 value={promptDraft}
                 disabled={!client.online || submitting}
                 onCompositionStart={() => {
                   isComposingRef.current = true;
                 }}
-                onCompositionEnd={() => {
+                onCompositionEnd={(e) => {
                   isComposingRef.current = false;
+                  setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
                 }}
                 onChange={(e) => {
-                  setPromptDraft(e.target.value);
+                  const nextValue = e.target.value;
+                  const nextPos = e.target.selectionStart ?? nextValue.length;
+                  setPromptDraft(nextValue);
+                  setCaretPos(nextPos);
+                  setDismissedMentionStart(null);
+                  setMentionActiveIndex(0);
                   if (submitError) setSubmitError("");
                 }}
-                onKeyDown={(e) => {
+                onSelect={(e) => {
+                  setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+                }}
+                onClick={(e) => {
+                  setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+                }}
+                onKeyUp={(e) => {
                   if (
-                    e.key === "Enter" &&
-                    !e.shiftKey &&
-                    !isComposingRef.current &&
-                    !e.nativeEvent.isComposing
+                    e.key === "ArrowUp" ||
+                    e.key === "ArrowDown" ||
+                    e.key === "Enter" ||
+                    e.key === "Tab" ||
+                    e.key === "Escape"
                   ) {
+                    return;
+                  }
+                  setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+                }}
+                onKeyDown={(e) => {
+                  if (isComposingRef.current || e.nativeEvent.isComposing) {
+                    return;
+                  }
+                  if (mentionMenuOpen) {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setMentionActiveIndex((prev) =>
+                        (prev + 1) % mentionFiltered.length,
+                      );
+                      return;
+                    }
+                    if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setMentionActiveIndex((prev) =>
+                        (prev - 1 + mentionFiltered.length) %
+                        mentionFiltered.length,
+                      );
+                      return;
+                    }
+                    if (e.key === "Enter" || e.key === "Tab") {
+                      e.preventDefault();
+                      const chosen = mentionFiltered[boundedMentionIndex];
+                      if (chosen) handleSelectMention(chosen);
+                      return;
+                    }
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      if (activeMention) {
+                        setDismissedMentionStart(activeMention.start);
+                      }
+                      return;
+                    }
+                  }
+                  if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
-                    void handleSendDirectPrompt();
+                    void handleSendPrompt();
                   }
                 }}
               />
@@ -1022,112 +1430,134 @@ export function CollaboratorConversationView({
 
             <div className="composer-actions composer-action-bar">
               <div className="composer-action-leading">
-                <ComposerOptions
-                  align="start"
-                  singleChoice
-                  label={`目标会话 · ${selectedSessionLabel}`}
-                  menuLabel="选择目标会话"
-                  triggerClassName="composer-scope-trigger collab-direct-trigger"
-                  menuClassName="composer-target-menu collab-direct-menu"
-                  triggerDisabled={submitting}
-                  onOpenChange={handleSessionMenuOpenChange}
-                  triggerIcon={
-                    <>
-                      <MessageSquare aria-hidden="true" />
-                      <span className="collab-direct-trigger-text">
-                        {selectedSessionLabel}
-                      </span>
-                      <ChevronDown
-                        className="collab-direct-trigger-chevron"
-                        aria-hidden="true"
-                      />
-                    </>
-                  }
-                  header={
-                    <div className="collab-direct-menu-head">
-                      <span>目标会话</span>
+                {canDirectInvoke ? (
+                  <>
+                    <ComposerOptions
+                      align="start"
+                      singleChoice
+                      label={`目标会话 · ${selectedSessionLabel}`}
+                      menuLabel="选择目标会话"
+                      triggerClassName="composer-scope-trigger collab-direct-trigger"
+                      menuClassName="composer-target-menu collab-direct-menu"
+                      triggerDisabled={submitting}
+                      onOpenChange={handleSessionMenuOpenChange}
+                      triggerIcon={
+                        <>
+                          <MessageSquare aria-hidden="true" />
+                          <span className="collab-direct-trigger-text">
+                            {selectedSessionLabel}
+                          </span>
+                          <ChevronDown
+                            className="collab-direct-trigger-chevron"
+                            aria-hidden="true"
+                          />
+                        </>
+                      }
+                      header={
+                        <div className="collab-direct-menu-head">
+                          <span>目标会话</span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label="刷新会话列表"
+                            title="刷新会话列表"
+                            disabled={externalSessionsState.loading}
+                            onClick={() => setSessionsRefreshRev((n) => n + 1)}
+                          >
+                            <RefreshCw
+                              size={12}
+                              className={
+                                externalSessionsState.loading ? "spin" : undefined
+                              }
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        </div>
+                      }
+                      options={sessionMenuOptions}
+                    />
+
+                    <ComposerOptions
+                      align="start"
+                      singleChoice
+                      label={`工作目录 · ${currentDirectoryLabel}`}
+                      menuLabel="选择工作目录"
+                      triggerClassName="composer-scope-trigger collab-direct-trigger"
+                      menuClassName="composer-target-menu collab-direct-menu"
+                      triggerDisabled={submitting}
+                      triggerIcon={
+                        <>
+                          <Folder aria-hidden="true" />
+                          <span className="collab-direct-trigger-text">
+                            {currentDirectoryLabel}
+                          </span>
+                          <ChevronDown
+                            className="collab-direct-trigger-chevron"
+                            aria-hidden="true"
+                          />
+                        </>
+                      }
+                      options={directoryMenuOptions}
+                    />
+
+                    <ComposerOptions
+                      align="start"
+                      singleChoice
+                      label={`执行权限 · ${currentPermissionLabel} · ${connectionModeLabel}`}
+                      menuLabel="执行权限与连接状态"
+                      triggerClassName="composer-scope-trigger collab-direct-trigger"
+                      menuClassName="composer-target-menu collab-direct-menu"
+                      triggerDisabled={submitting}
+                      triggerIcon={
+                        <>
+                          <Shield aria-hidden="true" />
+                          <span className="collab-direct-trigger-text">
+                            {currentPermissionLabel}
+                          </span>
+                          {bridgeStatus && (
+                            <span
+                              className="collab-connection-dot"
+                              data-mode={bridgeStatus.mode}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <ChevronDown
+                            className="collab-direct-trigger-chevron"
+                            aria-hidden="true"
+                          />
+                        </>
+                      }
+                      header={
+                        <div className="collab-direct-menu-head">
+                          <span>执行与连接</span>
+                          <span className="collab-direct-menu-status">
+                            {connectionModeLabel}
+                          </span>
+                        </div>
+                      }
+                      options={permissionMenuOptions}
+                    />
+                  </>
+                ) : (
+                  <div className="collab-direct-passive-hint">
+                    <span>
+                      {collaborator.outboundDriver
+                        ? `未开启主动调用 · 可输入 @${resolvedAgentName} 协同`
+                        : `仅支持对方连入 · 可输入 @${resolvedAgentName} 协同`}
+                    </span>
+                    {onOpenSettings && (
                       <Button
                         type="button"
                         variant="ghost"
-                        size="icon-xs"
-                        aria-label="刷新会话列表"
-                        title="刷新会话列表"
-                        disabled={externalSessionsState.loading}
-                        onClick={() => setSessionsRefreshRev((n) => n + 1)}
+                        size="xs"
+                        onClick={onOpenSettings}
                       >
-                        <RefreshCw
-                          size={12}
-                          className={
-                            externalSessionsState.loading ? "spin" : undefined
-                          }
-                          aria-hidden="true"
-                        />
+                        前往设置
                       </Button>
-                    </div>
-                  }
-                  options={sessionMenuOptions}
-                />
-
-                <ComposerOptions
-                  align="start"
-                  singleChoice
-                  label={`工作目录 · ${currentDirectoryLabel}`}
-                  menuLabel="选择工作目录"
-                  triggerClassName="composer-scope-trigger collab-direct-trigger"
-                  menuClassName="composer-target-menu collab-direct-menu"
-                  triggerDisabled={submitting}
-                  triggerIcon={
-                    <>
-                      <Folder aria-hidden="true" />
-                      <span className="collab-direct-trigger-text">
-                        {currentDirectoryLabel}
-                      </span>
-                      <ChevronDown
-                        className="collab-direct-trigger-chevron"
-                        aria-hidden="true"
-                      />
-                    </>
-                  }
-                  options={directoryMenuOptions}
-                />
-
-                <ComposerOptions
-                  align="start"
-                  singleChoice
-                  label={`执行权限 · ${currentPermissionLabel} · ${connectionModeLabel}`}
-                  menuLabel="执行权限与连接状态"
-                  triggerClassName="composer-scope-trigger collab-direct-trigger"
-                  menuClassName="composer-target-menu collab-direct-menu"
-                  triggerDisabled={submitting}
-                  triggerIcon={
-                    <>
-                      <Shield aria-hidden="true" />
-                      <span className="collab-direct-trigger-text">
-                        {currentPermissionLabel}
-                      </span>
-                      {bridgeStatus && (
-                        <span
-                          className="collab-connection-dot"
-                          data-mode={bridgeStatus.mode}
-                          aria-hidden="true"
-                        />
-                      )}
-                      <ChevronDown
-                        className="collab-direct-trigger-chevron"
-                        aria-hidden="true"
-                      />
-                    </>
-                  }
-                  header={
-                    <div className="collab-direct-menu-head">
-                      <span>执行与连接</span>
-                      <span className="collab-direct-menu-status">
-                        {connectionModeLabel}
-                      </span>
-                    </div>
-                  }
-                  options={permissionMenuOptions}
-                />
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="composer-action-trailing">
@@ -1136,12 +1566,13 @@ export function CollaboratorConversationView({
                   type="submit"
                   className="send"
                   aria-label={submitting ? "正在发送" : "发送消息"}
-                  title={!selectedCwd ? "请先选择工作目录" : "发送"}
+                  title="发送"
                   disabled={
                     !client.online ||
                     submitting ||
                     !promptDraft.trim() ||
-                    !selectedCwd
+                    routingPreview.targets.length === 0 ||
+                    !allExternalTargetsHaveCwd
                   }
                 >
                   {submitting ? (

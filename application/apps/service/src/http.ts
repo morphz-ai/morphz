@@ -274,6 +274,7 @@ function authorizeBearerRoute(
     }
     if (
       pathname === "/api/platform/collaborators" ||
+      pathname === "/api/platform/collaborators/invocations" ||
       /^\/api\/platform\/collaborators\/[a-zA-Z0-9_-]+\/(invocations|bridge-status|sessions)$/.test(
         pathname,
       )
@@ -1089,12 +1090,44 @@ export function createAppServer(
           );
           return;
         }
+        if (url.pathname === "/api/platform/collaborators/invocations") {
+          const query = platformQuery(url, [
+            "collaboratorId",
+            "conversationId",
+            "status",
+            "limit",
+            "afterCreatedAt",
+            "afterInvocationId",
+          ]);
+          const afterCreatedAt = query.value("afterCreatedAt");
+          const afterInvocationId = query.value("afterInvocationId");
+          json(
+            res,
+            200,
+            await business.listCollaboratorInvocations({
+              collaboratorId: query.value("collaboratorId"),
+              conversationId: query.value("conversationId"),
+              status: query.value("status"),
+              limit: query.number("limit"),
+              ...(afterCreatedAt || afterInvocationId
+                ? {
+                    after: {
+                      createdAt: afterCreatedAt,
+                      invocationId: afterInvocationId,
+                    },
+                  }
+                : {}),
+            }),
+          );
+          return;
+        }
         const collaboratorInvocationsMatch =
           /^\/api\/platform\/collaborators\/([a-zA-Z0-9_-]+)\/invocations$/.exec(
             url.pathname,
           );
         if (collaboratorInvocationsMatch) {
           const query = platformQuery(url, [
+            "conversationId",
             "status",
             "limit",
             "afterCreatedAt",
@@ -1107,6 +1140,7 @@ export function createAppServer(
             200,
             await business.listCollaboratorInvocations({
               collaboratorId: collaboratorInvocationsMatch[1]!,
+              conversationId: query.value("conversationId"),
               status: query.value("status"),
               limit: query.number("limit"),
               ...(afterCreatedAt || afterInvocationId

@@ -336,6 +336,7 @@ export type WhoamiView = z.infer<typeof whoamiViewSchema>;
 export const collaboratorDirectInvokeInputSchema = z
   .object({
     collaboratorId: z.string().trim().min(1).max(120),
+    conversationId: z.string().trim().min(1).max(120).optional(),
     prompt: z.string().trim().min(1).max(50000),
     workingDirectory: z.string().trim().min(1).max(1000).optional(),
     permissionMode: z

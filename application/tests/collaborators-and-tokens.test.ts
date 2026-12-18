@@ -579,6 +579,9 @@ test("Runtime S_collab 多主体绑定、context_sharing 模式与 Host 验签�
     if (policyMatch && method === "PATCH") {
       return Response.json({ ok: true });
     }
+    if (url.pathname.endsWith("/timeline") && method === "GET") {
+      return Response.json({ entries: [], next_before: null, text_only: true });
+    }
     const ioMatch = /^\/api\/sessions\/([^/]+)\/io\/messages$/.exec(url.pathname);
     if (ioMatch && method === "POST") {
       postedMessages.push({
@@ -2101,6 +2104,399 @@ test("HTTP 接口支持直接发起协作者调用并隔离桌面桥接轮询与
     assert.deepEqual(await draining.json(), { invocations: [] });
   } finally {
     invoker.dispose();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await domains.close();
+    await transport.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("协作房间 @Morphz 仅在 Runtime 请求中单向注入最近外部对话摘录，保持持久化输入干净、重试幂等且不回流给外部伙伴", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-collab-mention-rt-"));
+  const repoDir = join(directory, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  const transport = new WorkspaceStore(join(directory, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const namespace = "collab-mention-ns";
+
+  const postedMessages: Array<{
+    sessionId: string;
+    body: Record<string, unknown>;
+  }> = [];
+  const polledExternalPrompts: string[] = [];
+
+  const createdSessions: Array<{ id: string; body: Record<string, unknown> }> = [];
+  const mockRuntimeFetch = async (
+    rawUrl: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = new URL(
+      typeof rawUrl === "string"
+        ? rawUrl
+        : rawUrl instanceof URL
+          ? rawUrl.toString()
+          : rawUrl.url,
+    );
+    const method = init?.method ?? "GET";
+    const headers = new Headers(init?.headers);
+    const principal = headers.get("x-morphz-principal") ?? "";
+    const parsedBody = init?.body
+      ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+      : undefined;
+    if (url.pathname === "/api/session-io/capabilities") {
+      return Response.json({
+        enabled: true,
+        directed_input: true,
+        client_metadata: true,
+        lanes: true,
+        browser_edge: false,
+        initial_postures: ["work"],
+        formats: [
+          { definition: { id: "morphz.application.input", version: "17" } },
+          { definition: { id: "morphz.application.collaborator", version: "18" } },
+        ],
+      });
+    }
+    if (url.pathname === "/api/models") {
+      return Response.json({ models: [{ alias: "gpt-test", label: "Test" }] });
+    }
+    if (url.pathname === "/api/events/stream") {
+      return new Response("", {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    }
+    if (
+      url.pathname === "/api/admin/status" ||
+      url.pathname === "/api/admin/inference"
+    ) {
+      return Response.json({
+        started: true,
+        model: "gpt-test",
+        initial_session_evaluation: true,
+        ready: true,
+      });
+    }
+    if (url.pathname === "/api/sessions" && method === "GET") {
+      return Response.json({ sessions: [] });
+    }
+    if (url.pathname === "/api/sessions" && method === "POST") {
+      const id = String(parsedBody!.id);
+      const mount = parsedBody!.mount as { context_id: string };
+      createdSessions.push({ id, body: parsedBody! });
+      return Response.json({
+        id,
+        title: String(parsedBody!.title ?? "Morphz"),
+        context_id: mount.context_id,
+        permission_mode: "request_approval",
+        sandbox_mode: null,
+        model_alias: "gpt-test",
+        reasoning_effort: null,
+      });
+    }
+    const sessionMatch = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname);
+    if (sessionMatch && method === "GET") {
+      const existing = createdSessions.find((s) => s.id === sessionMatch[1]);
+      if (!existing) return Response.json({ error: "not_found" }, { status: 404 });
+      const mount = existing.body.mount as { context_id: string };
+      return Response.json({
+        id: existing.id,
+        title: String(existing.body.title ?? "Morphz"),
+        context_id: mount.context_id,
+        permission_mode: "request_approval",
+        sandbox_mode: null,
+      });
+    }
+    const principalMatch = /^\/api\/sessions\/([^/]+)\/principal$/.exec(
+      url.pathname,
+    );
+    if (principalMatch) {
+      const existing = createdSessions.find((s) => s.id === principalMatch[1]);
+      const contextId = existing
+        ? (existing.body.mount as { context_id: string }).context_id
+        : "";
+      return Response.json({
+        principal_id: principal,
+        session_id: principalMatch[1],
+        context_id: contextId,
+        capabilities: ["session_turn_control", "session_schedules"],
+      });
+    }
+    const policyMatch = /^\/api\/sessions\/([^/]+)\/policy$/.exec(url.pathname);
+    if (policyMatch && method === "PATCH") {
+      return Response.json({ ok: true });
+    }
+    if (url.pathname.endsWith("/timeline") && method === "GET") {
+      return Response.json({ entries: [], next_before: null, text_only: true });
+    }
+    const ioMatch = /^\/api\/sessions\/([^/]+)\/io\/messages$/.exec(url.pathname);
+    if (ioMatch && method === "POST") {
+      postedMessages.push({ sessionId: ioMatch[1]!, body: parsedBody! });
+      return Response.json({
+        accepted: true,
+        event_id: `evt_m_${postedMessages.length}`,
+        root_id: `root_m_${postedMessages.length}`,
+        client_message_id: String(parsedBody!.client_message_id),
+      });
+    }
+    return Response.json({ ok: true });
+  };
+
+  const domains = await openApplicationDomainsHost(directory, transport);
+  const runtime = new RuntimeBridge(
+    transport,
+    {
+      url: "http://127.0.0.1:49998",
+      token: "gw-token",
+      namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    true,
+    { request: mockRuntimeFetch },
+  );
+  const bound = domains.bindRuntime(runtime);
+  const invoker = new CollaboratorInvoker({
+    platform: domains.content.platform,
+    binaryResolver: () => null,
+  });
+  runtime.start();
+  const app = new Application(transport, {
+    runtime,
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+    collaboratorInvoker: invoker,
+    localFiles: {
+      storagePath: join(directory, "local-files.sqlite"),
+      allDirectoriesForPrincipal: () => [
+        { root: repoDir, name: "repo", projectId: "p1", mode: "read-write" },
+      ],
+    } as never,
+  });
+  const server = createAppServer(transport, {
+    port: 0,
+    webRoot: "",
+    application: app,
+    platformWork: domains.work,
+    bearerOnly: false,
+  });
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const owner = app.session(localAccess);
+    const spaces = await owner.ensurePlatformSpaces();
+    const agyCollab = await owner.createCollaborator({
+      name: "Antigravity",
+      kind: "agent",
+      outboundDriver: "agy",
+      outboundEnabled: true,
+      outboundDefaultCwd: repoDir,
+    });
+    const codexCollab = await owner.createCollaborator({
+      name: "Codex",
+      kind: "agent",
+      outboundDriver: "codex",
+      outboundEnabled: true,
+      outboundDefaultCwd: repoDir,
+    });
+    const ownerToken = await owner.createApiToken({ name: "Owner UI" });
+
+    // Bring Antigravity bridge online and record an external invocation in Agy room
+    const poll1 = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=0`,
+      { headers: { Authorization: `Bearer ${agyCollab.plaintext}` } },
+    );
+    assert.equal(poll1.status, 200);
+
+    const firstInvoke = await fetch(
+      `${baseUrl}/api/platform/collaborators/${agyCollab.collaborator.id}/invoke`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${ownerToken.plaintext}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          conversationId: agyCollab.collaborator.conversationId,
+          prompt: "检查登录接口超时原因",
+          workingDirectory: repoDir,
+          permissionMode: "readonly",
+        }),
+      },
+    );
+    assert.equal(firstInvoke.status, 200);
+    const firstInv = (await firstInvoke.json()) as { id: string };
+
+    const pollWork1 = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=0`,
+      { headers: { Authorization: `Bearer ${agyCollab.plaintext}` } },
+    );
+    const pollWork1Json = (await pollWork1.json()) as {
+      invocations: Array<{ id: string; prompt: string }>;
+    };
+    assert.equal(pollWork1Json.invocations.length, 1);
+
+    await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/invocations/${firstInv.id}/report`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agyCollab.plaintext}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          status: "completed",
+          outputText: "发现 auth/login.ts 缺少数据库连接池超时释放。",
+          exitCode: 0,
+        }),
+      },
+    );
+
+    // Owner sends @Morphz inside Antigravity room
+    const morphzCommandId = randomUUID();
+    const morphzOperation = {
+      type: "record-input" as const,
+      projectId: spaces.dialogueId,
+      conversationId: agyCollab.collaborator.conversationId,
+      artifactId: null,
+      artifactRevision: null,
+      selection: "",
+      body: "@Morphz 你觉得 Antigravity 刚才的排查方向靠谱吗？",
+      application: {
+        id: "morphz.collaborators",
+        version: "1.0.0",
+        collaboratorId: agyCollab.collaborator.id,
+      },
+      targetActantId: morphzAgentAccess.actantId,
+    };
+    await owner.platformMessage({
+      commandId: morphzCommandId,
+      operation: morphzOperation,
+    });
+    await runtime.tick();
+
+    // 1. Runtime payload received recent room invocation context one-way
+    assert.equal(postedMessages.length, 1);
+    const runtimeText = (
+      postedMessages[0]!.body.message as { content: { value: { text: string } } }
+    ).content.value.text;
+    assert.match(runtimeText, /\[当前协作房间最近外部对话记录\]/);
+    assert.match(runtimeText, /检查登录接口超时原因/);
+    assert.match(runtimeText, /auth\/login\.ts 缺少数据库连接池超时释放/);
+    assert.match(runtimeText, /@Morphz 你觉得 Antigravity 刚才的排查方向靠谱吗？/);
+
+    // 2. Persisted platformSource.body (recorded in client_metadata.source and runtime state) stayed clean (no injected system context)
+    const clientMetadata = postedMessages[0]!.body.client_metadata as {
+      source?: { body?: string };
+    };
+    assert.equal(
+      clientMetadata?.source?.body,
+      "@Morphz 你觉得 Antigravity 刚才的排查方向靠谱吗？",
+    );
+    const runtimeDeliveries = (
+      runtime as unknown as {
+        state: { deliveries: Array<{ inputId: string; platformSource?: { body: string } }> };
+      }
+    ).state.deliveries;
+    const delivery = runtimeDeliveries.find((d) => d.inputId === morphzCommandId);
+    assert.equal(
+      delivery?.platformSource?.body,
+      "@Morphz 你觉得 Antigravity 刚才的排查方向靠谱吗？",
+    );
+
+    // 3. Even if a second external invocation is added, retrying the SAME commandId stays idempotent (no conflict!)
+    const extraInv = await fetch(
+      `${baseUrl}/api/platform/collaborators/${agyCollab.collaborator.id}/invoke`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${ownerToken.plaintext}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          conversationId: agyCollab.collaborator.conversationId,
+          prompt: "另外再查一下 Redis 连接配置",
+          workingDirectory: repoDir,
+          permissionMode: "readonly",
+        }),
+      },
+    );
+    assert.equal(extraInv.status, 200);
+    const extraInvJson = (await extraInv.json()) as { id: string };
+    const pollWork2 = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=0`,
+      { headers: { Authorization: `Bearer ${agyCollab.plaintext}` } },
+    );
+    const pollWork2Json = (await pollWork2.json()) as {
+      invocations: Array<{ id: string; prompt: string }>;
+    };
+    polledExternalPrompts.push(...pollWork2Json.invocations.map((i) => i.prompt));
+
+    // Retry same Morphz commandId -> must NOT throw DomainError("conflict")
+    const retryReceipt = await owner.platformMessage({
+      commandId: morphzCommandId,
+      operation: morphzOperation,
+    });
+    assert.equal(retryReceipt.commandId, morphzCommandId);
+
+    // 4. External partner prompt NEVER receives Morphz's conversation text or room context header
+    assert.equal(polledExternalPrompts.length, 1);
+    assert.equal(polledExternalPrompts[0], "另外再查一下 Redis 连接配置");
+    assert.doesNotMatch(polledExternalPrompts[0]!, /Antigravity 刚才的排查方向/);
+
+    // 5. Room-scoped GET /api/platform/collaborators/invocations?conversationId=... also accessible via HTTP
+    await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/invocations/${extraInvJson.id}/report`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agyCollab.plaintext}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ status: "completed", outputText: "ok", exitCode: 0 }),
+      },
+    );
+    const roomListRes = await fetch(
+      `${baseUrl}/api/platform/collaborators/invocations?conversationId=${encodeURIComponent(
+        agyCollab.collaborator.conversationId,
+      )}&limit=10`,
+      { headers: { Authorization: `Bearer ${ownerToken.plaintext}` } },
+    );
+    assert.equal(roomListRes.status, 200);
+    const roomListJson = (await roomListRes.json()) as Array<{
+      id: string;
+      conversationId: string;
+    }>;
+    assert.equal(roomListJson.length, 2);
+    assert.ok(
+      roomListJson.every(
+        (item) => item.conversationId === agyCollab.collaborator.conversationId,
+      ),
+    );
+
+    const forbiddenRoomListRes = await fetch(
+      `${baseUrl}/api/platform/collaborators/invocations?conversationId=${encodeURIComponent(
+        agyCollab.collaborator.conversationId,
+      )}&limit=10`,
+      { headers: { Authorization: `Bearer ${agyCollab.plaintext}` } },
+    );
+    assert.equal(forbiddenRoomListRes.status, 403);
+
+    // Codex reference just to ensure codexCollab created cleanly
+    assert.ok(codexCollab.collaborator.id);
+  } finally {
+    invoker.dispose();
+    await bound.channels.stop();
+    await bound.dispatcher.stop();
+    await runtime.stop();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await domains.close();
     await transport.close();

@@ -104,6 +104,7 @@ import {
 } from "../../core/src/session-permissions.js";
 import { maxMessageAttachmentBytes } from "../../core/src/message-attachment-policy.js";
 import type { CollaboratorInvoker } from "./collaborator-invoker.js";
+import { formatCollaboratorRoomContextForMorphz } from "./collaborator-room-context.js";
 import type { LocalRuntimeConnection } from "./runtime-connection.js";
 import { disconnectedRuntime, type ConversationRuntime } from "../../../packages/core/src/conversation.js";
 import { conversationSearchRequestSchema } from "../../../packages/core/src/conversation-search.js";
@@ -2005,6 +2006,7 @@ export class ApplicationSession {
         throw new DomainError("invalid", "当前宿主尚未启用协作者主动调用。");
       return this.options.collaboratorInvoker.startDirectInvocation(actor, {
         collaboratorId: parsed.collaboratorId,
+        conversationId: parsed.conversationId,
         prompt: parsed.prompt,
         workingDirectory: parsed.workingDirectory,
         permissionMode: parsed.permissionMode,
@@ -4551,12 +4553,38 @@ export class ApplicationSession {
           );
       });
     }
+    const resolveRuntimeBodyContext =
+      !this.authContext?.collaborator &&
+      application?.id === collaboratorsApplication.id &&
+      Boolean(input.conversationId?.startsWith("conv_collab_"))
+        ? async () => {
+            try {
+              const [invocations, allCollaborators] = await this.work(
+                async (service, actor) =>
+                  Promise.all([
+                    service.listCollaboratorInvocations(actor, {
+                      conversationId: input.conversationId,
+                      limit: 5,
+                    }),
+                    service.listCollaborators(actor, { limit: 100 }),
+                  ]),
+              );
+              const nameById = new Map(
+                allCollaborators.map((c) => [c.id, c.name] as const),
+              );
+              return formatCollaboratorRoomContextForMorphz(invocations, nameById);
+            } catch {
+              return null;
+            }
+          }
+        : undefined;
     const entityId = await runtime.as(this.access, () =>
       runtime.enqueuePlatformInput(
         input,
         op.newConversation,
         op.initialSessionEvaluation,
         op.taskDirectoryProofs,
+        resolveRuntimeBodyContext,
       ),
     );
     if (op.newConversation) {
@@ -8266,6 +8294,7 @@ export function invokeApplication(
       const parsed = z
         .object({
           collaboratorId: identifier.optional(),
+          conversationId: identifier.optional(),
           status: z
             .enum(["running", "completed", "failed", "cancelled"])
             .optional(),

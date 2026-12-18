@@ -798,14 +798,16 @@ export class HttpApplicationClient {
       case "collaborators.invocations.list": {
         const p = fields(params ?? {});
         const after = p.after ? fields(p.after) : {};
-        path =
-          `/api/platform/collaborators/${taskPathId(p.collaboratorId)}/invocations?` +
-          query({
-            status: p.status,
-            limit: p.limit,
-            afterCreatedAt: after.createdAt,
-            afterInvocationId: after.invocationId,
-          });
+        const qs = query({
+          conversationId: p.conversationId,
+          status: p.status,
+          limit: p.limit,
+          afterCreatedAt: after.createdAt,
+          afterInvocationId: after.invocationId,
+        });
+        path = p.collaboratorId
+          ? `/api/platform/collaborators/${taskPathId(p.collaboratorId)}/invocations?${qs}`
+          : `/api/platform/collaborators/invocations?${qs}`;
         break;
       }
       case "collaborators.invocations.cancel": {
@@ -818,6 +820,9 @@ export class HttpApplicationClient {
         const p = fields(params ?? {});
         path = `/api/platform/collaborators/${taskPathId(p.collaboratorId)}/invoke`;
         post({
+          ...(p.conversationId !== undefined
+            ? { conversationId: p.conversationId }
+            : {}),
           prompt: p.prompt,
           workingDirectory: p.workingDirectory,
           permissionMode: p.permissionMode,

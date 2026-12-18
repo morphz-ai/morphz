@@ -1496,6 +1496,7 @@ export class CollaboratorInvoker {
     actor: PlatformActor,
     params: {
       collaboratorId: string;
+      conversationId?: string;
       prompt: string;
       workingDirectory?: string;
       permissionMode: "inherit" | CollaboratorInvocationPermissionMode;
@@ -1508,6 +1509,20 @@ export class CollaboratorInvoker {
       actor,
       params.collaboratorId,
     );
+    const targetConversationId = params.conversationId ?? collaborator.conversation_id;
+    if (targetConversationId !== collaborator.conversation_id) {
+      const targetRoom =
+        await this.options.platform.getActiveCollaboratorByConversation(
+          collaborator.tenant_id,
+          targetConversationId,
+        );
+      if (
+        !targetRoom ||
+        targetRoom.ownerPrincipalId !== collaborator.owner_principal_id
+      ) {
+        throw new DomainError("forbidden", "目标协作对话不存在或无权写入。");
+      }
+    }
     const permissionMode = resolveInvocationPermissionMode(
       params.permissionMode,
       collaborator.outbound_permission_policy,
@@ -1569,6 +1584,7 @@ export class CollaboratorInvoker {
 
     const extraDirs = allowedRoots.filter((root) => root !== cwd);
     return this.startInvocation(actor, collaborator, {
+      conversationId: targetConversationId,
       prompt: params.prompt,
       storedPrompt: params.prompt,
       cwd,
@@ -1624,6 +1640,7 @@ export class CollaboratorInvoker {
     actor: PlatformActor,
     collaborator: CollaboratorRow,
     params: {
+      conversationId?: string;
       prompt: string;
       storedPrompt?: string;
       cwd: string;
@@ -1675,6 +1692,8 @@ export class CollaboratorInvoker {
     const invocationId = `inv_${randomBytes(10).toString("hex")}`;
     const tenantId = collaborator.tenant_id;
     const storedPrompt = params.storedPrompt ?? params.prompt;
+    const targetConversationId =
+      params.conversationId ?? collaborator.conversation_id;
 
     if (bridgeOnline) {
       const created = await this.options.platform.createCollaboratorInvocation(
@@ -1682,7 +1701,7 @@ export class CollaboratorInvoker {
         {
           invocationId,
           collaboratorId: collaborator.collaborator_id,
-          conversationId: collaborator.conversation_id,
+          conversationId: targetConversationId,
           taskId: params.taskId ?? null,
           initiatedByInputId: params.initiatedByInputId ?? null,
           driver: adapter.id,
@@ -1773,7 +1792,7 @@ export class CollaboratorInvoker {
     await this.options.platform.createCollaboratorInvocation(actor, {
       invocationId,
       collaboratorId: collaborator.collaborator_id,
-      conversationId: collaborator.conversation_id,
+      conversationId: targetConversationId,
       taskId: params.taskId ?? null,
       initiatedByInputId: params.initiatedByInputId ?? null,
       driver: adapter.id,

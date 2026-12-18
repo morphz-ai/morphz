@@ -658,3 +658,125 @@ test("CollaboratorInvoker lists real Codex SQLite threads (filtering subagents/a
     await cleanup();
   }
 });
+
+test("startDirectInvocation supports room-scoped cross-collaborator invocations (CLI & Bridge) and indexed listing by conversationId", async () => {
+  const { dir, store, cleanup } = await createPlatformHarness();
+  try {
+    const repoDir = join(dir, "repo");
+    mkdirSync(repoDir, { recursive: true });
+
+    const agyCollab = await createPartner(store, "Antigravity", "agy");
+    const codexCollab = await createPartner(store, "Codex", "codex");
+
+    const launched: Array<{ child: MockChildProcess }> = [];
+    const invoker = new CollaboratorInvoker({
+      platform: store,
+      binaryResolver: () => "/usr/local/bin/codex",
+      spawnImpl: (() => {
+        const child = new MockChildProcess();
+        launched.push({ child });
+        return child as unknown as ChildProcess;
+      }) as unknown as SpawnProcessFn,
+    });
+
+    // 1. Register online Antigravity bridge so bridge branch is exercised
+    const agyTokenRes = await store.createApiToken(
+      { credential: "owner" },
+      { collaboratorId: agyCollab.collaborator_id, name: "agy-bridge" },
+    );
+    const agyAuth = await store.authenticateApiToken("tenant-a", agyTokenRes.plaintext);
+    assert.ok(agyAuth?.collaborator);
+    const agyCredential = {
+      credential: "collaborator" as const,
+      tokenId: agyAuth.tokenId,
+      collaborator: agyAuth.collaborator,
+    };
+    const bridgePoll = invoker.pollBridge(agyCredential, {
+      driver: "agy",
+      waitSeconds: 0,
+    });
+    await bridgePoll;
+
+    // Bridge invocation in Antigravity's own room
+    const agyInv = await invoker.startDirectInvocation(
+      { credential: "owner" },
+      {
+        collaboratorId: agyCollab.collaborator_id,
+        conversationId: agyCollab.conversation_id,
+        prompt: "先看下 UI 架构",
+        workingDirectory: repoDir,
+        permissionMode: "readonly",
+        allowedRoots: [repoDir],
+      },
+    );
+    assert.equal(agyInv.conversationId, agyCollab.conversation_id);
+
+    // 2. CLI cross-invocation: invoke Codex INSIDE Antigravity's room!
+    const codexInv = await invoker.startDirectInvocation(
+      { credential: "owner" },
+      {
+        collaboratorId: codexCollab.collaborator_id,
+        conversationId: agyCollab.conversation_id,
+        prompt: "帮 Antigravity 一起审下这段代码",
+        workingDirectory: repoDir,
+        permissionMode: "workspace-write",
+        allowedRoots: [repoDir],
+      },
+    );
+    assert.equal(codexInv.conversationId, agyCollab.conversation_id);
+    assert.equal(launched.length, 1);
+    launched[0]!.child.emit("close", 0);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // 3. Reject unknown or unauthorized conversationId
+    await assert.rejects(
+      () =>
+        invoker.startDirectInvocation(
+          { credential: "owner" },
+          {
+            collaboratorId: codexCollab.collaborator_id,
+            conversationId: "conv_nonexistent_room",
+            prompt: "should fail",
+            workingDirectory: repoDir,
+            permissionMode: "readonly",
+            allowedRoots: [repoDir],
+          },
+        ),
+      /目标协作对话不存在或无权写入/,
+    );
+
+    // 4. Listing by conversationId (without collaboratorId) returns both A and B invocations
+    const roomRows = await store.listCollaboratorInvocations(
+      { credential: "owner" },
+      { conversationId: agyCollab.conversation_id, limit: 20 },
+    );
+    assert.deepEqual(
+      roomRows.map((r) => `${r.collaborator_id}:${r.conversation_id}`).sort(),
+      [
+        `${agyCollab.collaborator_id}:${agyCollab.conversation_id}`,
+        `${codexCollab.collaborator_id}:${agyCollab.conversation_id}`,
+      ].sort(),
+    );
+
+    // 5. Verify SQLite EXPLAIN QUERY PLAN uses collaborator_invocations_by_conversation index
+    const db = new DatabaseSync(join(dir, "platform.sqlite"), { readOnly: true });
+    try {
+      const planRows = db
+        .prepare(
+          "EXPLAIN QUERY PLAN SELECT * FROM collaborator_invocations WHERE tenant_id=? AND owner_principal_id=? AND conversation_id=? ORDER BY created_at DESC, invocation_id DESC LIMIT ?",
+        )
+        .all("tenant-a", localAccess.principalId, agyCollab.conversation_id, 20) as Array<{
+        detail: string;
+      }>;
+      const planText = planRows.map((r) => r.detail).join(" | ");
+      assert.match(planText, /collaborator_invocations_by_conversation/);
+    } finally {
+      db.close();
+    }
+
+    await invoker.cancelInvocation({ credential: "owner" }, agyInv.id);
+    invoker.dispose();
+  } finally {
+    await cleanup();
+  }
+});
