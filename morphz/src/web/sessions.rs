@@ -1825,7 +1825,10 @@ pub(super) async fn handle_get_session_thread_input_source(
         .await
     {
         Ok(Some(mut view)) if view.thread.context_id == session.context_id => {
-            if query.delegated_source.as_deref() == Some("reader") {
+            if matches!(
+                query.delegated_source.as_deref(),
+                Some("reader" | "web-search")
+            ) {
                 // A shared Session may have multiple readers. Only the actual
                 // initiator, or the local operator, may resolve this origin.
                 let initiator = if is_operator_authorized(&state, &headers)

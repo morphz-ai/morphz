@@ -3049,7 +3049,7 @@ impl Orchestrator {
             let task_harness_types = options.harness_types.clone();
             let host_delegation_store = if matches!(
                 call.func_name.as_str(),
-                crate::host_tools::READER_HOST_TOOL | "read"
+                crate::host_tools::MORPHZ_HOST_TOOL | "read" | "search"
             ) {
                 self.context_engine
                     .session_store()

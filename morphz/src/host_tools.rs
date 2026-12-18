@@ -28,7 +28,7 @@ use projection::HostDefinition;
 pub(crate) const BROWSER_USE: &str = "browser_use";
 const MAX_MANIFEST: u64 = 256 * 1024;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
-pub(crate) const READER_HOST_TOOL: &str = "host_morphz";
+pub(crate) const MORPHZ_HOST_TOOL: &str = "host_morphz";
 
 tokio::task_local! {
     pub(crate) static CURRENT_HOST_DELEGATION_STORE: Option<(Arc<dyn SessionStore>, usize)>;
@@ -202,10 +202,14 @@ impl SearchSource for HostSearchSource {
         route: &ToolExecutionJobContext,
         input: SearchSourceRequest,
     ) -> Result<SearchSourceReply, Error> {
-        if !self
-            .transport
-            .registration
-            .allows_context(&route.context_id)
+        // Only the registered public search adapter can use this path. Keep
+        // the child's original Job route for the Host's own authority check.
+        if input.source != self.namespace
+            || !(self
+                .transport
+                .registration
+                .allows_context(&route.context_id)
+                || self.transport.allows_delegated_origin(route).await?)
         {
             return Err("SEARCH_FORBIDDEN: source is not authorized for this Context".into());
         }
@@ -239,7 +243,7 @@ impl ReadSource for HostReadSource {
             .registration
             .allows_context(&route.context_id)
             && !(self.namespace == "host:morphz-objects"
-                && self.transport.allows_delegated_reader(route).await?)
+                && self.transport.allows_delegated_origin(route).await?)
         {
             return Err("READ_FORBIDDEN: Host resource is not visible in this Context".into());
         }
@@ -269,14 +273,13 @@ fn private_ipc_parent(path: &Path, owner: u32) -> Result<(), Error> {
 }
 
 impl HostTool {
-    /// Allow the Reader lane to reach the Host selected by the live
-    /// delegation's origin. The Host independently checks exact input
-    /// provenance and current object ACLs using the original Job route.
-    async fn allows_delegated_reader(
+    /// Route only explicitly supported reads and public searches to the
+    /// originating Host. It must recheck the input and current permissions.
+    async fn allows_delegated_origin(
         &self,
         route: &ToolExecutionJobContext,
     ) -> Result<bool, Error> {
-        if self.name() != READER_HOST_TOOL {
+        if self.name() != MORPHZ_HOST_TOOL {
             return Ok(false);
         }
         let Some(principal) = route.initiating_principal_id.as_deref() else {
@@ -633,7 +636,7 @@ impl Tool for HostTool {
         &self,
         broker: &Arc<crate::permission::PermissionBroker>,
     ) -> Option<Arc<dyn Tool>> {
-        (self.name() == READER_HOST_TOOL).then(|| {
+        (self.name() == MORPHZ_HOST_TOOL).then(|| {
             Arc::new(Self {
                 permissions: Some(broker.clone()),
                 ..self.clone()
@@ -644,7 +647,7 @@ impl Tool for HostTool {
         &self,
         arguments: &str,
     ) -> Result<Option<crate::permission::ApprovalRequirement>, Error> {
-        if self.name() != READER_HOST_TOOL {
+        if self.name() != MORPHZ_HOST_TOOL {
             return Ok(None);
         }
         browser::requirement(self, &serde_json::from_str(arguments)?)
@@ -691,7 +694,7 @@ impl Tool for HostTool {
             );
         }
         if !self.registration.allows_context(&route.context_id)
-            && !(is_reader_request(&arguments) && self.allows_delegated_reader(&route).await?)
+            && !(is_reader_request(&arguments) && self.allows_delegated_origin(&route).await?)
         {
             return Err("host tool is not authorized for this Context/Session".into());
         }
@@ -716,7 +719,7 @@ impl HostTool {
                 "thread_id": route.thread_id, "target_id": route.target_id,
             }
         });
-        if self.name() == READER_HOST_TOOL {
+        if self.name() == MORPHZ_HOST_TOOL {
             if let Some(grant) = browser::authorize(self, &envelope["arguments"]).await? {
                 envelope["invocation"]["browser_access"] = grant;
             }
