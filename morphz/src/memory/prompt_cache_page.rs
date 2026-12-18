@@ -86,9 +86,11 @@ fn projection(window: PromptCacheWindow<'_>, pg: bool) -> &'static str {
             'seed_event_id',payload#>'{prompt_cache_lineage_step,seed_event_id}',
             'seed_event_sequence',payload#>'{prompt_cache_lineage_step,seed_event_sequence}')::text",
         (PromptCacheWindow::Seed(_), false) => "json_object(
+            'view_through',payload->'$.context_view_manifest.event_sequence_upper_bound',
             'session_id',json_extract(payload,'$.session_id'),'root_turn_id',root_turn_id,
             'prompt_cache_transport_seed',json_extract(payload,'$.prompt_cache_transport_seed'))",
         (PromptCacheWindow::Seed(_), true) => "jsonb_build_object(
+            'view_through',payload#>'{context_view_manifest,event_sequence_upper_bound}',
             'session_id',payload->'session_id','root_turn_id',root_turn_id,
             'prompt_cache_transport_seed',payload->'prompt_cache_transport_seed')::text",
         // Text for tool outputs comes from the current authorized Observation.

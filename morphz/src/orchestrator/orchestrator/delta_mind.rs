@@ -2,7 +2,7 @@
 //! The current authorized projection supplies all text. Runtime tool receipts
 //! only attest which changes happened, never what to show the model.
 use super::*;
-use crate::orchestrator::context::{ContextCommit, ContextUsage};
+use crate::orchestrator::context::ContextCommit;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -12,6 +12,7 @@ pub(in crate::orchestrator::orchestrator) struct MindAdditions {
     // from canonical transactions, never just matching visible text.
     retirement_span: Option<(u64, u64)>,
     references: HashMap<String, usize>,
+    source_ids: HashMap<String, String>,
 }
 
 #[derive(Default)]
@@ -249,22 +250,31 @@ impl MindAdditions {
         prior.next().is_none().then_some(())
     }
 
-    // A referenced appended Observation still has no seed state. It is safe
-    // only when its entire usage is accounted for by this segment's derives.
     pub(in crate::orchestrator::orchestrator) fn supports(
         &self,
         observation: &ContextObservation,
     ) -> bool {
-        context_observation_is_reusable(observation)
-            && observation.usage.model_visible()
-                == ContextUsage {
-                    referenced_by_active_frames: self
-                        .references
-                        .get(&observation.reference)
-                        .copied()
-                        .unwrap_or_default(),
-                    ..Default::default()
-                }
+        context_observation_supports_delta(observation)
+    }
+
+    // Nonresident sources may already be displayed as @e... in the new
+    // frame. Use only these names for checking the immutable derive receipt.
+    // No new lookup, no inbox admission and no grant of an observation ref.
+    pub(in crate::orchestrator::orchestrator) fn bind_source_labels(
+        &mut self,
+        labels: &HashMap<String, String>,
+    ) -> bool {
+        if self.references.is_empty() {
+            return true;
+        }
+        for (id, label) in labels {
+            if self.references.contains_key(label)
+                && self.source_ids.insert(label.clone(), id.clone()).is_some()
+            {
+                return false;
+            }
+        }
+        true
     }
 
     pub(in crate::orchestrator::orchestrator) fn has_missing_receipts(
@@ -427,10 +437,18 @@ impl MindAdditions {
                 .map(|o| o.id.as_str())
                 .collect::<HashSet<_>>()
         });
-        let ids: HashMap<_, _> = observations
+        let mut ids: HashMap<_, _> = observations
             .iter()
             .map(|o| (o.reference.as_str(), o.id.as_str()))
             .collect();
+        for (label, id) in &self.source_ids {
+            if ids
+                .insert(label.as_str(), id.as_str())
+                .is_some_and(|resident| resident != id)
+            {
+                return None;
+            }
+        }
         for event in events
             .iter()
             .filter(|e| e.event_type == TYPE_TOOL_OUTPUT && context_tx_output_succeeded(e))

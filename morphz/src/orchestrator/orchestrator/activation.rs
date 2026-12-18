@@ -2437,21 +2437,41 @@ impl Orchestrator {
         let DeltaEvaluation {
             mut forms,
             visibility,
-            mind,
+            mut mind,
             patch,
             late,
             ..
         } = evaluation;
+        if let Some(labels) = req.mind_source_labels {
+            if !mind.bind_source_labels(labels) {
+                return Ok(DeltaLookup::Start(DeltaReason::MindReceiptMismatch));
+            }
+        }
         let mut verified = if let Some(v) = mind.verify(&events, req.context_observations) {
             v
         } else if mind.has_missing_receipts(&events) {
             let Some(principal_id) = req.principal_id.filter(|s| !s.is_empty()) else {
                 return Ok(DeltaLookup::Start(DeltaReason::MindReceiptMissing));
             };
+            // The seed describes what the reader saw before inference. Another
+            // root can commit between that frontier and the reader's reply.
+            // Extend only the bounded, principal-scoped proof, never the tool
+            // transcript. Older seeds lacking the frontier stay conservative.
+            let from = seed_event
+                .payload
+                .get("view_through")
+                .and_then(serde_json::Value::as_u64)
+                .filter(|v| {
+                    req.split_state
+                        && *v != 0
+                        && *v >= seed.seed_max_observation_sequence.unwrap_or(0)
+                        && *v < seed_sequence
+                })
+                .map_or(seed_sequence, |v| v + 1);
             let proof = self
                 .store
                 .read_prompt_cache_events(req.cache_read(PromptCacheWindow::MindEvidence {
-                    from: seed_sequence,
+                    from,
                     context_id: req.context_id,
                     principal_id,
                 }))

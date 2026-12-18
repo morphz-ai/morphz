@@ -534,13 +534,15 @@ pub struct ContextUsage {
 }
 
 impl ContextUsage {
-    /// Retrieval telemetry is canonical Runtime data, not a change to evidence.
+    /// Retrieval telemetry and fan-in computed from active frame sources
+    /// remain available to Runtime. The model already has the source edges.
     /// Use the same projection for rendering, seed admission and Mind deltas.
     pub(in crate::orchestrator) fn model_visible(&self) -> Self {
         Self {
             recall_count_total: 0,
             recall_count_recent: 0,
             last_recalled_sequence: None,
+            referenced_by_active_frames: 0,
             ..self.clone()
         }
     }
@@ -971,6 +973,14 @@ pub struct ContextView {
     /// and deserialize all persisted Events a second time.
     #[serde(skip)]
     pub(in crate::orchestrator::context) references: ContextReferences,
+}
+
+impl ContextView {
+    /// Display aliases already resolved for this Mind, including sources
+    /// outside this Inbox. For receipt equality only, never Recall or tools.
+    pub(in crate::orchestrator) fn mind_source_labels(&self) -> &HashMap<String, String> {
+        &self.references.mind_source_names
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

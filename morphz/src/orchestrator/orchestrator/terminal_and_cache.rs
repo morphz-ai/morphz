@@ -21,7 +21,7 @@ mod delta_state;
 
 #[path = "delta_execution.rs"]
 mod delta_execution;
-pub(super) use delta_execution::append_execution_message;
+pub(super) use delta_execution::{append_execution_message, IdleActivity};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) enum TerminalDecision {
@@ -759,6 +759,7 @@ pub(in crate::orchestrator::orchestrator) struct SessionDeltaCacheRequest<'a> {
     pub(in crate::orchestrator::orchestrator) observation_state_fingerprint: &'a str,
     pub(in crate::orchestrator::orchestrator) pressure_level: &'a str,
     pub(in crate::orchestrator::orchestrator) retired_observation_ids: &'a BTreeSet<String>,
+    pub(super) mind_source_labels: Option<&'a HashMap<String, String>>,
     pub(in crate::orchestrator::orchestrator) context_observations: &'a [ContextObservation],
     pub(super) media: &'a HashMap<String, (usize, usize)>,
     pub(in crate::orchestrator::orchestrator) protocol: ResponseAnnotationProtocol,
@@ -1729,6 +1730,24 @@ pub(super) fn split_state_delta_message(
     routing_scope: &str,
     patch: Option<&PromptCacheStructuredDelta>,
 ) -> Result<Message, DynError> {
+    split_state_with_activity(
+        context_message,
+        deltas,
+        receipt_tail,
+        routing_scope,
+        patch,
+        None,
+    )
+}
+
+pub(super) fn split_state_with_activity(
+    context_message: &Message,
+    deltas: &[PromptCacheStructuredDelta],
+    receipt_tail: Option<&ModelTextPart>,
+    routing_scope: &str,
+    patch: Option<&PromptCacheStructuredDelta>,
+    peers: Option<&IdleActivity>,
+) -> Result<Message, DynError> {
     let current = deltas.iter().enumerate().filter_map(|(i, delta)| {
         if delta.kind != PromptCacheDeltaKind::TurnEntry {
             Some(delta)
@@ -1740,13 +1759,14 @@ pub(super) fn split_state_delta_message(
         context_message,
         current,
         receipt_tail,
-        Some((routing_scope, deltas)),
+        Some((routing_scope, deltas, peers)),
     )
 }
 
 /// Compute from the two views already parsed for admission. Never parse a
 /// second copy of a large Mind just to compress the volatile item.
 pub(super) struct EvaluationPatch {
+    pub(super) peers: Option<IdleActivity>,
     activity: Option<SExpr>,
     evaluation: SExpr,
     activation: Option<SExpr>,
@@ -1842,6 +1862,11 @@ fn evaluation_patch(
     };
     let same_model_selection = selection(base).is_some_and(|old| selection(view) == Some(old));
     Some(EvaluationPatch {
+        peers: if refreshed_directory {
+            IdleActivity::between(base, view)
+        } else {
+            None
+        },
         activity,
         evaluation,
         activation,
@@ -2111,9 +2136,9 @@ fn encode_delta_message<'a>(
     context_message: &Message,
     deltas: impl Iterator<Item = &'a PromptCacheStructuredDelta>,
     receipt_tail: Option<&ModelTextPart>,
-    split: Option<(&str, &[PromptCacheStructuredDelta])>,
+    split: Option<(&str, &[PromptCacheStructuredDelta], Option<&IdleActivity>)>,
 ) -> Result<Message, DynError> {
-    let split_contract = split.map(|(contract, _)| contract);
+    let split_contract = split.map(|(contract, _, _)| contract);
     let context = segmented_model_text(context_message)
         .ok_or("Structured ContextDelta transport requires a segmented Context message")?;
     let mut parts = Vec::with_capacity(2 + deltas.size_hint().0);
@@ -2147,7 +2172,7 @@ fn encode_delta_message<'a>(
             PromptCacheDeltaKind::TurnEntry => thread_rows.encode(&delta.text),
             PromptCacheDeltaKind::MindAppend if !explained_mind => {
                 explained_mind = true;
-                Some(delta.text.replacen("(context-delta ", "(context-delta (mind-encoding \"Apply append-mind blocks once in order. Append frames and relations to their respective lists. Sources preserve direct evidence and dependencies.\") ", 1))
+                Some(delta.text.replacen("(context-delta ", "(context-delta (mind-encoding \"Apply append-mind blocks once in order. Latest to-version sets kernel.version, including when evaluation inherits seed. Append frames and relations to their respective lists. Sources preserve direct evidence and dependencies.\") ", 1))
             }
             _ => None,
         };
@@ -2167,8 +2192,8 @@ fn encode_delta_message<'a>(
             cache_boundary_candidate_after: stable,
         });
     }
-    if let Some((_, history)) = split {
-        delta_execution::project_steps(&mut parts[seed_parts..], history);
+    if let Some((_, history, peers)) = split {
+        delta_execution::project_steps(&mut parts[seed_parts..], history, peers);
     }
     if let Some(tail) = receipt_tail {
         parts.push(

@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct LiveFields {
     kernel: Vec<(&'static str, SExpr)>,
     same_schema: bool,
+    seed_queue: Option<SExpr>,
 }
 
 impl LiveFields {
@@ -47,8 +48,23 @@ impl LiveFields {
         if let Some(short) = single_thread_patch(seed, current) {
             kernel.push(("thread-scheduler", short));
         }
+        // A recurring schedule can remain queued across many unrelated turns.
+        // Carry only the exact same nonempty queue by reference, independently
+        // of changes to threads. A cleared or edited queue stays literal.
+        let queue = |view| {
+            named_form(
+                named_form(named_form(view, "kernel")?, "thread-scheduler")?,
+                "queue",
+            )
+        };
+        let seed_queue = queue(seed)
+            .filter(|q| {
+                matches!(q, SExpr::List(items) if items.len() > 1) && Some(*q) == queue(current)
+            })
+            .cloned();
         Self {
             kernel,
+            seed_queue,
             same_schema: same_return_schema(seed, current),
         }
     }
@@ -57,6 +73,14 @@ impl LiveFields {
         for (name, replacement) in self.kernel {
             if let Some(field) = step.get_path_mut(&["kernel", name]) {
                 *field = replacement;
+            }
+        }
+        if let (Some(seed), Some(queue)) = (
+            self.seed_queue,
+            step.get_path_mut(&["kernel", "thread-scheduler", "queue"]),
+        ) {
+            if *queue == seed {
+                *queue = delta_pair("queue", delta_atom("same-as-seed"));
             }
         }
         // Leave the binding itself in place. Final annotation residency
@@ -141,4 +165,29 @@ fn single_thread_patch(seed: &SExpr, current: &SExpr) -> Option<SExpr> {
     let mut scheduler = current.get_path(&["kernel", "thread-scheduler"])?.clone();
     *scheduler.get_path_mut(&["threads"])? = delta_list("threads", vec![row]);
     Some(scheduler)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_identical_nonempty_scheduler_queue_is_inherited() {
+        let tree = |q: &str, t: &str| {
+            crate::sexpr::parse(&format!(
+                "(context (kernel (thread-scheduler (threads {t}) (queue {q}))))"
+            ))
+            .unwrap()
+        };
+        let seed = tree("(scheduled (id first))", "a");
+        for q in ["(scheduled (id first))", "(scheduled (id second))", ""] {
+            let mut step = tree(q, "b");
+            let patch = LiveFields::between(&seed, &step);
+            patch.apply(&mut step);
+            if q.contains("first") {
+                assert_eq!(step, tree("same-as-seed", "b"));
+            } else {
+                assert_eq!(step, tree(q, "b"));
+            }
+        }
+    }
 }

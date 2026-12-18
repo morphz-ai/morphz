@@ -3632,6 +3632,17 @@ fn delta_mind_requires_an_exact_projection_and_contiguous_additive_receipts() {
     };
     let a = receipt(1, "derive", "input");
     let b = receipt(2, "relate", "supports old");
+    // A writer can cite a projected source whose body is outside the reader's
+    // inbox. Only its pre-resolved display label may witness the receipt.
+    let mut nonresident = diff(&current).unwrap().mind;
+    assert!(nonresident.verify(&[a.clone(), b.clone()], &[]).is_none());
+    assert!(nonresident.bind_source_labels(&HashMap::from([("input".into(), "@e1".into())])));
+    assert!(nonresident.verify(&[a.clone(), b.clone()], &[]).is_some());
+    let conflicting = receipt_delta_test_observation("different", 1);
+    assert!(nonresident
+        .verify(&[a.clone(), b.clone()], &[conflicting])
+        .is_none());
+    assert!(!nonresident.bind_source_labels(&HashMap::from([("other".into(), "@e1".into())])));
     let verified = plan.verify(&[a.clone(), b.clone()], observations).unwrap();
     assert_eq!(verified.blocks.len(), 2);
     assert!(verified.blocks[0].text.contains(added));
@@ -3720,6 +3731,7 @@ fn delta_mind_requires_an_exact_projection_and_contiguous_additive_receipts() {
             session_directory_fingerprint: "",
             observation_state_fingerprint: "",
             pressure_level: "normal",
+            mind_source_labels: None,
             retired_observation_ids: &empty,
             context_observations: observations,
             media: &HashMap::new(),
@@ -4349,6 +4361,7 @@ fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
                 session_directory_fingerprint: "directory",
                 observation_state_fingerprint: &state(current),
                 pressure_level: level,
+                mind_source_labels: None,
                 retired_observation_ids: retired,
                 context_observations: &observations,
                 media: &HashMap::new(),
@@ -5285,6 +5298,7 @@ fn delta_refresh_checks_identity_order_authority_and_actual_late_output() {
             session_directory_fingerprint: "new",
             observation_state_fingerprint: "same",
             pressure_level: "normal",
+            mind_source_labels: None,
             retired_observation_ids: &BTreeSet::new(),
             context_observations: observations,
             media: &HashMap::new(),
@@ -5679,6 +5693,7 @@ fn delta_recall_is_runtime_only_for_calls_and_outputs() {
     for topic in ["chat/tool_output", "chat/assistant_call"] {
         let mut obs = receipt_delta_test_observation("read", 2);
         obs.topic = topic.into();
+        obs.usage.referenced_by_active_frames = 3;
         obs.usage.recall_count_total = 5;
         obs.usage.recall_count_recent = 2;
         obs.usage.last_recalled_sequence = Some(8);
@@ -6014,6 +6029,7 @@ async fn delta_new_root_can_reuse_a_clean_seed_hidden_by_a_late_retired_peer() {
         session_directory_fingerprint: "directory",
         observation_state_fingerprint: "state",
         pressure_level: "normal",
+        mind_source_labels: None,
         retired_observation_ids: &retired,
         context_observations: &observations,
         media: &HashMap::new(),

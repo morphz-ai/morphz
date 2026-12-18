@@ -343,7 +343,7 @@ mod tests {
                 &seed,
                 blocks[..n].iter(),
                 tail,
-                split.map(|s| (s, &blocks[..n])),
+                split.map(|s| (s, &blocks[..n], None)),
             )
             .unwrap();
             segmented_model_text(&wire).unwrap().parts
@@ -469,7 +469,7 @@ mod tests {
                 &seed,
                 deltas.iter(),
                 Some(&tail),
-                split.map(|s| (s, &deltas[..])),
+                split.map(|s| (s, &deltas[..], None)),
             )
             .unwrap();
             segmented_model_text(&wire).unwrap()

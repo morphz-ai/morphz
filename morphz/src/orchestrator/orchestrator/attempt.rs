@@ -1464,6 +1464,15 @@ impl Orchestrator {
             && boundary.get(&initial_id).is_some_and(|e| e.payload["reason"] == "cached_work")
             && trigger_event.as_ref().is_some_and(|e|
                 retired_by_trigger(e, context.state.version, &context.state.retired));
+        if delta_requested && self.orchestrator_config.session_posture.enabled
+            && restored.is_none() && initial_posture.is_none() && root_work_reason.is_none()
+            && thread.executor_kind == "self" && thread.kind == ThreadKind::DialogueTurn
+            && activation.trigger_kind == "chat/user_message"
+        {
+            if let Some(root) = root_event.as_ref() {
+                self.restore_work_hint(&heat_key, &thread, root, &context, accepted_sequence).await;
+            }
+        }
         let (mut active_posture, mut posture_reason) = self.determine_initial_posture(
             &heat_key,
             prompt_mode,
@@ -2292,6 +2301,7 @@ impl Orchestrator {
                     observation_state_fingerprint: &observation_state_fingerprint,
                     pressure_level: &projected_pressure,
                     retired_observation_ids: &context.state.retired,
+                    mind_source_labels: Some(context.mind_source_labels()),
                     context_observations: &prompt_cache_context_observations,
                     media: &continuation.media,
                     protocol: response_annotations,
@@ -2304,9 +2314,9 @@ impl Orchestrator {
                 && continuation.media.is_empty() && context.concurrent_activations.is_empty()
                 && context.background_tasks.is_empty();
             let routing_scope = split_state.then(|| delta_provider_scope(&contract_inputs, &session_contract_digest));
-            let encode = |base: &Message, blocks: &[PromptCacheStructuredDelta], patch: Option<&PromptCacheStructuredDelta>| {
+            let encode = |base: &Message, blocks: &[PromptCacheStructuredDelta], patch: Option<&PromptCacheStructuredDelta>, peers: Option<&IdleActivity>| {
                 if let Some(scope) = &routing_scope {
-                    split_state_delta_message(base, blocks, receipt_tail.as_ref(), scope, patch)
+                    split_state_with_activity(base, blocks, receipt_tail.as_ref(), scope, patch, peers)
                 } else {
                     if active_posture == SessionPosture::Chat {
                         if let Some(current) = compact_delta_message(base, blocks, receipt_tail.as_ref())? {
@@ -2327,11 +2337,12 @@ impl Orchestrator {
                     None
                 }
             };
-            if let Some((structured, patch)) = candidate {
+            if let Some((structured, mut patch)) = candidate {
                 let seed = structured
                     .prompt_cache_transport_seed
                     .as_ref()
                     .expect("Structured ContextDelta transport must carry its Context seed");
+                let peers = patch.as_mut().and_then(|p| p.peers.take());
                 let patch = patch.filter(|_| split_state).and_then(|p|
                     compact_split_evaluation(p, structured.structured_deltas.last()?));
                 // After an admitted continuation the compact volatile item
@@ -2341,7 +2352,7 @@ impl Orchestrator {
                 let mut pressure_rescue = false;
                 let mut candidate_messages = continuation.delta_request(
                     &messages[0],
-                    encode(&seed.context_message, &structured.structured_deltas, patch.as_ref().filter(|_| established))?,
+                    encode(&seed.context_message, &structured.structured_deltas, patch.as_ref().filter(|_| established), peers.as_ref())?,
                     &structured.structured_deltas,
                     &retained_images,
                 );
@@ -2381,7 +2392,7 @@ impl Orchestrator {
                 // request, and retain an admitted original if unsure.
                 if let Some(first) = patch.as_ref().filter(|_| !established && (measured.is_some() || oversized)) {
                     pressure_rescue = measured.is_none();
-                    let short = encode(&seed.context_message, &structured.structured_deltas, Some(first))?;
+                    let short = encode(&seed.context_message, &structured.structured_deltas, Some(first), peers.as_ref())?;
                     let original = std::mem::replace(&mut candidate_messages[1], short);
                     let smaller = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
                         &initial_request_policy.model_alias, baseline).await
@@ -2451,7 +2462,7 @@ impl Orchestrator {
             // A rejected long segment must not pin the following steps to it.
             // Try the current snapshot once under the same admission gate.
             if full_fallback.is_none() {
-                let mut snapshot = encode(&current_context_message, &continuation.structured_deltas, None)?;
+                let mut snapshot = encode(&current_context_message, &continuation.structured_deltas, None, None)?;
                 // An appended observation can be retired without belonging to
                 // the old seed. Its verified commit describes the rebase more
                 // precisely than a general projection/receipt mismatch.
@@ -4921,6 +4932,98 @@ impl Orchestrator {
             };
             (initial.as_str().to_string(), 0, 0)
         }
+    }
+
+    // Work warmth is a routing hint only. A process restart loses the map,
+    // but not the per-root decisions. At most one indexed seek, only on an
+    // automatic new dialogue with a prior visible input. Never search back
+    // past a contrary decision or use a different lane / principal.
+    async fn restore_work_hint(
+        &self,
+        key: &str,
+        thread: &ThreadRecord,
+        root: &Event,
+        context: &ContextView,
+        accepted: u64,
+    ) {
+        if self.session_postures.contains_key(key) || accepted == 0 {
+            return;
+        }
+        let Some(principal) = thread.initiating_principal_id.as_deref() else {
+            return;
+        };
+        let lane = root
+            .payload
+            .get("session_io")
+            .and_then(|io| io.pointer("/request/lane/id"))
+            .and_then(|id| id.as_str());
+        let Some(previous) = context.observations.iter().rev().find(|o| {
+            o.sequence < accepted
+                && o.topic == "chat/user_message"
+                && o.session_id.as_deref() == Some(&thread.session_id)
+        }) else {
+            return;
+        };
+        if previous.principal_id.as_deref() != Some(principal)
+            || previous
+                .session_io
+                .as_ref()
+                .and_then(|io| io.request.lane.as_ref())
+                .map(|l| l.id.as_str())
+                != lane
+        {
+            return;
+        }
+        let Ok(mut rows) = self
+            .store
+            .query(QueryFilter {
+                session_id: Some(thread.session_id.clone()),
+                topic: Some("runtime/turn_posture".into()),
+                through_sequence: Some(context.event_sequence_upper_bound.min(accepted - 1)),
+                event_visibility_snapshot: context.event_visibility_snapshot.clone(),
+                latest_k: Some(1),
+                ..Default::default()
+            })
+            .await
+        else {
+            return;
+        };
+        let Some(e) = rows.pop() else { return };
+        let p = &e.payload;
+        if e.actor != "Runtime-Orchestrator"
+            || e.event_type != "runtime_control"
+            || e.topic != "runtime/turn_posture"
+            || e.sequence.is_none_or(|n| n <= previous.sequence)
+            || p.get("session_id").and_then(|v| v.as_str()) != Some(&thread.session_id)
+            || p.get("context_id").and_then(|v| v.as_str()) != Some(&context.context_id)
+            || p.get("principal_id").and_then(|v| v.as_str()) != Some(principal)
+            || p.get("root_turn_id").and_then(|v| v.as_str()) != Some(&previous.id)
+            || p.get("thread_id").and_then(|v| v.as_str())
+                != Some(&crate::memory::stable_thread_id(&previous.id))
+            || p.get("posture").and_then(|v| v.as_str()) != Some("work")
+            || !matches!(
+                p.get("reason").and_then(|v| v.as_str()),
+                Some(
+                    "cached_work"
+                        | "explicit_morph"
+                        | "implicit_tool_call_direct"
+                        | "implicit_tool_call_reprompt"
+                )
+            )
+        {
+            return;
+        }
+        // A late completion cannot overwrite a live decision. Do not
+        // reconstruct an unproved pure-chat streak or any tool authority.
+        self.session_postures
+            .entry(key.to_owned())
+            .or_insert_with(|| SessionPostureState {
+                posture: SessionPosture::Work,
+                accepted_sequence: previous.sequence,
+                last_work_activity_at: Some(e.timestamp),
+                delta_boundary: Some((context.context_id.clone(), context.state.version)),
+                ..Default::default()
+            });
     }
 
     fn record_work_activity(&self, session_id: &str, sequence: u64, delta: Option<(&str, u64)>) {
