@@ -277,8 +277,8 @@ impl LateInbox {
     }
 
     /// A saved tool result and a new message must each be represented once,
-    /// with today's exact content. Reissue logical order in the live tail
-    /// every time, even if all of the appends have already been persisted.
+    /// with today's exact content. Retain the full proof in the logical
+    /// TurnEntry, independent of the model-facing representation.
     pub(in crate::orchestrator::orchestrator) fn finish(
         self,
         deltas: &[PromptCacheStructuredDelta],
@@ -313,9 +313,7 @@ impl LateInbox {
                     return false;
                 }
             }
-            let mut order = vec![delta_pair("rule",delta_atom("Read the appended observations listed here in this chronological order, once each."))];
-            order.extend(refs.into_values());
-            forms.push(delta_list("append-order", order));
+            forms.push(append_order(refs.into_values()));
         }
         if self.rows.is_empty() {
             return true;
@@ -355,5 +353,160 @@ impl LateInbox {
         fields.extend(self.placements);
         forms.push(delta_list("inbox-order", fields));
         true
+    }
+}
+
+// An out-of-order sibling result changes the order once. An ever-growing
+// list in the live evaluation defeats append-only continuations. For a
+// fully proved suffix, place each late item before its nearest successor
+// already on the wire. Later arrivals never move an existing marker.
+pub(super) fn project_suffix_order(
+    history: &[PromptCacheStructuredDelta],
+    parts: &mut [ModelTextPart],
+) -> Option<()> {
+    let (tail, facts) = parts.split_last_mut()?;
+    if !tail.text.contains("(append-order ") {
+        return None;
+    }
+    let mut current = crate::sexpr::parse(tail.text.trim()).ok()?;
+    if named_form(&current, "inbox-order").is_some() {
+        // Moving rows through the original seed needs its own explicit proof.
+        return None;
+    }
+    let order = named_form(&current, "append-order")?;
+    let mut prior = BTreeSet::new();
+    let mut moves = Vec::new();
+    let mut count = 0;
+    for d in history {
+        match d.kind {
+            PromptCacheDeltaKind::TurnEntry => continue,
+            PromptCacheDeltaKind::MindAppend => {}
+            PromptCacheDeltaKind::Observation | PromptCacheDeltaKind::ToolOutput => {
+                let number = d.source_sequence;
+                if let Some(&next) = prior.range(number..).next() {
+                    moves.push((count, number, next));
+                }
+                if number == 0 || !prior.insert(number) {
+                    return None;
+                }
+            }
+        }
+        count += 1;
+    }
+    if moves.is_empty()
+        || count != facts.len()
+        || *order != append_order(prior.into_iter().map(|n| delta_atom(format!("@e{n}"))))
+    {
+        return None;
+    }
+    let endpoints = moves
+        .iter()
+        .flat_map(|&(_, x, y)| [x, y])
+        .collect::<HashSet<_>>();
+    for d in history.iter().filter(|d| {
+        matches!(
+            d.kind,
+            PromptCacheDeltaKind::Observation | PromptCacheDeltaKind::ToolOutput
+        ) && endpoints.contains(&d.source_sequence)
+    }) {
+        let tree = crate::sexpr::parse(&d.text).ok()?;
+        if tree.get_path(&["inbox-append", "observation", "ref"])?
+            != &delta_atom(format!("@e{}", d.source_sequence))
+        {
+            return None;
+        }
+    }
+    let SExpr::List(fields) = &mut current else {
+        return None;
+    };
+    let i = crate::sexpr::find_sub_idx_in_list(fields, "append-order")?;
+    fields.remove(i);
+    tail.text = format!("\n{current}");
+    for (j, (index, late, next)) in moves.into_iter().enumerate() {
+        let part = &mut facts[index].text;
+        if j == 0 {
+            part.push_str("\n(insert-rule \"For each (insert-before X Y), place the appended observation X immediately before Y in logical Inbox order at this step. Keep each once.\")");
+        }
+        part.push_str(&format!("\n(insert-before @e{late} @e{next})"));
+    }
+    Some(())
+}
+
+fn append_order(refs: impl IntoIterator<Item = SExpr>) -> SExpr {
+    let mut order = vec![delta_pair(
+        "rule",
+        delta_atom(
+            "Read the appended observations listed here in this chronological order, once each.",
+        ),
+    )];
+    order.extend(refs);
+    delta_list("append-order", order)
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+    fn part(text: String) -> ModelTextPart {
+        ModelTextPart {
+            text,
+            cache_boundary_after: true,
+            cache_boundary_candidate_after: false,
+        }
+    }
+    #[test]
+    fn late_arrivals_keep_original_items_and_reconstruct_chronology() {
+        let mut history = Vec::new();
+        let mut previous: Vec<ModelTextPart> = Vec::new();
+        let mut positions = Vec::new();
+        for n in [2, 9, 5, 4, 6, 12, 1, 14] {
+            let text=format!("(context-delta (operation append-inbox-observation) (inbox-append (observation (ref @e{n}))))");
+            history.push(PromptCacheStructuredDelta {
+                source_sequence: n,
+                observation_id: format!("id{n}"),
+                source_observation_id: None,
+                kind: PromptCacheDeltaKind::Observation,
+                covered_assistant_call_id: None,
+                text,
+            });
+            positions.push(n);
+            positions.sort_unstable();
+            let order = append_order(positions.iter().map(|i| delta_atom(format!("@e{i}"))));
+            let mut parts: Vec<_> = history.iter().map(|d| part(d.text.clone())).collect();
+            let tail=format!("(context-delta (operation set-active-evaluation) (kernel (context-pressure (level warning))) {order})");
+            parts.push(part(tail.clone()));
+            for bad in [
+                tail.replace("@e2", "@e23"),
+                tail.replace("(kernel", "(inbox-order (before @e9 @e5)) (kernel"),
+            ] {
+                let mut x = parts.clone();
+                x.last_mut().unwrap().text = bad.clone();
+                assert!(project_suffix_order(&history, &mut x).is_none());
+                assert_eq!(x.last().unwrap().text, bad);
+            }
+            let compressed = project_suffix_order(&history, &mut parts);
+            let tail = parts.pop().unwrap();
+            assert!(tail.text.contains("(level warning)"));
+            if positions.len() > 2 {
+                assert!(compressed.is_some() && !tail.text.contains("append-order"));
+            }
+            for (a, b) in previous.iter().zip(&parts) {
+                assert_eq!(a.text, b.text);
+            }
+            let mut logical = Vec::new();
+            for (d, p) in history.iter().zip(&parts) {
+                let seq = d.source_sequence;
+                if let Some(i) = logical.iter().position(|&x| x > seq) {
+                    assert!(p
+                        .text
+                        .ends_with(&format!("(insert-before @e{seq} @e{})", logical[i])));
+                    logical.insert(i, seq);
+                } else {
+                    assert!(!p.text.contains("(insert-before "));
+                    logical.push(seq);
+                }
+            }
+            assert_eq!(positions, logical);
+            previous = parts;
+        }
     }
 }

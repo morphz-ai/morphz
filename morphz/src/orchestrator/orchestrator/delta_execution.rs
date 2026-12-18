@@ -388,6 +388,7 @@ pub(super) fn project_steps(
         if let Some(rows) = peers {
             rows.project(history, parts);
         }
+        delta_refresh::project_suffix_order(history, parts);
     }
     let mut facts = parts.iter_mut();
     let mut prior = None;
