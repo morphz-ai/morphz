@@ -26,12 +26,15 @@
 
 ## 重跑方法
 
+涉及线程、认知、调度、会话、工具或路由时，请同时核对[缓存依赖与组合场景](cache_feature_audit.md)。离线组合测试按原分支比较出站消息，报告已知缺口。加上 `--strict` 可令任何未解决的缺口都返回失败。
+
 从仓库根目录运行。需要 Python 3.11 或更高版本、项目指定的 Node 和 Rust，并已在 application 安装锁定依赖。离线检查不需要模型凭据。
 
 ```sh
 cargo build --locked --release -p morphz --features remote-store --bin morphz
 python3 -B -m unittest discover -s morphz-evals/tools -p test_work_cost.py -v
 python3 -B morphz-evals/tools/work_cost_wire.py --bin target/release/morphz
+python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz
 reports="$(mktemp -d)"
 python3 -B morphz-evals/tools/work_cost_media.py --bin target/release/morphz --out "$reports/media-peer.json"
 python3 -B morphz-evals/tools/work_cost_media.py --bin target/release/morphz --out "$reports/media-dual.json" --both-images --history 4 --recall

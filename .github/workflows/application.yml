@@ -577,6 +577,7 @@ jobs:
         run: |
           python3 -B -m unittest discover -s morphz-evals/tools -p test_work_cost.py -v
           python3 -B morphz-evals/tools/work_cost_wire.py --bin "$MORPHZ_APP_RUNTIME_BINARY"
+          python3 -B morphz-evals/tools/work_cost_topology.py --bin "$MORPHZ_APP_RUNTIME_BINARY"
           python3 -B morphz-evals/tools/work_cost_media.py --bin "$MORPHZ_APP_RUNTIME_BINARY" --out "$RUNNER_TEMP/media-peer.json"
           python3 -B morphz-evals/tools/work_cost_media.py --bin "$MORPHZ_APP_RUNTIME_BINARY" --out "$RUNNER_TEMP/media-dual.json" --history --both-images --recall
           python3 -B morphz-evals/tools/work_cost_images.py --bin "$MORPHZ_APP_RUNTIME_BINARY" --out "$RUNNER_TEMP/media-sequence.json"

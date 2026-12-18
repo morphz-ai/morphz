@@ -2,6 +2,7 @@
 
 import copy
 import json
+import re
 import sqlite3
 import unittest
 from contextlib import closing
@@ -28,6 +29,7 @@ from work_cost_images import variants
 from work_cost_long import long_tasks
 from work_cost_matrix import comparison_summary, matrix
 from work_cost_proxy import audit
+from work_cost_topology import continuity, reviewed_members
 
 MODEL = "gpt-6.3-astra"
 
@@ -98,6 +100,90 @@ def update(data):
         )
     )
     return data
+
+
+class CacheInventory(unittest.TestCase):
+    def test_reviewed_kernel_features(self):
+        # Static change detector, not evidence of any provider hit. The same
+        # register also covers both tool sets seen on the actual HTTP wire.
+        root = Path(__file__).resolve().parents[2] / "morphz/src"
+        reviewed = reviewed_members()
+        files = {
+            "steering.rs": "InputDestination",
+            "response_annotations.rs": "Protocol AnnotationKind NoReplyMode TerminalDecision",
+            "memory/contract/context_and_work.rs": "WorkAssignmentStatus",
+            "config.rs": "ModelProtocol PromptCacheStrategy ModelRouteAffinity ModelRouteSelection",
+            "session_io/mod.rs": "Activation Content InitialPosture",
+            "context_economics/shadow.rs": "DeltaReason MaintenanceAssignment",
+            "memory/contract/thread_schedule_and_objective.rs": "ThreadKind ThreadLifetime ThreadSupervisorKind ThreadControlAction ThreadPhase DeliveryStatus ScheduleStatus ObjectiveWaitCondition ObjectiveStatus DelegationStatus",
+            "memory/contract/session_and_activation.rs": "MessageDispatchMode SessionContextSharing SessionMountKind",
+            "memory/contract/thread_group_and_approval.rs": "ThreadGroupPolicy",
+            "orchestrator/orchestrator/prompts.rs": "SessionPosture",
+            "orchestrator/orchestrator/terminal_and_cache.rs": "SessionDeltaContractInputs SessionDeltaCacheRequest PromptCacheDeltaKind PromptCacheTransportSeed PromptCacheLineageStep",
+            "orchestrator/context/types.rs": "ContextView ContextObservation ContextUsage SessionProjection SessionWorkingSetExclusions CONTEXT_OPERATIONS",
+            "provider/errors_and_cache.rs": "PromptCacheWireMode",
+            "scheduler/command.rs": "KernelCommandPayload",
+            "permission.rs": "PermissionMode",
+        }
+        for file, types in files.items():
+            source = (root / file).read_text()
+            for name in types.split():
+                with self.subTest(name=name):
+                    if name == "CONTEXT_OPERATIONS":
+                        table = source.split("const CONTEXT_OPERATIONS:", 1)[1].split(
+                            "];", 1
+                        )[0]
+                        actual = re.findall(r'name: "([^"]+)"', table)
+                    else:
+                        decl = re.search(
+                            r"\b(enum|struct) " + name + r"\b[^{]*\{(.*?)\n}",
+                            source,
+                            re.DOTALL,
+                        )
+                        self.assertIsNotNone(decl)
+                        pattern = (
+                            r"^    ([A-Z]\w*)\b"
+                            if decl[1] == "enum"
+                            else r"^    (?:pub(?:\(.*?\))? )?([a-z0-9_]+):"
+                        )
+                        actual = re.findall(pattern, decl[2], re.MULTILINE)
+                    self.assertTrue(actual)
+                    self.assertCountEqual(
+                        actual,
+                        reviewed.pop(name),
+                        "review the cache effect in docs/architecture/cache_feature_audit.md",
+                    )
+        self.assertEqual(set(reviewed), {"ChatTools", "WorkTools"})
+
+    def test_continuity_is_physical_and_scoped(self):
+        before = {
+            "parts": ["protocol", "seed", "old tail"],
+            "stable": 2,
+            "session": "reader",
+            "received": {"properties": "fixed"},
+        }
+        after = {**before, "parts": ["protocol", "seed", "append"], "reason": "reuse"}
+        with patch("builtins.print"):
+            self.assertFalse(
+                continuity("ok", before, after, known={"contract_changed"})
+            )
+            lost = {**after, "parts": ["protocol", "other"]}
+            self.assertTrue(
+                continuity(
+                    "known",
+                    before,
+                    {**lost, "reason": "contract_changed"},
+                    known={"contract_changed"},
+                )
+            )
+            for bad in (
+                lost,
+                {**after, "session": "sibling"},
+                {**after, "received": {"properties": "changed"}},
+                {**after, "parts": ["different"], "reason": "contract_changed"},
+            ):
+                with self.assertRaises(ValueError):
+                    continuity("unexpected", before, bad, known={"contract_changed"})
 
 
 class Accounting(unittest.TestCase):

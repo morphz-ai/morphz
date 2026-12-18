@@ -1,0 +1,536 @@
+"""Offline interaction tests for the real Application -> Runtime -> Responses path.
+
+Compare A to its own preceding request, never just to whichever sibling completed
+last. Keep only message digests and synthetic canaries. No inference or pricing.
+"""
+
+import argparse
+import json
+import os
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from work_cost import digest, environment, require, run_turn
+from work_cost_wire import respond
+
+READ = ("read", {"path": "ledger.txt"})
+CANARY = "COBALT_981_ONLY_IN_THE_FILE"
+PEER = "VIOLET_461_ONLY_IN_PEER_INPUT"
+MODEL = "gpt-6.3-astra"
+LIMIT = 16
+
+
+def inspect(request, meta):
+    items = request["input"]
+    body = json.dumps(items)
+    meta["file"] = CANARY in body
+    meta["peer"] = PEER in body
+    meta["history"] = "TESTHISTORY_717" in body
+    meta["mind"] = "TESTFRAME_998" in body
+    meta["tools_seen"] = sorted(tool["name"] for tool in request["tools"])
+    meta["effort"] = request["reasoning"]["effort"]
+    meta["parts"] = [digest(item) for item in items]
+    # Only a terminal state update / current receipt is replaceable here.
+    # Do not discount evaluation information baked into the Seed itself.
+    stable = len(items)
+    for item in reversed(items):
+        text = "".join(
+            part.get("text", "") for part in item.get("content", [])
+        ).lstrip()
+        if not (
+            text.startswith("(current-response-annotations ")
+            or (
+                text.startswith("(context-delta ")
+                and "(operation set-active-evaluation)" in text
+            )
+        ):
+            break
+        stable -= 1
+    require(stable > 0, "missing stable input")
+    meta["stable"] = stable
+
+
+def correlate(conn, sent):
+    # Completion order can differ from dispatch order. Reconcile *all* calls,
+    # including a peer that finishes outside run_turn's polling interval.
+    events = conn.execute(
+        "SELECT payload FROM events INDEXED BY idx_events_topic "
+        "WHERE topic='runtime/model_usage' ORDER BY rowid DESC LIMIT ?",
+        (LIMIT + 1,),
+    ).fetchall()
+    require(len(events) == len(sent) <= LIMIT, "incomplete usage")
+    usage = {}
+    for (body,) in events:
+        row = json.loads(body)
+        rid = row["cache_wire"]["request"]
+        require(rid not in usage, "ambiguous wire evidence")
+        usage[rid] = row
+    for wire in sent:
+        proof = wire["received"]
+        row = usage.pop(proof["request"])
+        require(
+            proof == {k: v for k, v in row["cache_wire"].items() if k != "sequence"},
+            "request mismatch",
+        )
+        require(
+            wire["effort"] == row["effective_reasoning_effort"], "wrong effort on wire"
+        )
+        wire["reason"] = row["context_shadow"]["view"]["delta_reason"]
+        wire["thread"] = row["thread_id"]
+        wire["session"] = row["session_id"]
+        wire["version"] = row["context_snapshot_version"]
+    require(not usage, "missing physical requests")
+
+
+def continuity(name, before, after, expected="reuse", known=None):
+    require(before["session"] == after["session"], name + " mixed sessions")
+    require(
+        before["received"]["properties"] == after["received"]["properties"],
+        name + " changed request properties including key, tools or effort",
+    )
+    n = before["stable"]
+    matched = 0
+    for a, b in zip(before["parts"][:n], after["parts"]):
+        if a != b:
+            break
+        matched += 1
+    reason = after["reason"]
+    label = f"{name}: {reason}, {matched}/{n} stable items"
+    accepted = (expected,) if isinstance(expected, str) else expected
+    if matched == n and reason in accepted:
+        print("PASS", label)
+        return False
+    # Known gaps are measured, not required. A different failure or losing
+    # the last protocol item still fails the ordinary regression run.
+    require(known is not None and reason in known and 0 < matched < n, label)
+    print(
+        "::warning title=Cache continuity gap::"
+        if os.getenv("GITHUB_ACTIONS")
+        else "GAP ",
+        label,
+    )
+    return True
+
+
+class Fixture:
+    def __init__(self, env, temp, sharing):
+        self.env = env
+        self.meter, self.ipc, self.conn, self.api, self.a = env
+        self.meter.before_forward = inspect
+        self.b = self.a
+        if sharing:
+            self.b = "peer-session"
+            context = self.conn.execute(
+                "SELECT context_id FROM sessions WHERE id=?", (self.a,)
+            ).fetchone()[0]
+            self.api(
+                "sessions",
+                {
+                    "id": self.b,
+                    "title": "Peer",
+                    "agent_id": self.api("admin/status")["agent_id"],
+                    "mount": {"type": "existing_context", "context_id": context},
+                    "context_sharing": sharing,
+                },
+            )
+        (temp / "work" / "ledger.txt").write_text(CANARY, encoding="utf-8")
+
+    def message(self, label, effort):
+        self.meter.expected_effort = effort
+        msg = self.ipc(
+            {"text": PEER if label == "peer" else label, "id": label, "posture": "work"}
+        )
+        msg["activation"].update(dispatch_mode="parallel", reasoning_effort=effort)
+        return msg
+
+    def turn(self, label, *plan, other=False, effort="high", commits=0):
+        self.meter.plan = list(plan)
+        sid = self.b if other else self.a
+        _, replies, wire, state = run_turn(
+            (*self.env[:4], sid), self.message(label, effort), timeout=35
+        )
+        require(
+            replies
+            and not self.meter.plan
+            and not state["writes"]
+            and state["maintenance"] == commits,
+            label + " incomplete or unexpected side effect",
+        )
+        return wire
+
+    @contextmanager
+    def overlap(self, effort, spawn=False):
+        # Hold actual model calls on the local endpoint. No fabricated thread
+        # rows, clock sleeps for ordering, or guessed completion sequence.
+        entered = threading.Barrier(3 if spawn else 2, timeout=25)
+        release = threading.Event()
+
+        def hold():
+            entered.wait()
+            require(release.wait(90), "held peer timed out")
+            return "done"
+
+        index = len(self.meter.rows)
+        self.meter.plan = [hold]
+        if spawn:
+            call = (
+                "schedule_tx",
+                {
+                    "operations": [
+                        {
+                            "op": "spawn",
+                            "client_id": "A",
+                            "intent": "Inventory",
+                            "lifetime": "attached",
+                        }
+                    ],
+                    "_morphz": {
+                        "intent": "Count",
+                        "execution": {"title": "Count", "progress": "Counting"},
+                    },
+                },
+            )
+            self.meter.plan = [call, hold, hold]
+        try:
+            msg = self.api(
+                f"sessions/{self.b}/io/messages", self.message("peer", effort)
+            )
+            entered.wait()
+            yield self.meter.rows[index:]
+        finally:
+            release.set()
+        for _ in range(250):
+            if self.conn.execute(
+                "SELECT 1 FROM threads WHERE root_turn_id=? AND status='completed' LIMIT 1",
+                (msg["event_id"],),
+            ).fetchone():
+                return
+            time.sleep(0.1)
+        raise TimeoutError("late peer did not settle")
+
+    def baseline(self, name, *, note=False):
+        (first,) = self.turn("TESTHISTORY_717")
+        if note:
+            tx = (
+                "context_tx",
+                {
+                    "transaction": "(context-tx (base-version 0) (reason audit) (create audit-sky (note TESTFRAME_998)))"
+                },
+            )
+            writer, committed = self.turn("note", tx, commits=1)
+        (base,) = self.turn("baseline")
+        correlate(self.conn, self.meter.rows)
+        require(
+            first["reason"] == "initial" and first["session"] == self.a,
+            name + " contaminated seed",
+        )
+        if note:
+            continuity(name + "/note", first, writer)
+            continuity(name + "/commit", writer, committed, "append_mind")
+            continuity(name + "/baseline", committed, base)
+        else:
+            continuity(name + "/baseline", first, base)
+        return base
+
+    def finish(self, name):
+        (resumed,) = self.turn("resumed")
+        (following,) = self.turn("following")
+        correlate(self.conn, self.meter.rows)
+        continuity(name + "/following", resumed, following)
+        return resumed, following
+
+
+def peer_case(f, name, case, sharing):
+    base = f.baseline(name)
+    if case == "effort":
+        (peer,) = f.turn("peer", other=True, effort="low")
+        previous = base
+    else:
+        with f.overlap("low" if case == "late-low" else "high") as held:
+            (peer,) = held
+            during, previous = f.turn("while-running", READ)
+
+    resumed, _ = f.finish(name)
+    require(
+        peer["session"] == f.b and peer["peer"] and resumed["peer"],
+        "peer event missing",
+    )
+    if case != "effort":
+        require(
+            during["peer"] and previous["file"], "parallel continuation not exercised"
+        )
+        continuity(name + "/active", base, during)
+        continuity(name + "/tool", during, previous)
+    if case != "parallel":
+        require(
+            peer["effort"] == "low" and resumed["effort"] == "high",
+            "effort not applied",
+        )
+    return continuity(
+        name + "/resume",
+        previous,
+        resumed,
+        known={"contract_changed"} if not sharing and case != "parallel" else None,
+    )
+
+
+def split_family(family):
+    start, continuation = [w for w in family if w["thread"] == family[0]["thread"]]
+    (child,) = [w for w in family if w["thread"] != start["thread"]]
+    require(start["peer"] and continuation["peer"], "missing parent input")
+    return start, child, continuation
+
+
+def delegate_case(f, name, scope):
+    base = f.baseline(name, note=True)
+    family = f.turn(
+        "peer",
+        ("delegate", {"task": "Inventory", "mode": "attached", "context_scope": scope}),
+    )
+    resumed, _ = f.finish(name)
+    start, child, continuation = split_family(family)
+    require(
+        child["session"] != f.a and child["reason"] == "initial",
+        "delegation reused a parent seed",
+    )
+    require(
+        start["history"]
+        and start["mind"]
+        and continuation["history"]
+        and continuation["mind"],
+        "missing parent control data",
+    )
+    require(
+        child["peer"] == child["history"] == (scope == "current_session")
+        and child["mind"] == (scope != "blank"),
+        "wrong delegation projection",
+    )
+    saved = f.conn.execute(
+        "SELECT context_scope FROM delegations WHERE child_session_id=? LIMIT 1",
+        (child["session"],),
+    ).fetchone()
+    require(saved == (scope,), "wrong delegation boundary")
+    continuity(name + "/entry", base, start)
+    continuity(name + "/return", start, continuation)
+    return continuity(name + "/resume", continuation, resumed)
+
+
+def spawn_case(f, name, warm):
+    # A parent can create its own Seed or have previously adopted one. The
+    # two monitoring turns have the same role, tool definitions and effort.
+    base = f.baseline(name) if warm else None
+    with f.overlap("high", spawn=True) as family:
+        (monitor,) = f.turn("monitor")
+        (again,) = f.turn("monitor-again")
+    f.finish(name)
+    start, child, continuation = split_family(family)
+    parent = f.conn.execute(
+        "SELECT parent_thread_id,status FROM threads WHERE id=?", (child["thread"],)
+    ).fetchone()
+    require(
+        child["session"] == f.a and parent == (start["thread"], "completed"),
+        "spawn did not share parent session",
+    )
+    require(
+        monitor["peer"] and again["peer"] and monitor["thread"] != again["thread"],
+        "missing independent turns",
+    )
+    if warm:
+        continuity(name + "/entry", base, start)
+    else:
+        require(start["reason"] == "initial", "missing cold control")
+    blocked = {"cross_turn_blocked"}
+    gap = continuity(
+        name + "/return", start, continuation, known=blocked if warm else None
+    )
+    gap |= continuity(name + "/monitor", start, monitor, known=blocked)
+    gap |= continuity(name + "/monitor-again", monitor, again, known=blocked)
+    return gap
+
+
+def maintenance_case(f, name, case, sharing):
+    base = f.baseline(name)
+    _, output = f.turn("peer", READ, other=True)
+    require(output["file"], "peer did not see file")
+    if case == "seen-retire":
+        (previous,) = f.turn("before-retirement")
+        require(previous["file"], "missing overlap control")
+    target = f.conn.execute(
+        "SELECT rowid FROM events INDEXED BY idx_events_topic WHERE topic='chat/tool_output' "
+        "AND payload->>'tool_name'='read' ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()[0]
+    op = "(checkpoint sealed)" if case == "checkpoint" else f"(retire @e{target})"
+    tx = (
+        "context_tx",
+        {"transaction": f"(context-tx (base-version 0) (reason done) {op})"},
+    )
+    writer, committed = f.turn("maintenance", tx, other=True, commits=1)
+    resumed, following = f.finish(name)
+    require(
+        writer["session"] == committed["session"] == f.b
+        and writer["version"] == 0
+        and committed["version"] == resumed["version"] == 1,
+        "incorrect reader frontier",
+    )
+    if sharing == "isolated":
+        require(
+            all(
+                not w["file"] and not w["peer"]
+                for w in f.meter.rows
+                if w["session"] == f.a
+            ),
+            "isolated session evidence on reader wire",
+        )
+    else:
+        require(resumed["peer"], "lost shared history")
+    if case == "checkpoint":
+        require(
+            committed["file"] and resumed["file"] == (sharing == "shared"),
+            "wrong projected record",
+        )
+        continuity(name + "/writer", writer, committed, "append_mind")
+        return continuity(
+            name + "/reader",
+            base,
+            resumed,
+            "append_mind",
+            {"directory_changed"} if sharing == "shared" else None,
+        )
+    require(
+        writer["file"] and not any(w["file"] for w in (committed, resumed, following)),
+        "retired output was replayed",
+    )
+    if case == "seen-retire":
+        continuity(name + "/before", base, previous)
+        print("PASS", name, "removed visible file")
+        return False
+    return continuity(
+        name + "/reader",
+        base,
+        resumed,
+        ("reuse", "append_mind"),
+        {"mind_projection_changed"},
+    )
+
+
+def run(binary, case, scope=None):
+    name = case + ("/" + scope if scope else "")
+    with (
+        TemporaryDirectory() as tmp,
+        environment(
+            binary, MODEL, "registered", Path(tmp), respond, max_requests=LIMIT
+        ) as env,
+    ):
+        sharing = scope if scope in ("shared", "isolated") else None
+        f = Fixture(env, Path(tmp), sharing)
+        if case == "delegate":
+            gap = delegate_case(f, name, scope)
+        elif case == "spawn":
+            gap = spawn_case(f, name, scope == "warm")
+        elif case in ("retire", "seen-retire", "checkpoint"):
+            gap = maintenance_case(f, name, case, sharing)
+        elif case in ("parallel", "late-low", "effort"):
+            gap = peer_case(f, name, case, sharing)
+        else:
+            raise ValueError(name)
+        return gap, len(f.meter.rows)
+
+
+CASES = (
+    ("parallel",),
+    ("late-low",),
+    ("effort",),
+    ("effort", "shared"),
+    ("delegate", "blank"),
+    ("delegate", "mind_only"),
+    ("delegate", "current_session"),
+    ("spawn", "cold"),
+    ("spawn", "warm"),
+    ("checkpoint", "isolated"),
+    ("checkpoint", "shared"),
+    ("retire", "isolated"),
+    ("retire", "shared"),
+    ("seen-retire", "shared"),
+)
+
+
+def reviewed_members():
+    """The feature register is a review checklist, never a runtime allowlist."""
+    doc = (
+        Path(__file__).resolve().parents[2] / "docs/architecture/cache_feature_audit.md"
+    )
+    section = (
+        doc.read_text(encoding="utf-8")
+        .split("<!-- cache-inventory -->", 1)[1]
+        .split("<!-- /cache-inventory -->", 1)[0]
+    )
+    entries = {}
+    for line in section.splitlines():
+        if line.startswith("| `"):
+            key, names, effect = (x.strip() for x in line[1:-1].split("|"))
+            require(effect and names, "unclassified cache dependency")
+            entries.setdefault(key.strip("`"), []).extend(names.split())
+    return entries
+
+
+def check_surface(binary):
+    """Account for tool names exposed by the registered desktop harness."""
+    reviewed = reviewed_members()
+    with (
+        TemporaryDirectory() as tmp,
+        environment(
+            binary, MODEL, "registered", Path(tmp), respond, max_requests=5
+        ) as env,
+    ):
+        meter, ipc, _, _, _ = env
+        meter.before_forward = inspect
+        calls = []
+        for n, posture in enumerate(("chat", "work", "work")):
+            meter.plan = []
+            msg = ipc({"text": "test", "id": f"mode-{n}", "posture": posture})
+            _, replies, wire, state = run_turn(env, msg, timeout=35)
+            (call,) = wire
+            require(
+                len(replies) == 1
+                and not state["writes"]
+                and call["posture"] == posture,
+                "unexpected route",
+            )
+            expected = reviewed[posture.title() + "Tools"]
+            require(
+                sorted(expected) == call["tools_seen"],
+                f"review {posture} tools: {set(expected) ^ set(call['tools_seen'])}",
+            )
+            calls.append(call)
+        correlate(env[2], meter.rows)
+        chat, work, again = calls
+        require(chat["schema"] != work["schema"], "expected distinct tool views")
+        continuity("posture/stable-work", work, again)
+        return False, len(calls)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin", type=Path, required=True)
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="also reject all outstanding continuity gaps",
+    )
+    args = parser.parse_args()
+    binary = args.bin.resolve()
+    results = [check_surface(binary)]
+    results.extend(run(binary, *case) for case in CASES)
+    gaps = sum(gap for gap, _ in results)
+    print(
+        f"{len(results)} cases, {sum(n for _, n in results)} physical requests, {gaps} cases with known gaps. No provider hits or prices measured."
+    )
+    if args.strict and gaps:
+        raise SystemExit("unresolved branch continuity gaps")
+
+
+if __name__ == "__main__":
+    main()

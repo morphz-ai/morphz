@@ -90,6 +90,7 @@ jobs:
           npm ci --prefix application
           cargo build --locked --release -p morphz --features remote-store --bin morphz -j 2
           python3 -B morphz-evals/tools/work_cost_wire.py --bin target/release/morphz
+          python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz
       - name: Retrieve only an explicitly accepted main baseline
         if: steps.route.outputs.available == '1'
         env:

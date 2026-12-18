@@ -236,7 +236,12 @@ class Meter(http.server.BaseHTTPRequestHandler):
         q = json.loads(body)
         if (
             q.get("model") != s.model
-            or (q.get("reasoning") or {}).get("effort") != "high"
+            or (q.get("reasoning") or {}).get("effort")
+            != (
+                getattr(s, "expected_effort", "high")
+                if s.script is not None
+                else "high"
+            )
             or not q.get("stream")
         ):
             return self.send_error(400)
