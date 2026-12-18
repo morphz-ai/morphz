@@ -127,8 +127,9 @@ pub(super) fn isolate_bound_lineage(
             // frontier cannot by itself pull the child's private suffix in.
             let scheduled_wake = e.event_type == TYPE_TOOL_OUTPUT
                 && e.topic == "chat/schedule_due"
-                && e.payload["tool_call_id"].is_null()
-                && e.payload["tool_name"].is_null();
+                && ["tool_call_id", "tool_name"]
+                    .iter()
+                    .all(|key| e.payload.get(*key).is_some_and(serde_json::Value::is_null));
             if e.sequence.is_some_and(|n| n <= cut) {
                 if e.event_type == TYPE_AGENT_CALL {
                     shared_calls.insert((owner, attempt));

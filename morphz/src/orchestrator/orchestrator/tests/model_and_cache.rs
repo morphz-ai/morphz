@@ -4256,6 +4256,11 @@ fn delta_existing_branch_ignores_only_fully_hidden_later_peer_roots() {
     child[3]
         .payload
         .insert("root_turn_id".into(), json!("child"));
+    // SQL projects absent call fields as explicit nulls. An incomplete
+    // projection grants no exemption and must not panic.
+    assert_eq!(branch(&child, "a", "e6", &[], &empty).unwrap().len(), 6);
+    child[2].payload.insert("tool_call_id".into(), json!(null));
+    child[2].payload.insert("tool_name".into(), json!(null));
     assert_eq!(
         branch(&child, "a", "e6", &[], &empty).unwrap(),
         [1, 2, 5, 6]
@@ -4272,7 +4277,7 @@ fn delta_existing_branch_ignores_only_fully_hidden_later_peer_roots() {
         .payload
         .insert("tool_call_id".into(), json!("late"));
     assert_eq!(branch(&child, "a", "e6", &[], &empty).unwrap().len(), 6);
-    child[2].payload.remove("tool_call_id");
+    child[2].payload.insert("tool_call_id".into(), json!(null));
     child[2].topic = "chat/tool_output".into();
     assert_eq!(branch(&child, "a", "e6", &[], &empty).unwrap().len(), 6);
     overlap[4].payload.insert("view_through".into(), json!(3));
