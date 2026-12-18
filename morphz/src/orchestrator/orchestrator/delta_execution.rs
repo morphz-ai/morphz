@@ -41,6 +41,53 @@ struct Step {
     event: SExpr,
 }
 
+// When the seed was created by a maintenance/tool continuation it carries
+// that old root's nonzero counters. Input steps must actively reset them,
+// but only for a proven first attempt with an unchanged checkpoint policy.
+fn turn_start(control: &SExpr, patch: bool) -> Option<SExpr> {
+    let mut keys = vec![
+        "attempt",
+        "attempts-until-checkpoint",
+        "checkpoint-due",
+        "context-transactions-used",
+        "context-tx-available",
+        "phase",
+    ];
+    if !patch {
+        keys.extend([
+            "checkpoint-interval",
+            "next-checkpoint-at",
+            "context-transactions-limit",
+        ]);
+    }
+    only(control, &keys)?;
+    let left = atom(control, &["attempts-until-checkpoint"])?
+        .parse::<u64>()
+        .ok()?;
+    if left == 0
+        || atom(control, &["attempt"])? != "1"
+        || atom(control, &["checkpoint-due"])? != "false"
+        || atom(control, &["context-transactions-used"])? != "0"
+        || atom(control, &["context-tx-available"])? != "true"
+        || atom(control, &["phase"])? != "work"
+    {
+        return None;
+    }
+    if !patch {
+        let next = left.checked_add(1)?.to_string();
+        if atom(control, &["checkpoint-interval"])? != next
+            || atom(control, &["next-checkpoint-at"])? != next
+            || atom(control, &["context-transactions-limit"])?
+                .parse::<u64>()
+                .ok()?
+                == 0
+        {
+            return None;
+        }
+    }
+    Some(delta_pair("turn-start", delta_atom(left)))
+}
+
 fn one_thread(kernel: &SExpr) -> Option<&SExpr> {
     let scheduler = named_form(kernel, "thread-scheduler")?;
     only(scheduler, &["threads", "thread-groups", "queue"])?;
@@ -182,6 +229,19 @@ fn describe(
             binding.push(target.clone());
         } else if tool && !local_recall {
             return None;
+        }
+    }
+    if !tool {
+        let patch = original.is_some();
+        if let Some(control) = named_form(
+            kernel,
+            if patch {
+                "patch-turn-control"
+            } else {
+                "turn-control"
+            },
+        ) {
+            binding.push(turn_start(control, patch)?);
         }
     }
     let fields = vec![
@@ -393,6 +453,7 @@ pub(super) fn project_steps(
     let mut facts = parts.iter_mut();
     let mut prior = None;
     let mut explained = false;
+    let mut explained_start = false;
     for pair in history.windows(2) {
         let [fact, entry] = pair else { unreachable!() };
         if fact.kind == PromptCacheDeltaKind::TurnEntry {
@@ -409,6 +470,10 @@ pub(super) fn project_steps(
                 delta_pair("step-rule", delta_atom(STEP_RULE))
             ));
             explained = true;
+        }
+        if !explained_start && named_form(&s.binding, "turn-start").is_some() {
+            part.text.push_str("\n(turn-start-rule \"On the final input-step, (turn-start N) sets turn-control to work attempt 1, checkpoint not due, N attempts remaining until checkpoint, 0 context transactions used, context-tx available. Keep seed limits.\")");
+            explained_start = true;
         }
         if prior.as_ref() != Some(&s.binding) {
             part.text.push_str(&format!("\n{}", s.binding));
@@ -566,7 +631,7 @@ fn verify_current(
             && reference == event
             && refs.is_empty()
             && receipt.is_none()
-            && named_form(kernel, "patch-turn-control").is_none()
+            && named_form(kernel, "patch-turn-control").is_some() == named_form(binding, "turn-start").is_some()
             && atom(obs, &["ref"])? == event
             && matches!(atom(obs, &["kind"])?, crate::event::TYPE_USER_MESSAGE | crate::event::TYPE_SESSION_MESSAGE)
             && atom(obs, &["topic"])? == "chat/user_message"
@@ -709,5 +774,37 @@ mod inheritance_tests {
             assert!(inherit_version(&[bad], &mut candidate).is_none());
             assert_eq!(tail.text, candidate.text);
         }
+    }
+
+    #[test]
+    fn fresh_turn_is_proved_against_the_full_entry_and_live_patch() {
+        let base = "(turn-control (attempt 1) (checkpoint-interval 23) (next-checkpoint-at 23) (attempts-until-checkpoint 22) (checkpoint-due false) (context-transactions-used 0) (context-transactions-limit 2) (context-tx-available true) (phase work))";
+        let parse = |s: &str| crate::sexpr::parse(s).unwrap();
+        let start = turn_start(&parse(base), false).unwrap();
+        let patch="(patch-turn-control (attempt 1) (attempts-until-checkpoint 22) (checkpoint-due false) (context-transactions-used 0) (context-tx-available true) (phase work))";
+        assert_eq!(turn_start(&parse(patch), true), Some(start.clone()));
+        for (field, value) in [
+            ("attempt 1", "attempt 2"),
+            ("checkpoint-due false", "checkpoint-due true"),
+            ("phase work", "phase soft-checkpoint"),
+            ("phase work", "phase work) (unknown 1"),
+            ("context-transactions-used 0", "context-transactions-used 1"),
+            ("context-tx-available true", "context-tx-available false"),
+            (
+                "attempts-until-checkpoint 22",
+                "attempts-until-checkpoint 0",
+            ),
+        ] {
+            assert!(turn_start(&parse(&patch.replace(field, value)), true).is_none());
+        }
+        assert!(turn_start(
+            &parse(&base.replace("next-checkpoint-at 23", "next-checkpoint-at 46")),
+            false
+        )
+        .is_none());
+        assert_ne!(
+            turn_start(&parse(&patch.replace("22", "10")), true),
+            Some(start)
+        );
     }
 }
