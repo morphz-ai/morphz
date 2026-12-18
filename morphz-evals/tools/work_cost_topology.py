@@ -461,6 +461,66 @@ def add_frame(version):
     )
 
 
+def maintenance_inheritance_case(f, name):
+    # Seed A contains a nonzero context transaction count. The next root must
+    # see attempt 1 again. B retires a file A never saw and then adds a note.
+    def capture(q, meta):
+        inspect(q, meta)
+        body = json.dumps(q["input"])
+        # The visible peer tool call also contains the note as an argument.
+        meta["latest"] = body.count("(body (note TESTFRAME_1000))")
+        meta["resets"] = body.count("(turn-start-rule ")
+
+    f.meter.before_forward = capture
+    f.baseline(name)
+
+    def read_retire(peer, version):
+        _, read = f.turn("read-file", READ, other=peer)
+        require(read["file"], name + " missing file before cleanup")
+        target = f.conn.execute(
+            "SELECT rowid FROM events INDEXED BY idx_events_topic WHERE topic='chat/tool_output' "
+            "AND payload->>'tool_name'='read' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()[0]
+        _, retired = f.turn(
+            "retire-file",
+            (
+                "context_tx",
+                {
+                    "transaction": f"(context-tx (base-version {version}) (reason done) (retire @e{target}))"
+                },
+            ),
+            other=peer,
+            commits=1,
+        )
+        require(not retired["file"], name + " file still visible after retirement")
+        return retired
+
+    clean = read_retire(False, 0)
+    (fresh,) = f.turn("fresh")
+    read_retire(True, 1)
+    f.turn("peer-note", add_frame(2), other=True, commits=1)
+    (review,) = f.turn("review")
+    resumed, following = f.finish(name)
+    require(
+        clean["version"] == fresh["version"] == 1 and fresh["latest"] == 0,
+        name + " invalid base",
+    )
+    for row in (fresh, review, resumed, following):
+        require(
+            row["resets"] == 1
+            and row["stable"] == len(row["parts"])
+            and not row["file"],
+            name + " incorrect fresh-root projection",
+        )
+    for row in (review, resumed, following):
+        require(
+            row["version"] == 3 and row["latest"] == 1,
+            name + " duplicate or missing note",
+        )
+    continuity(name + "/review", fresh, review, "append_mind")
+    continuity(name + "/full-prefix", review, resumed)
+
+
 def inheritance_case(f, name, shared):
     def capture(q, meta):
         inspect(q, meta)
@@ -571,6 +631,8 @@ def run(binary, case, scope=None):
         f = Fixture(env, Path(tmp), sharing)
         if case == "inherit":
             inheritance_case(f, name, sharing == "shared")
+        elif case == "maintenance-inherit":
+            maintenance_inheritance_case(f, name)
         elif case == "inflight":
             inflight_case(f, name)
         elif case == "derive":
@@ -716,7 +778,7 @@ def check_waiting_parent(binary):
         f = Fixture(env, Path(tmp), None)
         f.baseline("waiting")
         family = f.turn("family")
-        resumed, _ = f.finish("waiting")
+        resumed, following = f.finish("waiting")
         parent = family[0]["thread"]
         start, wait, wake = [r for r in family if r["thread"] == parent]
         require(
@@ -743,6 +805,14 @@ def check_waiting_parent(binary):
         continuity("waiting/before", start, wait)
         continuity("waiting/terminal", start, wake)
         continuity("waiting/followup", wake, resumed)
+        # The first ordinary input absorbs any late sibling result. Its
+        # entire physical message list must survive the next user input.
+        require(
+            resumed["stable"] == len(resumed["parts"])
+            and following["stable"] == len(following["parts"])
+            and following["parts"][: len(resumed["parts"])] == resumed["parts"],
+            "waiting: replayed append-order or changed a previous insertion",
+        )
         return len(f.meter.rows)
 
 
@@ -849,6 +919,7 @@ def main():
         ("inherit", None),
         ("inherit", "shared"),
         ("inflight", "shared"),
+        ("maintenance-inherit", "shared"),
     ):
         count = run(binary, case, scope)
         print(f"PASS {case}/{scope or 'local'} {count} physical requests")
