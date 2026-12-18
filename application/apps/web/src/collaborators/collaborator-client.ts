@@ -2,12 +2,16 @@ import { z } from "zod";
 import { applicationCall } from "../application-transport.js";
 import {
   apiTokenViewSchema,
+  collaboratorBridgeStatusSchema,
+  collaboratorDirectInvokeInputSchema,
   collaboratorInvocationViewSchema,
   collaboratorViewSchema,
   whoamiViewSchema,
   type ApiTokenCreateInput,
   type ApiTokenView,
+  type CollaboratorBridgeStatus,
   type CollaboratorCreateInput,
+  type CollaboratorDirectInvokeInput,
   type CollaboratorInvocationView,
   type CollaboratorUpdateInput,
   type CollaboratorView,
@@ -111,6 +115,72 @@ export async function cancelCollaboratorInvocation(
     invocationId,
   });
   return collaboratorInvocationViewSchema.parse(raw);
+}
+
+export async function invokeCollaborator(
+  input: CollaboratorDirectInvokeInput,
+): Promise<CollaboratorInvocationView> {
+  const parsed = collaboratorDirectInvokeInputSchema.parse(input);
+  const raw = await applicationCall("collaborators.invoke", parsed);
+  return collaboratorInvocationViewSchema.parse(raw);
+}
+
+export async function getCollaboratorBridgeStatus(
+  collaboratorId: string,
+  signal?: AbortSignal,
+): Promise<CollaboratorBridgeStatus> {
+  const raw = await applicationCall(
+    "collaborators.bridge.status",
+    { collaboratorId },
+    { signal },
+  );
+  return collaboratorBridgeStatusSchema.parse(raw);
+}
+
+const workspaceDirResponseSchema = z.object({
+  workspaces: z
+    .array(
+      z.object({
+        projectTitle: z.string(),
+        grants: z.array(
+          z.object({
+            name: z.string(),
+            path: z.string(),
+          }),
+        ),
+      }),
+    )
+    .default([]),
+});
+
+export type CollaboratorWorkspaceDirOption = {
+  path: string;
+  label: string;
+};
+
+export async function listCollaboratorWorkspaceDirs(
+  signal?: AbortSignal,
+): Promise<CollaboratorWorkspaceDirOption[]> {
+  const raw = await applicationCall("workspace-code.list-workspaces", undefined, {
+    signal,
+  });
+  const parsed = workspaceDirResponseSchema.parse(raw);
+  const seen = new Set<string>();
+  const options: CollaboratorWorkspaceDirOption[] = [];
+  for (const ws of parsed.workspaces) {
+    for (const grant of ws.grants) {
+      if (seen.has(grant.path)) continue;
+      seen.add(grant.path);
+      options.push({
+        path: grant.path,
+        label:
+          ws.projectTitle && ws.projectTitle !== grant.name
+            ? `${ws.projectTitle} · ${grant.name}`
+            : grant.name,
+      });
+    }
+  }
+  return options;
 }
 
 const collaboratorTaskSummarySchema = z.object({

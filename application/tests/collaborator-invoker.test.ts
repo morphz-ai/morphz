@@ -369,3 +369,115 @@ test("CollaboratorInvoker supports running snapshot on timeout, subsequent wait 
     await cleanup();
   }
 });
+
+test("CollaboratorInvoker upgrades agyDriver with stream-json and manages UI bridge lifecycle cleanly", async () => {
+  const { dir, store, cleanup } = await createPlatformHarness();
+  try {
+    const repoDir = join(dir, "repo");
+    mkdirSync(repoDir, { recursive: true });
+    const launched: Array<{ args: string[]; child: MockChildProcess }> = [];
+
+    const invoker = new CollaboratorInvoker({
+      platform: store,
+      binaryResolver: (bin) => `/mock/bin/${bin}`,
+      supportsAgyStreamJson: () => true,
+      spawnImpl: (_cmd, args) => {
+        const child = new MockChildProcess();
+        launched.push({ args, child });
+        return child as unknown as ChildProcess;
+      },
+      tempDir: dir,
+    });
+
+    const agyCollab = await createPartner(store, "Antigravity", "agy");
+
+    // 1. Offline bridge falls back to stream-json CLI and parses NDJSON events
+    const cliPromise = invoker.startInvocation({ credential: "owner" }, agyCollab, {
+      prompt: "梳理重构清单",
+      cwd: repoDir,
+      permissionMode: "workspace-write",
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const cliLaunch = launched[0]!;
+    assert.equal(cliLaunch.args.includes("--output-format"), true);
+    assert.equal(cliLaunch.args.includes("stream-json"), true);
+    cliLaunch.child.stdout.write(
+      `${JSON.stringify({ type: "init", conversation_id: "agy-ndjson-1" })}\n`,
+    );
+    cliLaunch.child.stdout.write(
+      `${JSON.stringify({ type: "step_update", tool_name: "read_file" })}\n`,
+    );
+    cliLaunch.child.stdout.write(
+      `${JSON.stringify({ type: "result", result: "重构清单已生成。", conversation_id: "agy-ndjson-1" })}\n`,
+    );
+    cliLaunch.child.stdout.end();
+    cliLaunch.child.emit("close", 0);
+    const cliResult = await cliPromise;
+    assert.equal(cliResult.status, "completed");
+    assert.equal(cliResult.externalSessionId, "agy-ndjson-1");
+    assert.equal(cliResult.outputText, "重构清单已生成。");
+
+    // 2. Active bridge poll wakes on startDirectInvocation, dispatches once, and preserves cancellation
+    const agyTokenRes = await store.createApiToken(
+      { credential: "owner" },
+      { collaboratorId: agyCollab.collaborator_id, name: "bridge" },
+    );
+    const agyActor = await store.authenticateApiToken(
+      "tenant-a",
+      agyTokenRes.plaintext,
+    );
+    assert.ok(agyActor?.collaborator);
+    const agyCredential = {
+      credential: "collaborator" as const,
+      tokenId: agyActor.tokenId,
+      collaborator: agyActor.collaborator,
+    };
+
+    // Start long-poll BEFORE direct invocation
+    const pollWaitPromise = invoker.pollBridge(agyCredential, {
+      driver: "agy",
+      waitSeconds: 5,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    const directInv = await invoker.startDirectInvocation(
+      { credential: "owner" },
+      {
+        collaboratorId: agyCollab.collaborator_id,
+        prompt: "直接发送到桌面端",
+        permissionMode: "readonly",
+        allowedRoots: [repoDir],
+      },
+    );
+    assert.equal(directInv.status, "running");
+    assert.equal(directInv.initiatedByInputId, null);
+
+    const woken = await pollWaitPromise;
+    assert.deepEqual(
+      woken.map((item) => item.id),
+      [directInv.id],
+    );
+
+    // Concurrent/second poll will not duplicate-dispatch
+    const duplicate = await invoker.pollBridge(agyCredential, {
+      driver: "agy",
+      waitSeconds: 0,
+    });
+    assert.deepEqual(duplicate, []);
+
+    // Cancellation from Morphz wins over late bridge report
+    const cancelled = await invoker.cancelInvocation(
+      { credential: "owner" },
+      directInv.id,
+    );
+    assert.equal(cancelled.status, "cancelled");
+    const lateReport = await invoker.reportBridgeInvocation(
+      agyCredential,
+      directInv.id,
+      { status: "completed", outputText: "晚到结果" },
+    );
+    assert.equal(lateReport.status, "cancelled");
+  } finally {
+    await cleanup();
+  }
+});

@@ -147,7 +147,7 @@ test("v13 迁移至当前版本保留既有个人空间并建立通道四表与 
       const row = upgraded
         .prepare("SELECT version,schema_sha256 FROM platform_schema_version")
         .get() as { version: number; schema_sha256: string };
-      assert.equal(row.version, 26);
+      assert.equal(row.version, 27);
       assert.equal(row.schema_sha256, schemaHash(platformSchemaSql));
     } finally {
       upgraded.close();

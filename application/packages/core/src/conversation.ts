@@ -32,6 +32,7 @@ export type ArtifactOutput = z.infer<typeof artifactOutputSchema>;
  * renderer-selected scope or a second Host schedule/timer authority. */
 export const runtimeScheduleSchema = z.object({
   scheduleId: z.string(),
+  createdAt: z.string().optional(),
   threadId: z.string(),
   sessionId: z.string(),
   contextId: z.string(),

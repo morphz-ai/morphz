@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState, useRef } from "react";
 import { SelectionActions } from "./SelectionActions.js";
-import { CopyResourceButton, useCopyReference } from "./resource-actions.js";
+import { CopyResourceButton, useCopyReference, useSourceOption } from "./resource-actions.js";
 import { quoteSource, type QuoteSelection } from "./text-quote-dom.js";
 import { ObjectRelations } from "./ObjectRelations.js";
 import { createPortal } from "react-dom";
@@ -636,6 +636,7 @@ export function ArtifactEditor({
   const isUnderstandingDoc =
     artifact.content.kind === "document" && Boolean(artifact.content.understanding);
   const copyReference = useCopyReference();
+  const sourceOption = useSourceOption();
   const link = { kind: "content" as const, id: artifact.id };
   const taskAction = {
     label: "基于此新建事项",
@@ -654,6 +655,7 @@ export function ArtifactEditor({
       ? [copyReference({ ...link, revision: shown.revision })]
       : []),
     copyReference(link, true),
+    sourceOption(link),
     ...(compact ? (catalogEntry ? [taskAction, starAction] : [taskAction]) : []),
     ...(artifact.content.kind === "document" && onOpenReader
       ? [

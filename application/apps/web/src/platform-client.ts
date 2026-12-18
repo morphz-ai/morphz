@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { referencePageSchema } from "../../../packages/core/src/object-reference.js";
 import {
   collaboratorViewSchema,
   type CollaboratorView,
@@ -425,6 +426,7 @@ export const platformHistorySchema = z.object({
   runtime: conversationRuntimeSchema,
   scriptOutputs: z.array(scriptOutputSchema).default([]),
   contentDeliveries: z.array(platformContentDeliverySchema).optional(),
+  objectReferences: z.record(z.string(), referencePageSchema).optional(),
   nextCursor: z.object({ createdAt: isoTime, id }).nullable(),
 });
 export type PlatformHistory = z.infer<typeof platformHistorySchema>;
@@ -710,6 +712,8 @@ const READ_ONLY_PLATFORM_METHODS = new Set<string>([
   "tasks.run-trace",
   "tasks.order",
   "content.list",
+  "references.more",
+  "references.source",
   "content.deliveries",
   "content.counts",
   "content.storage-candidates",

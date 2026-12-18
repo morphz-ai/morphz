@@ -8697,6 +8697,41 @@ export class RuntimeBridge {
     };
   }
 
+  async referenceScheduleInput(scheduleId:string,inputId:string|undefined,access:AccessContext) {
+    if(!inputId) return null;
+    const entry=this.store.runtimeInputLocation(inputId);
+    const admission=this.store.runtimeInputAdmission(inputId);
+    if(!entry?.rootId || !entry.sessionId || admission?.principal_id!==access.principalId ||
+       admission.actant_id!==access.actantId || !(await this.referenceOrigin(inputId,access)))return null;
+    if(entry.sessionId!==this.objectSessionId(entry.projectId,entry.conversationId,!!entry.sharedDefault))return null;
+    const schedule=z.object({id:z.string(),source_turn_id:z.string(),thread_id:z.string(),intent:z.string(),revision:z.number().int().positive(),
+       status:z.enum(["queued","paused","cancelled","completed","dispatched"]),not_before:z.string().nullable(),interval_seconds:z.number().int().positive().nullable(),
+       created_at:z.string(),updated_at:z.string(),dependency_thread_ids:z.array(z.string())}).parse(
+      await this.request(`/api/sessions/${encodeURIComponent(entry.sessionId)}/schedules/${encodeURIComponent(scheduleId)}`,
+        "GET",undefined,access,undefined,"json",true),
+    );
+    if(schedule.id!==scheduleId || schedule.source_turn_id!==entry.rootId)return null;
+    const source=await this.referenceOrigin(inputId,access);
+    if(!source)return null;
+    return {source, schedule:{inputId,projectId:entry.projectId,conversationId:entry.conversationId,createdAt:schedule.created_at,scheduleId,threadId:schedule.thread_id,revision:schedule.revision, intent:schedule.intent,status:schedule.status,
+      notBefore:schedule.not_before,intervalSeconds:schedule.interval_seconds, dependencyThreadIds:schedule.dependency_thread_ids,updatedAt:schedule.updated_at}};
+
+  }
+
+  /** The local admission row is a routing hint only, never proof of access. */
+  async referenceOrigin(inputId:string,access:AccessContext) {
+    const entry=this.store.runtimeInputLocation(inputId);
+    if(!entry?.projectId || !entry.conversationId || entry.discussionId) return null;
+    const scope={
+      projectId: entry.sharedDefault ? entry.conversationId : entry.projectId,
+      conversationId:entry.conversationId,
+    };
+    const input=await this.platformMessageSource(scope,access,inputId,inputId);
+    if(!input || input.id!==inputId || input.projectId!==entry.projectId ||
+       input.conversationId!==entry.conversationId) return null;
+    return {...scope,inputId};
+  }
+
   /** Verify one quoted message at its owning Runtime Event, rather than
    * rebuilding an unbounded conversation history for every new input.
    * Platform grants and Runtime Session access are both rechecked.
@@ -11217,6 +11252,7 @@ export class RuntimeBridge {
         interval_seconds: z.number().int().positive().nullable().optional(),
         dependency_thread_ids: z.array(z.string()).optional(),
         intent: z.string().optional(),
+        created_at: z.string().optional(),
         updated_at: z.string().optional(),
       });
       const scheduleRecord = scheduleLink.extend({
@@ -12446,6 +12482,7 @@ export class RuntimeBridge {
           sources.set(route.inputId, route.source);
           activity.schedules!.push({
             scheduleId: record.id,
+            ...(record.created_at ? {createdAt: record.created_at} : {}),
             threadId: thread.id,
             sessionId: thread.session_id,
             contextId,

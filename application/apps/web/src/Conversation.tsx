@@ -8,6 +8,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import {ObjectResults,useScheduleReferences} from "./ObjectResults.js";
+import {attachReferences,groupReferences} from "./reference-timeline.js";
 import { createPortal } from "react-dom";
 import { observeSupplementAttention } from "./supplement-attention.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
@@ -178,6 +180,8 @@ export function Conversation({
   onNotice,
   positions,
   revealInputId,
+  sourceJump,
+  onSourceJump,
   onInspect,
   onSupplement,
   focusedArtifactId,
@@ -259,6 +263,8 @@ export function Conversation({
   onNotice?: (text: string) => void;
   positions: Map<string, ExchangePosition>;
   revealInputId: string | null;
+  sourceJump?:{messageId:string;token:string};
+  onSourceJump?:(token:string)=>void;
   onInspect?: (inputId: string) => void;
   onSupplement?: (target: InputContinuation) => void;
   onReply?: (thread: ActivityThread) => void;
@@ -350,7 +356,13 @@ export function Conversation({
   } | null>(null);
   const revealMessage = (messageId: string) =>
     setMessageReveal({ messageId, token: crypto.randomUUID() });
-  useEffect(() => setMessageReveal(null), [quoteReveal?.token]);
+  useEffect(() => { if (quoteReveal?.token) setMessageReveal(null); }, [quoteReveal?.token]);
+  useLayoutEffect(()=>{
+    if(!sourceJump)return;
+    if(!allInputs.some(input=>input.id===sourceJump.messageId)&&!hasEarlierHistory)return;
+    setMessageReveal(sourceJump);
+    onSourceJump?.(sourceJump.token);
+  },[sourceJump,hasEarlierHistory,allInputs,onSourceJump]);
   const cognitiveFocusKey = focusedCognitiveObject
     ? cognitiveWorkSurfaceKey({
         kind: "original",
@@ -584,30 +596,15 @@ export function Conversation({
       return [[group.id, presentation] as const];
     }),
   );
-  const deliveryItems = outputs.map((o) => ({
-    id: "output:" + o.commandId,
-    createdAt: o.createdAt,
-    input: null,
-    reply: null,
-    output: o,
-    scriptOutput: null as ScriptOutput | null,
-  }));
-  const timeline = conversationTimeline([
-    ...items.map((item) => ({
-      ...item,
-      output: null as (typeof outputs)[number] | null,
-      scriptOutput: null as ScriptOutput | null,
-    })),
-    ...deliveryItems,
-    ...scriptOutputs.map((o) => ({
-      id: scriptOutputKey(o),
-      createdAt: o.createdAt,
-      input: null,
-      reply: null,
-      output: null,
-      scriptOutput: o,
-    })),
-  ]);
+  const scheduleReferences=useScheduleReferences(client,[...inputById.keys()],runtime.activity?.schedules??[]);
+  const resultGroups=groupReferences(new Set(inputById.keys()),client.boot?.objectReferences,outputs,
+    scheduleReferences,
+    (id,revision)=>client.contentVersionTitle(id,revision),
+    id=>Number(client.contentCatalog.find(c=>c.id===id)?.observedVersionRef)||undefined);
+  const timeline=attachReferences(conversationTimeline([
+    ...items.map(item=>({...item,scriptOutput:null as ScriptOutput|null})),
+    ...scriptOutputs.map(o=>({id:scriptOutputKey(o),createdAt:o.createdAt,input:null,reply:null,scriptOutput:o})),
+  ]),resultGroups);
   // Published progress can precede more physical work. The exact execution
   // snapshot, not prose or a finished stream, owns that continuation cue.
   const continuingResponses = new Map<
@@ -854,7 +851,7 @@ export function Conversation({
         >
           {timeline.map(
             (
-              { input: item, reply, output, scriptOutput, id, createdAt },
+              { input: item, reply, references, scriptOutput, id, createdAt },
               index,
             ) => {
               const date = conversationDate(createdAt);
@@ -869,12 +866,12 @@ export function Conversation({
               const inputId =
                 item?.id ??
                 reply?.inputId ??
-                output?.inputId ??
+                references?.inputId ??
                 scriptOutput?.inputId;
               const previousInputId =
                 previous?.input?.id ??
                 previous?.reply?.inputId ??
-                previous?.output?.inputId ??
+                previous?.references?.inputId ??
                 previous?.scriptOutput?.inputId;
               const replySourceText = reply?.inputId
                 ? (messageSourceSummary(stateInputById.get(reply.inputId)) ??
@@ -932,64 +929,16 @@ export function Conversation({
                   </Fragment>
                 );
               }
-              if (output) {
-                const artifact = state.artifacts.find(
-                  (a) => a.id === output.artifactId,
-                );
-                const catalogEntry = client.contentCatalog.find(
-                  (entry) => entry.id === output.artifactId,
-                );
-                const version = artifact?.versions.find(
-                  (v) => v.revision === output.revision,
-                );
-                const title = client.contentVersionTitle(
-                  output.artifactId,
-                  output.revision,
-                );
-                const isDeleted =
-                  output.availability === "deleted" ||
-                  catalogEntry?.availability === "deleted";
-                const displayTitle = isDeleted
-                  ? `${title ?? catalogEntry?.title ?? "该资料"}（该资料已被彻底清理）`
-                  : (title ?? "交付内容");
-                return (
-                  <Fragment key={id}>
-                    {dateDivider}
-                    <article
-                      className="conversation-message agent-message delivery-message"
-                      data-starts-turn={startsTurn || undefined}
-                      data-message-id={id}
-                    >
-                      <Button
-                        unstyled
-                        className="delivery-object"
-                        disabled={isDeleted || (!version && !catalogEntry)}
-                        title={isDeleted ? displayTitle : undefined}
-                        aria-label={"打开交付：" + displayTitle}
-                        onClick={() =>
-                          onOpen(output.artifactId, output.revision)
-                        }
-                      >
-                        {(artifact || catalogEntry) && (
-                          <ObjectIcon
-                            kind={
-                              (artifact?.content.kind ??
-                                catalogEntry!.kind) as Parameters<
-                                typeof ObjectIcon
-                              >[0]["kind"]
-                            }
-                          />
-                        )}
-                        <span className="delivery-object-info">
-                          <small>交付内容</small>
-                          <span>{displayTitle}</span>
-                        </span>
-                        <small>v{output.revision}</small>
-                        <ChevronRight size={14} />
-                      </Button>
-                    </article>
-                  </Fragment>
-                );
+              if(references){
+                const source=inputById.get(references.inputId)!;
+                return <Fragment key={id}>
+                  {dateDivider}
+                  <article className="conversation-message agent-message delivery-message" data-starts-turn={startsTurn||undefined} data-message-id={id}>
+                    <ObjectResults key={client.boot!.csrfToken+":"+client.conversationSearchGeneration+":"+id}
+                      group={references} client={client} state={state} onOpen={onOpen}
+                      scope={{projectId:source.projectId,conversationId:source.conversationId??conversationId}}/>
+                  </article>
+                </Fragment>
               }
               const delivery = item
                 ? runtime.deliveries.find((d) => d.inputId === item.id)
@@ -1300,7 +1249,7 @@ export function Conversation({
                     {reply?.inputId &&
                       (timeline[index - 1]?.input?.id ??
                         timeline[index - 1]?.reply?.inputId ??
-                        timeline[index - 1]?.output?.inputId) !==
+                        timeline[index - 1]?.references?.inputId) !==
                         reply.inputId && (
                         <Button
                           unstyled

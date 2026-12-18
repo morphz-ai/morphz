@@ -29,7 +29,9 @@ export const platformV14Hash =
 export const platformV13Hash =
   "56d23dce974a4ed831b424985a87014ad98113d4cc42262b808f4d9061ab269a";
 
-export const platformV25Sql = platformSchemaSql.replace(
+export const platformV26Hash = "ebb2662a4a13409f26c8e8b9cca2e70734bffbfdca2e88c963d2312f06548d70";
+export const platformV26Sql = platformSchemaSql.split("\n\n-- BEGIN object-origin-v27")[0]!;
+export const platformV25Sql = platformV26Sql.replace(
   /\n\n-- BEGIN cognitive-app-sdk-v1-v26\n[\s\S]*?-- END cognitive-app-sdk-v1-v26\n?$/,
   "",
 );

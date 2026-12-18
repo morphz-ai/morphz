@@ -267,9 +267,13 @@ function authorizeBearerRoute(
   if (method === "GET") {
     if (pathname === "/api/health" || pathname === "/api/platform/whoami")
       return;
+    if (pathname === "/api/platform/collaborators/bridge/poll") {
+      if (!auth.collaborator) requireOwnerScope("collaborators:admin");
+      return;
+    }
     if (
       pathname === "/api/platform/collaborators" ||
-      /^\/api\/platform\/collaborators\/[a-zA-Z0-9_-]+\/invocations$/.test(
+      /^\/api\/platform\/collaborators\/[a-zA-Z0-9_-]+\/(invocations|bridge-status)$/.test(
         pathname,
       )
     ) {
@@ -334,8 +338,16 @@ function authorizeBearerRoute(
 
   if (method === "POST") {
     if (
+      /^\/api\/platform\/collaborators\/bridge\/invocations\/[a-zA-Z0-9_-]+\/report$/.test(
+        pathname,
+      )
+    ) {
+      if (!auth.collaborator) requireOwnerScope("collaborators:admin");
+      return;
+    }
+    if (
       pathname === "/api/platform/collaborators" ||
-      /^\/api\/platform\/collaborators\/[a-zA-Z0-9_-]+\/(update|revoke)$/.test(
+      /^\/api\/platform\/collaborators\/[a-zA-Z0-9_-]+\/(update|revoke|invoke)$/.test(
         pathname,
       ) ||
       /^\/api\/platform\/collaborators\/invocations\/[a-zA-Z0-9_-]+\/cancel$/.test(
@@ -1001,6 +1013,31 @@ export function createAppServer(
         if (url.pathname === "/api/platform/whoami") {
           platformQuery(url, []);
           json(res, 200, business.whoami());
+          return;
+        }
+        if (url.pathname === "/api/platform/collaborators/bridge/poll") {
+          const query = platformQuery(url, ["driver", "waitSeconds"]);
+          json(res, 200, {
+            invocations: await business.pollCollaboratorBridge({
+              driver: query.value("driver"),
+              waitSeconds: query.number("waitSeconds"),
+            }),
+          });
+          return;
+        }
+        const collaboratorBridgeStatusMatch =
+          /^\/api\/platform\/collaborators\/([a-zA-Z0-9_-]+)\/bridge-status$/.exec(
+            url.pathname,
+          );
+        if (collaboratorBridgeStatusMatch) {
+          platformQuery(url, []);
+          json(
+            res,
+            200,
+            await business.getCollaboratorBridgeStatus(
+              collaboratorBridgeStatusMatch[1]!,
+            ),
+          );
           return;
         }
         if (url.pathname === "/api/platform/collaborators") {
@@ -1692,6 +1729,13 @@ export function createAppServer(
                 : {}),
             }),
           );
+          return;
+        }
+        if (url.pathname === "/api/platform/references/source" || url.pathname === "/api/platform/references/more") {
+          const raw=platformQuery(url,["request"]).value("request")??"";
+          let params:unknown;
+          try { params=JSON.parse(raw); } catch {throw new DomainError("invalid","对象引用无效。");}
+          json(res,200,url.pathname.endsWith("/source")?await business.platformReferenceSource(params):await business.platformMoreReferences(params));
           return;
         }
         if (url.pathname === "/api/platform/content/deliveries") {
@@ -2881,6 +2925,42 @@ export function createAppServer(
             200,
             await business.cancelCollaboratorInvocation(
               collaboratorInvocationCancelMatch[1]!,
+            ),
+          );
+          return;
+        }
+        const collaboratorInvokeMatch =
+          /^\/api\/platform\/collaborators\/([a-zA-Z0-9_-]+)\/invoke$/.exec(
+            url.pathname,
+          );
+        if (collaboratorInvokeMatch) {
+          if (!isJsonContentType(req.headers["content-type"])) {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          const rawBody = await jsonBody(req, 128 * 1024);
+          const payload =
+            rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+              ? { ...rawBody, collaboratorId: collaboratorInvokeMatch[1]! }
+              : rawBody;
+          json(res, 200, await business.invokeCollaborator(payload));
+          return;
+        }
+        const collaboratorBridgeReportMatch =
+          /^\/api\/platform\/collaborators\/bridge\/invocations\/([a-zA-Z0-9_-]+)\/report$/.exec(
+            url.pathname,
+          );
+        if (collaboratorBridgeReportMatch) {
+          if (!isJsonContentType(req.headers["content-type"])) {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          json(
+            res,
+            200,
+            await business.reportCollaboratorBridgeInvocation(
+              collaboratorBridgeReportMatch[1]!,
+              await jsonBody(req, 256 * 1024),
             ),
           );
           return;

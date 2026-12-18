@@ -1,3 +1,4 @@
+import {ScheduleSourceButton} from "./ObjectResults.js";
 import { CalendarClock, RefreshCw } from "lucide-react";
 import { applicationCall } from "./application-transport.js";
 import { useSubjectSchedules } from "./features/subject/useSubjectSchedules.js";
@@ -103,6 +104,7 @@ export function SubjectSchedules({
                 {content}
               </div>
             )}
+            <ScheduleSourceButton row={row}/>
             <RuntimeScheduleActions
               key={`${client.boot!.csrfToken}:${row.scheduleId}`}
               row={row}

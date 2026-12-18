@@ -6,7 +6,7 @@ import {
   Play,
   Square,
 } from "lucide-react";
-import type { ExecutionActivity } from "../../../../../packages/core/src/conversation.js";
+import type { ScheduleReference } from "../../../../../packages/core/src/object-reference.js";
 import type { ScheduleControl } from "../../../../../packages/core/src/schedule-control.js";
 import type { WorkspaceClient } from "../../client.js";
 import { applicationCall } from "../../application-transport.js";
@@ -62,12 +62,14 @@ function combineScheduleInterval(countText: string, unitValue: string) {
   return Number.isSafeInteger(total) && total > 0 ? total : ("invalid" as const);
 }
 
-type Schedule = NonNullable<ExecutionActivity["schedules"]>[number];
+type Schedule = ScheduleReference;
 export function RuntimeScheduleActions({
   row,
   client,
   disabled,
+  onUpdated,
 }: {
+  onUpdated?: () => void;
   row: Schedule;
   client: WorkspaceClient;
   disabled: boolean;
@@ -111,7 +113,10 @@ export function RuntimeScheduleActions({
         },
         { identityGeneration: origin, signal: AbortSignal.timeout(12000) },
       );
-      if (identity.current === origin) setEditing(null);
+      if (identity.current === origin) {
+        setEditing(null);
+        onUpdated?.();
+      }
       void client.refreshView();
     } catch (cause) {
       if (identity.current === origin)

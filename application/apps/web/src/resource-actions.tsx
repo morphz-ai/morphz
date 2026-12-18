@@ -6,7 +6,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Copy, Link2 } from "lucide-react";
+import { Copy, Link2, MessageSquareReply } from "lucide-react";
+import type {SourceRequest} from "../../../packages/core/src/object-reference.js";
 import {
   resourceAddress,
   type ResourceAddress,
@@ -23,6 +24,7 @@ export const resourceNames = {
 
 type ResourceActions = {
   open: (ref: ResourceAddress) => Promise<void>;
+  source: (ref:SourceRequest)=>Promise<void>;
   notify: (message: string) => void;
 };
 
@@ -32,14 +34,16 @@ const Actions = createContext<ResourceActions | null>(null);
 export function ResourceActionsProvider({
   children,
   open,
+  source,
   notify,
 }: ResourceActions & { children: ReactNode }) {
-  const current = useRef({ open, notify });
+  const current = useRef({ open, source, notify });
   useLayoutEffect(() => {
-    current.current = { open, notify };
-  }, [open, notify]);
+    current.current = { open, source, notify };
+  }, [open, source, notify]);
   const [actions] = useState<ResourceActions>(() => ({
     open: (ref) => current.current.open(ref),
+    source: (ref) => current.current.source(ref),
     notify: (message) => current.current.notify(message),
   }));
   return <Actions.Provider value={actions}>{children}</Actions.Provider>;
@@ -47,6 +51,14 @@ export function ResourceActionsProvider({
 
 export function useResourceActions() {
   return useContext(Actions);
+}
+
+export function useSourceOption() {
+  const actions=useResourceActions();
+  return (ref: SourceRequest)=>({
+    id:"reference-source",label:"回到原消息",title:"定位到最初提出需求的消息",
+    icon:<MessageSquareReply size={15} aria-hidden/>,onSelect:()=>actions?.source(ref),
+  });
 }
 
 export function useCopyReference() {

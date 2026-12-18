@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Loader2, UserRound, X } from "lucide-react";
+import { Bot, Loader2, Send, UserRound, X } from "lucide-react";
 import type {
+  CollaboratorBridgeStatus,
+  CollaboratorInvocationPermissionMode,
   CollaboratorInvocationView,
   CollaboratorView,
 } from "../../../../../packages/core/src/collaborators.js";
@@ -9,7 +11,11 @@ import type { Workspace } from "../../../../../packages/core/src/model.js";
 import type { WorkspaceClient } from "../../client.js";
 import {
   cancelCollaboratorInvocation,
+  getCollaboratorBridgeStatus,
+  invokeCollaborator,
   listCollaboratorInvocations,
+  listCollaboratorWorkspaceDirs,
+  type CollaboratorWorkspaceDirOption,
 } from "../../collaborators/collaborator-client.js";
 import { mergePlatformHistories } from "../../data/conversation-history.js";
 import type { PlatformHistory } from "../../platform-client.js";
@@ -20,7 +26,13 @@ import {
 } from "../../conversation-read.js";
 import { SafeMarkdown } from "../../SafeMarkdown.js";
 import { useConversationStream } from "../../useConversationStream.js";
-import { Badge, Button, EmptyState } from "../../components/ui/index.js";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Select,
+  Textarea,
+} from "../../components/ui/index.js";
 
 const EMPTY_SEEN_REPLIES: ReadReplies = {};
 const NOOP_READ = () => {};
@@ -44,6 +56,7 @@ export function CollaboratorConversationView({
   active,
   onOpen,
   onNotice,
+  onOpenSettings,
 }: {
   client: WorkspaceClient;
   collaborator: CollaboratorView;
@@ -51,6 +64,7 @@ export function CollaboratorConversationView({
   active: boolean;
   onOpen?: (id: string) => void;
   onNotice?: (message: string) => void;
+  onOpenSettings?: () => void;
 }) {
   const dialogueSpaceId = useMemo(
     () =>
@@ -75,6 +89,22 @@ export function CollaboratorConversationView({
     items: CollaboratorInvocationView[];
   }>({ collaboratorId: collaborator.id, items: [] });
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [bridgeStatus, setBridgeStatus] =
+    useState<CollaboratorBridgeStatus | null>(null);
+  const [workspaceDirs, setWorkspaceDirs] = useState<
+    CollaboratorWorkspaceDirOption[]
+  >([]);
+  const [selectedCwd, setSelectedCwd] = useState(
+    collaborator.outboundDefaultCwd ?? "",
+  );
+  const [sessionMode, setSessionMode] = useState<"resume" | "new">("new");
+  const [permissionMode, setPermissionMode] = useState<
+    "inherit" | CollaboratorInvocationPermissionMode
+  >("inherit");
+  const [promptDraft, setPromptDraft] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+  const isComposingRef = useRef(false);
   const positionsRef = useRef<Map<string, ExchangePosition>>(new Map());
   const headAbortRef = useRef<AbortController | null>(null);
   const earlierAbortRef = useRef<AbortController | null>(null);
@@ -105,7 +135,73 @@ export function CollaboratorConversationView({
         ? prev
         : { collaboratorId: collaborator.id, items: [] },
     );
-  }, [collaborator.conversationId, collaborator.id]);
+    setBridgeStatus(null);
+    setSelectedCwd(collaborator.outboundDefaultCwd ?? "");
+    setPermissionMode("inherit");
+    setSubmitError("");
+  }, [collaborator.conversationId, collaborator.id, collaborator.outboundDefaultCwd]);
+
+  const canDirectInvoke = Boolean(
+    collaborator.status === "active" &&
+      collaborator.outboundEnabled &&
+      collaborator.outboundDriver,
+  );
+
+  useEffect(() => {
+    if (!active || !client.online || !canDirectInvoke) return;
+    const controller = new AbortController();
+    void getCollaboratorBridgeStatus(collaborator.id, controller.signal)
+      .then((status) => {
+        if (!controller.signal.aborted) setBridgeStatus(status);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setBridgeStatus(null);
+      });
+    void listCollaboratorWorkspaceDirs(controller.signal)
+      .then((dirs) => {
+        if (controller.signal.aborted) return;
+        setWorkspaceDirs(dirs);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setWorkspaceDirs([]);
+      });
+    return () => controller.abort();
+  }, [
+    active,
+    client.online,
+    canDirectInvoke,
+    collaborator.id,
+    collaborator.outboundDriver,
+    invalidationRev,
+    manualRefreshRev,
+  ]);
+
+  const directoryOptions = useMemo(() => {
+    const options: CollaboratorWorkspaceDirOption[] = [];
+    const seen = new Set<string>();
+    if (collaborator.outboundDefaultCwd) {
+      seen.add(collaborator.outboundDefaultCwd);
+      options.push({
+        path: collaborator.outboundDefaultCwd,
+        label: `默认 · ${collaborator.outboundDefaultCwd.split(/[\\/]+/).filter(Boolean).at(-1) ?? collaborator.outboundDefaultCwd}`,
+      });
+    }
+    for (const dir of workspaceDirs) {
+      if (seen.has(dir.path)) continue;
+      seen.add(dir.path);
+      options.push(dir);
+    }
+    return options;
+  }, [collaborator.outboundDefaultCwd, workspaceDirs]);
+
+  useEffect(() => {
+    if (directoryOptions.length === 0) return;
+    setSelectedCwd((prev) =>
+      prev && directoryOptions.some((opt) => opt.path === prev)
+        ? prev
+        : directoryOptions[0]!.path,
+    );
+  }, [directoryOptions]);
 
   const currentInvocations = useMemo(() => {
     if (invocationsState.collaboratorId !== collaborator.id) return [];
@@ -113,6 +209,36 @@ export function CollaboratorConversationView({
       a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
     );
   }, [invocationsState, collaborator.id]);
+
+  const latestExternalSessionId = useMemo(() => {
+    for (let i = currentInvocations.length - 1; i >= 0; i -= 1) {
+      const sid = currentInvocations[i]?.externalSessionId;
+      if (sid) return sid;
+    }
+    return null;
+  }, [currentInvocations]);
+
+  useEffect(() => {
+    setSessionMode(latestExternalSessionId ? "resume" : "new");
+  }, [collaborator.id, latestExternalSessionId]);
+
+  const permissionOptions = useMemo(() => {
+    const items: Array<{
+      value: "inherit" | CollaboratorInvocationPermissionMode;
+      label: string;
+    }> = [{ value: "inherit", label: "按伙伴默认" }];
+    if (collaborator.outboundPermissionPolicy === "readonly") {
+      items.push({ value: "readonly", label: "只读分析" });
+    } else if (collaborator.outboundPermissionPolicy === "workspace-write") {
+      items.push({ value: "readonly", label: "只读分析" });
+      items.push({ value: "workspace-write", label: "工作区读写" });
+    } else {
+      items.push({ value: "readonly", label: "只读分析" });
+      items.push({ value: "workspace-write", label: "工作区读写" });
+      items.push({ value: "full-access", label: "完全访问" });
+    }
+    return items;
+  }, [collaborator.outboundPermissionPolicy]);
 
   const hasRunningInvocation = currentInvocations.some(
     (item) => item.status === "running",
@@ -395,6 +521,52 @@ export function CollaboratorConversationView({
     return parts.at(-1) ?? cwd;
   };
 
+  const handleSendDirectPrompt = useCallback(async () => {
+    const trimmed = promptDraft.trim();
+    if (!trimmed || submitting || !client.online || !canDirectInvoke) return;
+    if (!selectedCwd) {
+      setSubmitError("请先在项目或伙伴设置中授权工作目录。");
+      return;
+    }
+    setSubmitting(true);
+    setSubmitError("");
+    try {
+      const created = await invokeCollaborator({
+        collaboratorId: collaborator.id,
+        prompt: trimmed,
+        workingDirectory: selectedCwd,
+        permissionMode,
+        ...(sessionMode === "resume" && latestExternalSessionId
+          ? { resumeSessionId: latestExternalSessionId }
+          : {}),
+      });
+      setPromptDraft("");
+      setInvocationsState((prev) => ({
+        collaboratorId: collaborator.id,
+        items:
+          prev.collaboratorId === collaborator.id
+            ? [...prev.items, created]
+            : [created],
+      }));
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message ? err.message : "发送调用失败。";
+      setSubmitError(message);
+    } finally {
+      setSubmitting(false);
+    }
+  }, [
+    canDirectInvoke,
+    client.online,
+    collaborator.id,
+    latestExternalSessionId,
+    permissionMode,
+    promptDraft,
+    selectedCwd,
+    sessionMode,
+    submitting,
+  ]);
+
   const outboundMessages =
     currentInvocations.length > 0 && scopedWorkspace ? (
       <div className="collab-invocations-feed" aria-label="主动调用记录">
@@ -406,7 +578,9 @@ export function CollaboratorConversationView({
               </div>
               <div className="collab-invocation-prompt-meta">
                 <span>
-                  {resolvedAgentName} 主动调用 · {driverLabel(inv.driver)}
+                  {inv.initiatedByInputId === null
+                    ? `我 · ${driverLabel(inv.driver)}`
+                    : `${resolvedAgentName} 主动调用 · ${driverLabel(inv.driver)}`}
                 </span>
                 <Badge variant="outline">
                   {permissionLabel(inv.permissionMode)}
@@ -513,7 +687,11 @@ export function CollaboratorConversationView({
           <EmptyState
             icon={<PartnerIcon size={22} aria-hidden="true" />}
             title="还没有交流记录"
-            description={`${collaborator.name} 接入后发送的消息和 ${resolvedAgentName} 的回复会实时显示在这里。`}
+            description={
+              canDirectInvoke
+                ? `可在下方直接向 ${collaborator.name} 发消息，或等待对方在会话中主动连接。`
+                : `${collaborator.name} 接入后发送的消息和 ${resolvedAgentName} 的回复会实时显示在这里。`
+            }
           />
         </div>
       ) : (
@@ -539,6 +717,157 @@ export function CollaboratorConversationView({
           onLoadEarlierHistory={loadEarlierHistory}
         />
       )}
+
+      {canDirectInvoke ? (
+        <form
+          className="collab-direct-composer"
+          aria-label="直接向伙伴发消息"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleSendDirectPrompt();
+          }}
+        >
+          <div className="collab-direct-composer-bar">
+            <Select
+              aria-label="工作目录"
+              className="collab-direct-composer-select"
+              value={selectedCwd}
+              disabled={submitting || directoryOptions.length === 0}
+              onChange={(e) => setSelectedCwd(e.target.value)}
+            >
+              {directoryOptions.length === 0 ? (
+                <option value="">暂无已授权工作目录</option>
+              ) : (
+                directoryOptions.map((dir) => (
+                  <option key={dir.path} value={dir.path} title={dir.path}>
+                    {dir.label}
+                  </option>
+                ))
+              )}
+            </Select>
+
+            <Select
+              aria-label="会话模式"
+              className="collab-direct-composer-select"
+              value={sessionMode}
+              disabled={submitting}
+              onChange={(e) =>
+                setSessionMode(e.target.value === "resume" ? "resume" : "new")
+              }
+            >
+              {latestExternalSessionId && (
+                <option value="resume">
+                  继续上次会话 ({latestExternalSessionId.slice(0, 8)})
+                </option>
+              )}
+              <option value="new">新建会话</option>
+            </Select>
+
+            <Select
+              aria-label="执行权限"
+              className="collab-direct-composer-select"
+              value={permissionMode}
+              disabled={submitting}
+              onChange={(e) =>
+                setPermissionMode(
+                  e.target.value as
+                    | "inherit"
+                    | CollaboratorInvocationPermissionMode,
+                )
+              }
+            >
+              {permissionOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </Select>
+
+            {bridgeStatus && (
+              <Badge
+                variant={bridgeStatus.mode === "ui-bridge" ? "accent" : "outline"}
+              >
+                {bridgeStatus.mode === "ui-bridge"
+                  ? "桌面端已桥接"
+                  : bridgeStatus.mode === "cli-only"
+                    ? "命令行模式"
+                    : collaborator.outboundDriver === "agy"
+                      ? "未就绪"
+                      : "未找到命令"}
+              </Badge>
+            )}
+          </div>
+
+          <div className="collab-direct-composer-input-row">
+            <Textarea
+              aria-label="直接发送给伙伴的消息"
+              rows={2}
+              placeholder={`向 ${collaborator.name} 发消息…`}
+              value={promptDraft}
+              disabled={!client.online || submitting}
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                isComposingRef.current = false;
+              }}
+              onChange={(e) => {
+                setPromptDraft(e.target.value);
+                if (submitError) setSubmitError("");
+              }}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !isComposingRef.current &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault();
+                  void handleSendDirectPrompt();
+                }
+              }}
+            />
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={
+                !client.online ||
+                submitting ||
+                !promptDraft.trim() ||
+                !selectedCwd
+              }
+            >
+              <Send size={13} aria-hidden="true" />
+              {submitting ? "发送中…" : "发送"}
+            </Button>
+          </div>
+
+          {submitError && (
+            <p className="collab-direct-composer-error" role="alert">
+              {submitError}
+            </p>
+          )}
+        </form>
+      ) : collaborator.status === "active" ? (
+        <div className="collab-direct-composer-hint">
+          <span>
+            {collaborator.outboundDriver
+              ? "已关闭主动调用，暂无法从此对话直接发消息。"
+              : "未配置主动调用驱动，当前仅支持对方连入 Morphz。"}
+          </span>
+          {onOpenSettings && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              onClick={onOpenSettings}
+            >
+              前往设置开启
+            </Button>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

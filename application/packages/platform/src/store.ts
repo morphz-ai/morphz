@@ -683,6 +683,28 @@ export type TaskSourceRun = {
   sourceSignature: string;
   runtime: TaskRunLink["runtime"];
 };
+export function objectOriginSql(kind: "content"|"task"|"project") {
+  const operation=kind==="content"?"operation='record-content'":kind==="task"?"operation='create-task'":
+    "operation IN ('create-project','create-project-for-content')";
+  return `SELECT runtime_input_id,operation FROM command_receipts
+    WHERE tenant_id=? AND result_ref=? AND runtime_input_id IS NOT NULL AND operation IN ('create-task','create-project','create-project-for-content','record-content')
+    AND ${operation} ORDER BY committed_at,command_id LIMIT 1`;
+}
+
+export type ObjectReceiptRow = {
+  command_id: string;
+  runtime_input_id: string;
+  committed_at: string;
+  operation: "create-task" | "create-project" | "create-project-for-content" | "record-content";
+  result_ref: string;
+  title: string | null;
+  revision: number | null;
+  archived_at: string | null;
+  assignee_id: string | null;
+  execution: string | null;
+  delivery: string | null;
+};
+
 export type ContentDeliveryRow = {
   command_id: string;
   operation: "record-content" | "refresh-content";
@@ -3770,6 +3792,7 @@ export class PlatformStore {
         "aeb02f54e98efd75fbf535e10659e0e46c8f4d4e12e04d3869c61ed8e4023879";
       const v24SchemaSha256 =
         "9df30a905686c17d8f64a676171d09790b71bed03cbd118f6b97c3da25648c91";
+      const v26SchemaSha256 = "ebb2662a4a13409f26c8e8b9cca2e70734bffbfdca2e88c963d2312f06548d70";
       const v25SchemaSha256 =
         "a89e1cf1ee74728fd688636658b95b1b68bb400206737edf4dc255880ea81043";
       const v23SchemaSha256 =
@@ -3819,7 +3842,8 @@ export class PlatformStore {
           version !== 23 &&
           version !== 24 &&
           version !== 25 &&
-          version !== 26
+          version !== 26 &&
+          version !== 27
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3865,7 +3889,8 @@ export class PlatformStore {
           (version === 23 && installedHash !== v23SchemaSha256) ||
           (version === 24 && installedHash !== v24SchemaSha256) ||
           (version === 25 && installedHash !== v25SchemaSha256) ||
-          (version === 26 && installedHash !== schemaSha256)
+          (version === 26 && installedHash !== v26SchemaSha256) ||
+          (version === 27 && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
@@ -4482,10 +4507,22 @@ export class PlatformStore {
           await q.exec(v26MigrationSql);
           const advanced = await q.change(
             "UPDATE platform_schema_version SET version=26,schema_sha256=? WHERE version=25 AND schema_sha256=?",
-            [schemaSha256, v25SchemaSha256],
+            [v26SchemaSha256, v25SchemaSha256],
           );
           if (advanced !== 1)
             throw new PlatformStorageError("conflict", "认知应用 SDK v1 结构迁移未能确认旧版本。");
+        }
+        if (version < 27) {
+          const start = platformSchemaSql.indexOf("-- BEGIN object-origin-v27");
+          const end = platformSchemaSql.indexOf("-- END object-origin-v27", start);
+          if (start < 0 || end < 0) throw new Error("缺少对象来源索引定义。");
+          await q.exec(platformSchemaSql.slice(start, end));
+          const advanced = await q.change(
+            "UPDATE platform_schema_version SET version=27,schema_sha256=? WHERE version=26 AND schema_sha256=?",
+            [schemaSha256, v26SchemaSha256],
+          );
+          if (advanced !== 1)
+            throw new PlatformStorageError("conflict", "对象来源索引迁移未能确认旧版本。");
         }
         try {
           await verifySchemaObjects(q, this.backend.kind, platformSchemaSql, [
@@ -4503,7 +4540,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(26,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(27,?)",
         [schemaSha256],
       );
     });
@@ -9330,8 +9367,10 @@ export class PlatformStore {
       values.push(...grant.projectIds);
     }
     if (grant.unfiledTaskAccess !== "none" && grant.projectAccess !== "all") {
-      branches.push(`(${projectAlias}.kind='project' AND ${taskAlias}.assignee_id=?)`);
-      values.push(grant.actantId);
+      branches.push(
+        `(${projectAlias}.kind='project' AND (${taskAlias}.assignee_id=? OR ${taskAlias}.created_by_actant_id=?))`,
+      );
+      values.push(grant.actantId, grant.actantId);
     }
     if (grant.unfiledTaskAccess === "all") {
       branches.push(
@@ -9340,9 +9379,9 @@ export class PlatformStore {
       values.push(grant.ownerPrincipalId);
     } else if (grant.unfiledTaskAccess === "assigned") {
       branches.push(
-        `(${projectAlias}.kind IN ('inbox','desk') AND ${projectAlias}.owner_principal_id=? AND ${taskAlias}.assignee_id=?)`,
+        `(${projectAlias}.kind IN ('inbox','desk') AND ${projectAlias}.owner_principal_id=? AND (${taskAlias}.assignee_id=? OR ${taskAlias}.created_by_actant_id=?))`,
       );
-      values.push(grant.ownerPrincipalId, grant.actantId);
+      values.push(grant.ownerPrincipalId, grant.actantId, grant.actantId);
     }
     if (!branches.length) return null;
     return { sql: `(${branches.join(" OR ")})`, values };
@@ -9390,7 +9429,11 @@ export class PlatformStore {
   private async assertTaskReader(
     q: Query,
     actor: ResolvedActor,
-    task: { project_id: string; assignee_id: string | null },
+    task: {
+      project_id: string;
+      assignee_id: string | null;
+      created_by_actant_id?: string | null;
+    },
   ) {
     const grant = this.collaboratorOf(actor);
     if (!grant) {
@@ -9417,10 +9460,13 @@ export class PlatformStore {
     );
     if (!membership.length)
       throw new PlatformStorageError("forbidden", "无权访问这件事项。");
+    const matchesOwner =
+      task.assignee_id === grant.actantId ||
+      task.created_by_actant_id === grant.actantId;
     if (proj.kind === "project") {
       if (
         this.collaboratorProjectAllowed(grant, task.project_id) ||
-        (grant.unfiledTaskAccess !== "none" && task.assignee_id === grant.actantId)
+        (grant.unfiledTaskAccess !== "none" && matchesOwner)
       )
         return;
       throw new PlatformStorageError("forbidden", "协作者无权访问这个项目。");
@@ -9431,8 +9477,7 @@ export class PlatformStore {
     ) {
       if (
         grant.unfiledTaskAccess === "all" ||
-        (grant.unfiledTaskAccess === "assigned" &&
-          task.assignee_id === grant.actantId)
+        (grant.unfiledTaskAccess === "assigned" && matchesOwner)
       )
         return;
     }
@@ -9447,6 +9492,7 @@ export class PlatformStore {
     mode: "create" | "revise" | "comment" | "deliver",
     existingAssigneeId?: string | null,
     forWrite = true,
+    existingCreatedByActantId?: string | null,
   ) {
     this.assertCollaboratorScope(
       grant,
@@ -9467,13 +9513,12 @@ export class PlatformStore {
     const proj = rows[0];
     if (!proj) throw new PlatformStorageError("forbidden", "无权访问这个项目。");
     if (forWrite) await this.assertProjectNotRetiring(q, actor, projectId);
+    const matchesOwner =
+      existingAssigneeId === grant.actantId ||
+      (mode !== "deliver" && existingCreatedByActantId === grant.actantId);
     if (proj.kind === "project") {
       if (this.collaboratorProjectAllowed(grant, projectId)) return;
-      if (
-        grant.unfiledTaskAccess !== "none" &&
-        mode !== "create" &&
-        existingAssigneeId === grant.actantId
-      )
+      if (grant.unfiledTaskAccess !== "none" && mode !== "create" && matchesOwner)
         return;
       throw new PlatformStorageError("forbidden", "协作者无权访问这个项目。");
     }
@@ -9487,15 +9532,17 @@ export class PlatformStore {
         if (
           mode === "revise" &&
           grant.unfiledTaskAccess === "assigned" &&
-          existingAssigneeId !== grant.actantId
+          !matchesOwner
         )
-          throw new PlatformStorageError("forbidden", "协作者只能修改指派给自己的无项目事项。");
+          throw new PlatformStorageError(
+            "forbidden",
+            "协作者只能修改指派给自己或由自己创建的无项目事项。",
+          );
         return;
       }
       if (
         grant.unfiledTaskAccess === "all" ||
-        (grant.unfiledTaskAccess === "assigned" &&
-          existingAssigneeId === grant.actantId)
+        (grant.unfiledTaskAccess === "assigned" && matchesOwner)
       )
         return;
     }
@@ -14375,9 +14422,10 @@ export class PlatformStore {
         await q.all<{
           project_id: string;
           assignee_id: string | null;
+          created_by_actant_id: string | null;
           revision: number | string;
         }>(
-          "SELECT project_id,assignee_id,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+          "SELECT project_id,assignee_id,created_by_actant_id,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
           [actor.tenantId, taskId],
         )
       )[0];
@@ -14416,8 +14464,12 @@ export class PlatformStore {
       throw new PlatformStorageError("invalid", "事项版本查询参数无效。");
     return this.transaction(async (q) => {
       const task = (
-        await q.all<{ project_id: string; assignee_id: string | null }>(
-          "SELECT project_id,assignee_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+        await q.all<{
+          project_id: string;
+          assignee_id: string | null;
+          created_by_actant_id: string | null;
+        }>(
+          "SELECT project_id,assignee_id,created_by_actant_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
           [actor.tenantId, taskId],
         )
       )[0];
@@ -14631,10 +14683,11 @@ export class PlatformStore {
               await q.all<{
                 project_id: string;
                 assignee_id: string | null;
+                created_by_actant_id: string | null;
                 execution: string;
                 revision: number | string;
               }>(
-                "SELECT project_id,assignee_id,execution,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+                "SELECT project_id,assignee_id,created_by_actant_id,execution,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
                 [actor.tenantId, request.taskId],
               )
             )[0];
@@ -14650,6 +14703,7 @@ export class PlatformStore {
                 "revise",
                 task.assignee_id,
                 false,
+                task.created_by_actant_id,
               );
             } else {
               await this.assertMember(q, actor, task.project_id, false);
@@ -14706,8 +14760,8 @@ export class PlatformStore {
       const earlier = await this.replay(q, actor, request.commandId, hash);
       if (earlier) return earlier;
       const current = (
-        await q.all<TaskRow & Row>(
-          `SELECT task_id,project_id,title,description,assignee_id,assignment,execution,delivery,due_date,scheduled_for,snooze_until,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
+        await q.all<TaskRow & { created_by_actant_id: string | null } & Row>(
+          `SELECT task_id,project_id,title,description,assignee_id,created_by_actant_id,assignment,execution,delivery,due_date,scheduled_for,snooze_until,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
           [actor.tenantId, request.taskId],
         )
       )[0];
@@ -14728,6 +14782,7 @@ export class PlatformStore {
           "revise",
           current.assignee_id,
           true,
+          current.created_by_actant_id,
         );
       } else {
         await this.assertMember(q, actor, current.project_id);
@@ -15795,10 +15850,11 @@ export class PlatformStore {
         await q.all<{
           project_id: string;
           assignee_id: string | null;
+          created_by_actant_id: string | null;
           execution: string;
           revision: number | string;
         }>(
-          `SELECT project_id,assignee_id,execution,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
+          `SELECT project_id,assignee_id,created_by_actant_id,execution,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
           [actor.tenantId, request.taskId],
         )
       )[0];
@@ -15813,6 +15869,7 @@ export class PlatformStore {
           "comment",
           task.assignee_id,
           true,
+          task.created_by_actant_id,
         );
       } else {
         await this.assertMember(q, actor, task.project_id);
@@ -16550,8 +16607,12 @@ export class PlatformStore {
       throw new PlatformStorageError("invalid", "分页大小无效。");
     return this.transaction(async (q) => {
       const task = (
-        await q.all<{ project_id: string; assignee_id: string | null }>(
-          "SELECT project_id,assignee_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+        await q.all<{
+          project_id: string;
+          assignee_id: string | null;
+          created_by_actant_id: string | null;
+        }>(
+          "SELECT project_id,assignee_id,created_by_actant_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
           [actor.tenantId, taskId],
         )
       )[0];
@@ -20775,6 +20836,72 @@ export class PlatformStore {
    * Content events paired with receipts are durable history, not a disposable
    * delivery queue; only outbox delivery metadata may change.
    */
+  /** Resolve a locator only after the current destination grant has been
+   * checked by the owning service. Never trust a client-provided input ID. */
+  async objectCreationInput(
+    access: PlatformActor, kind: "content"|"project"|"task", objectId: string, commandId?: string,
+  ) {
+    const actor=await this.authorize(access);
+    if(actor.kind!=="human" || this.collaboratorOf(actor)) return null;
+    const operations=kind==="task"?["create-task"]:kind==="project"
+      ?["create-project","create-project-for-content"]:["record-content","refresh-content"];
+    return this.transaction(async q => {
+      const row=(await q.all<{runtime_input_id:string;operation:string}>(
+        commandId
+          ? "SELECT runtime_input_id,operation FROM command_receipts WHERE tenant_id=? AND command_id=? AND result_ref=? AND runtime_input_id IS NOT NULL"
+          : objectOriginSql(kind),
+        commandId ? [actor.tenantId,commandId,objectId] : [actor.tenantId,objectId],
+      ))[0];
+      return row && operations.includes(row.operation) ? row.runtime_input_id : null;
+    },"read");
+  }
+
+  /** Host-only join on an already authorized input window. Cap every seek
+   * before joining destination heads, including inputs with many receipts.
+   * No bodies, membership lists, task histories or inferred text links. */
+  async objectReceipts(
+    access: PlatformActor,
+    inputs: readonly string[],
+    after?: {committedAt:string;commandId:string},
+  ): Promise<ObjectReceiptRow[]> {
+    const actor = await this.authorize(access);
+    if (!inputs.length || inputs.length > 50 || new Set(inputs).size !== inputs.length ||
+        (after && inputs.length !== 1))
+      throw new PlatformStorageError("invalid", "对象来源范围无效。");
+    // Collaborators use their own per-resource grants. A chat-only bearer
+    // cannot inherit the owner's task/project membership from this projection.
+    if (actor.kind !== "human" || this.collaboratorOf(actor)) return [];
+    const values: Scalar[] = [];
+    const seeks = inputs.map(input => {
+      requireId(input,"输入标识");
+      values.push(actor.tenantId,input);
+      if (after) values.push(after.committedAt,after.commandId);
+      return `SELECT * FROM (SELECT tenant_id,runtime_input_id,command_id,committed_at,operation,result_ref
+        FROM command_receipts WHERE tenant_id=? AND runtime_input_id=?
+          ${after ? "AND (committed_at,command_id)>(?,?)" : ""}
+          AND operation IN ('create-project','create-project-for-content','create-task','record-content')
+        ORDER BY committed_at,command_id LIMIT 17) receipt_page`;
+    });
+    values.push(actor.principalId);
+    return this.transaction(async q => q.all<ObjectReceiptRow & Row>(
+      `SELECT r.command_id,r.runtime_input_id,r.committed_at,r.operation,r.result_ref,
+        CASE WHEN m.principal_id IS NOT NULL THEN COALESCE(t.title,c.title,p.title) END AS title,
+        CASE WHEN m.principal_id IS NOT NULL THEN COALESCE(t.revision,p.revision) END AS revision,
+        p.archived_at,t.assignee_id,t.execution,t.delivery
+       FROM (${seeks.join(" UNION ALL ")}) r
+       LEFT JOIN tasks t ON r.operation='create-task' AND t.tenant_id=r.tenant_id
+          AND t.task_id=r.result_ref AND t.deleted_at IS NULL
+       LEFT JOIN content_entries c ON r.operation='record-content' AND c.tenant_id=r.tenant_id
+          AND c.content_id=r.result_ref AND c.deleted_at IS NULL AND c.availability='available'
+       LEFT JOIN projects p ON p.tenant_id=r.tenant_id AND p.deleted_at IS NULL
+          AND p.project_id=CASE WHEN r.operation IN ('create-project','create-project-for-content')
+            THEN r.result_ref ELSE COALESCE(t.project_id,c.project_id) END
+       LEFT JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id AND m.principal_id=?
+       ORDER BY r.runtime_input_id,r.committed_at,r.command_id`,
+       values,
+    ),"read");
+  }
+
   async contentDeliveries(
     access: PlatformActor,
     options: {
@@ -25302,6 +25429,197 @@ export class PlatformStore {
         throw new PlatformStorageError("not_found", "协作者调用记录不存在。");
       return this.parseCollaboratorInvocationRow(rows[0]);
     }, "read");
+  }
+
+  /** Resolves tenant/owner/collaborator scope for external UI bridge requests. */
+  async resolveCollaboratorBridgeScope(
+    access: PlatformActor,
+    driver?: CollaboratorOutboundDriver,
+  ): Promise<{
+    tenantId: string;
+    ownerPrincipalId: string;
+    collaboratorId: string | null;
+    outboundDriver: CollaboratorOutboundDriver | null;
+  }> {
+    if (driver !== undefined) {
+      collaboratorOutboundDriverSchema.parse(driver);
+    }
+    const actor = await this.authorize(access);
+    const grant = this.collaboratorOf(actor);
+    if (grant) {
+      const row = (
+        await this.transaction(
+          (q) =>
+            q.all<{
+              outbound_driver: string | null;
+              outbound_enabled: number | boolean;
+            }>(
+              "SELECT outbound_driver, outbound_enabled FROM collaborators WHERE tenant_id=? AND collaborator_id=? LIMIT 1",
+              [actor.tenantId, grant.collaboratorId],
+            ),
+          "read",
+        )
+      )[0];
+      if (
+        !row ||
+        !row.outbound_enabled ||
+        (driver && row.outbound_driver !== driver)
+      ) {
+        throw new PlatformStorageError("forbidden", "当前协作者未启用对应的桌面桥接驱动。");
+      }
+      return {
+        tenantId: actor.tenantId,
+        ownerPrincipalId: grant.ownerPrincipalId,
+        collaboratorId: grant.collaboratorId,
+        outboundDriver: row.outbound_driver
+          ? collaboratorOutboundDriverSchema.parse(row.outbound_driver)
+          : null,
+      };
+    }
+    if (actor.kind === "human") {
+      return {
+        tenantId: actor.tenantId,
+        ownerPrincipalId: actor.principalId,
+        collaboratorId: null,
+        outboundDriver: null,
+      };
+    }
+    throw new PlatformStorageError("forbidden", "当前身份无权连接协作者桌面桥接。");
+  }
+
+  /** Lists pending running invocations eligible for an external UI bridge belonging to the caller. */
+  async listCollaboratorBridgeInvocations(
+    access: PlatformActor,
+    options: { driver?: CollaboratorOutboundDriver; limit?: number } = {},
+  ): Promise<CollaboratorInvocationRow[]> {
+    const actor = await this.authorize(access);
+    if (options.driver !== undefined) {
+      collaboratorOutboundDriverSchema.parse(options.driver);
+    }
+    const limit = options.limit ?? 10;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
+      throw new PlatformStorageError("invalid", "分页大小无效。");
+    const grant = this.collaboratorOf(actor);
+    const conditions = ["tenant_id=?", "status='running'"];
+    const values: Scalar[] = [actor.tenantId];
+    if (grant) {
+      conditions.push("collaborator_id=?");
+      values.push(grant.collaboratorId);
+    } else if (actor.kind === "human") {
+      conditions.push("owner_principal_id=?");
+      values.push(actor.principalId);
+    } else {
+      throw new PlatformStorageError("forbidden", "当前身份无权轮询协作者桥接队列。");
+    }
+    if (options.driver !== undefined) {
+      conditions.push("driver=?");
+      values.push(options.driver);
+    }
+    values.push(limit);
+    return this.transaction(async (q) => {
+      const rows = await q.all<
+        Parameters<PlatformStore["parseCollaboratorInvocationRow"]>[0] & Row
+      >(
+        `SELECT * FROM collaborator_invocations WHERE ${conditions.join(" AND ")} ORDER BY created_at ASC, invocation_id ASC LIMIT ?`,
+        values,
+      );
+      return rows.map((row) => this.parseCollaboratorInvocationRow(row));
+    }, "read");
+  }
+
+  /** Reports progress or completion from a connected external UI bridge (scoped to owner or matching collaborator). */
+  async reportCollaboratorBridgeInvocation(
+    access: PlatformActor,
+    invocationId: string,
+    patch: {
+      status?: CollaboratorInvocationStatus;
+      externalSessionId?: string | null;
+      outputText?: string | null;
+      progressText?: string | null;
+      errorMessage?: string | null;
+      exitCode?: number | null;
+    },
+  ): Promise<CollaboratorInvocationRow> {
+    const actor = await this.authorize(access);
+    requireId(invocationId, "调用标识");
+    if (patch.status !== undefined)
+      collaboratorInvocationStatusSchema.parse(patch.status);
+    const grant = this.collaboratorOf(actor);
+    if (!grant && actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "当前身份无权回传协作者桥接状态。");
+    const now = new Date().toISOString();
+    return this.transaction(async (q) => {
+      const existing = (
+        await q.all<
+          Parameters<PlatformStore["parseCollaboratorInvocationRow"]>[0] & Row
+        >(
+          "SELECT * FROM collaborator_invocations WHERE tenant_id=? AND invocation_id=? LIMIT 1",
+          [actor.tenantId, invocationId],
+        )
+      )[0];
+      if (!existing)
+        throw new PlatformStorageError("not_found", "协作者调用记录不存在。");
+      const current = this.parseCollaboratorInvocationRow(existing);
+      if (grant) {
+        if (current.collaborator_id !== grant.collaboratorId)
+          throw new PlatformStorageError("forbidden", "协作者只能回传自己的调用状态。");
+      } else if (current.owner_principal_id !== actor.principalId) {
+        throw new PlatformStorageError("forbidden", "无权回传其他成员的协作者调用状态。");
+      }
+      // Preserve terminal states (e.g. cancelled in Morphz while bridge finishes concurrently).
+      if (current.status !== "running") return current;
+      const nextStatus = patch.status ?? current.status;
+      const nextExternalSessionId =
+        patch.externalSessionId !== undefined
+          ? patch.externalSessionId
+          : current.external_session_id;
+      const nextOutputText =
+        patch.outputText !== undefined ? patch.outputText : current.output_text;
+      const nextProgressText =
+        patch.progressText !== undefined
+          ? patch.progressText
+          : current.progress_text;
+      const nextErrorMessage =
+        patch.errorMessage !== undefined
+          ? patch.errorMessage
+          : current.error_message;
+      const nextExitCode =
+        patch.exitCode !== undefined ? patch.exitCode : current.exit_code;
+      const nextFinishedAt = nextStatus !== "running" ? now : null;
+      await q.change(
+        "UPDATE collaborator_invocations SET status=?,external_session_id=?,output_text=?,progress_text=?,error_message=?,exit_code=?,finished_at=?,updated_at=? WHERE tenant_id=? AND invocation_id=?",
+        [
+          nextStatus,
+          nextExternalSessionId,
+          nextOutputText,
+          nextProgressText,
+          nextErrorMessage,
+          nextExitCode,
+          nextFinishedAt,
+          now,
+          actor.tenantId,
+          invocationId,
+        ],
+      );
+      if (nextStatus !== current.status) {
+        await q.change(
+          "UPDATE conversations SET updated_at=? WHERE tenant_id=? AND conversation_id=?",
+          [now, actor.tenantId, current.conversation_id],
+        );
+        await this.advanceNavigation(q, actor.tenantId, ["conversations"]);
+      }
+      return {
+        ...current,
+        status: nextStatus,
+        external_session_id: nextExternalSessionId,
+        output_text: nextOutputText,
+        progress_text: nextProgressText,
+        error_message: nextErrorMessage,
+        exit_code: nextExitCode,
+        finished_at: nextFinishedAt,
+        updated_at: now,
+      };
+    });
   }
 
   private sdkFail: (

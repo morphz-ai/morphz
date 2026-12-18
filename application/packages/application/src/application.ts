@@ -1,3 +1,4 @@
+import { sourceRequestSchema, moreReferencesSchema } from "../../core/src/object-reference.js";
 import {
   STATIC_CHANNEL_CATALOG,
   channelLiveEventSchema,
@@ -70,6 +71,9 @@ import {
   quotedText,
 } from "../../../packages/core/src/model.js";
 import {
+  collaboratorBridgeReportInputSchema,
+  collaboratorDirectInvokeInputSchema,
+  collaboratorOutboundDriverSchema,
   defaultOwnerTokenScopes,
   whoamiViewSchema,
   type OwnerTokenScope,
@@ -1986,6 +1990,74 @@ export class ApplicationSession {
       );
     });
   }
+  invokeCollaborator(raw: unknown) {
+    if (this.authContext?.collaborator)
+      throw new DomainError("forbidden", "外部协作者无权发起直接调用。");
+    const parsed = collaboratorDirectInvokeInputSchema.parse(raw);
+    const allowedRoots = (
+      this.options.localFiles?.allDirectoriesForPrincipal(this.access) ?? []
+    ).map((g) => g.root);
+    return this.work((_service, actor) => {
+      if (!this.options.collaboratorInvoker)
+        throw new DomainError("invalid", "当前宿主尚未启用协作者主动调用。");
+      return this.options.collaboratorInvoker.startDirectInvocation(actor, {
+        collaboratorId: parsed.collaboratorId,
+        prompt: parsed.prompt,
+        workingDirectory: parsed.workingDirectory,
+        permissionMode: parsed.permissionMode,
+        resumeSessionId: parsed.resumeSessionId,
+        allowedRoots,
+      });
+    });
+  }
+  getCollaboratorBridgeStatus(collaboratorId: string) {
+    if (this.authContext?.collaborator)
+      throw new DomainError("forbidden", "外部协作者无权查看宿主桥接状态。");
+    const id = identifier.parse(collaboratorId);
+    return this.work(async (service, actor) => {
+      if (!this.options.collaboratorInvoker) {
+        const collaborator = await service.getCollaborator(actor, id);
+        return {
+          driver: collaborator.outboundDriver,
+          supported: false,
+          connected: false,
+          mode: "unsupported" as const,
+          lastHeartbeatAt: null,
+        };
+      }
+      return this.options.collaboratorInvoker.getBridgeStatusForCollaborator(
+        actor,
+        id,
+      );
+    });
+  }
+  pollCollaboratorBridge(raw: unknown = {}) {
+    const parsed = z
+      .object({
+        driver: collaboratorOutboundDriverSchema.optional(),
+        waitSeconds: z.number().int().min(0).max(30).optional(),
+      })
+      .strict()
+      .parse(raw ?? {});
+    return this.work((_service, actor) => {
+      if (!this.options.collaboratorInvoker)
+        throw new DomainError("invalid", "当前宿主尚未启用协作者桌面桥接。");
+      return this.options.collaboratorInvoker.pollBridge(actor, parsed);
+    });
+  }
+  reportCollaboratorBridgeInvocation(invocationId: string, raw: unknown) {
+    const id = identifier.parse(invocationId);
+    const parsed = collaboratorBridgeReportInputSchema.parse(raw);
+    return this.work((_service, actor) => {
+      if (!this.options.collaboratorInvoker)
+        throw new DomainError("invalid", "当前宿主尚未启用协作者桌面桥接。");
+      return this.options.collaboratorInvoker.reportBridgeInvocation(
+        actor,
+        id,
+        parsed,
+      );
+    });
+  }
   listApiTokens(raw: unknown = {}) {
     return this.work((service, actor) => service.listApiTokens(actor, raw));
   }
@@ -2519,6 +2591,34 @@ export class ApplicationSession {
   }
   listPlatformContent(raw: unknown) {
     return this.work((service, actor) => service.listContent(actor, raw));
+  }
+  async platformReferenceSource(raw: unknown) {
+    const {kind,id,commandId,inputId} = sourceRequestSchema.parse(raw);
+    if(this.authContext?.collaborator) return null;
+    const runtime=this.runtime();
+    if(kind==="schedule") {
+      const match=await runtime.referenceScheduleInput(id,inputId,this.access);
+      this.active();
+      return match;
+    }
+    const destination=()=>this.work((service,actor)=>service.creationInput(actor,{kind,id,commandId}));
+    const original=await destination();
+    if(!original) return null;
+    const origin=await runtime.referenceOrigin(original,this.access);
+    this.active();
+    if(!origin || await destination()!==original) return null;
+    this.active();
+    return {source:origin};
+  }
+  async platformMoreReferences(raw:unknown) {
+    const {inputId,projectId,conversationId,after}=moreReferencesSchema.parse(raw);
+    const locate=()=>this.runtime().platformMessageSource({projectId,conversationId},this.access,inputId,inputId);
+    if(this.authContext?.collaborator || !(await locate()))
+      throw new DomainError("forbidden","原消息不可用。");
+    const pages=await this.work((service,actor)=>service.objectReferences(actor,[inputId],after));
+    if(!(await locate())) throw new DomainError("forbidden","原消息不可用。");
+    this.active();
+    return pages[inputId]??{items:[],next:null};
   }
   listPlatformContentDeliveries(raw: unknown) {
     return this.work((service, actor) => service.contentDeliveries(actor, raw));
@@ -4561,14 +4661,19 @@ export class ApplicationSession {
         });
       });
     };
-    const [scriptOutputs, contentDeliveries] = await Promise.all([
+    const referenceInputs = [...new Set(history.inputs.map(input => input.id))];
+    const [scriptOutputs, contentDeliveries, objectReferences] = await Promise.all([
       readScriptOutputs(),
       readContentDeliveries(),
+      this.options.platformWork && referenceInputs.length && !this.authContext?.collaborator
+        ? this.work((service, actor) => service.objectReferences(actor, referenceInputs))
+        : undefined,
     ]);
     this.active();
     return {
       ...history,
       scriptOutputs,
+      ...(objectReferences ? {objectReferences} : {}),
       ...(contentDeliveries !== undefined ? { contentDeliveries } : {}),
     };
   }
@@ -8111,6 +8216,15 @@ export function invokeApplication(
         .parse(params);
       return session.cancelCollaboratorInvocation(invocationId);
     }
+    case "collaborators.invoke":
+      return session.invokeCollaborator(params);
+    case "collaborators.bridge.status": {
+      const { collaboratorId } = z
+        .object({ collaboratorId: identifier })
+        .strict()
+        .parse(params);
+      return session.getCollaboratorBridgeStatus(collaboratorId);
+    }
     case "api-tokens.list":
       return session.listApiTokens(params ?? {});
     case "api-tokens.create":
@@ -8200,6 +8314,10 @@ export function invokeApplication(
       return session.reorderPlatformTaskSelection(params);
     case "content.list":
       return session.listPlatformContent(params);
+    case "references.source":
+      return session.platformReferenceSource(params);
+    case "references.more":
+      return session.platformMoreReferences(params);
     case "content.deliveries":
       return session.listPlatformContentDeliveries(params);
     case "content.counts":

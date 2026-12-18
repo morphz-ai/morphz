@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { useCopyReference } from "./resource-actions.js";
+import { useCopyReference, useSourceOption } from "./resource-actions.js";
 import { Archive, ArchiveRestore, Pencil, Trash2 } from "lucide-react";
 import type { Workspace } from "../../../packages/core/src/model.js";
 import {
@@ -45,6 +45,7 @@ export function ProjectMenu({
 }) {
   const status = projectStatus(project);
   const copy = useCopyReference();
+  const sourceOption = useSourceOption();
   const actions: ProjectAction[] =
     status === "deleted"
       ? ["restore"]
@@ -57,7 +58,7 @@ export function ProjectMenu({
       menuLabel="项目操作"
       below
       options={[
-        ...(status === "deleted" ? [] : [copy({ kind: "project", id: project.id })]),
+        ...(status === "deleted" ? [] : [copy({ kind: "project", id: project.id }),sourceOption({kind:"project",id:project.id})]),
         ...actions.map((action) => ({
           label: `${projectActionLabel[action]}：${project.title}`,
           text: projectMenuActionLabel[action],

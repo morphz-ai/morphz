@@ -175,6 +175,9 @@ export class WorkspaceStore {
   saveRuntimeBridgeState(value: unknown, deliveries?: BridgeDeliveryChanges) {
     this.runtimeLedger.saveBridge(value, deliveries);
   }
+  runtimeInputLocation(inputId: string) {
+    return this.runtimeLedger.inputLocation(inputId);
+  }
   runtimeInputAdmission(inputId: string) {
     return this.runtimeLedger.inputAdmission(inputId);
   }

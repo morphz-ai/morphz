@@ -887,18 +887,21 @@ export function CollaboratorsWorkspace({
     if (!client.online || connectingToolId) return;
     setConnectingToolId(tool.id);
     setActionError("");
-    const focused = COLLABORATOR_PRESETS[0]!.boundary;
+    const defaultPreset = (
+      COLLABORATOR_PRESETS.find((preset) => preset.id === "full-collab") ??
+      COLLABORATOR_PRESETS[0]!
+    ).boundary;
     try {
       const created = await createCollaborator({
         name: tool.name,
         kind: tool.kind,
         role: tool.defaultRole,
-        unfiledTaskAccess: focused.unfiledTaskAccess,
-        unfiledDocAccess: focused.unfiledDocAccess,
-        projectAccess: focused.projectAccess,
+        unfiledTaskAccess: defaultPreset.unfiledTaskAccess,
+        unfiledDocAccess: defaultPreset.unfiledDocAccess,
+        projectAccess: defaultPreset.projectAccess,
         projectIds: [],
-        scopes: [...focused.scopes],
-        contextSharing: focused.contextSharing,
+        scopes: [...defaultPreset.scopes],
+        contextSharing: defaultPreset.contextSharing,
         outboundDriver: tool.outboundSupported ? tool.outboundDriver : null,
         tokenName: tool.name,
         expiresInDays: null,
@@ -1572,6 +1575,9 @@ export function CollaboratorsWorkspace({
                     <span>
                       配置已写入 <code>{connectSuccessBanner.configPath}</code>，在{" "}
                       {connectSuccessBanner.toolName} 中新开会话即可开始协作。
+                      {connectSuccessBanner.toolName === "Antigravity"
+                        ? " 已同步写入 Morphz Bridge 扩展文件，在 Antigravity 设置中启用 Sidecars 后可直连桌面端会话。"
+                        : ""}
                     </span>
                   </div>
                   <div className="collab-connect-banner-actions">
@@ -1937,6 +1943,9 @@ export function CollaboratorsWorkspace({
                     <span>
                       配置已写入 <code>{connectSuccessBanner.configPath}</code>，在{" "}
                       {connectSuccessBanner.toolName} 中新开会话即可开始协作。
+                      {connectSuccessBanner.toolName === "Antigravity"
+                        ? " 已同步写入 Morphz Bridge 扩展文件，在 Antigravity 设置中启用 Sidecars 后可直连桌面端会话。"
+                        : ""}
                     </span>
                   </div>
                   <div className="collab-connect-banner-actions">
@@ -2683,6 +2692,7 @@ export function CollaboratorsWorkspace({
           active={active && effectiveTab === "chat"}
           onOpen={onOpenTask}
           onNotice={onNotice}
+          onOpenSettings={() => switchTab("settings")}
         />
       )}
 

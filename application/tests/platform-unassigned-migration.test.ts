@@ -102,7 +102,7 @@ async function checkMigration(
   try {
     const versions = await q.all("SELECT version,schema_sha256 FROM platform_schema_version");
     assert.equal(versions.length, 1);
-    assert.equal(Number(versions[0]!.version), 26);
+    assert.equal(Number(versions[0]!.version), 27);
     assert.equal(versions[0]!.schema_sha256, schemaHash(platformSchemaSql));
     assert.deepEqual(await snapshot(), before);
     assert.equal((await reopened.taskHead(owner, "free")).assignee_id, null);

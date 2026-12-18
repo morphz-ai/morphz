@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CopyResourceButton } from "./resource-actions.js";
+import { CopyResourceButton, useSourceOption } from "./resource-actions.js";
 import {
   Activity,
   ArrowLeft,
@@ -177,6 +177,7 @@ export function TaskInspectorPanel({
   onOpenConversation?: (projectId: string, conversationId: string) => void;
   onSelectTask?: (taskId: string) => void;
 }) {
+  const sourceOption=useSourceOption();
   const [optimisticPatch, setOptimisticPatch] = useState<
     Record<string, unknown> | null
   >(null);
@@ -1475,12 +1476,17 @@ export function TaskInspectorPanel({
           <p className="task-detail-reason">{presentation.reason}</p>
         )}
 
-        {(content.originConversationId ||
+        {(createdByActor?.kind === 'agent' || content.originThreadId || content.originConversationId ||
           upstreamDeps.length > 0 ||
           downstreamDeps.length > 0 ||
           deliverables.length > 0) && (
           <section className="task-detail-relations" aria-label="来源与关联">
-            {content.originConversationId &&
+            {createdByActor?.kind === 'agent' || content.originThreadId ? (
+              <div className="task-detail-relation-row">
+                <span className="task-detail-section-label"><ExternalLink aria-hidden="true"/>来源对话</span>
+                <Button variant="outline" size="xs" onClick={sourceOption({kind:"task",id:task.id}).onSelect}>回到原消息</Button>
+              </div>
+            ) : content.originConversationId &&
               content.originProjectId &&
               onOpenConversation && (
                 <div className="task-detail-relation-row">

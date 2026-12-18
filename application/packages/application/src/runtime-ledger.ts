@@ -108,6 +108,20 @@ export class RuntimeLedger {
     return this.readState(true);
   }
 
+  /** Locator only. Runtime must independently prove the input belongs to
+   * the given conversation and is still visible before exposing it. */
+  inputLocation(inputId: string) {
+    return this.db.prepare(`SELECT
+      session_id AS sessionId, json_extract(body,'$.rootId') AS rootId,
+      json_extract(body,'$.platformSource.projectId') AS projectId,
+      json_extract(body,'$.platformSource.conversationId') AS conversationId,
+      json_extract(body,'$.platformSource.sharedDefault') AS sharedDefault,
+      json_extract(body,'$.platformSource.commentDiscussion.id') AS discussionId
+      FROM runtime_deliveries WHERE key=? AND project_id IS NOT NULL`).get(inputId) as {
+        projectId:string; conversationId:string; sessionId:string; rootId:string; sharedDefault:number; discussionId:string|null;
+      } | undefined;
+  }
+
   inputAdmission(inputId: string) {
     return this.db
       .prepare(

@@ -43,6 +43,14 @@ export function mergePlatformHistories(
     );
   return {
     inputs: byId(older.inputs, latest.inputs),
+    ...(older.objectReferences || latest.objectReferences ? {
+      objectReferences: {
+        ...older.objectReferences,
+        ...Object.fromEntries(latest.inputs.map(input => [
+          input.id, latest.objectReferences?.[input.id] ?? {items:[],next:null},
+        ])),
+      },
+    } : {}),
     scriptOutputs: [
       ...new Map(
         [...older.scriptOutputs, ...latest.scriptOutputs].map((output) => [

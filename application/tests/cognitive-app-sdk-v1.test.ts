@@ -507,7 +507,7 @@ await startStdioCognitiveAppServer(app);
   }
 });
 
-test("Platform Schema v25->v26 migration, EXPLAIN QUERY PLAN, private store, trust policies & authority provenance", async () => {
+test("Platform Schema v25->v27 migration, EXPLAIN QUERY PLAN, private store, trust policies & authority provenance", async () => {
   const dir = mkdtempSync(join(tmpdir(), "morphz-platform-v26-"));
   const filename = join(dir, "platform.sqlite");
   const now = "2026-12-17T00:00:00.000Z";
@@ -604,13 +604,13 @@ test("Platform Schema v25->v26 migration, EXPLAIN QUERY PLAN, private store, tru
   try {
     store = await PlatformStore.sqlite(filename, verifier);
 
-    // Verify upgraded to v26 and all 5 new tables + index plans exist
+    // Verify upgraded to v27 and all 5 new tables + index plans exist
     const inspectDb = new DatabaseSync(filename, { readOnly: true });
     try {
       const ver = inspectDb
         .prepare("SELECT version, schema_sha256 FROM platform_schema_version")
         .get() as { version: number; schema_sha256: string };
-      assert.equal(ver.version, 26);
+      assert.equal(ver.version, 27);
       assert.equal(ver.schema_sha256, schemaHash(platformSchemaSql));
 
       const tables = inspectDb

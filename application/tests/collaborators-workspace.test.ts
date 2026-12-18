@@ -908,4 +908,16 @@ test("CollaboratorsWorkspace isolates tasks, drafts, and conversation views per 
     workspaceSource,
     /hydratedPartnerState\.id !== selectedIdForDraft/,
   );
+
+  // Full-collab preset matches default quick-connect boundary and is detectable.
+  const fullCollab = COLLABORATOR_PRESETS.find((p) => p.id === "full-collab");
+  assert.ok(fullCollab);
+  assert.equal(fullCollab.boundary.projectAccess, "all");
+  assert.equal(fullCollab.boundary.unfiledTaskAccess, "all");
+  assert.equal(fullCollab.boundary.unfiledDocAccess, "write");
+  assert.equal(detectCollaboratorPreset(fullCollab.boundary), "full-collab");
+  assert.match(
+    workspaceSource,
+    /preset\.id === "full-collab"/,
+  );
 });

@@ -332,3 +332,45 @@ export const whoamiViewSchema = z
   })
   .strict();
 export type WhoamiView = z.infer<typeof whoamiViewSchema>;
+
+export const collaboratorDirectInvokeInputSchema = z
+  .object({
+    collaboratorId: z.string().trim().min(1).max(120),
+    prompt: z.string().trim().min(1).max(50000),
+    workingDirectory: z.string().trim().min(1).max(1000).optional(),
+    permissionMode: z
+      .enum(["inherit", "readonly", "workspace-write", "full-access"])
+      .default("inherit"),
+    resumeSessionId: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+export type CollaboratorDirectInvokeInput = z.infer<
+  typeof collaboratorDirectInvokeInputSchema
+>;
+
+export const collaboratorBridgeStatusSchema = z
+  .object({
+    driver: collaboratorOutboundDriverSchema.nullable(),
+    supported: z.boolean(),
+    connected: z.boolean(),
+    mode: z.enum(["ui-bridge", "cli-only", "unsupported"]),
+    lastHeartbeatAt: z.string().nullable(),
+  })
+  .strict();
+export type CollaboratorBridgeStatus = z.infer<
+  typeof collaboratorBridgeStatusSchema
+>;
+
+export const collaboratorBridgeReportInputSchema = z
+  .object({
+    status: collaboratorInvocationStatusSchema.optional(),
+    externalSessionId: z.string().trim().min(1).max(200).nullable().optional(),
+    outputText: z.string().max(200000).nullable().optional(),
+    progressText: z.string().max(100000).nullable().optional(),
+    errorMessage: z.string().max(20000).nullable().optional(),
+    exitCode: z.number().int().min(-32768).max(32768).nullable().optional(),
+  })
+  .strict();
+export type CollaboratorBridgeReportInput = z.infer<
+  typeof collaboratorBridgeReportInputSchema
+>;

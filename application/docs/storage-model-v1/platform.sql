@@ -1172,3 +1172,8 @@ CREATE TABLE cognitive_app_transport_configs (
 CREATE INDEX idx_cognitive_app_transport_configs_mode
   ON cognitive_app_transport_configs(tenant_id, transport_mode, host_binding_id);
 -- END cognitive-app-sdk-v1-v26
+
+-- BEGIN object-origin-v27
+CREATE INDEX receipts_by_object_origin ON command_receipts(tenant_id, result_ref, committed_at, command_id)
+  WHERE runtime_input_id IS NOT NULL AND operation IN ('create-task','create-project','create-project-for-content','record-content');
+-- END object-origin-v27

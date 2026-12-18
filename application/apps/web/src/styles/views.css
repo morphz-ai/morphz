@@ -4459,6 +4459,41 @@ body:has(dialog[open]) .cognitive-application-frame {
 .delivery-message {
   padding-block: 4px;
 }
+.reference-results {
+  display: grid;
+  width: min(100%, 540px);
+  min-width: 0;
+  gap: 6px;
+}
+.app .reference-results .delivery-object {
+  width: 100%;
+  min-width: 0;
+}
+.reference-results .delivery-object-info {
+  flex: 1;
+  min-width: 0;
+}
+.reference-results .delivery-object-info > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.reference-results .reference-unavailable {
+  color: var(--muted);
+  background: transparent;
+}
+.reference-intent {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  overflow-y: auto;
+  max-height: 40vh;
+}
+.reference-controls {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+}
 .app .inline-object-link {
   display: inline;
   border: 0;
@@ -25570,6 +25605,64 @@ button.needs-input::before,
   font-size: 13px;
   line-height: 1.5;
   color: var(--studio-danger);
+}
+
+.collab-direct-composer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--studio-border);
+  background: var(--studio-card-glass);
+  padding: 12px clamp(16px, 3vw, 32px) 16px;
+  display: grid;
+  gap: 8px;
+}
+
+.collab-direct-composer-bar,
+.collab-direct-composer-input-row,
+.collab-direct-composer-hint,
+.collab-direct-composer-error {
+  width: 100%;
+  max-width: 780px;
+  margin-inline: auto;
+}
+
+.collab-direct-composer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.collab-direct-composer-select {
+  max-width: 240px;
+  font-size: 12px;
+}
+
+.collab-direct-composer-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.collab-direct-composer-error {
+  margin-block: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--studio-danger);
+}
+
+.collab-direct-composer-hint {
+  flex-shrink: 0;
+  border-top: 1px solid var(--studio-border);
+  background: var(--studio-card-glass);
+  padding: 10px clamp(16px, 3vw, 32px);
+  max-width: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 @container collab (max-width: 760px) {

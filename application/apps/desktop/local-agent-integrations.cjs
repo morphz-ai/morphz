@@ -5,6 +5,7 @@ const {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } = require("node:fs");
 const { homedir } = require("node:os");
@@ -228,6 +229,18 @@ function createLocalAgentIntegrations(options = {}) {
     "antigravity",
     "mcp_config.json",
   );
+  const antigravitySidecarDir = join(
+    homeDir,
+    ".gemini",
+    "config",
+    "sidecars",
+    "morphz-bridge",
+  );
+  const antigravitySidecarScriptPath = join(antigravitySidecarDir, "bridge.mjs");
+  const antigravitySidecarManifestPath = join(
+    antigravitySidecarDir,
+    "sidecar.json",
+  );
 
   const toolSpecs = [
     {
@@ -425,6 +438,20 @@ function createLocalAgentIntegrations(options = {}) {
         } catch {
           // Ignore malformed legacy config during cleanup.
         }
+        const bridgeTemplatePath = resolve(__dirname, "antigravity-ui-bridge.mjs");
+        const bridgeSource = readFileSync(bridgeTemplatePath, "utf8");
+        writeFileAtomic(antigravitySidecarScriptPath, bridgeSource);
+        const sidecarManifest = {
+          name: "Morphz Bridge",
+          description: "将 Morphz 的反重力协作消息桥接到 Antigravity 桌面端会话",
+          command: launch.command,
+          args: [antigravitySidecarScriptPath],
+          env: launch.env,
+        };
+        writeFileAtomic(
+          antigravitySidecarManifestPath,
+          JSON.stringify(sidecarManifest, null, 2) + "\n",
+        );
         return "file";
       },
       disconnect: () => {
@@ -434,6 +461,7 @@ function createLocalAgentIntegrations(options = {}) {
         } catch {
           // Ignore malformed legacy config during cleanup.
         }
+        rmSync(antigravitySidecarDir, { recursive: true, force: true });
       },
     },
     {

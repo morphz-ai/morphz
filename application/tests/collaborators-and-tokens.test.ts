@@ -18,6 +18,7 @@ import { openEmbeddedApplication } from "../apps/desktop/application-host.js";
 import { createAppServer } from "../apps/service/src/http.js";
 import { Application } from "../packages/application/src/application.js";
 import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
+import { CollaboratorInvoker } from "../packages/application/src/collaborator-invoker.js";
 import { RuntimeBridge } from "../packages/application/src/runtime.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
 import { localAccess, morphzAgentAccess, quotedText } from "../packages/core/src/model.js";
@@ -96,7 +97,7 @@ test("Platform SQLite 从 v22 迁移到 v23 创建协作者与令牌表并保留
             .prepare("SELECT version,schema_sha256 FROM platform_schema_version")
             .get(),
         },
-        { version: 26, schema_sha256: schemaHash(platformSchemaSql) },
+        { version: 27, schema_sha256: schemaHash(platformSchemaSql) },
       );
       const tables = check
         .prepare(
@@ -1698,10 +1699,354 @@ test("专注执行协作者（projectAccess=none）可读写指派给自己的�
       const planText = planRows.map((r) => r.detail).join("\n");
       assert.match(planText, /USING (?:COVERING )?INDEX/);
       assert.doesNotMatch(planText, /\bSCAN t\b/);
+
+      // Verify updated collaboratorTaskWhere predicate with OR t.created_by_actant_id=? still avoids table scan
+      const selfPlanRows = checkDb
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT t.task_id
+           FROM tasks t
+           JOIN project_members m ON m.tenant_id=t.tenant_id AND m.project_id=t.project_id
+           JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id
+           WHERE t.tenant_id=? AND m.principal_id=? AND t.deleted_at IS NULL
+             AND p.archived_at IS NULL AND p.deleted_at IS NULL
+             AND ((p.kind='project' AND (t.assignee_id=? OR t.created_by_actant_id=?)) OR (p.kind IN ('inbox','desk') AND p.owner_principal_id=? AND (t.assignee_id=? OR t.created_by_actant_id=?)))
+           ORDER BY t.order_rank,t.task_id LIMIT 50`,
+        )
+        .all(
+          created.collaborator.tenantId,
+          localAccess.principalId,
+          created.collaborator.actantId,
+          created.collaborator.actantId,
+          localAccess.principalId,
+          created.collaborator.actantId,
+          created.collaborator.actantId,
+        ) as Array<{ detail: string }>;
+      const selfPlanText = selfPlanRows.map((r) => r.detail).join("\n");
+      assert.match(selfPlanText, /USING (?:COVERING )?INDEX/);
+      assert.doesNotMatch(selfPlanText, /\bSCAN t\b/);
     } finally {
       checkDb.close();
     }
   } finally {
+    await domains.close();
+    await transport.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("受限协作者可读取、评论和修改自己创建的无项目事项但不可越权交付或查看他人事项", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-collab-self-task-"));
+  const transport = new WorkspaceStore(join(directory, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, transport);
+  const app = new Application(transport, {
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+  });
+
+  try {
+    const owner = app.session(localAccess, () => {});
+    const spaces = await owner.ensurePlatformSpaces();
+    const created = await owner.createCollaborator({
+      name: "Codex Creator",
+      kind: "agent",
+      unfiledTaskAccess: "assigned",
+      unfiledDocAccess: "linked",
+      projectAccess: "none",
+      scopes: [
+        "tasks:read",
+        "tasks:write",
+        "tasks:comment",
+        "tasks:deliver",
+        "chat:read",
+        "chat:send",
+      ],
+    });
+    const auth = await app.authenticateApiToken(created.plaintext);
+    assert.ok(auth?.collaborator);
+    const collabSession = app.session(
+      {
+        principalId: auth.collaborator.principalId,
+        actantId: auth.collaborator.actantId,
+      },
+      () => {},
+      {
+        authMode: "bearer",
+        collaborator: auth.collaborator,
+        scopes: auth.scopes,
+        tokenId: auth.tokenId,
+        tokenPrefix: auth.tokenPrefix,
+      },
+    );
+
+    // Owner creates an task assigned to owner — restricted collaborator still cannot read it
+    const otherTaskId = "task_other_unassigned";
+    await owner.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: otherTaskId,
+      projectId: spaces.inboxId,
+      title: "主人个人事项",
+      assigneeId: localAccess.actantId,
+    });
+
+    // Restricted collaborator creates a task in inbox assigned to owner
+    const selfTaskId = "task_self_created";
+    await collabSession.createPlatformTask({
+      commandId: randomUUID(),
+      taskId: selfTaskId,
+      projectId: spaces.inboxId,
+      title: "协作者自建待办",
+      assigneeId: localAccess.actantId,
+    });
+
+    const listed = await collabSession.listPlatformTasks({});
+    assert.deepEqual(
+      listed.map((t) => t.id),
+      [selfTaskId],
+    );
+
+    const head = await collabSession.platformTaskHead({ taskId: selfTaskId });
+    assert.equal(head.title, "协作者自建待办");
+
+    await collabSession.revisePlatformTask({
+      commandId: randomUUID(),
+      taskId: selfTaskId,
+      expectedRevision: 1,
+      title: "协作者自建待办（已补充）",
+    });
+
+    await collabSession.commentPlatformTask({
+      commandId: randomUUID(),
+      taskId: selfTaskId,
+      body: "补充记录上下文",
+    });
+
+    // Self-created unassigned task still cannot be delivered unless assigned
+    await assert.rejects(
+      () =>
+        collabSession.deliverPlatformTask({
+          commandId: randomUUID(),
+          taskId: selfTaskId,
+          expectedRevision: 2,
+          summary: "越权交付",
+        }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+
+    // Other owner task stays forbidden
+    await assert.rejects(
+      () => collabSession.platformTaskHead({ taskId: otherTaskId }),
+      (err: unknown) =>
+        err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+  } finally {
+    await domains.close();
+    await transport.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("HTTP 接口支持直接发起协作者调用并隔离桌面桥接轮询与回传权限", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-collab-http-bridge-"));
+  const repoDir = join(directory, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  const transport = new WorkspaceStore(join(directory, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, transport);
+  const invoker = new CollaboratorInvoker({
+    platform: domains.content.platform,
+  });
+  const app = new Application(transport, {
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+    collaboratorInvoker: invoker,
+  });
+  const webRoot = join(directory, "web");
+  mkdirSync(webRoot, { recursive: true });
+  const server = createAppServer(transport, {
+    port: 0,
+    webRoot,
+    application: app,
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+    collaboratorInvoker: invoker,
+  });
+
+  try {
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", () => resolve()),
+    );
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const owner = app.session(localAccess, () => {});
+    const agyCollab = await owner.createCollaborator({
+      name: "Antigravity",
+      kind: "agent",
+      outboundDriver: "agy",
+      outboundDefaultCwd: repoDir,
+      outboundPermissionPolicy: "workspace-write",
+    });
+    const codexCollab = await owner.createCollaborator({
+      name: "Codex",
+      kind: "agent",
+      outboundDriver: "codex",
+      outboundDefaultCwd: repoDir,
+    });
+    const ownerToken = await owner.createApiToken({ name: "owner-cli" });
+
+    // Initial bridge poll by Antigravity marks bridge online cleanly
+    const poll1 = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=0`,
+      {
+        headers: { Authorization: `Bearer ${agyCollab.plaintext}` },
+      },
+    );
+    assert.equal(poll1.status, 200);
+    const poll1Json = (await poll1.json()) as { invocations: unknown[] };
+    assert.deepEqual(poll1Json.invocations, []);
+
+    // Codex token cannot poll for agy driver
+    const codexPoll = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=0`,
+      {
+        headers: { Authorization: `Bearer ${codexCollab.plaintext}` },
+      },
+    );
+    assert.equal(codexPoll.status, 403);
+
+    // Bridge status reports ui-bridge connected
+    const statusRes = await fetch(
+      `${baseUrl}/api/platform/collaborators/${agyCollab.collaborator.id}/bridge-status`,
+      {
+        headers: { Authorization: `Bearer ${ownerToken.plaintext}` },
+      },
+    );
+    assert.equal(statusRes.status, 200);
+    const statusJson = (await statusRes.json()) as {
+      connected: boolean;
+      mode: string;
+    };
+    assert.equal(statusJson.connected, true);
+    assert.equal(statusJson.mode, "ui-bridge");
+
+    // Collaborator cannot invoke itself via owner-only direct invoke endpoint
+    const illegalInvoke = await fetch(
+      `${baseUrl}/api/platform/collaborators/${agyCollab.collaborator.id}/invoke`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agyCollab.plaintext}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ prompt: "forbidden" }),
+      },
+    );
+    assert.equal(illegalInvoke.status, 403);
+
+    // Owner triggers direct invocation -> returns immediately in running state and wakes bridge poll
+    const invokeRes = await fetch(
+      `${baseUrl}/api/platform/collaborators/${agyCollab.collaborator.id}/invoke`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${ownerToken.plaintext}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          prompt: "检查桥接状态",
+          workingDirectory: repoDir,
+          permissionMode: "readonly",
+        }),
+      },
+    );
+    assert.equal(invokeRes.status, 200);
+    const inv = (await invokeRes.json()) as {
+      id: string;
+      status: string;
+      initiatedByInputId: string | null;
+    };
+    assert.equal(inv.status, "running");
+    assert.equal(inv.initiatedByInputId, null);
+
+    // Polling receives the queued bridge invocation exactly once
+    const poll2 = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=0`,
+      {
+        headers: { Authorization: `Bearer ${agyCollab.plaintext}` },
+      },
+    );
+    assert.equal(poll2.status, 200);
+    const poll2Json = (await poll2.json()) as {
+      invocations: Array<{ id: string }>;
+    };
+    assert.deepEqual(
+      poll2Json.invocations.map((i) => i.id),
+      [inv.id],
+    );
+
+    const poll3 = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=0`,
+      {
+        headers: { Authorization: `Bearer ${agyCollab.plaintext}` },
+      },
+    );
+    const poll3Json = (await poll3.json()) as { invocations: unknown[] };
+    assert.deepEqual(poll3Json.invocations, []);
+
+    // Codex cannot report Antigravity's invocation
+    const illegalReport = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/invocations/${inv.id}/report`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${codexCollab.plaintext}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ status: "completed", outputText: "hack" }),
+      },
+    );
+    assert.equal(illegalReport.status, 403);
+
+    // Antigravity bridge reports completion
+    const reportRes = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/invocations/${inv.id}/report`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agyCollab.plaintext}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          status: "completed",
+          externalSessionId: "agy_conv_42",
+          outputText: "桌面端已完成执行。",
+          exitCode: 0,
+        }),
+      },
+    );
+    assert.equal(reportRes.status, 200);
+    const reported = (await reportRes.json()) as {
+      status: string;
+      externalSessionId: string;
+      outputText: string;
+    };
+    assert.equal(reported.status, "completed");
+    assert.equal(reported.externalSessionId, "agy_conv_42");
+    assert.equal(reported.outputText, "桌面端已完成执行。");
+  } finally {
+    invoker.dispose();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     await domains.close();
     await transport.close();
     rmSync(directory, { recursive: true, force: true });

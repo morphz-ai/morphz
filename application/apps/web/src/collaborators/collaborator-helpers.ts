@@ -226,6 +226,7 @@ export function summarizeCollaboratorAccess(collab: CollaboratorView): string {
 }
 
 export type CollaboratorPresetId =
+  | "full-collab"
   | "focused"
   | "project-partner"
   | "readonly-advisor";
@@ -248,9 +249,32 @@ export type CollaboratorPresetSpec = {
 
 export const COLLABORATOR_PRESETS: readonly CollaboratorPresetSpec[] = [
   {
+    id: "full-collab",
+    title: "自由协作",
+    badge: "推荐",
+    description:
+      "查看所有项目、主动创建和跟进事项与资料，在共享上下文中自由协同。",
+    boundary: {
+      unfiledTaskAccess: "all",
+      unfiledDocAccess: "write",
+      projectAccess: "all",
+      contextSharing: "shared",
+      scopes: [
+        "tasks:read",
+        "tasks:write",
+        "tasks:comment",
+        "tasks:deliver",
+        "docs:read",
+        "docs:write",
+        "chat:send",
+        "chat:read",
+        "projects:read",
+      ],
+    },
+  },
+  {
     id: "focused",
     title: "专注执行",
-    badge: "推荐",
     description:
       "只查看指派事项与关联资料，在专属对话中沟通并交付。",
     boundary: {

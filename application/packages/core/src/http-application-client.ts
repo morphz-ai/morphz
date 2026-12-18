@@ -814,6 +814,22 @@ export class HttpApplicationClient {
         post({});
         break;
       }
+      case "collaborators.invoke": {
+        const p = fields(params ?? {});
+        path = `/api/platform/collaborators/${taskPathId(p.collaboratorId)}/invoke`;
+        post({
+          prompt: p.prompt,
+          workingDirectory: p.workingDirectory,
+          permissionMode: p.permissionMode,
+          resumeSessionId: p.resumeSessionId,
+        });
+        break;
+      }
+      case "collaborators.bridge.status": {
+        const p = fields(params ?? {});
+        path = `/api/platform/collaborators/${taskPathId(p.collaboratorId)}/bridge-status`;
+        break;
+      }
       case "api-tokens.list": {
         const p = fields(params ?? {});
         const after = p.after ? fields(p.after) : {};
@@ -929,6 +945,11 @@ export class HttpApplicationClient {
           });
         break;
       }
+      case "references.source":
+      case "references.more":
+        path = "/api/platform/references/" + (method==="references.source"?"source":"more") +
+          query({request: JSON.stringify(params)});
+        break;
       case "content.deliveries": {
         const p = fields(params ?? {});
         const after = p.after ? fields(p.after) : {};

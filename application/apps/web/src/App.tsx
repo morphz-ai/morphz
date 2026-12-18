@@ -179,6 +179,8 @@ import { ExecutionSidebar } from "./ExecutionSidebar.js";
 import { SubjectSidebar } from "./SubjectSidebar.js";
 import { createMonitorInspectorContribution } from "./features/monitor/MonitorInspector.js";
 import { MonitorSource } from "./features/monitor/MonitorSource.js";
+import {readReferenceSource} from "./ObjectResults.js";
+import type {SourceRequest} from "../../../packages/core/src/object-reference.js";
 import { ResourceActionsProvider } from "./resource-actions.js";
 import type { ResourceAddress } from "../../../packages/core/src/resource-address.js";
 import { ComputerStage } from "./ComputerView.js";
@@ -2264,6 +2266,7 @@ function WorkspaceApp({
   });
   const positions = useRef(new Map<string, number>());
   const exchangePositions = useRef(new Map<string, ExchangePosition>());
+  const [sourceJump,setSourceJump]=useState<{conversationId:string;messageId:string;token:string;identity:string}|null>(null);
   const [revealedInputs, setRevealedInputs] = useState<Record<string, string>>(
     {},
   );
@@ -5352,6 +5355,36 @@ function WorkspaceApp({
   function openCollaboratorConversation(collaborator: CollaboratorView) {
     openCollaboratorInWorkspace(collaborator.id, "chat");
   }
+  async function openObjectSource(request:SourceRequest) {
+    if(!origin.isActive()||!client.boot)return;
+    const generation=navigation.beginIntent();
+    const identity=client.boot.csrfToken;
+    const current=()=>origin.isActive()&&navigation.isCurrent(generation)&&client.getSnapshot()?.csrfToken===identity;
+    try {
+      const {source}=await readReferenceSource(identity,request);
+      if(!current()) return;
+      const {projectId,conversationId:id,inputId}=source;
+      if(projectId!==dialogueSpace?.id) {
+        await client.resolveProjectReference(projectId);
+        if(!current())return;
+      }
+      const jump={conversationId:id,messageId:inputId,token:crypto.randomUUID(),identity};
+      if(projectId===dialogueSpace?.id){
+        if(isCollaboratorConversationId(id)){
+          const owner=client.collaborators.find(c=>c.conversationId===id);
+          if(!owner)throw Error();
+          openCollaboratorConversation(owner);
+        }else{
+          navigate("dialogue");
+          prefer({selectedConversations:{...prefs.selectedConversations,[projectId]:id}});
+        }
+      }else selectConversation(projectId,id,true);
+      setSourceJump(jump);
+      keepExchangeOpen();
+    } catch {
+      if(current())setNotice("找不到原消息，或当前账号无权查看。");
+    }
+  }
   async function openResourceReference(ref: ResourceAddress) {
     if (!origin.isActive()) return;
     if (ref.kind === "content") {
@@ -6334,7 +6367,7 @@ function WorkspaceApp({
       },
     },
     <MonitorSource scopeKey={JSON.stringify([client.boot?.centerId, client.boot?.principalId])} projectId={project.id} showPanel={() => selectSubjectView("monitor")}>
-    <ResourceActionsProvider open={openResourceReference} notify={setNotice}>
+    <ResourceActionsProvider open={openResourceReference} source={openObjectSource} notify={setNotice}>
     <div
       className={
         "app " +
@@ -7536,6 +7569,8 @@ function WorkspaceApp({
                     onRead={readReplies}
                     positions={exchangePositions.current}
                     revealInputId={revealedInputs[conversationId] ?? null}
+                    sourceJump={sourceJump?.conversationId===conversationId&&sourceJump.identity===client.boot?.csrfToken?sourceJump:undefined}
+                    onSourceJump={token=>setSourceJump(old=>old?.token===token?null:old)}
                     onInspect={inspectExecution}
                     onReply={openQuestion}
                     onSupplement={

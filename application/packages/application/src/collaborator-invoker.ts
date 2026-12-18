@@ -1,12 +1,15 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
 import type {
+  CollaboratorBridgeReportInput,
+  CollaboratorBridgeStatus,
   CollaboratorInvocationPermissionMode,
   CollaboratorInvocationView,
   CollaboratorOutboundDriver,
+  CollaboratorOutboundPermissionPolicy,
 } from "../../core/src/collaborators.js";
 import type {
   CollaboratorInvocationRow,
@@ -38,6 +41,7 @@ export type DriverLaunchRequest = {
   extraDirs: string[];
   resumeSessionId?: string | null;
   tempLogFile?: string;
+  streamJson?: boolean;
 };
 
 export type DriverLaunchSpec = {
@@ -329,6 +333,64 @@ function extractAgyConversationId(text: string): string | null {
   return match?.[1] ?? null;
 }
 
+export function detectAgyStreamJsonSupport(
+  binaryPath: string,
+  env: NodeJS.ProcessEnv = buildEnrichedPathEnv(),
+): boolean {
+  try {
+    const out = execFileSync(binaryPath, ["--help"], {
+      env,
+      encoding: "utf8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return /--output-format\b/.test(out) && /\bstream-json\b/.test(out);
+  } catch (error) {
+    const stdout =
+      error &&
+      typeof error === "object" &&
+      "stdout" in error &&
+      typeof (error as { stdout?: unknown }).stdout === "string"
+        ? (error as { stdout: string }).stdout
+        : "";
+    const stderr =
+      error &&
+      typeof error === "object" &&
+      "stderr" in error &&
+      typeof (error as { stderr?: unknown }).stderr === "string"
+        ? (error as { stderr: string }).stderr
+        : "";
+    const combined = `${stdout}\n${stderr}`;
+    return /--output-format\b/.test(combined) && /\bstream-json\b/.test(combined);
+  }
+}
+
+export function resolveInvocationPermissionMode(
+  requested: "inherit" | CollaboratorInvocationPermissionMode,
+  partnerPolicy: CollaboratorOutboundPermissionPolicy,
+  ceilingMode: CollaboratorInvocationPermissionMode = "full-access",
+): CollaboratorInvocationPermissionMode {
+  const rankOf = (mode: CollaboratorInvocationPermissionMode) =>
+    mode === "readonly" ? 0 : mode === "workspace-write" ? 1 : 2;
+  const modeOfRank = (rank: number): CollaboratorInvocationPermissionMode =>
+    rank <= 0 ? "readonly" : rank === 1 ? "workspace-write" : "full-access";
+  const partnerCap: CollaboratorInvocationPermissionMode =
+    partnerPolicy === "readonly"
+      ? "readonly"
+      : partnerPolicy === "workspace-write"
+        ? "workspace-write"
+        : "full-access";
+  const effectiveCeilingRank = Math.min(rankOf(ceilingMode), rankOf(partnerCap));
+  if (requested === "inherit") return modeOfRank(effectiveCeilingRank);
+  if (rankOf(requested) > effectiveCeilingRank) {
+    throw new DomainError(
+      "forbidden",
+      `请求的权限 ${requested} 超出当前会话或协作者允许上限（${modeOfRank(effectiveCeilingRank)}）。`,
+    );
+  }
+  return requested;
+}
+
 const agyDriver: OutboundDriverAdapter = {
   id: "agy",
   binaryName: "agy",
@@ -347,6 +409,9 @@ const agyDriver: OutboundDriverAdapter = {
     } else {
       args.push("--sandbox");
     }
+    if (req.streamJson) {
+      args.push("--output-format", "stream-json");
+    }
     for (const dir of req.extraDirs) {
       args.push("--add-dir", dir);
     }
@@ -361,13 +426,89 @@ const agyDriver: OutboundDriverAdapter = {
     };
   },
   parseStdoutLine(line, state) {
-    state.rawStdoutLines.push(line);
-    const trimmed = line.trim();
-    if (trimmed) {
-      state.progressText = trimmed.slice(0, 140);
-      const id = extractAgyConversationId(trimmed);
-      if (id) state.externalSessionId = id;
+    const obj = safeJsonParse(line);
+    if (!obj) {
+      state.rawStdoutLines.push(line);
+      const trimmed = line.trim();
+      if (trimmed) {
+        state.progressText = trimmed.slice(0, 140);
+        const id = extractAgyConversationId(trimmed);
+        if (id) state.externalSessionId = id;
+      }
+      return;
     }
+
+    const cid =
+      asNonEmptyString(obj.conversation_id) ??
+      asNonEmptyString(obj.cascade_id) ??
+      asNonEmptyString(obj.session_id);
+    if (cid) state.externalSessionId = cid;
+
+    const type = asNonEmptyString(obj.type);
+    if (type === "init") {
+      state.progressText = "已建立反重力会话";
+      return;
+    }
+    if (type === "step_update") {
+      const step =
+        obj.step && typeof obj.step === "object"
+          ? (obj.step as Record<string, unknown>)
+          : null;
+      const toolName =
+        asNonEmptyString(obj.tool_name) ??
+        asNonEmptyString(obj.tool) ??
+        asNonEmptyString(step?.toolName) ??
+        asNonEmptyString(step?.tool);
+      if (toolName) {
+        state.progressText = `正在调用工具：${toolName}`;
+        return;
+      }
+      const stepText =
+        asNonEmptyString(obj.response) ??
+        asNonEmptyString(step?.response) ??
+        (obj.role !== "user"
+          ? (asNonEmptyString(obj.text) ??
+            asNonEmptyString(obj.delta) ??
+            extractTextFromContentArray(obj.content ?? step?.content))
+          : null);
+      if (stepText && stepText.trim()) {
+        state.messageTexts.push(stepText.trim());
+      }
+      const statusText =
+        asNonEmptyString(obj.progress) ??
+        asNonEmptyString(obj.status) ??
+        asNonEmptyString(step?.status);
+      if (statusText) {
+        state.progressText = statusText.slice(0, 120);
+      }
+      return;
+    }
+    if (type === "result") {
+      const resultText =
+        asNonEmptyString(obj.result) ??
+        asNonEmptyString(obj.response) ??
+        asNonEmptyString(obj.output) ??
+        extractTextFromContentArray(obj.content);
+      if (resultText) state.finalOutput = resultText;
+      const isError =
+        Boolean(obj.is_error) ||
+        obj.status === "failed" ||
+        obj.status === "error";
+      state.progressText = isError ? "执行失败" : "已完成";
+      return;
+    }
+    if (type === "error") {
+      const msg = asNonEmptyString(obj.message) ?? asNonEmptyString(obj.error);
+      if (msg) state.stderrLines.push(msg);
+      state.progressText = "执行失败";
+      return;
+    }
+
+    const fallbackText =
+      asNonEmptyString(obj.result) ??
+      asNonEmptyString(obj.response) ??
+      asNonEmptyString(obj.text);
+    if (fallbackText) state.messageTexts.push(fallbackText);
   },
   finalize(state, spec) {
     if (!state.externalSessionId && state.stderrLines.length > 0) {
@@ -558,21 +699,34 @@ export type SpawnProcessFn = (
   },
 ) => ChildProcess;
 
+const BRIDGE_ONLINE_TTL_MS = 90_000;
+const BRIDGE_CAPABLE_DRIVERS: ReadonlySet<CollaboratorOutboundDriver> = new Set([
+  "agy",
+]);
+
 type ActiveInvocation = {
   invocationId: string;
   tenantId: string;
-  child: ChildProcess;
+  kind: "cli" | "bridge";
+  child?: ChildProcess;
   cancelled: boolean;
+  bridgeDispatched?: boolean;
   donePromise: Promise<CollaboratorInvocationView>;
-  cancel: () => void;
+  resolveBridge?: (view: CollaboratorInvocationView) => void;
+  cancel: () => void | Promise<void>;
 };
 
 export class CollaboratorInvoker {
   private readonly env: NodeJS.ProcessEnv;
   private readonly resolveBinary: BinaryResolver;
   private readonly spawnProcess: SpawnProcessFn;
+  private readonly supportsAgyStreamJsonProbe: (binaryPath: string) => boolean;
+  private readonly agyStreamJsonCache = new Map<string, boolean>();
   private readonly tempDir: string;
   private readonly activeRuns = new Map<string, ActiveInvocation>();
+  private readonly bridgeHeartbeats = new Map<string, { at: number; iso: string }>();
+  private readonly bridgeWaiters = new Map<string, Set<() => void>>();
+  private disposed = false;
 
   constructor(
     private readonly options: {
@@ -580,6 +734,7 @@ export class CollaboratorInvoker {
       env?: NodeJS.ProcessEnv;
       binaryResolver?: BinaryResolver;
       spawnImpl?: SpawnProcessFn;
+      supportsAgyStreamJson?: (binaryPath: string) => boolean;
       tempDir?: string;
       onChanged?: () => void;
     },
@@ -590,7 +745,387 @@ export class CollaboratorInvoker {
     this.spawnProcess =
       options.spawnImpl ??
       ((command, args, opts) => spawn(command, args, opts));
+    this.supportsAgyStreamJsonProbe =
+      options.supportsAgyStreamJson ??
+      ((binaryPath) => detectAgyStreamJsonSupport(binaryPath, this.env));
     this.tempDir = options.tempDir ?? tmpdir();
+  }
+
+  private supportsAgyStreamJson(binaryPath: string): boolean {
+    const cached = this.agyStreamJsonCache.get(binaryPath);
+    if (cached !== undefined) return cached;
+    const supported = this.supportsAgyStreamJsonProbe(binaryPath);
+    this.agyStreamJsonCache.set(binaryPath, supported);
+    return supported;
+  }
+
+  private bridgeOwnerKey(
+    tenantId: string,
+    ownerPrincipalId: string,
+    driver: CollaboratorOutboundDriver,
+  ): string {
+    return `${tenantId}:owner:${ownerPrincipalId}:${driver}`;
+  }
+
+  private bridgeCollaboratorKey(
+    tenantId: string,
+    collaboratorId: string,
+    driver: CollaboratorOutboundDriver,
+  ): string {
+    return `${tenantId}:col:${collaboratorId}:${driver}`;
+  }
+
+  private touchBridgeHeartbeat(
+    tenantId: string,
+    ownerPrincipalId: string,
+    collaboratorId: string | null,
+    driver: CollaboratorOutboundDriver,
+  ) {
+    const key = collaboratorId
+      ? this.bridgeCollaboratorKey(tenantId, collaboratorId, driver)
+      : this.bridgeOwnerKey(tenantId, ownerPrincipalId, driver);
+    const wasOnline = this.isBridgeOnline(
+      tenantId,
+      ownerPrincipalId,
+      collaboratorId,
+      driver,
+    );
+    this.bridgeHeartbeats.set(key, {
+      at: Date.now(),
+      iso: new Date().toISOString(),
+    });
+    if (!wasOnline) {
+      this.options.onChanged?.();
+    }
+  }
+
+  private notifyBridgeWaiters(
+    tenantId: string,
+    ownerPrincipalId: string,
+    collaboratorId: string | null,
+    driver: CollaboratorOutboundDriver,
+  ) {
+    const keys = [
+      this.bridgeOwnerKey(tenantId, ownerPrincipalId, driver),
+      ...(collaboratorId
+        ? [this.bridgeCollaboratorKey(tenantId, collaboratorId, driver)]
+        : []),
+    ];
+    for (const key of keys) {
+      const waiters = this.bridgeWaiters.get(key);
+      if (!waiters || waiters.size === 0) continue;
+      for (const wake of [...waiters]) {
+        wake();
+      }
+    }
+  }
+
+  private latestBridgeHeartbeat(
+    tenantId: string,
+    ownerPrincipalId: string,
+    collaboratorId: string | null,
+    driver: CollaboratorOutboundDriver,
+  ): { at: number; iso: string } | null {
+    const colHb = collaboratorId
+      ? this.bridgeHeartbeats.get(
+          this.bridgeCollaboratorKey(tenantId, collaboratorId, driver),
+        )
+      : undefined;
+    const ownerHb = this.bridgeHeartbeats.get(
+      this.bridgeOwnerKey(tenantId, ownerPrincipalId, driver),
+    );
+    if (colHb && ownerHb) return colHb.at >= ownerHb.at ? colHb : ownerHb;
+    return colHb ?? ownerHb ?? null;
+  }
+
+  isBridgeOnline(
+    tenantId: string,
+    ownerPrincipalId: string,
+    collaboratorId: string | null,
+    driver: CollaboratorOutboundDriver,
+    now = Date.now(),
+  ): boolean {
+    if (!BRIDGE_CAPABLE_DRIVERS.has(driver)) return false;
+    const hb = this.latestBridgeHeartbeat(
+      tenantId,
+      ownerPrincipalId,
+      collaboratorId,
+      driver,
+    );
+    if (!hb) return false;
+    return now - hb.at <= BRIDGE_ONLINE_TTL_MS;
+  }
+
+  bridgeStatus(
+    tenantId: string,
+    ownerPrincipalId: string,
+    collaboratorId: string | null,
+    driver: CollaboratorOutboundDriver | null,
+  ): CollaboratorBridgeStatus {
+    if (!driver) {
+      return {
+        driver: null,
+        supported: false,
+        connected: false,
+        mode: "unsupported",
+        lastHeartbeatAt: null,
+      };
+    }
+    const hb = this.latestBridgeHeartbeat(
+      tenantId,
+      ownerPrincipalId,
+      collaboratorId,
+      driver,
+    );
+    const connected = this.isBridgeOnline(
+      tenantId,
+      ownerPrincipalId,
+      collaboratorId,
+      driver,
+    );
+    if (BRIDGE_CAPABLE_DRIVERS.has(driver)) {
+      const hasCli = isLocalCliDriver(driver)
+        ? Boolean(this.resolveBinary(CLI_DRIVER_BINARIES[driver]))
+        : false;
+      return {
+        driver,
+        supported: connected || hasCli,
+        connected,
+        mode: connected ? "ui-bridge" : hasCli ? "cli-only" : "unsupported",
+        lastHeartbeatAt: hb?.iso ?? null,
+      };
+    }
+    if (isLocalCliDriver(driver)) {
+      const hasCli = Boolean(this.resolveBinary(CLI_DRIVER_BINARIES[driver]));
+      return {
+        driver,
+        supported: hasCli,
+        connected: false,
+        mode: hasCli ? "cli-only" : "unsupported",
+        lastHeartbeatAt: null,
+      };
+    }
+    return {
+      driver,
+      supported: false,
+      connected: false,
+      mode: "unsupported",
+      lastHeartbeatAt: null,
+    };
+  }
+
+  private claimPendingBridgeInvocations(
+    rows: CollaboratorInvocationRow[],
+  ): CollaboratorInvocationView[] {
+    const claimed: CollaboratorInvocationView[] = [];
+    for (const row of rows) {
+      const run = this.activeRuns.get(row.invocation_id);
+      if (!run || run.kind !== "bridge" || run.bridgeDispatched) {
+        continue;
+      }
+      run.bridgeDispatched = true;
+      claimed.push(toInvocationView(row));
+    }
+    return claimed;
+  }
+
+  async pollBridge(
+    actor: PlatformActor,
+    options: { driver?: CollaboratorOutboundDriver; waitSeconds?: number } = {},
+  ): Promise<CollaboratorInvocationView[]> {
+    const driver: CollaboratorOutboundDriver = options.driver ?? "agy";
+    const scope = await this.options.platform.resolveCollaboratorBridgeScope(
+      actor,
+      driver,
+    );
+    this.touchBridgeHeartbeat(
+      scope.tenantId,
+      scope.ownerPrincipalId,
+      scope.collaboratorId,
+      driver,
+    );
+    const initial = this.claimPendingBridgeInvocations(
+      await this.options.platform.listCollaboratorBridgeInvocations(actor, {
+        driver,
+        limit: 10,
+      }),
+    );
+    if (initial.length > 0 || this.disposed) {
+      return initial;
+    }
+    const waitSeconds = Math.max(0, Math.min(30, options.waitSeconds ?? 25));
+    if (waitSeconds === 0) {
+      return [];
+    }
+    const key = scope.collaboratorId
+      ? this.bridgeCollaboratorKey(scope.tenantId, scope.collaboratorId, driver)
+      : this.bridgeOwnerKey(scope.tenantId, scope.ownerPrincipalId, driver);
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        const set = this.bridgeWaiters.get(key);
+        if (set) {
+          set.delete(done);
+          if (set.size === 0) this.bridgeWaiters.delete(key);
+        }
+        resolve();
+      };
+      const set = this.bridgeWaiters.get(key) ?? new Set<() => void>();
+      set.add(done);
+      this.bridgeWaiters.set(key, set);
+      timer = setTimeout(done, waitSeconds * 1000);
+      timer.unref?.();
+    });
+    if (this.disposed) return [];
+    this.touchBridgeHeartbeat(
+      scope.tenantId,
+      scope.ownerPrincipalId,
+      scope.collaboratorId,
+      driver,
+    );
+    return this.claimPendingBridgeInvocations(
+      await this.options.platform.listCollaboratorBridgeInvocations(actor, {
+        driver,
+        limit: 10,
+      }),
+    );
+  }
+
+  async reportBridgeInvocation(
+    actor: PlatformActor,
+    invocationId: string,
+    patch: CollaboratorBridgeReportInput,
+  ): Promise<CollaboratorInvocationView> {
+    const updated = await this.options.platform.reportCollaboratorBridgeInvocation(
+      actor,
+      invocationId,
+      patch,
+    );
+    this.touchBridgeHeartbeat(
+      updated.tenant_id,
+      updated.owner_principal_id,
+      updated.collaborator_id,
+      updated.driver,
+    );
+    const view = toInvocationView(updated);
+    if (updated.status !== "running") {
+      const activeRun = this.activeRuns.get(invocationId);
+      if (activeRun && activeRun.kind === "bridge") {
+        this.activeRuns.delete(invocationId);
+        activeRun.resolveBridge?.(view);
+      }
+    }
+    this.options.onChanged?.();
+    return view;
+  }
+
+  async getBridgeStatusForCollaborator(
+    actor: PlatformActor,
+    collaboratorId: string,
+  ): Promise<CollaboratorBridgeStatus> {
+    const collaborator = await this.options.platform.getCollaborator(
+      actor,
+      collaboratorId,
+    );
+    return this.bridgeStatus(
+      collaborator.tenant_id,
+      collaborator.owner_principal_id,
+      collaborator.collaborator_id,
+      collaborator.outbound_driver,
+    );
+  }
+
+  async startDirectInvocation(
+    actor: PlatformActor,
+    params: {
+      collaboratorId: string;
+      prompt: string;
+      workingDirectory?: string;
+      permissionMode: "inherit" | CollaboratorInvocationPermissionMode;
+      resumeSessionId?: string;
+      allowedRoots: string[];
+      ceilingMode?: CollaboratorInvocationPermissionMode;
+    },
+  ): Promise<CollaboratorInvocationView> {
+    const collaborator = await this.options.platform.getCollaborator(
+      actor,
+      params.collaboratorId,
+    );
+    const permissionMode = resolveInvocationPermissionMode(
+      params.permissionMode,
+      collaborator.outbound_permission_policy,
+      params.ceilingMode ?? "full-access",
+    );
+
+    const candidateRoots = [...params.allowedRoots];
+    if (collaborator.outbound_default_cwd) {
+      candidateRoots.push(collaborator.outbound_default_cwd);
+    }
+    const allowedRoots: string[] = [];
+    for (const root of candidateRoots) {
+      try {
+        const canonical = realpathSync(resolve(root));
+        if (!allowedRoots.includes(canonical)) allowedRoots.push(canonical);
+      } catch {
+        // Ignore nonexistent roots.
+      }
+    }
+    const isInsideAllowed = (targetRealPath: string) =>
+      allowedRoots.some(
+        (root) => targetRealPath === root || targetRealPath.startsWith(root + sep),
+      );
+    const validateWorkingDir = (rawDir: string, label: string): string => {
+      if (!isAbsolute(rawDir)) {
+        throw new DomainError("invalid", `${label}必须是绝对路径。`);
+      }
+      let canonical: string;
+      try {
+        canonical = realpathSync(resolve(rawDir));
+      } catch {
+        throw new DomainError("invalid", `${label}不存在或无法访问：${rawDir}`);
+      }
+      if (!isInsideAllowed(canonical)) {
+        throw new DomainError(
+          "forbidden",
+          `${label}不在 Morphz 已授权的工作区或默认目录范围内：${rawDir}`,
+        );
+      }
+      return canonical;
+    };
+
+    let cwd: string;
+    if (params.workingDirectory) {
+      cwd = validateWorkingDir(params.workingDirectory, "指定的工作目录");
+    } else if (collaborator.outbound_default_cwd) {
+      cwd = validateWorkingDir(
+        collaborator.outbound_default_cwd,
+        "协作者默认工作目录",
+      );
+    } else if (allowedRoots.length > 0) {
+      cwd = allowedRoots[0]!;
+    } else {
+      throw new DomainError(
+        "invalid",
+        "当前尚未授权本地工作目录；请先选择项目工作区或在协作者设置中配置默认目录。",
+      );
+    }
+
+    const extraDirs = allowedRoots.filter((root) => root !== cwd);
+    return this.startInvocation(actor, collaborator, {
+      prompt: params.prompt,
+      storedPrompt: params.prompt,
+      cwd,
+      extraDirs,
+      permissionMode,
+      taskId: null,
+      initiatedByInputId: null,
+      resumeSessionId: params.resumeSessionId ?? null,
+      waitSeconds: 0,
+    });
   }
 
   driverAvailability(driver: CollaboratorOutboundDriver | null): DriverAvailability {
@@ -668,8 +1203,16 @@ export class CollaboratorInvoker {
         `暂不支持通过 ${driverDisplayName(collaborator.outbound_driver)} 主动调用。`,
       );
     }
-    const binaryPath = this.resolveBinary(adapter.binaryName);
-    if (!binaryPath) {
+    const bridgeOnline =
+      BRIDGE_CAPABLE_DRIVERS.has(adapter.id) &&
+      this.isBridgeOnline(
+        collaborator.tenant_id,
+        collaborator.owner_principal_id,
+        collaborator.collaborator_id,
+        adapter.id,
+      );
+    const binaryPath = bridgeOnline ? null : this.resolveBinary(adapter.binaryName);
+    if (!bridgeOnline && !binaryPath) {
       throw new DomainError(
         "invalid",
         `本机未找到 ${adapter.binaryName} 命令，无法调用 ${collaborator.name}。`,
@@ -679,10 +1222,90 @@ export class CollaboratorInvoker {
     const invocationId = `inv_${randomBytes(10).toString("hex")}`;
     const tenantId = collaborator.tenant_id;
     const storedPrompt = params.storedPrompt ?? params.prompt;
+
+    if (bridgeOnline) {
+      const created = await this.options.platform.createCollaboratorInvocation(
+        actor,
+        {
+          invocationId,
+          collaboratorId: collaborator.collaborator_id,
+          conversationId: collaborator.conversation_id,
+          taskId: params.taskId ?? null,
+          initiatedByInputId: params.initiatedByInputId ?? null,
+          driver: adapter.id,
+          prompt: storedPrompt,
+          cwd: params.cwd,
+          permissionMode: params.permissionMode,
+          resumedSessionId: params.resumeSessionId ?? null,
+        },
+      );
+      const updated =
+        await this.options.platform.updateCollaboratorInvocationInternal(
+          tenantId,
+          invocationId,
+          {
+            progressText: "已发送至反重力桌面端，等待执行",
+          },
+        );
+      let resolveBridge!: (view: CollaboratorInvocationView) => void;
+      const donePromise = new Promise<CollaboratorInvocationView>((resolve) => {
+        resolveBridge = resolve;
+      });
+      const activeBridgeRun: ActiveInvocation = {
+        invocationId,
+        tenantId,
+        kind: "bridge",
+        cancelled: false,
+        bridgeDispatched: false,
+        donePromise,
+        resolveBridge,
+        cancel: async () => {
+          if (activeBridgeRun.cancelled) return;
+          activeBridgeRun.cancelled = true;
+          this.activeRuns.delete(invocationId);
+          const cancelledRow =
+            await this.options.platform.updateCollaboratorInvocationInternal(
+              tenantId,
+              invocationId,
+              {
+                status: "cancelled",
+                progressText: "已取消",
+                errorMessage: "调用已取消。",
+                finishedAt: new Date().toISOString(),
+              },
+            );
+          this.options.onChanged?.();
+          resolveBridge(toInvocationView(cancelledRow));
+        },
+      };
+      this.activeRuns.set(invocationId, activeBridgeRun);
+      this.options.onChanged?.();
+      this.notifyBridgeWaiters(
+        tenantId,
+        collaborator.owner_principal_id,
+        collaborator.collaborator_id,
+        adapter.id,
+      );
+      if (params.waitSeconds === 0) {
+        return toInvocationView(updated || created);
+      }
+      const waitSeconds = Math.max(1, Math.min(150, params.waitSeconds ?? 120));
+      return this.awaitRunOrSnapshot(
+        tenantId,
+        invocationId,
+        activeBridgeRun,
+        waitSeconds,
+      );
+    }
+
     const tempLogFile =
       adapter.id === "agy"
         ? join(this.tempDir, `morphz-agy-${invocationId}.log`)
         : undefined;
+    const useAgyStreamJson =
+      adapter.id === "agy" && binaryPath
+        ? this.supportsAgyStreamJson(binaryPath)
+        : false;
 
     const launch = adapter.buildInvocation({
       prompt: params.prompt,
@@ -691,6 +1314,7 @@ export class CollaboratorInvoker {
       extraDirs: params.extraDirs ?? [],
       resumeSessionId: params.resumeSessionId ?? null,
       tempLogFile,
+      streamJson: useAgyStreamJson,
     });
 
     await this.options.platform.createCollaboratorInvocation(actor, {
@@ -707,7 +1331,7 @@ export class CollaboratorInvoker {
     });
     this.options.onChanged?.();
 
-    const child = this.spawnProcess(binaryPath, launch.args, {
+    const child = this.spawnProcess(binaryPath!, launch.args, {
       cwd: params.cwd,
       env: launch.env ? { ...this.env, ...launch.env } : { ...this.env },
       stdio: ["pipe", "pipe", "pipe"],
@@ -796,6 +1420,7 @@ export class CollaboratorInvoker {
     const activeRun: ActiveInvocation = {
       invocationId,
       tenantId,
+      kind: "cli",
       child,
       cancelled: false,
       donePromise: undefined as unknown as Promise<CollaboratorInvocationView>,
@@ -893,6 +1518,15 @@ export class CollaboratorInvoker {
 
     this.activeRuns.set(invocationId, activeRun);
 
+    if (params.waitSeconds === 0) {
+      const row =
+        await this.options.platform.getCollaboratorInvocationInternal(
+          tenantId,
+          invocationId,
+        );
+      return toInvocationView(row);
+    }
+
     const waitSeconds = Math.max(1, Math.min(150, params.waitSeconds ?? 120));
     return this.awaitRunOrSnapshot(
       tenantId,
@@ -967,7 +1601,7 @@ export class CollaboratorInvoker {
     }
     const activeRun = this.activeRuns.get(invocationId);
     if (activeRun) {
-      activeRun.cancel();
+      await activeRun.cancel();
       return activeRun.donePromise;
     }
     const updated = await this.options.platform.updateCollaboratorInvocation(
@@ -985,8 +1619,42 @@ export class CollaboratorInvoker {
   }
 
   dispose() {
+    this.disposed = true;
+    for (const waiters of this.bridgeWaiters.values()) {
+      for (const wake of [...waiters]) {
+        wake();
+      }
+    }
+    this.bridgeWaiters.clear();
     for (const run of this.activeRuns.values()) {
-      run.cancel();
+      if (run.kind === "cli") {
+        void run.cancel();
+      } else {
+        run.resolveBridge?.({
+          id: run.invocationId,
+          tenantId: run.tenantId,
+          ownerPrincipalId: "",
+          collaboratorId: "",
+          conversationId: "",
+          taskId: null,
+          initiatedByInputId: null,
+          driver: "agy",
+          status: "failed",
+          prompt: "",
+          cwd: "",
+          permissionMode: "workspace-write",
+          externalSessionId: null,
+          resumedSessionId: null,
+          outputText: null,
+          progressText: "服务已停止",
+          errorMessage: "服务已停止。",
+          exitCode: null,
+          startedAt: new Date().toISOString(),
+          finishedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+      }
     }
   }
 }

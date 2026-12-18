@@ -310,6 +310,14 @@ test("antigravity uses ~/.gemini/config/mcp_config.json, handles 0-byte config, 
     assert.equal(parsedLegacy.mcpServers.morphz, undefined);
     assert.deepEqual(parsedLegacy.mcpServers.other, { command: "other-mcp", args: [] });
 
+    // Sidecar bridge files are installed atomically without touching ~/.gemini/config/config.json
+    const sidecarDir = join(home, ".gemini", "config", "sidecars", "morphz-bridge");
+    const sidecarJson = JSON.parse(readFileSync(join(sidecarDir, "sidecar.json"), "utf8"));
+    assert.equal(sidecarJson.name, "Morphz Bridge");
+    assert.equal(sidecarJson.env.MORPHZ_TOKEN, sampleToken);
+    assert.deepEqual(sidecarJson.args, [join(sidecarDir, "bridge.mjs")]);
+    assert.match(readFileSync(join(sidecarDir, "bridge.mjs"), "utf8"), /runBridgeLoop/);
+
     const after = mgr.discover().find((t) => t.id === "antigravity")!;
     assert.equal(after.configured, true);
     assert.equal(after.configuredTokenPrefix, sampleToken.slice(0, 11));
@@ -320,6 +328,7 @@ test("antigravity uses ~/.gemini/config/mcp_config.json, handles 0-byte config, 
     assert.equal(primaryAfterDisconnect.mcpServers.morphz, undefined);
     const legacyAfterDisconnect = JSON.parse(readFileSync(legacyFile, "utf8"));
     assert.equal(legacyAfterDisconnect.mcpServers.morphz, undefined);
+    assert.throws(() => readFileSync(join(sidecarDir, "sidecar.json"), "utf8"));
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

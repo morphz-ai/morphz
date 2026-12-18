@@ -156,11 +156,13 @@ import {
   mergeWithLocalBuiltinAppViews,
   saveLocalBuiltinAppView,
 } from "./data/local-builtin-app-views.js";
+import { referencePageSchema } from "../../../packages/core/src/object-reference.js";
 const bootSchema = z.object({
   centerId: z.string().uuid(),
   workspace: stateSchema,
   scriptLibrary: z.array(scriptLibraryEntrySchema).default([]),
   outputs: z.array(artifactOutputSchema).default([]),
+  objectReferences: z.record(z.string(),referencePageSchema).optional(),
   scriptOutputs: z.array(scriptOutputSchema).default([]),
   csrfToken: z.string(),
   principalId: z.string(),
@@ -1757,6 +1759,7 @@ export function useWorkspace() {
           localSavedInputIds: savedProjection.localInputIds,
           localInputSubmissions: savedProjection.submissions,
           activityByProject: navigation.activityByProject,
+          objectReferences: history?.objectReferences,
           outputs: contentDeliveries.flatMap((delivery) => {
             if (
               delivery.appId !== "morphz.objects" &&
