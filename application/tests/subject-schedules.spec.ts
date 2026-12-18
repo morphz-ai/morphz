@@ -266,7 +266,7 @@ test("人的待办日期、未启动事项日期和缺失的Runtime记录不能�
   });
   const { section } = await f.open();
   await expect(
-    section.getByRole("heading", { name: "定时任务" }),
+    section.getByRole("heading", { name: "其他定时安排" }),
   ).toBeVisible();
   await expect(section.locator(".subject-record")).toHaveCount(1);
   await expect(
@@ -307,7 +307,7 @@ test("定时任务读取 HTTP、Runtime 或确切 run 错误时不宣称暂无�
     }
     await expect(section.getByRole("alert")).toBeVisible();
     await expect(
-      section.getByText("暂无可确认的定时任务", { exact: true }),
+      section.getByText("暂无其他定时安排", { exact: true }),
     ).toHaveCount(0);
     await expect(
       section.getByRole("button", { name: /TEST 不可核验安排/ }),

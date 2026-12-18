@@ -5,6 +5,96 @@
 }
 
 @layer components {
+/* Automations live in the existing application canvas and inspector. */
+.automation-workspace {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+  container-type: inline-size;
+}
+.automation-inner {
+  max-width: 850px;
+  margin-inline: auto;
+  padding: clamp(16px, 4cqi, 36px) clamp(16px, 5cqi, 40px) 106px;
+}
+.automation-section-name {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  margin-bottom: 10px;
+}
+.automation-tools, .automation-detail strong {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.automation-tools svg { flex-shrink: 0; }
+.automation-empty {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  max-width: 350px;
+  margin: clamp(40px, 16vh, 168px) auto 0;
+  text-align: center;
+  text-wrap: balance;
+}
+.automation-empty > svg, .automation-detail strong { color: var(--accent-strong); }
+.automation-empty h2 { font-size: var(--text-xl); font-weight: 600; margin: 0; }
+.automation-empty p { color: var(--muted); font-size: var(--text-md); line-height: 1.65; margin: 0 0 6px; }
+.app .automation-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 14px 10px;
+  gap: 12px;
+  text-align: left;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+.automation-row:hover { background: var(--hover); }
+.automation-glyph {
+  display: grid;
+  flex: 0 0 36px;
+  height: 36px;
+  place-items: center;
+  color: var(--muted);
+  border-radius: var(--radius-card);
+  background: var(--muted-surface);
+}
+.automation-glyph[data-active=true] {
+  color: var(--accent-strong);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.automation-describe { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.automation-describe strong { font-size: var(--text-md); font-weight: 550; }
+.automation-describe strong, .automation-model { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.automation-model { max-width: 32%; }
+.automation-row small, .automation-model, .automation-dialog small {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.automation-side { border-bottom: 1px solid var(--line); margin-bottom: 14px; padding-bottom: 10px; }
+.automation-side .subject-record { width: 100%; }
+.automation-form, .automation-detail, .automation-history { display: grid; gap: 14px; overflow: auto; min-height: 0; }
+.automation-dialog p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; font-size: var(--text-md); margin: 0; }
+.automation-dialog article + article { border-top: 1px solid var(--line); padding-top: 10px; }
+.automation-dialog article { min-width: 0; }
+.automation-dialog .automation-tools { gap: 4px; }
+.automation-dialog { container-type: inline-size; }
+.automation-dialog > [data-slot="dialog-footer"] { flex-wrap: wrap; }
+.automation-dialog > .automation-detail, .automation-dialog > .automation-form, .automation-dialog > .automation-history { padding-block: 12px; }
+.app .automation-dialog > form.automation-form .field { margin: 0; }
+.automation-dialog .automation-form small { margin-top: -6px; }
+.automation-dialog [data-slot="dialog-title"] { min-width: 0; overflow-wrap: anywhere; }
+.automation-fields { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 12px; }
+@container (max-width: 410px) {
+  .automation-actions button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .automation-fields { grid-template-columns: 1fr; }
+  .automation-model { display: none; }
+  .app .automation-row { padding-inline: 4px; }
+}
 /* --- shared controls (base + metrics + adaptive) --- */
 button:disabled {
   cursor: default;

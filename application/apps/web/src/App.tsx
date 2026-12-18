@@ -181,6 +181,7 @@ import { createMonitorInspectorContribution } from "./features/monitor/MonitorIn
 import { MonitorSource } from "./features/monitor/MonitorSource.js";
 import {readReferenceSource} from "./ObjectResults.js";
 import type {SourceRequest} from "../../../packages/core/src/object-reference.js";
+import { AutomationProvider } from "./features/automations/Automations.js";
 import { ResourceActionsProvider } from "./resource-actions.js";
 import type { ResourceAddress } from "../../../packages/core/src/resource-address.js";
 import { ComputerStage } from "./ComputerView.js";
@@ -344,6 +345,7 @@ import { createBuiltinApplicationAdapters } from "./host/builtin-application-ada
 import { AgentDirectories, type DirectoryState } from "./AgentDirectories.js";
 import {
   browserApplication,
+  automationApplication,
   collaboratorsApplication,
   readerApplication,
   writingApplication,
@@ -6412,6 +6414,7 @@ function WorkspaceApp({
         /Electron\//.test(navigator.userAgent) && mac ? "mac" : undefined
       }
     >
+    <AutomationProvider client={client} openApp={() => void launchDockApplication(automationApplication).catch(error=>setNotice(String(error)))}>
       {sidebarVisible && mobileNavOpen && (
         <div
           className="mobile-sidebar-backdrop"
@@ -9247,6 +9250,7 @@ function WorkspaceApp({
         }}
         onDismiss={() => setArchiveUndo(null)}
       />
+    </AutomationProvider>
     </div>
     </ResourceActionsProvider>
     </MonitorSource>,

@@ -257,7 +257,7 @@ function CacheWindow({ data, projectId, conversationId }: { data: MonitorTokensS
     {current && <>
       <div className="monitor-mini-grid"><div className="monitor-mini-chart" style={track} role="group" aria-label="逐次命中率，从左到右由早到晚">
         <CacheRatioArea rows={rows} current={current} />
-        {rows.map(a => <button key={a.eventId} type="button" {...inspect(a)} data-unknown={a.ratio===null} />)}
+        {rows.map(a => <Button unstyled key={a.eventId} type="button" {...inspect(a)} data-unknown={a.ratio===null} />)}
       </div></div>
       <div className="monitor-mini-point">
         <span>{inspected ? inspected.model : `最近 · ${time(current)}`}</span>
@@ -267,10 +267,10 @@ function CacheWindow({ data, projectId, conversationId }: { data: MonitorTokensS
     </MetricCard>,
     usage: current && <MetricCard key="usage" id="usage" extra={<span>输入 {formatCompact(input)} · 输出 {formatCompact(output)}</span>}>
       <div className="monitor-mini-grid"><div className="monitor-mini-stack" style={track}>
-        {rows.map(a => <button key={a.eventId} type="button" {...inspect(a)}>
+        {rows.map(a => <Button unstyled key={a.eventId} type="button" {...inspect(a)}>
           {a.cached===null ? <i className="unknown" style={scale(a.inputTokens)}/> : <><i className="cached" style={scale(a.cached)}/><i className="missed" style={scale(a.missed!)}/></>}
           <i className="output" style={scale(a.outputTokens)}/>
-        </button>)}
+        </Button>)}
       </div></div>
       <dl><div><dt><i className="cached"/>命中</dt><dd>{display(hits)}</dd></div>
         <div><dt><i className="missed"/>未命中</dt><dd>{display(misses)}</dd></div>
@@ -282,15 +282,15 @@ function CacheWindow({ data, projectId, conversationId }: { data: MonitorTokensS
     </>}>
       <div className="monitor-mini-grid"><div className="monitor-mini-cost" style={track}>
         <CostArea rows={rows} current={current}/>
-        {rows.map(a => <button key={a.eventId} type="button" {...inspect(a)} data-unknown={a.cost===null}/>)}
+        {rows.map(a => <Button unstyled key={a.eventId} type="button" {...inspect(a)} data-unknown={a.cost===null}/>)}
       </div></div>
     </MetricCard>,
     recent: current && <MetricCard key="recent" id="recent">
       <div className="monitor-mini-list">
         <div><h3>时间</h3><span>未命中</span><span>命中率</span></div>
-        {rows.slice(-6).reverse().map(a => <button key={a.eventId} type="button" {...inspect(a)}>
+        {rows.slice(-6).reverse().map(a => <Button unstyled key={a.eventId} type="button" {...inspect(a)}>
           <time>{time(a)}</time><span className="monitor-mini-meter" data-unknown={a.ratio===null}><i style={{width:`${100*(a.ratio??0)}%`}}/></span>
-          <span>{display(a.missed)}</span><b>{percent(a.ratio)}</b></button>)}
+          <span>{display(a.missed)}</span><b>{percent(a.ratio)}</b></Button>)}
       </div>
     </MetricCard>,
   };

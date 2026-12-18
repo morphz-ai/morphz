@@ -31,6 +31,7 @@ import {
   DialogTitle,
 } from "./components/ui/index.js";
 import { ObjectIcon } from "./ui/ObjectIcon.js";
+import { useAutomations } from "./features/automations/Automations.js";
 import { useResourceActions, useSourceOption } from "./resource-actions.js";
 import { runtimeArrangementLabel } from "./subject-schedules-model.js";
 import { RuntimeScheduleActions } from "./features/subject/RuntimeScheduleActions.js";
@@ -179,7 +180,7 @@ const taskStatus: Record<string, string> = {
   completed: "已完成",
   cancelled: "已取消",
 };
-const icons = { task: CheckSquare, project: Folder, schedule: CalendarClock };
+const icons = { task: CheckSquare, project: Folder, automation: CalendarClock, schedule: CalendarClock };
 
 export function ScheduleSourceButton({ row }: { row: RuntimeSchedule }) {
   const action = useSourceOption()({
@@ -212,6 +213,7 @@ function ResultCard({
   onOpen: (id: string, revision?: number) => void;
 }) {
   const actions = useResourceActions();
+  const automations=useAutomations();
   const [pending, setPending] = useState(false);
   const [detail, setDetail] = useState<ScheduleReference | null>(null);
   if (item.kind === "unavailable") {
@@ -280,11 +282,12 @@ function ResultCard({
       label += " · 最新 v" + item.latestRevision;
       extra = "当时 v" + item.revision;
     }
-  } else {
+  } else if(item.kind==="schedule") {
     label += " · " + runtimeArrangementLabel(item.schedule);
   }
   async function open() {
     if (pending || !actions) return;
+    if(item.kind==="automation"){automations?.detail(item.id);return;}
     if (item.kind === "content") {
       onOpen(
         item.id,

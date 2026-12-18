@@ -1,3 +1,4 @@
+import {automationCallSchema} from "../../../packages/core/src/automation.js";
 import {
   terminalChangeScopeSchema,
   type TerminalChange,
@@ -1750,6 +1751,16 @@ export function createAppServer(
                 : {}),
             }),
           );
+          return;
+        }
+        if(url.pathname==="/api/platform/automations"){
+          let value:unknown;
+          try {value=JSON.parse(platformQuery(url,["request"]).value("request")??"");}
+          catch{throw new DomainError("invalid","自动化请求无效。")}
+          const payload=automationCallSchema.parse(value);
+          if(!["list","get","history"].includes(payload.request.action))
+            throw new DomainError("invalid","读取请求不能更改自动化。");
+          json(res,200,await business.automation(payload));
           return;
         }
         if (
@@ -4016,6 +4027,14 @@ export function createAppServer(
               ),
             }),
           );
+          return;
+        }
+        if (url.pathname === "/api/platform/automations") {
+          if(!isJsonContentType(req.headers["content-type"])) {
+            json(res,415,{message:"需要 JSON 请求。"});
+            return;
+          }
+          json(res,200,await business.automation(await jsonBody(req,32768)));
           return;
         }
         if (

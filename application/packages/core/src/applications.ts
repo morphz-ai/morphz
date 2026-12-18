@@ -28,6 +28,7 @@ export const applicationManifestSchema = z
       "terminal",
       "activity",
       "cognition",
+      "automations",
       "collaborators",
     ]),
     iconImage: z
@@ -51,6 +52,7 @@ export const applicationManifestSchema = z
             "terminal",
             "writing",
             "monitor",
+            "automations",
             "cognition",
             "code",
             "collaborators",
@@ -220,7 +222,7 @@ export function parseApplicationViewState(appId: string, value: unknown) {
         ? monitorViewStateSchema
         : appId === "morphz.code"
           ? codeViewStateSchema
-          : appId === "morphz.cognition"
+          : appId === "morphz.cognition" || appId === "morphz.automations"
             ? emptyViewStateSchema
           : appId === "morphz.collaborators"
             ? collaboratorsViewStateSchema
@@ -317,6 +319,18 @@ export const codeApplication: ApplicationManifest = {
   permissions: [],
   harness: { id: "morphz.coding", version: "1.1.0" },
   ui: { type: "builtin", view: "code", presentation: "workspace" },
+};
+
+export const automationApplication: ApplicationManifest = {
+  format: applicationManifestFormat,
+  id:"morphz.automations",
+  version:"1.0.0",
+  title:"自动化",
+  description:"安排提醒与定期工作，查看每次运行的结果。",
+  icon:"automations",
+  permissions:[],
+  harness:null,
+  ui:{type:"builtin",view:"automations",presentation:"workspace"},
 };
 
 export const cognitionApplication: ApplicationManifest = {

@@ -200,7 +200,7 @@ test("无事项的原生提醒显示实际时间与等待，事项读取失败�
   await expect(section.getByRole("alert")).toContainText("TEST 事项目录失败");
   await expect(row).toBeVisible();
   await expect(
-    section.getByText("暂无可确认的定时任务", { exact: true }),
+    section.getByText("暂无其他定时安排", { exact: true }),
   ).toHaveCount(0);
   expect(writes).toEqual([]);
   expect(explicitReads).toHaveLength(1);
@@ -233,7 +233,7 @@ test("Runtime读取失败及有界空安排不伪报暂无", async ({ page }) =>
   );
   await expect(section.locator("[data-schedule-id]")).toHaveCount(0);
   await expect(
-    section.getByText("暂无可确认的定时任务", { exact: true }),
+    section.getByText("暂无其他定时安排", { exact: true }),
   ).toHaveCount(0);
   f.runtime.activity!.available = true;
   f.runtime.activity!.schedules = [];
@@ -243,6 +243,6 @@ test("Runtime读取失败及有界空安排不伪报暂无", async ({ page }) =>
     section.getByText("部分定时任务来源尚未核验。", { exact: true }),
   ).toBeVisible();
   await expect(
-    section.getByText("暂无可确认的定时任务", { exact: true }),
+    section.getByText("暂无其他定时安排", { exact: true }),
   ).toHaveCount(0);
 });

@@ -1003,6 +1003,20 @@ export class PlatformWorkService {
     if (fence === "completed") return request.projectId;
     try {
       await runtime.assertProjectInputsSettled(request.projectId);
+      // Do not archive an automation out from under its owner. The existing
+      // project fence serializes new admissions; status still comes from Runtime.
+      let cursor: {principalId:string;key:string}|undefined;
+      for (;;) {
+        const rules=await this.platform.projectRetirementAutomations(actor,request.projectId,request.commandId,cursor);
+        for(const rule of rules){
+          if(!rule.runtime)throw new PlatformStorageError("conflict","项目有待确认的自动化，请先在自动化中核对。");
+          const observed=await runtime.taskRunStatusReader().inspect(rule.runtime,{principalId:rule.principalId,actantId:rule.actantId});
+          if(observed.thread.lifecycle==="open"||["queued","paused"].includes(observed.schedule.status))
+            throw new PlatformStorageError("conflict","项目仍有自动化，请先取消后续安排并等待运行结束。");
+        }
+        if(rules.length<16)break;
+        cursor=rules.at(-1)!;
+      }
       const MAX_RETIREMENT_BLOCKERS = 10;
       const blockers: ProjectRetirementBlocker[] = [];
       let hasMoreBlockers = false;
@@ -1317,12 +1331,13 @@ export class PlatformWorkService {
   async creationInput(
     actor: PlatformActor,
     locator: {
-      kind: "content" | "task" | "project";
+      kind: "content" | "task" | "project" | "automation";
       id: string;
       commandId?: string;
     },
   ) {
     const { kind, id, commandId } = locator;
+    if(kind==="automation")return this.platform.withAutomations(actor,"read",async repo=>(await repo.get(id)).inputId);
     if (kind === "task") await this.platform.taskHead(actor, id);
     else if (kind === "project") {
       const project = await this.platform.getProject(actor, id);
@@ -1379,7 +1394,9 @@ export class PlatformWorkService {
           title: row.title,
           revision: Number(row.revision),
         };
-        if (row.operation === "create-task") {
+        if(row.operation==="create-automation"){
+          page.items.push({...head,kind:"automation"});
+        }else if (row.operation === "create-task") {
           page.items.push({
             ...head,
             kind: "task",

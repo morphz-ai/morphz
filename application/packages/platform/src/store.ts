@@ -1,3 +1,5 @@
+import { AutomationRepository, automationColumn, automationRetirementPage } from "./automation-store.js";
+import { automationAppId } from "../../core/src/automation.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, realpathSync } from "node:fs";
@@ -30,6 +32,7 @@ import {
   browserApplication,
   terminalApplication,
   monitorApplication,
+  automationApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -700,6 +703,7 @@ export type ObjectReceiptRow = {
   runtime_input_id: string;
   committed_at: string;
   operation:
+    | "create-automation"
     | "create-task"
     | "create-project"
     | "create-project-for-content"
@@ -742,6 +746,7 @@ type AppViewRow = {
 const builtinViewApps = [
   terminalApplication,
   monitorApplication,
+  automationApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -12041,6 +12046,16 @@ export class PlatformStore {
 
   /** Host-only, paged provenance for a fenced project. A missing source or
    * unconfirmed admission is uncertainty, never evidence of quiescence. */
+  async projectRetirementAutomations(access:PlatformActor,projectId:string,commandId:string,after?:{principalId:string;key:string}){
+    const actor=await this.authorize(access);
+    return this.transaction(async q=>{
+      await this.assertProjectReader(q,actor,projectId);
+      const fence=await q.all("SELECT 1 FROM project_retirements WHERE tenant_id=? AND project_id=? AND command_id=?",[actor.tenantId,projectId,commandId]);
+      if(!fence.length)throw new PlatformStorageError("conflict","项目状态已变化。");
+      return automationRetirementPage(q,actor.tenantId,projectId,after);
+    },"read");
+  }
+
   async projectRetirementRuns(
     access: PlatformActor,
     projectId: string,
@@ -20904,17 +20919,17 @@ export class PlatformStore {
       return `SELECT * FROM (SELECT tenant_id,runtime_input_id,command_id,committed_at,operation,result_ref
         FROM command_receipts WHERE tenant_id=? AND runtime_input_id=?
           ${after ? "AND (committed_at,command_id)>(?,?)" : ""}
-          AND operation IN ('create-project','create-project-for-content','create-task','record-content')
+          AND operation IN ('create-project','create-project-for-content','create-task','record-content','create-automation')
         ORDER BY committed_at,command_id LIMIT 17) receipt_page`;
     });
-    values.push(actor.principalId);
+    values.push(actor.principalId,actor.principalId);
     return this.transaction(
       async (q) =>
         q.all<ObjectReceiptRow & Row>(
           `SELECT r.command_id,r.runtime_input_id,r.committed_at,r.operation,
         CASE WHEN m.principal_id IS NOT NULL THEN r.result_ref END AS result_ref,
-        CASE WHEN m.principal_id IS NOT NULL THEN COALESCE(t.title,c.title,p.title) END AS title,
-        CASE WHEN m.principal_id IS NOT NULL THEN COALESCE(t.revision,p.revision) END AS revision,
+        CASE WHEN m.principal_id IS NOT NULL THEN COALESCE(t.title,c.title,${automationColumn(this.backend.kind==="postgres","a","title")},p.title) END AS title,
+        CASE WHEN m.principal_id IS NOT NULL THEN COALESCE(t.revision,a.revision,p.revision) END AS revision,
         CASE WHEN m.principal_id IS NOT NULL THEN p.archived_at END AS archived_at,
         CASE WHEN m.principal_id IS NOT NULL THEN t.assignee_id END AS assignee_id,
         CASE WHEN m.principal_id IS NOT NULL THEN t.execution END AS execution,
@@ -20924,9 +20939,12 @@ export class PlatformStore {
           AND t.task_id=r.result_ref AND t.deleted_at IS NULL
        LEFT JOIN content_entries c ON r.operation='record-content' AND c.tenant_id=r.tenant_id
           AND c.content_id=r.result_ref AND c.deleted_at IS NULL AND c.availability='available'
+       LEFT JOIN app_private_store a ON r.operation='create-automation' AND a.tenant_id=r.tenant_id
+          AND a.principal_id=? AND a.app_id='morphz.automations' AND a.scope_key='rules' AND a.store_key=r.result_ref
        LEFT JOIN projects p ON p.tenant_id=r.tenant_id AND p.deleted_at IS NULL
           AND p.project_id=CASE WHEN r.operation IN ('create-project','create-project-for-content')
-            THEN r.result_ref ELSE COALESCE(t.project_id,c.project_id) END
+            THEN r.result_ref WHEN r.operation='create-automation' AND p.archived_at IS NULL
+            THEN ${automationColumn(this.backend.kind==="postgres","a","projectId")} ELSE COALESCE(t.project_id,c.project_id) END
        LEFT JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id AND m.principal_id=?
        ORDER BY r.runtime_input_id,r.committed_at,r.command_id`,
           values,
@@ -25685,6 +25703,16 @@ export class PlatformStore {
     }, "read");
   }
 
+  async withAutomations<T>(access: PlatformActor,mode:"read"|"write",run:(repo:AutomationRepository, owner:{tenantId:string;principalId:string;actantId:string})=>Promise<T>): Promise<T> {
+    const actor=await this.authorize(access);
+    if(this.collaboratorOf(actor)||actor.runtimeTaskRun||
+       (actor.kind!=="human"&&(actor.kind!=="agent"||!actor.runtimeInputId||!actor.initiatingHumanActantId)))
+      throw new PlatformStorageError("forbidden","仅限本人或本人当前对话管理自动化。");
+    return this.transaction(q=>run(
+      new AutomationRepository(q,actor,this.backend.kind==="postgres",projectId=>this.assertMember(q,actor,projectId,mode==="write")),
+      {tenantId:actor.tenantId,principalId:actor.principalId,actantId:actor.initiatingHumanActantId??actor.actantId}),mode);
+  }
+
   async getAppPrivateStoreEntry(
     access: PlatformActor,
     input: {
@@ -25693,6 +25721,7 @@ export class PlatformStore {
       readonly storeKey: string;
     },
   ): Promise<AppPrivateStoreEntry | null> {
+    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过自动化应用访问。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权访问应用私有存储。");
@@ -25720,6 +25749,7 @@ export class PlatformStore {
       readonly valueJson: string;
     },
   ): Promise<AppPrivateStoreEntry> {
+    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过自动化应用访问。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权写入应用私有存储。");
@@ -25747,6 +25777,7 @@ export class PlatformStore {
       readonly storeKey: string;
     },
   ): Promise<boolean> {
+    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过自动化应用访问。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权删除应用私有存储。");
@@ -25772,6 +25803,7 @@ export class PlatformStore {
       readonly limit?: number;
     },
   ): Promise<AppPrivateStorePage> {
+    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过自动化应用访问。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权列举应用私有存储。");

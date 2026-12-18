@@ -57,6 +57,7 @@ import {
   browserApplication,
   terminalApplication,
   monitorApplication,
+  automationApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -1047,6 +1048,7 @@ export function applicationFor(
     version === monitorApplication.version
   )
     return monitorApplication;
+  if (applicationId === automationApplication.id && version === automationApplication.version) return automationApplication;
   if (
     applicationId === cognitionApplication.id &&
     version === cognitionApplication.version

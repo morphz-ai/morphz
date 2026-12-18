@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ZodError } from "zod";
+import { CodeCheckpointStore } from "../packages/application/src/code-checkpoint-store.js";
 import { Application } from "../packages/application/src/application.js";
 import { LocalApplicationConnection } from "../packages/application/src/local-connection.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
@@ -64,6 +65,7 @@ test("缺少领域配置时，读取、字节写入、文件授权和执行操�
   const host = new LocalApplicationConnection(
     new Application(guardedStore, {
       runtime,
+      codeCheckpoints: new CodeCheckpointStore(":memory:"),
       localFiles: {} as LocalFiles,
       readerOcr: { call: legacy } as unknown as ReaderOcr,
     }),

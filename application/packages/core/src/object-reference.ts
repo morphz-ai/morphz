@@ -9,12 +9,13 @@ export const referenceKinds = {
   content: { name: "资料", target: "content", versioned: true },
   project: { name: "项目", target: "project", versioned: false },
   task: { name: "事项", target: "task", versioned: false },
+  automation: {name:"自动化",target:"automation",versioned:false},
   schedule: { name: "定时任务", target: "schedule", versioned: false },
 } as const;
 
 export const objectLocatorSchema = z
   .object({
-    kind: z.enum(["content", "task", "project", "schedule"]),
+    kind: z.enum(["content", "task", "project", "schedule", "automation"]),
     id,
   })
   .strict();
@@ -65,6 +66,7 @@ export const objectReferenceSchema = z.discriminatedUnion("kind", [
   // A readable input can retain evidence that it produced something. Do
   // not disclose even a destination ID or stale title after losing access.
   receipt.extend({ kind: z.literal("unavailable") }),
+  visible.extend({kind:z.literal("automation")}),
   visible.extend({ kind: z.literal("project"), archived: z.boolean() }),
   visible.extend({
     kind: z.literal("task"),

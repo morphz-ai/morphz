@@ -41,6 +41,7 @@ function directory() {
     supportsProfile: true,
     supportsCollaborators: true,
     supportsCognitiveApps: true,
+    supportsAutomations:true,
     supportsConversationSearch: true,
     call(_route: unknown, _scope: unknown, args: unknown) {
       seen.push(args);
@@ -79,6 +80,7 @@ test("all folded branches have a discoverable input contract, including defaulte
   assert.deepEqual(p.properties.operations.oneOf[0].required, ["action"]);
   const expected = [
     ["reader", "reader", 8],
+    ["automations","automations",10],
     ["work-tasks", "workTask", 20],
     ["profile", "profile", 3],
     ["applications", "applications", 2],
@@ -160,7 +162,10 @@ test("unique lookup shares describe, pagination cannot fake uniqueness, revoked 
   );
   scope.delegatedReaderContextId = undefined;
   scope.platformSource = "task-run";
+  await assert.rejects(call({action:"automations",automations:{action:"list"}}));
   for (const id of [
+    "automations.create",
+    "automations.list",
     "profile.read",
     "applications.list",
     "projects.create",

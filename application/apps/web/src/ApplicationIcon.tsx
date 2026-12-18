@@ -1,5 +1,6 @@
 import { useId } from "react";
 import {
+  Zap,
   Activity,
   BookOpen,
   Braces,
@@ -87,6 +88,7 @@ export function ApplicationImage({
     film: Film,
     terminal: SquareTerminal,
     activity: Activity,
+    automations: Zap,
     cognition: Brain,
     collaborators: Users,
   }[app.icon];

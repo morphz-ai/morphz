@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   browserApplication,
+  automationApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -34,6 +35,7 @@ const builtins = [
   scriptStudioApplication,
   terminalApplication,
   monitorApplication,
+  automationApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -55,6 +57,7 @@ test("bundled applications have separate identities independent of host accents"
   assert.equal(applicationIdentity(scriptStudioApplication), "studio");
   assert.equal(applicationIdentity(writingApplication), "writing");
   assert.equal(applicationIdentity(monitorApplication), "monitor");
+  assert.equal(applicationIdentity(automationApplication), "automations");
   assert.equal(applicationIdentity(cognitionApplication), "cognition");
   assert.equal(applicationIdentity(codeApplication), "code");
   assert.equal(applicationIdentity(collaboratorsApplication), "collaborators");
@@ -62,7 +65,7 @@ test("bundled applications have separate identities independent of host accents"
   assert.equal(
     new Set(Object.values(applicationIdentities).map((x) => x.field.join()))
       .size,
-    13,
+    14,
   );
 });
 
@@ -188,6 +191,7 @@ test("bundled images use fresh independent fields and distinct vector silhouette
     projects: ["#3ec28c", "#218e6b"],
     terminal: ["#5a6e87", "#35455c"],
     monitor: ["#29adb8", "#1c7b96"],
+    automations: ["#ff9966", "#c33a62"],
     cognition: ["#5c6ee0", "#4348bf"],
     code: ["#237c99", "#244a87"],
     collaborators: ["#df6b9e", "#ad3d78"],

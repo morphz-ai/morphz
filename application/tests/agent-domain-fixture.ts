@@ -44,6 +44,7 @@ export async function agentDomainFixture(
     localFiles?: LocalFiles;
     readAcceptedAttachment?: PlatformAgentDomain["readAcceptedAttachment"];
     readWorkspaceFile?: PlatformAgentDomain["readWorkspaceFile"];
+    automationRuntime?: PlatformAgentDomain["automationRuntime"];
     prepareTaskSession?: PlatformAgentDomain["prepareTaskSession"];
     searchConversation?: PlatformAgentDomain["searchConversation"];
     storage?: Parameters<typeof openApplicationDomainsHost>[3];
@@ -367,6 +368,7 @@ export async function agentDomainFixture(
         localFiles: options.localFiles,
         readAcceptedAttachment: options.readAcceptedAttachment,
         readWorkspaceFile: options.readWorkspaceFile,
+        automationRuntime: options.automationRuntime,
         prepareTaskSession: options.prepareTaskSession,
         inputForInvocation: readAcceptedInput,
         ...(options.searchConversation

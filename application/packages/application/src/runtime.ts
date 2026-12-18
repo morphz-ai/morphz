@@ -1,3 +1,4 @@
+import type {AutomationRuntime} from "./automation-service.js";
 import type { LocalFiles } from "./local-files.js";
 import type { CodeCheckpointStore } from "./code-checkpoint-store.js";
 import { SHADOW_REF_PREFIX, type WorkspaceCodeService } from "./workspace-code-service.js";
@@ -14185,11 +14186,30 @@ export class RuntimeBridge {
     if (hydrated.length > 0) this.save();
     return { hydrated, completed };
   }
-  /** Host-only execution Session for a Platform task's authorized project.
-   * It is separate from chat navigation, but uses the same Agent/Context and
-   * one stable identity for every task run in this project. */
+  /** One non-chat session per owner and rule. Only the application layer
+   * knows an automation exists. The kernel receives ordinary schedules. */
+  automationRuntime(): AutomationRuntime {
+    return {
+      session: async (automationId,projectId,owner,prepare) => {
+        const key = createHash("sha256").update(JSON.stringify(["automation", owner.tenantId, owner.principalId, projectId, automationId])).digest("hex").slice(0,24);
+        const sessionId = `mw-${this.config.namespace.slice(0,8)}-${key}`;
+        if(prepare) {
+          await this.as(owner,()=>this.prepareExecutionSession(projectId,sessionId,false));
+          if(this.usesTrustedGateway)
+            await this.request(`/api/sessions/${sessionId}/principal`,"POST",undefined,owner);
+        }
+        return {sessionId,contextId:this.sessionContextId(sessionId,projectId)};
+      },
+      request:(path,access,body)=>this.request(path,body===undefined?"GET":"POST",body,access,undefined,"json",body===undefined),
+      checkModel:(access,model)=>this.as(access,()=>this.validateInference(model,undefined)),
+    };
+  }
+
+  /** All task runs for an authorized project share one execution session. */
   async preparePlatformTaskSession(projectId: string) {
-    const id = this.platformTaskSessionId(projectId);
+    return this.prepareExecutionSession(projectId,this.platformTaskSessionId(projectId));
+  }
+  private async prepareExecutionSession(projectId:string,id:string,trackTaskRun=true) {
     const existing = this.state.sessions[id];
     if (
       existing &&
@@ -14216,7 +14236,9 @@ export class RuntimeBridge {
     await this.ensureSession(id);
     if (!this.state.sessions[id]!.schedules)
       throw new DomainError("invalid", "Runtime 未提供持久安排接口。");
-    this.state.sessions[id]!.hasWork = true;
+    // Automation reads its own paged deliveries on demand. Never enroll
+    // its entire history in the chat delivery pump.
+    this.state.sessions[id]!.hasWork = trackTaskRun;
     this.save();
     return id;
   }

@@ -26,6 +26,7 @@ import {
   type CodeSupplementTarget,
 } from "../features/code/CodeView.js";
 import type { CodeWorkspaceController } from "../features/code/useCodeWorkspaceController.js";
+import { AutomationsWorkspace } from "../features/automations/Automations.js";
 import { CognitionView } from "../features/cognition/CognitionView.js";
 import { CollaboratorsWorkspace } from "../features/collaborators/CollaboratorsWorkspace.js";
 import type { TerminalContext } from "../features/terminal/terminal-context.js";
@@ -222,6 +223,8 @@ export function createBuiltinApplicationAdapters({
         onSupplement={onCodeSupplement}
         onOpenTerminal={onOpenTerminal}
       />
+    ) : view === "automations" ? (
+      <AutomationsWorkspace client={client} projectId={workspaceId} active={activeView} toolbarTarget={toolbarTarget} />
     ) : view === "cognition" ? (
       <CognitionView
         client={client}

@@ -1,3 +1,4 @@
+import { AutomationService } from "./automation-service.js";
 import { sourceRequestSchema, moreReferencesSchema } from "../../core/src/object-reference.js";
 import {
   STATIC_CHANNEL_CATALOG,
@@ -45,6 +46,7 @@ import { dirname, join } from "node:path";
 import {
   browserApplication,
   monitorApplication,
+  automationApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -4157,6 +4159,7 @@ export class ApplicationSession {
                 !(
                   (op.application.id === monitorApplication.id &&
                     op.application.version === monitorApplication.version) ||
+                  (op.application.id === automationApplication.id && op.application.version === automationApplication.version) ||
                   (op.application.id === cognitionApplication.id &&
                     op.application.version === cognitionApplication.version)
                 )
@@ -4928,6 +4931,12 @@ export class ApplicationSession {
         return run(platform, actor);
       },
     );
+  }
+  async automation(raw:unknown) {
+    const result=await this.withPlatformPrivateStore((platform, actor)=>
+      new AutomationService(platform,this.runtime().automationRuntime()).call(actor,raw));
+    this.active();
+    return result;
   }
   async appPrivateStoreGet(raw: unknown) {
     const req = appPrivateStoreKeyArgsSchema.parse(raw);
@@ -8653,6 +8662,8 @@ export function invokeApplication(
       return session.objectiveRead(params);
     case "objective.control":
       return session.objectiveControl(params);
+    case "automations.invoke":
+      return session.automation(params);
     case "schedule.control":
       return session.scheduleControl(params);
     case "task.snapshot":

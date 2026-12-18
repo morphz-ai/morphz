@@ -1,3 +1,4 @@
+import { AutomationSidebar } from "./features/automations/Automations.js";
 import {ScheduleSourceButton} from "./ObjectResults.js";
 import { CalendarClock, RefreshCw } from "lucide-react";
 import { applicationCall } from "./application-transport.js";
@@ -34,10 +35,12 @@ export function SubjectSchedules({
   } = useSubjectSchedules({ client, call: applicationCall });
   return (
     <section className="subject-section" aria-label="定时任务">
+      <AutomationSidebar client={client} />
       <div className="subject-section-heading">
-        <h3>定时任务</h3>
+        <h3>其他定时安排</h3>
         <Button
-          unstyled
+          variant="ghost"
+          size="icon-sm"
           className="icon-button"
           aria-label="刷新定时任务"
           title="刷新定时任务"
@@ -53,7 +56,7 @@ export function SubjectSchedules({
             .filter(Boolean)
             .join(" ")}{" "}
           <Button
-            unstyled
+            variant="link"
             disabled={loading || !client.online}
             onClick={refresh}
           >
@@ -84,8 +87,8 @@ export function SubjectSchedules({
           <div className="subject-schedule-row" key={row.scheduleId}>
             {exactThread ? (
               <Button
-                unstyled
-                className="subject-record"
+                variant="ghost"
+                className="subject-record h-auto w-full justify-start text-left whitespace-normal"
                 data-schedule-id={row.scheduleId}
                 onClick={() =>
                   onInspect({
@@ -124,8 +127,8 @@ export function SubjectSchedules({
           const run = liveArrangement(runtime, task.headVersion.runRequested)!;
           return (
             <Button
-              unstyled
-              className="subject-record"
+              variant="ghost"
+              className="subject-record h-auto w-full justify-start text-left whitespace-normal"
               key={task.id}
               onClick={() => onOpen(task.id)}
             >
@@ -157,7 +160,7 @@ export function SubjectSchedules({
       ) : !nativeRows.length &&
         !nativeError &&
         !activity?.schedulesTruncated ? (
-        <p className="muted">暂无可确认的定时任务</p>
+        <p className="muted">暂无其他定时安排</p>
       ) : null}
       {more && (
         <p className="muted">事项绑定的定时任务未全部读取，请到事项查看。</p>

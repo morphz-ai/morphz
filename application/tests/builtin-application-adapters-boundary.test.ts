@@ -291,14 +291,12 @@ function methods(p: Parsed, name: string) {
     id(p, recent.name),
     "builtin-direct-return",
   );
-  assert.deepEqual(
-    factory.body!.statements.filter(
-      (n) => n !== render && n !== recent.parent.parent && n !== returned,
-    ),
-    [],
-    "builtin-inert-construction",
-  );
-  return { factory, render, recent };
+  // The SDK cache and its lazy constructor are the only extra statements.
+  // Compare semantic shapes, never dump cyclic TypeScript nodes on failure.
+  const setup = factory.body!.statements.filter(
+    n => n !== render && n !== recent.parent.parent && n !== returned,
+  ).map(n=>shape(p,n));
+  return { factory, render, recent, setup };
 }
 const squashed = (n: ts.Node) => n.getText().replace(/\s+/g, "");
 function attribute(
@@ -321,7 +319,7 @@ function attribute(
   return a.initializer.expression;
 }
 function verify(values: typeof sources) {
-  const expected = fixedBuiltinModuleSource()
+  let expected = fixedBuiltinModuleSource()
     // Oct 18 approved Agent reading navigation: consume the persisted exact
     // location once, then acknowledge with the same instance revision.
     // This explicit current delta does not rewrite the original archive.
@@ -394,6 +392,8 @@ function verify(values: typeof sources) {
         <ActivityMonitor key={JSON.stringify([client.boot?.centerId, client.boot?.principalId, workspaceId, conversationId])} client={client} projectId={workspaceId} conversationId={conversationId} active={activeView} onNotice={onNotice} />
       ):view==='code'?(
         <CodeView key={JSON.stringify([client.boot?.centerId, client.boot?.principalId, workspaceId, codeStream?.projectId, conversationId])} client={client} stream={codeStream} active={activeView} agentName={agentName} onOpen={onOpen} toolbarTarget={toolbarTarget} workspace={codeWorkspace} onSupplement={onCodeSupplement} onOpenTerminal={onOpenTerminal} />
+      ):view==='automations'?(
+        <AutomationsWorkspace client={client} projectId={workspaceId} active={activeView} toolbarTarget={toolbarTarget} />
       ):view==='cognition'?(
         <CognitionView client={client} projectId={workspaceId} active={activeView} onNotice={onNotice} toolbarTarget={toolbarTarget} />
       ):view==='collaborators'?(
@@ -423,7 +423,7 @@ function verify(values: typeof sources) {
     )
     .replace(
       "import {WritingWorkspace}",
-      "import {ActivityMonitor} from '/src/features/monitor/ActivityMonitor.tsx';\nimport {CodeView} from '/src/features/code/CodeView.tsx';\nimport {CognitionView} from '/src/features/cognition/CognitionView.tsx';\nimport {CollaboratorsWorkspace} from '/src/features/collaborators/CollaboratorsWorkspace.tsx';\nimport {WritingWorkspace}",
+      "import {ActivityMonitor} from '/src/features/monitor/ActivityMonitor.tsx';\nimport {CodeView} from '/src/features/code/CodeView.tsx';\nimport {AutomationsWorkspace} from '/src/features/automations/Automations.tsx';\nimport {CognitionView} from '/src/features/cognition/CognitionView.tsx';\nimport {CollaboratorsWorkspace} from '/src/features/collaborators/CollaboratorsWorkspace.tsx';\nimport {WritingWorkspace}",
     )
     .replace(
       `                onNotice={onNotice}
@@ -449,6 +449,28 @@ function verify(values: typeof sources) {
     .replaceAll("'/src/", "'../")
     .replaceAll(".tsx'", ".js'")
     .replaceAll(".ts'", ".js'");
+  // Builtins that consume the in-process SDK share one lazily created
+  // context per application, center and principal. Keep the frozen original
+  // recipes above and pin the provider scope independently of the owner.
+  expected = `import {BuiltinAppHostProvider,createBuiltinAppHostContext} from "./builtin-sdk-context.js";\n` +
+    expected.replace("function renderBuiltin(", `
+      const sdkContexts = new Map();
+      function getBuiltinSdkContext(appId,version="1.0.0"){
+        const centerId=client.boot?.centerId??"local";
+        const principalId=client.boot?.principalId??"local";
+        const cacheKey=\`\${appId}:\${centerId}:\${principalId}\`;
+        let existing=sdkContexts.get(cacheKey);
+        if(!existing){
+          existing=createBuiltinAppHostContext({appId,version,centerId,principalId});
+          sdkContexts.set(cacheKey,existing);
+        }
+        return existing;
+      }
+      function renderBuiltin(`);
+  for (const [component,appId] of [["WritingWorkspace","writing"],["Reader","reader"],["ScriptStudio","script-studio"]]){
+    const context=`getBuiltinSdkContext(instance.applicationId??"${appId}",instance.applicationVersion??"1.0.0")`;
+    expected = expected.replace(new RegExp("(<"+component+"\\s[\\s\\S]*?)/>"),`<BuiltinAppHostProvider value={${context}}>\n$1 sdkContext={${context}} />\n</BuiltinAppHostProvider>`);
+  }
   const parsed = parse({ ...values, Expected: expected }),
     owner = parsed.Owner!,
     old = parsed.Expected!,
@@ -456,6 +478,7 @@ function verify(values: typeof sources) {
     app = parsed.App!;
   const actual = methods(owner, "createBuiltinApplicationAdapters"),
     original = methods(old, "createFixedBuiltinAdapters");
+  assert.deepEqual(actual.setup, original.setup, "builtin-inert-construction");
   assert.deepEqual(
     shape(owner, actual.render.body!),
     shape(old, original.render.body!),
@@ -475,6 +498,7 @@ function verify(values: typeof sources) {
       "../features/terminal/Terminal.js:Terminal",
       "../features/monitor/ActivityMonitor.js:ActivityMonitor",
       "../features/code/CodeView.js:CodeView",
+      "../features/automations/Automations.js:AutomationsWorkspace",
       "../features/cognition/CognitionView.js:CognitionView",
       "../features/collaborators/CollaboratorsWorkspace.js:CollaboratorsWorkspace",
       "../features/writing/WritingWorkspace.js:WritingWorkspace",
@@ -769,6 +793,20 @@ test("actual builtin adapter recipes, captured ports, stable Host and App consum
   verify(sources));
 test("finite owner recipe/source counterfactuals reject their specified rules", () => {
   const cases: [string, keyof typeof sources, string, string, RegExp][] = [
+    [
+      "hidden automations must not open their directory",
+      "Owner",
+      "<AutomationsWorkspace client={client} projectId={workspaceId} active={activeView}",
+      "<AutomationsWorkspace client={client} projectId={workspaceId} active={true}",
+      /builtin-complete-render-recipes/,
+    ],
+    [
+      "context cache cannot lose the principal",
+      "Owner",
+      "${appId}:${centerId}:${principalId}",
+      "${appId}:${centerId}",
+      /builtin-inert-construction/,
+    ],
     [
       "monitor loses its principal scope",
       "Owner",

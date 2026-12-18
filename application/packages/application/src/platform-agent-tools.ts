@@ -1,3 +1,4 @@
+import { AutomationService,type AutomationRuntime } from "./automation-service.js";
 import {
   DomainError,
   contentOrganizationChangesSchema,
@@ -85,6 +86,7 @@ import {
   browserApplication,
   terminalApplication,
   monitorApplication,
+  automationApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -161,6 +163,7 @@ export type PlatformAgentDomain = {
     mindVersion: number;
   }>;
   runtimeTaskStatus?: RuntimeTaskRunStatusReader;
+  automationRuntime?: AutomationRuntime;
   prepareTaskSession?: (projectId: string) => Promise<string>;
   validateTaskInference?: (
     access: AccessContext,
@@ -218,6 +221,7 @@ export type PlatformAgentDomain = {
 export class PlatformAgentTools {
   constructor(private readonly domain: PlatformAgentDomain) {}
 
+  get supportsAutomations(){return !!this.domain.automationRuntime;}
   get supportsRunStatus() {
     return !!this.domain.runtimeTaskStatus;
   }
@@ -471,6 +475,13 @@ export class PlatformAgentTools {
         },
   ): Promise<unknown> {
     const { work, content } = this.domain;
+    if(args.action==="automations"){
+      if(!args.automations||!this.domain.automationRuntime||platformSource!=="input"||!inputId||identity.collaborator)
+        throw new DomainError("forbidden","仅本人前台对话可管理自动化。");
+      const result=await new AutomationService(content.platform,this.domain.automationRuntime)
+        .call(actor,{projectId,request:args.automations,commandId:this.commandId(route)});
+      return {ok:true,...result};
+    }
     if (args.action === "conversation-search") {
       if (
         !this.supportsConversationSearch ||
@@ -827,6 +838,7 @@ export class PlatformAgentTools {
           browserApplication,
           terminalApplication,
           monitorApplication,
+          automationApplication,
           cognitionApplication,
           codeApplication,
           collaboratorsApplication,

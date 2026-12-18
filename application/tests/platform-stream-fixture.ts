@@ -10,12 +10,16 @@ export function emptyPlatformStream(
   const fixture: Pick<
     RuntimeBridge,
     | "teamIdentity"
+    | "syncProjectContextModes"
+    | "setProjectContextMode"
     | "isConnected"
     | "supportsDirectedInput"
     | "platformAttachmentOwner"
     | "observePlatformConversation"
   > = {
     teamIdentity: options.teamIdentity ?? true,
+    syncProjectContextModes() {},
+    setProjectContextMode() {},
     isConnected: false,
     supportsDirectedInput: false,
     async platformAttachmentOwner() {

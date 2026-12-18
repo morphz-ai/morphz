@@ -1450,6 +1450,12 @@ export class HttpApplicationClient {
         path = "/api/objectives/control";
         post(params);
         break;
+      case "automations.invoke":
+        path = "/api/platform/automations";
+        if(["list","get","history"].includes(String(fields(fields(params).request).action)))
+          path+="?"+query({request:JSON.stringify(params)});
+        else post(params);
+        break;
       case "schedule.control":
         path = "/api/schedules/control";
         post(params);
