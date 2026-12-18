@@ -605,10 +605,13 @@ SQLite WAL
 - `orchestrator.activation_admission.max_in_flight` 控制同时运行的 Activation 数量，默认 128。
 - `orchestrator.model_provider_max_in_flight` 控制同时发出的模型请求数量，默认 64。
 
-要调整活动监视器里的「准入并发」和「模型通道」，可在 Runtime 的 `morphz.toml` 中分别调高或调低后两项，重启 Runtime 即生效。未设置的项使用内置默认值。自定义较大的运行和排队窗口时，应相应调高事件处理容量。
+每个 Agent 另有独立的子智能体配额。`orchestrator.max_active_delegations_per_agent` 默认允许 128 个排队或运行中的委派，跨会话合计，已结束的委派不占配额。递归委派深度由 `max_delegation_depth` 单独控制，默认 3 层。
+
+在 Runtime 的 `morphz.toml` 中可以分别设置子智能体数量、模型通道和准入并发，重启 Runtime 即生效。未设置的项使用内置默认值。自定义较大的运行和排队窗口时，应相应调高事件处理容量。
 
 ```toml
 [orchestrator]
+max_active_delegations_per_agent = 128
 model_provider_max_in_flight = 64
 
 [orchestrator.activation_admission]

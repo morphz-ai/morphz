@@ -450,7 +450,7 @@ impl Default for OrchestratorConfig {
             scheduler: SchedulerConfig::default(),
             activation_admission: ActivationAdmissionConfig::default(),
             max_delegation_depth: 3,
-            max_active_delegations_per_agent: 8,
+            max_active_delegations_per_agent: 128,
             reply_wait_notice_secs: 120,
             tool_timeout_secs: 30,
             model_provider_queue_timeout_secs: 180,
@@ -4821,7 +4821,7 @@ mod tests {
         assert_eq!(cfg.orchestrator.event_bus.max_in_flight, 384);
         assert_eq!(cfg.orchestrator.activation_admission.max_in_flight, 128);
         assert_eq!(cfg.orchestrator.max_delegation_depth, 3);
-        assert_eq!(cfg.orchestrator.max_active_delegations_per_agent, 8);
+        assert_eq!(cfg.orchestrator.max_active_delegations_per_agent, 128);
         assert_eq!(cfg.storage.backend, StorageBackend::Sqlite);
         assert_eq!(
             cfg.storage.cognitive_store,
@@ -5022,6 +5022,7 @@ mod tests {
         let mut tmp_file = NamedTempFile::new().unwrap();
         writeln!(tmp_file, "[orchestrator]").unwrap();
         writeln!(tmp_file, "model_provider_max_in_flight = 2").unwrap();
+        writeln!(tmp_file, "max_active_delegations_per_agent = 8").unwrap();
         writeln!(tmp_file, "[orchestrator.event_bus]").unwrap();
         writeln!(tmp_file, "max_in_flight = 12").unwrap();
         writeln!(tmp_file, "[orchestrator.activation_admission]").unwrap();
@@ -5030,6 +5031,8 @@ mod tests {
         let cfg = toml::from_str::<AppConfig>(&std::fs::read_to_string(tmp_file.path()).unwrap())
             .unwrap();
         assert_eq!(cfg.orchestrator.model_provider_max_in_flight, 2);
+        assert_eq!(cfg.orchestrator.max_active_delegations_per_agent, 8);
+        assert_eq!(cfg.orchestrator.max_delegation_depth, 3);
         assert_eq!(cfg.orchestrator.event_bus.max_in_flight, 12);
         assert_eq!(cfg.orchestrator.activation_admission.max_in_flight, 7);
         assert_eq!(cfg.orchestrator.tool_timeout_secs, 30);
