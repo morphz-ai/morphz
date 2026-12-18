@@ -78,6 +78,7 @@ import {
 import {
   COLLABORATOR_PRESETS,
   buildAgentOnboardingPrompt,
+  buildAntigravityBridgeEnablePrompt,
   collaboratorScopeLabels,
   contextSharingLabels,
   detectCollaboratorPreset,
@@ -1581,6 +1582,32 @@ export function CollaboratorsWorkspace({
                     </span>
                   </div>
                   <div className="collab-connect-banner-actions">
+                    {connectSuccessBanner.toolName === "Antigravity" && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        onClick={() =>
+                          void copyValue(
+                            "banner-agy-bridge",
+                            buildAntigravityBridgeEnablePrompt(),
+                            "已复制反重力启用提示词",
+                          )
+                        }
+                      >
+                        {copiedKey === "banner-agy-bridge" ? (
+                          <>
+                            <Check size={13} aria-hidden="true" />
+                            已复制启用提示词
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={13} aria-hidden="true" />
+                            复制启用桥接提示词
+                          </>
+                        )}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="ghost"
@@ -1949,6 +1976,32 @@ export function CollaboratorsWorkspace({
                     </span>
                   </div>
                   <div className="collab-connect-banner-actions">
+                    {connectSuccessBanner.toolName === "Antigravity" && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        onClick={() =>
+                          void copyValue(
+                            "banner-agy-bridge",
+                            buildAntigravityBridgeEnablePrompt(),
+                            "已复制反重力启用提示词",
+                          )
+                        }
+                      >
+                        {copiedKey === "banner-agy-bridge" ? (
+                          <>
+                            <Check size={13} aria-hidden="true" />
+                            已复制启用提示词
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={13} aria-hidden="true" />
+                            复制启用桥接提示词
+                          </>
+                        )}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="ghost"
@@ -2365,6 +2418,34 @@ export function CollaboratorsWorkspace({
                       <span>允许后台任务自动调用</span>
                     </label>
                   </div>
+                  {editOutboundDriver === "agy" && (
+                    <div className="collab-connect-banner-actions">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        onClick={() =>
+                          void copyValue(
+                            "settings-agy-bridge",
+                            buildAntigravityBridgeEnablePrompt(),
+                            "已复制反重力启用提示词",
+                          )
+                        }
+                      >
+                        {copiedKey === "settings-agy-bridge" ? (
+                          <>
+                            <Check size={13} aria-hidden="true" />
+                            已复制启用提示词
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={13} aria-hidden="true" />
+                            复制反重力启用提示词
+                          </>
+                        )}
+                      </Button>
+                    </div>
+                  )}
                 </section>
               )}
             </form>

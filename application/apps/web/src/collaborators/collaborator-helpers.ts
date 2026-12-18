@@ -374,6 +374,18 @@ export function buildAgentOnboardingPrompt(params: {
   ].join("\n");
 }
 
+export function buildAntigravityBridgeEnablePrompt(): string {
+  return [
+    "请帮我在 Antigravity 启用已安装的 Morphz Bridge Sidecar，使 Morphz 可以直接把协作消息发入 Antigravity 桌面端会话：",
+    "",
+    "1. 检查 ~/.gemini/config/sidecars/morphz-bridge/sidecar.json 是否存在；如果不存在，请提醒我先在 Morphz「协作」页面对 Antigravity 点击「接入」或「同步配置」。",
+    "2. 获取我当前 Antigravity 项目的 ANTIGRAVITY_PROJECT_ID；若当前会话未关联项目，请先询问我想绑定到哪个项目。",
+    "3. 读取 ~/.gemini/config/config.json，保留其中所有现有配置不变，仅在 sidecars 字段下合并启用：",
+    '   "morphz-bridge": { "enabled": true, "projectId": "<ANTIGRAVITY_PROJECT_ID>" }',
+    "4. 修改保存后告诉我需要重启一次 Antigravity App 以启动 Morphz Bridge，重启完成后回到 Morphz 即可看到「桌面端已桥接」状态。",
+  ].join("\n");
+}
+
 export function selectPartnerLocalTools<T extends { id: string; name: string }>(
   partner: Pick<CollaboratorView, "name" | "kind"> | null,
   installedTools: readonly T[],

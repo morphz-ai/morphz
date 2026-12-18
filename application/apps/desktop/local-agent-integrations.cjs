@@ -442,10 +442,11 @@ function createLocalAgentIntegrations(options = {}) {
         const bridgeSource = readFileSync(bridgeTemplatePath, "utf8");
         writeFileAtomic(antigravitySidecarScriptPath, bridgeSource);
         const sidecarManifest = {
-          name: "Morphz Bridge",
+          display_name: "Morphz Bridge",
           description: "将 Morphz 的反重力协作消息桥接到 Antigravity 桌面端会话",
           command: launch.command,
           args: [antigravitySidecarScriptPath],
+          restart_policy: "always",
           env: launch.env,
         };
         writeFileAtomic(

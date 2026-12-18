@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -313,10 +314,12 @@ test("antigravity uses ~/.gemini/config/mcp_config.json, handles 0-byte config, 
     // Sidecar bridge files are installed atomically without touching ~/.gemini/config/config.json
     const sidecarDir = join(home, ".gemini", "config", "sidecars", "morphz-bridge");
     const sidecarJson = JSON.parse(readFileSync(join(sidecarDir, "sidecar.json"), "utf8"));
-    assert.equal(sidecarJson.name, "Morphz Bridge");
+    assert.equal(sidecarJson.display_name, "Morphz Bridge");
+    assert.equal(sidecarJson.restart_policy, "always");
     assert.equal(sidecarJson.env.MORPHZ_TOKEN, sampleToken);
     assert.deepEqual(sidecarJson.args, [join(sidecarDir, "bridge.mjs")]);
     assert.match(readFileSync(join(sidecarDir, "bridge.mjs"), "utf8"), /runBridgeLoop/);
+    assert.equal(existsSync(join(home, ".gemini", "config", "config.json")), false);
 
     const after = mgr.discover().find((t) => t.id === "antigravity")!;
     assert.equal(after.configured, true);

@@ -17,6 +17,8 @@ import {
   listCollaboratorWorkspaceDirs,
   type CollaboratorWorkspaceDirOption,
 } from "../../collaborators/collaborator-client.js";
+import { buildAntigravityBridgeEnablePrompt } from "../../collaborators/collaborator-helpers.js";
+import { copyText } from "../../clipboard-text.js";
 import { mergePlatformHistories } from "../../data/conversation-history.js";
 import type { PlatformHistory } from "../../platform-client.js";
 import { Conversation, type ExchangePosition } from "../../Conversation.js";
@@ -796,6 +798,28 @@ export function CollaboratorConversationView({
                       : "未找到命令"}
               </Badge>
             )}
+            {collaborator.outboundDriver === "agy" &&
+              bridgeStatus &&
+              bridgeStatus.mode !== "ui-bridge" && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    void copyText(buildAntigravityBridgeEnablePrompt())
+                      .then(() => {
+                        onNotice?.(
+                          "已复制启用提示词，直接粘贴给 Antigravity 即可自动完成配置",
+                        );
+                      })
+                      .catch(() => {
+                        onNotice?.("复制失败，请前往伙伴设置页重试");
+                      });
+                  }}
+                >
+                  复制启用提示词
+                </Button>
+              )}
           </div>
 
           <div className="collab-direct-composer-input-row">

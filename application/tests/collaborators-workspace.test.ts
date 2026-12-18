@@ -8,6 +8,7 @@ import { CollaboratorsWorkspace } from "../apps/web/src/features/collaborators/C
 import {
   COLLABORATOR_PRESETS,
   buildAgentOnboardingPrompt,
+  buildAntigravityBridgeEnablePrompt,
   buildTaskAssigneeOptions,
   detectCollaboratorPreset,
   isCollaboratorAssignableToProject,
@@ -226,6 +227,12 @@ test("buildAgentOnboardingPrompt generates copyable desktop and remote onboardin
     /morphz login --url "https:\/\/morphz\.example" --token "mz_col_remote_456"/,
   );
   assert.doesNotMatch(remotePrompt, /（/);
+
+  const agyEnablePrompt = buildAntigravityBridgeEnablePrompt();
+  assert.match(agyEnablePrompt, /morphz-bridge/);
+  assert.match(agyEnablePrompt, /ANTIGRAVITY_PROJECT_ID/);
+  assert.match(agyEnablePrompt, /config\.json/);
+  assert.doesNotMatch(agyEnablePrompt, /（/);
 });
 
 test("selectPartnerLocalTools scopes settings local tools to the selected partner only", () => {

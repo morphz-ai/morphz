@@ -1,11 +1,12 @@
 import { execFile as execFileCb } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_POLL_TIMEOUT_MS = 15 * 60 * 1000;
 const DEFAULT_GET_CONVERSATION_INTERVAL_MS = 1000;
+const MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 
 function trimOrNull(value) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
@@ -59,12 +60,14 @@ export function discoverMorphzUrl(env = process.env, options = {}) {
   return null;
 }
 
-function findAgentApi(env = process.env) {
+function findAgentApi(env = process.env, homeDir = homedir()) {
   const dirs = (env.PATH || "").split(delimiter).filter(Boolean);
   for (const dir of dirs) {
     const candidate = join(dir, "agentapi");
     if (existsSync(candidate)) return candidate;
   }
+  const defaultBin = join(homeDir, ".gemini", "antigravity", "bin", "agentapi");
+  if (existsSync(defaultBin)) return defaultBin;
   return null;
 }
 
@@ -134,6 +137,9 @@ export function extractConversationIdFromOutput(text) {
     try {
       const parsed = JSON.parse(trimmed);
       const id =
+        trimOrNull(parsed?.response?.conversationId) ||
+        trimOrNull(parsed?.response?.conversation?.id) ||
+        trimOrNull(parsed?.response?.id) ||
         trimOrNull(parsed?.conversationId) ||
         trimOrNull(parsed?.conversation?.id) ||
         trimOrNull(parsed?.id);
@@ -149,6 +155,93 @@ export function extractConversationIdFromOutput(text) {
   if (uuidMatch) return uuidMatch[1];
   const lineToken = trimmed.split(/\s+/)[0];
   return lineToken || null;
+}
+
+export function extractDirectReplyText(text) {
+  const trimmed = trimOrNull(text);
+  if (!trimmed) return null;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)) {
+    return null;
+  }
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return null;
+      }
+    } catch {
+      // Not valid JSON; treat as regular text output.
+    }
+  }
+  return trimmed;
+}
+
+export function readTranscriptLastReply(conversationId, options = {}) {
+  const cid = trimOrNull(conversationId);
+  if (!cid) return null;
+  const brainRoot =
+    options.brainDir ||
+    join(options.homeDir || homedir(), ".gemini", "antigravity", "brain");
+  const transcriptPath = join(cid, ".system_generated", "logs", "transcript.jsonl");
+  const fullPath = join(brainRoot, transcriptPath);
+  if (!existsSync(fullPath)) return null;
+  let fd;
+  try {
+    fd = openSync(fullPath, "r");
+    const size = fstatSync(fd).size;
+    if (size <= 0) return null;
+    const readBytes = Math.min(size, MAX_TRANSCRIPT_TAIL_BYTES);
+    const startOffset = size - readBytes;
+    const buf = Buffer.allocUnsafe(readBytes);
+    readSync(fd, buf, 0, readBytes, startOffset);
+    const rawText = buf.toString("utf8");
+    const lines = rawText.split(/\r?\n/);
+    if (startOffset > 0 && lines.length > 0) {
+      // Drop potentially truncated partial first line when tailing a large file.
+      lines.shift();
+    }
+    let fallbackReply = null;
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = trimOrNull(lines[i]);
+      if (!line) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (parsed?.type !== "PLANNER_RESPONSE") continue;
+      const content = trimOrNull(parsed?.content);
+      if (!content) continue;
+      const hasToolCalls =
+        Array.isArray(parsed?.tool_calls) && parsed.tool_calls.length > 0;
+      if (!hasToolCalls) {
+        return content;
+      }
+      if (!fallbackReply) {
+        fallbackReply = content;
+      }
+    }
+    return fallbackReply;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close failure.
+      }
+    }
+  }
+}
+
+function buildConversationTitle(prompt) {
+  const firstLine = (prompt || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean);
+  return (firstLine || "Morphz 协作对话").slice(0, 60);
 }
 
 function formatBridgePrompt(invocation) {
@@ -203,30 +296,63 @@ export async function dispatchToAntigravityUi(
   let conversationId = trimOrNull(invocation.resumedSessionId);
   let directOutput = null;
   let lastSummary = null;
+  let beforeUpdateTime = null;
   const effectivePrompt = formatBridgePrompt(invocation);
+  const title = buildConversationTitle(invocation.prompt);
 
   if (hasAgentApi) {
     if (!conversationId) {
-      const created = await execAgentApi(["new-conversation"], invocation.cwd);
+      const created = await execAgentApi(
+        ["new-conversation", `--title=${title}`, "--", effectivePrompt],
+        invocation.cwd,
+      );
       conversationId = extractConversationIdFromOutput(created?.stdout);
       if (!conversationId) {
         throw new Error("agentapi new-conversation 未返回会话 ID。");
       }
+      directOutput = extractDirectReplyText(created?.stdout);
       await deps.onProgress?.({
         externalSessionId: conversationId,
-        progressText: "已创建 Antigravity 桌面端会话，正在发送消息",
+        progressText: "已在 Antigravity 桌面端新建会话，等待回复",
       });
     } else {
+      if (hasLs) {
+        try {
+          const before = await callConversationService(
+            fetchImpl,
+            lsAddress,
+            csrfToken,
+            "GetConversation",
+            { conversationId },
+          );
+          beforeUpdateTime = trimOrNull(before?.state?.updateTime);
+        } catch {
+          // Best-effort snapshot before sending follow-up message.
+        }
+      }
       await deps.onProgress?.({
         externalSessionId: conversationId,
-        progressText: "正在写入 Antigravity 桌面端会话",
+        progressText: "正在续写 Antigravity 桌面端会话",
       });
+      let sent;
+      try {
+        sent = await execAgentApi(
+          ["send-message", "--as-user", "--", conversationId, effectivePrompt],
+          invocation.cwd,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/as-user|sidecar/i.test(msg)) {
+          sent = await execAgentApi(
+            ["send-message", "--", conversationId, effectivePrompt],
+            invocation.cwd,
+          );
+        } else {
+          throw err;
+        }
+      }
+      directOutput = extractDirectReplyText(sent?.stdout);
     }
-    const sent = await execAgentApi(
-      ["send-message", conversationId, effectivePrompt],
-      invocation.cwd,
-    );
-    directOutput = trimOrNull(sent?.stdout);
   } else {
     if (conversationId) {
       throw new Error("当前环境缺少 agentapi 命令，无法向已有 Antigravity 会话续发消息。");
@@ -237,7 +363,7 @@ export async function dispatchToAntigravityUi(
       csrfToken,
       "CreateConversation",
       {
-        title: invocation.prompt.slice(0, 60),
+        title,
         prompt: [{ text: effectivePrompt }],
       },
     );
@@ -257,6 +383,7 @@ export async function dispatchToAntigravityUi(
     const intervalMs = deps.pollIntervalMs ?? DEFAULT_GET_CONVERSATION_INTERVAL_MS;
     const deadline = Date.now() + timeoutMs;
     let settled = false;
+    let staleIdleSkipped = 0;
     while (Date.now() < deadline) {
       if (deps.signal?.aborted) break;
       const info = await callConversationService(
@@ -267,11 +394,18 @@ export async function dispatchToAntigravityUi(
         { conversationId },
       );
       const runState = trimOrNull(info?.state?.runState);
+      const updateTime = trimOrNull(info?.state?.updateTime);
       const summary = trimOrNull(info?.state?.summary);
       if (summary) lastSummary = summary;
       if (runState === "RUN_STATE_IDLE") {
-        settled = true;
-        break;
+        if (beforeUpdateTime && updateTime === beforeUpdateTime && staleIdleSkipped < 2) {
+          staleIdleSkipped += 1;
+        } else {
+          settled = true;
+          break;
+        }
+      } else {
+        beforeUpdateTime = null;
       }
       if (runState === "RUN_STATE_CANCELLING") {
         await deps.onProgress?.({
@@ -291,10 +425,18 @@ export async function dispatchToAntigravityUi(
     }
   }
 
+  const transcriptReply = conversationId
+    ? readTranscriptLastReply(conversationId, {
+        brainDir: deps.brainDir,
+        homeDir: deps.homeDir,
+      })
+    : null;
+
   const outputText =
     directOutput ||
+    transcriptReply ||
     lastSummary ||
-    `已在 Antigravity 桌面端会话（${conversationId}）完成处理。`;
+    `已在 Antigravity 桌面端会话 ${conversationId} 完成处理，可在 Antigravity 窗口中查看完整过程。`;
 
   return {
     externalSessionId: conversationId,
