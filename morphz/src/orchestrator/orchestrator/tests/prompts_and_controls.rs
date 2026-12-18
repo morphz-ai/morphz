@@ -2856,6 +2856,28 @@ fn chat_posture_prompt_and_protocol_preserve_memory_contracts_and_morph_primitiv
         Some("need to read Cargo.toml".to_string())
     );
 
+    let mut annotated = valid_morph.clone();
+    for execution in [
+        json!({"title":"Inspect","progress":"Reading"}),
+        json!("Reading"),
+    ] {
+        annotated.tool_calls[0].arguments=json!({"to":"work","reason":"read","_morphz":{"intent":"inspect","execution":execution}}).to_string();
+        assert_eq!(
+            classify_morph_call(&annotated, true).unwrap().as_deref(),
+            Some("read")
+        );
+        assert!(classify_morph_call(&annotated, false).is_err());
+    }
+    for bad in [
+        r#"{"to":"work","reason":"read","exec":"command","_morphz":{}}"#,
+        r#"{"to":"work","reason":"read","_morphz":{"actions":[]}}"#,
+        r#"{"to":"work","reason":"read","_morphz":{"execution":{"tool":"read"}}}"#,
+        r#"{"to":"chat","reason":"read","_morphz":{"intent":"inspect"}}"#,
+        r#"{"to":"chat","to":"work","reason":"read"}"#,
+    ] {
+        annotated.tool_calls[0].arguments = bad.into();
+        assert!(classify_morph_call(&annotated, true).is_err());
+    }
     let invalid_json_morph = crate::llm::Response {
         tool_calls: vec![crate::llm::ToolCallRepr {
             id: "call_morph_bad".into(),

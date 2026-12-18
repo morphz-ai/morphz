@@ -281,7 +281,7 @@ pub(in crate::orchestrator::orchestrator) fn morph_tool_definition() -> crate::l
 
 pub(in crate::orchestrator::orchestrator) fn classify_morph_call(
     response: &crate::llm::Response,
-    _native_arguments: bool,
+    native_arguments: bool,
 ) -> Result<Option<String>, String> {
     let morph_calls = response
         .tool_calls
@@ -294,23 +294,45 @@ pub(in crate::orchestrator::orchestrator) fn classify_morph_call(
     if morph_calls.len() != 1 || response.tool_calls.len() != 1 {
         return Err("morph must be the only call in the response and appear once".to_string());
     }
-    let arguments: serde_json::Value = serde_json::from_str(&morph_calls[0].arguments)
-        .map_err(|error| format!("Invalid morph argument JSON: {error}"))?;
-    let object = arguments
-        .as_object()
-        .ok_or_else(|| "morph arguments must be a JSON object".to_string())?;
+    use crate::session_io::{native, Data};
+    let mut object = native::parse_tool_arguments(&morph_calls[0].arguments)
+        .map_err(|error| format!("Invalid morph arguments: {error}"))?;
+    // Some models annotate the transition itself. This is a control,
+    // not an execution. Do not publish annotations, acquire a tool, or
+    // reprompt solely to remove display fields from a valid native call.
+    if native_arguments
+        && object.get(native::METADATA_KEY).is_some_and(|v| {
+            v.object().is_ok_and(|meta| {
+                meta.iter().all(|(key, value)| match key.as_str() {
+                    "intent" => value.string().is_some(),
+                    "execution" => {
+                        value.string().is_some()
+                            || value.object().is_ok_and(|fields| {
+                                fields.iter().all(|(k, v)| {
+                                    matches!(k.as_str(), "title" | "progress")
+                                        && v.string().is_some()
+                                })
+                            })
+                    }
+                    _ => false,
+                })
+            })
+        })
+    {
+        object.remove(native::METADATA_KEY);
+    }
     if object
         .keys()
         .any(|key| !matches!(key.as_str(), "to" | "reason"))
     {
         return Err("morph accepts only to and reason".to_string());
     }
-    if object.get("to").and_then(serde_json::Value::as_str) != Some("work") {
+    if object.get("to").and_then(Data::string) != Some("work") {
         return Err("morph.to supports only \"work\"".to_string());
     }
     let reason = object
         .get("reason")
-        .and_then(serde_json::Value::as_str)
+        .and_then(Data::string)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "morph.reason must be a non-empty string".to_string())?;
