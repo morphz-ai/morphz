@@ -1437,6 +1437,115 @@ async fn thread_wait_timer_persists_long_wait_cancels_and_emits_fallback_wake() 
 }
 
 #[tokio::test]
+async fn wait_requires_a_live_attached_delegation_of_this_thread_generation() {
+    use crate::memory::{DelegationStatus, DelegationStore as _, NewDelegation};
+    let (_directory, store, thread, activation) =
+        group_wait_scope_fixture(ResponseAnnotationProtocol::On).await;
+    let pending = |activation: ThreadActivationRecord| {
+        let store = store.clone();
+        async move {
+            store
+                .has_pending_attached_delegation(&activation)
+                .await
+                .unwrap()
+        }
+    };
+    for mode in ["detached", "attached"] {
+        let id = format!("delegation_{mode}");
+        let context = format!("context-{mode}");
+        let session = format!("session-{mode}");
+        store
+            .create_delegation_scaffold(
+                NewCognitiveContext {
+                    id: context.clone(),
+                    agent_id: thread.agent_id.clone(),
+                    title: mode.into(),
+                },
+                NewSession {
+                    id: session.clone(),
+                    agent_id: thread.agent_id.clone(),
+                    context_id: context.clone(),
+                    parent_session_id: None,
+                    title: mode.into(),
+                    mount_kind: SessionMountKind::NewBlankContext,
+                },
+                NewDelegation {
+                    id: id.clone(),
+                    agent_id: thread.agent_id.clone(),
+                    parent_context_id: thread.context_id.clone(),
+                    parent_session_id: thread.session_id.clone(),
+                    child_context_id: context.clone(),
+                    child_session_id: session.clone(),
+                    initiating_principal_id: None,
+                    task: mode.into(),
+                    success_when: None,
+                    context_scope: "blank".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !pending(activation.clone()).await,
+            "scaffold without a return route"
+        );
+        store.append(Event::new(
+            format!("delegate_request_{mode}"), format!("Parent-Agent-{}", thread.session_id),
+            TYPE_AGENT_CALL.into(), "chat/delegate".into(),
+            json!({
+                "session_id": thread.session_id, "context_id": thread.context_id, "thread_id": thread.id,
+                "root_turn_id": thread.root_turn_id, "activation_id": activation.id, "mode": mode,
+                "delegation_id": id, "child_session_id": session, "child_context_id": context,
+            }).as_object().unwrap().clone(),
+        )).await.unwrap();
+        assert_eq!(pending(activation.clone()).await, mode == "attached");
+        store
+            .update_delegation_status(&id, DelegationStatus::Running, None)
+            .await
+            .unwrap();
+        if mode == "detached" {
+            assert!(!pending(activation.clone()).await);
+            continue;
+        }
+        let mut later = activation.clone();
+        later.id = "after-another-result".into();
+        assert!(pending(later.clone()).await);
+        for other in [
+            ThreadActivationRecord {
+                root_turn_id: "other-turn".into(),
+                ..later.clone()
+            },
+            ThreadActivationRecord {
+                generation: later.generation + 1,
+                ..later.clone()
+            },
+            ThreadActivationRecord {
+                initiating_principal_id: Some("other".into()),
+                ..later.clone()
+            },
+            ThreadActivationRecord {
+                session_id: "other-session".into(),
+                ..later.clone()
+            },
+            ThreadActivationRecord {
+                context_id: "other-context".into(),
+                ..later.clone()
+            },
+            ThreadActivationRecord {
+                agent_id: "other-agent".into(),
+                ..later.clone()
+            },
+        ] {
+            assert!(!pending(other).await);
+        }
+        store
+            .update_delegation_status(&id, DelegationStatus::Failed, None)
+            .await
+            .unwrap();
+        assert!(!pending(later).await);
+    }
+}
+
+#[tokio::test]
 async fn owned_thread_group_wait_requires_current_exact_persisted_scope() {
     use crate::memory::{
         NewThreadGroup, NewThreadGroupMember, NewThreadGroupPlan, ScheduleStore as _,

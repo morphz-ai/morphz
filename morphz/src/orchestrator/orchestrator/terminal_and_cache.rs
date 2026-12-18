@@ -45,6 +45,7 @@ pub(in crate::orchestrator::orchestrator) struct ThreadYieldState {
     pub(in crate::orchestrator::orchestrator) active_background_tasks: usize,
     pub(in crate::orchestrator::orchestrator) pending_schedules: usize,
     pub(in crate::orchestrator::orchestrator) has_pending_thread_group: bool,
+    pub(in crate::orchestrator::orchestrator) waiting_on_delegation: bool,
     pub(in crate::orchestrator::orchestrator) pending_routed_inputs: usize,
     pub(in crate::orchestrator::orchestrator) wait_secs: u64,
     pub(in crate::orchestrator::orchestrator) wait_explicitly_requested: bool,

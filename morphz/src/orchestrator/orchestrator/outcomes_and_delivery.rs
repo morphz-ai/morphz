@@ -2399,6 +2399,9 @@ impl Orchestrator {
         if state.has_pending_thread_group {
             payload.push(("has_pending_thread_group".to_string(), json!(true)));
         }
+        if state.waiting_on_delegation {
+            payload.push(("waiting_on_delegation".to_string(), json!(true)));
+        }
         if let Some(bundle) = annotation_bundle {
             append_response_annotation_bundle(&mut payload, bundle, false);
             payload.extend([

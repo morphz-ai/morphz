@@ -84,6 +84,23 @@ fn delegation_from_row(row: &PgRow) -> Result<DelegationRecord, StoreError> {
 
 #[async_trait::async_trait]
 impl DelegationStore for PostgresStore {
+    async fn has_pending_attached_delegation(
+        &self,
+        activation: &crate::memory::ThreadActivationRecord,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(
+            sqlx::query_scalar(crate::memory::delegation_page::PENDING_ATTACHED)
+                .bind(&activation.session_id)
+                .bind(&activation.context_id)
+                .bind(&activation.agent_id)
+                .bind(activation.initiating_principal_id.as_deref())
+                .bind(&activation.root_turn_id)
+                .bind(i64::try_from(activation.generation)?)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
     async fn read_delegation_page(
         &self,
         request: &crate::memory::delegation_page::DelegationPageQuery,

@@ -1408,6 +1408,11 @@ pub trait DelegationStore: Send + Sync {
         &self,
         filter: DelegationFilter,
     ) -> Result<Vec<DelegationRecord>, Box<dyn std::error::Error + Send + Sync>>;
+    /// A live child whose committed return route belongs to this exact Thread generation.
+    async fn has_pending_attached_delegation(
+        &self,
+        activation: &ThreadActivationRecord,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
     async fn read_delegation_page(
         &self,
         _query: &delegation_page::DelegationPageQuery,

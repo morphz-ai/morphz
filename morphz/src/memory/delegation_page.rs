@@ -3,6 +3,43 @@ use super::DelegationRecord;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 type Error = Box<dyn std::error::Error + Send + Sync>;
+
+// Resolve the unique owner once. Without that boundary SQLite can rescan the
+// Session's Threads for each child. A later Evaluation in this generation can
+// still wait for a child dispatched by an earlier Evaluation.
+pub(crate) const PENDING_ATTACHED: &str = r#"
+WITH owner AS MATERIALIZED (
+    SELECT id, session_id, context_id, agent_id, initiating_principal_id
+    FROM threads
+    WHERE root_turn_id = $5 AND generation = $6 AND kind = 'execution' AND status = 'open'
+)
+SELECT EXISTS (
+    SELECT 1
+    FROM owner t
+    CROSS JOIN delegations d
+    CROSS JOIN events e
+    CROSS JOIN thread_activations a
+    WHERE d.parent_session_id = $1 AND d.parent_context_id = $2 AND d.agent_id = $3
+      AND d.initiating_principal_id IS NOT DISTINCT FROM $4
+      AND d.status IN ('queued', 'running')
+      AND substr(d.id, 1, 11) = 'delegation_'
+      AND e.id = 'delegate_request_' || substr(d.id, 12)
+      AND e.topic = 'chat/delegate' AND e.type = 'agent_call'
+      AND e.actor = 'Parent-Agent-' || d.parent_session_id
+      AND e.session_id = $1 AND e.context_id = $2 AND e.root_turn_id = $5
+      AND e.payload ->> 'mode' = 'attached'
+      AND e.payload ->> 'delegation_id' = d.id
+      AND e.payload ->> 'child_session_id' = d.child_session_id
+      AND e.payload ->> 'child_context_id' = d.child_context_id
+      AND a.id = e.activation_id AND a.generation = $6
+      AND a.root_turn_id = $5 AND a.agent_id = $3 AND a.context_id = $2 AND a.session_id = $1
+      AND a.initiating_principal_id IS NOT DISTINCT FROM $4
+      AND t.id = e.thread_id
+      AND t.session_id = $1 AND t.context_id = $2 AND t.agent_id = $3
+      AND t.initiating_principal_id IS NOT DISTINCT FROM $4
+)
+"#;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DelegationPageQuery {
     pub context_id: Option<String>,

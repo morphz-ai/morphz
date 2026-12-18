@@ -2586,6 +2586,7 @@ impl Orchestrator {
                 .max(continuation.delivered_output_sequence_upper_bound)
         };
         let mut protocol_errors = 0usize;
+        let mut waiting_on_delegation = false;
         let mut safety_refusal_retries = 0usize;
         let mut model_request_index = restored_reasoning.physical_continuations;
         let mut reasoning_continuations = restored_reasoning.continuation_count;
@@ -4119,17 +4120,22 @@ impl Orchestrator {
                     // visible across that commit boundary.
                     let has_pending_thread_group =
                         has_pending_owned_thread_group(session_store.as_ref(), activation).await?;
+                    // Settlement commits the child status and parent signal together.
+                    // Read the live route before the mailbox to cover that transition.
+                    let attached = thread_kind == "execution"
+                        && session_store.has_pending_attached_delegation(activation).await?;
                     let pending_routed_inputs = self.pending_routed_inputs(activation).await?;
                     if thread_kind != "execution"
                         || (active_root_tasks == 0
                             && pending_schedules == 0
                             && !has_pending_thread_group
+                            && !attached
                             && pending_routed_inputs == 0)
                     {
                         let reason = if thread_kind != "execution" {
                             "no_reply(mode=wait) was rejected: the current Thread is not an Execution Thread that can suspend while waiting for a physical event. Reply to the current Session directly, or use mode=silent only when silence is genuinely intended"
                         } else {
-                            "no_reply(mode=wait) was rejected: the Runtime currently has no running background task, queued schedule, open owned Thread Group, or pending event. The latest completed or failed result is authoritative; handle it and reply or continue acting, or use mode=silent only when silence is genuinely intended"
+                            "no_reply(mode=wait) was rejected: this Thread has no running background task, attached Sub Agent, queued schedule, open owned Thread Group, or pending event. Handle any completed or failed result and reply or continue acting, or use mode=silent only when silence is genuinely intended"
                         };
                         protocol_errors += 1;
                         self.record_response_protocol_error(
@@ -4164,6 +4170,7 @@ impl Orchestrator {
                         )?;
                         continue;
                     }
+                    waiting_on_delegation = attached;
                     break (
                         response,
                         Some(decision),
@@ -4386,6 +4393,7 @@ impl Orchestrator {
                         active_background_tasks: active_root_tasks,
                         pending_schedules,
                         has_pending_thread_group,
+                        waiting_on_delegation,
                         pending_routed_inputs,
                         wait_secs,
                         wait_explicitly_requested,
