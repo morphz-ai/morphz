@@ -382,11 +382,11 @@ export function CollaboratorsWorkspace({
   const [cName, setCName] = useState("");
   const [cRole, setCRole] = useState("");
   const [cUnfiledTask, setCUnfiledTask] =
-    useState<CollaboratorUnfiledTaskAccess>("assigned");
+    useState<CollaboratorUnfiledTaskAccess>("all");
   const [cUnfiledDoc, setCUnfiledDoc] =
-    useState<CollaboratorUnfiledDocAccess>("linked");
+    useState<CollaboratorUnfiledDocAccess>("write");
   const [cProjectAccess, setCProjectAccess] =
-    useState<CollaboratorProjectAccess>("none");
+    useState<CollaboratorProjectAccess>("all");
   const [cProjectIds, setCProjectIds] = useState<string[]>([]);
   const [cScopes, setCScopes] = useState<CollaboratorScope[]>([
     ...defaultCollaboratorScopes,
@@ -835,19 +835,92 @@ export function CollaboratorsWorkspace({
     [cUnfiledTask, cUnfiledDoc, cProjectAccess, cContextSharing, cScopes],
   );
 
-  function applyEditPreset(presetId: CollaboratorPresetId) {
+  async function applyEditPreset(presetId: CollaboratorPresetId) {
     const preset = COLLABORATOR_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
+    const nextProjectAccess =
+      presetId === "project-partner" && activeProjects.length === 0
+        ? "all"
+        : preset.boundary.projectAccess;
+    const nextProjectIds =
+      nextProjectAccess === "selected" ? editProjectIds : [];
+    const nextScopes = [...preset.boundary.scopes];
+
     setEditError("");
     setEditUnfiledTask(preset.boundary.unfiledTaskAccess);
     setEditUnfiledDoc(preset.boundary.unfiledDocAccess);
-    setEditProjectAccess(
-      presetId === "project-partner" && activeProjects.length === 0
-        ? "all"
-        : preset.boundary.projectAccess,
-    );
+    setEditProjectAccess(nextProjectAccess);
     setEditContextSharing(preset.boundary.contextSharing);
-    setEditScopes([...preset.boundary.scopes]);
+    setEditScopes(nextScopes);
+
+    if (
+      !selected ||
+      selected.status === "revoked" ||
+      savingEdit ||
+      !client.online
+    ) {
+      return;
+    }
+    if (nextProjectAccess === "selected" && nextProjectIds.length === 0) {
+      return;
+    }
+    const nonBoundaryDirty =
+      editName.trim() !== selected.name ||
+      (editRole.trim() || null) !== selected.role ||
+      editOutboundDriver !== (selected.outboundDriver ?? null) ||
+      editOutboundEnabled !== (selected.outboundEnabled ?? true) ||
+      editOutboundPermissionPolicy !==
+        (selected.outboundPermissionPolicy ?? "inherit") ||
+      editOutboundAllowBackground !==
+        (selected.outboundAllowBackground ?? false) ||
+      (editOutboundDefaultCwd.trim() || null) !==
+        (selected.outboundDefaultCwd ?? null);
+    if (nonBoundaryDirty) {
+      return;
+    }
+    const boundaryChanged =
+      preset.boundary.unfiledTaskAccess !== selected.unfiledTaskAccess ||
+      preset.boundary.unfiledDocAccess !== selected.unfiledDocAccess ||
+      nextProjectAccess !== selected.projectAccess ||
+      !sameStringSet(nextScopes, selected.scopes) ||
+      (nextProjectAccess === "selected" &&
+        !sameStringSet(nextProjectIds, selected.projectIds)) ||
+      preset.boundary.contextSharing !== selected.contextSharing;
+    if (!boundaryChanged) {
+      return;
+    }
+
+    const targetId = selected.id;
+    setSavingPartnerId(targetId);
+    setActionError("");
+    try {
+      const updated = await updateCollaborator(targetId, {
+        unfiledTaskAccess: preset.boundary.unfiledTaskAccess,
+        unfiledDocAccess: preset.boundary.unfiledDocAccess,
+        projectAccess: nextProjectAccess,
+        projectIds: nextProjectIds,
+        scopes: nextScopes,
+        contextSharing: preset.boundary.contextSharing,
+      });
+      setCollaborators((prev) =>
+        prev.map((c) => (c.id === updated.id ? updated : c)),
+      );
+      void client.refreshCollaborators();
+      void listApiTokens({ limit: 100 })
+        .then((toks) => setTokens(toks))
+        .catch(() => {});
+      onNotice?.(`已切换为${preset.title}`);
+    } catch (err) {
+      if (activeSelectedIdRef.current === targetId) {
+        setEditError(
+          err instanceof Error && err.message
+            ? err.message
+            : "保存失败，请稍后重试。",
+        );
+      }
+    } finally {
+      setSavingPartnerId((prev) => (prev === targetId ? null : prev));
+    }
   }
 
   function applyCreatePreset(presetId: CollaboratorPresetId) {
@@ -881,7 +954,7 @@ export function CollaboratorsWorkspace({
     setCFormError("");
     setCName("");
     setCRole("");
-    applyCreatePreset("focused");
+    applyCreatePreset("full-collab");
     setCProjectIds([]);
     setCExpiryDays(null);
     setCAdvancedOpen(false);
@@ -1173,6 +1246,9 @@ export function CollaboratorsWorkspace({
         prev.map((c) => (c.id === updated.id ? updated : c)),
       );
       void client.refreshCollaborators();
+      void listApiTokens({ limit: 100 })
+        .then((toks) => setTokens(toks))
+        .catch(() => {});
       onNotice?.("权限已保存");
     } catch (err) {
       if (activeSelectedIdRef.current === targetId) {
@@ -2133,11 +2209,11 @@ export function CollaboratorsWorkspace({
                         key={preset.id}
                         type="button"
                         variant="ghost"
-                        disabled={selected.status === "revoked"}
+                        disabled={selected.status === "revoked" || savingEdit}
                         aria-pressed={isCurrent}
                         data-selected={isCurrent ? "true" : undefined}
                         className="collab-preset-card h-auto w-full flex-col items-start justify-start whitespace-normal text-left"
-                        onClick={() => applyEditPreset(preset.id)}
+                        onClick={() => void applyEditPreset(preset.id)}
                       >
                         <div className="collab-preset-card-top">
                           <strong>{preset.title}</strong>

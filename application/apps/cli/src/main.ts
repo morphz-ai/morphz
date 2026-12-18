@@ -671,21 +671,21 @@ export async function runCli(
           role: flagString(flags, "role"),
           projectAccess:
             (flagString(flags, "projects") as "none" | "selected" | "all" | undefined) ??
-            "none",
+            "all",
           projectIds: flagList(flags, "project-id") ?? [],
           unfiledTaskAccess:
             (flagString(flags, "unfiled-tasks") as
               | "assigned"
               | "all"
               | "none"
-              | undefined) ?? "assigned",
+              | undefined) ?? "all",
           unfiledDocAccess:
             (flagString(flags, "unfiled-docs") as
               | "linked"
               | "read"
               | "write"
               | "none"
-              | undefined) ?? "linked",
+              | undefined) ?? "write",
           scopes: flagList(flags, "scopes") as CollaboratorScope[] | undefined,
           contextSharing:
             (flagString(flags, "context") as "shared" | "isolated" | undefined) ??

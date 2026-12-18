@@ -951,6 +951,19 @@ test("CollaboratorsWorkspace isolates tasks, drafts, and conversation views per 
     workspaceSource,
     /preset\.id === "full-collab"/,
   );
+  // Creating a collaborator defaults to full-collab, and preset clicks persist immediately.
+  assert.match(
+    workspaceSource,
+    /openCreateCollaborator[\s\S]*?applyCreatePreset\("full-collab"\)/,
+  );
+  assert.match(
+    workspaceSource,
+    /async function applyEditPreset[\s\S]*?await updateCollaborator\(targetId,/,
+  );
+  assert.match(
+    workspaceSource,
+    /listApiTokens\(\{ limit: 100 \}\)/,
+  );
   // Resync reuses existing matching token instead of minting duplicate tokens.
   assert.match(workspaceSource, /reuseExistingToken:\s*true/);
   assert.match(workspaceSource, /function tokenPrefixMatches/);

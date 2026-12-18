@@ -27,13 +27,17 @@ export const ownerTokenScopeSchema = z.enum([
 ]);
 export type OwnerTokenScope = z.infer<typeof ownerTokenScopeSchema>;
 
-export const defaultCollaboratorScopes: readonly CollaboratorScope[] = [
+export const LEGACY_FOCUSED_COLLABORATOR_SCOPES: readonly CollaboratorScope[] = [
   "tasks:read",
   "tasks:comment",
   "tasks:deliver",
   "docs:read",
   "chat:send",
   "chat:read",
+];
+
+export const defaultCollaboratorScopes: readonly CollaboratorScope[] = [
+  ...collaboratorScopeSchema.options,
 ];
 
 export const defaultOwnerTokenScopes: readonly OwnerTokenScope[] = [
@@ -121,10 +125,10 @@ export const collaboratorCreateInputSchema = z
     kind: collaboratorKindSchema.default("agent"),
     role: z.string().trim().min(1).max(60).optional(),
     scopes: z.array(collaboratorScopeSchema).min(1).max(32).optional(),
-    projectAccess: collaboratorProjectAccessSchema.default("none"),
+    projectAccess: collaboratorProjectAccessSchema.default("all"),
     projectIds: z.array(z.string().trim().min(1).max(120)).max(200).default([]),
-    unfiledTaskAccess: collaboratorUnfiledTaskAccessSchema.default("assigned"),
-    unfiledDocAccess: collaboratorUnfiledDocAccessSchema.default("linked"),
+    unfiledTaskAccess: collaboratorUnfiledTaskAccessSchema.default("all"),
+    unfiledDocAccess: collaboratorUnfiledDocAccessSchema.default("write"),
     contextSharing: collaboratorContextSharingSchema.default("shared"),
     outboundDriver: collaboratorOutboundDriverSchema.nullable().optional(),
     outboundEnabled: z.boolean().optional(),

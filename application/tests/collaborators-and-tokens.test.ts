@@ -23,6 +23,10 @@ import { RuntimeBridge } from "../packages/application/src/runtime.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
 import { localAccess, morphzAgentAccess, quotedText } from "../packages/core/src/model.js";
 import {
+  LEGACY_FOCUSED_COLLABORATOR_SCOPES,
+  defaultCollaboratorScopes,
+} from "../packages/core/src/collaborators.js";
+import {
   PlatformStore,
   PlatformStorageError,
 } from "../packages/platform/src/store.js";
@@ -2500,6 +2504,348 @@ test("协作房间 @Morphz 仅在 Runtime 请求中单向注入最近外部对�
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await domains.close();
     await transport.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("默认创建协作者即为自由协作（all/write/全部9项权限）且保持管理员接口隔离", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-collab-default-full-"));
+  const transport = new WorkspaceStore(join(directory, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, transport);
+  const app = new Application(transport, {
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+  });
+  const server = createAppServer(transport, {
+    port: 0,
+    webRoot: "",
+    application: app,
+    bearerOnly: true,
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const owner = app.session(localAccess);
+    await owner.ensurePlatformSpaces();
+    const projectId = await owner.createPlatformProject({
+      commandId: randomUUID(),
+      projectId: "proj_free_collab",
+      title: "自由协作项目",
+    });
+
+    const created = await owner.createCollaborator({
+      name: "Free Partner",
+    });
+    assert.equal(created.collaborator.projectAccess, "all");
+    assert.equal(created.collaborator.unfiledTaskAccess, "all");
+    assert.equal(created.collaborator.unfiledDocAccess, "write");
+    assert.deepEqual(
+      new Set(created.collaborator.scopes),
+      new Set(defaultCollaboratorScopes),
+    );
+
+    const auth = await app.authenticateApiToken(created.plaintext);
+    assert.ok(auth);
+    assert.deepEqual(new Set(auth.scopes), new Set(defaultCollaboratorScopes));
+
+    // Collaborator can list projects over HTTP
+    const projectsRes = await fetch(`${baseUrl}/api/platform/projects`, {
+      headers: { Authorization: `Bearer ${created.plaintext}` },
+    });
+    assert.equal(projectsRes.status, 200);
+    const projectsBody = (await projectsRes.json()) as Array<{ id: string }>;
+    assert.equal(
+      projectsBody.some((p) => p.id === projectId),
+      true,
+    );
+
+    // Collaborator can create, read, and revise documents inside the project
+    const createDocRes = await fetch(`${baseUrl}/api/platform/documents`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${created.plaintext}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        commandId: randomUUID(),
+        objectId: "doc_free_partner_1",
+        projectId,
+        title: "自由协作文档",
+        markdown: "# 初始正文\n",
+      }),
+    });
+    assert.equal(createDocRes.status, 200);
+    const createdDoc = (await createDocRes.json()) as { contentId: string };
+
+    const readDocRes = await fetch(
+      `${baseUrl}/api/platform/documents/${encodeURIComponent(createdDoc.contentId)}`,
+      { headers: { Authorization: `Bearer ${created.plaintext}` } },
+    );
+    assert.equal(readDocRes.status, 200);
+    const readDocBody = (await readDocRes.json()) as {
+      headRevision: number;
+      title: string;
+    };
+
+    const reviseDocRes = await fetch(`${baseUrl}/api/platform/documents/revise`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${created.plaintext}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        commandId: randomUUID(),
+        contentId: createdDoc.contentId,
+        expectedRevision: readDocBody.headRevision,
+        title: readDocBody.title,
+        markdown: "# 修订后正文\n",
+      }),
+    });
+    assert.equal(reviseDocRes.status, 200);
+
+    // Owner-only admin endpoints remain strictly blocked (403)
+    for (const path of ["/api/platform/collaborators", "/api/platform/api-tokens"]) {
+      const deniedRes = await fetch(`${baseUrl}${path}`, {
+        headers: { Authorization: `Bearer ${created.plaintext}` },
+      });
+      assert.equal(deniedRes.status, 403, `GET ${path} should remain 403`);
+    }
+  } finally {
+    server.closeStreams();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await domains.close();
+    transport.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("升级旧版受限协作者到自由协作时自动同步已有标准令牌权限并保留显式窄权限令牌", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-collab-token-sync-"));
+  const transport = new WorkspaceStore(join(directory, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, transport);
+  const app = new Application(transport, {
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+  });
+  const server = createAppServer(transport, {
+    port: 0,
+    webRoot: "",
+    application: app,
+    bearerOnly: true,
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const owner = app.session(localAccess);
+    await owner.ensurePlatformSpaces();
+    const projectId = await owner.createPlatformProject({
+      commandId: randomUUID(),
+      projectId: "proj_upgrade_sync",
+      title: "令牌自动同步项目",
+    });
+    const projectDoc = await owner.createPlatformDocument({
+      commandId: randomUUID(),
+      objectId: "doc_upgrade_sync",
+      projectId,
+      title: "项目内部资料",
+      markdown: "# 初版\n",
+    });
+
+    // Legacy restricted collaborator + default legacy 6-scope token
+    const legacy = await owner.createCollaborator({
+      name: "Legacy Codex",
+      kind: "agent",
+      projectAccess: "none",
+      unfiledTaskAccess: "assigned",
+      unfiledDocAccess: "linked",
+      scopes: [...LEGACY_FOCUSED_COLLABORATOR_SCOPES],
+    });
+    // Explicitly narrowed sub-token
+    const narrowToken = await owner.createApiToken({
+      name: "Read-only Tasks Subtoken",
+      collaboratorId: legacy.collaborator.id,
+      scopes: ["tasks:read"],
+    });
+
+    // Before upgrade: standard token gets 403 on projects & project docs
+    const beforeProjects = await fetch(`${baseUrl}/api/platform/projects`, {
+      headers: { Authorization: `Bearer ${legacy.plaintext}` },
+    });
+    assert.equal(beforeProjects.status, 403);
+    const beforeDoc = await fetch(
+      `${baseUrl}/api/platform/documents/${encodeURIComponent(projectDoc.contentId)}`,
+      { headers: { Authorization: `Bearer ${legacy.plaintext}` } },
+    );
+    assert.equal(beforeDoc.status, 403);
+
+    // Upgrade collaborator to full-collab WITHOUT minting a new token
+    await owner.updateCollaborator(legacy.collaborator.id, {
+      projectAccess: "all",
+      unfiledTaskAccess: "all",
+      unfiledDocAccess: "write",
+      scopes: [...defaultCollaboratorScopes],
+    });
+
+    // Existing standard token immediately works for projects + project doc read/revise!
+    const afterProjects = await fetch(`${baseUrl}/api/platform/projects`, {
+      headers: { Authorization: `Bearer ${legacy.plaintext}` },
+    });
+    assert.equal(afterProjects.status, 200);
+    const projectsJson = (await afterProjects.json()) as Array<{ id: string }>;
+    assert.equal(
+      projectsJson.some((p) => p.id === projectId),
+      true,
+    );
+
+    const afterDoc = await fetch(
+      `${baseUrl}/api/platform/documents/${encodeURIComponent(projectDoc.contentId)}`,
+      { headers: { Authorization: `Bearer ${legacy.plaintext}` } },
+    );
+    assert.equal(afterDoc.status, 200);
+    const docMeta = (await afterDoc.json()) as {
+      headRevision: number;
+      title: string;
+    };
+
+    const reviseDoc = await fetch(`${baseUrl}/api/platform/documents/revise`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${legacy.plaintext}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        commandId: randomUUID(),
+        contentId: projectDoc.contentId,
+        expectedRevision: docMeta.headRevision,
+        title: docMeta.title,
+        markdown: "# 升级后直接可修订\n",
+      }),
+    });
+    assert.equal(reviseDoc.status, 200);
+
+    // Explicitly narrowed sub-token must remain strictly ["tasks:read"] and still 403 on projects
+    const narrowAuth = await app.authenticateApiToken(narrowToken.plaintext);
+    assert.ok(narrowAuth);
+    assert.deepEqual(narrowAuth.scopes, ["tasks:read"]);
+    const narrowProjects = await fetch(`${baseUrl}/api/platform/projects`, {
+      headers: { Authorization: `Bearer ${narrowToken.plaintext}` },
+    });
+    assert.equal(narrowProjects.status, 403);
+  } finally {
+    server.closeStreams();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await domains.close();
+    transport.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("旧版升级后遗留的6权限令牌在首次鉴权时自动自愈补齐，而窄权限子令牌保持不变", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-collab-token-selfheal-"));
+  const transport = new WorkspaceStore(join(directory, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, transport);
+  const app = new Application(transport, {
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+  });
+  const server = createAppServer(transport, {
+    port: 0,
+    webRoot: "",
+    application: app,
+    bearerOnly: true,
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const owner = app.session(localAccess);
+    await owner.ensurePlatformSpaces();
+    const projectId = await owner.createPlatformProject({
+      commandId: randomUUID(),
+      projectId: "proj_self_heal",
+      title: "自愈验证项目",
+    });
+
+    // Collaborator is already full-collab (9 scopes), simulating save done on an older app build
+    const fullPartner = await owner.createCollaborator({
+      name: "Stranded Codex",
+      kind: "agent",
+    });
+    const narrowSubtoken = await owner.createApiToken({
+      name: "Narrow Tasks Only",
+      collaboratorId: fullPartner.collaborator.id,
+      scopes: ["tasks:read"],
+    });
+
+    // Force the collaborator's standard token back to the stranded 6 legacy scopes in SQLite
+    const db = new DatabaseSync(join(directory, "platform.sqlite"));
+    try {
+      db.prepare(
+        "UPDATE api_tokens SET scopes_json=? WHERE token_id=?",
+      ).run(JSON.stringify(LEGACY_FOCUSED_COLLABORATOR_SCOPES), fullPartner.token.id);
+    } finally {
+      db.close();
+    }
+
+    // First HTTP/auth call self-heals the stranded token to all 9 collaborator scopes
+    const projectsRes = await fetch(`${baseUrl}/api/platform/projects`, {
+      headers: { Authorization: `Bearer ${fullPartner.plaintext}` },
+    });
+    assert.equal(projectsRes.status, 200);
+    const projectsJson = (await projectsRes.json()) as Array<{ id: string }>;
+    assert.equal(
+      projectsJson.some((p) => p.id === projectId),
+      true,
+    );
+
+    const checkDb = new DatabaseSync(join(directory, "platform.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      const healedRow = checkDb
+        .prepare("SELECT scopes_json FROM api_tokens WHERE token_id=?")
+        .get(fullPartner.token.id) as { scopes_json: string };
+      assert.deepEqual(
+        new Set(JSON.parse(healedRow.scopes_json) as string[]),
+        new Set(defaultCollaboratorScopes),
+      );
+      const narrowRow = checkDb
+        .prepare("SELECT scopes_json FROM api_tokens WHERE token_id=?")
+        .get(narrowSubtoken.token.id) as { scopes_json: string };
+      assert.deepEqual(JSON.parse(narrowRow.scopes_json), ["tasks:read"]);
+    } finally {
+      checkDb.close();
+    }
+
+    const narrowRes = await fetch(`${baseUrl}/api/platform/projects`, {
+      headers: { Authorization: `Bearer ${narrowSubtoken.plaintext}` },
+    });
+    assert.equal(narrowRes.status, 403);
+  } finally {
+    server.closeStreams();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await domains.close();
+    transport.close();
     rmSync(directory, { recursive: true, force: true });
   }
 });

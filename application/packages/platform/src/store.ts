@@ -74,6 +74,7 @@ import {
   collaboratorUpdateInputSchema,
   defaultCollaboratorScopes,
   defaultOwnerTokenScopes,
+  LEGACY_FOCUSED_COLLABORATOR_SCOPES,
   ownerTokenScopeSchema,
   type CollaboratorContextSharing,
   type CollaboratorInvocationPermissionMode,
@@ -24914,6 +24915,45 @@ export class PlatformStore {
           "UPDATE api_tokens SET revoked_at=? WHERE tenant_id=? AND collaborator_id=? AND revoked_at IS NULL",
           [now, actor.tenantId, collaboratorId],
         );
+      } else {
+        const activeTokens = await q.all<{
+          token_id: string;
+          scopes_json: string;
+        }>(
+          "SELECT token_id,scopes_json FROM api_tokens WHERE tenant_id=? AND collaborator_id=? AND revoked_at IS NULL",
+          [actor.tenantId, collaboratorId],
+        );
+        const currentScopeSet = new Set(current.scopes);
+        const nextScopeSet = new Set(nextScopes);
+        const legacyScopeSet = new Set(LEGACY_FOCUSED_COLLABORATOR_SCOPES);
+        for (const tok of activeTokens) {
+          const parsedTokScopes = z
+            .array(collaboratorScopeSchema)
+            .safeParse(JSON.parse(tok.scopes_json));
+          if (!parsedTokScopes.success) continue;
+          const tokenScopes = [...new Set(parsedTokScopes.data)];
+          const tokenScopeSet = new Set(tokenScopes);
+          const matchesPrevious =
+            tokenScopeSet.size === currentScopeSet.size &&
+            current.scopes.every((s) => tokenScopeSet.has(s));
+          const matchesLegacyDefault =
+            tokenScopeSet.size === legacyScopeSet.size &&
+            LEGACY_FOCUSED_COLLABORATOR_SCOPES.every((s) => tokenScopeSet.has(s)) &&
+            LEGACY_FOCUSED_COLLABORATOR_SCOPES.every((s) => nextScopeSet.has(s));
+          const syncedScopes =
+            matchesPrevious || matchesLegacyDefault
+              ? nextScopes
+              : tokenScopes.filter((s) => nextScopeSet.has(s));
+          const unchanged =
+            syncedScopes.length === tokenScopes.length &&
+            syncedScopes.every((s, idx) => s === tokenScopes[idx]);
+          if (!unchanged) {
+            await q.change(
+              "UPDATE api_tokens SET scopes_json=? WHERE tenant_id=? AND token_id=?",
+              [JSON.stringify(syncedScopes), actor.tenantId, tok.token_id],
+            );
+          }
+        }
       }
       await this.advanceNavigation(
         q,
@@ -25163,7 +25203,25 @@ export class PlatformStore {
         const parsedCollab = this.parseCollaboratorRow(collabRaw);
         if (parsedCollab.status !== "active" || parsedCollab.revoked_at !== null)
           return null;
-        const tokenScopeSet = new Set(rawScopes.data);
+        let effectiveTokenScopes: OwnerTokenScope[] = rawScopes.data;
+        const isLegacyFocusedToken =
+          rawScopes.data.length === LEGACY_FOCUSED_COLLABORATOR_SCOPES.length &&
+          LEGACY_FOCUSED_COLLABORATOR_SCOPES.every((s) =>
+            rawScopes.data.includes(s),
+          );
+        const collabIsStrictSuperset =
+          parsedCollab.scopes.length > LEGACY_FOCUSED_COLLABORATOR_SCOPES.length &&
+          LEGACY_FOCUSED_COLLABORATOR_SCOPES.every((s) =>
+            parsedCollab.scopes.includes(s),
+          );
+        if (isLegacyFocusedToken && collabIsStrictSuperset) {
+          effectiveTokenScopes = parsedCollab.scopes;
+          await q.change(
+            "UPDATE api_tokens SET scopes_json=? WHERE tenant_id=? AND token_id=?",
+            [JSON.stringify(parsedCollab.scopes), tenantId, tokenRow.token_id],
+          );
+        }
+        const tokenScopeSet = new Set(effectiveTokenScopes);
         const narrowedScopes = parsedCollab.scopes.filter((s) =>
           tokenScopeSet.has(s),
         );

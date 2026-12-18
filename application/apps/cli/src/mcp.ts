@@ -403,14 +403,38 @@ export interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-export function createMcpHandler(client: MorphzApiClient) {
+export function createMcpHandler(
+  client: MorphzApiClient,
+  options?: { notify?: (method: string) => void },
+) {
+  let lastScopeSignature: string | null = null;
+
+  function observeWhoami(who: WhoamiView | null, notifyOnChange: boolean) {
+    const sig = who ? [...who.scopes].sort().join(",") : null;
+    if (
+      notifyOnChange &&
+      sig !== null &&
+      lastScopeSignature !== null &&
+      sig !== lastScopeSignature
+    ) {
+      options?.notify?.("notifications/tools/list_changed");
+      options?.notify?.("notifications/resources/list_changed");
+    }
+    if (sig !== null) {
+      lastScopeSignature = sig;
+    }
+  }
+
   async function callTool(name: string, rawArgs: unknown): Promise<unknown> {
     const args = asObj(rawArgs);
     switch (name) {
       case "morphz_resource_read":
         return readResource(client, str(args.uri, "uri"));
-      case "morphz_whoami":
-        return client.whoami();
+      case "morphz_whoami": {
+        const who = await client.whoami();
+        observeWhoami(who, true);
+        return who;
+      }
       case "morphz_tasks_list":
         return client.listTasks({
           projectId: optStr(args.projectId),
@@ -579,7 +603,7 @@ export function createMcpHandler(client: MorphzApiClient) {
               | "none"
               | "selected"
               | "all"
-              | undefined) ?? "none",
+              | undefined) ?? "all",
           projectIds: Array.isArray(args.projectIds)
             ? args.projectIds.filter((x): x is string => typeof x === "string")
             : [],
@@ -588,14 +612,14 @@ export function createMcpHandler(client: MorphzApiClient) {
               | "assigned"
               | "all"
               | "none"
-              | undefined) ?? "assigned",
+              | undefined) ?? "all",
           unfiledDocAccess:
             (optStr(args.unfiledDocAccess) as
               | "linked"
               | "read"
               | "write"
               | "none"
-              | undefined) ?? "linked",
+              | undefined) ?? "write",
           scopes: Array.isArray(args.scopes)
             ? (args.scopes.filter(
                 (x): x is string => typeof x === "string",
@@ -637,7 +661,7 @@ export function createMcpHandler(client: MorphzApiClient) {
         id,
         result: {
           protocolVersion,
-          capabilities: { tools: {}, resources: {} },
+          capabilities: { tools: { listChanged: true }, resources: { listChanged: true } },
           serverInfo: { name: "morphz-mcp", version: "0.1.0" },
         },
       };
@@ -652,7 +676,10 @@ export function createMcpHandler(client: MorphzApiClient) {
     if (method === "resources/list")
       return { jsonrpc: "2.0", id, result: { resources: [] } };
     if (method === "resources/templates/list") {
-      const who = await client.whoamiCached().catch(() => null);
+      const who = await client
+        .whoami()
+        .catch(() => client.whoamiCached().catch(() => null));
+      observeWhoami(who, false);
       const scopes = new Set<string>(who?.scopes);
       const resourceTemplatesForCaller = resourceTemplates
         .filter(({ scope }) => scopes.has(scope))
@@ -678,10 +705,15 @@ export function createMcpHandler(client: MorphzApiClient) {
     if (method === "tools/list") {
       let whoami: WhoamiView | null = null;
       try {
-        whoami = await client.whoamiCached();
+        whoami = await client.whoami();
       } catch {
-        whoami = null;
+        try {
+          whoami = await client.whoamiCached();
+        } catch {
+          whoami = null;
+        }
       }
+      observeWhoami(whoami, false);
       const tools = visibleToolsFor(whoami).map((tool) => ({
         name: tool.name,
         description: tool.description,
@@ -754,7 +786,11 @@ export async function runMcpServer(
   const input = io?.input ?? process.stdin;
   const output = io?.output ?? process.stdout;
   const stderr = io?.stderr ?? process.stderr;
-  const handle = createMcpHandler(client);
+  const handle = createMcpHandler(client, {
+    notify: (method) => {
+      output.write(`${JSON.stringify({ jsonrpc: "2.0", method })}\n`);
+    },
+  });
 
   const rl = createInterface({ input, crlfDelay: Infinity });
   for await (const line of rl) {

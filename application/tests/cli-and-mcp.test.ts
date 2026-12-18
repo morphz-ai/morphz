@@ -8,7 +8,10 @@ import test from "node:test";
 import { Application } from "../packages/application/src/application.js";
 import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
-import { defaultCollaboratorScopes } from "../packages/core/src/collaborators.js";
+import {
+  LEGACY_FOCUSED_COLLABORATOR_SCOPES,
+  defaultCollaboratorScopes,
+} from "../packages/core/src/collaborators.js";
 import { localAccess } from "../packages/core/src/model.js";
 import { createAppServer } from "../apps/service/src/http.js";
 import {
@@ -215,7 +218,8 @@ test("Morphz CLI 与 stdio MCP Server 全链路协同：自动发现、文档读
       name: "CLI Dev Agent",
       kind: "agent",
       role: "developer",
-      scopes: [...defaultCollaboratorScopes, "docs:write"],
+      projectAccess: "none",
+      scopes: [...LEGACY_FOCUSED_COLLABORATOR_SCOPES, "docs:write"],
       unfiledTaskAccess: "assigned",
       unfiledDocAccess: "write",
     });
@@ -613,7 +617,7 @@ test("Morphz CLI 与 stdio MCP Server 全链路协同：自动发现、文档读
     // The default external collaborator sees only linked documents. Copying
     // an address is not a share operation, even if they saw the original earlier.
     await owner.updateCollaborator(collab.collaborator.id, {
-      scopes: [...defaultCollaboratorScopes],
+      scopes: [...LEGACY_FOCUSED_COLLABORATOR_SCOPES],
       unfiledDocAccess: "linked",
     });
     assert.ok((await read(uri))?.error);
@@ -854,6 +858,151 @@ test("MorphzApiClient 与 MCP 在桌面端重启换端口及延迟启动时自�
       serverB.closeStreams();
       await new Promise<void>((resolve) => serverB!.close(() => resolve()));
     }
+    await domains.close();
+    transport.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("MCP 长驻会话在协作者权限升级后动态刷新 tools/list 与资源模板", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-mcp-live-upgrade-"));
+  const transport = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(dir, transport);
+  const app = new Application(transport, {
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+  });
+  const server = createAppServer(transport, {
+    port: 0,
+    webRoot: "",
+    application: app,
+    bearerOnly: true,
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const owner = app.session(localAccess);
+    await owner.ensurePlatformSpaces();
+    const projectId = await owner.createPlatformProject({
+      commandId: randomUUID(),
+      projectId: "proj_live_upgrade",
+      title: "动态升级测试项目",
+    });
+    const createdDoc = await owner.createPlatformDocument({
+      commandId: randomUUID(),
+      objectId: "doc_live_upgrade",
+      projectId,
+      title: "项目文档",
+      markdown: "# 内容\n",
+    });
+
+    const restricted = await owner.createCollaborator({
+      name: "Legacy Partner",
+      kind: "agent",
+      projectAccess: "none",
+      unfiledTaskAccess: "assigned",
+      unfiledDocAccess: "linked",
+      scopes: [...LEGACY_FOCUSED_COLLABORATOR_SCOPES],
+    });
+
+    const client = new MorphzApiClient({
+      url: baseUrl,
+      token: restricted.plaintext,
+    });
+    const notifications: string[] = [];
+    const rpc = createMcpHandler(client, {
+      notify: (method) => notifications.push(method),
+    });
+
+    const beforeToolsResp = await rpc({ id: 1, method: "tools/list" });
+    const beforeResult = beforeToolsResp?.result as
+      | { tools?: Array<{ name: string }> }
+      | undefined;
+    const beforeTools = (beforeResult?.tools ?? []).map((t) => t.name);
+    assert.equal(beforeTools.includes("morphz_projects_list"), false);
+    assert.equal(beforeTools.includes("morphz_doc_create"), false);
+    assert.equal(beforeTools.includes("morphz_doc_revise"), false);
+
+    const beforeTemplatesResp = await rpc({
+      id: 2,
+      method: "resources/templates/list",
+    });
+    assert.doesNotMatch(
+      JSON.stringify(beforeTemplatesResp),
+      /morphz:\/\/project\//,
+    );
+
+    // Upgrade collaborator to full-collab WITHOUT minting a new token or recreating MCP handler
+    await owner.updateCollaborator(restricted.collaborator.id, {
+      projectAccess: "all",
+      unfiledTaskAccess: "all",
+      unfiledDocAccess: "write",
+      scopes: [...defaultCollaboratorScopes],
+    });
+
+    // Triggering morphz_whoami detects changed scopes and emits list_changed notifications
+    await rpc({
+      id: 201,
+      method: "tools/call",
+      params: { name: "morphz_whoami", arguments: {} },
+    });
+    assert.ok(notifications.includes("notifications/tools/list_changed"));
+    assert.ok(notifications.includes("notifications/resources/list_changed"));
+
+    const afterToolsResp = await rpc({ id: 3, method: "tools/list" });
+    const afterResult = afterToolsResp?.result as
+      | { tools?: Array<{ name: string }> }
+      | undefined;
+    const afterTools = (afterResult?.tools ?? []).map((t) => t.name);
+    assert.ok(afterTools.includes("morphz_projects_list"));
+    assert.ok(afterTools.includes("morphz_doc_create"));
+    assert.ok(afterTools.includes("morphz_doc_revise"));
+
+    const afterTemplatesResp = await rpc({
+      id: 4,
+      method: "resources/templates/list",
+    });
+    assert.match(JSON.stringify(afterTemplatesResp), /morphz:\/\/project\//);
+
+    const projectsResp = await rpc({
+      id: 5,
+      method: "tools/call",
+      params: { name: "morphz_projects_list", arguments: {} },
+    });
+    const projectsResult = projectsResp?.result as
+      | { content?: Array<{ text: string }>; isError?: boolean }
+      | undefined;
+    assert.equal(projectsResult?.isError, undefined);
+    const listedProjects = JSON.parse(
+      (projectsResult?.content ?? [])[0]!.text,
+    ) as Array<{ id: string }>;
+    assert.equal(
+      listedProjects.some((p) => p.id === projectId),
+      true,
+    );
+
+    const docReadResp = await rpc({
+      id: 6,
+      method: "tools/call",
+      params: {
+        name: "morphz_doc_read",
+        arguments: { contentId: createdDoc.contentId },
+      },
+    });
+    assert.equal(
+      (docReadResp?.result as { isError?: boolean } | undefined)?.isError,
+      undefined,
+    );
+  } finally {
+    server.closeStreams();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     await domains.close();
     transport.close();
     rmSync(dir, { recursive: true, force: true });
