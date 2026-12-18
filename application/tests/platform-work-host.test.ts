@@ -197,7 +197,7 @@ test("正式浏览器可登记只存在于 Platform 的项目，且每次交换�
         { key, data: state },
         options,
       ),
-      { registered: true },
+      { registered: true, scopedActions: true },
     );
     assert.deepEqual(
       await host.connection.call(

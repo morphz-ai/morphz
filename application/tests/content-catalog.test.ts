@@ -209,7 +209,10 @@ test("内容整理同一对象：CAS、幂等、可撤销归属，正文/旧版�
         { query: "外部不索引" },
       ),
     );
-    assert.equal(importedSearch.total, 0);
+    // Library search includes imported bodies and points to the same original.
+    assert.equal(importedSearch.total, 1);
+    assert.equal(importedSearch.hits[0]?.artifactId, imported.contentId);
+    assert.equal(importedSearch.hits[0]?.projectId, f.projectId);
     assert.equal(
       contentOrigin(
         { createdBy: original.author },
@@ -292,7 +295,7 @@ test("整理不越过成员与对象关联边界，失败不改写；目录不�
       title: "被引用文档",
       markdown: "关联",
     });
-    await f.withHuman((actor) =>
+    const relationId = await f.withHuman((actor) =>
       f.domains.work.service.linkWork(actor, {
         commandId: randomUUID(),
         fromId: id,
@@ -303,22 +306,34 @@ test("整理不越过成员与对象关联边界，失败不改写；目录不�
     const { deskId } = await f.withHuman((actor) =>
       f.domains.work.service.ensurePersonalSpaces(actor),
     );
-    await assert.rejects(
-      f.withHuman((actor) =>
-        f.domains.work.service.moveContent(actor, {
-          ...move,
-          commandId: randomUUID(),
-          targetProjectId: deskId,
-        }),
-      ),
-      /关联/,
-    );
+
     await f.call({
       action: "organize-content",
       content: { kind: "artifact", id },
       revision: 1,
       metadata: { title: "有关联仍可重命名" },
     });
+    // A references edge survives a move between spaces with the same readers.
+    // The different-audience move above must still fail.
+    await f.withHuman((actor) =>
+      f.domains.work.service.moveContent(actor, {
+        ...move,
+        expectedRevision: 2,
+        commandId: randomUUID(),
+        targetProjectId: deskId,
+      }),
+    );
+    const moved = await f.withHuman((actor) =>
+      f.domains.content.platform.content(actor, id),
+    );
+    assert.equal(moved.project_id, deskId);
+    assert.equal(moved.title, "有关联仍可重命名");
+    for (const objectId of [id, related]) {
+      const links = await f.withHuman((actor) =>
+        f.domains.work.service.listWorkRelations(actor, { objectId }),
+      );
+      assert.ok(links.some((row) => row.id === relationId));
+    }
     // Pure render projection: a references edge never becomes a produces task.
     const view = viewModelFixture();
     const a = view.seedArtifact({
