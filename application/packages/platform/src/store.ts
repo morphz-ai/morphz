@@ -8,6 +8,7 @@ import { z } from "zod";
 import {
   channelAccountStatusSchema,
   channelDeliveryStateSchema,
+  unsafeChannelReplay,
   channelKindSchema,
   channelOutboundModeSchema,
   type ChannelAccountStatus,
@@ -23603,7 +23604,7 @@ export class PlatformStore {
     requireBoundedText(request.peerId, "对端标识");
     const now = request.now ?? new Date().toISOString();
     requireIsoTimestamp(now, "时间戳");
-    const deliveryId = `deliv_${randomUUID().replace(/-/g, "")}`;
+    const deliveryId = `deliv_v2_${randomUUID().replace(/-/g, "")}`;
 
     return this.transaction(async (q) => {
       const inserted = await q.change(
@@ -23645,6 +23646,26 @@ export class PlatformStore {
     });
   }
 
+  /** Persist the point of no safe replay before crossing into the gateway.
+   * A fresh v2 pending row hasn't been dispatched. An old pending row has
+   * no such guarantee. Only a CAS winner can hand this attempt to the wire. */
+  async claimChannelDispatchInternal(
+    tenantId: string,
+    deliveryId: string,
+    accountId: string,
+    attempt: number,
+  ): Promise<boolean> {
+    requireId(tenantId, "租户标识");
+    requireBoundedText(deliveryId, "投递标识", 128);
+    requireId(accountId, "通道标识");
+    return this.transaction(async (q) =>
+      (await q.change(
+        "UPDATE channel_deliveries SET state='streaming',updated_at=? WHERE tenant_id=? AND delivery_id=? AND account_id=? AND direction='outbound' AND state='pending' AND attempt_count=?",
+        [new Date().toISOString(), tenantId, deliveryId, accountId, attempt],
+      )) === 1,
+    );
+  }
+
   /** Claim one failed delivery before dispatch so the timer and a manual retry
    * cannot both send it. A replayed Human command never starts another attempt. */
   async claimChannelRetryInternal(
@@ -23656,6 +23677,8 @@ export class PlatformStore {
     if (manual && (actor?.kind !== "human" || actor.tenantId !== tenantId))
       throw new PlatformStorageError("forbidden", "无权操作这个消息通道。");
     const { accountId, deliveryId, peerId, attemptCount } = delivery;
+    if (unsafeChannelReplay(delivery) ||
+        (delivery.state !== "failed" && delivery.state !== "quarantined")) return false;
     const op = "retry-channel-delivery";
     const hash = fingerprint({
       actor: actor?.principalId ?? null,
@@ -23693,8 +23716,8 @@ export class PlatformStore {
         return false;
       const now = new Date().toISOString();
       const changed = await q.change(
-        `UPDATE channel_deliveries SET state='pending',error_class=NULL,updated_at=? WHERE tenant_id=? AND account_id=? AND delivery_id=? AND direction='outbound' AND peer_id=? AND attempt_count=? AND state ${manual ? "IN ('failed','quarantined')" : "='failed'"}`,
-        [now, tenantId, accountId, deliveryId, peerId, attemptCount],
+        `UPDATE channel_deliveries SET state='pending',error_class=NULL,updated_at=?,attempt_count=attempt_count+CASE WHEN state='quarantined' THEN 1 ELSE 0 END WHERE tenant_id=? AND account_id=? AND delivery_id=? AND direction='outbound' AND peer_id=? AND attempt_count=? AND updated_at=? AND state=${manual ? "?" : "'failed'"}`,
+        [now, tenantId, accountId, deliveryId, peerId, attemptCount, delivery.updatedAt, ...(manual ? [delivery.state] : [])],
       );
       if (changed !== 1) return false;
       if (manual && actor)
@@ -23721,6 +23744,7 @@ export class PlatformStore {
       state: ChannelDeliveryState;
       gateway?: { channel: ChannelKind; externalAccountId: string };
       onlyUnsettled?: boolean;
+      expectedAttempt?: number;
       errorClass?: string | null;
       incrementAttempt?: boolean;
       now?: string;
@@ -23771,13 +23795,14 @@ export class PlatformStore {
       // must not override a confirmed outcome or trigger another send.
       const detailAfterTimeout =
         !update.onlyUnsettled &&
-        update.gateway?.channel === "wechat" &&
+        !!update.gateway &&
         current?.state === "quarantined" &&
-        current.error_class?.startsWith("wechat-outcome-unknown:") &&
+        /^(wechat|channel)-outcome-unknown:/.test(current.error_class ?? "") &&
         update.state === "quarantined" &&
-        !!cleanError && !cleanError.startsWith("wechat-outcome-unknown:");
+        !!cleanError && !/^(wechat|channel)-outcome-unknown:/.test(cleanError);
       if (
         !current ||
+        (update.expectedAttempt !== undefined && Number(current.attempt_count) !== update.expectedAttempt) ||
         (update.onlyUnsettled && current.state !== "pending" && current.state !== "streaming") ||
         current.state === "delivered" ||
         update.state === "pending" ||

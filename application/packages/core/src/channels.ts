@@ -299,21 +299,33 @@ export const channelDeliveryViewSchema = z
 export type ChannelDeliveryView = z.infer<typeof channelDeliveryViewSchema>;
 
 /** A whole-message replay could duplicate an accepted message or a prefix. */
-export function wechatDeliveryUncertainty(
+export function unsafeChannelReplay(delivery: Pick<ChannelDeliveryView, "state" | "errorClass">) {
+  if (delivery.state !== "quarantined" && delivery.state !== "failed") return false;
+  const reason = delivery.errorClass ?? "";
+  return reason.startsWith("send-outcome-uncertain") ||
+    reason.startsWith("wechat-outcome-unknown") ||
+    reason.startsWith("channel-outcome-unknown") ||
+    Number(/:part=(\d+)\/\d+$/.exec(reason)?.[1] ?? 0) > 1;
+}
+
+export function channelDeliveryUncertainty(
   delivery: Pick<ChannelDeliveryView, "state" | "errorClass">,
+  channel: ChannelKind,
 ): string | null {
-  if (delivery.state !== "quarantined") return null;
+  if (!unsafeChannelReplay(delivery)) return null;
+  const label = STATIC_CHANNEL_CATALOG.find((c) => c.name === channel)?.display_name ?? "通道";
   const reason = delivery.errorClass ?? "";
   const part = /:part=(\d+)\/(\d+)$/.exec(reason);
   const uncertain =
     reason.startsWith("send-outcome-uncertain") ||
-    reason.startsWith("wechat-outcome-unknown");
+    reason.startsWith("wechat-outcome-unknown") ||
+    reason.startsWith("channel-outcome-unknown");
   if (part && Number(part[1]) > 1) {
     const confirmed = Number(part[1]) - 1;
-    return `微信已确认前 ${confirmed} 段，第 ${part[1]} 段${uncertain ? "发送结果未知" : "未能发送"}。未重复发送全文。`;
+    return `${label}已确认前 ${confirmed} 段，第 ${part[1]} 段${uncertain ? "发送结果未知" : "未能发送"}。未重复发送全文。`;
   }
   return uncertain
-    ? "微信发送结果未知。请先核对微信中的消息，避免重复发送。"
+    ? `${label}发送结果未知。请先核对${label}中的消息，避免重复发送。`
     : null;
 }
 

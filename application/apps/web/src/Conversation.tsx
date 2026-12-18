@@ -63,7 +63,7 @@ import {
 } from "./conversation-read.js";
 import type { LiveMessage } from "../../../packages/core/src/live-conversation.js";
 import {
-  wechatDeliveryUncertainty,
+  channelDeliveryUncertainty,
   type ChannelDeliveryView,
   type ChannelKind,
 } from "../../../packages/core/src/channels.js";
@@ -1918,8 +1918,8 @@ export function Conversation({
                               </span>
                             );
                           }
-                          const uncertainty = activeChannelKind === "wechat"
-                            ? wechatDeliveryUncertainty(matched)
+                          const uncertainty = activeChannelKind
+                            ? channelDeliveryUncertainty(matched, activeChannelKind)
                             : null;
                           const retrying = Boolean(
                             retryingDeliveryIds?.has(matched.deliveryId),

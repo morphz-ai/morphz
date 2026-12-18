@@ -116,9 +116,11 @@ export type GatewaySseEvent =
       external_account_id: string;
       status: "delivered" | "quarantined" | "retryable_failed";
       reason_class?: string;
+      attempt?: number;
     };
 
 export type GatewayOutboundRequest = {
+  attempt?: number;
   delivery_id: string;
   channel: ChannelKind;
   external_account_id: string;

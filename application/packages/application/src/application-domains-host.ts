@@ -305,7 +305,7 @@ export async function openApplicationDomainsHost(
       binaryPath?: string;
       resourcesPath?: string;
       externalEndpoint?: ChannelGatewayEndpoint;
-      wechatReceiptTimeoutMs?: number;
+      receiptTimeoutMs?: number;
       readOwnerApproval?: (centerId: string, principalId: string) => Promise<unknown>;
     };
   } = {},
@@ -2103,7 +2103,7 @@ export async function openApplicationDomainsHost(
           messageAttachments: contentMessageAttachments,
           runtime,
           supervisor: channelSupervisor,
-          wechatReceiptTimeoutMs: options.channels?.wechatReceiptTimeoutMs,
+          receiptTimeoutMs: options.channels?.receiptTimeoutMs,
           ownerApproval: !identity && readOwnerApproval
             ? async (principalId) => {
                 const settings = sharedComposerPreferencesSchema.safeParse(

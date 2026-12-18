@@ -241,6 +241,7 @@ class MockMorphlinkGateway {
             this.pushEvent("delivery_receipt", {
               type: "delivery_receipt",
               delivery_id: body.delivery_id,
+              attempt: body.attempt,
               channel: body.channel,
               external_account_id: body.external_account_id,
               status: "delivered",
@@ -1770,7 +1771,7 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
     const results = await Promise.all([retry(), retry()]);
     const retried = channelDeliveryViewSchema.parse(results[0]);
     assert.equal(gateway.outbounds.length, outCountBeforeQuarantine + 1);
-    assert.ok(["pending", "delivered"].includes(retried.state));
+    assert.ok(["streaming", "delivered"].includes(retried.state));
     await waitFor(() =>
       receivedSseEvents.some(
         (e) =>
@@ -1970,6 +1971,18 @@ test("Host 启动恢复：pending 出站交付在重启后重放且不重复投�
       },
     );
 
+    const sentSeq = runtimeMock.emitFinalReply(runtimeSessionId, "sent", "网关已接手但回执丢失");
+    const handedOff = await domains1.content.platform.beginOutboundChannelDelivery(
+      store.identity(), {
+        accountId: acc.accountId, runtimeSessionId, runtimeInputId: null,
+        runtimeEventSeq: sentSeq, origin: "im", peerId: "ou_rec_owner",
+        deliveryMode: "final_reply", replyToMessageId: null,
+      },
+    );
+    assert.equal(await domains1.content.platform.claimChannelDispatchInternal(
+      store.identity(), handedOff.deliveryId, acc.accountId, 0,
+    ),true);
+
     const privateSeq = runtimeMock.emitFinalReply(runtimeSessionId, "root3", "private");
     // A sequence number only identifies an event within its recorded Session.
     await domains1.content.platform.beginOutboundChannelDelivery(store.identity(), {
@@ -2070,6 +2083,9 @@ test("Host 启动恢复：pending 出站交付在重启后重放且不重复投�
       await binding2.channels.start();
 
       assert.equal(settledDuringRead, true);
+      assert.equal((await domains2.content.platform.findChannelDeliveryInternal(
+        store2.identity(),handedOff.deliveryId,
+      ))?.errorClass,"channel-outcome-unknown:restart");
       assert.deepEqual(
         gateway.outbounds.map((o) => [o.delivery_id, o.text]),
         [[pendingRec.deliveryId, "待恢复消息2"]],
@@ -2099,7 +2115,9 @@ test("Host 启动恢复：pending 出站交付在重启后重放且不重复投�
   }
 });
 
-test("微信：受理、回执丢失、断线重连、迟到确认、重启与部分发送都不重复投递", async () => {
+for (const channel of ["wechat", "feishu"] as const) {
+  const failurePrefix = channel === "wechat" ? "wechat" : "channel";
+  test(`${channel}：受理、回执丢失、断线重连、迟到确认、重启与部分发送都不重复投递`, async () => {
   const dir = mkdtempSync(join(tmpdir(), "morphz-wx-receipt-"));
   const gateway = new MockMorphlinkGateway();
   const remote = new MockMorphzRuntime({ advertiseChannelV17: true });
@@ -2123,7 +2141,7 @@ test("微信：受理、回执丢失、断线重连、迟到确认、重启与�
     );
     const domains = await openApplicationDomainsHost(dir, store, undefined, {
       channels: {
-        wechatReceiptTimeoutMs: 300,
+        receiptTimeoutMs: 300,
         externalEndpoint: {
           transport: "tcp",
           url: gateway.url,
@@ -2160,14 +2178,14 @@ test("微信：受理、回执丢失、断线重连、迟到确认、重启与�
   let host = await open();
   try {
     const login = await host.session.startChannelLogin({
-      channel: "wechat",
+      channel,
       mode: "qr",
     });
     gateway.confirmLogin(login.loginId, {
       external_account_id: "fixture_wx",
       display_name: "微信模拟",
       owner_peer_id: "fixture_owner",
-      credential_file: "wechat/fixture_wx.json",
+      credential_file: `${channel}/fixture_wx.json`,
     });
     await waitFor(
       async () =>
@@ -2184,7 +2202,7 @@ test("微信：受理、回执丢失、断线重连、迟到确认、重启与�
     const receipt = (id: string, reason?: string, external = "fixture_wx") =>
       gateway.pushEvent("delivery_receipt", {
         type: "delivery_receipt",
-        channel: "wechat",
+        channel,
         external_account_id: external,
         delivery_id: id,
         status: reason ? "quarantined" : "delivered",
@@ -2199,7 +2217,7 @@ test("微信：受理、回执丢失、断线重连、迟到确认、重启与�
       const replyId = `turn-${index}`;
       gateway.pushEvent("inbound_message", {
         type: "inbound_message",
-        channel: "wechat",
+        channel,
         external_account_id: "fixture_wx",
         external_message_id: `input-${index}`,
         chat_kind: "dm",
@@ -2227,11 +2245,15 @@ test("微信：受理、回执丢失、断线重连、迟到确认、重启与�
     };
     gateway.autoEmitDeliveryReceipt = false;
     const first = await send("长".repeat(1592) + "!");
-    assert.equal((await find(first))?.state, "pending");
+    assert.equal((await find(first))?.state, channel === "wechat" ? "pending" : "streaming");
     receipt(first, undefined, "wrong-account");
+    gateway.pushEvent("delivery_receipt", {
+      type: "delivery_receipt", channel, external_account_id: "fixture_wx",
+      delivery_id: first, attempt: 1, status: "delivered",
+    });
     await waitFor(
       async () =>
-        (await find(first))?.errorClass === "wechat-outcome-unknown:timeout",
+        (await find(first))?.errorClass === `${failurePrefix}-outcome-unknown:timeout`,
     );
     await assert.rejects(
       host.session.retryChannelDelivery({
@@ -2247,7 +2269,7 @@ test("微信：受理、回执丢失、断线重连、迟到确认、重启与�
     const partial = await send("分段".repeat(800));
     await waitFor(
       async () =>
-        (await find(partial))?.errorClass === "wechat-outcome-unknown:timeout",
+        (await find(partial))?.errorClass === `${failurePrefix}-outcome-unknown:timeout`,
     );
     receipt(partial, "send-rejected:ilink=-2:part=2/2");
     await waitFor(
@@ -2266,7 +2288,7 @@ test("微信：受理、回执丢失、断线重连、迟到确认、重启与�
       const id = await send(`合成回执 ${fault}`, fault);
       await waitFor(
         async () =>
-          (await find(id))?.errorClass === "wechat-outcome-unknown:dispatch",
+          (await find(id))?.errorClass === `${failurePrefix}-outcome-unknown:dispatch`,
       );
     }
     const count = gateway.cursors.length;
@@ -2283,7 +2305,7 @@ test("微信：受理、回执丢失、断线重连、迟到确认、重启与�
     host = await open();
     assert.equal(
       (await find(pending))?.errorClass,
-      "wechat-outcome-unknown:restart",
+      `${failurePrefix}-outcome-unknown:restart`,
     );
     assert.equal((await find(first))?.state, "delivered");
     assert.equal(
@@ -2297,6 +2319,8 @@ test("微信：受理、回执丢失、断线重连、迟到确认、重启与�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+}
 
 test("channel_origin v17 能力协商、遗留失败投递自动修复与重启后 reply_turn_id 关联", async () => {
   // Part A: Runtime advertising v17 receives format.version="17" + channel_origin

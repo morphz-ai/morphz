@@ -995,17 +995,15 @@ test("1-2. 对话侧栏默认折叠零请求、健康空闲零轮询，展开按
   });
 });
 
-test("3-6. 人工接管切换、消息来源与 quarantined 一键重推、零侧栏设置管理通路及 390px 窄屏无溢出", async ({
-  page,
-}) => {
+async function openDeliveryFixture(page: Page, channel: ChannelAccountView["channel"]) {
   const mock = await installChannelMocks(page);
   const now = "2026-12-12T03:10:00.000Z";
   const replyTs = "2026-12-12T03:10:05.000Z";
   const wxAccount: ChannelAccountView = {
     accountId: "acc_wx_1",
-    channel: "wechat",
+    channel,
     externalAccountId: "wx_bot_1",
-    displayName: "小雨微信",
+    displayName: channel === "wechat" ? "小雨微信" : channel,
     ownerPeerId: "wx_owner_1",
     ownerClaimPending: false,
     claimCode: null,
@@ -1036,7 +1034,7 @@ test("3-6. 人工接管切换、消息来源与 quarantined 一键重推、零�
         targetActantId: "morphz-agent",
         body: "从手机微信问一个问题",
         channelOrigin: {
-          channel: "wechat",
+          channel,
           accountId: "acc_wx_1",
           peerName: "小雨",
         },
@@ -1102,6 +1100,37 @@ test("3-6. 人工接管切换、消息来源与 quarantined 一键重推、零�
     .locator('[data-channel-account-id="acc_wx_1"]')
     .click();
 
+  return mock;
+}
+
+test("其他通道结果未知和部分发送不显示整条重试，迟到成功清除提示", async ({ page }, testInfo) => {
+  const mock = await openDeliveryFixture(page, "telegram");
+  const badge = page.locator('[data-delivery-id="deliv_q_1"]');
+  await expect(badge).toBeVisible();
+  for (const [state, errorClass, hint] of [
+    ["quarantined", "send-outcome-uncertain", "Telegram发送结果未知"],
+    ["quarantined", "send-not-started:part=2/3", "Telegram已确认前 1 段"],
+    ["delivered", null, null],
+  ] as const) {
+    await mock.emitChannelEvent({
+      type:"delivery_receipt", accountId:"acc_wx_1", deliveryId:"deliv_q_1",
+      runtimeInputId:"in_wx_1", runtimeEventSeq:null, state, errorClass,
+    });
+    if (!hint) {await expect(badge).toHaveCount(0);continue;}
+    await expect(badge).toContainText(hint);
+    await expect(badge.getByRole("button")).toHaveCount(0);
+    for (const width of [1440,390]) {
+      await page.setViewportSize({width,height:860});
+      await expect(badge).toBeVisible();
+      await page.screenshot({path:testInfo.outputPath(`channel-${width}-${errorClass!.includes("part")?"part":"unknown"}.png`),animations:"disabled"});
+    }
+  }
+});
+
+test("3-6. 人工接管切换、消息来源与 quarantined 一键重推、零侧栏设置管理通路及 390px 窄屏无溢出", async ({
+  page,
+}) => {
+  const mock = await openDeliveryFixture(page, "wechat");
   const topbar = page.locator("header.topbar");
   const banner = topbar.locator('[data-channel-banner="acc_wx_1"]');
   await expect(banner).toBeVisible();

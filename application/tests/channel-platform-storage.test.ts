@@ -460,6 +460,10 @@ for (const backend of ["sqlite", "postgres"] as const) {
         assert.equal(out1.inserted, true);
         assert.equal(outDup.inserted, false);
         assert.equal(outDup.deliveryId, out1.deliveryId);
+        const dispatch = () => store.claimChannelDispatchInternal(
+          "tenant-a",out1.deliveryId,primary.accountId,0,
+        );
+        assert.equal((await Promise.all([dispatch(),dispatch()])).filter(Boolean).length,1);
 
         const settle = (state: "delivered" | "failed" | "pending") =>
           store.updateChannelDeliveryStateInternal(
@@ -496,6 +500,10 @@ for (const backend of ["sqlite", "postgres"] as const) {
           }),
         ]);
         assert.equal(claims.filter(Boolean).length, 1);
+        assert.equal(await store.updateChannelDeliveryStateInternal(
+          "tenant-a", out1.deliveryId,
+          { state:"failed", expectedAttempt:0, incrementAttempt:true },
+        ),null,"late failure must not settle a retry");
         assert.equal((await settle("failed"))?.attemptCount, 2);
         const manual = { actor: alice, commandId: randomUUID() };
         const retryManual = async () =>
