@@ -2087,6 +2087,18 @@ test("HTTP 接口支持直接发起协作者调用并隔离桌面桥接轮询与
       },
     );
     assert.equal(forbiddenSessionsRes.status, 403);
+
+    // An idle bridge can reuse a socket forever unless a draining server
+    // closes the long-poll response after delivering it.
+    const pendingPoll = fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=1`,
+      { headers: { Authorization: `Bearer ${agyCollab.plaintext}` } },
+    );
+    server.closeStreams();
+    const draining = await pendingPoll;
+    assert.equal(draining.status, 200);
+    assert.equal(draining.headers.get("connection"), "close");
+    assert.deepEqual(await draining.json(), { invocations: [] });
   } finally {
     invoker.dispose();
     await new Promise<void>((resolve) => server.close(() => resolve()));

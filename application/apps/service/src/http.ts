@@ -431,6 +431,7 @@ export function createAppServer(
     };
   },
 ) {
+  let closing = false;
   const application = options.application ?? new Application(store, options);
   const token = randomBytes(32).toString("hex");
   const allowCloudOwnerSessionSettings = Boolean(
@@ -1018,12 +1019,14 @@ export function createAppServer(
         }
         if (url.pathname === "/api/platform/collaborators/bridge/poll") {
           const query = platformQuery(url, ["driver", "waitSeconds"]);
-          json(res, 200, {
-            invocations: await business.pollCollaboratorBridge({
-              driver: query.value("driver"),
-              waitSeconds: query.number("waitSeconds"),
-            }),
+          const invocations = await business.pollCollaboratorBridge({
+            driver: query.value("driver"),
+            waitSeconds: query.number("waitSeconds"),
           });
+          // A long-poll client immediately reuses the active socket. Drain this
+          // reply without letting it keep Desktop alive during server.close().
+          if (closing) res.setHeader("Connection", "close");
+          json(res, 200, { invocations });
           return;
         }
         const collaboratorBridgeStatusMatch =
@@ -4309,6 +4312,7 @@ export function createAppServer(
   }
   return Object.assign(server, {
     closeStreams: () => {
+      closing = true;
       downloads.close();
       browserViewers.close();
       for (const close of streams) close();
