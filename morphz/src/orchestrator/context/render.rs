@@ -474,27 +474,18 @@ pub(in crate::orchestrator::context) fn render_background_tasks(
     )
 }
 
-// Each slice is an independently authoritative Projection and must not be hidden in an ambient
-// context object during deterministic rendering.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::orchestrator::context) fn render_thread_scheduler(
-    threads: &[ThreadRecord],
-    thread_groups: &[ThreadGroupRecord],
-    thread_group_members: &[ThreadGroupMemberRecord],
-    thread_outcomes: &[ThreadOutcomeRecord],
-    activations: &[ThreadActivationRecord],
-    signals: &[ThreadSignalRecord],
-    scheduled: &[ScheduleRecord],
-    background_tasks: &[BackgroundTaskView],
-    current_thread: Option<&str>,
-) -> SExpr {
+fn scheduler_dependencies<'a>(
+    threads: &'a [ThreadRecord],
+    activations: &'a [ThreadActivationRecord],
+    signals: &'a [ThreadSignalRecord],
+    scheduled: &'a [ScheduleRecord],
+    background_tasks: &'a [BackgroundTaskView],
+    current_thread: Option<&'a str>,
+) -> (HashSet<&'a str>, HashSet<&'a str>) {
     // The scheduler is a decision surface, not the execution log. Keep every
     // outstanding responsibility, including terminal children of live work.
     let mut required = HashSet::new();
     required.extend(current_thread);
-    required.extend(thread_group_members.iter().map(|m| m.thread_id.as_str()));
-    required.extend(thread_groups.iter().map(|g| g.supervisor_id.as_str()));
-    required.extend(thread_outcomes.iter().map(|o| o.thread_id.as_str()));
     for schedule in scheduled {
         required.insert(schedule.thread_id.as_str());
         required.extend(schedule.dependency_thread_ids.iter().map(String::as_str));
@@ -517,6 +508,158 @@ pub(in crate::orchestrator::context) fn render_thread_scheduler(
         required.extend(t.supervision.parent_thread_id.as_deref());
         required.extend(t.supervision.supervisor_id.as_deref());
     }
+    (required, live_roots)
+}
+
+impl ContextView {
+    /// Recent terminal Threads can pull their old supervisor barriers back
+    /// into a snapshot. Drop only a proven, fully settled group from this
+    /// evaluation. The durable scheduler and its history remain untouched.
+    pub(super) fn omit_settled_thread_groups(&mut self) {
+        if !self.thread_groups.iter().any(|g| g.status.is_terminal()) {
+            return;
+        }
+        let current = self.activation.as_ref();
+        let (mut required, live_roots) = scheduler_dependencies(
+            &self.threads,
+            &self.active_activations,
+            &self.thread_signals,
+            &self.schedules,
+            &self.background_tasks,
+            current.and_then(|a| a.thread_id.as_deref()),
+        );
+        required.extend(self.objectives.iter().map(|o| o.id.as_str()));
+        required.extend(
+            self.work_assignments
+                .iter()
+                .filter_map(|w| w.objective_id.as_deref()),
+        );
+        required.extend(self.active_activations.iter().map(|a| a.id.as_str()));
+        let mut threads = HashMap::new();
+        for t in &self.threads {
+            threads.insert(t.id.as_str(), t);
+            if live_roots.contains(t.root_turn_id.as_str())
+                || matches!(
+                    t.delivery_status,
+                    DeliveryStatus::Pending | DeliveryStatus::Deferred
+                )
+                || (t.delivery_status == DeliveryStatus::Delivered && !settled_thread(t))
+            {
+                required.insert(&t.id);
+            }
+        }
+        let outcomes: HashMap<_, _> = self
+            .thread_outcomes
+            .iter()
+            .map(|o| (o.id.as_str(), o))
+            .collect();
+        let mut members = HashMap::<_, Vec<_>>::new();
+        for m in &self.thread_group_members {
+            members.entry(m.group_id.as_str()).or_default().push(m);
+            if !m.status.is_terminal() {
+                required.insert(&m.thread_id);
+            }
+        }
+        let mut settled = HashSet::new();
+        for group in &self.thread_groups {
+            // Any can be satisfied early, and All can fail before the last
+            // member finishes. A terminal flag alone is not a handoff.
+            let Some(barrier) = group.barrier_event_id.as_deref().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if !group.status.is_terminal()
+                || group.terminal_count != group.required_count
+                || required.contains(group.supervisor_id.as_str())
+                || current.is_some_and(|a| {
+                    a.trigger_event_id == barrier
+                        || a.signal_batch.iter().any(|s| s.event_id == barrier)
+                })
+            {
+                continue;
+            }
+            let Some(rows) = members.get(group.id.as_str()) else {
+                continue;
+            };
+            if rows.iter().filter(|m| m.required).count() as u64 != group.required_count {
+                continue;
+            }
+            if rows.iter().all(|m| {
+                let Some(t) = threads.get(m.thread_id.as_str()) else {
+                    return false;
+                };
+                let Some(outcome) = m.outcome_id.as_deref().and_then(|id| outcomes.get(id)) else {
+                    return false;
+                };
+                // Cancellation advances the Thread generation after writing
+                // its Outcome. Match the immutable result Event instead.
+                m.status.is_terminal()
+                    && t.lifecycle.is_terminal()
+                    && !required.contains(t.id.as_str())
+                    && !t
+                        .supervision
+                        .parent_thread_id
+                        .as_deref()
+                        .is_some_and(|p| required.contains(p))
+                    && t.supervision.thread_group_id.as_ref() == Some(&group.id)
+                    && outcome.thread_id == t.id
+                    && outcome.root_turn_id == t.root_turn_id
+                    && outcome.terminal_kind == t.lifecycle
+                    && t.result_event_id.as_ref() == Some(&outcome.result_event_id)
+            }) {
+                settled.insert(group.id.clone());
+            }
+        }
+        if settled.is_empty() {
+            return;
+        }
+        let mut removed = HashSet::new();
+        self.thread_group_members.retain(|m| {
+            if settled.contains(&m.group_id) {
+                removed.insert(m.thread_id.clone());
+                return false;
+            }
+            true
+        });
+        self.thread_groups.retain(|g| !settled.contains(&g.id));
+        // A historical member may also be referenced by another live group.
+        for m in &self.thread_group_members {
+            removed.remove(&m.thread_id);
+        }
+        for g in &self.thread_groups {
+            removed.remove(&g.supervisor_id);
+        }
+        self.thread_outcomes
+            .retain(|o| !removed.contains(&o.thread_id));
+        self.threads.retain(|t| !removed.contains(&t.id));
+        self.thread_phases.retain(|id, _| !removed.contains(id));
+    }
+}
+
+// Each slice is an independently authoritative Projection and must not be hidden in an ambient
+// context object during deterministic rendering.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::orchestrator::context) fn render_thread_scheduler(
+    threads: &[ThreadRecord],
+    thread_groups: &[ThreadGroupRecord],
+    thread_group_members: &[ThreadGroupMemberRecord],
+    thread_outcomes: &[ThreadOutcomeRecord],
+    activations: &[ThreadActivationRecord],
+    signals: &[ThreadSignalRecord],
+    scheduled: &[ScheduleRecord],
+    background_tasks: &[BackgroundTaskView],
+    current_thread: Option<&str>,
+) -> SExpr {
+    let (mut required, live_roots) = scheduler_dependencies(
+        threads,
+        activations,
+        signals,
+        scheduled,
+        background_tasks,
+        current_thread,
+    );
+    required.extend(thread_group_members.iter().map(|m| m.thread_id.as_str()));
+    required.extend(thread_groups.iter().map(|g| g.supervisor_id.as_str()));
+    required.extend(thread_outcomes.iter().map(|o| o.thread_id.as_str()));
     let thread_entries = threads
         .iter()
         .filter(|t| {

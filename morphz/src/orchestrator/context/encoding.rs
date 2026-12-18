@@ -1681,56 +1681,7 @@ impl ContextEngine {
                 ),
             }
         }
-        let sexpr = if include_encoding {
-            {
-                render_context(ContextRenderInput {
-                    local_clock: (self.capture_local_time)(),
-                    custom: None,
-                    context_id,
-                    active_session_id,
-                    active_principal_id: active_principal_id.as_deref(),
-                    parent_session_id: parent_session_id.as_deref(),
-                    sessions: &sessions,
-                    session_working_set: &session_working_set,
-                    active_activations: &active_activations,
-                    threads: &threads,
-                    thread_groups: &thread_groups,
-                    thread_group_members: &thread_group_members,
-                    thread_outcomes: &thread_outcomes,
-                    thread_signals: &thread_signals,
-                    schedules: &schedules,
-                    activation: activation.as_ref(),
-                    concurrent_activations: &concurrent_activations,
-                    background_tasks: &background_tasks,
-                    objectives: &objectives,
-                    work_assignments: &work_assignments,
-                    execution_targets: &execution_targets,
-                    execution_target_access: &execution_target_access,
-                    evaluation_model_policy: &evaluation_model_policy,
-                    capability_bindings: &capability_bindings,
-                    cognitive_clock: &cognitive_clock,
-                    frame_retirement_cooling_ticks: self.config.frame_retirement.cooling_ticks,
-                    state: &state,
-                    observations: &observations,
-                    pressure: &pressure,
-                    turn_budget: &turn_budget,
-                    wake: &wake,
-                    references: &references,
-                })
-            }
-        } else {
-            Default::default()
-        };
-        self.record_context_build_phase(
-            activation_record,
-            context_id,
-            active_session_id,
-            "context.render",
-            "render",
-            phase_started.elapsed(),
-        );
-
-        Ok(ContextView {
+        let mut view = ContextView {
             thread_read_images,
             custom: None,
             compiled_custom: None,
@@ -1767,9 +1718,24 @@ impl ContextEngine {
             attribution: ContextAttribution::default(),
             turn_budget,
             wake,
-            sexpr,
+            sexpr: Default::default(),
             references,
-        })
+        };
+        // Both the model and cross-turn Delta admission must see the same
+        // scheduler projection, including when rendering is deferred.
+        view.omit_settled_thread_groups();
+        if include_encoding {
+            self.rerender_context_view(&mut view);
+        }
+        self.record_context_build_phase(
+            activation_record,
+            context_id,
+            active_session_id,
+            "context.render",
+            "render",
+            phase_started.elapsed(),
+        );
+        Ok(view)
     }
 
     pub(in crate::orchestrator::context) fn record_context_build_phase(

@@ -12,14 +12,14 @@ use morphz::memory::{
     ThreadKind, ThreadStore as _, ThreadSupervision, ThreadSupervisorKind,
 };
 use serde_json::json;
+use std::sync::Arc;
 use temp_sqlite::TempSqliteDb;
 
-#[tokio::test]
-async fn objective_group_terminal_commit_returns_its_durable_supervisor_wake() {
-    let database = TempSqliteDb::new().unwrap();
-    let store = SqliteStore::new(database.path().to_str().unwrap())
-        .await
-        .unwrap();
+const GROUP: &str = "objective-handoff-group";
+const CHILD: &str = "objective-handoff-child";
+const CHILD_ROOT: &str = "objective-handoff-child-root";
+
+async fn schedule_child(store: &SqliteStore) -> morphz::memory::ObjectiveRecord {
     store
         .create_agent_bundle(
             NewAgent {
@@ -60,9 +60,7 @@ async fn objective_group_terminal_commit_returns_its_durable_supervisor_wake() {
         })
         .await
         .unwrap();
-    let group_id = "objective-handoff-group";
-    let thread_id = "objective-handoff-child";
-    let root_turn_id = "objective-handoff-child-root";
+    let (group_id, thread_id, root_turn_id) = (GROUP, CHILD, CHILD_ROOT);
     let mut supervision = ThreadSupervision::objective(
         objective.id.clone(),
         "objective-handoff-evaluation".to_string(),
@@ -112,6 +110,128 @@ async fn objective_group_terminal_commit_returns_its_durable_supervisor_wake() {
         .await
         .unwrap();
 
+    objective
+}
+
+#[tokio::test]
+async fn settled_group_no_longer_blocks_dialogue_after_its_supervisor_finishes() {
+    use morphz::memory::{
+        ContextRuntimeSnapshotStore, ObjectiveMutation, ObjectiveStatus, ThreadControlAction,
+        ThreadGroupStatus, ThreadMutation,
+    };
+    use morphz::orchestrator::context::ContextEngine;
+    let database = TempSqliteDb::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(database.path().to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let objective = schedule_child(&store).await;
+    let child = store.get_thread(CHILD).await.unwrap().unwrap();
+    let cancelled = store
+        .control_thread(
+            CHILD,
+            child.revision,
+            ThreadControlAction::Cancel,
+            Some("cancel scheduled test"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(cancelled, ThreadMutation::Updated(_)));
+
+    let ctx = &objective.context_id;
+    let session = &objective.coordinator_session_id;
+    let engine = || {
+        ContextEngine::new(store.clone(), Default::default())
+            .with_session_store(store.clone())
+            .with_objective_store(store.clone())
+    };
+    let engines = [
+        engine(),
+        engine().with_runtime_snapshot_store(store.clone()),
+    ];
+    for engine in &engines {
+        let live = engine
+            .build_context_encoding(ctx, session, &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(live.thread_groups[0].status, ThreadGroupStatus::Failed);
+        assert!(
+            live.sexpr.contains(GROUP),
+            "the supervisor still needs its result"
+        );
+    }
+    let owner = store.get_objective(&objective.id).await.unwrap().unwrap();
+    let finished = store
+        .update_objective_state(
+            &owner.id,
+            owner.revision,
+            ObjectiveStatus::Completed,
+            None,
+            Some("all done"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(finished, ObjectiveMutation::Updated(_)));
+    for engine in &engines {
+        let view = engine
+            .build_context_encoding(ctx, session, &Default::default())
+            .await
+            .unwrap();
+        assert!(
+            view.thread_groups.is_empty(),
+            "settled barriers must not veto cross-turn Delta"
+        );
+        assert!(view.thread_group_members.is_empty() && view.thread_outcomes.is_empty());
+        assert!(!view.thread_phases.contains_key(CHILD));
+        assert!(!view.sexpr.contains(GROUP) && !view.sexpr.contains(CHILD));
+    }
+    let raw = store
+        .read_context_runtime_scheduler_snapshot(ctx, &[], 20, 32)
+        .await
+        .unwrap();
+    assert_eq!(raw.thread_groups[0].id, GROUP);
+    assert_eq!(raw.thread_group_members[0].thread_id, CHILD);
+    assert_eq!(raw.thread_outcomes[0].thread_id, CHILD);
+    assert!(raw.threads[0].result_event_id.is_some());
+    assert_eq!(
+        raw.threads[0].generation,
+        raw.thread_outcomes[0].thread_generation + 1
+    );
+
+    // A missing handoff receipt must not look like a completed transfer on
+    // either read path. Corrupt only the disposable test fixture.
+    use sqlx::Connection as _;
+    let mut connection = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(database.path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE thread_groups SET barrier_event_id = NULL WHERE id = ?")
+        .bind(GROUP)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    for engine in &engines {
+        let incomplete = engine
+            .build_context_encoding(ctx, session, &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(incomplete.thread_groups[0].id, GROUP);
+        assert!(incomplete.sexpr.contains(CHILD));
+    }
+}
+
+#[tokio::test]
+async fn objective_group_terminal_commit_returns_its_durable_supervisor_wake() {
+    let database = TempSqliteDb::new().unwrap();
+    let store = SqliteStore::new(database.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let objective = schedule_child(&store).await;
+    let (group_id, thread_id, root_turn_id) = (GROUP, CHILD, CHILD_ROOT);
     let trigger = Event::new(
         "objective-handoff-trigger".to_string(),
         "fixture".to_string(),
