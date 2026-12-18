@@ -420,7 +420,7 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         "idx_pg_events_context_sequence",
         "idx_pg_events_context_sequence",
         "idx_pg_events_session_cache_seed",
-        "idx_pg_events_session_topic_sequence",
+        "idx_pg_events_session_cache_seed",
     ]) {
         let mut builder = postgres_query(read);
         let actual = builder.build().fetch_all(&mut *connection).await.unwrap();
@@ -477,18 +477,20 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         visibility_snapshot: Some(&snapshot),
         ..windows()[0]
     };
-    for (visibility_snapshot, expected) in [(Some(snapshot.as_str()), 2_i64), (None, 26001)] {
-        let lookup = PromptCacheRead {
-            through: 26001,
-            visibility_snapshot,
-            ..windows()[6]
-        };
-        let row = postgres_query(lookup)
-            .build()
-            .fetch_one(&mut *connection)
-            .await
-            .unwrap();
-        assert_eq!(row.get::<i64, _>("sequence"), expected);
+    for search in &windows()[6..=7] {
+        for (visibility_snapshot, expected) in [(Some(snapshot.as_str()), 2_i64), (None, 26001)] {
+            let lookup = PromptCacheRead {
+                through: 26001,
+                visibility_snapshot,
+                ..*search
+            };
+            let row = postgres_query(lookup)
+                .build()
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+            assert_eq!(row.get::<i64, _>("sequence"), expected);
+        }
     }
     let actual = postgres_query(read)
         .build()

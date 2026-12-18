@@ -4247,6 +4247,34 @@ fn delta_existing_branch_ignores_only_fully_hidden_later_peer_roots() {
             6
         );
     }
+    // The parent's own branch must survive a hidden scheduler wake followed
+    // by a child's call and response. Keep visible, retired or ambiguous rows.
+    let mut child = overlap.clone();
+    child[2] = row(3, "child", false);
+    child[2].event_type = TYPE_TOOL_OUTPUT.into();
+    child[2].topic = "chat/schedule_due".into();
+    child[3]
+        .payload
+        .insert("root_turn_id".into(), json!("child"));
+    assert_eq!(
+        branch(&child, "a", "e6", &[], &empty).unwrap(),
+        [1, 2, 5, 6]
+    );
+    let wake = [receipt_delta_test_observation("e3", 3)];
+    assert_eq!(branch(&child, "a", "e6", &wake, &empty).unwrap().len(), 6);
+    assert_eq!(
+        branch(&child, "a", "e6", &[], &BTreeSet::from(["e4".into()]))
+            .unwrap()
+            .len(),
+        6
+    );
+    child[2]
+        .payload
+        .insert("tool_call_id".into(), json!("late"));
+    assert_eq!(branch(&child, "a", "e6", &[], &empty).unwrap().len(), 6);
+    child[2].payload.remove("tool_call_id");
+    child[2].topic = "chat/tool_output".into();
+    assert_eq!(branch(&child, "a", "e6", &[], &empty).unwrap().len(), 6);
     overlap[4].payload.insert("view_through".into(), json!(3));
     assert_eq!(branch(&overlap, "a", "e6", &[], &empty).unwrap().len(), 6);
 }

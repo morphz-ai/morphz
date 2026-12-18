@@ -121,13 +121,21 @@ pub(super) fn isolate_bound_lineage(
         }
         if let Some(cut) = fork {
             let attempt = e.payload.get("attempt_id").and_then(|v| v.as_str());
+            // Scheduled child input is stored as a tool_output, but it is
+            // a wake, not a response to an outstanding tool call. It has
+            // no attempt to pair. An invisible wake beyond this branch's
+            // frontier cannot by itself pull the child's private suffix in.
+            let scheduled_wake = e.event_type == TYPE_TOOL_OUTPUT
+                && e.topic == "chat/schedule_due"
+                && e.payload["tool_call_id"].is_null()
+                && e.payload["tool_name"].is_null();
             if e.sequence.is_some_and(|n| n <= cut) {
                 if e.event_type == TYPE_AGENT_CALL {
                     shared_calls.insert((owner, attempt));
                 }
             } else if needed
                 || e.sequence.is_none()
-                || attempt.is_none()
+                || (attempt.is_none() && !scheduled_wake)
                 || (e.event_type == TYPE_TOOL_OUTPUT && shared_calls.contains(&(owner, attempt)))
             {
                 // Never separate a late output from a shared call.
