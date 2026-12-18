@@ -898,6 +898,50 @@ test('缓存命中率说明：主面板保留明细，窄栏可独立聚焦，�
   expect(reads).toBe(3);
 });
 
+test("并发指示灯按 Runtime 实际容量显示占比，保留空闲和满载的区别", async ({ page }, info) => {
+  await mockMonitorStream(page);
+  const snapshot = cockpitSnapshot();
+  const { admission, modelProvider } = snapshot.processes;
+  admission.queuedCount = 0;
+  admission.totalSlots = 128;
+  modelProvider.maxInFlight = 64;
+  admission.inFlightCount = 12;
+  modelProvider.inFlight = 12;
+  await page.route("**/api/platform/monitor/read", async route => {
+    const { tab } = route.request().postDataJSON();
+    await route.fulfill({ json: tab === "context" ? contextSnapshot() : snapshot });
+  });
+  await page.goto("/");
+  await launchMonitor(page);
+  const rows = page.getByRole("region", { name: "内核并发槽位" }).locator(".monitor-slot-row");
+  async function check(row: number, used: number, total: number, lit: number) {
+    const meter = rows.nth(row);
+    await expect(meter.locator("strong")).toHaveText(`${used} / ${total}`);
+    await expect(meter.locator(".monitor-led")).toHaveCount(Math.min(12, total));
+    await expect(meter.locator(".monitor-led.is-on")).toHaveCount(lit);
+  }
+  await check(0, 12, 128, 1);
+  await check(1, 12, 64, 2);
+  await page.screenshot({ path: info.outputPath("concurrency.png"), animations: "disabled" });
+  for (const [running, calls, litRunning, litCalls] of [
+    [64, 32, 6, 6],
+    [127, 63, 11, 11],
+    [128, 64, 12, 12],
+    [0, 1, 0, 1],
+  ] as const) {
+    admission.inFlightCount = running;
+    modelProvider.inFlight = calls;
+    await page.locator(".monitor-refresh-btn").click();
+    await check(0, running, 128, litRunning);
+    await check(1, calls, 64, litCalls);
+  }
+  Object.assign(admission, { totalSlots: 8, inFlightCount: 2 });
+  Object.assign(modelProvider, { maxInFlight: 4, inFlight: 1 });
+  await page.locator(".monitor-refresh-btn").click();
+  await check(0, 2, 8, 2);
+  await check(1, 1, 4, 1);
+});
+
 test("驾驶舱和右栏共用一次订阅，延迟快照、主动刷新和重连都同步", async ({ page }) => {
   await mockMonitorStream(page);
   const reads: string[] = [];

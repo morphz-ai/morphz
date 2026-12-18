@@ -369,14 +369,17 @@ function MiniSparkline({ values }: { values: readonly number[] }) {
 }
 
 function LedSlots({ used, total }: { used: number; total: number }) {
-  const cappedTotal = Math.max(1, Math.min(12, total));
-  const cappedUsed = Math.max(0, Math.min(cappedTotal, used));
+  if (total <= 0) return null;
+  const segments = Math.min(12, total);
+  // Preserve the idle and full signals even when one light represents several slots.
+  const lit = used <= 0 ? 0 : used >= total ? segments
+    : Math.max(1, Math.min(segments - 1, Math.round(used / total * segments)));
   return (
     <div className="monitor-led-row" aria-label={`${used}/${total}`}>
-      {Array.from({ length: cappedTotal }).map((_, idx) => (
+      {Array.from({ length: segments }).map((_, idx) => (
         <span
           key={idx}
-          className={idx < cappedUsed ? "monitor-led is-on" : "monitor-led"}
+          className={idx < lit ? "monitor-led is-on" : "monitor-led"}
         />
       ))}
     </div>
@@ -501,7 +504,7 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
     );
   }
 
-  if (!cockpit && (error || !client.online)) {
+  if (!cockpit) {
     return (
       <section className="monitor-app monitor-cockpit" aria-label="活动监视器">
         <div className="monitor-unavailable">
@@ -518,6 +521,7 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
     );
   }
 
+  const { admission, modelProvider } = cockpit.processes;
   return (
     <section className="monitor-app monitor-cockpit" aria-label="活动监视器">
       <header className="monitor-topbar">
@@ -687,30 +691,22 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
               <div className="monitor-slot-meta">
                 <span>准入并发</span>
                 <strong>
-                  {cockpit?.processes.admission.inFlightCount ?? 0} /{" "}
-                  {cockpit?.processes.admission.totalSlots ?? 8}
-                  {(cockpit?.processes.admission.queuedCount ?? 0) > 0
-                    ? ` (+${cockpit!.processes.admission.queuedCount} 排队)`
+                  {admission.inFlightCount} / {admission.totalSlots || "—"}
+                  {admission.queuedCount > 0
+                    ? ` (+${admission.queuedCount} 排队)`
                     : ""}
                 </strong>
               </div>
-              <LedSlots
-                used={cockpit?.processes.admission.inFlightCount ?? 0}
-                total={cockpit?.processes.admission.totalSlots ?? 8}
-              />
+              <LedSlots used={admission.inFlightCount} total={admission.totalSlots} />
             </div>
             <div className="monitor-slot-row">
               <div className="monitor-slot-meta">
                 <span>模型通道</span>
                 <strong>
-                  {cockpit?.processes.modelProvider.inFlight ?? 0} /{" "}
-                  {cockpit?.processes.modelProvider.maxInFlight ?? 4}
+                  {modelProvider.inFlight} / {modelProvider.maxInFlight || "—"}
                 </strong>
               </div>
-              <LedSlots
-                used={cockpit?.processes.modelProvider.inFlight ?? 0}
-                total={cockpit?.processes.modelProvider.maxInFlight ?? 4}
-              />
+              <LedSlots used={modelProvider.inFlight} total={modelProvider.maxInFlight} />
             </div>
             <div className="monitor-slot-footer">
               <div className="monitor-slot-stat">
