@@ -4922,7 +4922,7 @@ async fn test_orchestrator_deadline_covers_waiting_for_concurrency_permit() {
     assert_eq!(provider.in_flight, 0);
     assert_eq!(
         orchestrator.activation_admission_snapshot().total_slots,
-        16,
+        128,
         "Activation slots must remain independent from the one-slot Provider"
     );
     drop(held_permit);

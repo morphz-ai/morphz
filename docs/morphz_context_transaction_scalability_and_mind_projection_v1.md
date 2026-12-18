@@ -32,7 +32,7 @@
 - Runtime durable Event 已进入有界 Event Writer；并发发布者在可配置微窗口内 group commit，Signal Outbox 与 Event 同事务提交；
 - Event Writer 的 queue depth、累计 Event/Batch、失败 Batch 与最大 Batch 已进入统一 Scheduler Snapshot，CLI、HTTP API 与 Rust SDK 共享同一读模型。
 - 已增加可复现的 `context_scalability_benchmark`，首份 release 基线见 [Context Scalability Baseline — 2026-07-18](./benchmarks/context_scalability_baseline_2026-07-18.md)。
-- 完整 Activation 准入与模型 Provider 配额已经解耦：默认最多运行 16 个 Activation、同时占用 4 个模型请求槽位；等待工具、定时器或审批不会错误占用 Provider 槽位。
+- 每个 Runtime 默认可同时运行 128 个 Activation，最多同时发出 64 个模型请求。等待工具、定时器或审批的任务不占用模型请求槽位。
 - Provider 的 queued、in-flight、max-in-flight 与累计取得槽位次数已进入统一 Scheduler Snapshot；CLI、HTTP API、Rust SDK 与 Dashboard 使用同一事实源。
 - Runtime 持久层已从具体 `Arc<SqliteStore>` 解耦为一份完整的 `RuntimeStore` capability composition；SDK 可以显式注入后端，所有原子能力必须由同一个 Store 提供，禁止把一次因果提交拆到互不相关的数据库。
 - 已建立数据库无关的完整 RuntimeStore conformance suite；SQLite/PostgreSQL 均已通过 Context revision CAS、Projection/Event/Session attention 原子一致、Scheduler authority 和失败 Batch 全回滚测试。
@@ -599,11 +599,21 @@ SQLite WAL
 - 一个 Batch 内任一 Event 冲突或 Outbox 写入失败时整批回滚；
 - 普通 `subscribe_durable` 仍保持串行契约，只有声明自身拥有顺序/背压的 Runtime Event Writer 可并发进入聚合窗口。
 
-执行资源分成两个独立池：
+以下三个并发窗口相互独立。
 
-- `orchestrator.event_bus.max_in_flight`：进入 Activation 前的异步业务 handler 窗口，默认 10；同一订阅者对同一 Event 的在途重派会先去重；
-- `orchestrator.activation_admission.max_in_flight`：完整 Activation 的运行上限，默认 16；
-- `orchestrator.model_provider_max_in_flight`：模型 Provider 的物理请求上限，默认 4。
+- `orchestrator.event_bus.max_in_flight` 控制进入 Activation 前的异步业务处理数量，默认 10。同一订阅者对同一 Event 的在途重派会先去重。
+- `orchestrator.activation_admission.max_in_flight` 控制同时运行的 Activation 数量，默认 128。
+- `orchestrator.model_provider_max_in_flight` 控制同时发出的模型请求数量，默认 64。
+
+要调整活动监视器里的「准入并发」和「模型通道」，可在 Runtime 的 `morphz.toml` 中分别调高或调低后两项，重启 Runtime 即生效。未设置的项使用内置默认值。
+
+```toml
+[orchestrator]
+model_provider_max_in_flight = 64
+
+[orchestrator.activation_admission]
+max_in_flight = 128
+```
 
 Activation 可以在工具、定时器或审批期间继续占有自己的执行身份，但只在实际请求模型时短暂取得 Provider 槽位。Scheduler Snapshot 直接报告 Provider 的排队和占用状态，界面不得再用 Activation 数量推断模型负载。
 

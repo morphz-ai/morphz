@@ -444,7 +444,7 @@ impl Default for OrchestratorConfig {
         Self {
             session_posture: SessionPostureConfig::default(),
             response_annotations: crate::response_annotations::Protocol::Off,
-            model_provider_max_in_flight: 4,
+            model_provider_max_in_flight: 64,
             event_bus: EventBusConfig::default(),
             event_writer: EventWriterConfig::default(),
             scheduler: SchedulerConfig::default(),
@@ -601,7 +601,7 @@ pub struct ActivationAdmissionConfig {
 impl Default for ActivationAdmissionConfig {
     fn default() -> Self {
         Self {
-            max_in_flight: 16,
+            max_in_flight: 128,
             max_queued: 256,
             dialogue_delivery_reserved_slots: 1,
             dialogue_delivery_reserved_queue_slots: 16,
@@ -4253,6 +4253,7 @@ mod tests {
     #[test]
     fn activation_admission_config_has_bounded_defaults_and_rejects_zero_window() {
         let defaults = ActivationAdmissionConfig::default();
+        assert_eq!(defaults.max_in_flight, 128);
         assert_eq!(defaults.max_queued, 256);
         assert_eq!(defaults.dialogue_delivery_reserved_slots, 1);
         assert_eq!(defaults.dialogue_delivery_reserved_queue_slots, 16);
@@ -4262,6 +4263,7 @@ mod tests {
             "max_queued = 32\ndialogue_delivery_reserved_slots = 2\ndialogue_delivery_reserved_queue_slots = 4\naging_promotion_interval = '45s'\n",
         )
         .unwrap();
+        assert_eq!(parsed.max_in_flight, defaults.max_in_flight);
         assert_eq!(parsed.max_queued, 32);
         assert_eq!(parsed.aging_promotion_interval.as_secs(), 45);
 
@@ -4810,9 +4812,9 @@ mod tests {
         assert_eq!(cfg.server.identity.mode, ServerIdentityMode::Default);
         assert_eq!(cfg.server.identity.provider_id, "morphz-site");
         assert_eq!(cfg.server.identity.service_token_env, "MORPHZ_API_TOKEN");
-        assert_eq!(cfg.orchestrator.model_provider_max_in_flight, 4);
+        assert_eq!(cfg.orchestrator.model_provider_max_in_flight, 64);
         assert_eq!(cfg.orchestrator.event_bus.max_in_flight, 10);
-        assert_eq!(cfg.orchestrator.activation_admission.max_in_flight, 16);
+        assert_eq!(cfg.orchestrator.activation_admission.max_in_flight, 128);
         assert_eq!(cfg.orchestrator.max_delegation_depth, 3);
         assert_eq!(cfg.orchestrator.max_active_delegations_per_agent, 8);
         assert_eq!(cfg.storage.backend, StorageBackend::Sqlite);
@@ -4984,7 +4986,30 @@ mod tests {
         assert_eq!(cfg.server.bind, "0.0.0.0:9000");
         assert_eq!(cfg.storage.sqlite.path, "test.db");
         // Unspecified sections should retain their defaults.
-        assert_eq!(cfg.orchestrator.model_provider_max_in_flight, 4);
+        assert_eq!(cfg.orchestrator.model_provider_max_in_flight, 64);
+        assert_eq!(cfg.orchestrator.activation_admission.max_in_flight, 128);
+    }
+
+    #[test]
+    fn concurrency_defaults_are_independent_and_not_configuration_ceilings() {
+        for (source, activations, requests) in [
+            ("[orchestrator]\nmodel_provider_max_in_flight = 4", 128, 4),
+            (
+                "[orchestrator.activation_admission]\nmax_in_flight = 16",
+                16,
+                64,
+            ),
+            (
+                "[orchestrator]\nmodel_provider_max_in_flight = 96\n\
+                 [orchestrator.activation_admission]\nmax_in_flight = 192",
+                192,
+                96,
+            ),
+        ] {
+            let cfg = toml::from_str::<AppConfig>(source).unwrap().orchestrator;
+            assert_eq!(cfg.activation_admission.max_in_flight, activations);
+            assert_eq!(cfg.model_provider_max_in_flight, requests);
+        }
     }
 
     #[test]
