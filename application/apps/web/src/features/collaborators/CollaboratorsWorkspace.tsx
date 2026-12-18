@@ -97,6 +97,17 @@ import { CollaboratorConversationView } from "./CollaboratorConversationView.js"
 
 export type CollaboratorWorkbenchTab = "chat" | "tasks" | "settings";
 
+function tokenPrefixMatches(
+  storedPrefix: string,
+  configuredPrefix: string | null | undefined,
+): boolean {
+  if (!configuredPrefix) return false;
+  return (
+    storedPrefix === configuredPrefix ||
+    (configuredPrefix.length >= 11 && storedPrefix.startsWith(configuredPrefix))
+  );
+}
+
 const executionStatusLabel: Record<string, string> = {
   planned: "待处理",
   active: "进行中",
@@ -597,7 +608,7 @@ export function CollaboratorsWorkspace({
           ? cTokens.some(
               (t) =>
                 t.status === "active" &&
-                t.tokenPrefix === tool.configuredTokenPrefix,
+                tokenPrefixMatches(t.tokenPrefix, tool.configuredTokenPrefix),
             )
           : false;
         if (matched) {
@@ -970,6 +981,43 @@ export function CollaboratorsWorkspace({
     setConnectingToolId(tool.id);
     setActionError("");
     try {
+      const targetTokens = tokensByCollaborator.get(target.id) ?? [];
+      const existingActiveToken = tool.configuredTokenPrefix
+        ? (targetTokens.find(
+            (t) =>
+              t.status === "active" &&
+              tokenPrefixMatches(t.tokenPrefix, tool.configuredTokenPrefix),
+          ) ?? null)
+        : null;
+      if (existingActiveToken) {
+        const result = await desktopBridge.connectTool({
+          toolId: tool.id,
+          reuseExistingToken: true,
+          expectedTokenPrefix: existingActiveToken.tokenPrefix,
+        });
+        if (!target.outboundDriver && tool.outboundSupported && tool.outboundDriver) {
+          const synced = await updateCollaborator(target.id, {
+            outboundDriver: tool.outboundDriver,
+          });
+          setCollaborators((prev) =>
+            prev.map((c) => (c.id === synced.id ? synced : c)),
+          );
+          void client.refreshCollaborators();
+        }
+        await refreshLocalTools();
+        setConnectSuccessBanner({
+          collaboratorId: target.id,
+          toolName: tool.name,
+          configPath: result.configPath,
+          plaintext: "",
+        });
+        if (openChatOnSuccess) {
+          selectPartner(target.id, "chat");
+        }
+        onNotice?.(`已重新同步 ${tool.name}，沿用现有令牌，配置已写入 ${result.configPath}`);
+        return;
+      }
+
       const minted = await createApiToken({
         collaboratorId: target.id,
         name: tool.name,
@@ -1608,30 +1656,32 @@ export function CollaboratorsWorkspace({
                         )}
                       </Button>
                     )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      onClick={() =>
-                        void copyValue(
-                          "banner-token",
-                          connectSuccessBanner.plaintext,
-                          "已复制令牌",
-                        )
-                      }
-                    >
-                      {copiedKey === "banner-token" ? (
-                        <>
-                          <Check size={13} aria-hidden="true" />
-                          已复制
-                        </>
-                      ) : (
-                        <>
-                          <Copy size={13} aria-hidden="true" />
-                          复制令牌
-                        </>
-                      )}
-                    </Button>
+                    {connectSuccessBanner.plaintext && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() =>
+                          void copyValue(
+                            "banner-token",
+                            connectSuccessBanner.plaintext,
+                            "已复制令牌",
+                          )
+                        }
+                      >
+                        {copiedKey === "banner-token" ? (
+                          <>
+                            <Check size={13} aria-hidden="true" />
+                            已复制
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={13} aria-hidden="true" />
+                            复制令牌
+                          </>
+                        )}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="ghost"
@@ -2002,30 +2052,32 @@ export function CollaboratorsWorkspace({
                         )}
                       </Button>
                     )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      onClick={() =>
-                        void copyValue(
-                          "banner-token",
-                          connectSuccessBanner.plaintext,
-                          "已复制令牌",
-                        )
-                      }
-                    >
-                      {copiedKey === "banner-token" ? (
-                        <>
-                          <Check size={13} aria-hidden="true" />
-                          已复制
-                        </>
-                      ) : (
-                        <>
-                          <Copy size={13} aria-hidden="true" />
-                          复制令牌
-                        </>
-                      )}
-                    </Button>
+                    {connectSuccessBanner.plaintext && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() =>
+                          void copyValue(
+                            "banner-token",
+                            connectSuccessBanner.plaintext,
+                            "已复制令牌",
+                          )
+                        }
+                      >
+                        {copiedKey === "banner-token" ? (
+                          <>
+                            <Check size={13} aria-hidden="true" />
+                            已复制
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={13} aria-hidden="true" />
+                            复制令牌
+                          </>
+                        )}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="ghost"

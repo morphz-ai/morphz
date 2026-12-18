@@ -48,6 +48,8 @@ export const objectReferenceSchema = z.discriminatedUnion("kind", [
 export type ObjectReference = z.infer<typeof objectReferenceSchema>;
 export const referencePageSchema = z.object({
   items: z.array(objectReferenceSchema),
+  // Stable lookup hints only. Resolve against the session before display.
+  timerIds: z.array(id).max(200).optional(),
   next: referenceCursorSchema.nullable(),
 });
 export type ReferencePage = z.infer<typeof referencePageSchema>;

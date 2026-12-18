@@ -947,8 +947,8 @@ export class HttpApplicationClient {
       }
       case "references.source":
       case "references.more":
-        path = "/api/platform/references/" + (method==="references.source"?"source":"more") +
-          query({request: JSON.stringify(params)});
+        path = "/api/platform/references/" + (method === "references.source" ? "source?" : "more?") +
+          query({ request: JSON.stringify(params) });
         break;
       case "content.deliveries": {
         const p = fields(params ?? {});

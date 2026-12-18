@@ -30,11 +30,20 @@ const { createLocalAgentIntegrations } = require(
       outboundCapabilityLabel: "双向协作" | "仅可连入";
       outboundNote: string;
     }>;
-    connect: (req: {
-      toolId: string;
-      token: string;
-      serverUrl?: string;
-    }) => { toolId: string; configPath: string; method: "cli" | "file" };
+    connect: (
+      req:
+        | {
+            toolId: string;
+            token: string;
+            serverUrl?: string;
+          }
+        | {
+            toolId: string;
+            reuseExistingToken: true;
+            expectedTokenPrefix: string;
+            serverUrl?: string;
+          },
+    ) => { toolId: string; configPath: string; method: "cli" | "file" };
     disconnect: (req: { toolId: string }) => {
       toolId: string;
       configPath: string;
@@ -121,8 +130,8 @@ test("local agent integration discovers installed tools, atomically merges JSON 
     const after = mgr.discover();
     const cursorAfter = after.find((t) => t.id === "cursor")!;
     assert.equal(cursorAfter.configured, true);
-    // Discover must ONLY expose the safe 11-char prefix, never plaintext secret!
-    assert.equal(cursorAfter.configuredTokenPrefix, sampleToken.slice(0, 11));
+    // Discover must ONLY expose the safe 14-char prefix, never plaintext secret!
+    assert.equal(cursorAfter.configuredTokenPrefix, sampleToken.slice(0, 14));
     assert.equal(JSON.stringify(after).includes(sampleToken), false);
 
     mgr.disconnect({ toolId: "cursor" });
@@ -209,7 +218,7 @@ test("codex & claude-code CLI integration invokes official mcp add/remove and de
     const codexStatus = mgr.discover().find((t) => t.id === "codex")!;
     assert.equal(codexStatus.installed, true);
     assert.equal(codexStatus.configured, true);
-    assert.equal(codexStatus.configuredTokenPrefix, sampleToken.slice(0, 11));
+    assert.equal(codexStatus.configuredTokenPrefix, sampleToken.slice(0, 14));
 
     calls.length = 0;
     mgr.connect({ toolId: "claude-code", token: sampleToken });
@@ -323,8 +332,34 @@ test("antigravity uses ~/.gemini/config/mcp_config.json, handles 0-byte config, 
 
     const after = mgr.discover().find((t) => t.id === "antigravity")!;
     assert.equal(after.configured, true);
-    assert.equal(after.configuredTokenPrefix, sampleToken.slice(0, 11));
+    assert.equal(after.configuredTokenPrefix, sampleToken.slice(0, 14));
     assert.equal(JSON.stringify(after).includes(sampleToken), false);
+
+    // Re-sync with reuseExistingToken preserves the existing token and rewrites sidecar files
+    rmSync(join(sidecarDir, "sidecar.json"), { force: true });
+    assert.throws(
+      () =>
+        mgr.connect({
+          toolId: "antigravity",
+          reuseExistingToken: true,
+          expectedTokenPrefix: "mz_col_wrong99",
+        }),
+      /未能从现有配置读取到匹配的访问令牌/,
+    );
+    const resyncRes = mgr.connect({
+      toolId: "antigravity",
+      reuseExistingToken: true,
+      expectedTokenPrefix: sampleToken.slice(0, 14),
+    });
+    assert.equal(resyncRes.toolId, "antigravity");
+    const resyncedSidecar = JSON.parse(
+      readFileSync(join(sidecarDir, "sidecar.json"), "utf8"),
+    );
+    assert.equal(resyncedSidecar.env.MORPHZ_TOKEN, sampleToken);
+    assert.equal(
+      JSON.parse(readFileSync(primaryFile, "utf8")).mcpServers.morphz.env.MORPHZ_TOKEN,
+      sampleToken,
+    );
 
     mgr.disconnect({ toolId: "antigravity" });
     const primaryAfterDisconnect = JSON.parse(readFileSync(primaryFile, "utf8"));

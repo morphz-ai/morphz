@@ -1766,3 +1766,36 @@ test("platformMessageSource 支持引用 runtime/dialogue_interrupted（publicat
     store.close();
   }
 });
+
+test("定时引用仅匹配当前授权消息页上的精确 Runtime 输入，已取消安排不进入活动列表",async()=>{
+  const store=new WorkspaceStore(":memory:",{ mode:"transport" });
+  const at="2026-10-01T10:30:00.000Z";
+  const {bridge}=timelineBridge(store,(runtime,sessionId)=>
+    timelinePair(runtime,sessionId,1,at,at,at,"文本并不是定时任务的创建凭据"),
+  );
+  const port=bridge as unknown as {request:(path:string)=>Promise<unknown>;state:{connected:boolean}};
+  port.state.connected=true;
+  const request=port.request;
+  const reads:string[]=[];
+  port.request=async path=>{
+    if(!path.includes("/scheduler?"))return request(path);
+    reads.push(path);
+    const record={id:"timer-one",source_turn_id:"root-1",not_before:at,status:"cancelled"};
+    return {
+      context_id:"mw-context-timeline-performance-test",
+      schedules:[record,{...record,id:"other-principal",source_turn_id:"root-2"},{...record,id:"internal",not_before:null}],
+    };
+  };
+  const scope={projectId:"project",conversationId:"conversation"};
+  try{
+    await bridge.platformConversationHistory(scope,localAccess);
+    assert.deepEqual(reads,[]);
+    const page=await bridge.platformConversationHistory(scope,localAccess,{includeTimerLinks:true});
+    assert.deepEqual([...(page.timerLinks??[])],[["input-1",["timer-one"]]]);
+    assert.equal(reads.length,1);
+    assert.match(reads[0]!,/collection=schedules.*include_terminal=true.*include_job_details=false.*limit=200/);
+    assert.equal(page.runtime.activity?.schedules?.length??0,0);
+    port.request=async path=>path.includes("/scheduler?")?{context_id:"another-context",schedules:[{id:"leak",source_turn_id:"root-1",not_before:at}]}:request(path);
+    assert.equal((await bridge.platformConversationHistory(scope,localAccess,{includeTimerLinks:true})).timerLinks,undefined);
+  }finally{store.close()}
+});

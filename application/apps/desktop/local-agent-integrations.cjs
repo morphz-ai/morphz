@@ -46,8 +46,19 @@ function formatDisplayPath(targetPath, homeDir) {
 
 function safeTokenPrefix(rawToken) {
   if (typeof rawToken !== "string" || !rawToken.startsWith("mz_")) return null;
-  // Never expose full secret; only match the stored 11-char prefix.
-  return rawToken.slice(0, 11);
+  // Never expose full secret; store matches the first 14 chars as token_prefix.
+  return rawToken.slice(0, 14);
+}
+
+function tokenPrefixMatches(expectedPrefix, actualPrefix) {
+  if (typeof expectedPrefix !== "string" || typeof actualPrefix !== "string") {
+    return false;
+  }
+  return (
+    expectedPrefix === actualPrefix ||
+    (actualPrefix.length >= 11 && expectedPrefix.startsWith(actualPrefix)) ||
+    (expectedPrefix.length >= 11 && actualPrefix.startsWith(expectedPrefix))
+  );
 }
 
 function writeFileAtomic(filePath, content) {
@@ -66,6 +77,16 @@ function readJsonObject(filePath) {
     throw new Error(`配置文件格式不是有效的 JSON 对象：${filePath}`);
   }
   return parsed;
+}
+
+function readJsonMcpToken(filePath) {
+  try {
+    const obj = readJsonObject(filePath);
+    const raw = obj.mcpServers?.morphz?.env?.MORPHZ_TOKEN;
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
 }
 
 function inspectJsonMcp(filePath) {
@@ -111,16 +132,16 @@ function removeJsonMcp(filePath) {
   return true;
 }
 
-function inspectCodexTomlMcp(filePath) {
+function parseCodexTomlMcp(filePath) {
   if (!existsSync(filePath)) {
-    return { configured: false, configuredTokenPrefix: null };
+    return { configured: false, rawToken: null };
   }
   try {
     const text = readFileSync(filePath, "utf8");
     const lines = text.split(/\r?\n/);
     let section = "";
     let hasMorphz = false;
-    let prefix = null;
+    let rawToken = null;
     for (const line of lines) {
       const trimmed = line.trim();
       const header = /^\[([^\]]+)\]$/.exec(trimmed);
@@ -133,15 +154,27 @@ function inspectCodexTomlMcp(filePath) {
       }
       if (section === "mcp_servers.morphz" || section === "mcp_servers.morphz.env") {
         const kv = /^MORPHZ_TOKEN\s*=\s*["']([^"']+)["']/.exec(trimmed);
-        if (kv) {
-          prefix = safeTokenPrefix(kv[1]);
+        if (kv && kv[1].trim()) {
+          rawToken = kv[1].trim();
         }
       }
     }
-    return { configured: hasMorphz, configuredTokenPrefix: prefix };
+    return { configured: hasMorphz, rawToken };
   } catch {
-    return { configured: false, configuredTokenPrefix: null };
+    return { configured: false, rawToken: null };
   }
+}
+
+function inspectCodexTomlMcp(filePath) {
+  const parsed = parseCodexTomlMcp(filePath);
+  return {
+    configured: parsed.configured,
+    configuredTokenPrefix: safeTokenPrefix(parsed.rawToken),
+  };
+}
+
+function readCodexTomlToken(filePath) {
+  return parseCodexTomlMcp(filePath).rawToken;
 }
 
 function removeCodexTomlSection(text) {
@@ -263,6 +296,7 @@ function createLocalAgentIntegrations(options = {}) {
         existsSync(join(homeDir, ".codex", "config.toml")) ||
         existsSync(join(homeDir, ".codex")),
       inspect: () => inspectCodexTomlMcp(join(homeDir, ".codex", "config.toml")),
+      readToken: () => readCodexTomlToken(join(homeDir, ".codex", "config.toml")),
       connect: (bins, launch) => {
         if (bins.codex) {
           try {
@@ -332,6 +366,7 @@ function createLocalAgentIntegrations(options = {}) {
         existsSync(join(homeDir, ".claude.json")) ||
         existsSync(join(homeDir, ".claude", "settings.json")),
       inspect: () => inspectJsonMcp(join(homeDir, ".claude.json")),
+      readToken: () => readJsonMcpToken(join(homeDir, ".claude.json")),
       connect: (bins, launch) => {
         if (bins.claude) {
           try {
@@ -402,6 +437,7 @@ function createLocalAgentIntegrations(options = {}) {
         (platform === "darwin" && existsSync("/Applications/Cursor.app")) ||
         existsSync(join(homeDir, ".cursor")),
       inspect: () => inspectJsonMcp(join(homeDir, ".cursor", "mcp.json")),
+      readToken: () => readJsonMcpToken(join(homeDir, ".cursor", "mcp.json")),
       connect: (_bins, launch) => {
         mergeJsonMcp(join(homeDir, ".cursor", "mcp.json"), launch);
         return "file";
@@ -431,6 +467,7 @@ function createLocalAgentIntegrations(options = {}) {
         existsSync(join(homeDir, ".gemini", "config")) ||
         existsSync(join(homeDir, ".gemini", "antigravity")),
       inspect: () => inspectJsonMcp(antigravityPrimaryConfigPath),
+      readToken: () => readJsonMcpToken(antigravityPrimaryConfigPath),
       connect: (_bins, launch) => {
         mergeJsonMcp(antigravityPrimaryConfigPath, launch);
         try {
@@ -482,6 +519,7 @@ function createLocalAgentIntegrations(options = {}) {
         (platform === "darwin" && existsSync("/Applications/Claude.app")) ||
         existsSync(dirname(claudeDesktopConfigPath)),
       inspect: () => inspectJsonMcp(claudeDesktopConfigPath),
+      readToken: () => readJsonMcpToken(claudeDesktopConfigPath),
       connect: (_bins, launch) => {
         mergeJsonMcp(claudeDesktopConfigPath, launch);
         return "file";
@@ -509,6 +547,7 @@ function createLocalAgentIntegrations(options = {}) {
         Boolean(bins.gemini) ||
         existsSync(join(homeDir, ".gemini", "settings.json")),
       inspect: () => inspectJsonMcp(join(homeDir, ".gemini", "settings.json")),
+      readToken: () => readJsonMcpToken(join(homeDir, ".gemini", "settings.json")),
       connect: (_bins, launch) => {
         mergeJsonMcp(join(homeDir, ".gemini", "settings.json"), launch);
         return "file";
@@ -566,7 +605,23 @@ function createLocalAgentIntegrations(options = {}) {
     if (!spec) {
       throw new Error(`不支持的本机工具：${String(request.toolId || "")}`);
     }
-    const token = typeof request.token === "string" ? request.token.trim() : "";
+    let token = typeof request.token === "string" ? request.token.trim() : "";
+    if (!token && request.reuseExistingToken === true) {
+      const existing =
+        typeof spec.readToken === "function" ? spec.readToken() : null;
+      const expectedPrefix =
+        typeof request.expectedTokenPrefix === "string"
+          ? request.expectedTokenPrefix.trim()
+          : "";
+      if (
+        !existing ||
+        !expectedPrefix ||
+        !tokenPrefixMatches(expectedPrefix, safeTokenPrefix(existing))
+      ) {
+        throw new Error("未能从现有配置读取到匹配的访问令牌，请重新生成连接。");
+      }
+      token = existing.trim();
+    }
     if (!token.startsWith("mz_") || token.length < 16 || token.length > 256) {
       throw new Error("无效的令牌格式。");
     }

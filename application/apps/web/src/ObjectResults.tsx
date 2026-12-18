@@ -28,7 +28,7 @@ export async function readReferenceSource(identityGeneration:string,request:Sour
 export function useScheduleReferences(client:WorkspaceClient,inputIds:string[],active:RuntimeSchedule[]){
   const {centerId,principalId,actantId,csrfToken}=client.boot!;
   const scope="morphz:timer-links:"+[centerId,principalId,actantId].join(":")+":";
-  const inputs=JSON.stringify(inputIds);
+  const inputs=JSON.stringify(inputIds.map(id=>[id,client.boot?.objectReferences?.[id]?.timerIds??[]]));
   const generation=client.conversationSearchGeneration;
   const current=JSON.stringify(active.filter(row=>(row.notBefore||row.intervalSeconds)&&inputIds.includes(row.inputId)).map(row=>[row.inputId,row.scheduleId]));
   const key=JSON.stringify([csrfToken,scope,generation,inputs,current]);
@@ -40,13 +40,15 @@ export function useScheduleReferences(client:WorkspaceClient,inputIds:string[],a
       index.get(inputId)!.add(id);
     }
     const missing:{id:string;inputId:string}[]=[];
-    for(const inputId of JSON.parse(inputs) as string[]){
+    for(const [inputId,known] of JSON.parse(inputs) as [string,string[]][]){
       const live=index.get(inputId);
+      const knownIds=new Set(known);
       try{
         const saved=z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/)).parse(JSON.parse(localStorage.getItem(scope+inputId)??"[]"));
-        for(const id of saved)if(!live?.has(id))missing.push({id,inputId});
+        for(const id of saved)knownIds.add(id);
         if(live&&[...live].some(id=>!saved.includes(id)))localStorage.setItem(scope+inputId,JSON.stringify([...new Set([...saved,...live])]));
       }catch{ /* Storage may be disabled. Live receipts remain available. */ }
+      for(const id of knownIds)if(!live?.has(id))missing.push({id,inputId});
     }
     if(!missing.length)return;
     let stale=false;

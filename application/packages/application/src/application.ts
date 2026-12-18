@@ -4592,10 +4592,11 @@ export class ApplicationSession {
   }
   async platformConversationHistory(raw: unknown) {
     const { before, limit, ...scope } = conversationHistoryRequest.parse(raw);
-    const history = await this.runtime().platformConversationHistory(
+    const referencesEnabled=!!this.options.platformWork && !this.authContext?.collaborator;
+    const {timerLinks,...history} = await this.runtime().platformConversationHistory(
       scope,
       this.access,
-      { before, limit, requireAvailable: true },
+      { before, limit, requireAvailable: true, includeTimerLinks:referencesEnabled },
     );
     this.active();
     const readContentDeliveries = async () => {
@@ -4665,10 +4666,13 @@ export class ApplicationSession {
     const [scriptOutputs, contentDeliveries, objectReferences] = await Promise.all([
       readScriptOutputs(),
       readContentDeliveries(),
-      this.options.platformWork && referenceInputs.length && !this.authContext?.collaborator
-        ? this.work((service, actor) => service.objectReferences(actor, referenceInputs))
-        : undefined,
+      referencesEnabled && referenceInputs.length ?
+        this.work((service, actor) => service.objectReferences(actor, referenceInputs)) : undefined,
     ]);
+    if(objectReferences&&timerLinks)for(const [inputId,ids] of timerLinks){
+      const page=objectReferences[inputId]??={items:[],next:null};
+      page.timerIds=ids;
+    }
     this.active();
     return {
       ...history,

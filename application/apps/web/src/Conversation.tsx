@@ -936,7 +936,7 @@ export function Conversation({
                   <article className="conversation-message agent-message delivery-message" data-starts-turn={startsTurn||undefined} data-message-id={id}>
                     <ObjectResults key={client.boot!.csrfToken+":"+client.conversationSearchGeneration+":"+id}
                       group={references} client={client} state={state} onOpen={onOpen}
-                      scope={{projectId:source.projectId,conversationId:source.conversationId??conversationId}}/>
+                      scope={{projectId:searchProjectId??source.projectId,conversationId:source.conversationId??conversationId}}/>
                   </article>
                 </Fragment>
               }

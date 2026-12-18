@@ -927,4 +927,7 @@ test("CollaboratorsWorkspace isolates tasks, drafts, and conversation views per 
     workspaceSource,
     /preset\.id === "full-collab"/,
   );
+  // Resync reuses existing matching token instead of minting duplicate tokens.
+  assert.match(workspaceSource, /reuseExistingToken:\s*true/);
+  assert.match(workspaceSource, /function tokenPrefixMatches/);
 });

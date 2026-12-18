@@ -165,11 +165,20 @@ declare global {
       };
       collaborators?: {
         discoverTools(): Promise<LocalAgentToolInfo[]>;
-        connectTool(request: {
-          toolId: LocalAgentToolId;
-          token: string;
-          serverUrl?: string;
-        }): Promise<{
+        connectTool(
+          request:
+            | {
+                toolId: LocalAgentToolId;
+                token: string;
+                serverUrl?: string;
+              }
+            | {
+                toolId: LocalAgentToolId;
+                reuseExistingToken: true;
+                expectedTokenPrefix: string;
+                serverUrl?: string;
+              },
+        ): Promise<{
           toolId: LocalAgentToolId;
           configPath: string;
           method: "cli" | "file";

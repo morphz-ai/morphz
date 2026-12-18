@@ -952,6 +952,8 @@ function inputInferenceSelection(raw: unknown): {
   };
 }
 export type PlatformConversationHistory = {
+  /** Local routing hints. The calling ApplicationSession embeds only the verified IDs. */
+  timerLinks?: Map<string,string[]>;
   inputs: Array<{
     id: string;
     projectId: string;
@@ -8697,6 +8699,46 @@ export class RuntimeBridge {
     };
   }
 
+  /** Recover timer links even if this client missed the entire live interval.
+   * Ask the indexed schedule directory for one metadata page only. Never walk
+   * a context history on behalf of a conversation. Older observed links can
+   * still be resolved directly via the authorized Session endpoint.
+   */
+  private async timerReferenceHints(inputs:PlatformConversationHistory["inputs"],access:AccessContext,proofs:ReadonlyMap<string,{eventId:string}>) {
+    const result = new Map<string,string[]>();
+    if (!this.canAuthorizeRequestApproval || !inputs.length) return result;
+    const roots = new Map<string,string>();
+    let contextId:string|undefined;
+    for(const input of inputs){
+      if(input.author.principalId!==access.principalId||input.author.actantId!==access.actantId)continue;
+      const event=proofs.get(input.id);
+      if (!event) continue;
+      const context=this.contextId(input.projectId);
+      if(contextId && contextId!==context)continue;
+      contextId=context;
+      roots.set(event.eventId,input.id);
+    }
+    if(!contextId)return result;
+    try{
+      const page=z.object({context_id:z.literal(contextId), schedules:z.array(z.object({
+        id:z.string(),source_turn_id:z.string(),not_before:z.string().nullish(),interval_seconds:z.number().nullish()
+      })).max(200)}).parse(await this.request(
+        `/api/admin/contexts/${encodeURIComponent(contextId)}/scheduler?collection=schedules&include_terminal=true&include_job_details=false&limit=200`
+      ));
+      for(const record of page.schedules){
+        const inputId=roots.get(record.source_turn_id);
+        if(!inputId||(!record.not_before&&!record.interval_seconds))continue;
+        const ids=result.get(inputId)??[];
+        ids.push(record.id);
+        result.set(inputId,ids);
+      }
+    }catch{
+      // Directory access is optional. Missing read scope must not break the
+      // message stream, or cause us to invent a schedule from message text.
+    }
+    return result;
+  }
+
   async referenceScheduleInput(scheduleId:string,inputId:string|undefined,access:AccessContext) {
     if(!inputId) return null;
     const entry=this.store.runtimeInputLocation(inputId);
@@ -9534,6 +9576,7 @@ export class RuntimeBridge {
       before?: { createdAt: string; id: string };
       limit?: number;
       requireAvailable?: boolean;
+      includeTimerLinks?: boolean;
     } = {},
   ): Promise<PlatformConversationHistory> {
     const authorize = this.authorizePlatformRead;
@@ -9550,6 +9593,7 @@ export class RuntimeBridge {
       before?: { createdAt: string; id: string };
       limit?: number;
       requireAvailable?: boolean;
+      includeTimerLinks?: boolean;
     },
     authorize: () => Promise<PlatformReadGrant>,
   ): Promise<PlatformConversationHistory> {
@@ -9844,6 +9888,10 @@ export class RuntimeBridge {
         }
       }),
     );
+    const inputs=pageItems.flatMap(item=>item.kind==="input"?[item.value]:[]);
+    const timerLinks=page.includeTimerLinks
+      ? await this.timerReferenceHints(inputs,access,acceptedRuntimeProofs)
+      : undefined;
     const current = await authorize();
     if (
       current.personalDefault !== grant.personalDefault ||
@@ -9882,9 +9930,8 @@ export class RuntimeBridge {
     );
     const oldest = pageItems[0];
     return {
-      inputs: pageItems.flatMap((item) =>
-        item.kind === "input" ? [item.value] : [],
-      ),
+      inputs,
+      ...(timerLinks?.size?{timerLinks}:{}),
       nextCursor:
         hasEarlier && oldest
           ? historyCursorAtMicros(
