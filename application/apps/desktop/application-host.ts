@@ -147,6 +147,21 @@ export async function openEmbeddedApplication(
       // Ignore cleanup errors on shutdown.
     }
   };
+  const closeLocalApi = async () => {
+    const server = localApiServer;
+    if (!server) return;
+    localApiServer = undefined;
+    server.closeStreams();
+    // server.close() waits for active requests, including idle bridge polls.
+    // Keep the invoker alive until outstanding reports have finished.
+    collaboratorInvoker?.stopBridgePolling();
+    await new Promise<void>((resolveClose) => {
+      server.close(() => resolveClose());
+      // Poll responses become idle after close() has checked keep-alive sockets.
+      setImmediate(() => server.closeIdleConnections());
+    });
+    removeOwnedLocalApiFile();
+  };
   try {
     const identity = await loadIdentity(store, directory);
     const config = loadRuntimeConfig(directory);
@@ -407,15 +422,7 @@ export async function openEmbeddedApplication(
         return (stopping ??= (async () => {
           store.browserControlJournal().tasks.stop();
           connection.close();
-          if (localApiServer) {
-            const closingServer = localApiServer;
-            localApiServer = undefined;
-            closingServer.closeStreams();
-            await new Promise<void>((resolveClose) =>
-              closingServer.close(() => resolveClose()),
-            );
-            removeOwnedLocalApiFile();
-          }
+          await closeLocalApi();
           readerOcr.close();
           application.speechStreams.close();
           collaboratorInvoker?.dispose();
@@ -429,13 +436,7 @@ export async function openEmbeddedApplication(
       },
     };
   } catch (error) {
-    if (localApiServer) {
-      localApiServer.closeStreams();
-      await new Promise<void>((resolveClose) =>
-        localApiServer!.close(() => resolveClose()),
-      );
-      removeOwnedLocalApiFile();
-    }
+    await closeLocalApi();
     await tools?.close();
     collaboratorInvoker?.dispose();
     await runtime?.stop();

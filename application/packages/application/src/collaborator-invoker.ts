@@ -1002,7 +1002,7 @@ export class CollaboratorInvoker {
     { at: number; sessions: CollaboratorExternalSession[] }
   >();
   private readonly bridgeWaiters = new Map<string, Set<() => void>>();
-  private disposed = false;
+  private bridgePollingStopped = false;
 
   constructor(
     private readonly options: {
@@ -1198,6 +1198,8 @@ export class CollaboratorInvoker {
   private claimPendingBridgeInvocations(
     rows: CollaboratorInvocationRow[],
   ): CollaboratorInvocationView[] {
+    // Shutdown may have started while the store was listing pending work.
+    if (this.bridgePollingStopped) return [];
     const claimed: CollaboratorInvocationView[] = [];
     for (const row of rows) {
       const run = this.activeRuns.get(row.invocation_id);
@@ -1219,6 +1221,7 @@ export class CollaboratorInvoker {
       actor,
       driver,
     );
+    if (this.bridgePollingStopped) return [];
     this.touchBridgeHeartbeat(
       scope.tenantId,
       scope.ownerPrincipalId,
@@ -1231,7 +1234,7 @@ export class CollaboratorInvoker {
         limit: 10,
       }),
     );
-    if (initial.length > 0 || this.disposed) {
+    if (initial.length > 0 || this.bridgePollingStopped) {
       return initial;
     }
     const waitSeconds = Math.max(0, Math.min(30, options.waitSeconds ?? 25));
@@ -1261,7 +1264,7 @@ export class CollaboratorInvoker {
       timer = setTimeout(done, waitSeconds * 1000);
       timer.unref?.();
     });
-    if (this.disposed) return [];
+    if (this.bridgePollingStopped) return [];
     this.touchBridgeHeartbeat(
       scope.tenantId,
       scope.ownerPrincipalId,
@@ -2068,14 +2071,19 @@ export class CollaboratorInvoker {
     return toInvocationView(updated);
   }
 
-  dispose() {
-    this.disposed = true;
+  /** Release idle HTTP requests while in-flight reports can still finish. */
+  stopBridgePolling() {
+    this.bridgePollingStopped = true;
     for (const waiters of this.bridgeWaiters.values()) {
       for (const wake of [...waiters]) {
         wake();
       }
     }
     this.bridgeWaiters.clear();
+  }
+
+  dispose() {
+    this.stopBridgePolling();
     for (const run of this.activeRuns.values()) {
       if (run.kind === "cli") {
         void run.cancel();

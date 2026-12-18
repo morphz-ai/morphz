@@ -484,6 +484,45 @@ test("CollaboratorInvoker upgrades agyDriver with stream-json and manages UI bri
   }
 });
 
+test("Stopping bridge polling leaves dispatched reports live and stops further claims", async () => {
+  const { dir, store, cleanup } = await createPlatformHarness();
+  const invoker = new CollaboratorInvoker({
+    platform: store,
+    binaryResolver: () => null,
+  });
+  const owner = { credential: "owner" as const };
+  const poll = () => invoker.pollBridge(owner, { driver: "agy", waitSeconds: 0 });
+  try {
+    const partner = await createPartner(store, "Test bridge", "agy");
+    await poll();
+    const start = (prompt: string) =>
+      invoker.startInvocation(owner, partner, {
+        prompt,
+        cwd: dir,
+        permissionMode: "readonly",
+        waitSeconds: 0,
+      });
+    const first = await start("first");
+    assert.deepEqual((await poll()).map((row) => row.id), [first.id]);
+    const waiting = invoker.waitInvocation(owner, first.id, 5);
+    const pending = await start("second");
+
+    invoker.stopBridgePolling();
+    assert.deepEqual(await poll(), []);
+    await invoker.reportBridgeInvocation(owner, first.id, {
+      status: "completed",
+      outputText: "done",
+    });
+    const result = await waiting;
+    assert.equal(result.status, "completed");
+    assert.equal(result.outputText, "done");
+    await invoker.cancelInvocation(owner, pending.id);
+  } finally {
+    invoker.dispose();
+    await cleanup();
+  }
+});
+
 test("CollaboratorInvoker lists real Codex SQLite threads (filtering subagents/archived), falls back to session_index.jsonl, and merges bridge sessions cleanly", async () => {
   const { store, dir, cleanup } = await createPlatformHarness();
   try {
