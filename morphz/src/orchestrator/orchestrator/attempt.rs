@@ -2229,6 +2229,7 @@ impl Orchestrator {
                 && context.work_assignments.is_empty();
             let (allow_cross_turn, allow_bound_turn) = seed_turn_permissions(
                 ordinary_turn, split_state, session_id, &activation.root_turn_id,
+                &context.session_working_set.full_session_ids,
                 &context.background_tasks, &context.concurrent_activations,
             );
             if !continuation.structured_deltas.is_empty() {

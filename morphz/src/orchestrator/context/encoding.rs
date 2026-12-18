@@ -117,6 +117,59 @@ fn fit_user_text(
     tokens
 }
 
+impl ContextView {
+    /// Apply the final directory after token-budget demotions. Metadata-only
+    /// sessions keep their directory pointers, never previews or task payloads.
+    /// This also covers stores without SQL snapshots and live background jobs.
+    fn scope_session_work(&mut self) {
+        let full: HashSet<&str> = self
+            .session_working_set
+            .full_session_ids
+            .iter()
+            .map(String::as_str)
+            .chain([self.active_session_id.as_str()])
+            .collect();
+        let visible = |id: &str| full.contains(id);
+        self.active_activations.retain(|a| visible(&a.session_id));
+        self.concurrent_activations
+            .retain(|a| visible(&a.session_id));
+        self.background_tasks.retain(|job| visible(&job.session_id));
+        self.objectives
+            .retain(|o| visible(&o.coordinator_session_id));
+        self.work_assignments.retain(|w| visible(&w.session_id));
+        self.threads.retain(|t| visible(&t.session_id));
+        let threads = self
+            .threads
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<HashSet<_>>();
+        self.schedules
+            .retain(|s| threads.contains(s.thread_id.as_str()));
+        self.thread_signals
+            .retain(|s| threads.contains(s.thread_id.as_str()));
+        self.thread_phases
+            .retain(|id, _| threads.contains(id.as_str()));
+
+        // Membership is session-bound at group creation. Some older members
+        // legitimately fall outside the bounded terminal thread page.
+        self.thread_groups.retain(|g| visible(&g.session_id));
+        let groups = self
+            .thread_groups
+            .iter()
+            .map(|g| g.id.as_str())
+            .collect::<HashSet<_>>();
+        self.thread_group_members
+            .retain(|m| groups.contains(m.group_id.as_str()));
+        let members = self
+            .thread_group_members
+            .iter()
+            .map(|m| m.thread_id.as_str())
+            .collect::<HashSet<_>>();
+        self.thread_outcomes
+            .retain(|o| visible(&o.session_id) && members.contains(o.thread_id.as_str()));
+    }
+}
+
 impl ContextEngine {
     // An observation can leave Inbox while active frames still cite it.
     // Resolve only the exact IDs already visible in the Mind. Never fetch
@@ -884,38 +937,49 @@ impl ContextEngine {
                         .and_then(|principals| principals.first().cloned())
                 }),
         };
+        // Use the same scoped scheduler page even without a combined directory
+        // snapshot. Filtering a Context-wide page afterwards can lose every
+        // eligible result when a private sibling is busy.
+        // Keep the three SQLx futures off the Context builder's stack. The
+        // concrete query futures are deliberately large; embedding all of
+        // them in `join!` made this already-large async state machine exceed
+        // the default test-thread stack even though there was no recursion.
+        let scheduler_read = Box::pin(async {
+            // Recent terminal Threads can contain complete results from
+            // unrelated inputs, even when the observation history is empty.
+            let Some(store) = self.runtime_snapshot_store.as_deref().or_else(|| {
+                self.session_store
+                    .as_deref()
+                    .map(|store| store as &dyn ContextRuntimeSnapshotStore)
+            }) else {
+                return Ok(None);
+            };
+            if !include_working_set {
+                return Ok(None);
+            }
+            let command_started = Instant::now();
+            let result = store
+                .read_context_runtime_scheduler_snapshot(
+                    context_id,
+                    &full_session_ids,
+                    &delivery_snapshot_ids,
+                    20,
+                    32,
+                )
+                .await;
+            self.observability.record_storage_command(
+                store.storage_backend_name(),
+                "read_runtime_scheduler_snapshot",
+                command_started.elapsed(),
+                if result.is_ok() { "ok" } else { "error" },
+            );
+            result.map(Some)
+        });
         let (
             runtime_scheduler_snapshot,
             mut runtime_causality_snapshot,
             mut execution_resources_snapshot,
         ) = if let Some(store) = &self.runtime_snapshot_store {
-            // Keep the three SQLx futures off the Context builder's stack. The
-            // concrete query futures are deliberately large; embedding all of
-            // them in `join!` made this already-large async state machine exceed
-            // the default test-thread stack even though there was no recursion.
-            let scheduler_read = Box::pin(async {
-                // Recent terminal Threads can contain complete results from
-                // unrelated inputs, even when the observation history is empty.
-                if !include_working_set {
-                    return Ok(None);
-                }
-                let command_started = Instant::now();
-                let result = store
-                    .read_context_runtime_scheduler_snapshot(
-                        context_id,
-                        &delivery_snapshot_ids,
-                        20,
-                        32,
-                    )
-                    .await;
-                self.observability.record_storage_command(
-                    store.storage_backend_name(),
-                    "read_runtime_scheduler_snapshot",
-                    command_started.elapsed(),
-                    if result.is_ok() { "ok" } else { "error" },
-                );
-                result.map(Some)
-            });
             let causality_read = Box::pin(async {
                 let Some(current) = activation_record else {
                     return Ok(None);
@@ -945,6 +1009,7 @@ impl ContextEngine {
                 let result = store
                     .read_context_execution_resources_snapshot(
                         context_id,
+                        &full_session_ids,
                         active_principal_id.as_deref(),
                         16,
                         1_000,
@@ -962,7 +1027,7 @@ impl ContextEngine {
                 tokio::join!(scheduler_read, causality_read, resources_read);
             (scheduler?, causality?, resources?)
         } else {
-            (None, None, None)
+            (scheduler_read.await?, None, None)
         };
         let (
             mut threads,
@@ -980,109 +1045,7 @@ impl ContextEngine {
                 snapshot.schedules,
                 snapshot.thread_signals,
             ),
-            None if !include_working_set => Default::default(),
-            None => match &self.session_store {
-                Some(store) => {
-                    let active_threads = store.list_context_threads(context_id, false).await?;
-                    let context_thread_ids = active_threads
-                        .iter()
-                        .map(|thread| thread.id.clone())
-                        .collect::<Vec<_>>();
-                    let scheduled = store
-                        .list_thread_schedules(context_id, &context_thread_ids)
-                        .await?
-                        .into_iter()
-                        .filter(|intent| intent.status == ScheduleStatus::Queued)
-                        .collect::<Vec<_>>();
-                    let mut projected = active_threads;
-                    // Delivery snapshots name their terminal Threads exactly, so
-                    // retrieve those rows by primary key rather than scanning all
-                    // terminal history to rediscover a handful of IDs.
-                    if !delivery_snapshot_ids.is_empty() {
-                        for thread_id in &delivery_snapshot_ids {
-                            if let Some(thread) = store.get_thread(thread_id).await? {
-                                if thread.context_id == context_id
-                                    && matches!(
-                                        thread.delivery_status,
-                                        DeliveryStatus::Pending | DeliveryStatus::Deferred
-                                    )
-                                    && !projected.iter().any(|current| current.id == thread.id)
-                                {
-                                    projected.push(thread);
-                                }
-                            }
-                        }
-                    }
-                    let mut recent_terminal = store
-                        .list_recent_terminal_threads(context_id, 20)
-                        .await?
-                        .into_iter()
-                        .filter(|thread| {
-                            !matches!(
-                                thread.delivery_status,
-                                DeliveryStatus::Pending | DeliveryStatus::Deferred
-                            ) && !projected.iter().any(|current| current.id == thread.id)
-                        })
-                        .collect::<Vec<_>>();
-                    // The Store returns newest first; the Context projection uses
-                    // chronological order for deterministic encoding.
-                    recent_terminal.reverse();
-                    projected.extend(recent_terminal);
-                    // Context Encoding only needs supervision barriers referenced
-                    // by the bounded Thread projection above. Loading every open
-                    // group in a long-lived Context would make both Prompt size
-                    // and database work grow with historical concurrency.
-                    let mut projected_group_ids = projected
-                        .iter()
-                        .filter_map(|thread| thread.supervision.thread_group_id.clone())
-                        .collect::<Vec<_>>();
-                    projected_group_ids.sort();
-                    projected_group_ids.dedup();
-                    projected_group_ids.truncate(32);
-                    let groups = store
-                        .list_thread_groups_by_ids(context_id, &projected_group_ids)
-                        .await?;
-                    let members = store
-                        .list_thread_group_members_for_groups(&projected_group_ids)
-                        .await?
-                        .into_iter()
-                        .map(|(_, member)| member)
-                        .collect::<Vec<_>>();
-                    let outcomes = store
-                        .list_thread_group_outcomes_for_groups(&projected_group_ids)
-                        .await?
-                        .into_iter()
-                        .map(|(_, outcome)| outcome)
-                        .collect::<Vec<_>>();
-                    let projected_thread_ids = projected
-                        .iter()
-                        .map(|thread| thread.id.clone())
-                        .collect::<Vec<_>>();
-                    let pending_signals = store
-                        .list_context_thread_signals_for_threads(
-                            context_id,
-                            &projected_thread_ids,
-                            Some(ThreadSignalStatus::Pending),
-                        )
-                        .await?;
-                    (
-                        projected,
-                        groups,
-                        members,
-                        outcomes,
-                        scheduled,
-                        pending_signals,
-                    )
-                }
-                None => (
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                ),
-            },
+            None => Default::default(),
         };
         self.record_context_build_phase(
             activation_record,
@@ -1723,6 +1686,7 @@ impl ContextEngine {
         };
         // Both the model and cross-turn Delta admission must see the same
         // scheduler projection, including when rendering is deferred.
+        view.scope_session_work();
         view.omit_settled_thread_groups();
         if include_encoding {
             self.rerender_context_view(&mut view);

@@ -10650,6 +10650,31 @@ where
     assert_eq!(created.checkpoint_generation, None);
     assert_eq!(created.checkpoint_due_at, None);
 
+    // A real queued job must remain available to its owner. The same
+    // principal and Context alone cannot project it into another Session.
+    for (session, expected) in [
+        (created.session_id.as_str(), true),
+        ("other-session", false),
+    ] {
+        let snapshot = store
+            .read_context_execution_resources_snapshot(
+                &created.context_id,
+                &[session.to_string()],
+                Some("principal:conformance"),
+                16,
+                1_000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            snapshot
+                .background_jobs
+                .iter()
+                .any(|job| job.id == created.id),
+            expected
+        );
+    }
+
     // Direct delivery has the same atomic contract as Session escalation.
     // This separate Job lets both backends prove Event + Signal + generation
     // clear without consuming the Session-fallback fixture below.
@@ -12668,6 +12693,13 @@ where
     S: morphz::memory::RuntimeStore + 'static,
 {
     let context_id = "conformance-context";
+    let sessions = store
+        .list_context_sessions(context_id, true)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect::<Vec<_>>();
     let recent_terminal_limit = 20;
     let group_limit = 32;
     let mut delivery_thread_ids = store
@@ -12771,6 +12803,7 @@ where
     let actual = store
         .read_context_runtime_scheduler_snapshot(
             context_id,
+            &sessions,
             &delivery_thread_ids,
             recent_terminal_limit,
             group_limit,
@@ -12779,12 +12812,34 @@ where
         .unwrap();
     assert_eq!(actual, expected);
 
+    // No authorized session is different from no principal filter. Even
+    // explicitly requested delivery IDs must not bypass the session scope.
+    let empty = store
+        .read_context_runtime_scheduler_snapshot(
+            context_id,
+            &[],
+            &delivery_thread_ids,
+            recent_terminal_limit,
+            group_limit,
+        )
+        .await
+        .unwrap();
+    assert!(
+        empty.threads.is_empty()
+            && empty.schedules.is_empty()
+            && empty.thread_groups.is_empty()
+            && empty.thread_group_members.is_empty()
+            && empty.thread_outcomes.is_empty()
+            && empty.thread_signals.is_empty()
+    );
+
     let mut reversed_delivery_ids = delivery_thread_ids;
     reversed_delivery_ids.reverse();
     assert_eq!(
         store
             .read_context_runtime_scheduler_snapshot(
                 context_id,
+                &sessions,
                 &reversed_delivery_ids,
                 recent_terminal_limit,
                 group_limit,
@@ -12886,6 +12941,13 @@ where
     S: morphz::memory::RuntimeStore + 'static,
 {
     let context_id = "conformance-context";
+    let sessions = store
+        .list_context_sessions(context_id, true)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect::<Vec<_>>();
     let principal_id = "principal:conformance";
     let target_limit = 16;
     let authorization_limit = 1_000;
@@ -12921,6 +12983,7 @@ where
     let actual = store
         .read_context_execution_resources_snapshot(
             context_id,
+            &sessions,
             Some(principal_id),
             target_limit,
             authorization_limit,
@@ -12928,6 +12991,18 @@ where
         .await
         .unwrap();
     assert_eq!(actual, expected);
+
+    let private = store
+        .read_context_execution_resources_snapshot(
+            context_id,
+            &[],
+            Some(principal_id),
+            target_limit,
+            authorization_limit,
+        )
+        .await
+        .unwrap();
+    assert!(private.background_jobs.is_empty());
 
     let expected_anonymous = ContextExecutionResourcesSnapshot::from_components(
         jobs,
@@ -12946,6 +13021,7 @@ where
         store
             .read_context_execution_resources_snapshot(
                 context_id,
+                &sessions,
                 None,
                 target_limit,
                 authorization_limit,

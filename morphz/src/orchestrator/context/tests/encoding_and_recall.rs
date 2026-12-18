@@ -618,7 +618,7 @@ fn cognitive_coordination_card_exists_only_for_an_enabled_context_binding() {
 }
 
 #[tokio::test]
-async fn active_work_assignment_is_visible_from_every_session_in_its_context() {
+async fn active_work_assignment_is_shared_only_with_visible_sessions() {
     let tmp = TempDir::new().unwrap();
     let store = Arc::new(
         SqliteStore::new(tmp.path().join("assignment-context.db").to_str().unwrap())
@@ -685,17 +685,30 @@ async fn active_work_assignment_is_visible_from_every_session_in_its_context() {
     .with_session_store(Arc::clone(&store) as Arc<dyn SessionStore>)
     .with_work_assignment_store(Arc::clone(&store) as Arc<dyn WorkAssignmentStore>);
 
-    for session_id in ["coordination-session", "ordinary-session"] {
-        let view = engine
-            .build_context_encoding("assignment-context", session_id, &HashSet::new())
+    use crate::memory::SessionContextSharing::{Isolated, Shared};
+    for mode in [Shared, Isolated] {
+        store
+            .set_session_context_sharing("coordination-session", mode)
             .await
             .unwrap();
-        assert_eq!(view.work_assignments.len(), 1);
-        assert_eq!(view.work_assignments[0].id, "assignment-local");
-        assert!(view.sexpr.contains("(work-assignments (assignment"));
-        assert!(view
-            .sexpr
-            .contains("(execution-session coordination-session)"));
+        for session_id in ["coordination-session", "ordinary-session"] {
+            let view = engine
+                .build_context_encoding("assignment-context", session_id, &HashSet::new())
+                .await
+                .unwrap();
+            if mode == Isolated && session_id == "ordinary-session" {
+                assert!(view.work_assignments.is_empty());
+                assert!(!view.sexpr.contains("assignment-local"));
+                assert!(!view.sexpr.contains("coordination-session"));
+                continue;
+            }
+            assert_eq!(view.work_assignments.len(), 1);
+            assert_eq!(view.work_assignments[0].id, "assignment-local");
+            assert!(view.sexpr.contains("(work-assignments (assignment"));
+            assert!(view
+                .sexpr
+                .contains("(execution-session coordination-session)"));
+        }
     }
 }
 
@@ -1326,7 +1339,7 @@ async fn accepted_receipt_owners_are_paged_without_truncating_visible_sources() 
         "the materialized actual owner must retain its frozen protocol, not serde-default Off"
     );
     let scheduler = store
-        .read_context_runtime_scheduler_snapshot(context_id, &[], 8, 8)
+        .read_context_runtime_scheduler_snapshot(context_id, &[session.to_owned()], &[], 8, 8)
         .await
         .unwrap();
     assert_eq!(
@@ -1822,15 +1835,17 @@ fn delivered_thread_result_is_suppressed_only_with_a_durable_delivery_event() {
         status: ScheduleStatus::Queued,
         not_before: None,
         interval_seconds: None,
-        dependency_thread_ids: vec![thread.id.clone()],
+        dependency_thread_ids: vec![thread.id.clone(), "private-sibling-thread".into()],
         created_at: now,
         updated_at: now,
     };
-    assert!(
+    let schedule =
         render_thread_scheduler(&[thread], &[], &[], &[], &[], &[], &[intent], &[], None)
-            .to_string()
-            .contains("(id thread-delivered)")
-    );
+            .to_string();
+    assert!(schedule.contains("(id thread-delivered)"));
+    assert!(schedule.contains("(after thread-delivered)"));
+    assert!(!schedule.contains("private-sibling-thread"));
+    assert!(schedule.contains("(other-dependencies true)"));
 }
 
 #[tokio::test]

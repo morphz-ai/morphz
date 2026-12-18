@@ -467,7 +467,7 @@ cognitive_store="context_db"
             addr = "127.0.0.1:" + str(sock.getsockname()[1])
         local = request.build_opener(request.ProxyHandler({}))
 
-        def api(path, body=None):
+        def api(path, body=None, *, method=None):
             req = request.Request(
                 "http://" + addr + "/api/" + path,
                 None if body is None else json.dumps(body).encode(),
@@ -475,6 +475,7 @@ cognitive_store="context_db"
                     "Authorization": "Bearer " + token,
                     "Content-Type": "application/json",
                 },
+                method=method,
             )
             with local.open(req, timeout=12) as res:
                 return json.load(res)

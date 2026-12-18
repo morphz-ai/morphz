@@ -1455,6 +1455,7 @@ pub trait SessionStore:
     + ScheduleStore
     + DeliveryIngressStore
     + DelegationStore
+    + ContextRuntimeSnapshotStore
 {
 }
 
@@ -1466,6 +1467,7 @@ impl<T> SessionStore for T where
         + ScheduleStore
         + DeliveryIngressStore
         + DelegationStore
+        + ContextRuntimeSnapshotStore
 {
 }
 

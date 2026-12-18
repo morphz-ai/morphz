@@ -2251,6 +2251,9 @@ impl Orchestrator {
         } else {
             DeltaReason::ProjectionChanged
         })?;
+        if forms.visibility.is_none() {
+            return Err(DeltaReason::DirectoryChanged);
+        }
         if !is_same_root
             && seed.session_directory_fingerprint.as_deref()
                 != Some(req.session_directory_fingerprint)
@@ -2383,6 +2386,7 @@ impl Orchestrator {
         // be missing. The same owner and database snapshot must see it.
         let DeltaEvaluation {
             mut forms,
+            visibility,
             mind,
             patch,
             late,
@@ -2482,7 +2486,15 @@ impl Orchestrator {
                     deltas.push(delta);
                     continue;
                 }
-                if !delta.is_valid_cached_form() {
+                // Split requests drop every superseded evaluation. In other
+                // layouts a retained entry can name a session which first
+                // became visible *after* the seed and has since gone private.
+                let retained_scope = if req.split_state {
+                    None
+                } else {
+                    visibility.as_ref()
+                };
+                if !delta.valid_in_visibility(retained_scope) {
                     return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
                 }
                 if matches!(

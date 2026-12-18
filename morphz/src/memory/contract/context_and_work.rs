@@ -555,6 +555,8 @@ pub trait ContextRuntimeSnapshotStore: Send + Sync {
         request: &ContextRuntimeDirectoryRequest,
     ) -> Result<Option<ContextRuntimeDirectorySnapshot>, Box<dyn std::error::Error + Send + Sync>>;
 
+    /// Only sessions in this projection can contribute work or consume the
+    /// terminal page budget. An empty scope selects no threads.
     /// Reads the exact bounded scheduler graph used by one Context build from
     /// one database statement snapshot. `delivery_thread_ids` are explicit
     /// completion-delivery roots and are sorted by stable identity; terminal
@@ -562,6 +564,7 @@ pub trait ContextRuntimeSnapshotStore: Send + Sync {
     async fn read_context_runtime_scheduler_snapshot(
         &self,
         context_id: &str,
+        session_ids: &[String],
         delivery_thread_ids: &[String],
         recent_terminal_limit: usize,
         group_limit: usize,
@@ -577,9 +580,12 @@ pub trait ContextRuntimeSnapshotStore: Send + Sync {
         trigger_event_id: &str,
     ) -> Result<ContextActivationCausalitySnapshot, Box<dyn std::error::Error + Send + Sync>>;
 
+    /// Scope background jobs like the scheduler. Target authorization is
+    /// independently principal-scoped.
     async fn read_context_execution_resources_snapshot(
         &self,
         context_id: &str,
+        session_ids: &[String],
         principal_id: Option<&str>,
         target_limit: usize,
         authorization_limit: usize,

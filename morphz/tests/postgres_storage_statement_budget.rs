@@ -446,7 +446,7 @@ fn postgres_hot_path_statement_budgets_are_enforced_when_configured() {
         statements.store(0, Ordering::Relaxed);
         pool_acquires.store(0, Ordering::Relaxed);
         let scheduler = store
-            .read_context_runtime_scheduler_snapshot(&context_id, &[], 20, 32)
+            .read_context_runtime_scheduler_snapshot(&context_id, std::slice::from_ref(&session_id), &[], 20, 32)
             .await
             .unwrap();
         assert_eq!(scheduler.threads.len(), 1);
@@ -506,7 +506,7 @@ fn postgres_hot_path_statement_budgets_are_enforced_when_configured() {
         statements.store(0, Ordering::Relaxed);
         pool_acquires.store(0, Ordering::Relaxed);
         let resources = store
-            .read_context_execution_resources_snapshot(&context_id, Some(&principal_id), 16, 1_000)
+            .read_context_execution_resources_snapshot(&context_id, std::slice::from_ref(&session_id), Some(&principal_id), 16, 1_000)
             .await
             .unwrap();
         assert!(resources.background_jobs.is_empty());

@@ -114,6 +114,115 @@ async fn schedule_child(store: &SqliteStore) -> morphz::memory::ObjectiveRecord 
 }
 
 #[tokio::test]
+async fn private_work_and_group_results_stay_with_their_own_session() {
+    use morphz::memory::{
+        ContextRuntimeSnapshotStore,
+        SessionContextSharing::{Isolated, Shared},
+        ThreadControlAction,
+    };
+    use morphz::orchestrator::context::ContextEngine;
+    let database = TempSqliteDb::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(database.path().to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let objective = schedule_child(&store).await;
+    let ctx = &objective.context_id;
+    let owner = &objective.coordinator_session_id;
+    let reader = "neighbor";
+    store
+        .create_session(NewSession {
+            id: reader.into(),
+            agent_id: objective.agent_id.clone(),
+            context_id: ctx.clone(),
+            parent_session_id: Some(owner.clone()),
+            title: "Reader".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let engine = || {
+        ContextEngine::new(store.clone(), Default::default())
+            .with_session_store(store.clone())
+            .with_objective_store(store.clone())
+    };
+    let engines = [
+        engine(),
+        engine().with_runtime_snapshot_store(store.clone()),
+    ];
+    for settled in [false, true] {
+        if settled {
+            let child = store.get_thread(CHILD).await.unwrap().unwrap();
+            store
+                .control_thread(
+                    CHILD,
+                    child.revision,
+                    ThreadControlAction::Cancel,
+                    Some("private group result"),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        // The explicit delivery list and the terminal page cannot opt back in.
+        let scheduler = store
+            .read_context_runtime_scheduler_snapshot(ctx, &[reader.into()], &[CHILD.into()], 1, 1)
+            .await
+            .unwrap();
+        assert!(
+            scheduler.threads.is_empty()
+                && scheduler.thread_groups.is_empty()
+                && scheduler.thread_group_members.is_empty()
+                && scheduler.thread_outcomes.is_empty()
+        );
+        for (owner_mode, reader_mode) in [
+            (Shared, Shared),
+            (Isolated, Shared),
+            (Shared, Isolated),
+            (Isolated, Isolated),
+        ] {
+            store
+                .set_session_context_sharing(owner, owner_mode)
+                .await
+                .unwrap();
+            store
+                .set_session_context_sharing(reader, reader_mode)
+                .await
+                .unwrap();
+            for engine in &engines {
+                for active in [reader, owner.as_str()] {
+                    let view = engine
+                        .build_context_encoding(ctx, active, &Default::default())
+                        .await
+                        .unwrap();
+                    let allowed =
+                        active == owner || (owner_mode == Shared && reader_mode == Shared);
+                    assert_eq!(view.sexpr.contains(CHILD), allowed);
+                    assert_eq!(view.sexpr.contains(GROUP), allowed);
+                    assert_eq!(
+                        view.sexpr.contains("resume after the group barrier"),
+                        allowed
+                    );
+                    assert_eq!(view.sexpr.contains(owner), allowed);
+                    assert_eq!(!view.thread_outcomes.is_empty(), allowed && settled);
+                    if !allowed {
+                        assert!(
+                            view.threads.is_empty()
+                                && view.thread_phases.is_empty()
+                                && view.thread_groups.is_empty()
+                                && view.thread_group_members.is_empty()
+                                && view.objectives.is_empty()
+                                && view.thread_signals.is_empty()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn settled_group_no_longer_blocks_dialogue_after_its_supervisor_finishes() {
     use morphz::memory::{
         ContextRuntimeSnapshotStore, ObjectiveMutation, ObjectiveStatus, ThreadControlAction,
@@ -189,7 +298,7 @@ async fn settled_group_no_longer_blocks_dialogue_after_its_supervisor_finishes()
         assert!(!view.sexpr.contains(GROUP) && !view.sexpr.contains(CHILD));
     }
     let raw = store
-        .read_context_runtime_scheduler_snapshot(ctx, &[], 20, 32)
+        .read_context_runtime_scheduler_snapshot(ctx, std::slice::from_ref(session), &[], 20, 32)
         .await
         .unwrap();
     assert_eq!(raw.thread_groups[0].id, GROUP);

@@ -233,14 +233,7 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
                     FROM objectives o
                     WHERE o.context_id = c.id
                       AND o.status IN ('active', 'paused', 'blocked')
-                      AND (
-                        $6::text[] IS NULL
-                        OR EXISTS (
-                          SELECT 1 FROM selected_session_ids selected
-                          WHERE selected.id = o.coordinator_session_id
-                             OR selected.id = o.delivery_session_id
-                        )
-                      )),
+                      AND o.coordinator_session_id IN (SELECT id FROM selected_session_ids)),
                    '[]'::jsonb
                  ) AS objectives_json,
                  COALESCE(
@@ -256,13 +249,7 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
                       FROM work_assignments w
                       WHERE w.context_id = c.id
                         AND w.status IN ('queued', 'running')
-                        AND (
-                          $6::text[] IS NULL
-                          OR EXISTS (
-                            SELECT 1 FROM selected_session_ids selected
-                            WHERE selected.id = w.session_id
-                          )
-                        )
+                        AND w.session_id IN (SELECT id FROM full_session_ids)
                       ORDER BY w.updated_at DESC, w.id
                       LIMIT 32
                     ) bounded_assignments),
@@ -280,13 +267,7 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
                     FROM thread_activations activation
                     WHERE activation.context_id = c.id
                       AND activation.status IN ('queued', 'running')
-                      AND (
-                        $6::text[] IS NULL
-                        OR EXISTS (
-                          SELECT 1 FROM selected_session_ids selected
-                          WHERE selected.id = activation.session_id
-                        )
-                      )),
+                      AND activation.session_id IN (SELECT id FROM selected_session_ids)),
                    '[]'::jsonb
                  ) AS active_activations_json,
                  COALESCE(
@@ -406,6 +387,7 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
     async fn read_context_runtime_scheduler_snapshot(
         &self,
         context_id: &str,
+        session_ids: &[String],
         delivery_thread_ids: &[String],
         recent_terminal_limit: usize,
         group_limit: usize,
@@ -422,6 +404,7 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
                         created_at AS order_time, id AS order_id
                  FROM threads
                  WHERE context_id = $1 AND status = 'open'
+                   AND session_id = ANY($5::text[])
                ),
                delivery_projection_ids AS (
                  SELECT thread.id, 1::SMALLINT AS projection_bucket,
@@ -429,18 +412,22 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
                  FROM threads thread
                  JOIN delivery_ids requested ON requested.id = thread.id
                  WHERE thread.context_id = $1
+                   AND thread.session_id = ANY($5::text[])
                    AND thread.delivery_status IN ('pending', 'deferred')
                    AND NOT EXISTS (
                      SELECT 1 FROM active_ids active WHERE active.id = thread.id
                    )
                ),
                recent_candidates AS (
-                 SELECT id, updated_at
-                 FROM threads
-                 WHERE context_id = $1
-                   AND status IN ('completed', 'failed', 'cancelled')
-                 ORDER BY updated_at DESC, id
-                 LIMIT $3
+                 SELECT t.id, t.updated_at
+                 FROM (SELECT DISTINCT unnest($5::text[]) AS id) s
+                 CROSS JOIN LATERAL (
+                   SELECT id, updated_at FROM threads
+                   WHERE context_id = $1 AND session_id = s.id
+                     AND status IN ('completed', 'failed', 'cancelled')
+                   ORDER BY updated_at DESC, id LIMIT $3
+                 ) t
+                 ORDER BY t.updated_at DESC, t.id LIMIT $3
                ),
                recent_projection_ids AS (
                  SELECT thread.id, 2::SMALLINT AS projection_bucket,
@@ -465,6 +452,8 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
                  SELECT DISTINCT thread.thread_group_id
                  FROM projected_ids projected
                  JOIN threads thread ON thread.id = projected.id
+                 JOIN thread_groups g ON g.id = thread.thread_group_id
+                   AND g.context_id = thread.context_id AND g.session_id = thread.session_id
                  WHERE thread.thread_group_id IS NOT NULL
                  ORDER BY thread.thread_group_id
                  LIMIT $4
@@ -512,6 +501,8 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
                         to_jsonb(member) AS value
                  FROM projected_group_ids selected
                  JOIN thread_group_members member ON member.group_id = selected.id
+                 JOIN threads child ON child.id = member.thread_id
+                   AND child.session_id = ANY($5::text[])
                ),
                outcome_rows AS (
                  SELECT member.group_id, member.ordinal, outcome.created_at,
@@ -530,7 +521,10 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
                    ) AS value
                  FROM projected_group_ids selected
                  JOIN thread_group_members member ON member.group_id = selected.id
+                 JOIN threads child ON child.id = member.thread_id
+                   AND child.session_id = ANY($5::text[])
                  JOIN thread_outcomes outcome ON outcome.thread_id = member.thread_id
+                   AND outcome.session_id = child.session_id
                ),
                schedule_rows AS (
                  SELECT COALESCE(schedule.not_before, schedule.created_at) AS due_at,
@@ -570,6 +564,7 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
         .bind(delivery_thread_ids)
         .bind(recent_terminal_limit)
         .bind(group_limit)
+        .bind(session_ids)
         .fetch_one(&self.pool)
         .await?;
 
@@ -688,6 +683,7 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
     async fn read_context_execution_resources_snapshot(
         &self,
         context_id: &str,
+        session_ids: &[String],
         principal_id: Option<&str>,
         target_limit: usize,
         authorization_limit: usize,
@@ -705,6 +701,7 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
                    ) AS value
                  FROM execution_jobs job
                  WHERE job.context_id = $1 AND job.tool_name = 'exec/background'
+                   AND job.session_id = ANY($5::text[])
                    AND job.status IN ('queued', 'waiting_approval', 'running')
                ),
                target_rows AS (
@@ -743,6 +740,7 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
         .bind(principal_id)
         .bind(target_limit)
         .bind(authorization_limit)
+        .bind(session_ids)
         .fetch_one(&self.pool)
         .await?;
         ContextExecutionResourcesSnapshot::from_components(

@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 
-from work_cost import environment, require, run_turn
+from work_cost import digest, environment, require, run_turn
 
 
 def respond(handler, q, meta, *, step=None, index=None):
@@ -358,6 +358,158 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
         return wire[1]
 
 
+def check_session_scope(binary, private):
+    """Hold B on the wire while A advances its own seed and tool history."""
+    with (
+        TemporaryDirectory() as d,
+        environment(
+            binary, "gpt-6.3-astra", "registered", Path(d), respond, max_requests=12
+        ) as env,
+    ):
+        meter, ipc, conn, api, sid = env
+        ctx = conn.execute(
+            "SELECT context_id FROM sessions WHERE id=?", (sid,)
+        ).fetchone()[0]
+        other = "wire-sibling-bluebook"
+        marker = "UNIQUE_BLUEBOOK_PARALLEL_INPUT"
+        api(
+            "sessions",
+            {
+                "id": other,
+                "title": "Bluebook",
+                "agent_id": api("admin/status")["agent_id"],
+                "mount": {"type": "existing_context", "context_id": ctx},
+                "context_sharing": "isolated" if private == "peer" else "shared",
+            },
+        )
+
+        def isolate(session):
+            policy = api(
+                f"sessions/{session}/policy",
+                {"context_sharing": "isolated"},
+                method="PATCH",
+            )
+            require(policy["context_sharing"] == "isolated", "scope change rejected")
+
+        if private == "current":
+            isolate(sid)
+        previous = []
+        forbidden = [other, marker, "[event unavailable]"]
+
+        def inspect(request, meta):
+            body = json.dumps(request["input"])
+            meta["parts"] = [digest(item) for item in request["input"]]
+            meta["reader_session"] = sid in body
+            meta["foreign"] = any(token in body for token in forbidden)
+            meta["active_peer"] = "(concurrent-activations (activation " in body
+            meta["peer_input"] = marker in body
+
+        meter.before_forward = inspect
+
+        def message(key, text):
+            msg = ipc({"id": key, "text": text, "posture": "work"})
+            msg["activation"]["dispatch_mode"] = "parallel"
+            return msg
+
+        def turn(n, plan, *, visible=False, rebase=False):
+            nonlocal previous
+            count = len(plan)
+            meter.plan = plan
+            events, replies, wire, state = run_turn(
+                env, message(f"a-{n}", f"Inventory {n}"), timeout=25
+            )
+            usage = [p for k, p in events if k == "runtime/model_usage"]
+            require(
+                len(wire) == len(usage) == count
+                and len(replies) == 1
+                and not state["writes"],
+                "unexpected peer or tool effects",
+            )
+            for index, (sent, row) in enumerate(zip(wire, usage)):
+                view = row["context_shadow"]["view"]
+                proof = {k: v for k, v in row["cache_wire"].items() if k != "sequence"}
+                require(sent["received"] == proof, "peer request differs from receipt")
+                require(
+                    sent["active_peer"] == visible and sent["peer_input"] == visible,
+                    f"wrong work visibility in {private} turn {n}",
+                )
+                if not shared:
+                    require(
+                        not sent["foreign"],
+                        "private work survived in a physical input item",
+                    )
+                if rebase and index == 0:
+                    require(view["new_seed"], "revocation retained a shared seed")
+                elif previous:
+                    require(
+                        view["delta_reason"] == "reuse",
+                        f"unexpected rebase in {private} turn {n}",
+                    )
+                    if n == 3 and index == 0:
+                        require(
+                            sent["parts"][: len(previous)] == previous,
+                            "peer changed a previously immutable message",
+                        )
+                previous = sent["parts"]
+
+        shared = private is None
+        turn(1, ["ok"])
+        turn(2, ["ok"])
+        entered, release = threading.Event(), threading.Event()
+
+        def hold():
+            entered.set()
+            require(release.wait(45), "peer wait timed out")
+            return "done"
+
+        meter.plan = [hold]
+        try:
+            root = api(f"sessions/{other}/io/messages", message("b", marker))[
+                "event_id"
+            ]
+            require(entered.wait(15), "peer never reached provider")
+            require(
+                meter.rows[-1]["reader_session"] == shared,
+                "scope must also apply when B reads A",
+            )
+            thread = conn.execute(
+                "SELECT id FROM threads WHERE root_turn_id=?", (root,)
+            ).fetchone()[0]
+            forbidden.extend([root, thread])
+            tool = (
+                "host_morphz",
+                {
+                    "action": "operations",
+                    "operations": {
+                        "action": "invoke",
+                        "operationId": "work-tasks.list",
+                        "parameters": {},
+                    },
+                },
+            )
+            turn(3, [tool, "ok"], visible=shared)
+            turn(4, ["ok"], visible=shared)
+            if shared:
+                isolate(other)
+                shared = False
+                turn(5, ["ok"], rebase=True)
+            turn(6, ["ok"])
+        finally:
+            release.set()
+        for _ in range(150):
+            if (
+                conn.execute(
+                    "SELECT status FROM threads WHERE id=?", (thread,)
+                ).fetchone()[0]
+                == "completed"
+            ):
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("peer failed to finish independently")
+        turn(7, ["ok"])
+
+
 def check_maintenance(binary):
     """A real receipt, not prose, is the boundary for a new Chat segment."""
     with (
@@ -446,6 +598,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", type=Path, required=True)
     binary = parser.parse_args().bin.resolve()
+    for private in ("current", "peer", None):
+        check_session_scope(binary, private)
     check_maintenance(binary)
     full, lean = [check(binary, v) for v in ("full", "discovery")]
     require(
@@ -465,5 +619,5 @@ if __name__ == "__main__":
         "Flash must discover actions without changing native tools",
     )
     print(
-        "Typed chat, posture, maintenance, idempotency, upgrade, delivery, discovery and stable work prefixes passed"
+        "Session isolation, concurrent Delta, typed chat, posture, maintenance, idempotency, upgrade, delivery, discovery and stable work prefixes passed"
     )

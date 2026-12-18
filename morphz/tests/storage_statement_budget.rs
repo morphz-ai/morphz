@@ -644,6 +644,7 @@ fn sqlite_hot_path_statement_budgets_are_enforced() {
         pool_acquires.store(0, Ordering::Relaxed);
         let scheduler = measure_sql(store.read_context_runtime_scheduler_snapshot(
             "statement-budget-context",
+            &["statement-budget-session".to_owned()],
             &[],
             20,
             32,
@@ -723,6 +724,7 @@ fn sqlite_hot_path_statement_budgets_are_enforced() {
         pool_acquires.store(0, Ordering::Relaxed);
         let execution_resources = measure_sql(store.read_context_execution_resources_snapshot(
                 "statement-budget-context",
+                &["statement-budget-session".to_owned()],
                 Some("statement-budget-principal"),
                 16,
                 1_000,

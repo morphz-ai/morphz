@@ -748,6 +748,14 @@ pub(in crate::orchestrator::context) fn render_thread_scheduler(
             list("thread", fields)
         })
         .collect::<Vec<_>>();
+    // A schedule may wait on another session. Preserve the wait even when
+    // the dependency is outside this view, without publishing its ID.
+    let visible_threads = (!scheduled.is_empty()).then(|| {
+        threads
+            .iter()
+            .map(|thread| thread.id.as_str())
+            .collect::<HashSet<_>>()
+    });
     let scheduled_entries = scheduled
         .iter()
         .map(|intent| {
@@ -771,10 +779,22 @@ pub(in crate::orchestrator::context) fn render_thread_scheduler(
                 fields.push(pair("every-seconds", atom(interval_seconds.to_string())));
             }
             if !intent.dependency_thread_ids.is_empty() {
-                fields.push(list(
-                    "after",
-                    intent.dependency_thread_ids.iter().map(atom).collect(),
-                ));
+                let dependencies: Vec<_> = intent
+                    .dependency_thread_ids
+                    .iter()
+                    .filter(|id| {
+                        visible_threads
+                            .as_ref()
+                            .is_some_and(|ids| ids.contains(id.as_str()))
+                    })
+                    .map(atom)
+                    .collect();
+                if dependencies.len() != intent.dependency_thread_ids.len() {
+                    fields.push(pair("other-dependencies", atom("true")));
+                }
+                if !dependencies.is_empty() {
+                    fields.push(list("after", dependencies));
+                }
             }
             list("scheduled", fields)
         })
@@ -991,7 +1011,7 @@ pub(in crate::orchestrator::context) fn render_turn_control(turn_budget: &TurnBu
     )
 }
 
-pub(in crate::orchestrator::context) fn render_objectives(objectives: &[ObjectiveRecord]) -> SExpr {
+fn render_objectives(objectives: &[ObjectiveRecord], visible_sessions: &HashSet<&str>) -> SExpr {
     list(
         "objectives",
         objectives
@@ -1007,16 +1027,21 @@ pub(in crate::orchestrator::context) fn render_objectives(objectives: &[Objectiv
                         "coordinator-session",
                         atom(&objective.coordinator_session_id),
                     ),
-                    pair("delivery-session", atom(&objective.delivery_session_id)),
-                    pair(
-                        "wait",
-                        objective
-                            .wait_condition
-                            .as_ref()
-                            .map(render_objective_wait)
-                            .unwrap_or_else(|| atom("none")),
-                    ),
                 ];
+                if visible_sessions.contains(objective.delivery_session_id.as_str()) {
+                    fields.push(pair(
+                        "delivery-session",
+                        atom(&objective.delivery_session_id),
+                    ));
+                }
+                fields.push(pair(
+                    "wait",
+                    objective
+                        .wait_condition
+                        .as_ref()
+                        .map(render_objective_wait)
+                        .unwrap_or_else(|| atom("none")),
+                ));
                 if let Some(evaluation_id) = &objective.active_evaluation_id {
                     fields.push(pair("evaluation", atom(evaluation_id)));
                 }
@@ -1470,7 +1495,13 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
             ),
         ],
     ));
-    if let Some(parent) = parent_session_id {
+    // The durable parent and delivery routes still belong to the scheduler.
+    let visible_sessions = sessions
+        .iter()
+        .map(|s| s.session.id.as_str())
+        .chain([active_session_id])
+        .collect::<HashSet<_>>();
+    if let Some(parent) = parent_session_id.filter(|id| visible_sessions.contains(id)) {
         kernel.push(pair("parent-session", atom(parent)));
     }
     kernel.push(pair("version", atom(state.version.to_string())));
@@ -1541,7 +1572,7 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
         kernel.push(render_background_tasks(background_tasks, references));
     }
     if !objectives.is_empty() {
-        kernel.push(render_objectives(objectives));
+        kernel.push(render_objectives(objectives, &visible_sessions));
     }
     if !work_assignments.is_empty() {
         kernel.push(render_work_assignments(work_assignments));
@@ -1679,7 +1710,11 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
                 {
                     fields.push(pair("model", atom(model_alias)));
                 }
-                if let Some(parent) = &session.parent_session_id {
+                if let Some(parent) = session
+                    .parent_session_id
+                    .as_deref()
+                    .filter(|id| visible_sessions.contains(id))
+                {
                     fields.push(pair("parent-session", atom(parent)));
                 }
                 if let Some(reason) = &session.attention_reason {

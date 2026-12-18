@@ -282,7 +282,13 @@ async fn assert_batch<S: RuntimeStore + ?Sized>(
         "causal snapshot must preserve the complete frozen {protocol:?} Thread row"
     );
     let scheduler = store
-        .read_context_runtime_scheduler_snapshot(&activation.context_id, &[], 20, 32)
+        .read_context_runtime_scheduler_snapshot(
+            &activation.context_id,
+            std::slice::from_ref(&activation.session_id),
+            &[],
+            20,
+            32,
+        )
         .await?;
     let projected_owners = scheduler
         .threads

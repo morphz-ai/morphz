@@ -185,14 +185,7 @@ impl SqliteStore {
                  FROM objectives objective
                  WHERE objective.context_id = +?1
                    AND objective.status IN ('active', 'paused', 'blocked')
-                   AND (
-                     ?6 IS NULL
-                     OR EXISTS (
-                       SELECT 1 FROM selected_session_ids selected
-                       WHERE selected.id = objective.coordinator_session_id
-                          OR selected.id = objective.delivery_session_id
-                     )
-                   )
+                   AND objective.coordinator_session_id IN (SELECT id FROM selected_session_ids)
                  ORDER BY objective.updated_at DESC, objective.id
                ),
                assignment_rows AS (
@@ -210,13 +203,7 @@ impl SqliteStore {
                  FROM work_assignments assignment
                  WHERE assignment.context_id = +?1
                    AND assignment.status IN ('queued', 'running')
-                   AND (
-                     ?6 IS NULL
-                     OR EXISTS (
-                       SELECT 1 FROM selected_session_ids selected
-                       WHERE selected.id = assignment.session_id
-                     )
-                   )
+                   AND assignment.session_id IN (SELECT id FROM full_session_ids)
                  ORDER BY assignment.updated_at DESC, assignment.id
                  LIMIT 32
                ),
@@ -250,13 +237,7 @@ impl SqliteStore {
                  FROM thread_activations activation
                  WHERE activation.context_id = +?1
                    AND activation.status IN ('queued', 'running')
-                   AND (
-                     ?6 IS NULL
-                     OR EXISTS (
-                       SELECT 1 FROM selected_session_ids selected
-                       WHERE selected.id = activation.session_id
-                     )
-                   )
+                   AND activation.session_id IN (SELECT id FROM selected_session_ids)
                  ORDER BY activation.created_at, activation.id
                ),
                principal_binding_rows AS (
@@ -498,6 +479,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
     async fn read_context_runtime_scheduler_snapshot(
         &self,
         context_id: &str,
+        session_ids: &[String],
         delivery_thread_ids: &[String],
         recent_terminal_limit: usize,
         group_limit: usize,
@@ -507,6 +489,9 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
         let group_limit = i64::try_from(group_limit)?;
         let row = sqlx::query(
             r#"WITH
+               visible_sessions(id) AS MATERIALIZED (
+                 SELECT DISTINCT CAST(value AS TEXT) FROM json_each(?)
+               ),
                delivery_ids(id) AS (
                  SELECT CAST(value AS TEXT) FROM json_each(?)
                ),
@@ -515,6 +500,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                         id AS order_id
                  FROM threads
                  WHERE context_id = ? AND status = 'open'
+                   AND session_id IN (SELECT id FROM visible_sessions)
                ),
                delivery_projection_ids AS (
                  SELECT thread.id, 1 AS projection_bucket, '' AS order_time,
@@ -522,18 +508,23 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                  FROM threads thread
                  JOIN delivery_ids requested ON requested.id = thread.id
                  WHERE thread.context_id = ?
+                   AND thread.session_id IN (SELECT id FROM visible_sessions)
                    AND thread.delivery_status IN ('pending', 'deferred')
                    AND NOT EXISTS (
                      SELECT 1 FROM active_ids active WHERE active.id = thread.id
                    )
                ),
                recent_candidates AS (
-                 SELECT id, updated_at
-                 FROM threads
-                 WHERE context_id = ?
-                   AND status IN ('completed', 'failed', 'cancelled')
-                 ORDER BY updated_at DESC, id
-                 LIMIT ?
+                 SELECT t.id, t.updated_at
+                 FROM visible_sessions s
+                 CROSS JOIN threads t
+                 WHERE t.id IN (
+                   SELECT id FROM threads
+                   WHERE context_id = ? AND session_id = s.id
+                     AND status IN ('completed', 'failed', 'cancelled')
+                   ORDER BY updated_at DESC, id LIMIT ?
+                 )
+                 ORDER BY t.updated_at DESC, t.id LIMIT ?
                ),
                recent_projection_ids AS (
                  SELECT thread.id, 2 AS projection_bucket,
@@ -558,6 +549,8 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                  SELECT DISTINCT thread.thread_group_id
                  FROM projected_ids projected
                  JOIN threads thread ON thread.id = projected.id
+                 JOIN thread_groups g ON g.id = thread.thread_group_id
+                   AND g.context_id = thread.context_id AND g.session_id = thread.session_id
                  WHERE thread.thread_group_id IS NOT NULL
                  ORDER BY thread.thread_group_id
                  LIMIT ?
@@ -632,6 +625,8 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                    ) AS value
                  FROM projected_group_ids selected
                  JOIN thread_group_members member ON member.group_id = selected.id
+                 JOIN threads child ON child.id = member.thread_id
+                   AND child.session_id IN (SELECT id FROM visible_sessions)
                ),
                outcome_rows AS (
                  SELECT member.group_id, member.ordinal, outcome.created_at,
@@ -654,7 +649,10 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                    ) AS value
                  FROM projected_group_ids selected
                  JOIN thread_group_members member ON member.group_id = selected.id
+                 JOIN threads child ON child.id = member.thread_id
+                   AND child.session_id IN (SELECT id FROM visible_sessions)
                  JOIN thread_outcomes outcome ON outcome.thread_id = member.thread_id
+                   AND outcome.session_id = child.session_id
                ),
                schedule_rows AS (
                  SELECT COALESCE(schedule.not_before, schedule.created_at) AS due_at,
@@ -713,10 +711,12 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                    SELECT value FROM signal_rows ORDER BY sequence, id
                  )), '[]') AS thread_signals_json"#,
         )
+        .bind(serde_json::to_string(session_ids)?)
         .bind(delivery_thread_ids)
         .bind(context_id)
         .bind(context_id)
         .bind(context_id)
+        .bind(recent_terminal_limit)
         .bind(recent_terminal_limit)
         .bind(group_limit)
         .bind(context_id)
@@ -861,6 +861,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
     async fn read_context_execution_resources_snapshot(
         &self,
         context_id: &str,
+        session_ids: &[String],
         principal_id: Option<&str>,
         target_limit: usize,
         authorization_limit: usize,
@@ -898,6 +899,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                    ) AS value
                  FROM execution_jobs job
                  WHERE job.context_id = ? AND job.tool_name = 'exec/background'
+                   AND job.session_id IN (SELECT value FROM json_each(?))
                    AND job.status IN ('queued', 'waiting_approval', 'running')
                ),
                target_rows AS (
@@ -954,6 +956,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                  )), '[]') AS target_authorizations_json"#,
         )
         .bind(context_id)
+        .bind(serde_json::to_string(session_ids)?)
         .bind(principal_id)
         .bind(principal_id)
         .bind(principal_id)

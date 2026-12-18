@@ -558,6 +558,13 @@ pub(in crate::orchestrator::orchestrator) struct PromptCacheStructuredDelta {
 
 impl PromptCacheStructuredDelta {
     pub(super) fn is_valid_cached_form(&self) -> bool {
+        self.valid_in_visibility(None)
+    }
+
+    pub(super) fn valid_in_visibility(
+        &self,
+        scope: Option<&delta_refresh::SessionVisibility>,
+    ) -> bool {
         let Ok(form) = crate::sexpr::parse(&self.text) else {
             return false;
         };
@@ -567,6 +574,7 @@ impl PromptCacheStructuredDelta {
         match self.kind {
             PromptCacheDeltaKind::TurnEntry => {
                 form.get_path(&["operation"]) == Some(&delta_atom("set-active-evaluation"))
+                    && scope.is_none_or(|visible| visible.covers(&form))
                     && ["kernel", "evaluation-environment", "evaluate"]
                         .iter()
                         .all(|key| named_form(&form, key).is_some())
@@ -959,6 +967,9 @@ pub(in crate::orchestrator::orchestrator) fn session_delta_contract_digest(
 ) -> String {
     let mut contract = json!({
         "version": PROMPT_CACHE_TRANSPORT_SEED_VERSION,
+        // Pre-scope seeds could contain another session's private task IDs
+        // even when that session was absent from the rendered directory.
+        "session_work_visibility": 1,
         "legacy": inputs.legacy_contract_digest,
         "agent_id": inputs.agent_id,
         "context_id": inputs.context_id,
@@ -1302,6 +1313,7 @@ pub(super) fn compact_thread_scheduler(seed: &SExpr, current: &SExpr) -> Option<
 }
 
 pub(super) struct DeltaEvaluation {
+    pub(super) visibility: Option<delta_refresh::SessionVisibility>,
     pub(super) forms: Vec<SExpr>,
     pub(super) mind: MindAdditions,
     pub(super) patch: Option<EvaluationPatch>,
@@ -1478,7 +1490,10 @@ pub(super) fn current_evaluation_forms(
             && delta_refresh::directory_extends(&base, &view, req.session_id)
     });
     let patch = evaluation_patch(&base, &view, refreshed_directory);
+    let visibility =
+        delta_refresh::SessionVisibility::from_view(&view).filter(|scope| scope.covers(&base));
     Some(DeltaEvaluation {
+        visibility,
         forms,
         mind,
         patch,

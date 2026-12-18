@@ -85,6 +85,7 @@ impl ContextRuntimeSnapshotStore for CountingRuntimeSnapshotStore {
     async fn read_context_runtime_scheduler_snapshot(
         &self,
         context_id: &str,
+        session_ids: &[String],
         delivery_thread_ids: &[String],
         recent_terminal_limit: usize,
         group_limit: usize,
@@ -92,6 +93,7 @@ impl ContextRuntimeSnapshotStore for CountingRuntimeSnapshotStore {
         self.inner
             .read_context_runtime_scheduler_snapshot(
                 context_id,
+                session_ids,
                 delivery_thread_ids,
                 recent_terminal_limit,
                 group_limit,
@@ -119,6 +121,7 @@ impl ContextRuntimeSnapshotStore for CountingRuntimeSnapshotStore {
     async fn read_context_execution_resources_snapshot(
         &self,
         context_id: &str,
+        session_ids: &[String],
         principal_id: Option<&str>,
         target_limit: usize,
         authorization_limit: usize,
@@ -126,6 +129,7 @@ impl ContextRuntimeSnapshotStore for CountingRuntimeSnapshotStore {
         self.inner
             .read_context_execution_resources_snapshot(
                 context_id,
+                session_ids,
                 principal_id,
                 target_limit,
                 authorization_limit,

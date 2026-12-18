@@ -4965,7 +4965,15 @@ fn delta_refresh_limits_background_continuations_and_first_peer_use() {
     .unwrap();
     let check =
         |ordinary, split, jobs: &[BackgroundTaskView], peers: &[ConcurrentActivationView]| {
-            seed_turn_permissions(ordinary, split, "here", "root", jobs, peers)
+            seed_turn_permissions(
+                ordinary,
+                split,
+                "here",
+                "root",
+                &["here".into(), "shared".into()],
+                jobs,
+                peers,
+            )
         };
     assert_eq!(
         check(true, true, &[], std::slice::from_ref(&peer)),
@@ -4984,6 +4992,29 @@ fn delta_refresh_limits_background_continuations_and_first_peer_use() {
         check(true, true, &[], std::slice::from_ref(&peer)),
         (false, true)
     );
+    peer.session_id = "shared".into();
+    job.session_id = "shared".into();
+    job.root_turn_id = Some("peer-job".into());
+    let peers = std::slice::from_ref(&peer);
+    let jobs = std::slice::from_ref(&job);
+    assert_eq!(check(true, true, &[], peers), (true, true));
+    assert_eq!(check(true, true, jobs, peers), (true, true));
+    assert_eq!(check(true, false, jobs, peers), (false, false));
+    assert_eq!(check(true, false, &[], peers), (false, true));
+    assert_eq!(check(false, true, jobs, peers), (false, false));
+    job.session_id = "unrelated".into();
+    assert_eq!(
+        check(true, true, std::slice::from_ref(&job), peers),
+        (false, false)
+    );
+    job.session_id = "here".into();
+    job.root_turn_id = Some("root".into());
+    peer.root_turn_id = "root".into();
+    assert_eq!(
+        check(true, true, &[], std::slice::from_ref(&peer)),
+        (false, true)
+    );
+    peer.root_turn_id = "other".into();
     peer.session_id = "here".into();
     peer.thread_kind = "delivery".into();
     assert_eq!(check(true, true, &[], &[peer]), (false, true));
@@ -5096,6 +5127,24 @@ fn delta_refresh_checks_identity_order_authority_and_actual_late_output() {
     let canonical = format!("{first} {last}");
     let evaluation = check(&canonical, &new_dir, &obs, true).unwrap();
     assert!(evaluation.refreshed_directory);
+    // A historical evaluation may be the *only* item naming a short-lived
+    // peer. Ordinary transports must not preserve it after a policy change.
+    let historical = prompt_cache_turn_entry_delta("r", "act", 8, evaluation.forms.clone());
+    assert!(historical.valid_in_visibility(evaluation.visibility.as_ref()));
+    let original = current_evaluation_forms(&base, &base, "Context:", None, None, None).unwrap();
+    assert!(!historical.valid_in_visibility(original.visibility.as_ref()));
+    // Even the same root with no change to its observation list must rebase
+    // when a metadata-only reference to a now private sibling would survive.
+    for changed in [
+        active.to_string(),
+        format!("{active} {}", peer.replace("full", "metadata-only")),
+        format!("{active} {}", peer.replace("me)", "other)")),
+    ] {
+        let current = msg(&canonical, &changed, "");
+        let same_root =
+            current_evaluation_forms(&base, &current, "Context:", None, None, None).unwrap();
+        assert!(same_root.visibility.is_none());
+    }
     assert!(evaluation
         .forms
         .iter()

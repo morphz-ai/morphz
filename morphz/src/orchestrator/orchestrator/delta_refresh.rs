@@ -5,33 +5,79 @@ use crate::orchestrator::context::{BackgroundTaskView, ConcurrentActivationView}
 
 /// (first adoption, continuing a previously proven branch). A background
 /// command may keep its own branch alive, never grant a new branch access.
+/// Only the replaceable evaluation tail can carry read-only peer work.
 pub(in crate::orchestrator::orchestrator) fn seed_turn_permissions(
     ordinary: bool,
     split_state: bool,
     session: &str,
     root: &str,
+    full_sessions: &[String],
     jobs: &[BackgroundTaskView],
     peers: &[ConcurrentActivationView],
 ) -> (bool, bool) {
+    let read_only_peer = |id: &str| {
+        split_state && !id.is_empty() && id != session && full_sessions.iter().any(|s| s == id)
+    };
     let bound = ordinary
-        && (jobs.is_empty()
-            || (split_state
-                && jobs.iter().all(|job| {
-                    job.session_id == session && job.root_turn_id.as_deref() == Some(root)
-                })));
+        && jobs.iter().all(|job| {
+            read_only_peer(&job.session_id)
+                || (split_state
+                    && job.session_id == session
+                    && job.root_turn_id.as_deref() == Some(root))
+        });
     // Only the split transport discards *all* old evaluations. The current
     // scheduler and pending tools replace the seed's read-only view.
     let first = ordinary
-        && jobs.is_empty()
+        && jobs.iter().all(|job| read_only_peer(&job.session_id))
         && (peers.is_empty()
             || (split_state
                 && peers.iter().all(|p| {
-                    p.session_id == session
+                    (p.session_id == session || read_only_peer(&p.session_id))
                         && !p.root_turn_id.is_empty()
                         && p.root_turn_id != root
                         && matches!(p.thread_kind.as_str(), "execution" | "dialogue_turn")
                 })));
     (first, bound)
+}
+
+/// A seed and any historical evaluations physically retained on the wire
+/// must be readable *now*. A later "clear" cannot retract a previous item.
+/// Directory rows are bounded by the session working set. Store only the
+/// authority fields, not historical titles, activity or task payloads.
+#[derive(Default)]
+pub(in crate::orchestrator::orchestrator) struct SessionVisibility(
+    HashMap<String, [Option<SExpr>; 3]>,
+);
+
+impl SessionVisibility {
+    pub(super) fn from_view(view: &SExpr) -> Option<Self> {
+        let mut scope = Self::default();
+        let Some(SExpr::List(items)) = named_form(view, "session-directory") else {
+            return Some(scope);
+        };
+        for row in &items[1..] {
+            let SExpr::Atom(id) = row.get_path(&["id"])? else {
+                return None;
+            };
+            let fields = ["projection", "principals", "parent-session"]
+                .map(|key| named_form(row, key).cloned());
+            if form_name(row)? != "session"
+                || id.is_empty()
+                || scope.0.insert(id.clone(), fields).is_some()
+            {
+                return None;
+            }
+        }
+        Some(scope)
+    }
+
+    pub(super) fn covers(&self, previous: &SExpr) -> bool {
+        Self::from_view(previous).is_some_and(|old| {
+            old.0
+                .iter()
+                .all(|(id, fields)| self.0.get(id) == Some(fields))
+        })
+    }
 }
 
 /// Permit additions, reordering and volatile activity changes. Match every

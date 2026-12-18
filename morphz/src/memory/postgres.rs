@@ -775,6 +775,11 @@ impl PostgresStore {
             store.run_versioned_migration("20261101_06_binding_agent_index",crate::memory::directory::binding_agent::postgres(&store.pool)).await?;
             store.run_versioned_migration("20261101_07_terminal_catalog_index", terminal::migrate_catalog(&store.pool)).await?;
             store.run_versioned_migration("20261101_08_scheduler_recovery_index", crate::memory::recovery::postgres_scheduler_indexes(&store.pool)).await?;
+            store.run_versioned_migration("20261218_01_terminal_session_page", async {
+                sqlx::query(crate::memory::directory::index::TERMINAL_SESSION_PAGE)
+                    .execute(&store.pool).await?;
+                Ok(())
+            }).await?;
             store.run_versioned_migration("20261101_09_activity_page_index", async {
                 sqlx::query(crate::memory::activity_page::LIVE_GOAL_INDEX).execute(&store.pool).await?;
                 for sql in crate::memory::audit_page::INDEXES {sqlx::query(sql).execute(&store.pool).await?;}
