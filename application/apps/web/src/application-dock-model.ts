@@ -1,6 +1,6 @@
 import {
   browserApplication,
-  automationApplication,
+  routineApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -29,7 +29,7 @@ export function authorizedApplications(
     writingApplication,
     terminalApplication,
     monitorApplication,
-    automationApplication,
+    routineApplication,
     cognitionApplication,
     codeApplication,
     collaboratorsApplication,

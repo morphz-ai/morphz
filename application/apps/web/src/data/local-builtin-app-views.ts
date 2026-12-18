@@ -2,7 +2,7 @@ import { z } from "zod";
 import {
   applicationInstanceSchema,
   browserApplication,
-  automationApplication,
+  routineApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -27,7 +27,7 @@ const builtinApplications = [
   writingApplication,
   terminalApplication,
   monitorApplication,
-  automationApplication,
+  routineApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -143,7 +143,24 @@ export function readLocalBuiltinAppViews(
     const raw = scopedStorage(scope).readLocal<unknown>(STORAGE_KEY, null);
     if (raw === null) return emptyStore();
     const parsed = localBuiltinAppViewsStoreSchema.safeParse(raw);
-    if (parsed.success) return cloneStore(normalizeStore(parsed.data));
+    if (parsed.success) {
+      const store = normalizeStore(parsed.data);
+      // Only the builtin identity changes. Preserve view IDs, hidden views,
+      // pending local overrides, and every user-authored state field verbatim.
+      let migrated = false;
+      for (const instance of [
+        ...store.instances,
+        ...Object.values(store.serverOverrides).map((entry) => entry.instance),
+      ]) {
+        if (instance.applicationId === "morphz.automations" &&
+            instance.applicationVersion === routineApplication.version) {
+          instance.applicationId = routineApplication.id;
+          migrated = true;
+        }
+      }
+      if (migrated) writeLocalBuiltinAppViews(scope, store);
+      return cloneStore(store);
+    }
     return emptyStore();
   }
   const fallback = memoryFallback.get(scope);

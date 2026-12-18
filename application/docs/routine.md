@@ -1,12 +1,17 @@
 # 日常（Routines） · 内置认知应用
 
 「日常」让用户把提醒和定期要做的事交给 Morphz。可以只安排一次，也可以每小时、每天或每周重复。
-应用列表显示「日常」，用「日常」或「Routines」都能找到。内部沿用 `morphz.automations`
-和 `automations.*`，已有计划、消息引用、用户起的名称和历史记录均保留。
+应用列表显示「日常」，用「日常」或「Routines」都能找到。应用标识为 `morphz.routines`，
+工具名为 `routines.*`，IPC 使用 `routines.invoke`，HTTP 使用 `/api/platform/routines`。
+单项对象的类型为 `routine`。不注册旧名称或旧接口。
+
+Platform v28 在升级事务中一次性迁移应用私有记录、命令回执类型和窗口标识，不创建表或索引。
+保留规则 ID、版本、来源、执行绑定和幂等键。已登记的执行不重排、不重新触发。
+新键以倒序时间戳开头，沿用原分页索引。升级冲突时整笔回滚。
 
 ## 设计与存储边界
 
-用户要求以后做一件事，或按周期交付结果，Host 使用 automations.create。
+用户要求以后做一件事，或按周期交付结果，Host 使用 routines.create。
 等待构建、工具重试、并发和依赖仍可用原生调度。Host 不替换 schedule_tx，
 不推断已存在的 Schedule 属于用户委托，不自动接管旧任务。Runtime 无需识别宿主。
 右栏保留「定时任务」页签。上方「日常」可快速查看和打开最近的安排，下方「其他定时安排」保留原有入口。
@@ -46,8 +51,8 @@
 
 ## 验证入口
 
-- `tests/automations.test.ts` 覆盖真实的 Host 工具调用、个人权限、回执、分页、丢失回执后恢复，
+- `tests/routines.test.ts` 覆盖真实的 Host 工具调用、个人权限、回执、分页、丢失回执后恢复，
   使用可控调度器与真实 SQLite 和 PostgreSQL。前台工具测试不代表模型路由成功率。
-- `tests/automations.spec.ts` 覆盖时钟入口、首次添加前退出、管理操作、消息卡片往返、窄屏布局和空闲读取。
+- `tests/routines.spec.ts` 覆盖时钟入口、首次添加前退出、管理操作、消息卡片往返、窄屏布局和空闲读取。
   `tests/workspace-launcher.spec.ts` 和 `tests/tool-discovery.test.ts` 分别验证应用搜索与 Host 目录的中英文查找。
   原应用验收另用带 TEST 前缀的规则，运行一次后取消后续安排并检查最终回复。

@@ -1,4 +1,4 @@
-import {automationCallSchema} from "../../../packages/core/src/automation.js";
+import {routineCallSchema} from "../../../packages/core/src/routine.js";
 import {
   terminalChangeScopeSchema,
   type TerminalChange,
@@ -1789,14 +1789,14 @@ export function createAppServer(
           );
           return;
         }
-        if(url.pathname==="/api/platform/automations"){
+        if(url.pathname==="/api/platform/routines"){
           let value:unknown;
           try {value=JSON.parse(platformQuery(url,["request"]).value("request")??"");}
           catch{throw new DomainError("invalid","日常安排请求无效。")}
-          const payload=automationCallSchema.parse(value);
+          const payload=routineCallSchema.parse(value);
           if(!["list","get","history"].includes(payload.request.action))
             throw new DomainError("invalid","读取请求不能更改日常安排。");
-          json(res,200,await business.automation(payload));
+          json(res,200,await business.routine(payload));
           return;
         }
         if (
@@ -4065,12 +4065,12 @@ export function createAppServer(
           );
           return;
         }
-        if (url.pathname === "/api/platform/automations") {
+        if (url.pathname === "/api/platform/routines") {
           if(!isJsonContentType(req.headers["content-type"])) {
             json(res,415,{message:"需要 JSON 请求。"});
             return;
           }
-          json(res,200,await business.automation(await jsonBody(req,32768)));
+          json(res,200,await business.routine(await jsonBody(req,32768)));
           return;
         }
         if (

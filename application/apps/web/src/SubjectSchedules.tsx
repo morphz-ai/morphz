@@ -1,4 +1,4 @@
-import { AutomationSidebar } from "./features/automations/Automations.js";
+import { RoutineSidebar } from "./features/routines/Routines.js";
 import {ScheduleSourceButton} from "./ObjectResults.js";
 import { CalendarClock, RefreshCw } from "lucide-react";
 import { applicationCall } from "./application-transport.js";
@@ -35,7 +35,7 @@ export function SubjectSchedules({
   } = useSubjectSchedules({ client, call: applicationCall });
   return (
     <section className="subject-section" aria-label="定时任务">
-      <AutomationSidebar client={client} />
+      <RoutineSidebar client={client} />
       <div className="subject-section-heading">
         <h3>其他定时安排</h3>
         <Button

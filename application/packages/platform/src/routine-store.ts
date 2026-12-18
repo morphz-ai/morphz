@@ -1,21 +1,21 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
-  automationAppId,
-  automationSpecSchema,
-  automationRequestSchema,
-  type AutomationWrite,
-} from "../../core/src/automation.js";
+  routineAppId,
+  routineSpecSchema,
+  routineRequestSchema,
+  type RoutineWrite,
+} from "../../core/src/routine.js";
 import { DomainError } from "../../core/src/model.js";
 import { type SqlQuery } from "../../storage/src/sql.js";
 
-const spec = automationSpecSchema;
+const spec = routineSpecSchema;
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 const binding = z.object({ scheduleId: id, threadId: id });
 const pending = z.object({
   key: id,
   hash: z.string(),
-  command: automationRequestSchema,
+  command: routineRequestSchema,
   actorId: id,
   inputId: id.nullable(),
   at: z.string(),
@@ -30,7 +30,7 @@ const record = z.object({
   binding: binding.nullable(),
   pending: pending.nullable(),
 });
-export type AutomationRecord = z.infer<typeof record> & { revision: number };
+export type RoutineRecord = z.infer<typeof record> & { revision: number };
 type Owner = {
   tenantId: string;
   principalId: string;
@@ -41,7 +41,7 @@ type Owner = {
 type Stored = { value_json: string; revision: number | string };
 const digest = (...parts: unknown[]) =>
   createHash("sha256").update(JSON.stringify(parts)).digest("hex");
-function decode(row: Stored): AutomationRecord {
+function decode(row: Stored): RoutineRecord {
   return {
     ...record.parse(JSON.parse(row.value_json)),
     revision: Number(row.revision),
@@ -50,7 +50,7 @@ function decode(row: Stored): AutomationRecord {
 function conflict(): never {
   throw new DomainError("conflict", "日常安排已更新，请刷新后重试。");
 }
-export function automationColumn(
+export function routineColumn(
   pg: boolean,
   alias: string,
   key: "projectId" | "title" | "inputId",
@@ -79,7 +79,7 @@ const lease = z.object({
   actantId: z.string(),
   runtime: binding.extend({ sessionId: id }).nullable(),
 });
-export async function automationRetirementPage(
+export async function routineRetirementPage(
   q: SqlQuery,
   tenantId: string,
   projectId: string,
@@ -97,7 +97,7 @@ export async function automationRetirementPage(
       WHERE m.tenant_id=? AND m.project_id=? AND (m.principal_id,a.store_key)>(?,?)
       ORDER BY m.principal_id,a.store_key LIMIT 16`,
     [
-      automationAppId,
+      routineAppId,
       projectScope(projectId),
       tenantId,
       projectId,
@@ -114,9 +114,9 @@ export async function automationRetirementPage(
 
 /** Only constructed inside an authorized Platform transaction. No transport
  * or model can supply the owner, source, execution thread or storage scope. */
-export class AutomationRepository {
+export class RoutineRepository {
   private get scope() {
-    return [this.actor.tenantId, automationAppId, this.actor.principalId];
+    return [this.actor.tenantId, routineAppId, this.actor.principalId];
   }
   constructor(
     private q: SqlQuery,
@@ -136,7 +136,7 @@ export class AutomationRepository {
       `SELECT a.value_json,a.revision FROM app_private_store a
        WHERE a.tenant_id=? AND a.app_id=? AND a.principal_id=? AND a.scope_key='rules' AND a.store_key>?
        AND EXISTS (SELECT 1 FROM projects p JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id
-         WHERE p.tenant_id=? AND m.principal_id=? AND p.project_id=${automationColumn(this.pg, "a", "projectId")}
+         WHERE p.tenant_id=? AND m.principal_id=? AND p.project_id=${routineColumn(this.pg, "a", "projectId")}
          AND p.archived_at IS NULL AND p.deleted_at IS NULL ${scopeProjectId ? "AND p.project_id=?" : ""})
        ORDER BY a.store_key LIMIT ?`,
       [
@@ -184,7 +184,7 @@ export class AutomationRepository {
       )) === 1
     );
   }
-  private async replace(row: AutomationRecord) {
+  private async replace(row: RoutineRecord) {
     const { revision, ...value } = row;
     if (
       (await this.q.change(
@@ -217,7 +217,7 @@ export class AutomationRepository {
     );
   }
   async prepare(
-    command: AutomationWrite,
+    command: RoutineWrite,
     commandId: string,
     projectId?: string,
   ) {
@@ -227,14 +227,17 @@ export class AutomationRepository {
       if (!row.pending || row.revision !== command.revision) conflict();
       return { row, apply: true };
     }
-    const key = digest("automation", this.scope, actor.actantId, commandId);
+    // The v1 idempotency salt is immutable. Only the digest is persisted, so
+    // renaming this input would make an acknowledged create replay as new.
+    const key = digest("automation", [actor.tenantId, "morphz.automations", actor.principalId], actor.actantId, commandId);
     const hash = digest(command, projectId, actor.runtimeInputId);
     const at = new Date().toISOString();
     const target =
       command.action === "create"
-        ? "auto_" +
-          (9999999999999 - Date.parse(at)).toString().padStart(13, "0") +
-          "_" +
+        // Descending timestamp first: new keys sort ahead of the older
+        // letter-prefixed rule IDs while using the same indexed cursor.
+        ? (9999999999999 - Date.parse(at)).toString().padStart(13, "0") +
+          "_routine_" +
           key.slice(0, 32)
         : command.id;
     if (!(await this.insert("commands", key, { hash, target }))) {
@@ -256,7 +259,7 @@ export class AutomationRepository {
       command,
       actorId: actor.actantId,
       inputId: actor.runtimeInputId,
-      scheduleId: "aut_" + key.slice(0, 40),
+      scheduleId: "routine_" + key.slice(0, 40),
     };
     if (command.action === "create") {
       if (!projectId)
@@ -286,7 +289,7 @@ export class AutomationRepository {
     return { row: await this.replace({ ...row, pending: op }), apply: true };
   }
   async finish(
-    expected: AutomationRecord,
+    expected: RoutineRecord,
     confirmed: z.infer<typeof binding>,
     sessionId: string,
     ownerActantId: string,
@@ -347,7 +350,7 @@ export class AutomationRepository {
         this.actor.principalId,
         op.actorId,
         op.inputId,
-        command.action + "-automation",
+        command.action + "-routine",
         row.id,
         new Date().toISOString(),
       ],

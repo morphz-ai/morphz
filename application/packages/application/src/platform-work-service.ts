@@ -1003,11 +1003,11 @@ export class PlatformWorkService {
     if (fence === "completed") return request.projectId;
     try {
       await runtime.assertProjectInputsSettled(request.projectId);
-      // Do not archive an automation out from under its owner. The existing
+      // Do not archive a routine out from under its owner. The existing
       // project fence serializes new admissions; status still comes from Runtime.
       let cursor: {principalId:string;key:string}|undefined;
       for (;;) {
-        const rules=await this.platform.projectRetirementAutomations(actor,request.projectId,request.commandId,cursor);
+        const rules=await this.platform.projectRetirementRoutines(actor,request.projectId,request.commandId,cursor);
         for(const rule of rules){
           if(!rule.runtime)throw new PlatformStorageError("conflict","项目中有待确认的安排，请先打开「日常」核对。");
           const observed=await runtime.taskRunStatusReader().inspect(rule.runtime,{principalId:rule.principalId,actantId:rule.actantId});
@@ -1331,13 +1331,13 @@ export class PlatformWorkService {
   async creationInput(
     actor: PlatformActor,
     locator: {
-      kind: "content" | "task" | "project" | "automation";
+      kind: "content" | "task" | "project" | "routine";
       id: string;
       commandId?: string;
     },
   ) {
     const { kind, id, commandId } = locator;
-    if(kind==="automation")return this.platform.withAutomations(actor,"read",async repo=>(await repo.get(id)).inputId);
+    if(kind==="routine")return this.platform.withRoutines(actor,"read",async repo=>(await repo.get(id)).inputId);
     if (kind === "task") await this.platform.taskHead(actor, id);
     else if (kind === "project") {
       const project = await this.platform.getProject(actor, id);
@@ -1394,8 +1394,8 @@ export class PlatformWorkService {
           title: row.title,
           revision: Number(row.revision),
         };
-        if(row.operation==="create-automation"){
-          page.items.push({...head,kind:"automation"});
+        if(row.operation==="create-routine"){
+          page.items.push({...head,kind:"routine"});
         }else if (row.operation === "create-task") {
           page.items.push({
             ...head,

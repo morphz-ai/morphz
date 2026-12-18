@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { RoutineRepository } from "../packages/platform/src/routine-store.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -349,8 +350,71 @@ for (const backend of ["sqlite", "postgres"] as const) {
   const options = {
     skip: backend === "postgres" && !process.env.MORPHZ_TEST_POSTGRES_URL,
   };
+  test(`${backend} v27 → Routines: atomic rename, receipts, no replay or new schedule`, options, async () => {
+    await isolated(backend, async (h) => {
+      await (await h.open()).close();
+      const { q } = h;
+      await seedLegacy(q);
+      await q.all("UPDATE platform_schema_version SET version=27");
+      const old = "morphz.automations";
+      const id = "auto_0000000000123_abc";
+      const owner = { tenantId: "tenant-a", principalId: "alice",
+        actantId: "human", runtimeInputId: null };
+      const spec = { title: "automations.create", intent: "原始内容",
+        notBefore: now, intervalSeconds: 3600, model: null };
+      const command = { action: "create" as const, ...spec };
+      const binding = { scheduleId: "aut_original", threadId: "thread_original" };
+      const digest = (...v: unknown[]) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
+      const key = digest("automation", ["tenant-a", old, "alice"], "human", "cmd");
+      const requestHash = digest(command, "project-a", null);
+      const entries = [
+        ["rules", id, JSON.stringify({ id, spec, binding, inputId: null,
+          projectId: "project-a", createdAt: now, pending: null })],
+        ["commands", key, JSON.stringify({ hash: requestHash, target: id })],
+        ["project:project-a", id, JSON.stringify({ actantId: "human",
+          runtime: { ...binding, sessionId: "s1" } })],
+      ] as const;
+      for (const [scope, k, json] of entries)
+        await q.all("INSERT INTO app_private_store VALUES('tenant-a',?,'alice',?,?,?,8,?)",
+          [old, scope, k, json, now]);
+      await q.all("INSERT INTO command_receipts VALUES('tenant-a',?,?,'alice','human',NULL,'create-automation',?,?)",
+        [key, requestHash, id, now]);
+      for (const [viewId, app] of [["old", old], ["conflict", "morphz.routines"]] as const)
+        await q.all("INSERT INTO app_view_instances VALUES('tenant-a',?,'alice','project-a',?,'1.0.0','{}',4,'open',?,?)",
+          [viewId, app, now, now]);
+      const receipt = async () => (await q.all(
+        "SELECT operation,request_hash,result_ref FROM command_receipts WHERE tenant_id='tenant-a' AND command_id=?", [key]))[0]!;
+      await assert.rejects(h.open());
+      assert.equal(Number((await q.all("SELECT version FROM platform_schema_version"))[0]!.version), 27);
+      assert.equal((await receipt()).operation, "create-automation");
+      await q.all("DELETE FROM app_view_instances WHERE tenant_id='tenant-a' AND view_id='conflict'");
+      for (let i = 0; i < 2; ++i) {
+        await (await h.open()).close();
+        assert.deepEqual({ ...await receipt() }, {
+          operation: "create-routine", request_hash: requestHash, result_ref: id,
+        });
+        const [view] = await q.all("SELECT app_id,revision FROM app_view_instances WHERE tenant_id='tenant-a' AND view_id='old'");
+        assert.equal(view!.app_id, "morphz.routines");
+        assert.equal(Number(view!.revision), 4);
+        for (const [scope, k, json] of entries) {
+          const [stored] = await q.all("SELECT value_json,revision FROM app_private_store WHERE tenant_id='tenant-a' AND app_id='morphz.routines' AND principal_id='alice' AND scope_key=? AND store_key=?", [scope, k]);
+          assert.equal(stored!.value_json, json);
+          assert.equal(Number(stored!.revision), 8);
+        }
+      }
+      const repo = new RoutineRepository({
+        async all<T>(sql: string, args = []) { return await q.all(sql, args) as T[]; },
+        async change(sql, args) { return (await q.all(sql + " RETURNING store_key", args)).length; },
+        async exec() { throw Error("unexpected DDL"); },
+      }, owner, backend === "postgres", async () => {});
+      const retry = await repo.prepare(command, "cmd", "project-a");
+      assert.equal(retry.apply, false);
+      assert.equal(retry.row.id, id);
+      assert.deepEqual(retry.row.binding, binding);
+    });
+  });
   test(
-    `cognitive ${backend} fresh initialization is v25 and concurrent-safe`,
+    `cognitive ${backend} fresh initialization is v28 and concurrent-safe`,
     options,
     async () => {
       await isolated(backend, async (h) => {
@@ -360,7 +424,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           "SELECT version,schema_sha256 FROM platform_schema_version",
         );
         assert.equal(rows.length, 1);
-        assert.equal(Number(rows[0]!.version), 27);
+        assert.equal(Number(rows[0]!.version), 28);
         assert.equal(rows[0]!.schema_sha256, schemaHash(platformSchemaSql));
         for (const table of cognitiveTables)
           assert.equal((await h.q.all(`SELECT * FROM ${table}`)).length, 0);
@@ -369,7 +433,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
   );
   for (const version of [9, 10] as const)
     test(
-      `cognitive ${backend} v${version} upgrades to v27 preserving exact originals and reopens`,
+      `cognitive ${backend} v${version} upgrades to v28 preserving exact originals and reopens`,
       options,
       async () => {
         await isolated(backend, async (h) => {
@@ -397,7 +461,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             const rows = await h.q.all(
               "SELECT version,schema_sha256 FROM platform_schema_version",
             );
-            assert.equal(Number(rows[0]!.version), 27);
+            assert.equal(Number(rows[0]!.version), 28);
             assert.equal(rows[0]!.schema_sha256, schemaHash(platformSchemaSql));
             assert.deepEqual(
               await h.q.all("SELECT * FROM profile_avatar_versions"),
@@ -457,7 +521,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
               (await h.q.all("SELECT version FROM platform_schema_version"))[0]!
                 .version,
             ),
-            27,
+            28,
           );
         }
       }),
@@ -599,14 +663,14 @@ for (const backend of ["sqlite", "postgres"] as const) {
         await store.close();
         const conflict = (error: unknown) =>
           error instanceof PlatformStorageError && error.code === "conflict";
-        await h.q.all("UPDATE platform_schema_version SET version=28");
+        await h.q.all("UPDATE platform_schema_version SET version=29");
         await assert.rejects(h.open(), conflict);
         assert.equal(
           Number(
             (await h.q.all("SELECT version FROM platform_schema_version"))[0]!
               .version,
           ),
-          28,
+          29,
         );
         await h.q.all(
           "UPDATE platform_schema_version SET version=14,schema_sha256=?",
@@ -619,7 +683,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           )[0]!.schema_sha256,
           hash,
         );
-        await h.q.all("UPDATE platform_schema_version SET version=27,schema_sha256=?", [
+        await h.q.all("UPDATE platform_schema_version SET version=28,schema_sha256=?", [
           schemaHash(platformSchemaSql),
         ]);
         await h.q.exec("DROP TABLE cognitive_app_view_bindings");
@@ -632,7 +696,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             (await h.q.all("SELECT version FROM platform_schema_version"))[0]!
               .version,
           ),
-          27,
+          28,
         );
       });
     },

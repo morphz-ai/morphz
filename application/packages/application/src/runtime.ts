@@ -1,4 +1,4 @@
-import type {AutomationRuntime} from "./automation-service.js";
+import type {RoutineRuntime} from "./routine-service.js";
 import type { LocalFiles } from "./local-files.js";
 import type { CodeCheckpointStore } from "./code-checkpoint-store.js";
 import { SHADOW_REF_PREFIX, type WorkspaceCodeService } from "./workspace-code-service.js";
@@ -14207,11 +14207,14 @@ export class RuntimeBridge {
     return { hydrated, completed };
   }
   /** One non-chat session per owner and rule. Only the application layer
-   * knows an automation exists. The kernel receives ordinary schedules. */
-  automationRuntime(): AutomationRuntime {
+   * knows a routine exists. The kernel receives ordinary schedules. */
+  routineRuntime(): RoutineRuntime {
     return {
-      session: async (automationId,projectId,owner,prepare) => {
-        const key = createHash("sha256").update(JSON.stringify(["automation", owner.tenantId, owner.principalId, projectId, automationId])).digest("hex").slice(0,24);
+      session: async (routineId,projectId,owner,prepare) => {
+        // V1 rule IDs already identify a live Runtime session. Never fork it
+        // or reschedule work just because the Host application was renamed.
+        const salt = routineId.startsWith("auto_") ? "automation" : "routine";
+        const key = createHash("sha256").update(JSON.stringify([salt, owner.tenantId, owner.principalId, projectId, routineId])).digest("hex").slice(0,24);
         const sessionId = `mw-${this.config.namespace.slice(0,8)}-${key}`;
         if(prepare) {
           await this.as(owner,()=>this.prepareExecutionSession(projectId,sessionId,false));
@@ -14256,7 +14259,7 @@ export class RuntimeBridge {
     await this.ensureSession(id);
     if (!this.state.sessions[id]!.schedules)
       throw new DomainError("invalid", "Runtime 未提供持久安排接口。");
-    // Automation reads its own paged deliveries on demand. Never enroll
+    // Routine reads its own paged deliveries on demand. Never enroll
     // its entire history in the chat delivery pump.
     this.state.sessions[id]!.hasWork = trackTaskRun;
     this.save();

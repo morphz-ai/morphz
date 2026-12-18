@@ -1,4 +1,4 @@
-import { automationRequestSchema } from "../../core/src/automation.js";
+import { routineRequestSchema } from "../../core/src/routine.js";
 import { z } from "zod";
 import { refineDocumentRevision } from "../../core/src/document-edits.js";
 import { DomainError } from "../../core/src/model.js";
@@ -590,7 +590,7 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
       );
     }
   }
-  for(const schema of automationRequestSchema.options){
+  for(const schema of routineRequestSchema.options){
     const action=schema.shape.action.value;
     const title = {
       create: "按用户要求添加日常提醒或定期工作，首次时间带时区",
@@ -604,8 +604,8 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
       cancel: "取消后续安排，保留历史",
       retry: "按原命令核对待确认操作",
     }[action];
-    add("automations."+action,title,["get","history","list"].includes(action)?"read":"execute",
-      withoutAction(schema),(params)=>({action:"automations",automations:{action,...params}}));
+    add("routines."+action,title,["get","history","list"].includes(action)?"read":"execute",
+      withoutAction(schema),(params)=>({action:"routines",routines:{action,...params}}));
   }
   for (const schema of bookmarkRequestSchema.options) {
     const action = schema.shape.action.value;

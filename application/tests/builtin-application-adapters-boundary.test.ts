@@ -392,8 +392,8 @@ function verify(values: typeof sources) {
         <ActivityMonitor key={JSON.stringify([client.boot?.centerId, client.boot?.principalId, workspaceId, conversationId])} client={client} projectId={workspaceId} conversationId={conversationId} active={activeView} onNotice={onNotice} />
       ):view==='code'?(
         <CodeView key={JSON.stringify([client.boot?.centerId, client.boot?.principalId, workspaceId, codeStream?.projectId, conversationId])} client={client} stream={codeStream} active={activeView} agentName={agentName} onOpen={onOpen} toolbarTarget={toolbarTarget} workspace={codeWorkspace} onSupplement={onCodeSupplement} onOpenTerminal={onOpenTerminal} />
-      ):view==='automations'?(
-        <AutomationsWorkspace client={client} projectId={workspaceId} active={activeView} toolbarTarget={toolbarTarget} />
+      ):view==='routines'?(
+        <RoutinesWorkspace client={client} projectId={workspaceId} active={activeView} toolbarTarget={toolbarTarget} />
       ):view==='cognition'?(
         <CognitionView client={client} projectId={workspaceId} active={activeView} onNotice={onNotice} toolbarTarget={toolbarTarget} />
       ):view==='collaborators'?(
@@ -423,7 +423,7 @@ function verify(values: typeof sources) {
     )
     .replace(
       "import {WritingWorkspace}",
-      "import {ActivityMonitor} from '/src/features/monitor/ActivityMonitor.tsx';\nimport {CodeView} from '/src/features/code/CodeView.tsx';\nimport {AutomationsWorkspace} from '/src/features/automations/Automations.tsx';\nimport {CognitionView} from '/src/features/cognition/CognitionView.tsx';\nimport {CollaboratorsWorkspace} from '/src/features/collaborators/CollaboratorsWorkspace.tsx';\nimport {WritingWorkspace}",
+      "import {ActivityMonitor} from '/src/features/monitor/ActivityMonitor.tsx';\nimport {CodeView} from '/src/features/code/CodeView.tsx';\nimport {RoutinesWorkspace} from '/src/features/routines/Routines.tsx';\nimport {CognitionView} from '/src/features/cognition/CognitionView.tsx';\nimport {CollaboratorsWorkspace} from '/src/features/collaborators/CollaboratorsWorkspace.tsx';\nimport {WritingWorkspace}",
     )
     .replace(
       `                onNotice={onNotice}
@@ -498,7 +498,7 @@ function verify(values: typeof sources) {
       "../features/terminal/Terminal.js:Terminal",
       "../features/monitor/ActivityMonitor.js:ActivityMonitor",
       "../features/code/CodeView.js:CodeView",
-      "../features/automations/Automations.js:AutomationsWorkspace",
+      "../features/routines/Routines.js:RoutinesWorkspace",
       "../features/cognition/CognitionView.js:CognitionView",
       "../features/collaborators/CollaboratorsWorkspace.js:CollaboratorsWorkspace",
       "../features/writing/WritingWorkspace.js:WritingWorkspace",
@@ -794,10 +794,10 @@ test("actual builtin adapter recipes, captured ports, stable Host and App consum
 test("finite owner recipe/source counterfactuals reject their specified rules", () => {
   const cases: [string, keyof typeof sources, string, string, RegExp][] = [
     [
-      "hidden automations must not open their directory",
+      "hidden routines must not open their directory",
       "Owner",
-      "<AutomationsWorkspace client={client} projectId={workspaceId} active={activeView}",
-      "<AutomationsWorkspace client={client} projectId={workspaceId} active={true}",
+      "<RoutinesWorkspace client={client} projectId={workspaceId} active={activeView}",
+      "<RoutinesWorkspace client={client} projectId={workspaceId} active={true}",
       /builtin-complete-render-recipes/,
     ],
     [

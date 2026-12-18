@@ -3,20 +3,20 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { AutomationRepository } from "../packages/platform/src/automation-store.js";
+import { RoutineRepository } from "../packages/platform/src/routine-store.js";
 import type { SqlQuery } from "../packages/storage/src/sql.js";
 import { Pool } from "pg";
 import { agentDomainFixture } from "./agent-domain-fixture.js";
 import {
-  AutomationService,
-  type AutomationRuntime,
-} from "../packages/application/src/automation-service.js";
+  RoutineService,
+  type RoutineRuntime,
+} from "../packages/application/src/routine-service.js";
 import {
-  automationPageSchema,
-  automationResultSchema,
-  automationItemSchema,
-  automationHistorySchema,
-} from "../packages/core/src/automation.js";
+  routinePageSchema,
+  routineResultSchema,
+  routineItemSchema,
+  routineHistorySchema,
+} from "../packages/core/src/routine.js";
 import { workModelProjection } from "../packages/application/src/agent-tools.js";
 
 async function assertDirectoryPlan(
@@ -39,7 +39,7 @@ async function assertDirectoryPlan(
       throw Error("read only");
     },
   };
-  await new AutomationRepository(
+  await new RoutineRepository(
     capture,
     {
       tenantId: "tenant",
@@ -58,7 +58,7 @@ async function assertDirectoryPlan(
       await c.query("BEGIN");
       await c.query('SET LOCAL search_path TO "' + postgres.schema + '"');
       await c.query(`INSERT INTO app_private_store(tenant_id,app_id,principal_id,scope_key,store_key,value_json,revision,updated_at)
-        SELECT tenant_id,'morphz.automations','owner','commands','cmd_'||i,'{}',1,'2030-01-01' FROM tenants CROSS JOIN generate_series(1,4096) i`);
+        SELECT tenant_id,'morphz.routines','owner','commands','cmd_'||i,'{}',1,'2030-01-01' FROM tenants CROSS JOIN generate_series(1,4096) i`);
       await c.query("ANALYZE app_private_store");
       let i = 0;
       const result = await c.query(
@@ -104,7 +104,7 @@ function scheduler() {
   const rows = new Map<string, Event>(),
     stopped = new Set<string>();
   let lost = false;
-  const runtime: AutomationRuntime = {
+  const runtime: RoutineRuntime = {
     checkModel: async () => {},
     session: async (id) => ({ sessionId: id, contextId: "ctx" }),
     async request(path, _, body) {
@@ -222,14 +222,14 @@ const invoke = (action: string, parameters: unknown) => ({
   action: "operations",
   operations: {
     action: "invoke",
-    operationId: "automations." + action,
+    operationId: "routines." + action,
     parameters,
   },
 });
-test("automation schema stays on demand; stable tool surface only advertises routing and compact lookups", () => {
-  assert.ok(workModelProjection.omit_properties.includes("automations"));
+test("routine schema stays on demand; stable tool surface only advertises routing and compact lookups", () => {
+  assert.ok(workModelProjection.omit_properties.includes("routines"));
   const description = workModelProjection.compact.description;
-  assert.match(description, /automations.create/);
+  assert.match(description, /routines.create/);
   assert.ok(
     Buffer.byteLength(
       description.match(/User reminders[^.]+\.create.*?schedule_tx\./)![0],
@@ -238,12 +238,12 @@ test("automation schema stays on demand; stable tool surface only advertises rou
 });
 for (const pg of [false, true]) {
   test(
-    "automations · foreground Host → durable rule → Human UI controls, exact receipts and recovery " +
+    "routines · foreground Host → durable rule → Human UI controls, exact receipts and recovery " +
       (pg ? "Postgres" : "SQLite"),
     { skip: pg && !process.env.MORPHZ_TEST_POSTGRES_URL },
     async () => {
       const s = scheduler();
-      const schema = "automation_" + randomUUID().replaceAll("-", "");
+      const schema = "routine_" + randomUUID().replaceAll("-", "");
       const connectionString = process.env.MORPHZ_TEST_POSTGRES_URL!;
       if (pg) {
         const pool = new Pool({ connectionString });
@@ -255,7 +255,7 @@ for (const pg of [false, true]) {
       }
       const f = await agentDomainFixture({
         additionalHumans: [{ principalId: "alice", actantId: "alice-human" }],
-        automationRuntime: s.runtime,
+        routineRuntime: s.runtime,
         ...(pg
           ? {
               storage: {
@@ -267,7 +267,7 @@ for (const pg of [false, true]) {
       try {
         const human = (request: unknown, commandId = randomUUID()) =>
           f.withHuman((actor) =>
-            new AutomationService(f.domains.content.platform, s.runtime).call(
+            new RoutineService(f.domains.content.platform, s.runtime).call(
               actor,
               { projectId: f.projectId, commandId, request },
             ),
@@ -282,13 +282,13 @@ for (const pg of [false, true]) {
         );
         assert.equal(s.rows.size, 0);
         const original = f.envelope(invoke("create", spec));
-        const a = automationResultSchema.parse(
+        const a = routineResultSchema.parse(
           await f.tools.call(original),
         ).item;
         assert.equal(a.status, "queued");
         assert.ok(a.inputId);
         assert.equal(
-          automationResultSchema.parse(await f.tools.call(original)).item.id,
+          routineResultSchema.parse(await f.tools.call(original)).item.id,
           a.id,
         );
         assert.equal(s.rows.size, 1);
@@ -297,7 +297,7 @@ for (const pg of [false, true]) {
             { principalId: "alice", actantId: "alice-human" },
             () => {},
             (actor) =>
-              new AutomationService(f.domains.content.platform, s.runtime).call(
+              new RoutineService(f.domains.content.platform, s.runtime).call(
                 actor,
                 { request: { action: "history", id: a.id } },
               ),
@@ -311,11 +311,11 @@ for (const pg of [false, true]) {
         const page = await f.withHuman((actor) =>
           f.domains.work.service.objectReferences(actor, [a.inputId!]),
         );
-        assert.equal(page[a.inputId!]!.items[0]?.kind, "automation");
+        assert.equal(page[a.inputId!]!.items[0]?.kind, "routine");
         assert.equal(
           await f.withHuman((actor) =>
             f.domains.work.service.creationInput(actor, {
-              kind: "automation",
+              kind: "routine",
               id: a.id,
             }),
           ),
@@ -324,21 +324,21 @@ for (const pg of [false, true]) {
         await assert.rejects(
           f.withHuman((actor) =>
             f.domains.content.platform.setAppPrivateStoreEntry(actor, {
-              appId: "morphz.automations",
+              appId: "morphz.routines",
               scopeKey: "rules",
               storeKey: a.id,
               valueJson: "{}",
             }),
           ),
         );
-        const history = automationHistorySchema.parse(
+        const history = routineHistorySchema.parse(
           await human({ action: "history", id: a.id }),
         );
         assert.deepEqual(
           history.steps.map((step) => step.id),
           ["evt9", "evt6", "evt5"],
         );
-        const earlier = automationHistorySchema.parse(
+        const earlier = routineHistorySchema.parse(
           await human({ action: "history", id: a.id, before: history.next }),
         );
         assert.deepEqual(
@@ -360,7 +360,7 @@ for (const pg of [false, true]) {
               "fenced",
             );
             try {
-              return await store.projectRetirementAutomations(
+              return await store.projectRetirementRoutines(
                 actor,
                 f.projectId,
                 gate.commandId,
@@ -372,20 +372,20 @@ for (const pg of [false, true]) {
         const links = await fenced();
         assert.equal(links.length, 1);
         assert.equal(links[0]?.runtime?.scheduleId, [...s.rows.keys()][0]);
-        const paused = automationResultSchema.parse(
+        const paused = routineResultSchema.parse(
           await human({ action: "pause", id: a.id, revision: a.revision }),
         ).item;
         assert.equal(paused.status, "paused");
         await assert.rejects(
           human({ action: "cancel", id: a.id, revision: a.revision }),
         );
-        const resumed = automationResultSchema.parse(
+        const resumed = routineResultSchema.parse(
           await f.call(
             invoke("resume", { id: a.id, revision: paused.revision }),
           ),
         ).item;
         assert.equal(resumed.status, "queued");
-        const single = automationResultSchema.parse(
+        const single = routineResultSchema.parse(
           await human({ action: "run", id: a.id, revision: resumed.revision }),
         ).item;
         assert.equal(single.nextAt, a.nextAt);
@@ -393,7 +393,7 @@ for (const pg of [false, true]) {
           [...s.rows.values()].map((r) => r.interval_seconds),
           [86400, null],
         );
-        const edit = automationResultSchema.parse(
+        const edit = routineResultSchema.parse(
           await human({
             ...spec,
             action: "update",
@@ -404,7 +404,7 @@ for (const pg of [false, true]) {
         ).item;
         assert.equal(edit.id, a.id);
         assert.equal(s.stopped.size, 1);
-        const cancelled = automationResultSchema.parse(
+        const cancelled = routineResultSchema.parse(
           await human({ action: "cancel", id: a.id, revision: edit.revision }),
         ).item;
         assert.equal(cancelled.status, "cancelled");
@@ -417,7 +417,7 @@ for (const pg of [false, true]) {
           /不能暂停或恢复/,
         );
         assert.equal(
-          automationItemSchema.parse(await human({ action: "get", id: a.id }))
+          routineItemSchema.parse(await human({ action: "get", id: a.id }))
             .revision,
           cancelled.revision,
         );
@@ -429,7 +429,7 @@ for (const pg of [false, true]) {
         );
         assert.ok((await fenced()).some((entry) => entry.runtime === null));
         const before = s.rows.size;
-        const recovered = automationResultSchema.parse(
+        const recovered = routineResultSchema.parse(
           await human({ action: "create", ...spec }, cmd),
         ).item;
         assert.equal(s.rows.size, before);
@@ -437,11 +437,11 @@ for (const pg of [false, true]) {
           human({ action: "create", ...spec, title: "不一致" }, cmd),
         );
         await f.reopen();
-        const list = automationPageSchema.parse(
+        const list = routinePageSchema.parse(
           await human({ action: "list", limit: 1 }),
         );
         assert.ok(list.next);
-        const another = automationPageSchema.parse(
+        const another = routinePageSchema.parse(
           await human({ action: "list", limit: 1, after: list.next }),
         );
         assert.deepEqual(
@@ -449,7 +449,7 @@ for (const pg of [false, true]) {
           new Set([a.id, recovered.id]),
         );
         assert.equal(
-          automationItemSchema.parse(await human({ action: "get", id: a.id }))
+          routineItemSchema.parse(await human({ action: "get", id: a.id }))
             .status,
           "cancelled",
         );

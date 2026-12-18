@@ -16,7 +16,7 @@ export function inputApplicationReference(
   if (!instance || cognitive) return undefined;
   if (
     instance.applicationId === "morphz.monitor" ||
-    instance.applicationId === "morphz.automations" ||
+    instance.applicationId === "morphz.routines" ||
     instance.applicationId === "morphz.cognition"
   )
     return undefined;

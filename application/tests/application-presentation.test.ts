@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   browserApplication,
   monitorApplication,
-  automationApplication,
+  routineApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -113,7 +113,7 @@ test("shared presentation preserves actual bundled and legacy entries without ma
       writingApplication,
       terminalApplication,
       monitorApplication,
-      automationApplication,
+      routineApplication,
       cognitionApplication,
       codeApplication,
       collaboratorsApplication,

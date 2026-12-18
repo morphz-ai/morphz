@@ -10,7 +10,7 @@ import {
 } from "../../../packages/core/src/model.js";
 import {
   browserApplication,
-  automationApplication,
+  routineApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -580,7 +580,7 @@ export async function readPlatformWorkspace(
       browserApplication,
       terminalApplication,
       monitorApplication,
-      automationApplication,
+      routineApplication,
       cognitionApplication,
       codeApplication,
       collaboratorsApplication,
@@ -1199,7 +1199,7 @@ function buildWorkspaceSnapshot(options: {
         writingApplication,
         terminalApplication,
         monitorApplication,
-        automationApplication,
+        routineApplication,
         cognitionApplication,
         codeApplication,
         collaboratorsApplication,

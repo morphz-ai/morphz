@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { textQuoteAnchorSchema } from "./text-quotes.js";
+import { routineAppId } from "./routine.js";
 import { readingLocationSchema } from "./reader.js";
 import {
   applicationManifestFormat,
@@ -29,7 +30,7 @@ export const applicationManifestSchema = z
       "terminal",
       "activity",
       "cognition",
-      "automations",
+      "routines",
       "collaborators",
     ]),
     iconImage: z
@@ -53,7 +54,7 @@ export const applicationManifestSchema = z
             "terminal",
             "writing",
             "monitor",
-            "automations",
+            "routines",
             "cognition",
             "code",
             "collaborators",
@@ -223,7 +224,7 @@ export function parseApplicationViewState(appId: string, value: unknown) {
         ? monitorViewStateSchema
         : appId === "morphz.code"
           ? codeViewStateSchema
-          : appId === "morphz.cognition" || appId === "morphz.automations"
+          : appId === "morphz.cognition" || appId === routineAppId
             ? emptyViewStateSchema
           : appId === "morphz.collaborators"
             ? collaboratorsViewStateSchema
@@ -322,16 +323,16 @@ export const codeApplication: ApplicationManifest = {
   ui: { type: "builtin", view: "code", presentation: "workspace" },
 };
 
-export const automationApplication: ApplicationManifest = {
+export const routineApplication: ApplicationManifest = {
   format: applicationManifestFormat,
-  id: "morphz.automations",
+  id: routineAppId,
   version: "1.0.0",
   title: routinesName.zh,
   description: "把提醒和定期要做的事交给 Morphz。",
-  icon: "automations",
+  icon: "routines",
   permissions: [],
   harness: null,
-  ui: { type: "builtin", view: "automations", presentation: "workspace" },
+  ui: { type: "builtin", view: "routines", presentation: "workspace" },
 };
 
 export const cognitionApplication: ApplicationManifest = {

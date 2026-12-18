@@ -284,7 +284,7 @@ export const applicationMethods = [
   "execution.computer",
   "objective.read",
   "objective.control",
-  "automations.invoke",
+  "routines.invoke",
   "schedule.control",
   "task.snapshot",
   "task.run-history",

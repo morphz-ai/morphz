@@ -1695,6 +1695,7 @@ test("冷启动只读目录；多个已打开原件使用全局并发上限", as
       "morphz.collaborators",
       "morphz.monitor",
       "morphz.reader",
+      "morphz.routines",
       "morphz.script-studio",
       "morphz.terminal",
       "morphz.writing",

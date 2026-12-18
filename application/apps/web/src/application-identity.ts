@@ -52,9 +52,9 @@ export const applicationIdentities = {
     foreground: ["#ffffff", "#eef5ff"],
     symbol: ["#176485", "#89ffdb"],
   },
-  automations: {
-    id:"morphz.automations",
-    view:"automations",
+  routines: {
+    id:"morphz.routines",
+    view:"routines",
     field:["#ff9966","#c33a62"],
     foreground:["#ffffff","#ffedd9"],
     symbol:["#c34737","#ffb888"],

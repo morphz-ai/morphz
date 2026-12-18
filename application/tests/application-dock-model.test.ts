@@ -7,7 +7,7 @@ import {
 } from "../apps/web/src/application-dock-model.js";
 import {
   browserApplication,
-  automationApplication,
+  routineApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -82,7 +82,7 @@ test("Dock目录保留真实内置应用，安装包只匹配当前身份", () =
       writingApplication,
       terminalApplication,
       monitorApplication,
-      automationApplication,
+      routineApplication,
       cognitionApplication,
       codeApplication,
       collaboratorsApplication,

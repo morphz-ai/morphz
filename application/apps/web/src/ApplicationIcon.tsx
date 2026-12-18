@@ -88,7 +88,7 @@ export function ApplicationImage({
     film: Film,
     terminal: SquareTerminal,
     activity: Activity,
-    automations: Zap,
+    routines: Zap,
     cognition: Brain,
     collaborators: Users,
   }[app.icon];

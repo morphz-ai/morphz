@@ -1,5 +1,5 @@
-import { AutomationRepository, automationColumn, automationRetirementPage } from "./automation-store.js";
-import { automationAppId } from "../../core/src/automation.js";
+import { RoutineRepository, routineColumn, routineRetirementPage } from "./routine-store.js";
+import { routineAppId } from "../../core/src/routine.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, realpathSync } from "node:fs";
@@ -32,7 +32,7 @@ import {
   browserApplication,
   terminalApplication,
   monitorApplication,
-  automationApplication,
+  routineApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -717,7 +717,7 @@ export type ObjectReceiptRow = {
   runtime_input_id: string;
   committed_at: string;
   operation:
-    | "create-automation"
+    | "create-routine"
     | "create-task"
     | "create-project"
     | "create-project-for-content"
@@ -760,7 +760,7 @@ type AppViewRow = {
 const builtinViewApps = [
   terminalApplication,
   monitorApplication,
-  automationApplication,
+  routineApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -3870,7 +3870,8 @@ export class PlatformStore {
           version !== 24 &&
           version !== 25 &&
           version !== 26 &&
-          version !== 27
+          version !== 27 &&
+          version !== 28
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3917,7 +3918,7 @@ export class PlatformStore {
           (version === 24 && installedHash !== v24SchemaSha256) ||
           (version === 25 && installedHash !== v25SchemaSha256) ||
           (version === 26 && installedHash !== v26SchemaSha256) ||
-          (version === 27 && installedHash !== schemaSha256)
+          ((version === 27 || version === 28) && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
@@ -4551,6 +4552,35 @@ export class PlatformStore {
           if (advanced !== 1)
             throw new PlatformStorageError("conflict", "对象来源索引迁移未能确认旧版本。");
         }
+        if (version < 28) {
+          // Data-only migration. Keep keys, revision, actor, scheduling bindings,
+          // and command hashes intact. No payload is loaded or rewritten.
+          // A collision must abort the whole transaction, never overwrite a view.
+          const oldId = "morphz.automations";
+          // Seek by the receipt PK, not one pass over the full command history
+          // for each action. A user's text or an unrelated receipt is never a key.
+          await q.change(
+            `UPDATE command_receipts SET operation=replace(operation,'-automation','-routine')
+             WHERE (tenant_id,command_id) IN (
+               SELECT tenant_id,store_key FROM app_private_store
+               WHERE app_id=? AND scope_key='commands')
+             AND operation IN ('create-automation','update-automation','pause-automation',
+                               'resume-automation','cancel-automation','run-automation')
+             AND EXISTS (SELECT 1 FROM app_private_store a
+              WHERE a.tenant_id=command_receipts.tenant_id AND a.app_id=?
+                AND a.principal_id=command_receipts.actor_principal_id
+                AND a.scope_key='commands' AND a.store_key=command_receipts.command_id)`,
+            [oldId, oldId],
+          );
+          await q.change("UPDATE app_private_store SET app_id=? WHERE app_id=?", [routineAppId, oldId]);
+          await q.change("UPDATE app_view_instances SET app_id=? WHERE app_id=?", [routineAppId, oldId]);
+          const advanced = await q.change(
+            "UPDATE platform_schema_version SET version=28 WHERE version=27 AND schema_sha256=?",
+            [schemaSha256],
+          );
+          if (advanced !== 1)
+            throw new PlatformStorageError("conflict", "日常应用标识迁移未能确认旧版本。");
+        }
         try {
           await verifySchemaObjects(q, this.backend.kind, platformSchemaSql, [
             "platform_schema_version",
@@ -4567,7 +4597,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(27,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(28,?)",
         [schemaSha256],
       );
     });
@@ -12056,13 +12086,13 @@ export class PlatformStore {
 
   /** Host-only, paged provenance for a fenced project. A missing source or
    * unconfirmed admission is uncertainty, never evidence of quiescence. */
-  async projectRetirementAutomations(access:PlatformActor,projectId:string,commandId:string,after?:{principalId:string;key:string}){
+  async projectRetirementRoutines(access:PlatformActor,projectId:string,commandId:string,after?:{principalId:string;key:string}){
     const actor=await this.authorize(access);
     return this.transaction(async q=>{
       await this.assertProjectReader(q,actor,projectId);
       const fence=await q.all("SELECT 1 FROM project_retirements WHERE tenant_id=? AND project_id=? AND command_id=?",[actor.tenantId,projectId,commandId]);
       if(!fence.length)throw new PlatformStorageError("conflict","项目状态已变化。");
-      return automationRetirementPage(q,actor.tenantId,projectId,after);
+      return routineRetirementPage(q,actor.tenantId,projectId,after);
     },"read");
   }
 
@@ -21055,7 +21085,7 @@ export class PlatformStore {
       return `SELECT * FROM (SELECT tenant_id,runtime_input_id,command_id,committed_at,operation,result_ref
         FROM command_receipts WHERE tenant_id=? AND runtime_input_id=?
           ${after ? "AND (committed_at,command_id)>(?,?)" : ""}
-          AND operation IN ('create-project','create-project-for-content','create-task','record-content','create-automation')
+          AND operation IN ('create-project','create-project-for-content','create-task','record-content','create-routine')
         ORDER BY committed_at,command_id LIMIT 17) receipt_page`;
     });
     values.push(actor.principalId,actor.principalId);
@@ -21064,7 +21094,7 @@ export class PlatformStore {
         q.all<ObjectReceiptRow & Row>(
           `SELECT r.command_id,r.runtime_input_id,r.committed_at,r.operation,
         CASE WHEN m.principal_id IS NOT NULL THEN r.result_ref END AS result_ref,
-        CASE WHEN m.principal_id IS NOT NULL THEN COALESCE(t.title,c.title,${automationColumn(this.backend.kind==="postgres","a","title")},p.title) END AS title,
+        CASE WHEN m.principal_id IS NOT NULL THEN COALESCE(t.title,c.title,${routineColumn(this.backend.kind==="postgres","a","title")},p.title) END AS title,
         CASE WHEN m.principal_id IS NOT NULL THEN COALESCE(t.revision,a.revision,p.revision) END AS revision,
         CASE WHEN m.principal_id IS NOT NULL THEN p.archived_at END AS archived_at,
         CASE WHEN m.principal_id IS NOT NULL THEN t.assignee_id END AS assignee_id,
@@ -21075,12 +21105,12 @@ export class PlatformStore {
           AND t.task_id=r.result_ref AND t.deleted_at IS NULL
        LEFT JOIN content_entries c ON r.operation='record-content' AND c.tenant_id=r.tenant_id
           AND c.content_id=r.result_ref AND c.deleted_at IS NULL AND c.availability='available'
-       LEFT JOIN app_private_store a ON r.operation='create-automation' AND a.tenant_id=r.tenant_id
-          AND a.principal_id=? AND a.app_id='morphz.automations' AND a.scope_key='rules' AND a.store_key=r.result_ref
+       LEFT JOIN app_private_store a ON r.operation='create-routine' AND a.tenant_id=r.tenant_id
+          AND a.principal_id=? AND a.app_id='morphz.routines' AND a.scope_key='rules' AND a.store_key=r.result_ref
        LEFT JOIN projects p ON p.tenant_id=r.tenant_id AND p.deleted_at IS NULL
           AND p.project_id=CASE WHEN r.operation IN ('create-project','create-project-for-content')
-            THEN r.result_ref WHEN r.operation='create-automation' AND p.archived_at IS NULL
-            THEN ${automationColumn(this.backend.kind==="postgres","a","projectId")} ELSE COALESCE(t.project_id,c.project_id) END
+            THEN r.result_ref WHEN r.operation='create-routine' AND p.archived_at IS NULL
+            THEN ${routineColumn(this.backend.kind==="postgres","a","projectId")} ELSE COALESCE(t.project_id,c.project_id) END
        LEFT JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id AND m.principal_id=?
        ORDER BY r.runtime_input_id,r.committed_at,r.command_id`,
           values,
@@ -25839,13 +25869,13 @@ export class PlatformStore {
     }, "read");
   }
 
-  async withAutomations<T>(access: PlatformActor,mode:"read"|"write",run:(repo:AutomationRepository, owner:{tenantId:string;principalId:string;actantId:string})=>Promise<T>): Promise<T> {
+  async withRoutines<T>(access: PlatformActor,mode:"read"|"write",run:(repo:RoutineRepository, owner:{tenantId:string;principalId:string;actantId:string})=>Promise<T>): Promise<T> {
     const actor=await this.authorize(access);
     if(this.collaboratorOf(actor)||actor.runtimeTaskRun||
        (actor.kind!=="human"&&(actor.kind!=="agent"||!actor.runtimeInputId||!actor.initiatingHumanActantId)))
       throw new PlatformStorageError("forbidden","只有你和你当前对话中的智能体可以管理日常安排。");
     return this.transaction(q=>run(
-      new AutomationRepository(q,actor,this.backend.kind==="postgres",projectId=>this.assertMember(q,actor,projectId,mode==="write")),
+      new RoutineRepository(q,actor,this.backend.kind==="postgres",projectId=>this.assertMember(q,actor,projectId,mode==="write")),
       {tenantId:actor.tenantId,principalId:actor.principalId,actantId:actor.initiatingHumanActantId??actor.actantId}),mode);
   }
 
@@ -25857,7 +25887,7 @@ export class PlatformStore {
       readonly storeKey: string;
     },
   ): Promise<AppPrivateStoreEntry | null> {
-    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
+    if(input.appId===routineAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权访问应用私有存储。");
@@ -25885,7 +25915,7 @@ export class PlatformStore {
       readonly valueJson: string;
     },
   ): Promise<AppPrivateStoreEntry> {
-    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
+    if(input.appId===routineAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权写入应用私有存储。");
@@ -25913,7 +25943,7 @@ export class PlatformStore {
       readonly storeKey: string;
     },
   ): Promise<boolean> {
-    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
+    if(input.appId===routineAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权删除应用私有存储。");
@@ -25939,7 +25969,7 @@ export class PlatformStore {
       readonly limit?: number;
     },
   ): Promise<AppPrivateStorePage> {
-    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
+    if(input.appId===routineAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权列举应用私有存储。");

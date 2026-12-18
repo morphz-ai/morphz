@@ -24,15 +24,15 @@ import {
   Repeat2,
 } from "lucide-react";
 import {
-  automationHistorySchema,
-  automationItemSchema,
-  automationLabels,
-  automationPageSchema,
-  automationResultSchema,
-  type AutomationItem,
-  type AutomationSpec,
-  type AutomationWrite,
-} from "../../../../../packages/core/src/automation.js";
+  routineHistorySchema,
+  routineItemSchema,
+  routineLabels,
+  routinePageSchema,
+  routineResultSchema,
+  type RoutineItem,
+  type RoutineSpec,
+  type RoutineWrite,
+} from "../../../../../packages/core/src/routine.js";
 import {
   modelCatalogSchema,
   type ModelCatalog,
@@ -72,13 +72,13 @@ type Navigation = {
   refresh: () => void;
 };
 const NavigationContext = createContext<Navigation | null>(null);
-export const useAutomations = () => useContext(NavigationContext);
+export const useRoutines = () => useContext(NavigationContext);
 const invoke = (
   identityGeneration: string,
   params: unknown,
   signal?: AbortSignal,
 ) =>
-  applicationCall("automations.invoke", params, {
+  applicationCall("routines.invoke", params, {
     identityGeneration,
     signal: signal ?? AbortSignal.timeout(25000),
   });
@@ -114,15 +114,15 @@ function frequency(seconds: number | null) {
     if (!(seconds % value)) return "每 " + seconds / value + " " + name;
   return "";
 }
-function scheduleStatus(row: AutomationItem) {
+function scheduleStatus(row: RoutineItem) {
   return row.status === "queued" && row.nextAt
     ? "下次 " + time(row.nextAt)
-    : automationLabels[row.status];
+    : routineLabels[row.status];
 }
-function when(row: AutomationItem) {
+function when(row: RoutineItem) {
   return [frequency(row.intervalSeconds), scheduleStatus(row)].join(" · ");
 }
-export function AutomationProvider({
+export function RoutineProvider({
   client,
   openApp,
   children,
@@ -145,7 +145,7 @@ export function AutomationProvider({
     >
       {children}
       {opened?.identity === identity && (
-        <AutomationDialog
+        <RoutineDialog
           key={
             ("id" in opened.target ? opened.target.id : "new") + ":" + identity
           }
@@ -159,10 +159,10 @@ export function AutomationProvider({
 }
 
 function useDirectory(client: WorkspaceClient, active: boolean, limit: number) {
-  const nav = useAutomations();
+  const nav = useRoutines();
   const identity = client.boot!.csrfToken;
   const [page, setPage] = useState<{
-    items: AutomationItem[];
+    items: RoutineItem[];
     next: string | null;
     identity: string;
   }>();
@@ -177,7 +177,7 @@ function useDirectory(client: WorkspaceClient, active: boolean, limit: number) {
     ? Object.values(client.boot?.objectReferences ?? {})
         .flatMap((p) =>
           p.items
-            .filter((i) => i.kind === "automation")
+            .filter((i) => i.kind === "routine")
             .map((i) => i.commandId),
         )
         .join(",")
@@ -205,7 +205,7 @@ function useDirectory(client: WorkspaceClient, active: boolean, limit: number) {
       controller.signal,
     )
       .then((v) => {
-        const result = automationPageSchema.parse(v);
+        const result = routinePageSchema.parse(v);
         if (controller.signal.aborted) return;
         setPage((old) => ({
           identity,
@@ -234,8 +234,8 @@ function useDirectory(client: WorkspaceClient, active: boolean, limit: number) {
     refresh: nav?.refresh,
   };
 }
-export function AutomationSidebar({ client }: ClientProps) {
-  const nav = useAutomations();
+export function RoutineSidebar({ client }: ClientProps) {
+  const nav = useRoutines();
   const { items, error, loading, next, refresh } = useDirectory(
     client,
     true,
@@ -300,7 +300,7 @@ export function AutomationSidebar({ client }: ClientProps) {
   );
 }
 
-export function AutomationsWorkspace({
+export function RoutinesWorkspace({
   client,
   projectId,
   active,
@@ -310,7 +310,7 @@ export function AutomationsWorkspace({
   active: boolean;
   toolbarTarget?: HTMLElement | null;
 }) {
-  const nav = useAutomations();
+  const nav = useRoutines();
   const { items, error, loading, next, more, refresh } = useDirectory(
     client,
     active,
@@ -426,15 +426,15 @@ export function AutomationsWorkspace({
 }
 
 type Mode = "detail" | "edit" | "history" | "cancel";
-function AutomationDialog({
+function RoutineDialog({
   client,
   target,
   close,
 }: ClientProps & { target: Open; close: () => void }) {
   const identity = client.boot!.csrfToken;
-  const nav = useAutomations()!;
+  const nav = useRoutines()!;
   const actions = useResourceActions();
-  const [item, setItem] = useState<AutomationItem>();
+  const [item, setItem] = useState<RoutineItem>();
   const [mode, modeTo] = useState<Mode>("id" in target ? "detail" : "edit");
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
@@ -458,7 +458,7 @@ function AutomationDialog({
         ctl.signal,
       )
         .then((v) => {
-          if (!ctl.signal.aborted) setItem(automationItemSchema.parse(v));
+          if (!ctl.signal.aborted) setItem(routineItemSchema.parse(v));
         })
         .catch(() => {
           if (!ctl.signal.aborted)
@@ -474,7 +474,7 @@ function AutomationDialog({
     setError("");
     modeTo(mode);
   };
-  async function change(request: AutomationWrite) {
+  async function change(request: RoutineWrite) {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
@@ -483,7 +483,7 @@ function AutomationDialog({
     if (command.current?.fingerprint !== fingerprint)
       command.current = { fingerprint, commandId: crypto.randomUUID() };
     try {
-      const result = automationResultSchema.parse(
+      const result = routineResultSchema.parse(
         await invoke(identity, {
           request,
           commandId: command.current.commandId,
@@ -517,7 +517,7 @@ function AutomationDialog({
       setBefore(undefined);
     }
     try {
-      const result = automationHistorySchema.parse(
+      const result = routineHistorySchema.parse(
         await invoke(identity, {
           request: {
             action: "history",
@@ -723,7 +723,7 @@ function AutomationDialog({
                     disabled={busy}
                     onClick={() => {
                       close();
-                      void actions?.source({ kind: "automation", id: item.id });
+                      void actions?.source({ kind: "routine", id: item.id });
                     }}
                   >
                     <MessageSquareReply size={16} aria-hidden="true" />
@@ -815,9 +815,9 @@ function RuleEditor({
   error,
 }: {
   header: ReactNode;
-  item?: AutomationItem;
+  item?: RoutineItem;
   busy: boolean;
-  save: (value: AutomationSpec) => void;
+  save: (value: RoutineSpec) => void;
   back: () => void;
   error: string;
 }) {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   browserApplication,
-  automationApplication,
+  routineApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -61,7 +61,7 @@ test("isBuiltinViewApplication recognizes all builtin apps and rejects others", 
     writingApplication,
     terminalApplication,
     monitorApplication,
-    automationApplication,
+    routineApplication,
     cognitionApplication,
     codeApplication,
     collaboratorsApplication,

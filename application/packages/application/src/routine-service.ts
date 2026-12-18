@@ -1,21 +1,21 @@
 import { z } from "zod";
 import { DomainError, type AccessContext } from "../../core/src/model.js";
 import {
-  automationCallSchema,
-  automationItemSchema,
-  type AutomationItem,
-  type AutomationSpec,
-} from "../../core/src/automation.js";
+  routineCallSchema,
+  routineItemSchema,
+  type RoutineItem,
+  type RoutineSpec,
+} from "../../core/src/routine.js";
 import {
   projectTaskRunTraceEvents,
   type TaskRunTraceStep,
 } from "../../core/src/task-run-trace.js";
 import type { PlatformActor, PlatformStore } from "../../platform/src/store.js";
-import type { AutomationRecord } from "../../platform/src/automation-store.js";
+import type { RoutineRecord } from "../../platform/src/routine-store.js";
 
 type Session = { sessionId: string; contextId: string };
 type Owner = AccessContext & { tenantId: string };
-export type AutomationRuntime = {
+export type RoutineRuntime = {
   session: (
     id: string,
     projectId: string,
@@ -39,7 +39,7 @@ const schedule = z.object({
   interval_seconds: z.number().nullable(),
 });
 type Schedule = z.infer<typeof schedule>;
-type Binding = NonNullable<AutomationRecord["binding"]>;
+type Binding = NonNullable<RoutineRecord["binding"]>;
 const mismatch = (): never => {
   throw new DomainError("conflict", "这项日常与运行记录不匹配。");
 };
@@ -71,10 +71,10 @@ const tracePage = z.object({
 
 /** One private execution Session per rule. Runtime owns the clock, the
  * dispatcher and the occurrence threads. There is no renderer timer. */
-export class AutomationService {
+export class RoutineService {
   constructor(
     private store: PlatformStore,
-    private runtime: AutomationRuntime,
+    private runtime: RoutineRuntime,
   ) {}
   private async inspect(s: Session, access: AccessContext, binding: Binding) {
     return verified(
@@ -84,10 +84,10 @@ export class AutomationService {
     );
   }
   private async item(
-    row: AutomationRecord,
+    row: RoutineRecord,
     owner: Owner,
-  ): Promise<AutomationItem> {
-    let status: AutomationItem["status"] = row.pending
+  ): Promise<RoutineItem> {
+    let status: RoutineItem["status"] = row.pending
       ? "pending"
       : "unavailable";
     let nextAt: string | null = null;
@@ -113,7 +113,7 @@ export class AutomationService {
         status = "unavailable";
       }
     }
-    return automationItemSchema.parse({
+    return routineItemSchema.parse({
       ...row.spec,
       id: row.id,
       projectId: row.projectId,
@@ -148,7 +148,7 @@ export class AutomationService {
     a: AccessContext,
     r: Schedule,
     action: "pause" | "resume" | "cancel" | "reschedule",
-    spec?: AutomationSpec,
+    spec?: RoutineSpec,
   ) {
     const raw = await this.runtime.request(path(s, r.id), a, {
       action,
@@ -202,11 +202,11 @@ export class AutomationService {
       if ((await this.thread(s, a, r)).lifecycle === "open") mismatch();
     }
   }
-  private async apply(row: AutomationRecord, owner: Owner): Promise<Binding> {
+  private async apply(row: RoutineRecord, owner: Owner): Promise<Binding> {
     const pending = row.pending!;
     const request = pending.command;
     const s = await this.runtime.session(row.id, row.projectId, owner, true);
-    const launch = async (spec: AutomationSpec) => {
+    const launch = async (spec: RoutineSpec) => {
       const raw = await this.runtime.request(base(s) + "/schedules", owner, {
         id: pending.scheduleId,
         intent: spec.intent,
@@ -260,20 +260,20 @@ export class AutomationService {
     return binding;
   }
   async call(actor: PlatformActor, raw: unknown) {
-    const { request, projectId, commandId } = automationCallSchema.parse(raw);
+    const { request, projectId, commandId } = routineCallSchema.parse(raw);
     const lookup = (id: string) =>
-      this.store.withAutomations(actor, "read", async (repo, owner) => ({
+      this.store.withRoutines(actor, "read", async (repo, owner) => ({
         row: await repo.get(id),
         owner,
       }));
     if (request.action === "list") {
       const read = () =>
-        this.store.withAutomations(actor, "read", async (repo, owner) => ({
+        this.store.withRoutines(actor, "read", async (repo, owner) => ({
           ...(await repo.list(request.after, request.limit)),
           owner,
         }));
       const page = await read();
-      const items: AutomationItem[] = [];
+      const items: RoutineItem[] = [];
       for (let i = 0; i < page.items.length; i += 4)
         items.push(
           ...(await Promise.all(
@@ -307,7 +307,7 @@ export class AutomationService {
       (request.action === "create" || request.action === "update") &&
       request.model
     ) {
-      const owner = await this.store.withAutomations(
+      const owner = await this.store.withRoutines(
         actor,
         "read",
         async (_, owner) => owner,
@@ -327,7 +327,7 @@ export class AutomationService {
           );
       }
     }
-    const { row, apply, owner } = await this.store.withAutomations(
+    const { row, apply, owner } = await this.store.withRoutines(
       actor,
       "write",
       async (repo, owner) => ({
@@ -339,7 +339,7 @@ export class AutomationService {
     if (apply) {
       const binding = await this.apply(row, owner);
       const s = await this.runtime.session(row.id, row.projectId, owner, false);
-      saved = await this.store.withAutomations(actor, "write", (repo) =>
+      saved = await this.store.withRoutines(actor, "write", (repo) =>
         repo.finish(row, binding, s.sessionId, owner.actantId),
       );
     }
@@ -348,7 +348,7 @@ export class AutomationService {
       throw new DomainError("conflict", "日常安排已更新，请刷新。");
     return { action: request.action, confirmed: !saved.pending, item };
   }
-  private async history(row: AutomationRecord, owner: Owner, before?: number) {
+  private async history(row: RoutineRecord, owner: Owner, before?: number) {
     const s = await this.runtime.session(row.id, row.projectId, owner, false);
     const query = new URLSearchParams({ limit: "32" });
     if (before) query.set("before_sequence", String(before));

@@ -1,6 +1,6 @@
 import {
   browserApplication,
-  automationApplication,
+  routineApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -63,7 +63,7 @@ function isBundledApplication(
     app === browserApplication ||
     app === terminalApplication ||
     app === monitorApplication ||
-    app === automationApplication ||
+    app === routineApplication ||
     app === cognitionApplication ||
     app === codeApplication ||
     app === collaboratorsApplication ||
@@ -113,7 +113,7 @@ export const presentationKey = (entry: ApplicationPresentationEntry) =>
 export const presentationTitle = (entry: ApplicationPresentationEntry) =>
   entry.kind === "cognitive" ? entry.metadata.title : entry.application.title;
 export function presentationEnglishTitle(entry: ApplicationPresentationEntry) {
-  if (entry.kind === "builtin" && entry.application.id === automationApplication.id)
+  if (entry.kind === "builtin" && entry.application.id === routineApplication.id)
     return routinesName.en;
   return undefined;
 }

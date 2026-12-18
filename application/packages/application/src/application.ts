@@ -1,4 +1,4 @@
-import { AutomationService } from "./automation-service.js";
+import { RoutineService } from "./routine-service.js";
 import { sourceRequestSchema, moreReferencesSchema } from "../../core/src/object-reference.js";
 import {
   STATIC_CHANNEL_CATALOG,
@@ -46,7 +46,7 @@ import { dirname, join } from "node:path";
 import {
   browserApplication,
   monitorApplication,
-  automationApplication,
+  routineApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -4162,7 +4162,7 @@ export class ApplicationSession {
                 !(
                   (op.application.id === monitorApplication.id &&
                     op.application.version === monitorApplication.version) ||
-                  (op.application.id === automationApplication.id && op.application.version === automationApplication.version) ||
+                  (op.application.id === routineApplication.id && op.application.version === routineApplication.version) ||
                   (op.application.id === cognitionApplication.id &&
                     op.application.version === cognitionApplication.version)
                 )
@@ -4961,9 +4961,9 @@ export class ApplicationSession {
       },
     );
   }
-  async automation(raw:unknown) {
+  async routine(raw:unknown) {
     const result=await this.withPlatformPrivateStore((platform, actor)=>
-      new AutomationService(platform,this.runtime().automationRuntime()).call(actor,raw));
+      new RoutineService(platform,this.runtime().routineRuntime()).call(actor,raw));
     this.active();
     return result;
   }
@@ -8692,8 +8692,8 @@ export function invokeApplication(
       return session.objectiveRead(params);
     case "objective.control":
       return session.objectiveControl(params);
-    case "automations.invoke":
-      return session.automation(params);
+    case "routines.invoke":
+      return session.routine(params);
     case "schedule.control":
       return session.scheduleControl(params);
     case "task.snapshot":

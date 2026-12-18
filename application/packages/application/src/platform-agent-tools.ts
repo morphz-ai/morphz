@@ -1,4 +1,4 @@
-import { AutomationService,type AutomationRuntime } from "./automation-service.js";
+import { RoutineService,type RoutineRuntime } from "./routine-service.js";
 import {
   DomainError,
   contentOrganizationChangesSchema,
@@ -86,7 +86,7 @@ import {
   browserApplication,
   terminalApplication,
   monitorApplication,
-  automationApplication,
+  routineApplication,
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
@@ -163,7 +163,7 @@ export type PlatformAgentDomain = {
     mindVersion: number;
   }>;
   runtimeTaskStatus?: RuntimeTaskRunStatusReader;
-  automationRuntime?: AutomationRuntime;
+  routineRuntime?: RoutineRuntime;
   prepareTaskSession?: (projectId: string) => Promise<string>;
   validateTaskInference?: (
     access: AccessContext,
@@ -221,7 +221,7 @@ export type PlatformAgentDomain = {
 export class PlatformAgentTools {
   constructor(private readonly domain: PlatformAgentDomain) {}
 
-  get supportsAutomations(){return !!this.domain.automationRuntime;}
+  get supportsRoutines(){return !!this.domain.routineRuntime;}
   get supportsRunStatus() {
     return !!this.domain.runtimeTaskStatus;
   }
@@ -475,11 +475,11 @@ export class PlatformAgentTools {
         },
   ): Promise<unknown> {
     const { work, content } = this.domain;
-    if(args.action==="automations"){
-      if(!args.automations||!this.domain.automationRuntime||platformSource!=="input"||!inputId||identity.collaborator)
+    if(args.action==="routines"){
+      if(!args.routines||!this.domain.routineRuntime||platformSource!=="input"||!inputId||identity.collaborator)
         throw new DomainError("forbidden","仅可从你本人的对话中管理日常安排。");
-      const result=await new AutomationService(content.platform,this.domain.automationRuntime)
-        .call(actor,{projectId,request:args.automations,commandId:this.commandId(route)});
+      const result=await new RoutineService(content.platform,this.domain.routineRuntime)
+        .call(actor,{projectId,request:args.routines,commandId:this.commandId(route)});
       return {ok:true,...result};
     }
     if (args.action === "conversation-search") {
@@ -838,7 +838,7 @@ export class PlatformAgentTools {
           browserApplication,
           terminalApplication,
           monitorApplication,
-          automationApplication,
+          routineApplication,
           cognitionApplication,
           codeApplication,
           collaboratorsApplication,

@@ -12,7 +12,7 @@ import {
   activitySchema,
 } from "../packages/core/src/conversation.js";
 import { randomUUID } from "node:crypto";
-import type { AutomationItem } from "../packages/core/src/automation.js";
+import type { RoutineItem } from "../packages/core/src/routine.js";
 
 async function assertRoutineDialog(dialog: Locator) {
   // The shared reveal animation briefly scales the native dialog.
@@ -66,7 +66,7 @@ test("时钟页签打开日常，管理规则与执行共用入口，空闲没�
     inputs: [],
   }));
   const at = "2033-08-16T00:00:00.000Z";
-  const row: AutomationItem = {
+  const row: RoutineItem = {
     id: "auto_1",
     projectId: f.scope.projectId,
     revision: 2,
@@ -81,7 +81,7 @@ test("时钟页签打开日常，管理规则与执行共用入口，空闲没�
     nextAt: at,
   };
   const calls: string[] = [];
-  await page.route(/\/api\/platform\/automations(?:\?.*)?$/, async (route) => {
+  await page.route(/\/api\/platform\/routines(?:\?.*)?$/, async (route) => {
     const req = route.request();
     const call =
       req.method() === "GET"
@@ -306,7 +306,7 @@ test("打开日常空列表后可以预览表单，未确认不新增安排", as
   const runtime = { ...disconnectedRuntime, configured: true, connected: true };
   await mockPlatformConversation(page, () => ({ runtime, inputs: [] }));
   const methods: string[] = [];
-  await page.route(/\/api\/platform\/automations(?:\?.*)?$/, async (route) => {
+  await page.route(/\/api\/platform\/routines(?:\?.*)?$/, async (route) => {
     methods.push(route.request().method());
     await route.fulfill({ json: { items: [], next: null } });
   });
@@ -345,7 +345,7 @@ test("从对话里的日常卡片打开详情并返回原消息", async ({ page 
       [inputId]: {
         items: [
           {
-            kind: "automation",
+            kind: "routine",
             id,
             title,
             revision: 2,
@@ -359,7 +359,7 @@ test("从对话里的日常卡片打开详情并返回原消息", async ({ page 
     },
   }));
   inputs.push(f.input(inputId, "每周五为我生成阅读摘要。", at));
-  const row: AutomationItem = {
+  const row: RoutineItem = {
     id,
     title,
     inputId,
@@ -374,7 +374,7 @@ test("从对话里的日常卡片打开详情并返回原消息", async ({ page 
     nextAt: null,
   };
   let reads = 0;
-  await page.route("**/api/platform/automations?*", (route) => {
+  await page.route("**/api/platform/routines?*", (route) => {
     const call = JSON.parse(
       new URL(route.request().url()).searchParams.get("request")!,
     );
@@ -388,7 +388,7 @@ test("从对话里的日常卡片打开详情并返回原消息", async ({ page 
     const req = JSON.parse(
       new URL(route.request().url()).searchParams.get("request")!,
     );
-    expect(req).toMatchObject({ kind: "automation", id });
+    expect(req).toMatchObject({ kind: "routine", id });
     return route.fulfill({ json: { source: { ...f.scope, inputId } } });
   });
   await page.goto("/");
@@ -422,7 +422,7 @@ test("日常与项目的按钮和表单共用样式，窄窗和两倍缩放保�
 }, info) => {
   const runtime = { ...disconnectedRuntime, configured: true, connected: true };
   await mockPlatformConversation(page, () => ({ runtime, inputs: [] }));
-  await page.route("**/api/platform/automations?*", (route) =>
+  await page.route("**/api/platform/routines?*", (route) =>
     route.fulfill({ json: { items: [], next: null } }),
   );
   await page.goto("/");
@@ -555,7 +555,7 @@ test.describe("日常触屏布局", () => {
       inputs: [],
     }));
     const at = "2033-08-16T00:00:00.000Z";
-    const row: AutomationItem = {
+    const row: RoutineItem = {
       id: "last",
       projectId: f.scope.projectId,
       revision: 1,
@@ -570,7 +570,7 @@ test.describe("日常触屏布局", () => {
       nextAt: at,
     };
     const actions: string[] = [];
-    await page.route("**/api/platform/automations?*", (route) => {
+    await page.route("**/api/platform/routines?*", (route) => {
       const { request } = JSON.parse(
         new URL(route.request().url()).searchParams.get("request")!,
       );

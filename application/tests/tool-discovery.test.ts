@@ -41,7 +41,7 @@ function directory() {
     supportsProfile: true,
     supportsCollaborators: true,
     supportsCognitiveApps: true,
-    supportsAutomations:true,
+    supportsRoutines:true,
     supportsConversationSearch: true,
     call(_route: unknown, _scope: unknown, args: unknown) {
       seen.push(args);
@@ -80,7 +80,7 @@ test("all folded branches have a discoverable input contract, including defaulte
   assert.deepEqual(p.properties.operations.oneOf[0].required, ["action"]);
   const expected = [
     ["reader", "reader", 8],
-    ["automations","automations",10],
+    ["routines","routines",10],
     ["work-tasks", "workTask", 20],
     ["profile", "profile", 3],
     ["applications", "applications", 2],
@@ -125,7 +125,7 @@ test("日常 and Routines discover the same Host command without executing it", 
   const { op, seen } = directory();
   for (const query of ["日常", "Routines"]) {
     const page = await op({ action: "list", query });
-    assert.ok(page.operations.some((item) => item.id === "automations.create"));
+    assert.ok(page.operations.some((item) => item.id === "routines.create"));
   }
   assert.equal(seen.length, 0);
 });
@@ -172,10 +172,10 @@ test("unique lookup shares describe, pagination cannot fake uniqueness, revoked 
   );
   scope.delegatedReaderContextId = undefined;
   scope.platformSource = "task-run";
-  await assert.rejects(call({action:"automations",automations:{action:"list"}}));
+  await assert.rejects(call({action:"routines",routines:{action:"list"}}));
   for (const id of [
-    "automations.create",
-    "automations.list",
+    "routines.create",
+    "routines.list",
     "profile.read",
     "applications.list",
     "projects.create",

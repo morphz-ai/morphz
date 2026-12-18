@@ -63,7 +63,7 @@ const EMBLEM_SPECS: Record<ApplicationIdentity, EmblemSpec> = {
     shadow: "#102c5e",
     accent: "#176485",
   },
-  automations: {
+  routines: {
     field:["#ff9966","#c33a62"],meshA:"#ffe283",meshB:"#ff613c",shadow:"#941b51",accent:"#d44631",
   },
   cognition: {
@@ -364,7 +364,7 @@ function renderForeground(
           <path d="M74 31 54 97" stroke="#89ffdb" />
         </g>
       );
-    case "automations":
+    case "routines":
       return <g filter={lift}>
         <path d="M40 89a35 35 0 0 1 20-60M88 39a35 35 0 0 1-20 60" fill="none" stroke={glassBack} strokeWidth="9" strokeLinecap="round" />
         <path d="M49 20l14 8-11 13M79 108l-14-8 11-13" stroke={glassFront} strokeWidth="7" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
