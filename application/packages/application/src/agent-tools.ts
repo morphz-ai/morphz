@@ -1631,9 +1631,14 @@ export function runtimeAgentTools(
           platformDomain.authority.withInvocation(
             route,
             async (actor, scope) => {
-              await runtime.verifyPlatformToolContext(route, scope.projectId);
+              await runtime.verifyPlatformToolContext(
+                route,
+                scope.projectId,
+                scope.delegatedOriginContextId,
+              );
               return webSearch.search(actor, provider, query, limit);
             },
+            "web-search",
           )
       : undefined,
     resolveScope: (route, allowDelegatedReader) =>

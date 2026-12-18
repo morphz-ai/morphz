@@ -61,6 +61,7 @@ const optionalTests = [
   ],
   ...[
     "Browser Edge stages locally, survives a tab handoff, and transfers only after approval",
+    "Browser Edge accepts dropped folders without uploading or enumerating them",
     "Browser is an ordinary selectable execution node with three named or branded profiles",
     "Browser Edge sends local PNG bytes as a model image and displays one copy action for local text",
     "Native Desktop stages an actual disk path, handles an offline node, and converts only after explicit upload",
@@ -138,6 +139,12 @@ const optionalTests = [
   [
     "infer-model-controls-runtime.test.ts",
     "actual Host inherited input follows a live Session switch only after the in-flight request, while an explicit task remains fixed",
+    "runtime",
+    "MORPHZ_RESPONSE_ANNOTATIONS_RUNTIME_E2E",
+  ],
+  [
+    "infer-model-controls-runtime.test.ts",
+    "actual Runtime keeps first-input overrides out of Session defaults and restores both fields on the next input",
     "runtime",
     "MORPHZ_RESPONSE_ANNOTATIONS_RUNTIME_E2E",
   ],
@@ -221,6 +228,18 @@ const optionalTests = [
     "managed-artifact-store-upgrade.test.ts",
     "受管 Store PostgreSQL：DB已提交而根标记发布失败，不开放业务，同一重开完成升级",
     "non-windows",
+  ],
+  [
+    "agent-delegated-search-runtime.test.ts",
+    "actual Runtime: a parent waits for its remaining search child and source revocation takes effect immediately",
+    "runtime",
+    "MORPHZ_DELEGATED_SEARCH_RUNTIME_E2E",
+  ],
+  [
+    "agent-reader-import-runtime.test.ts",
+    "actual Runtime: a personal Desktop input discovers and reads an authorized project publication",
+    "runtime",
+    "MORPHZ_READER_IMPORT_RUNTIME_E2E",
   ],
   [
     "agent-reader-import-runtime.test.ts",

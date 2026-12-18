@@ -384,7 +384,7 @@ export class PlatformAgentTools {
           (scope.platformSource !== undefined &&
             scope.platformSource !== source.kind) ||
           (source.inputId ?? undefined) !== scope.inputId ||
-          source.delegatedReaderContextId !== scope.delegatedReaderContextId
+          source.delegatedOriginContextId !== scope.delegatedReaderContextId
         )
           throw new DomainError("forbidden", "工具来源与当前输入不一致。");
         await authorizeAction?.(args.action);
@@ -399,7 +399,7 @@ export class PlatformAgentTools {
           args,
         );
       },
-      delegatedReader,
+      delegatedReader ? "reader" : undefined,
     );
   }
 

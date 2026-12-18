@@ -279,7 +279,7 @@ test(
           delegation!.child_session_id,
           jobs[0]!.thread_id,
           undefined,
-          true,
+          "reader",
         )) as { source: { kind: string } | null };
       assert.notEqual(ended.source?.kind, "delegated-input");
     } finally {

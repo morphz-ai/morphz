@@ -4,6 +4,7 @@ import { channelInputFormat } from "./session-io.js";
 import type { HostInvocation } from "./agent-tools.js";
 import {
   resolveRuntimeInvocationEvidence,
+  type DelegatedSource,
   type RuntimeInputEvidenceReader,
   type TaskSourceEvidenceReader,
 } from "./runtime-input-evidence.js";
@@ -71,7 +72,7 @@ function readerInput(
   >,
   identity: RuntimePlatformIdentity,
 ): ReaderInput | undefined {
-  if (source.delegatedReaderContextId || identity.collaborator) return;
+  if (source.delegatedOriginContextId || identity.collaborator) return;
   const parsed = storedReaderInput.safeParse(
     source.inputEvent.payload.session_io,
   );
@@ -199,19 +200,19 @@ export class RuntimePlatformAuthority {
         kind: "input" | "task-run";
         projectId: string;
         inputId: string | null;
-        delegatedReaderContextId?: string;
+        delegatedOriginContextId?: string;
       },
       identity: RuntimePlatformIdentity,
       authorizeAction?: (action: string) => Promise<void>,
     ) => Promise<T>,
-    allowDelegatedReader = false,
+    delegatedSource?: DelegatedSource,
   ): Promise<T> {
     const source = await resolveRuntimeInvocationEvidence(
       route,
       this.evidence,
       this.options.taskRuns?.admissionForRuntime,
       this.options.taskRuns?.sourceEventForRuntime,
-      allowDelegatedReader,
+      delegatedSource,
     );
     const issuedSource: IssuedSource =
       source.kind === "input"
@@ -266,8 +267,8 @@ export class RuntimePlatformAuthority {
             issuedSource.kind === "input"
               ? issuedSource.inputId
               : issuedSource.admission.sourceInputId,
-          ...(source.kind === "input" && source.delegatedReaderContextId
-            ? { delegatedReaderContextId: source.delegatedReaderContextId }
+          ...(source.kind === "input" && source.delegatedOriginContextId
+            ? { delegatedOriginContextId: source.delegatedOriginContextId }
             : {}),
         },
         identity,

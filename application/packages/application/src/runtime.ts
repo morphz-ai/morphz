@@ -7523,11 +7523,9 @@ export class RuntimeBridge {
   async verifyPlatformToolContext(
     route: HostInvocation,
     projectId: string,
-    delegatedReaderContextId?: string,
+    delegatedOriginContextId?: string,
   ) {
-    if (
-      (delegatedReaderContextId ?? route.context_id) !== this.contextId(projectId)
-    )
+    if ((delegatedOriginContextId ?? route.context_id) !== this.contextId(projectId))
       throw new DomainError(
         "forbidden",
         "工具调用未绑定到此中心的已授权工作范围。",

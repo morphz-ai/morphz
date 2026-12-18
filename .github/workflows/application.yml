@@ -590,6 +590,7 @@ jobs:
           MORPHZ_RESPONSE_ANNOTATIONS_RUNTIME_E2E: "1"
           MORPHZ_WORKSPACE_RUNTIME_E2E: "1"
           MORPHZ_READER_IMPORT_RUNTIME_E2E: "1"
+          MORPHZ_DELEGATED_SEARCH_RUNTIME_E2E: "1"
         # Each file may cold-start several real Runtimes with a private SQLite
         # schema. Bound cross-file I/O on the hosted runner; the test deadlines,
         # and internal Job races remain unchanged. Composer and Browser Edge use Chromium and Electron.
@@ -605,6 +606,7 @@ jobs:
           tests/host-tool-current-runtime.test.ts
           tests/infer-model-controls-runtime.test.ts
           tests/agent-reader-import-runtime.test.ts
+          tests/agent-delegated-search-runtime.test.ts
       # Real Runtime, local synthetic provider, isolated databases; no user secrets.
       - name: Actual Runtime IPC with bounded failure diagnostics
         env:

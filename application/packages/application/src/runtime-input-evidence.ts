@@ -80,6 +80,9 @@ const acceptedSchema = z.object({
   }),
 });
 
+/** Only these Host operations can request the verified origin of a live delegation. */
+export type DelegatedSource = "reader" | "web-search";
+
 /** Exact owner-side provenance. Runtime resolves bounded ancestry; Host does
  * not parse Goal IDs, walk a second graph or scan message history. Provenance
  * is not current Platform authorization. Reads use a configured trusted client. */
@@ -88,7 +91,7 @@ export type RuntimeInputEvidenceReader = {
     sessionId: string,
     threadId: string,
     runtimePrincipalId?: string,
-    allowDelegatedReader?: boolean,
+    delegatedSource?: DelegatedSource,
   ): Promise<unknown>;
   readThread(
     sessionId: string,
@@ -126,10 +129,10 @@ export function runtimeHttpInputEvidenceReader(
       sessionId,
       threadId,
       principal,
-      allowDelegatedReader,
+      delegatedSource,
     ) =>
       request(
-        `/api/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/input-source${allowDelegatedReader ? "?delegated_source=reader" : ""}`,
+        `/api/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/input-source${delegatedSource ? `?delegated_source=${delegatedSource}` : ""}`,
         principal,
       ),
     readThread: (sessionId, threadId, contextId, principal) =>
@@ -164,7 +167,7 @@ function field(event: z.infer<typeof eventSchema>, name: string) {
 async function invocationSource(
   route: HostInvocation,
   reader: RuntimeInputEvidenceReader,
-  allowDelegatedReader = false,
+  delegatedSource?: DelegatedSource,
 ) {
   if (!route.principal_id) invalid();
   const parsed = sourceViewSchema.safeParse(
@@ -172,7 +175,7 @@ async function invocationSource(
       route.session_id,
       route.thread_id,
       route.principal_id,
-      allowDelegatedReader,
+      delegatedSource,
     ),
   );
   if (!parsed.success) invalid();
@@ -191,7 +194,7 @@ async function invocationSource(
     const delegated = source.kind === "delegated-input";
     if (
       delegated &&
-      (!allowDelegatedReader || source.origin_session_id === route.session_id)
+      (!delegatedSource || source.origin_session_id === route.session_id)
     )
       invalid();
     if (
@@ -307,12 +310,12 @@ export async function resolveRuntimeInvocationEvidence(
     scheduleId: string,
   ) => Promise<TaskRunAdmission>,
   sourceEventForRuntime?: TaskSourceEvidenceReader,
-  allowDelegatedReader = false,
+  delegatedSource?: DelegatedSource,
 ) {
   const { source, runtimePrincipalId } = await invocationSource(
     route,
     reader,
-    allowDelegatedReader,
+    delegatedSource,
   );
   if (source.kind === "schedule") {
     if (!admissionForRuntime) invalid();
@@ -366,7 +369,7 @@ export async function resolveRuntimeInvocationEvidence(
   return {
     kind: "input" as const,
     ...inputEvidence(route, observed, runtimePrincipalId),
-    delegatedReaderContextId:
+    delegatedOriginContextId:
       source.kind === "delegated-input" ? source.origin_context_id : undefined,
   };
 }

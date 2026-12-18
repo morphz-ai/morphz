@@ -1,4 +1,6 @@
 import { LocalFiles } from "../packages/application/src/local-files.js";
+import { WebSearch } from "../packages/application/src/web-search.js";
+import { WebSearchCredentials } from "../packages/platform/src/web-search-credentials.js";
 /** Real isolated Rust Runtime, shared Host domains and HTTP adapter. Only the
  * model provider response is deterministic: captured requests are real outbound
  * HTTP bytes, not mocked Profile RPC or a replacement Context compiler. */
@@ -319,6 +321,8 @@ export async function profileActualTransportFixture(
     /** Exercise the real personal Cloud owner HTTP policy with a fixture token. */
     cloudOwner?: boolean;
     permissionNetwork?: boolean;
+    /** Keep the real owner, settings and credential checks. Only the provider is simulated. */
+    searchProvider?: ConstructorParameters<typeof WebSearch>[2];
     desktopDirectories?: boolean;
     loseRestrictionReceipt?: boolean;
     /** Extra synthetic routes for live default-policy boundary tests only. */
@@ -693,6 +697,7 @@ export async function profileActualTransportFixture(
       platformDocuments: domains.content,
       platformScripts: domains.content,
       platformReader: domains.reader,
+      ...(options.searchProvider ? { webSearch: domains.webSearch } : {}),
       messageAttachments: domains.messageAttachments,
       images: domains.images,
       uiPackages: domains.uiPackages,
@@ -971,7 +976,18 @@ export async function profileActualTransportFixture(
         reader: domains.reader.service,
         cognitiveApps: domains.cognitiveApps.service,
       },
-      browser ? { browser } : {},
+      {
+        ...(browser ? { browser } : {}),
+        ...(options.searchProvider
+          ? {
+              webSearch: new WebSearch(
+                domains.content.platform,
+                new WebSearchCredentials(directory),
+                options.searchProvider,
+              ),
+            }
+          : {}),
+      },
     );
     runtime.start();
     if (options.startTaskDispatcher) bindingAuthority.dispatcher.start();

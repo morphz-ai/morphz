@@ -607,7 +607,7 @@ export function readResource(
         source.projectId !== scope.projectId ||
         source.kind !== scope.platformSource ||
         (source.inputId ?? undefined) !== scope.inputId ||
-        source.delegatedReaderContextId !== scope.delegatedReaderContextId
+        source.delegatedOriginContextId !== scope.delegatedReaderContextId
       )
         denied();
       await authorizeAction?.("native-read");
@@ -637,6 +637,6 @@ export function readResource(
           : null,
       };
     },
-    !files && !!scope.delegatedReaderContextId,
+    !files && scope.delegatedReaderContextId ? "reader" : undefined,
   );
 }

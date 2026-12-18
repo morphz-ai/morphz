@@ -2004,15 +2004,15 @@ export async function openApplicationDomainsHost(
               platform: true,
               platformSource: source.kind,
               ...(source.inputId ? { inputId: source.inputId } : {}),
-              ...(source.delegatedReaderContextId
-                ? { delegatedReaderContextId: source.delegatedReaderContextId }
+              ...(source.delegatedOriginContextId
+                ? { delegatedReaderContextId: source.delegatedOriginContextId }
                 : {}),
               access: {
                 principalId: "morphz-service",
                 actantId: "morphz-agent",
               },
             }),
-            allowDelegatedReader,
+            allowDelegatedReader ? "reader" : undefined,
           ),
         );
         const dispatcher = new PlatformTaskRunDispatcher(

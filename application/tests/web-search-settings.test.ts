@@ -97,7 +97,7 @@ const verifier: PlatformAuthorityVerifier = {
 
 for (const backend of ["sqlite", "postgres"] as const) {
   test(
-    `Platform ${backend} upgrades channel v14 to v15, preserves accounts, and isolates web search`,
+    `Platform ${backend} upgrades channel v14 to the current schema, preserves accounts, and isolates web search`,
     {
       skip: backend === "postgres" && !process.env.MORPHZ_TEST_POSTGRES_URL,
     },
@@ -307,7 +307,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             const migration = (await conn.query(
               "SELECT version,schema_sha256 FROM platform_schema_version",
             )).rows[0];
-            assert.equal(Number(migration.version), 22);
+            assert.equal(Number(migration.version), 28);
             assert.equal(migration.schema_sha256, schemaHash(platformSchemaSql));
             const nav = (await conn.query(
               "SELECT channels_revision FROM navigation_heads WHERE tenant_id='tenant-a'",
@@ -340,7 +340,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             const migration = sqlite.prepare(
               "SELECT version,schema_sha256 FROM platform_schema_version",
             ).get();
-            assert.equal(migration?.version, 22);
+            assert.equal(migration?.version, 28);
             assert.equal(migration?.schema_sha256, schemaHash(platformSchemaSql));
             const nav = sqlite.prepare(
               "SELECT channels_revision FROM navigation_heads WHERE tenant_id='tenant-a'",
