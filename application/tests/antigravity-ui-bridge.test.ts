@@ -676,3 +676,89 @@ test("discoverMorphzUrl covers center/dev dirs, filters dead PIDs, picks latest 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("spawned antigravity-ui-bridge.mjs stays alive while local-api.json is absent and auto-connects once written", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-bridge-wait-"));
+  const dataDir = join(dir, "center");
+  const fakeHome = join(dir, "home");
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(fakeHome, { recursive: true });
+
+  let polled = false;
+  let pollResolve!: () => void;
+  const pollSeen = new Promise<void>((resolve) => {
+    pollResolve = resolve;
+  });
+
+  const server = createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url?.startsWith("/api/platform/collaborators/bridge/poll")) {
+      if (!polled) {
+        polled = true;
+        pollResolve();
+      }
+      res.end(JSON.stringify({ invocations: [] }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+
+  let proc: ReturnType<typeof spawn> | null = null;
+  try {
+    const addr = server.address() as { port: number };
+    proc = spawn(
+      process.execPath,
+      [resolve("apps/desktop/antigravity-ui-bridge.mjs")],
+      {
+        env: {
+          PATH: "/usr/bin:/bin",
+          HOME: fakeHome,
+          MORPHZ_APP_DATA_DIR: dataDir,
+          MORPHZ_TOKEN: "mz_col_keepalive",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+
+    // Wait 150ms without local-api.json: must stay alive (regression guard against timer.unref exiting 0)
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(proc.exitCode, null);
+    assert.equal(proc.signalCode, null);
+
+    // Write local-api.json and verify bridge connects within backoff window (1s)
+    writeFileSync(
+      join(dataDir, "local-api.json"),
+      JSON.stringify({
+        url: `http://127.0.0.1:${addr.port}`,
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+      }),
+    );
+
+    await Promise.race([
+      pollSeen,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("bridge did not auto-connect after local-api.json appeared")), 4000),
+      ),
+    ]);
+    assert.equal(polled, true);
+  } finally {
+    if (proc && !proc.killed) {
+      proc.kill("SIGTERM");
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          proc?.kill("SIGKILL");
+          resolve();
+        }, 1500);
+        proc!.once("exit", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
