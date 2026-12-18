@@ -41,7 +41,7 @@ const schedule = z.object({
 type Schedule = z.infer<typeof schedule>;
 type Binding = NonNullable<AutomationRecord["binding"]>;
 const mismatch = (): never => {
-  throw new DomainError("conflict", "自动化与执行记录不匹配。");
+  throw new DomainError("conflict", "这项日常与运行记录不匹配。");
 };
 const base = (s: Session) => "/api/sessions/" + encodeURIComponent(s.sessionId);
 const path = (s: Session, id: string) =>
@@ -196,7 +196,7 @@ export class AutomationService {
         {
           action: "cancel",
           expected_revision: thread.revision,
-          reason: "用户取消自动化的等待安排",
+          reason: "用户取消了这项日常的后续安排",
         },
       );
       if ((await this.thread(s, a, r)).lifecycle === "open") mismatch();
@@ -289,7 +289,7 @@ export class AutomationService {
             verifiedPage.items[i]?.revision !== item.revision,
         )
       )
-        throw new DomainError("conflict", "自动化已更新，请刷新。");
+        throw new DomainError("conflict", "日常安排已更新，请刷新。");
       return { items, next: page.next };
     }
     if (request.action === "get" || request.action === "history") {
@@ -299,7 +299,7 @@ export class AutomationService {
           ? await this.item(row, owner)
           : await this.history(row, owner, request.before);
       if ((await lookup(row.id)).row.revision !== row.revision)
-        throw new DomainError("conflict", "自动化已变化。");
+        throw new DomainError("conflict", "日常安排已更新，请重新查看。");
       return result;
     }
     if (!commandId) throw new DomainError("invalid", "缺少操作标识。");
@@ -345,7 +345,7 @@ export class AutomationService {
     }
     const item = await this.item(saved, owner);
     if ((await lookup(saved.id)).row.revision !== saved.revision)
-      throw new DomainError("conflict", "自动化已更新，请刷新。");
+      throw new DomainError("conflict", "日常安排已更新，请刷新。");
     return { action: request.action, confirmed: !saved.pending, item };
   }
   private async history(row: AutomationRecord, owner: Owner, before?: number) {

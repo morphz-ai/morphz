@@ -14,7 +14,7 @@ import { documentEditsSchema } from "../../core/src/document-edits.js";
 import { reasoningEffortSchema } from "../../core/src/inference.js";
 import { profileToolSchema } from "../../core/src/profile.js";
 import { searchSchema } from "../../core/src/retrieval.js";
-import { objectToolName } from "../../../packages/core/src/application-names.js";
+import { objectToolName, routinesName } from "../../../packages/core/src/application-names.js";
 import {
   id,
   DomainError,
@@ -924,7 +924,7 @@ const aliases: Record<string, string> = {
   "reader.catalog": "图书 书籍 书架 library books",
   "reader.marks": "书签 highlights bookmarks",
   "reader.ocr": "文字识别",
-  "automations.create": "自动化 每天 提醒 定时任务 schedule reminder recurring",
+  "automations.create": `${routinesName.zh} ${routinesName.en} 每天 提醒 定时任务 schedule reminder recurring`,
   "work-tasks.list": "代办 待办 任务 todo tasks",
   "work-tasks.comment": "评论 comment",
   "work-tasks.responses": "回复 评论 留言 comments",

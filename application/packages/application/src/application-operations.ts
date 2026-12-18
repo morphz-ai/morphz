@@ -592,7 +592,18 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
   }
   for(const schema of automationRequestSchema.options){
     const action=schema.shape.action.value;
-    const title={create:"按用户要求创建提醒或定期工作，首次时间带时区",list:"查看个人自动化",get:"查看自动化与当前版本",history:"分页查看自动化执行记录",update:"修改自动化及首次时间",run:"单独运行一次，不改变原计划",pause:"暂停后续运行",resume:"恢复运行",cancel:"取消后续安排，保留历史",retry:"按原命令核对待确认操作"}[action];
+    const title = {
+      create: "按用户要求添加日常提醒或定期工作，首次时间带时区",
+      list: "查看我的日常",
+      get: "查看日常安排和当前版本",
+      history: "分页查看日常运行记录",
+      update: "修改日常安排及首次运行时间",
+      run: "单独运行一次，不改变原计划",
+      pause: "暂停后续运行",
+      resume: "恢复运行",
+      cancel: "取消后续安排，保留历史",
+      retry: "按原命令核对待确认操作",
+    }[action];
     add("automations."+action,title,["get","history","list"].includes(action)?"read":"execute",
       withoutAction(schema),(params)=>({action:"automations",automations:{action,...params}}));
   }

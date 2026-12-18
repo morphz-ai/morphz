@@ -120,6 +120,16 @@ test("all folded branches have a discoverable input contract, including defaulte
   }
   assert.equal(seen.length, 0);
 });
+
+test("日常 and Routines discover the same Host command without executing it", async () => {
+  const { op, seen } = directory();
+  for (const query of ["日常", "Routines"]) {
+    const page = await op({ action: "list", query });
+    assert.ok(page.operations.some((item) => item.id === "automations.create"));
+  }
+  assert.equal(seen.length, 0);
+});
+
 test("unique lookup shares describe, pagination cannot fake uniqueness, revoked access closes both routes", async () => {
   const { op, scope, seen, platformAgent, call } = directory();
   const byName = await op({ action: "list", domain: "reader", query: "图书" });

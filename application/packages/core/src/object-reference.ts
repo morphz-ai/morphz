@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { routinesName } from "./application-names.js";
 import { runtimeScheduleSchema } from "./conversation.js";
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/);
@@ -9,7 +10,7 @@ export const referenceKinds = {
   content: { name: "资料", target: "content", versioned: true },
   project: { name: "项目", target: "project", versioned: false },
   task: { name: "事项", target: "task", versioned: false },
-  automation: {name:"自动化",target:"automation",versioned:false},
+  automation: { name: routinesName.zh, target: "automation", versioned: false },
   schedule: { name: "定时任务", target: "schedule", versioned: false },
 } as const;
 

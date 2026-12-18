@@ -55,6 +55,7 @@ import {
 import {
   cognitiveAvailabilityReason,
   cognitiveApplicationForPackage,
+  presentationEnglishTitle,
   presentationKey,
   presentationTitle,
   presentationVersion,
@@ -249,6 +250,7 @@ export function ApplicationHost({
   const matchesEntry = (app: ApplicationPresentationEntry) =>
     [
       presentationTitle(app),
+      presentationEnglishTitle(app) ?? "",
       presentationKey(app),
       presentationVersion(app),
       app.kind === "cognitive"
@@ -595,7 +597,7 @@ export function ApplicationHost({
                             (app.gui === "available"
                               ? "明确选择数据连接后打开界面，不开始工作"
                               : "用于本次输入，不打开界面或开始工作")
-                          : undefined
+                          : presentationEnglishTitle(app)
                       }
                       disabled={tileDisabled}
                       onDragStart={(event) => {

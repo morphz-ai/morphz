@@ -10,6 +10,9 @@ export const applicationTokenHeader = "X-Morphz-Token";
 export const legacyApplicationTokenHeader = "X-MorphzWork-Token";
 export const objectToolName = "host_morphz";
 
+// Localized product names never participate in application or storage keys.
+export const routinesName = { zh: "日常", en: "Routines" } as const;
+
 export function isObjectToolName(name: string) {
   return name === objectToolName;
 }

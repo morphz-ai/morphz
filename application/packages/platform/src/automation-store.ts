@@ -48,7 +48,7 @@ function decode(row: Stored): AutomationRecord {
   };
 }
 function conflict(): never {
-  throw new DomainError("conflict", "自动化已变化，请刷新后重试。");
+  throw new DomainError("conflict", "日常安排已更新，请刷新后重试。");
 }
 export function automationColumn(
   pg: boolean,
@@ -126,7 +126,7 @@ export class AutomationRepository {
   ) {}
   private async allow(project: string) {
     if (this.actor.scopeProjectId && project !== this.actor.scopeProjectId)
-      throw new DomainError("forbidden", "只能管理当前项目的自动化。");
+      throw new DomainError("forbidden", "只能管理当前项目的日常安排。");
     await this.ensureProject(project);
   }
   async list(after: string | undefined, limit: number) {
@@ -164,7 +164,7 @@ export class AutomationRepository {
   }
   async get(key: string) {
     const result = await this.read("rules", key);
-    if (!result) throw new DomainError("not_found", "自动化不存在或无权访问。");
+    if (!result) throw new DomainError("not_found", "这项日常不存在或无权访问。");
     const row = decode(result);
     await this.allow(row.projectId);
     return row;
@@ -260,7 +260,7 @@ export class AutomationRepository {
     };
     if (command.action === "create") {
       if (!projectId)
-        throw new DomainError("invalid", "请选择自动化所属项目。");
+        throw new DomainError("invalid", "请选择这项日常所属的项目。");
       await this.allow(projectId);
       const { action: _, ...fields } = command;
       const row = record.parse({

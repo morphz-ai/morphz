@@ -37,6 +37,7 @@ import {
   modelCatalogSchema,
   type ModelCatalog,
 } from "../../../../../packages/core/src/inference.js";
+import { routinesName } from "../../../../../packages/core/src/application-names.js";
 import type { TaskRunTraceStep } from "../../../../../packages/core/src/task-run-trace.js";
 import { applicationCall } from "../../application-transport.js";
 import type { WorkspaceClient } from "../../client.js";
@@ -76,7 +77,7 @@ const invoke = (
     signal: signal ?? AbortSignal.timeout(25000),
   });
 function errorText(e: unknown) {
-  return e instanceof Error ? e.message : "暂时无法读取自动化。";
+  return e instanceof Error ? e.message : "暂时无法加载日常安排。";
 }
 function localTime(iso: string) {
   const d = new Date(iso);
@@ -221,7 +222,7 @@ function useDirectory(client: WorkspaceClient, active: boolean, limit: number) {
   return {
     items: visible?.items ?? [],
     loading,
-    error: client.online ? error : "连接中断，恢复后可查看自动化。",
+    error: client.online ? error : "连接已断开，重新连接后可查看日常安排。",
     next: visible?.next,
     more: () => visible?.next && setCursor({ scope, after: visible.next }),
     refresh: nav?.refresh,
@@ -238,7 +239,7 @@ export function AutomationSidebar({ client }: ClientProps) {
   return (
     <div className="automation-side">
       <div className="subject-section-heading">
-        <h3>自动化</h3>
+        <h3>{routinesName.zh}</h3>
         <Button size="sm" variant="ghost" onClick={nav.openApp}>
           全部
           <ArrowUpRight size={14} />
@@ -268,12 +269,12 @@ export function AutomationSidebar({ client }: ClientProps) {
       )}
       {!items.length && !error && !loading && (
         <Button variant="ghost" onClick={nav.openApp}>
-          管理提醒与定期工作
+          查看日常安排
           <ChevronRight size={14} />
         </Button>
       )}
       {loading && <p className="muted">读取中…</p>}
-      {next && <small className="muted">仅显示最近创建的 4 条</small>}
+      {next && <small className="muted">仅显示最近添加的 4 项</small>}
     </div>
   );
 }
@@ -301,7 +302,7 @@ export function AutomationsWorkspace({
       <Button
         size="icon"
         variant="ghost"
-        aria-label="刷新自动化"
+        aria-label="刷新日常"
         title="刷新"
         disabled={loading}
         onClick={refresh}
@@ -315,28 +316,28 @@ export function AutomationsWorkspace({
         disabled={!client.online}
       >
         <Plus size={16} />
-        新建自动化
+        添加日常
       </Button>
     </div>
   );
   return (
-    <section className="automation-workspace" aria-label="自动化工作区">
+    <section className="automation-workspace" aria-label="日常工作区">
       {toolbarTarget ? createPortal(tools, toolbarTarget) : tools}
       <div className="automation-inner">
         {!items.length && !error && !loading ? (
           <div className="automation-empty">
             <Zap size={30} />
-            <h2>想让 Morphz 定时做什么？</h2>
-            <p>可以直接在对话里说「每天早上八点，整理一份行业简报」。</p>
+            <h2>有哪些事想交给 Morphz 定期做？</h2>
+            <p>试着在对话里说「每周五，帮我整理这周的读书笔记」。</p>
             <Button onClick={add} variant="secondary">
               <Plus size={15} />
-              创建第一条自动化
+              添加第一项日常
             </Button>
           </div>
         ) : null}
         {items.length > 0 && (
           <>
-            <div className="automation-section-name">我的自动化</div>
+            <div className="automation-section-name">我的日常</div>
             {items.map((a) => (
               <Button
                 key={a.id}
@@ -424,7 +425,7 @@ function AutomationDialog({
           if (!ctl.signal.aborted) setItem(automationItemSchema.parse(v));
         })
         .catch(() => {
-          if (!ctl.signal.aborted) setError("自动化已不可用或无权访问。");
+          if (!ctl.signal.aborted) setError("这项日常已不存在或你没有查看权限。");
         });
     }
     return () => {
@@ -507,13 +508,13 @@ function AutomationDialog({
   const heading =
     mode === "edit"
       ? item
-        ? "编辑自动化"
-        : "新建自动化"
+        ? "编辑日常"
+        : "添加日常"
       : mode === "history"
         ? "运行记录"
         : mode === "cancel"
-          ? "取消自动化"
-          : (item?.title ?? "自动化");
+          ? "取消安排"
+          : (item?.title ?? routinesName.zh);
   return (
     <Dialog
       className="automation-dialog"
@@ -592,7 +593,7 @@ function AutomationDialog({
             </div>
           ) : mode === "cancel" ? (
             <p>
-              取消「{item?.title}」的后续安排？已经触发的独立运行与记录会保留。
+              取消「{item?.title}」的后续安排？已开始的工作会继续，运行记录也会保留。
             </p>
           ) : item ? (
             <div className="automation-detail">
@@ -874,7 +875,7 @@ function RuleEditor({
           form={formId}
           disabled={busy || !title.trim() || !intent.trim()}
         >
-          {busy ? "正在确认…" : item ? "保存" : "创建"}
+          {busy ? "正在确认…" : item ? "保存" : "添加"}
         </Button>
       </DialogFooter>
     </>

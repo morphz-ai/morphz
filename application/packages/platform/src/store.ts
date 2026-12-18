@@ -25707,7 +25707,7 @@ export class PlatformStore {
     const actor=await this.authorize(access);
     if(this.collaboratorOf(actor)||actor.runtimeTaskRun||
        (actor.kind!=="human"&&(actor.kind!=="agent"||!actor.runtimeInputId||!actor.initiatingHumanActantId)))
-      throw new PlatformStorageError("forbidden","仅限本人或本人当前对话管理自动化。");
+      throw new PlatformStorageError("forbidden","只有你和你当前对话中的智能体可以管理日常安排。");
     return this.transaction(q=>run(
       new AutomationRepository(q,actor,this.backend.kind==="postgres",projectId=>this.assertMember(q,actor,projectId,mode==="write")),
       {tenantId:actor.tenantId,principalId:actor.principalId,actantId:actor.initiatingHumanActantId??actor.actantId}),mode);
@@ -25721,7 +25721,7 @@ export class PlatformStore {
       readonly storeKey: string;
     },
   ): Promise<AppPrivateStoreEntry | null> {
-    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过自动化应用访问。");
+    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权访问应用私有存储。");
@@ -25749,7 +25749,7 @@ export class PlatformStore {
       readonly valueJson: string;
     },
   ): Promise<AppPrivateStoreEntry> {
-    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过自动化应用访问。");
+    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权写入应用私有存储。");
@@ -25777,7 +25777,7 @@ export class PlatformStore {
       readonly storeKey: string;
     },
   ): Promise<boolean> {
-    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过自动化应用访问。");
+    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权删除应用私有存储。");
@@ -25803,7 +25803,7 @@ export class PlatformStore {
       readonly limit?: number;
     },
   ): Promise<AppPrivateStorePage> {
-    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过自动化应用访问。");
+    if(input.appId===automationAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权列举应用私有存储。");

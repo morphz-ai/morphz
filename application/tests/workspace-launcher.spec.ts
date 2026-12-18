@@ -470,7 +470,7 @@ test("亮暗与窄窗下应用管理分区清楚可达且无横向溢出", async
   }
 });
 
-test("查找应用和清除筛选保持启动台的原有应用和顺序", async ({ page }) => {
+test("查找应用和清除筛选保持启动台的原有应用和顺序", async ({ page }, info) => {
   await setup(page);
   await home(page);
   const search = page.getByRole("textbox", { name: "查找应用" });
@@ -482,6 +482,16 @@ test("查找应用和清除筛选保持启动台的原有应用和顺序", async
   await search.fill("活动监视器");
   await expect(apps).toHaveCount(1);
   await expect(apps).toContainText("活动监视器");
+  for (const query of ["日常", "Routines", "routines"]) {
+    await search.fill(query);
+    await expect(apps).toHaveCount(1);
+    await expect(apps.getByRole("button", { name: /^日常 / })).toHaveAttribute(
+      "title",
+      "Routines",
+    );
+    await expect(apps).toContainText("把提醒和定期要做的事交给 Morphz。");
+  }
+  await page.screenshot({ path: info.outputPath("routines-search.png") });
   await search.fill("TEST-No-Such-Application");
   await expect(page.getByText("未找到匹配的应用")).toBeVisible();
   await search.press("Escape");

@@ -4,6 +4,7 @@ import { readingLocationSchema } from "./reader.js";
 import {
   applicationManifestFormat,
   legacyApplicationManifestFormat,
+  routinesName,
 } from "./application-names.js";
 
 // Work UI package v1 is a host extension, not a change to the HNS format.
@@ -323,14 +324,14 @@ export const codeApplication: ApplicationManifest = {
 
 export const automationApplication: ApplicationManifest = {
   format: applicationManifestFormat,
-  id:"morphz.automations",
-  version:"1.0.0",
-  title:"自动化",
-  description:"安排提醒与定期工作，查看每次运行的结果。",
-  icon:"automations",
-  permissions:[],
-  harness:null,
-  ui:{type:"builtin",view:"automations",presentation:"workspace"},
+  id: "morphz.automations",
+  version: "1.0.0",
+  title: routinesName.zh,
+  description: "把提醒和定期要做的事交给 Morphz。",
+  icon: "automations",
+  permissions: [],
+  harness: null,
+  ui: { type: "builtin", view: "automations", presentation: "workspace" },
 };
 
 export const cognitionApplication: ApplicationManifest = {

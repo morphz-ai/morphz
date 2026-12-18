@@ -1009,10 +1009,10 @@ export class PlatformWorkService {
       for (;;) {
         const rules=await this.platform.projectRetirementAutomations(actor,request.projectId,request.commandId,cursor);
         for(const rule of rules){
-          if(!rule.runtime)throw new PlatformStorageError("conflict","项目有待确认的自动化，请先在自动化中核对。");
+          if(!rule.runtime)throw new PlatformStorageError("conflict","项目中有待确认的安排，请先打开「日常」核对。");
           const observed=await runtime.taskRunStatusReader().inspect(rule.runtime,{principalId:rule.principalId,actantId:rule.actantId});
           if(observed.thread.lifecycle==="open"||["queued","paused"].includes(observed.schedule.status))
-            throw new PlatformStorageError("conflict","项目仍有自动化，请先取消后续安排并等待运行结束。");
+            throw new PlatformStorageError("conflict","项目中还有日常安排，请先取消后续安排并等待运行结束。");
         }
         if(rules.length<16)break;
         cursor=rules.at(-1)!;

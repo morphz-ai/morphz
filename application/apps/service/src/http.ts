@@ -1790,10 +1790,10 @@ export function createAppServer(
         if(url.pathname==="/api/platform/automations"){
           let value:unknown;
           try {value=JSON.parse(platformQuery(url,["request"]).value("request")??"");}
-          catch{throw new DomainError("invalid","自动化请求无效。")}
+          catch{throw new DomainError("invalid","日常安排请求无效。")}
           const payload=automationCallSchema.parse(value);
           if(!["list","get","history"].includes(payload.request.action))
-            throw new DomainError("invalid","读取请求不能更改自动化。");
+            throw new DomainError("invalid","读取请求不能更改日常安排。");
           json(res,200,await business.automation(payload));
           return;
         }

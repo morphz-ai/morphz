@@ -477,7 +477,7 @@ export class PlatformAgentTools {
     const { work, content } = this.domain;
     if(args.action==="automations"){
       if(!args.automations||!this.domain.automationRuntime||platformSource!=="input"||!inputId||identity.collaborator)
-        throw new DomainError("forbidden","仅本人前台对话可管理自动化。");
+        throw new DomainError("forbidden","仅可从你本人的对话中管理日常安排。");
       const result=await new AutomationService(content.platform,this.domain.automationRuntime)
         .call(actor,{projectId,request:args.automations,commandId:this.commandId(route)});
       return {ok:true,...result};

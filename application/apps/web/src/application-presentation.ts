@@ -12,6 +12,7 @@ import {
   writingApplication,
   type ApplicationCatalogEntry,
 } from "../../../packages/core/src/applications.js";
+import { routinesName } from "../../../packages/core/src/application-names.js";
 import { coreSurfaceApplications } from "./core-surface-applications.js";
 import type {
   CognitiveAppCatalogDto,
@@ -111,6 +112,11 @@ export const presentationKey = (entry: ApplicationPresentationEntry) =>
   entry.key;
 export const presentationTitle = (entry: ApplicationPresentationEntry) =>
   entry.kind === "cognitive" ? entry.metadata.title : entry.application.title;
+export function presentationEnglishTitle(entry: ApplicationPresentationEntry) {
+  if (entry.kind === "builtin" && entry.application.id === automationApplication.id)
+    return routinesName.en;
+  return undefined;
+}
 export const presentationVersion = (entry: ApplicationPresentationEntry) =>
   entry.kind === "cognitive"
     ? entry.metadata.version

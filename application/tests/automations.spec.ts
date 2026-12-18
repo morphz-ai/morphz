@@ -10,7 +10,7 @@ import {
 import { randomUUID } from "node:crypto";
 import type { AutomationItem } from "../packages/core/src/automation.js";
 
-test("时钟页签打开自动化，管理规则与执行共用入口，空闲没有轮询", async ({
+test("时钟页签打开日常，管理规则与执行共用入口，空闲没有轮询", async ({
   page,
 }, info) => {
   const runtime = {
@@ -106,10 +106,20 @@ test("时钟页签打开自动化，管理规则与执行共用入口，空闲�
     await page.getByRole("button", { name: "显示右侧栏", exact: true }).click();
   await panel.getByRole("tab", { name: "定时任务", exact: true }).click();
   const side = panel.getByRole("region", { name: "定时任务" });
+  await expect(
+    side.getByRole("heading", { name: "日常", exact: true }),
+  ).toBeVisible();
+  await expect(
+    side.getByRole("heading", { name: "其他定时安排" }),
+  ).toBeVisible();
   await expect(side).toContainText("行业晨报");
   await side.getByRole("button", { name: "全部", exact: true }).click();
-  const area = page.getByRole("region", { name: "自动化工作区" });
+  const area = page.getByRole("region", { name: "日常工作区" });
   await expect(area).toBeVisible();
+  await expect(area).toContainText("我的日常");
+  await expect(
+    page.getByRole("button", { name: "刷新日常", exact: true }),
+  ).toBeVisible();
   await expect(area).toContainText("行业晨报");
   await page.screenshot({ path: info.outputPath("workspace.png") });
   await area.getByRole("button", { name: /行业晨报/ }).click();
@@ -127,14 +137,15 @@ test("时钟页签打开自动化，管理规则与执行共用入口，空闲�
   await dialog.getByRole("button", { name: "恢复" }).click();
   await expect(dialog).toContainText("下次");
   await dialog.getByRole("button", { name: "关闭" }).click();
-  await page.getByRole("button", { name: "新建自动化", exact: true }).click();
+  await page.getByRole("button", { name: "添加日常", exact: true }).click();
+  await expect(dialog).toHaveAccessibleName("添加日常");
   await dialog.getByRole("textbox", { name: "名称" }).fill("周报");
   await dialog
     .getByRole("textbox", { name: "交给 Morphz 的工作" })
     .fill("总结本周产品进展。");
   await dialog.getByRole("combobox", { name: "重复" }).selectOption("604800");
   await page.screenshot({ path: info.outputPath("form.png") });
-  await dialog.getByRole("button", { name: "创建", exact: true }).click();
+  await dialog.getByRole("button", { name: "添加", exact: true }).click();
   await expect(dialog).toContainText("周报");
   const requests = calls.length;
   await page.setViewportSize({ width: 390, height: 806 });
@@ -164,7 +175,29 @@ test("时钟页签打开自动化，管理规则与执行共用入口，空闲�
     "cancel",
   ]);
 });
-test("从对话里的自动化卡片打开详情并返回原消息", async ({ page }, info) => {
+
+test("打开日常空列表后可以预览表单，未确认不新增安排", async ({ page }, info) => {
+  const runtime = { ...disconnectedRuntime, configured: true, connected: true };
+  await mockPlatformConversation(page, () => ({ runtime, inputs: [] }));
+  const methods: string[] = [];
+  await page.route(/\/api\/platform\/automations(?:\?.*)?$/, async (route) => {
+    methods.push(route.request().method());
+    await route.fulfill({ json: { items: [], next: null } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "全部应用", exact: true }).click();
+  await page.getByRole("button", { name: "打开日常", exact: true }).click();
+  const area = page.getByRole("region", { name: "日常工作区" });
+  await expect(area).toContainText("每周五，帮我整理这周的读书笔记");
+  await page.screenshot({ path: info.outputPath("empty.png") });
+  await area.getByRole("button", { name: "添加第一项日常" }).click();
+  const dialog = page.getByRole("dialog", { name: "添加日常" });
+  await dialog.getByRole("button", { name: "返回" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(methods).toEqual(["GET"]);
+});
+
+test("从对话里的日常卡片打开详情并返回原消息", async ({ page }, info) => {
   const runtime = { ...disconnectedRuntime, configured: true, connected: true };
   const at = "2026-12-16T03:00:00.000Z",
     inputId = randomUUID(),
@@ -234,6 +267,7 @@ test("从对话里的自动化卡片打开详情并返回原消息", async ({ pa
   const card = page
     .getByRole("group", { name: "本次成果" })
     .getByRole("button", { name: /每周阅读摘要/ });
+  await expect(card).toHaveAccessibleName("打开日常：每周阅读摘要");
   await expect(card).toBeVisible();
   expect(reads).toBe(0);
   await card.click();
