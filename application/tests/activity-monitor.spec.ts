@@ -826,9 +826,10 @@ test('缓存命中率说明：主面板保留明细，窄栏可独立聚焦，�
   await expect(handle).toHaveAttribute('aria-valuenow', (await handle.getAttribute('aria-valuemin'))!);
   const checkTip = async () => {
     await expect(page.getByRole('tooltip')).toHaveCount(1);
-    await expect(explanation).toContainText('并不是费用节省的比例');
-    await expect(explanation).toContainText('命中率可能暂时下降');
-    await expect(explanation).toContainText('完成同一任务的总费用反而可能更低');
+    await expect(explanation.locator(':scope > span')).toHaveText([
+      'Morphz 的上下文管理以降低长期运行的综合成本为目标，而非最大化缓存命中率。',
+      '智能体会根据需要主动调整上下文结构，减少后续推理的输入量。因此，即使缓存命中率有所下降，完成同一任务的综合成本仍可能更低。',
+    ]);
     expect(await tip.evaluate(el => {
       const r = el.getBoundingClientRect();
       return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && el.scrollWidth <= el.clientWidth;

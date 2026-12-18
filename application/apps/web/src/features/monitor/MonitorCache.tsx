@@ -98,8 +98,8 @@ function CacheDetails({
 
 const cacheExplanation = (
   <span className="monitor-cache-explanation">
-    <span>缓存命中率表示输入中有多少 Token 复用了缓存，并不是费用节省的比例。</span>
-    <span>Morphz 按需整理上下文后，命中率可能暂时下降。但如果后续请求需要发送的内容变少，完成同一任务的总费用反而可能更低。</span>
+    <span>Morphz 的上下文管理以降低长期运行的综合成本为目标，而非最大化缓存命中率。</span>
+    <span>智能体会根据需要主动调整上下文结构，减少后续推理的输入量。因此，即使缓存命中率有所下降，完成同一任务的综合成本仍可能更低。</span>
   </span>
 );
 
