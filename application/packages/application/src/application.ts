@@ -2593,32 +2593,48 @@ export class ApplicationSession {
     return this.work((service, actor) => service.listContent(actor, raw));
   }
   async platformReferenceSource(raw: unknown) {
-    const {kind,id,commandId,inputId} = sourceRequestSchema.parse(raw);
-    if(this.authContext?.collaborator) return null;
-    const runtime=this.runtime();
-    if(kind==="schedule") {
-      const match=await runtime.referenceScheduleInput(id,inputId,this.access);
+    const { kind, id, commandId, inputId } = sourceRequestSchema.parse(raw);
+    if (this.authContext?.collaborator) return null;
+    const runtime = this.runtime();
+    if (kind === "schedule") {
+      const match = await runtime.referenceScheduleInput(
+        id,
+        inputId,
+        this.access,
+      );
       this.active();
       return match;
     }
-    const destination=()=>this.work((service,actor)=>service.creationInput(actor,{kind,id,commandId}));
-    const original=await destination();
-    if(!original) return null;
-    const origin=await runtime.referenceOrigin(original,this.access);
+    const destination = () =>
+      this.work((service, actor) =>
+        service.creationInput(actor, { kind, id, commandId }),
+      );
+    const original = await destination();
+    if (!original) return null;
+    const origin = await runtime.referenceOrigin(original, this.access);
     this.active();
-    if(!origin || await destination()!==original) return null;
+    if (!origin || (await destination()) !== original) return null;
     this.active();
-    return {source:origin};
+    return { source: origin };
   }
-  async platformMoreReferences(raw:unknown) {
-    const {inputId,projectId,conversationId,after}=moreReferencesSchema.parse(raw);
-    const locate=()=>this.runtime().platformMessageSource({projectId,conversationId},this.access,inputId,inputId);
-    if(this.authContext?.collaborator || !(await locate()))
-      throw new DomainError("forbidden","原消息不可用。");
-    const pages=await this.work((service,actor)=>service.objectReferences(actor,[inputId],after));
-    if(!(await locate())) throw new DomainError("forbidden","原消息不可用。");
+  async platformMoreReferences(raw: unknown) {
+    const { inputId, projectId, conversationId, after } =
+      moreReferencesSchema.parse(raw);
+    const locate = () =>
+      this.runtime().platformMessageSource(
+        { projectId, conversationId },
+        this.access,
+        inputId,
+        inputId,
+      );
+    if (this.authContext?.collaborator || !(await locate()))
+      throw new DomainError("forbidden", "原消息不可用。");
+    const pages = await this.work((service, actor) =>
+      service.objectReferences(actor, [inputId], after),
+    );
+    if (!(await locate())) throw new DomainError("forbidden", "原消息不可用。");
     this.active();
-    return pages[inputId]??{items:[],next:null};
+    return pages[inputId] ?? { items: [], next: null };
   }
   listPlatformContentDeliveries(raw: unknown) {
     return this.work((service, actor) => service.contentDeliveries(actor, raw));
@@ -4592,17 +4608,22 @@ export class ApplicationSession {
   }
   async platformConversationHistory(raw: unknown) {
     const { before, limit, ...scope } = conversationHistoryRequest.parse(raw);
-    const referencesEnabled=!!this.options.platformWork && !this.authContext?.collaborator;
-    const {timerLinks,...history} = await this.runtime().platformConversationHistory(
-      scope,
-      this.access,
-      { before, limit, requireAvailable: true, includeTimerLinks:referencesEnabled },
-    );
+    const referencesEnabled =
+      !!this.options.platformWork && !this.authContext?.collaborator;
+    const { timerLinks, ...history } =
+      await this.runtime().platformConversationHistory(scope, this.access, {
+        before,
+        limit,
+        requireAvailable: true,
+        includeTimerLinks: referencesEnabled,
+      });
     this.active();
     const readContentDeliveries = async () => {
       if (!this.options.platformWork) return undefined;
       if (!history.inputs.length) return [];
-      const uniqueInputIds = [...new Set(history.inputs.map((input) => input.id))];
+      const uniqueInputIds = [
+        ...new Set(history.inputs.map((input) => input.id)),
+      ];
       const chunks: string[][] = [];
       for (let offset = 0; offset < uniqueInputIds.length; offset += 50) {
         chunks.push(uniqueInputIds.slice(offset, offset + 50));
@@ -4662,22 +4683,29 @@ export class ApplicationSession {
         });
       });
     };
-    const referenceInputs = [...new Set(history.inputs.map(input => input.id))];
-    const [scriptOutputs, contentDeliveries, objectReferences] = await Promise.all([
-      readScriptOutputs(),
-      readContentDeliveries(),
-      referencesEnabled && referenceInputs.length ?
-        this.work((service, actor) => service.objectReferences(actor, referenceInputs)) : undefined,
-    ]);
-    if(objectReferences&&timerLinks)for(const [inputId,ids] of timerLinks){
-      const page=objectReferences[inputId]??={items:[],next:null};
-      page.timerIds=ids;
-    }
+    const referenceInputs = [
+      ...new Set(history.inputs.map((input) => input.id)),
+    ];
+    const [scriptOutputs, contentDeliveries, objectReferences] =
+      await Promise.all([
+        readScriptOutputs(),
+        readContentDeliveries(),
+        referencesEnabled && referenceInputs.length
+          ? this.work((service, actor) =>
+              service.objectReferences(actor, referenceInputs),
+            )
+          : undefined,
+      ]);
+    if (objectReferences && timerLinks)
+      for (const [inputId, ids] of timerLinks) {
+        const page = (objectReferences[inputId] ??= { items: [], next: null });
+        page.timerIds = ids;
+      }
     this.active();
     return {
       ...history,
       scriptOutputs,
-      ...(objectReferences ? {objectReferences} : {}),
+      ...(objectReferences ? { objectReferences } : {}),
       ...(contentDeliveries !== undefined ? { contentDeliveries } : {}),
     };
   }

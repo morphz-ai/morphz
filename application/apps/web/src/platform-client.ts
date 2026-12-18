@@ -773,17 +773,10 @@ const READ_ONLY_PLATFORM_METHODS = new Set<string>([
   "cognitive-app-views.read-ui",
 ]);
 
-const CONTENT_POINT_CACHE_TTL_MS = 2_000;
-const CONTENT_POINT_CACHE_MAX = 64;
-
 /** A Client reads each owner through a bounded domain request. No central
  * Workspace JSON or renderer-owned database credential is involved.
  */
 export class PlatformClient {
-  private readonly contentPointCache = new Map<
-    string,
-    { value: PlatformContent; at: number }
-  >();
   private verifiedStartupNavigation: {
     navigation: z.infer<typeof navigationRuntimeSchema>;
     scope?: { projectId: string; conversationId: string };
@@ -811,17 +804,7 @@ export class PlatformClient {
     private readonly caller: ApplicationCaller,
     readonly boot: PlatformBoot,
     private startupPrefill?: PlatformStartupPrefill,
-  ) {
-    if (startupPrefill?.headContents?.length) {
-      const now = Date.now();
-      for (const entry of startupPrefill.headContents.slice(
-        0,
-        CONTENT_POINT_CACHE_MAX,
-      )) {
-        this.contentPointCache.set(`${entry.id}:0`, { value: entry, at: now });
-      }
-    }
-  }
+  ) {}
 
   static async connect(
     caller: ApplicationCaller,
@@ -1004,7 +987,6 @@ export class PlatformClient {
   ) {
     if (!READ_ONLY_PLATFORM_METHODS.has(method)) {
       this.verifiedStartupNavigation = null;
-      this.contentPointCache.clear();
     }
     return this.caller
       .call(method, params, {
@@ -1944,14 +1926,9 @@ export class PlatformClient {
     signal?: AbortSignal,
     options: { includeDeleted?: boolean } = {},
   ) {
-    const cacheKey = `${contentId}:${options.includeDeleted ? "1" : "0"}`;
-    const cached = this.contentPointCache.get(cacheKey);
-    if (cached && Date.now() - cached.at < CONTENT_POINT_CACHE_TTL_MS) {
-      this.contentPointCache.delete(cacheKey);
-      this.contentPointCache.set(cacheKey, cached);
-      return cached.value;
-    }
-    const parsed = platformContentSchema.parse(
+    // A point read is an authority check, including when we can reuse the
+    // already hydrated body. Startup prefill belongs to the directory only.
+    return platformContentSchema.parse(
       await this.call(
         "content.get",
         {
@@ -1961,13 +1938,6 @@ export class PlatformClient {
         signal,
       ),
     );
-    this.contentPointCache.set(cacheKey, { value: parsed, at: Date.now() });
-    while (this.contentPointCache.size > CONTENT_POINT_CACHE_MAX) {
-      const oldest = this.contentPointCache.keys().next().value;
-      if (oldest === undefined) break;
-      this.contentPointCache.delete(oldest);
-    }
-    return parsed;
   }
 
   async contentCounts(

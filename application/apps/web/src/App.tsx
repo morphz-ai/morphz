@@ -2266,7 +2266,12 @@ function WorkspaceApp({
   });
   const positions = useRef(new Map<string, number>());
   const exchangePositions = useRef(new Map<string, ExchangePosition>());
-  const [sourceJump,setSourceJump]=useState<{conversationId:string;messageId:string;token:string;identity:string}|null>(null);
+  const [sourceJump, setSourceJump] = useState<{
+    conversationId: string;
+    messageId: string;
+    token: string;
+    identity: string;
+  } | null>(null);
   const [revealedInputs, setRevealedInputs] = useState<Record<string, string>>(
     {},
   );
@@ -5355,34 +5360,49 @@ function WorkspaceApp({
   function openCollaboratorConversation(collaborator: CollaboratorView) {
     openCollaboratorInWorkspace(collaborator.id, "chat");
   }
-  async function openObjectSource(request:SourceRequest) {
-    if(!origin.isActive()||!client.boot)return;
-    const generation=navigation.beginIntent();
-    const identity=client.boot.csrfToken;
-    const current=()=>origin.isActive()&&navigation.isCurrent(generation)&&client.getSnapshot()?.csrfToken===identity;
+  async function openObjectSource(request: SourceRequest) {
+    if (!origin.isActive() || !client.boot) return;
+    const generation = navigation.beginIntent();
+    const identity = client.boot.csrfToken;
+    const current = () =>
+      origin.isActive() &&
+      navigation.isCurrent(generation) &&
+      client.getSnapshot()?.csrfToken === identity;
     try {
-      const {source}=await readReferenceSource(identity,request);
-      if(!current()) return;
-      const {projectId,conversationId:id,inputId}=source;
-      if(projectId!==dialogueSpace?.id) {
+      const { source } = await readReferenceSource(identity, request);
+      if (!current()) return;
+      const { projectId, conversationId: id, inputId } = source;
+      if (projectId !== dialogueSpace?.id) {
         await client.resolveProjectReference(projectId);
-        if(!current())return;
+        if (!current()) return;
       }
-      const jump={conversationId:id,messageId:inputId,token:crypto.randomUUID(),identity};
-      if(projectId===dialogueSpace?.id){
-        if(isCollaboratorConversationId(id)){
-          const owner=client.collaborators.find(c=>c.conversationId===id);
-          if(!owner)throw Error();
+      const jump = {
+        conversationId: id,
+        messageId: inputId,
+        token: crypto.randomUUID(),
+        identity,
+      };
+      if (projectId === dialogueSpace?.id) {
+        if (isCollaboratorConversationId(id)) {
+          const owner = client.collaborators.find(
+            (c) => c.conversationId === id,
+          );
+          if (!owner) throw Error();
           openCollaboratorConversation(owner);
-        }else{
+        } else {
           navigate("dialogue");
-          prefer({selectedConversations:{...prefs.selectedConversations,[projectId]:id}});
+          prefer({
+            selectedConversations: {
+              ...prefs.selectedConversations,
+              [projectId]: id,
+            },
+          });
         }
-      }else selectConversation(projectId,id,true);
+      } else selectConversation(projectId, id, true);
       setSourceJump(jump);
       keepExchangeOpen();
     } catch {
-      if(current())setNotice("找不到原消息，或当前账号无权查看。");
+      if (current()) setNotice("找不到原消息，或当前账号无权查看。");
     }
   }
   async function openResourceReference(ref: ResourceAddress) {
@@ -7569,8 +7589,15 @@ function WorkspaceApp({
                     onRead={readReplies}
                     positions={exchangePositions.current}
                     revealInputId={revealedInputs[conversationId] ?? null}
-                    sourceJump={sourceJump?.conversationId===conversationId&&sourceJump.identity===client.boot?.csrfToken?sourceJump:undefined}
-                    onSourceJump={token=>setSourceJump(old=>old?.token===token?null:old)}
+                    sourceJump={
+                      sourceJump?.conversationId === conversationId &&
+                      sourceJump.identity === client.boot?.csrfToken
+                        ? sourceJump
+                        : undefined
+                    }
+                    onSourceJump={(token) =>
+                      setSourceJump((old) => (old?.token === token ? null : old))
+                    }
                     onInspect={inspectExecution}
                     onReply={openQuestion}
                     onSupplement={

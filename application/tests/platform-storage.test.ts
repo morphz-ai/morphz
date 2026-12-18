@@ -6399,16 +6399,23 @@ async function exerciseReferences(store: PlatformStore) {
   const service = new PlatformWorkService(store, "single-host");
   await store.provisionTenant("tenant-a");
   await store.createProject(alice, {
-    projectId: "p1", commandId: "prerequisite", title: "Origin",
+    projectId: "p1",
+    commandId: "prerequisite",
+    title: "Origin",
   });
   await store.createProject(agent, {
-    projectId: "project-new", commandId: "project-agent", title: "Created",
+    projectId: "project-new",
+    commandId: "project-agent",
+    title: "Created",
     now: "2026-10-01T00:00:00.000Z",
   });
   for (let i = 0; i < 17; i++) {
     const task = {
-      projectId: "p1", taskId: "task-" + i, commandId: "task-command-" + i,
-      title: "Confidential " + i, assigneeId: "alice",
+      projectId: "p1",
+      taskId: "task-" + i,
+      commandId: "task-command-" + i,
+      title: "Confidential " + i,
+      assigneeId: "alice",
       now: "2026-10-01T01:00:00.000Z",
     };
     await store.createTask(agent, task);
@@ -6419,76 +6426,181 @@ async function exerciseReferences(store: PlatformStore) {
   const first = result["input-one"]!;
   assert.equal(first.items.length, 16);
   assert.ok(first.next);
-  const second = (await service.objectReferences(alice, ["input-one"], first.next))["input-one"]!;
+  const second = (
+    await service.objectReferences(alice, ["input-one"], first.next)
+  )["input-one"]!;
   assert.equal(second.next, null);
   const items = [...first.items, ...second.items];
   assert.equal(items.length, 18);
-  assert.equal(new Set(items.map(item=>item.commandId)).size,18);
+  assert.equal(new Set(items.map((item) => item.commandId)).size, 18);
   assert.equal(items[0]!.kind, "project");
   assert.equal(items[1]!.kind, "task");
-  assert.equal(await service.creationInput(alice,{kind:"task",id:"task-0"}),"input-one");
-  assert.equal(await service.creationInput(alice,{kind:"project",id:"project-new"}),"input-one");
-  assert.equal(await service.creationInput(alice,{kind:"project",id:"p1"}),null);
-  assert.equal(await service.creationInput(alice,{kind:"task",id:"task-0",commandId:"project-agent"}),null);
-  const denied=(await service.objectReferences(bob,["input-one"]))["input-one"]!;
-  assert.equal(denied.items.length,16);
-  assert.ok(denied.items.every(item=>item.kind==="unavailable" && !("id" in item) && !("title" in item) && !("assigneeId" in item)));
-  await assert.rejects(service.creationInput(bob,{kind:"task",id:"task-0"}));
-  await assert.rejects(service.creationInput(bob,{kind:"project",id:"project-new"}));
+  assert.equal(
+    await service.creationInput(alice, { kind: "task", id: "task-0" }),
+    "input-one",
+  );
+  assert.equal(
+    await service.creationInput(alice, { kind: "project", id: "project-new" }),
+    "input-one",
+  );
+  assert.equal(
+    await service.creationInput(alice, { kind: "project", id: "p1" }),
+    null,
+  );
+  assert.equal(
+    await service.creationInput(alice, {
+      kind: "task",
+      id: "task-0",
+      commandId: "project-agent",
+    }),
+    null,
+  );
+  // Bob can see the task project, but not the project created by this input.
+  const members = [
+    { principalId: "alice", actantId: "alice", enabled: true, projectIds: [] },
+    { principalId: "bob", actantId: "bob", enabled: true, projectIds: ["p1"] },
+  ];
+  await store.reconcileOperatorMembers("tenant-a", members);
+  const mixed = (await service.objectReferences(bob, ["input-one"]))[
+    "input-one"
+  ]!;
+  assert.equal(mixed.items[0]!.kind, "unavailable");
+  assert.equal(mixed.items[1]!.kind, "task");
+  assert.equal(
+    await service.creationInput(bob, { kind: "task", id: "task-0" }),
+    "input-one",
+  );
+  await store.reconcileOperatorMembers("tenant-a", [
+    members[0]!,
+    { ...members[1]!, projectIds: [] },
+  ]);
+  const blocked = await store.objectReceipts(bob, ["input-one"]);
+  assert.ok(
+    blocked.every(
+      (row) =>
+        row.result_ref === null &&
+        row.title === null &&
+        row.execution === null &&
+        row.assignee_id === null,
+    ),
+  );
+  const denied = (await service.objectReferences(bob, ["input-one"]))[
+    "input-one"
+  ]!;
+  assert.equal(denied.items.length, 16);
+  assert.ok(
+    denied.items.every(
+      (item) =>
+        item.kind === "unavailable" &&
+        !("id" in item) &&
+        !("title" in item) &&
+        !("assigneeId" in item),
+    ),
+  );
+  await assert.rejects(
+    service.creationInput(bob, { kind: "task", id: "task-0" }),
+  );
+  await assert.rejects(
+    service.creationInput(bob, { kind: "project", id: "project-new" }),
+  );
 }
 
 test("Platform SQLite migrates existing receipts from v26 and seeks to each object's origin", async () => {
-  assert.equal(schemaHash(platformV26Sql),platformV26Hash);
-  const directory=mkdtempSync(join(tmpdir(),"morphz-references-"));
-  const filename=join(directory,"platform.sqlite");
+  assert.equal(schemaHash(platformV26Sql), platformV26Hash);
+  const directory = mkdtempSync(join(tmpdir(), "morphz-references-"));
+  const filename = join(directory, "platform.sqlite");
   try {
-    const db=new DatabaseSync(filename);
+    const db = new DatabaseSync(filename);
     try {
       db.exec(platformV26Sql);
-      db.exec("CREATE TABLE platform_schema_version (version BIGINT PRIMARY KEY CHECK(version > 0),schema_sha256 TEXT NOT NULL)");
-      db.prepare("INSERT INTO platform_schema_version VALUES(26,?)").run(platformV26Hash);
+      db.exec(
+        "CREATE TABLE platform_schema_version (version BIGINT PRIMARY KEY CHECK(version > 0),schema_sha256 TEXT NOT NULL)",
+      );
+      db.prepare("INSERT INTO platform_schema_version VALUES(26,?)").run(
+        platformV26Hash,
+      );
       db.exec("INSERT INTO tenants VALUES('old','2026-01-01T00:00:00.000Z')");
-      db.exec("INSERT INTO command_receipts VALUES ('old','command','hash','a','b','old-input','record-content','doc','2026-01-01T00:00:00.000Z')");
-    } finally { db.close() }
-    const store=await PlatformStore.sqlite(filename,testCapabilities);
-    try { await exerciseReferences(store) } finally { await store.close() }
-    const reopened=await PlatformStore.sqlite(filename,testCapabilities);
+      db.exec(
+        "INSERT INTO command_receipts VALUES ('old','command','hash','a','b','old-input','record-content','doc','2026-01-01T00:00:00.000Z')",
+      );
+    } finally {
+      db.close();
+    }
+    const store = await PlatformStore.sqlite(filename, testCapabilities);
+    try {
+      await exerciseReferences(store);
+    } finally {
+      await store.close();
+    }
+    const reopened = await PlatformStore.sqlite(filename, testCapabilities);
     await reopened.close();
-    const check=new DatabaseSync(filename,{readOnly:true});
+    const check = new DatabaseSync(filename, { readOnly: true });
     try {
-      for(const kind of ["task","project","content"] as const){
-        const sql=objectOriginSql(kind);
-        const plan=JSON.stringify(check.prepare("EXPLAIN QUERY PLAN "+sql).all("old","doc"));
-        assert.match(plan,/SEARCH command_receipts USING INDEX receipts_by_object_origin/);
-        assert.doesNotMatch(plan,/TEMP B-TREE/);
+      for (const kind of ["task", "project", "content"] as const) {
+        const sql = objectOriginSql(kind);
+        const plan = JSON.stringify(
+          check.prepare("EXPLAIN QUERY PLAN " + sql).all("old", "doc"),
+        );
+        assert.match(
+          plan,
+          /SEARCH command_receipts USING INDEX receipts_by_object_origin/,
+        );
+        assert.doesNotMatch(plan, /TEMP B-TREE/);
       }
-      assert.equal(check.prepare(objectOriginSql("content")).get("old","doc")?.runtime_input_id,"old-input");
-    }finally{check.close()}
-  }finally{rmSync(directory,{recursive:true,force:true})}
-});
-
-test("Platform PostgreSQL object references preserve visibility, keyset order and indexed reverse lookup",
- {skip:!process.env.MORPHZ_TEST_POSTGRES_URL},async ()=>{
-  const connectionString=process.env.MORPHZ_TEST_POSTGRES_URL!;
-  const schema="morphz_test_"+randomUUID().replaceAll("-","");
-  const admin=new Pool({connectionString});
-  await admin.query(`CREATE SCHEMA "${schema}"`);
-  try{
-    const store=await PlatformStore.postgres({connectionString,schema},testCapabilities);
-    try{await exerciseReferences(store)}finally{await store.close()}
-    const connection=await admin.connect();
-    try {
-      await connection.query(`SET search_path TO "${schema}"`);
-      await connection.query("INSERT INTO command_receipts SELECT 'tenant-a','command-'||i,'hash','alice','agent','input-'||i,'create-task','old-'||i,'2026-01-01T00:00:00.000Z' FROM generate_series(1,3000) AS i");
-      await connection.query("ANALYZE command_receipts");
-      for(const kind of ["task","project","content"] as const){
-        const sql=objectOriginSql(kind).replace("?","$1").replace("?","$2");
-        const plan=await connection.query("EXPLAIN "+sql,["tenant-a","task-0"]);
-        assert.match(JSON.stringify(plan.rows),/receipts_by_object_origin/);
-      }
-    }finally{connection.release()}
-  }finally{
-    await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
-    await admin.end();
+      assert.equal(
+        check.prepare(objectOriginSql("content")).get("old", "doc")
+          ?.runtime_input_id,
+        "old-input",
+      );
+    } finally {
+      check.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test(
+  "Platform PostgreSQL object references preserve visibility, keyset order and indexed reverse lookup",
+  { skip: !process.env.MORPHZ_TEST_POSTGRES_URL },
+  async () => {
+    const connectionString = process.env.MORPHZ_TEST_POSTGRES_URL!;
+    const schema = "morphz_test_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString });
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    try {
+      const store = await PlatformStore.postgres(
+        { connectionString, schema },
+        testCapabilities,
+      );
+      try {
+        await exerciseReferences(store);
+      } finally {
+        await store.close();
+      }
+      const connection = await admin.connect();
+      try {
+        await connection.query(`SET search_path TO "${schema}"`);
+        await connection.query(
+          "INSERT INTO command_receipts SELECT 'tenant-a','command-'||i,'hash','alice','agent','input-'||i,'create-task','old-'||i,'2026-01-01T00:00:00.000Z' FROM generate_series(1,3000) AS i",
+        );
+        await connection.query("ANALYZE command_receipts");
+        for (const kind of ["task", "project", "content"] as const) {
+          const sql = objectOriginSql(kind)
+            .replace("?", "$1")
+            .replace("?", "$2");
+          const plan = await connection.query("EXPLAIN " + sql, [
+            "tenant-a",
+            "task-0",
+          ]);
+          assert.match(JSON.stringify(plan.rows), /receipts_by_object_origin/);
+        }
+      } finally {
+        connection.release();
+      }
+    } finally {
+      await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
+      await admin.end();
+    }
+  },
+);

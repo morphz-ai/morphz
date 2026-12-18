@@ -177,7 +177,7 @@ export function TaskInspectorPanel({
   onOpenConversation?: (projectId: string, conversationId: string) => void;
   onSelectTask?: (taskId: string) => void;
 }) {
-  const sourceOption=useSourceOption();
+  const sourceOption = useSourceOption();
   const [optimisticPatch, setOptimisticPatch] = useState<
     Record<string, unknown> | null
   >(null);
@@ -1484,7 +1484,13 @@ export function TaskInspectorPanel({
             {createdByActor?.kind === 'agent' || content.originThreadId ? (
               <div className="task-detail-relation-row">
                 <span className="task-detail-section-label"><ExternalLink aria-hidden="true"/>来源对话</span>
-                <Button variant="outline" size="xs" onClick={sourceOption({kind:"task",id:task.id}).onSelect}>回到原消息</Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={sourceOption({ kind: "task", id: task.id }).onSelect}
+                >
+                  回到原消息
+                </Button>
               </div>
             ) : content.originConversationId &&
               content.originProjectId &&

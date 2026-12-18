@@ -683,9 +683,13 @@ export type TaskSourceRun = {
   sourceSignature: string;
   runtime: TaskRunLink["runtime"];
 };
-export function objectOriginSql(kind: "content"|"task"|"project") {
-  const operation=kind==="content"?"operation='record-content'":kind==="task"?"operation='create-task'":
-    "operation IN ('create-project','create-project-for-content')";
+export function objectOriginSql(kind: "content" | "task" | "project") {
+  const operation =
+    kind === "content"
+      ? "operation='record-content'"
+      : kind === "task"
+        ? "operation='create-task'"
+        : "operation IN ('create-project','create-project-for-content')";
   return `SELECT runtime_input_id,operation FROM command_receipts
     WHERE tenant_id=? AND result_ref=? AND runtime_input_id IS NOT NULL AND operation IN ('create-task','create-project','create-project-for-content','record-content')
     AND ${operation} ORDER BY committed_at,command_id LIMIT 1`;
@@ -695,8 +699,12 @@ export type ObjectReceiptRow = {
   command_id: string;
   runtime_input_id: string;
   committed_at: string;
-  operation: "create-task" | "create-project" | "create-project-for-content" | "record-content";
-  result_ref: string;
+  operation:
+    | "create-task"
+    | "create-project"
+    | "create-project-for-content"
+    | "record-content";
+  result_ref: string | null;
   title: string | null;
   revision: number | null;
   archived_at: string | null;
@@ -20839,21 +20847,34 @@ export class PlatformStore {
   /** Resolve a locator only after the current destination grant has been
    * checked by the owning service. Never trust a client-provided input ID. */
   async objectCreationInput(
-    access: PlatformActor, kind: "content"|"project"|"task", objectId: string, commandId?: string,
+    access: PlatformActor,
+    kind: "content" | "project" | "task",
+    objectId: string,
+    commandId?: string,
   ) {
-    const actor=await this.authorize(access);
-    if(actor.kind!=="human" || this.collaboratorOf(actor)) return null;
-    const operations=kind==="task"?["create-task"]:kind==="project"
-      ?["create-project","create-project-for-content"]:["record-content","refresh-content"];
-    return this.transaction(async q => {
-      const row=(await q.all<{runtime_input_id:string;operation:string}>(
-        commandId
-          ? "SELECT runtime_input_id,operation FROM command_receipts WHERE tenant_id=? AND command_id=? AND result_ref=? AND runtime_input_id IS NOT NULL"
-          : objectOriginSql(kind),
-        commandId ? [actor.tenantId,commandId,objectId] : [actor.tenantId,objectId],
-      ))[0];
-      return row && operations.includes(row.operation) ? row.runtime_input_id : null;
-    },"read");
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human" || this.collaboratorOf(actor)) return null;
+    const operations =
+      kind === "task"
+        ? ["create-task"]
+        : kind === "project"
+          ? ["create-project", "create-project-for-content"]
+          : ["record-content", "refresh-content"];
+    return this.transaction(async (q) => {
+      const row = (
+        await q.all<{ runtime_input_id: string; operation: string }>(
+          commandId
+            ? "SELECT runtime_input_id,operation FROM command_receipts WHERE tenant_id=? AND command_id=? AND result_ref=? AND runtime_input_id IS NOT NULL"
+            : objectOriginSql(kind),
+          commandId
+            ? [actor.tenantId, commandId, objectId]
+            : [actor.tenantId, objectId],
+        )
+      )[0];
+      return row && operations.includes(row.operation)
+        ? row.runtime_input_id
+        : null;
+    }, "read");
   }
 
   /** Host-only join on an already authorized input window. Cap every seek
@@ -20862,20 +20883,24 @@ export class PlatformStore {
   async objectReceipts(
     access: PlatformActor,
     inputs: readonly string[],
-    after?: {committedAt:string;commandId:string},
+    after?: { committedAt: string; commandId: string },
   ): Promise<ObjectReceiptRow[]> {
     const actor = await this.authorize(access);
-    if (!inputs.length || inputs.length > 50 || new Set(inputs).size !== inputs.length ||
-        (after && inputs.length !== 1))
+    if (
+      !inputs.length ||
+      inputs.length > 50 ||
+      new Set(inputs).size !== inputs.length ||
+      (after && inputs.length !== 1)
+    )
       throw new PlatformStorageError("invalid", "对象来源范围无效。");
     // Collaborators use their own per-resource grants. A chat-only bearer
     // cannot inherit the owner's task/project membership from this projection.
     if (actor.kind !== "human" || this.collaboratorOf(actor)) return [];
     const values: Scalar[] = [];
-    const seeks = inputs.map(input => {
-      requireId(input,"输入标识");
-      values.push(actor.tenantId,input);
-      if (after) values.push(after.committedAt,after.commandId);
+    const seeks = inputs.map((input) => {
+      requireId(input, "输入标识");
+      values.push(actor.tenantId, input);
+      if (after) values.push(after.committedAt, after.commandId);
       return `SELECT * FROM (SELECT tenant_id,runtime_input_id,command_id,committed_at,operation,result_ref
         FROM command_receipts WHERE tenant_id=? AND runtime_input_id=?
           ${after ? "AND (committed_at,command_id)>(?,?)" : ""}
@@ -20883,11 +20908,17 @@ export class PlatformStore {
         ORDER BY committed_at,command_id LIMIT 17) receipt_page`;
     });
     values.push(actor.principalId);
-    return this.transaction(async q => q.all<ObjectReceiptRow & Row>(
-      `SELECT r.command_id,r.runtime_input_id,r.committed_at,r.operation,r.result_ref,
+    return this.transaction(
+      async (q) =>
+        q.all<ObjectReceiptRow & Row>(
+          `SELECT r.command_id,r.runtime_input_id,r.committed_at,r.operation,
+        CASE WHEN m.principal_id IS NOT NULL THEN r.result_ref END AS result_ref,
         CASE WHEN m.principal_id IS NOT NULL THEN COALESCE(t.title,c.title,p.title) END AS title,
         CASE WHEN m.principal_id IS NOT NULL THEN COALESCE(t.revision,p.revision) END AS revision,
-        p.archived_at,t.assignee_id,t.execution,t.delivery
+        CASE WHEN m.principal_id IS NOT NULL THEN p.archived_at END AS archived_at,
+        CASE WHEN m.principal_id IS NOT NULL THEN t.assignee_id END AS assignee_id,
+        CASE WHEN m.principal_id IS NOT NULL THEN t.execution END AS execution,
+        CASE WHEN m.principal_id IS NOT NULL THEN t.delivery END AS delivery
        FROM (${seeks.join(" UNION ALL ")}) r
        LEFT JOIN tasks t ON r.operation='create-task' AND t.tenant_id=r.tenant_id
           AND t.task_id=r.result_ref AND t.deleted_at IS NULL
@@ -20898,8 +20929,10 @@ export class PlatformStore {
             THEN r.result_ref ELSE COALESCE(t.project_id,c.project_id) END
        LEFT JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id AND m.principal_id=?
        ORDER BY r.runtime_input_id,r.committed_at,r.command_id`,
-       values,
-    ),"read");
+          values,
+        ),
+      "read",
+    );
   }
 
   async contentDeliveries(

@@ -1314,45 +1314,85 @@ export class PlatformWorkService {
     );
   }
 
-  async creationInput(actor: PlatformActor, locator: {kind:"content"|"task"|"project";id:string;commandId?:string}) {
-    const {kind,id,commandId} = locator;
-    if(kind==="task") await this.platform.taskHead(actor,id);
-    else if(kind==="project"){
-      const project=await this.platform.getProject(actor,id);
-      if(project.deleted_at || project.kind!=="project") return null;
-    }else{
-      const content=await this.platform.content(actor,id);
-      if(content.availability!=="available") return null;
+  async creationInput(
+    actor: PlatformActor,
+    locator: {
+      kind: "content" | "task" | "project";
+      id: string;
+      commandId?: string;
+    },
+  ) {
+    const { kind, id, commandId } = locator;
+    if (kind === "task") await this.platform.taskHead(actor, id);
+    else if (kind === "project") {
+      const project = await this.platform.getProject(actor, id);
+      if (project.deleted_at || project.kind !== "project") return null;
+    } else {
+      const content = await this.platform.content(actor, id);
+      if (content.availability !== "available") return null;
     }
-    return this.platform.objectCreationInput(actor,kind,id,commandId);
+    return this.platform.objectCreationInput(actor, kind, id, commandId);
   }
 
   /** Called only for sources whose visibility has been proved by Runtime. */
-  async objectReferences(actor: PlatformActor, inputIds: string[], after?: ReferenceCursor) {
-    const pages: Record<string,ReferencePage> = Object.create(null);
-    for (let start=0; start<inputIds.length; start+=50) {
-      const rows=await this.platform.objectReceipts(actor,inputIds.slice(start,start+50),after);
-      const offsets = new Map<string,ReferenceCursor>();
-      const counts = new Map<string,number>();
-      for(const row of rows) {
-        const inputId=row.runtime_input_id;
-        const page=pages[inputId]??={items:[],next:null};
-        const count=counts.get(inputId)??0;
-        if(count===16){page.next=offsets.get(inputId)!;continue;}
-        const base={inputId,commandId:row.command_id,committedAt:row.committed_at};
-        counts.set(inputId,count+1);
-        offsets.set(inputId,{commandId:base.commandId,committedAt:base.committedAt});
-        if(row.title===null) {
-          page.items.push({...base,kind:"unavailable"});
+  async objectReferences(
+    actor: PlatformActor,
+    inputIds: string[],
+    after?: ReferenceCursor,
+  ) {
+    const pages: Record<string, ReferencePage> = Object.create(null);
+    for (let start = 0; start < inputIds.length; start += 50) {
+      const rows = await this.platform.objectReceipts(
+        actor,
+        inputIds.slice(start, start + 50),
+        after,
+      );
+      const offsets = new Map<string, ReferenceCursor>();
+      const counts = new Map<string, number>();
+      for (const row of rows) {
+        const inputId = row.runtime_input_id;
+        const page = (pages[inputId] ??= { items: [], next: null });
+        const count = counts.get(inputId) ?? 0;
+        if (count === 16) {
+          page.next = offsets.get(inputId)!;
+          continue;
+        }
+        const base = {
+          inputId,
+          commandId: row.command_id,
+          committedAt: row.committed_at,
+        };
+        counts.set(inputId, count + 1);
+        offsets.set(inputId, {
+          commandId: base.commandId,
+          committedAt: base.committedAt,
+        });
+        if (row.title === null || row.result_ref === null) {
+          page.items.push({ ...base, kind: "unavailable" });
           continue;
         }
         // Content has a dedicated versioned authority and delivery projection.
-        if(row.operation==="record-content") continue;
-        const head={...base,id:row.result_ref,title:row.title,revision:Number(row.revision)};
-        if(row.operation==="create-task"){
-          page.items.push({...head,kind:"task",assigneeId:row.assignee_id,execution:row.execution!,delivery:row.delivery!});
-        }else{
-          page.items.push({...head,kind:"project",archived:!!row.archived_at});
+        if (row.operation === "record-content") continue;
+        const head = {
+          ...base,
+          id: row.result_ref,
+          title: row.title,
+          revision: Number(row.revision),
+        };
+        if (row.operation === "create-task") {
+          page.items.push({
+            ...head,
+            kind: "task",
+            assigneeId: row.assignee_id,
+            execution: row.execution!,
+            delivery: row.delivery!,
+          });
+        } else {
+          page.items.push({
+            ...head,
+            kind: "project",
+            archived: !!row.archived_at,
+          });
         }
       }
     }

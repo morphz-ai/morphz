@@ -54,10 +54,13 @@ export function useResourceActions() {
 }
 
 export function useSourceOption() {
-  const actions=useResourceActions();
-  return (ref: SourceRequest)=>({
-    id:"reference-source",label:"回到原消息",title:"定位到最初提出需求的消息",
-    icon:<MessageSquareReply size={15} aria-hidden/>,onSelect:()=>actions?.source(ref),
+  const actions = useResourceActions();
+  return (ref: SourceRequest) => ({
+    id: "reference-source",
+    label: "回到原消息",
+    title: "定位到最初提出需求的消息",
+    icon: <MessageSquareReply size={15} aria-hidden />,
+    onSelect: () => actions?.source(ref),
   });
 }
 

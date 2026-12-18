@@ -8704,74 +8704,171 @@ export class RuntimeBridge {
    * a context history on behalf of a conversation. Older observed links can
    * still be resolved directly via the authorized Session endpoint.
    */
-  private async timerReferenceHints(inputs:PlatformConversationHistory["inputs"],access:AccessContext,proofs:ReadonlyMap<string,{eventId:string}>) {
-    const result = new Map<string,string[]>();
+  private async timerReferenceHints(
+    inputs: PlatformConversationHistory["inputs"],
+    access: AccessContext,
+    proofs: ReadonlyMap<string, { eventId: string }>,
+  ) {
+    const result = new Map<string, string[]>();
     if (!this.canAuthorizeRequestApproval || !inputs.length) return result;
-    const roots = new Map<string,string>();
-    let contextId:string|undefined;
-    for(const input of inputs){
-      if(input.author.principalId!==access.principalId||input.author.actantId!==access.actantId)continue;
-      const event=proofs.get(input.id);
+    const roots = new Map<string, string>();
+    let contextId: string | undefined;
+    for (const input of inputs) {
+      if (
+        input.author.principalId !== access.principalId ||
+        input.author.actantId !== access.actantId
+      )
+        continue;
+      const event = proofs.get(input.id);
       if (!event) continue;
-      const context=this.contextId(input.projectId);
-      if(contextId && contextId!==context)continue;
-      contextId=context;
-      roots.set(event.eventId,input.id);
+      const context = this.contextId(input.projectId);
+      if (contextId && contextId !== context) continue;
+      contextId = context;
+      roots.set(event.eventId, input.id);
     }
-    if(!contextId)return result;
-    try{
-      const page=z.object({context_id:z.literal(contextId), schedules:z.array(z.object({
-        id:z.string(),source_turn_id:z.string(),not_before:z.string().nullish(),interval_seconds:z.number().nullish()
-      })).max(200)}).parse(await this.request(
-        `/api/admin/contexts/${encodeURIComponent(contextId)}/scheduler?collection=schedules&include_terminal=true&include_job_details=false&limit=200`
-      ));
-      for(const record of page.schedules){
-        const inputId=roots.get(record.source_turn_id);
-        if(!inputId||(!record.not_before&&!record.interval_seconds))continue;
-        const ids=result.get(inputId)??[];
+    if (!contextId) return result;
+    try {
+      const page = z
+        .object({
+          context_id: z.literal(contextId),
+          schedules: z
+            .array(
+              z.object({
+                id: z.string(),
+                source_turn_id: z.string(),
+                not_before: z.string().nullish(),
+                interval_seconds: z.number().nullish(),
+              }),
+            )
+            .max(200),
+        })
+        .parse(
+          await this.request(
+            `/api/admin/contexts/${encodeURIComponent(contextId)}/scheduler?collection=schedules&include_terminal=true&include_job_details=false&limit=200`,
+          ),
+        );
+      for (const record of page.schedules) {
+        const inputId = roots.get(record.source_turn_id);
+        if (!inputId || (!record.not_before && !record.interval_seconds))
+          continue;
+        const ids = result.get(inputId) ?? [];
         ids.push(record.id);
-        result.set(inputId,ids);
+        result.set(inputId, ids);
       }
-    }catch{
+    } catch {
       // Directory access is optional. Missing read scope must not break the
       // message stream, or cause us to invent a schedule from message text.
     }
     return result;
   }
 
-  async referenceScheduleInput(scheduleId:string,inputId:string|undefined,access:AccessContext) {
-    if(!inputId) return null;
-    const entry=this.store.runtimeInputLocation(inputId);
-    const admission=this.store.runtimeInputAdmission(inputId);
-    if(!entry?.rootId || !entry.sessionId || admission?.principal_id!==access.principalId ||
-       admission.actant_id!==access.actantId || !(await this.referenceOrigin(inputId,access)))return null;
-    if(entry.sessionId!==this.objectSessionId(entry.projectId,entry.conversationId,!!entry.sharedDefault))return null;
-    const schedule=z.object({id:z.string(),source_turn_id:z.string(),thread_id:z.string(),intent:z.string(),revision:z.number().int().positive(),
-       status:z.enum(["queued","paused","cancelled","completed","dispatched"]),not_before:z.string().nullable(),interval_seconds:z.number().int().positive().nullable(),
-       created_at:z.string(),updated_at:z.string(),dependency_thread_ids:z.array(z.string())}).parse(
-      await this.request(`/api/sessions/${encodeURIComponent(entry.sessionId)}/schedules/${encodeURIComponent(scheduleId)}`,
-        "GET",undefined,access,undefined,"json",true),
-    );
-    if(schedule.id!==scheduleId || schedule.source_turn_id!==entry.rootId)return null;
-    const source=await this.referenceOrigin(inputId,access);
-    if(!source)return null;
-    return {source, schedule:{inputId,projectId:entry.projectId,conversationId:entry.conversationId,createdAt:schedule.created_at,scheduleId,threadId:schedule.thread_id,revision:schedule.revision, intent:schedule.intent,status:schedule.status,
-      notBefore:schedule.not_before,intervalSeconds:schedule.interval_seconds, dependencyThreadIds:schedule.dependency_thread_ids,updatedAt:schedule.updated_at}};
-
+  async referenceScheduleInput(
+    scheduleId: string,
+    inputId: string | undefined,
+    access: AccessContext,
+  ) {
+    if (!inputId) return null;
+    const entry = this.store.runtimeInputLocation(inputId);
+    const admission = this.store.runtimeInputAdmission(inputId);
+    if (
+      !entry?.rootId ||
+      !entry.sessionId ||
+      admission?.principal_id !== access.principalId ||
+      admission.actant_id !== access.actantId ||
+      !(await this.referenceOrigin(inputId, access))
+    )
+      return null;
+    if (
+      entry.sessionId !==
+      this.objectSessionId(
+        entry.projectId,
+        entry.conversationId,
+        !!entry.sharedDefault,
+      )
+    )
+      return null;
+    const schedule = z
+      .object({
+        id: z.string(),
+        source_turn_id: z.string(),
+        thread_id: z.string(),
+        intent: z.string(),
+        revision: z.number().int().positive(),
+        status: z.enum([
+          "queued",
+          "paused",
+          "cancelled",
+          "completed",
+          "dispatched",
+        ]),
+        not_before: z.string().nullable(),
+        interval_seconds: z.number().int().positive().nullable(),
+        created_at: z.string(),
+        updated_at: z.string(),
+        dependency_thread_ids: z.array(z.string()),
+      })
+      .parse(
+        await this.request(
+          `/api/sessions/${encodeURIComponent(entry.sessionId)}/schedules/${encodeURIComponent(scheduleId)}`,
+          "GET",
+          undefined,
+          access,
+          undefined,
+          "json",
+          true,
+        ),
+      );
+    if (
+      schedule.id !== scheduleId ||
+      schedule.source_turn_id !== entry.rootId ||
+      (!schedule.not_before && !schedule.interval_seconds)
+    )
+      return null;
+    const source = await this.referenceOrigin(inputId, access);
+    if (!source) return null;
+    return {
+      source,
+      schedule: {
+        inputId,
+        projectId: entry.projectId,
+        conversationId: entry.conversationId,
+        createdAt: schedule.created_at,
+        scheduleId,
+        threadId: schedule.thread_id,
+        revision: schedule.revision,
+        intent: schedule.intent,
+        status: schedule.status,
+        notBefore: schedule.not_before,
+        intervalSeconds: schedule.interval_seconds,
+        dependencyThreadIds: schedule.dependency_thread_ids,
+        updatedAt: schedule.updated_at,
+      },
+    };
   }
 
   /** The local admission row is a routing hint only, never proof of access. */
-  async referenceOrigin(inputId:string,access:AccessContext) {
-    const entry=this.store.runtimeInputLocation(inputId);
-    if(!entry?.projectId || !entry.conversationId || entry.discussionId) return null;
-    const scope={
+  async referenceOrigin(inputId: string, access: AccessContext) {
+    const entry = this.store.runtimeInputLocation(inputId);
+    if (!entry?.projectId || !entry.conversationId || entry.discussionId)
+      return null;
+    const scope = {
       projectId: entry.sharedDefault ? entry.conversationId : entry.projectId,
-      conversationId:entry.conversationId,
+      conversationId: entry.conversationId,
     };
-    const input=await this.platformMessageSource(scope,access,inputId,inputId);
-    if(!input || input.id!==inputId || input.projectId!==entry.projectId ||
-       input.conversationId!==entry.conversationId) return null;
-    return {...scope,inputId};
+    const input = await this.platformMessageSource(
+      scope,
+      access,
+      inputId,
+      inputId,
+    );
+    if (
+      !input ||
+      input.id !== inputId ||
+      input.projectId !== entry.projectId ||
+      input.conversationId !== entry.conversationId
+    )
+      return null;
+    return { ...scope, inputId };
   }
 
   /** Verify one quoted message at its owning Runtime Event, rather than
@@ -9888,9 +9985,11 @@ export class RuntimeBridge {
         }
       }),
     );
-    const inputs=pageItems.flatMap(item=>item.kind==="input"?[item.value]:[]);
-    const timerLinks=page.includeTimerLinks
-      ? await this.timerReferenceHints(inputs,access,acceptedRuntimeProofs)
+    const inputs = pageItems.flatMap((item) =>
+      item.kind === "input" ? [item.value] : [],
+    );
+    const timerLinks = page.includeTimerLinks
+      ? await this.timerReferenceHints(inputs, access, acceptedRuntimeProofs)
       : undefined;
     const current = await authorize();
     if (
@@ -9931,7 +10030,7 @@ export class RuntimeBridge {
     const oldest = pageItems[0];
     return {
       inputs,
-      ...(timerLinks?.size?{timerLinks}:{}),
+      ...(timerLinks?.size ? { timerLinks } : {}),
       nextCursor:
         hasEarlier && oldest
           ? historyCursorAtMicros(

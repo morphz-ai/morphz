@@ -8,8 +8,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {ObjectResults,useScheduleReferences} from "./ObjectResults.js";
-import {attachReferences,groupReferences} from "./reference-timeline.js";
+import { ObjectResults, useScheduleReferences } from "./ObjectResults.js";
+import { attachReferences, groupReferences } from "./reference-timeline.js";
 import { createPortal } from "react-dom";
 import { observeSupplementAttention } from "./supplement-attention.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
@@ -263,8 +263,8 @@ export function Conversation({
   onNotice?: (text: string) => void;
   positions: Map<string, ExchangePosition>;
   revealInputId: string | null;
-  sourceJump?:{messageId:string;token:string};
-  onSourceJump?:(token:string)=>void;
+  sourceJump?: { messageId: string; token: string };
+  onSourceJump?: (token: string) => void;
   onInspect?: (inputId: string) => void;
   onSupplement?: (target: InputContinuation) => void;
   onReply?: (thread: ActivityThread) => void;
@@ -356,13 +356,19 @@ export function Conversation({
   } | null>(null);
   const revealMessage = (messageId: string) =>
     setMessageReveal({ messageId, token: crypto.randomUUID() });
-  useEffect(() => { if (quoteReveal?.token) setMessageReveal(null); }, [quoteReveal?.token]);
-  useLayoutEffect(()=>{
-    if(!sourceJump)return;
-    if(!allInputs.some(input=>input.id===sourceJump.messageId)&&!hasEarlierHistory)return;
+  useEffect(() => {
+    if (quoteReveal?.token) setMessageReveal(null);
+  }, [quoteReveal?.token]);
+  useLayoutEffect(() => {
+    if (!sourceJump) return;
+    if (
+      !allInputs.some((input) => input.id === sourceJump.messageId) &&
+      !hasEarlierHistory
+    )
+      return;
     setMessageReveal(sourceJump);
     onSourceJump?.(sourceJump.token);
-  },[sourceJump,hasEarlierHistory,allInputs,onSourceJump]);
+  }, [sourceJump, hasEarlierHistory, allInputs, onSourceJump]);
   const cognitiveFocusKey = focusedCognitiveObject
     ? cognitiveWorkSurfaceKey({
         kind: "original",
@@ -596,15 +602,39 @@ export function Conversation({
       return [[group.id, presentation] as const];
     }),
   );
-  const scheduleReferences=useScheduleReferences(client,[...inputById.keys()],runtime.activity?.schedules??[]);
-  const resultGroups=groupReferences(new Set(inputById.keys()),client.boot?.objectReferences,outputs,
-    scheduleReferences,
-    (id,revision)=>client.contentVersionTitle(id,revision),
-    id=>Number(client.contentCatalog.find(c=>c.id===id)?.observedVersionRef)||undefined);
-  const timeline=attachReferences(conversationTimeline([
-    ...items.map(item=>({...item,scriptOutput:null as ScriptOutput|null})),
-    ...scriptOutputs.map(o=>({id:scriptOutputKey(o),createdAt:o.createdAt,input:null,reply:null,scriptOutput:o})),
-  ]),resultGroups);
+  const scheduleReferences = useScheduleReferences(
+    client,
+    [...inputById.keys()],
+    runtime.activity?.schedules ?? [],
+  );
+  const resultGroups = groupReferences(
+    new Set(inputById.keys()),
+    client.boot?.objectReferences,
+    outputs,
+    scheduleReferences.timers,
+    (id, revision) => client.contentVersionTitle(id, revision),
+    (id) =>
+      Number(
+        client.contentCatalog.find((c) => c.id === id)?.observedVersionRef,
+      ) || undefined,
+    scheduleReferences.unavailable,
+  );
+  const timeline = attachReferences(
+    conversationTimeline([
+      ...items.map((item) => ({
+        ...item,
+        scriptOutput: null as ScriptOutput | null,
+      })),
+      ...scriptOutputs.map((o) => ({
+        id: scriptOutputKey(o),
+        createdAt: o.createdAt,
+        input: null,
+        reply: null,
+        scriptOutput: o,
+      })),
+    ]),
+    resultGroups,
+  );
   // Published progress can precede more physical work. The exact execution
   // snapshot, not prose or a finished stream, owns that continuation cue.
   const continuingResponses = new Map<
@@ -929,16 +959,37 @@ export function Conversation({
                   </Fragment>
                 );
               }
-              if(references){
-                const source=inputById.get(references.inputId)!;
-                return <Fragment key={id}>
-                  {dateDivider}
-                  <article className="conversation-message agent-message delivery-message" data-starts-turn={startsTurn||undefined} data-message-id={id}>
-                    <ObjectResults key={client.boot!.csrfToken+":"+client.conversationSearchGeneration+":"+id}
-                      group={references} client={client} state={state} onOpen={onOpen}
-                      scope={{projectId:searchProjectId??source.projectId,conversationId:source.conversationId??conversationId}}/>
-                  </article>
-                </Fragment>
+              if (references) {
+                const source = inputById.get(references.inputId)!;
+                return (
+                  <Fragment key={id}>
+                    {dateDivider}
+                    <article
+                      className="conversation-message agent-message delivery-message"
+                      data-starts-turn={startsTurn || undefined}
+                      data-message-id={id}
+                    >
+                      <ObjectResults
+                        key={
+                          client.boot!.csrfToken +
+                          ":" +
+                          client.conversationSearchGeneration +
+                          ":" +
+                          id
+                        }
+                        group={references}
+                        client={client}
+                        state={state}
+                        onOpen={onOpen}
+                        scope={{
+                          projectId: searchProjectId ?? source.projectId,
+                          conversationId:
+                            source.conversationId ?? conversationId,
+                        }}
+                      />
+                    </article>
+                  </Fragment>
+                );
               }
               const delivery = item
                 ? runtime.deliveries.find((d) => d.inputId === item.id)

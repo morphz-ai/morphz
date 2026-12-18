@@ -58,7 +58,12 @@ export function ProjectMenu({
       menuLabel="项目操作"
       below
       options={[
-        ...(status === "deleted" ? [] : [copy({ kind: "project", id: project.id }),sourceOption({kind:"project",id:project.id})]),
+        ...(status === "deleted"
+          ? []
+          : [
+              copy({ kind: "project", id: project.id }),
+              sourceOption({ kind: "project", id: project.id }),
+            ]),
         ...actions.map((action) => ({
           label: `${projectActionLabel[action]}：${project.title}`,
           text: projectMenuActionLabel[action],

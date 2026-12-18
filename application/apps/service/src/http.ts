@@ -1731,11 +1731,24 @@ export function createAppServer(
           );
           return;
         }
-        if (url.pathname === "/api/platform/references/source" || url.pathname === "/api/platform/references/more") {
-          const raw=platformQuery(url,["request"]).value("request")??"";
-          let params:unknown;
-          try { params=JSON.parse(raw); } catch {throw new DomainError("invalid","对象引用无效。");}
-          json(res,200,url.pathname.endsWith("/source")?await business.platformReferenceSource(params):await business.platformMoreReferences(params));
+        if (
+          url.pathname === "/api/platform/references/source" ||
+          url.pathname === "/api/platform/references/more"
+        ) {
+          const raw = platformQuery(url, ["request"]).value("request") ?? "";
+          let params: unknown;
+          try {
+            params = JSON.parse(raw);
+          } catch {
+            throw new DomainError("invalid", "对象引用无效。");
+          }
+          json(
+            res,
+            200,
+            url.pathname.endsWith("/source")
+              ? await business.platformReferenceSource(params)
+              : await business.platformMoreReferences(params),
+          );
           return;
         }
         if (url.pathname === "/api/platform/content/deliveries") {

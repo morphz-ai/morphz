@@ -561,7 +561,7 @@ test("new and fixed factories do not read borrowed refs or call ports during con
     },
     refresh: unexpected,
   };
-  assert.equal(
+  assert.deepEqual(
     Object.keys(
       createContentReads({
         ...shared,
@@ -569,8 +569,17 @@ test("new and fixed factories do not read borrowed refs or call ports during con
         publishScriptLibrary: unexpected,
         publishArtifact: unexpected,
       }),
-    ).length,
-    6,
+    ).sort(),
+    [
+      "countContent",
+      "listContentPage",
+      "readProjectUnderstanding",
+      "rememberContent",
+      "resolveArtifact",
+      "resolveCatalogContent",
+      "resolveProjectReference",
+      "resolveTaskReference",
+    ],
   );
   assert.equal(
     Object.keys(

@@ -57,10 +57,15 @@ export function arrangementInterval(seconds: number | null | undefined) {
       : `每 ${seconds} 秒`;
 }
 
-export function runtimeArrangementLabel(row: Pick<RuntimeSchedule, 'status'|'intervalSeconds'|'notBefore'|'dependencyThreadIds'>) {
-  if(row.status==="cancelled") return "已取消";
-  if(row.status==="completed") return "已完成";
-  if(row.status==="dispatched" && !row.intervalSeconds) return "已触发";
+export function runtimeArrangementLabel(
+  row: Pick<
+    RuntimeSchedule,
+    "status" | "intervalSeconds" | "notBefore" | "dependencyThreadIds"
+  >,
+) {
+  if (row.status === "cancelled") return "已取消";
+  if (row.status === "completed") return "已完成";
+  if (row.status === "dispatched" && !row.intervalSeconds) return "已触发";
   const time = arrangementTime(row.notBefore);
   return [
     row.status === "paused"
