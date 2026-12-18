@@ -443,7 +443,7 @@ impl InMemoryEventBus {
         !self.async_in_flight.is_empty() || self.durable_lock.try_lock().is_err()
     }
     pub fn new() -> Self {
-        Self::with_concurrency_limit(10)
+        Self::with_concurrency_limit(crate::config::EventBusConfig::default().max_in_flight)
     }
 
     pub fn with_concurrency_limit(limit: usize) -> Self {
@@ -775,6 +775,17 @@ fn match_topic(pattern: &str, topic: &str) -> bool {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn default_dispatch_has_room_for_running_and_queued_activations() {
+        let bus = InMemoryEventBus::new();
+        let admission = crate::config::ActivationAdmissionConfig::default();
+        let _running = bus
+            .semaphore
+            .try_acquire_many(admission.max_in_flight.try_into().unwrap())
+            .unwrap();
+        assert!(bus.semaphore.available_permits() >= admission.max_queued);
+    }
 
     #[tokio::test]
     async fn test_match_topic() {

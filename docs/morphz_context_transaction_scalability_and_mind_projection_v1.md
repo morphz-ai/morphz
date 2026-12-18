@@ -601,11 +601,11 @@ SQLite WAL
 
 以下三个并发窗口相互独立。
 
-- `orchestrator.event_bus.max_in_flight` 控制进入 Activation 前的异步业务处理数量，默认 10。同一订阅者对同一 Event 的在途重派会先去重。
+- `orchestrator.event_bus.max_in_flight` 控制异步事件处理数量，默认 384，覆盖 128 个运行位和 256 个排队位。处理消息期间会持续占用事件处理名额，设得过低会使请求在进入调度器之前就排队。
 - `orchestrator.activation_admission.max_in_flight` 控制同时运行的 Activation 数量，默认 128。
 - `orchestrator.model_provider_max_in_flight` 控制同时发出的模型请求数量，默认 64。
 
-要调整活动监视器里的「准入并发」和「模型通道」，可在 Runtime 的 `morphz.toml` 中分别调高或调低后两项，重启 Runtime 即生效。未设置的项使用内置默认值。
+要调整活动监视器里的「准入并发」和「模型通道」，可在 Runtime 的 `morphz.toml` 中分别调高或调低后两项，重启 Runtime 即生效。未设置的项使用内置默认值。自定义较大的运行和排队窗口时，应相应调高事件处理容量。
 
 ```toml
 [orchestrator]

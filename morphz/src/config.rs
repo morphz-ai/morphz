@@ -480,8 +480,8 @@ impl Default for OrchestratorConfig {
 
 /// Single-node backpressure policy for asynchronous EventBus business dispatch.
 ///
-/// This window precedes Activation and model-provider admission and constrains only concurrent
-/// business handlers. Durable redelivery of the same Event to one subscriber is deduplicated first.
+/// A business handler may hold its permit while waiting for admission and throughout an
+/// Activation. Durable redelivery of the same Event to one subscriber is deduplicated first.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct EventBusConfig {
@@ -492,7 +492,12 @@ pub struct EventBusConfig {
 
 impl Default for EventBusConfig {
     fn default() -> Self {
-        Self { max_in_flight: 10 }
+        // Give admission enough room to schedule both the running set and its bounded queue.
+        // A smaller event window would queue inputs before the scheduler can even see them.
+        let admission = ActivationAdmissionConfig::default();
+        Self {
+            max_in_flight: admission.max_in_flight + admission.max_queued,
+        }
     }
 }
 
@@ -4278,7 +4283,7 @@ mod tests {
     #[test]
     fn event_bus_config_is_bounded_and_rejects_zero_capacity() {
         let defaults = EventBusConfig::default();
-        assert_eq!(defaults.max_in_flight, 10);
+        assert_eq!(defaults.max_in_flight, 384);
 
         let parsed: EventBusConfig = toml::from_str("max_in_flight = 24\n").unwrap();
         assert_eq!(parsed.max_in_flight, 24);
@@ -4813,7 +4818,7 @@ mod tests {
         assert_eq!(cfg.server.identity.provider_id, "morphz-site");
         assert_eq!(cfg.server.identity.service_token_env, "MORPHZ_API_TOKEN");
         assert_eq!(cfg.orchestrator.model_provider_max_in_flight, 64);
-        assert_eq!(cfg.orchestrator.event_bus.max_in_flight, 10);
+        assert_eq!(cfg.orchestrator.event_bus.max_in_flight, 384);
         assert_eq!(cfg.orchestrator.activation_admission.max_in_flight, 128);
         assert_eq!(cfg.orchestrator.max_delegation_depth, 3);
         assert_eq!(cfg.orchestrator.max_active_delegations_per_agent, 8);
