@@ -174,7 +174,8 @@ python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz 
 | `ContextObservation` | sequence turn attempt caused_by kind topic actor timestamp | 顺序与因果不可丢。过滤后重编号本身也会改动物理内容。 |
 | `ContextObservation` | preview truncated representation visible_chars total_chars retrievable protected tool_name tool_status output_empty resource freshness usage | 缩略、引用、资源变化及保护状态重新核对。旧工具请求和结果须配对。 |
 | `ContextUsage` | recall_count_total recall_count_recent last_recalled_sequence | 召回遥测在模型投影中归零。 |
-| `ContextUsage` | reference_count_total reference_count_recent last_referenced_sequence referenced_by_active_frames | 不能笼统当作召回计数。按投影与引用边验证，追加推导时核对引用增量。 |
+| `ContextUsage` | reference_count_total reference_count_recent last_referenced_sequence | 仍须按实际投影比较。 |
+| `ContextUsage` | referenced_by_active_frames | 活跃来源边已由 Mind 表达。Runtime 保留完整计数，模型不再重复接收这一衍生值。 |
 | `CONTEXT_OPERATIONS` | create derive checkpoint | 新增行、版本、可见来源与提交回执均须匹配。 |
 | `CONTEXT_OPERATIONS` | relate protect | 普通新增关系与同事务保护新帧可追加。替代关系或保护旧帧改变既有内容。 |
 | `CONTEXT_OPERATIONS` | retire restore | 分开检查旧快照、已追加记录和完全无交集。恢复旧记录必须重新证明顺序与可见性。 |
@@ -186,6 +187,7 @@ python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz 
 | `SessionDeltaCacheRequest` | context_id principal_id session_id root_turn_id activation_id event_sequence_upper_bound event_visibility_snapshot max_bytes | 限定候选集合和读取证据。缺页、跨界、前沿不一致均不能放行。 |
 | `SessionDeltaCacheRequest` | legacy_contract_digest session_contract_digest posture split_state protocol allow_cross_turn allow_bound_turn | 区分首次使用和延续已绑定分支。以实际路由能力判断能否替换状态。 |
 | `SessionDeltaCacheRequest` | context_version session_directory_fingerprint observation_state_fingerprint pressure_level | 版本推进、目录刷新、观察状态、压力应独立查证后组合。 |
+| `SessionDeltaCacheRequest` | mind_source_labels | 仅用当前 Mind 已解析的来源短名核对 derive 回执。不得据此读取原文、增加 Inbox 记录或扩大可见范围。 |
 | `SessionDeltaCacheRequest` | retired_observation_ids context_observations media current_context_message context_message_prefix | 必须核对当次实际投影，不能只对版本号。 |
 | `PromptCacheTransportSeed` | version contract_digest session_contract_digest root_turn_id context_version session_directory_fingerprint observation_state_fingerprint pressure_level | 候选锚点及兼容性约束，不能单靠最近一次调用决定。 |
 | `PromptCacheTransportSeed` | context_message context_observation_ids initial_deltas seed_max_observation_sequence | 必须覆盖完整快照、初始工具增量和已见事件上界。 |

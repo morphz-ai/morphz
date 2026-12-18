@@ -28,11 +28,26 @@ from work_cost import (
 from work_cost_long import long_tasks
 
 MODEL = "gpt-6.3-astra"
-SCENARIOS = ("threads", "delegate", "shared")
+SCENARIOS = ("threads", "delegate", "shared", "single")
 
 
 def batches(scenario):
     base = long_tasks()
+    if scenario == "single":
+        # A separate pre-pressure control. Never merge its cost into the
+        # three long tasks. Two writes must each survive subsequent turns.
+        for n, (label, q, answer, _) in enumerate(base[:8], 1):
+            yield label, False, q, answer
+            if n in (2, 5):
+                code = f"AX{n * 71}"
+                yield (
+                    f"note-{n}",
+                    False,
+                    f"请用一次 context_tx 只执行 (create check{n} (code {code}))。这是独立的新记录，必须使用 create，不得使用 derive 或退役其他记录。成功后只回复 OK。",
+                    "OK",
+                )
+                yield f"recall-{n}", False, f"只回复认知帧 check{n} 中的复核码。", code
+        return
     # Stable additional work during early, mature and post-maintenance phases.
     for n, (name, question, answer, _) in enumerate(base, 1):
         yield name, False, question, answer
@@ -296,6 +311,14 @@ def validated_attempts(report):
         ),
         "unreconciled request or cost",
     )
+    if report["scenario"] == "single":
+        require(
+            [t["label"] for t in turns if t["operations"]] == ["note-2", "note-5"]
+            and all(t["operations"] == ["create"] for t in turns if t["operations"])
+            and all(not t["children"] and not t["delegations"] for t in turns),
+            "expected exactly two creation-only transactions in one session",
+        )
+        return rows
     require(
         any(
             "retire" in t["operations"]

@@ -36,8 +36,11 @@ def inspect(request, meta):
     # Do not discount evaluation information baked into the Seed itself.
     stable = len(items)
     for item in reversed(items):
-        text = "".join(
-            part.get("text", "") for part in item.get("content", [])
+        content = item.get("content", [])
+        text = (
+            content
+            if isinstance(content, str)
+            else "".join(part.get("text", "") for part in content)
         ).lstrip()
         if not (
             text.startswith("(current-response-annotations ")
@@ -397,6 +400,165 @@ def maintenance_case(f, name, case, sharing):
     )
 
 
+def restart_case(binary):
+    with (
+        TemporaryDirectory() as tmp,
+        environment(
+            binary, MODEL, "registered", Path(tmp), respond, max_requests=8
+        ) as env,
+    ):
+        f = Fixture(env, Path(tmp), None)
+
+        def send(label, *actions, posture=None):
+            f.meter.plan = list(actions)
+            msg = f.ipc({"text": label, "id": label, "posture": posture})
+            _, replies, wire, state = run_turn(env, msg, timeout=35)
+            require(
+                len(replies) == 1 and not f.meter.plan and not state["writes"],
+                label + " unexpected side effect",
+            )
+            return [m["posture"] for m in wire]
+
+        require(
+            send(
+                "start",
+                (
+                    "morph",
+                    {
+                        "to": "work",
+                        "reason": "read",
+                        "_morphz": {
+                            "intent": "Check",
+                            "execution": {"title": "Review", "progress": "Reading"},
+                        },
+                    },
+                ),
+                READ,
+            )
+            == ["chat", "work", "work"],
+            "display metadata retried or bypassed the work transition",
+        )
+        f.meter.restart_runtime()
+        require(send("restart") == ["work"], "lost work hint across restart")
+        f.meter.restart_runtime()
+        require(send("continue") == ["work"], "lost cached work across restart")
+        f.meter.restart_runtime()
+        require(
+            send("manual", posture="chat") == ["chat"], "explicit choice overwritten"
+        )
+        f.meter.restart_runtime()
+        require(send("stay") == ["chat"], "reused older work past a chat decision")
+        print("PASS restart, same work branch and explicit chat", len(f.meter.rows))
+        return len(f.meter.rows)
+
+
+def add_frame(version):
+    return (
+        "context_tx",
+        {
+            "transaction": f"(context-tx (base-version {version}) (reason audit) (create bench{version} (note TESTFRAME_{998 + version})))"
+        },
+    )
+
+
+def inheritance_case(f, name, shared):
+    def capture(q, meta):
+        inspect(q, meta)
+        body = json.dumps(q["input"])
+        meta["updates"] = body.count("(peer-times ")
+        meta["mind_updates"] = body.count("(operation append-mind)")
+        meta["latest"] = "TESTFRAME_999" in body
+
+    f.meter.before_forward = capture
+    previous = f.baseline(name)
+    for version in range(2):
+        _, committed = f.turn(
+            f"write-{version}", add_frame(version), other=shared, commits=1
+        )
+        (first,) = f.turn(f"review-{version}")
+        (second,) = f.turn(f"next-{version}")
+        (third,) = f.turn(f"again-{version}")
+        correlate(f.conn, f.meter.rows)
+        require(
+            committed["version"] == version + 1
+            and committed["reason"] == "append_mind",
+            "failed to append cognition",
+        )
+        continuity(
+            name + "/review",
+            previous if shared else committed,
+            first,
+            "append_mind" if shared else "reuse",
+        )
+        if shared:
+            require(
+                first["parts"][: len(previous["parts"])] == previous["parts"],
+                name + " overwrote earlier peer update",
+            )
+        for r in (first, second, third):
+            require(
+                r["mind"]
+                and r["latest"] == bool(version)
+                and r["version"] == version + 1
+                and r["mind_updates"] == version + 1
+                and r["updates"] == (version + 1 if shared else 0),
+                name + " stale or duplicated state",
+            )
+            require(len(r["parts"]) == r["stable"], name + " redundant evaluation tail")
+        for prev, row in ((first, second), (second, third)):
+            continuity(name + "/full-prefix", prev, row)
+        previous = third
+
+
+def derive_case(f, name, sharing):
+    base = f.baseline(name)
+    _, source = f.turn("peer", READ, other=True)
+    target = f.conn.execute(
+        "SELECT rowid FROM events INDEXED BY idx_events_topic WHERE topic='chat/tool_output' "
+        "AND payload->>'tool_name'='read' ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()[0]
+    tx = (
+        "context_tx",
+        {
+            "transaction": f"(context-tx (base-version 0) (reason evidence) (derive derived (from @e{target}) (note TESTFRAME_998)))"
+        },
+    )
+    writer, committed = f.turn("derive", tx, other=True, commits=1)
+    first, second = f.finish(name)
+    require(
+        source["file"] and committed["mind"] and first["mind"] and second["mind"],
+        name + " missing evidence",
+    )
+    require(
+        first["file"] == (sharing == "shared") and second["file"] == first["file"],
+        name + " scope mismatch",
+    )
+    continuity(name + "/writer", writer, committed, "append_mind")
+    continuity(name + "/reader", base, first, "append_mind")
+    require(len(first["parts"]) == first["stable"], name + " repeated derived state")
+
+
+def inflight_case(f, name):
+    # Freeze a reader after it captured a snapshot, but before the seed
+    # is persisted. The writer commits inside this interval.
+    with f.overlap("high") as held:
+        (reader,) = held
+        _, committed = f.turn("new-frame", add_frame(0), commits=1)
+    (current,) = f.turn("confirm", other=True)
+    (next_step,) = f.turn("follow", other=True)
+    correlate(f.conn, f.meter.rows)
+    require(
+        reader["session"] == f.b
+        and not reader["mind"]
+        and current["mind"]
+        and current["version"] == 1
+        and committed["version"] == 1,
+        "missing in-flight Mind change",
+    )
+    continuity(name + "/commit-during-first-request", reader, current, "append_mind")
+    continuity(name + "/again", current, next_step)
+
+
 def run(binary, case, scope=None):
     name = case + ("/" + scope if scope else "")
     with (
@@ -407,7 +569,13 @@ def run(binary, case, scope=None):
     ):
         sharing = scope if scope in ("shared", "isolated") else None
         f = Fixture(env, Path(tmp), sharing)
-        if case == "delegate":
+        if case == "inherit":
+            inheritance_case(f, name, sharing == "shared")
+        elif case == "inflight":
+            inflight_case(f, name)
+        elif case == "derive":
+            derive_case(f, name, sharing)
+        elif case == "delegate":
             delegate_case(f, name, scope)
         elif case == "spawn":
             spawn_case(f, name, scope == "warm")
@@ -677,6 +845,18 @@ def main():
     results = [check_surface(binary)]
     results.extend(run(binary, *case) for case in CASES)
     print(f"PASS {len(results)} cases, {sum(results)} physical requests.")
+    for case, scope in (
+        ("inherit", None),
+        ("inherit", "shared"),
+        ("inflight", "shared"),
+    ):
+        count = run(binary, case, scope)
+        print(f"PASS {case}/{scope or 'local'} {count} physical requests")
+    for sharing in ("shared", "isolated"):
+        print(
+            f"PASS derive/{sharing} {run(binary, 'derive', sharing)} physical requests"
+        )
+    restart_case(binary)
     family = check_waiting_parent(binary)
     pressure = check_final_budget(binary)
     print(

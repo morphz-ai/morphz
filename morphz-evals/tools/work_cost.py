@@ -504,47 +504,59 @@ cognitive_store="context_db"
             with local.open(req, timeout=12) as res:
                 return json.load(res)
 
-        proc = stack.enter_context(
-            subprocess.Popen(
-                [
-                    binary,
-                    "--config-file",
-                    config,
-                    "--log-level",
-                    "warn",
-                    "--approval",
-                    "deny",
-                    "serve",
-                    "--bind",
-                    addr,
-                ],
-                env=env,
-                cwd=work,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
+        def start_runtime():
+            proc = stack.enter_context(
+                subprocess.Popen(
+                    [
+                        binary,
+                        "--config-file",
+                        config,
+                        "--log-level",
+                        "warn",
+                        "--approval",
+                        "deny",
+                        "serve",
+                        "--bind",
+                        addr,
+                    ],
+                    env=env,
+                    cwd=work,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                )
             )
-        )
 
-        def close():
-            if proc.poll() is None:
-                proc.terminate()
+            def close():
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+
+            stack.callback(close)
+            for _ in range(300):
+                require(proc.poll() is None, "Runtime exited early")
                 try:
-                    proc.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+                    status = api("admin/status")
+                    break
+                except error.HTTPError:
+                    raise
+                except (error.URLError, TimeoutError):
+                    time.sleep(0.1)
+            else:
+                raise TimeoutError("Runtime readiness")
+            return status, close
 
-        stack.callback(close)
-        for _ in range(300):
-            require(proc.poll() is None, "Runtime exited early")
-            try:
-                status = api("admin/status")
-                break
-            except error.HTTPError:
-                raise
-            except (error.URLError, TimeoutError):
-                time.sleep(0.1)
-        else:
-            raise TimeoutError("Runtime readiness")
+        status, stop_runtime = start_runtime()
+        if script is not None:
+
+            def restart_runtime():
+                nonlocal stop_runtime
+                stop_runtime()
+                _, stop_runtime = start_runtime()
+
+            meter.restart_runtime = restart_runtime
         sid = "eval-" + secrets.token_hex(8)
         api(
             "sessions",

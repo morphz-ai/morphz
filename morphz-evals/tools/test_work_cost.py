@@ -227,6 +227,31 @@ class Accounting(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     compare_branches(report, bad)
 
+        # The single-session control cannot relax any of the long-task
+        # gates or admit other transactions, children or delegated calls.
+        notes = [("note-2", False, "first", "OK"), ("note-5", False, "second", "OK")]
+        single = copy.deepcopy(report)
+        single.update(scenario="single", fixture=digest(notes))
+        for step, task in zip(single["turns"], notes, strict=True):
+            step.update(
+                label=task[0], operations=["create"], children=0, delegations=[]
+            )
+        with patch("work_cost_branches.batches", return_value=notes):
+            self.assertEqual(compare_branches(single, single)["all"]["cost_change"], 0)
+            for change in (
+                {"children": 1},
+                {"operations": ["retire"]},
+                {"delegations": ["blank"]},
+            ):
+                invalid = copy.deepcopy(single)
+                invalid["turns"][0].update(change)
+                with self.assertRaises(ValueError):
+                    compare_branches(single, invalid)
+            with self.assertRaises(ValueError):
+                compare_branches(
+                    dict(single, scenario="shared"), dict(single, scenario="shared")
+                )
+
     def test_pure_chat_and_signature_probes_reject_other_actions(self):
         for suite in (TALK, SIGNATURES):
             chat = suite is TALK
