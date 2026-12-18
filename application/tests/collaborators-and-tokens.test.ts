@@ -2044,6 +2044,49 @@ test("HTTP 接口支持直接发起协作者调用并隔离桌面桥接轮询与
     assert.equal(reported.status, "completed");
     assert.equal(reported.externalSessionId, "agy_conv_42");
     assert.equal(reported.outputText, "桌面端已完成执行。");
+
+    // Antigravity bridge pushes live sessions -> owner reads merged sessions -> collaborator token is denied GET /sessions
+    const syncSessionsRes = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/sessions`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agyCollab.plaintext}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          driver: "agy",
+          sessions: [
+            { id: "agy_conv_42", title: "桌面协作窗口", updatedAt: "2026-12-18T03:00:00.000Z" },
+            { id: "agy_conv_99", title: "云端设计讨论", updatedAt: "2026-12-18T02:00:00.000Z" },
+          ],
+        }),
+      },
+    );
+    assert.equal(syncSessionsRes.status, 200);
+
+    const listSessionsRes = await fetch(
+      `${baseUrl}/api/platform/collaborators/${agyCollab.collaborator.id}/sessions`,
+      {
+        headers: { Authorization: `Bearer ${ownerToken.plaintext}` },
+      },
+    );
+    assert.equal(listSessionsRes.status, 200);
+    const sessionsJson = (await listSessionsRes.json()) as {
+      sessions: Array<{ id: string; title: string; source: string }>;
+    };
+    assert.deepEqual(
+      sessionsJson.sessions.map((s) => `${s.id}:${s.title}:${s.source}`),
+      ["agy_conv_42:桌面协作窗口:bridge", "agy_conv_99:云端设计讨论:bridge"],
+    );
+
+    const forbiddenSessionsRes = await fetch(
+      `${baseUrl}/api/platform/collaborators/${agyCollab.collaborator.id}/sessions`,
+      {
+        headers: { Authorization: `Bearer ${codexCollab.plaintext}` },
+      },
+    );
+    assert.equal(forbiddenSessionsRes.status, 403);
   } finally {
     invoker.dispose();
     await new Promise<void>((resolve) => server.close(() => resolve()));

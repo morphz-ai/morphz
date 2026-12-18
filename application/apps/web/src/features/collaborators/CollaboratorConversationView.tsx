@@ -1,7 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Loader2, Send, UserRound, X } from "lucide-react";
+import {
+  ArrowUp,
+  Bot,
+  ChevronDown,
+  Copy,
+  Folder,
+  Loader2,
+  LoaderCircle,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Shield,
+  UserRound,
+  X,
+} from "lucide-react";
 import type {
   CollaboratorBridgeStatus,
+  CollaboratorExternalSession,
   CollaboratorInvocationPermissionMode,
   CollaboratorInvocationView,
   CollaboratorView,
@@ -14,11 +29,13 @@ import {
   getCollaboratorBridgeStatus,
   invokeCollaborator,
   listCollaboratorInvocations,
+  listCollaboratorSessions,
   listCollaboratorWorkspaceDirs,
   type CollaboratorWorkspaceDirOption,
 } from "../../collaborators/collaborator-client.js";
 import { buildAntigravityBridgeEnablePrompt } from "../../collaborators/collaborator-helpers.js";
 import { copyText } from "../../clipboard-text.js";
+import { ComposerOptions, type ComposerOption } from "../../ComposerOptions.js";
 import { mergePlatformHistories } from "../../data/conversation-history.js";
 import type { PlatformHistory } from "../../platform-client.js";
 import { Conversation, type ExchangePosition } from "../../Conversation.js";
@@ -32,7 +49,6 @@ import {
   Badge,
   Button,
   EmptyState,
-  Select,
   Textarea,
 } from "../../components/ui/index.js";
 
@@ -99,7 +115,15 @@ export function CollaboratorConversationView({
   const [selectedCwd, setSelectedCwd] = useState(
     collaborator.outboundDefaultCwd ?? "",
   );
-  const [sessionMode, setSessionMode] = useState<"resume" | "new">("new");
+  const [externalSessionsState, setExternalSessionsState] = useState<{
+    collaboratorId: string;
+    items: CollaboratorExternalSession[];
+    loading: boolean;
+  }>({ collaboratorId: collaborator.id, items: [], loading: false });
+  const [sessionsRefreshRev, setSessionsRefreshRev] = useState(0);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const sessionTouchedRef = useRef(false);
+  const pendingAutoAttachInvocationRef = useRef<string | null>(null);
   const [permissionMode, setPermissionMode] = useState<
     "inherit" | CollaboratorInvocationPermissionMode
   >("inherit");
@@ -137,6 +161,14 @@ export function CollaboratorConversationView({
         ? prev
         : { collaboratorId: collaborator.id, items: [] },
     );
+    setExternalSessionsState((prev) =>
+      prev.collaboratorId === collaborator.id
+        ? prev
+        : { collaboratorId: collaborator.id, items: [], loading: false },
+    );
+    sessionTouchedRef.current = false;
+    pendingAutoAttachInvocationRef.current = null;
+    setSelectedSessionId(null);
     setBridgeStatus(null);
     setSelectedCwd(collaborator.outboundDefaultCwd ?? "");
     setPermissionMode("inherit");
@@ -178,6 +210,48 @@ export function CollaboratorConversationView({
     manualRefreshRev,
   ]);
 
+  useEffect(() => {
+    if (!active || !client.online || !canDirectInvoke) return;
+    const controller = new AbortController();
+    const targetId = collaborator.id;
+    setExternalSessionsState((prev) => ({
+      collaboratorId: targetId,
+      items: prev.collaboratorId === targetId ? prev.items : [],
+      loading: true,
+    }));
+    void listCollaboratorSessions(
+      targetId,
+      { cwd: selectedCwd || undefined, limit: 30 },
+      controller.signal,
+    )
+      .then((items) => {
+        if (controller.signal.aborted) return;
+        setExternalSessionsState({
+          collaboratorId: targetId,
+          items,
+          loading: false,
+        });
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setExternalSessionsState((prev) => ({
+          collaboratorId: targetId,
+          items: prev.collaboratorId === targetId ? prev.items : [],
+          loading: false,
+        }));
+      });
+    return () => controller.abort();
+  }, [
+    active,
+    client.online,
+    canDirectInvoke,
+    collaborator.id,
+    selectedCwd,
+    invalidationRev,
+    manualRefreshRev,
+    sessionsRefreshRev,
+  ]);
+
   const directoryOptions = useMemo(() => {
     const options: CollaboratorWorkspaceDirOption[] = [];
     const seen = new Set<string>();
@@ -185,7 +259,7 @@ export function CollaboratorConversationView({
       seen.add(collaborator.outboundDefaultCwd);
       options.push({
         path: collaborator.outboundDefaultCwd,
-        label: `默认 · ${collaborator.outboundDefaultCwd.split(/[\\/]+/).filter(Boolean).at(-1) ?? collaborator.outboundDefaultCwd}`,
+        label: collaborator.outboundDefaultCwd.split(/[\\/]+/).filter(Boolean).at(-1) ?? collaborator.outboundDefaultCwd,
       });
     }
     for (const dir of workspaceDirs) {
@@ -212,23 +286,54 @@ export function CollaboratorConversationView({
     );
   }, [invocationsState, collaborator.id]);
 
-  const latestExternalSessionId = useMemo(() => {
+  const externalSessions = useMemo(() => {
+    const base =
+      externalSessionsState.collaboratorId === collaborator.id
+        ? externalSessionsState.items
+        : [];
+    const seen = new Set(base.map((s) => s.id));
+    const extras: CollaboratorExternalSession[] = [];
     for (let i = currentInvocations.length - 1; i >= 0; i -= 1) {
-      const sid = currentInvocations[i]?.externalSessionId;
-      if (sid) return sid;
+      const inv = currentInvocations[i];
+      const sid = inv?.externalSessionId;
+      if (!sid || seen.has(sid)) continue;
+      seen.add(sid);
+      const firstLine = inv.prompt
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean);
+      extras.push({
+        id: sid,
+        title: (firstLine || sid.slice(0, 8)).slice(0, 120),
+        cwd: inv.cwd,
+        updatedAt: inv.updatedAt || inv.createdAt,
+        source: "invocation",
+      });
     }
-    return null;
-  }, [currentInvocations]);
+    return [...base, ...extras];
+  }, [externalSessionsState, collaborator.id, currentInvocations]);
 
   useEffect(() => {
-    setSessionMode(latestExternalSessionId ? "resume" : "new");
-  }, [collaborator.id, latestExternalSessionId]);
+    const pendingInvId = pendingAutoAttachInvocationRef.current;
+    if (pendingInvId) {
+      const pending = currentInvocations.find((item) => item.id === pendingInvId);
+      if (pending?.externalSessionId) {
+        pendingAutoAttachInvocationRef.current = null;
+        sessionTouchedRef.current = true;
+        setSelectedSessionId(pending.externalSessionId);
+        return;
+      }
+    }
+    if (!sessionTouchedRef.current && externalSessions.length > 0) {
+      setSelectedSessionId(externalSessions[0]!.id);
+    }
+  }, [currentInvocations, externalSessions]);
 
   const permissionOptions = useMemo(() => {
     const items: Array<{
       value: "inherit" | CollaboratorInvocationPermissionMode;
       label: string;
-    }> = [{ value: "inherit", label: "按伙伴默认" }];
+    }> = [{ value: "inherit", label: "默认权限" }];
     if (collaborator.outboundPermissionPolicy === "readonly") {
       items.push({ value: "readonly", label: "只读分析" });
     } else if (collaborator.outboundPermissionPolicy === "workspace-write") {
@@ -523,11 +628,52 @@ export function CollaboratorConversationView({
     return parts.at(-1) ?? cwd;
   };
 
+  const formatSessionTime = (iso: string | null) => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+    if (diffSec < 60) return "刚刚";
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+    return d.toLocaleDateString("zh-CN", {
+      month: "2-digit",
+      day: "2-digit",
+    });
+  };
+
+  const selectedSession = useMemo(
+    () => externalSessions.find((s) => s.id === selectedSessionId) ?? null,
+    [externalSessions, selectedSessionId],
+  );
+  const selectedSessionLabel = selectedSession ? selectedSession.title : "新建会话";
+  const currentDirectoryLabel = useMemo(() => {
+    const hit = directoryOptions.find((d) => d.path === selectedCwd);
+    if (hit) return formatCwdLeaf(hit.path);
+    return selectedCwd ? formatCwdLeaf(selectedCwd) : "工作目录";
+  }, [directoryOptions, selectedCwd]);
+  const currentPermissionLabel =
+    permissionOptions.find((opt) => opt.value === permissionMode)?.label ??
+    "默认权限";
+  const connectionModeLabel = bridgeStatus
+    ? bridgeStatus.mode === "ui-bridge"
+      ? "桌面端已桥接"
+      : bridgeStatus.mode === "cli-only"
+        ? "命令行模式"
+        : collaborator.outboundDriver === "agy"
+          ? "桌面端未就绪"
+          : "未检测到命令行"
+    : "正在检查连接";
+
+  const handleSessionMenuOpenChange = useCallback((isOpen: boolean) => {
+    if (isOpen) setSessionsRefreshRev((n) => n + 1);
+  }, []);
+
   const handleSendDirectPrompt = useCallback(async () => {
     const trimmed = promptDraft.trim();
     if (!trimmed || submitting || !client.online || !canDirectInvoke) return;
     if (!selectedCwd) {
-      setSubmitError("请先在项目或伙伴设置中授权工作目录。");
+      setSubmitError("请先在左下角选择工作目录。");
       return;
     }
     setSubmitting(true);
@@ -538,10 +684,11 @@ export function CollaboratorConversationView({
         prompt: trimmed,
         workingDirectory: selectedCwd,
         permissionMode,
-        ...(sessionMode === "resume" && latestExternalSessionId
-          ? { resumeSessionId: latestExternalSessionId }
-          : {}),
+        ...(selectedSessionId ? { resumeSessionId: selectedSessionId } : {}),
       });
+      if (!selectedSessionId) {
+        pendingAutoAttachInvocationRef.current = created.id;
+      }
       setPromptDraft("");
       setInvocationsState((prev) => ({
         collaboratorId: collaborator.id,
@@ -552,7 +699,7 @@ export function CollaboratorConversationView({
       }));
     } catch (err) {
       const message =
-        err instanceof Error && err.message ? err.message : "发送调用失败。";
+        err instanceof Error && err.message ? err.message : "发送消息失败。";
       setSubmitError(message);
     } finally {
       setSubmitting(false);
@@ -561,12 +708,117 @@ export function CollaboratorConversationView({
     canDirectInvoke,
     client.online,
     collaborator.id,
-    latestExternalSessionId,
     permissionMode,
     promptDraft,
     selectedCwd,
-    sessionMode,
+    selectedSessionId,
     submitting,
+  ]);
+
+  const sessionMenuOptions = useMemo<ComposerOption[]>(() => {
+    const items: ComposerOption[] = [
+      {
+        id: "__new__",
+        label: "新建会话",
+        text: "新建会话",
+        detail: "开启一段新的独立上下文",
+        icon: <Plus size={14} aria-hidden="true" />,
+        pressed: selectedSessionId === null,
+        onSelect: () => {
+          sessionTouchedRef.current = true;
+          setSelectedSessionId(null);
+        },
+      },
+    ];
+    for (const session of externalSessions) {
+      const detailParts = [
+        session.cwd ? formatCwdLeaf(session.cwd) : null,
+        formatSessionTime(session.updatedAt),
+      ].filter(Boolean);
+      items.push({
+        id: session.id,
+        label: session.title,
+        text: session.title,
+        detail: detailParts.join(" · ") || session.id.slice(0, 8),
+        title: [session.title, session.cwd, session.id].filter(Boolean).join("\n"),
+        icon: <MessageSquare size={14} aria-hidden="true" />,
+        pressed: selectedSessionId === session.id,
+        onSelect: () => {
+          sessionTouchedRef.current = true;
+          setSelectedSessionId(session.id);
+        },
+      });
+    }
+    return items;
+  }, [externalSessions, selectedSessionId]);
+
+  const directoryMenuOptions = useMemo<ComposerOption[]>(() => {
+    if (directoryOptions.length === 0) {
+      return [
+        {
+          id: "__empty_dir__",
+          label: "暂无已授权工作目录",
+          text: "暂无已授权工作目录",
+          detail: "请先在项目或伙伴设置中授权目录",
+          icon: <Folder size={14} aria-hidden="true" />,
+          disabled: true,
+          onSelect: () => {},
+        },
+      ];
+    }
+    return directoryOptions.map((dir) => ({
+      id: dir.path,
+      label: dir.label,
+      text: dir.label,
+      detail: dir.path,
+      title: dir.path,
+      icon: <Folder size={14} aria-hidden="true" />,
+      pressed: selectedCwd === dir.path,
+      onSelect: () => setSelectedCwd(dir.path),
+    }));
+  }, [directoryOptions, selectedCwd]);
+
+  const permissionMenuOptions = useMemo<ComposerOption[]>(() => {
+    const items: ComposerOption[] = permissionOptions.map((opt) => ({
+      id: opt.value,
+      label: opt.label,
+      text: opt.label,
+      icon: <Shield size={14} aria-hidden="true" />,
+      pressed: permissionMode === opt.value,
+      onSelect: () => setPermissionMode(opt.value),
+    }));
+    if (
+      collaborator.outboundDriver === "agy" &&
+      bridgeStatus &&
+      bridgeStatus.mode !== "ui-bridge"
+    ) {
+      items.push({
+        id: "__copy_bridge_prompt__",
+        label: "复制反重力启用提示词",
+        text: "复制反重力启用提示词",
+        detail: "粘贴给 Antigravity 即可启用桌面端桥接",
+        action: true,
+        icon: <Copy size={14} aria-hidden="true" />,
+        onSelect: () => {
+          void copyText(buildAntigravityBridgeEnablePrompt())
+            .then(() => {
+              onNotice?.(
+                "已复制启用提示词，直接粘贴给 Antigravity 即可自动完成配置",
+              );
+            })
+            .catch(() => {
+              onNotice?.("复制失败，请前往伙伴设置页重试");
+            });
+        },
+      });
+    }
+    return items;
+  }, [
+    bridgeStatus,
+    collaborator.outboundDriver,
+    onNotice,
+    permissionMode,
+    permissionOptions,
   ]);
 
   const outboundMessages =
@@ -721,158 +973,187 @@ export function CollaboratorConversationView({
       )}
 
       {canDirectInvoke ? (
-        <form
-          className="collab-direct-composer"
-          aria-label="直接向伙伴发消息"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleSendDirectPrompt();
-          }}
-        >
-          <div className="collab-direct-composer-bar">
-            <Select
-              aria-label="工作目录"
-              className="collab-direct-composer-select"
-              value={selectedCwd}
-              disabled={submitting || directoryOptions.length === 0}
-              onChange={(e) => setSelectedCwd(e.target.value)}
-            >
-              {directoryOptions.length === 0 ? (
-                <option value="">暂无已授权工作目录</option>
-              ) : (
-                directoryOptions.map((dir) => (
-                  <option key={dir.path} value={dir.path} title={dir.path}>
-                    {dir.label}
-                  </option>
-                ))
-              )}
-            </Select>
+        <div className="collab-direct-composer-dock">
+          <form
+            className="composer collab-direct-composer"
+            aria-label={`向 ${collaborator.name} 发消息`}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSendDirectPrompt();
+            }}
+          >
+            <div className="collab-direct-writing">
+              <Textarea
+                unstyled
+                aria-label={`输入发送给 ${collaborator.name} 的消息`}
+                rows={2}
+                placeholder={`向 ${collaborator.name} 发消息…`}
+                value={promptDraft}
+                disabled={!client.online || submitting}
+                onCompositionStart={() => {
+                  isComposingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  isComposingRef.current = false;
+                }}
+                onChange={(e) => {
+                  setPromptDraft(e.target.value);
+                  if (submitError) setSubmitError("");
+                }}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !e.shiftKey &&
+                    !isComposingRef.current &&
+                    !e.nativeEvent.isComposing
+                  ) {
+                    e.preventDefault();
+                    void handleSendDirectPrompt();
+                  }
+                }}
+              />
+            </div>
 
-            <Select
-              aria-label="会话模式"
-              className="collab-direct-composer-select"
-              value={sessionMode}
-              disabled={submitting}
-              onChange={(e) =>
-                setSessionMode(e.target.value === "resume" ? "resume" : "new")
-              }
-            >
-              {latestExternalSessionId && (
-                <option value="resume">
-                  继续上次会话 ({latestExternalSessionId.slice(0, 8)})
-                </option>
-              )}
-              <option value="new">新建会话</option>
-            </Select>
-
-            <Select
-              aria-label="执行权限"
-              className="collab-direct-composer-select"
-              value={permissionMode}
-              disabled={submitting}
-              onChange={(e) =>
-                setPermissionMode(
-                  e.target.value as
-                    | "inherit"
-                    | CollaboratorInvocationPermissionMode,
-                )
-              }
-            >
-              {permissionOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </Select>
-
-            {bridgeStatus && (
-              <Badge
-                variant={bridgeStatus.mode === "ui-bridge" ? "accent" : "outline"}
-              >
-                {bridgeStatus.mode === "ui-bridge"
-                  ? "桌面端已桥接"
-                  : bridgeStatus.mode === "cli-only"
-                    ? "命令行模式"
-                    : collaborator.outboundDriver === "agy"
-                      ? "未就绪"
-                      : "未找到命令"}
-              </Badge>
+            {submitError && (
+              <p className="collab-direct-composer-error" role="alert">
+                {submitError}
+              </p>
             )}
-            {collaborator.outboundDriver === "agy" &&
-              bridgeStatus &&
-              bridgeStatus.mode !== "ui-bridge" && (
+
+            <div className="composer-actions composer-action-bar">
+              <div className="composer-action-leading">
+                <ComposerOptions
+                  align="start"
+                  singleChoice
+                  label={`目标会话 · ${selectedSessionLabel}`}
+                  menuLabel="选择目标会话"
+                  triggerClassName="composer-scope-trigger collab-direct-trigger"
+                  menuClassName="composer-target-menu collab-direct-menu"
+                  triggerDisabled={submitting}
+                  onOpenChange={handleSessionMenuOpenChange}
+                  triggerIcon={
+                    <>
+                      <MessageSquare aria-hidden="true" />
+                      <span className="collab-direct-trigger-text">
+                        {selectedSessionLabel}
+                      </span>
+                      <ChevronDown
+                        className="collab-direct-trigger-chevron"
+                        aria-hidden="true"
+                      />
+                    </>
+                  }
+                  header={
+                    <div className="collab-direct-menu-head">
+                      <span>目标会话</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="刷新会话列表"
+                        title="刷新会话列表"
+                        disabled={externalSessionsState.loading}
+                        onClick={() => setSessionsRefreshRev((n) => n + 1)}
+                      >
+                        <RefreshCw
+                          size={12}
+                          className={
+                            externalSessionsState.loading ? "spin" : undefined
+                          }
+                          aria-hidden="true"
+                        />
+                      </Button>
+                    </div>
+                  }
+                  options={sessionMenuOptions}
+                />
+
+                <ComposerOptions
+                  align="start"
+                  singleChoice
+                  label={`工作目录 · ${currentDirectoryLabel}`}
+                  menuLabel="选择工作目录"
+                  triggerClassName="composer-scope-trigger collab-direct-trigger"
+                  menuClassName="composer-target-menu collab-direct-menu"
+                  triggerDisabled={submitting}
+                  triggerIcon={
+                    <>
+                      <Folder aria-hidden="true" />
+                      <span className="collab-direct-trigger-text">
+                        {currentDirectoryLabel}
+                      </span>
+                      <ChevronDown
+                        className="collab-direct-trigger-chevron"
+                        aria-hidden="true"
+                      />
+                    </>
+                  }
+                  options={directoryMenuOptions}
+                />
+
+                <ComposerOptions
+                  align="start"
+                  singleChoice
+                  label={`执行权限 · ${currentPermissionLabel} · ${connectionModeLabel}`}
+                  menuLabel="执行权限与连接状态"
+                  triggerClassName="composer-scope-trigger collab-direct-trigger"
+                  menuClassName="composer-target-menu collab-direct-menu"
+                  triggerDisabled={submitting}
+                  triggerIcon={
+                    <>
+                      <Shield aria-hidden="true" />
+                      <span className="collab-direct-trigger-text">
+                        {currentPermissionLabel}
+                      </span>
+                      {bridgeStatus && (
+                        <span
+                          className="collab-connection-dot"
+                          data-mode={bridgeStatus.mode}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <ChevronDown
+                        className="collab-direct-trigger-chevron"
+                        aria-hidden="true"
+                      />
+                    </>
+                  }
+                  header={
+                    <div className="collab-direct-menu-head">
+                      <span>执行与连接</span>
+                      <span className="collab-direct-menu-status">
+                        {connectionModeLabel}
+                      </span>
+                    </div>
+                  }
+                  options={permissionMenuOptions}
+                />
+              </div>
+
+              <div className="composer-action-trailing">
                 <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => {
-                    void copyText(buildAntigravityBridgeEnablePrompt())
-                      .then(() => {
-                        onNotice?.(
-                          "已复制启用提示词，直接粘贴给 Antigravity 即可自动完成配置",
-                        );
-                      })
-                      .catch(() => {
-                        onNotice?.("复制失败，请前往伙伴设置页重试");
-                      });
-                  }}
+                  unstyled
+                  type="submit"
+                  className="send"
+                  aria-label={submitting ? "正在发送" : "发送消息"}
+                  title={!selectedCwd ? "请先选择工作目录" : "发送"}
+                  disabled={
+                    !client.online ||
+                    submitting ||
+                    !promptDraft.trim() ||
+                    !selectedCwd
+                  }
                 >
-                  复制启用提示词
+                  {submitting ? (
+                    <LoaderCircle className="spin" aria-hidden="true" />
+                  ) : (
+                    <ArrowUp aria-hidden="true" />
+                  )}
                 </Button>
-              )}
-          </div>
-
-          <div className="collab-direct-composer-input-row">
-            <Textarea
-              aria-label="直接发送给伙伴的消息"
-              rows={2}
-              placeholder={`向 ${collaborator.name} 发消息…`}
-              value={promptDraft}
-              disabled={!client.online || submitting}
-              onCompositionStart={() => {
-                isComposingRef.current = true;
-              }}
-              onCompositionEnd={() => {
-                isComposingRef.current = false;
-              }}
-              onChange={(e) => {
-                setPromptDraft(e.target.value);
-                if (submitError) setSubmitError("");
-              }}
-              onKeyDown={(e) => {
-                if (
-                  e.key === "Enter" &&
-                  !e.shiftKey &&
-                  !isComposingRef.current &&
-                  !e.nativeEvent.isComposing
-                ) {
-                  e.preventDefault();
-                  void handleSendDirectPrompt();
-                }
-              }}
-            />
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              disabled={
-                !client.online ||
-                submitting ||
-                !promptDraft.trim() ||
-                !selectedCwd
-              }
-            >
-              <Send size={13} aria-hidden="true" />
-              {submitting ? "发送中…" : "发送"}
-            </Button>
-          </div>
-
-          {submitError && (
-            <p className="collab-direct-composer-error" role="alert">
-              {submitError}
-            </p>
-          )}
-        </form>
+              </div>
+            </div>
+          </form>
+        </div>
       ) : collaborator.status === "active" ? (
         <div className="collab-direct-composer-hint">
           <span>

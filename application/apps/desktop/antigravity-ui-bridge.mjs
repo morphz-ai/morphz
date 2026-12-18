@@ -1,36 +1,75 @@
 import { execFile as execFileCb } from "node:child_process";
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, isAbsolute, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_POLL_TIMEOUT_MS = 15 * 60 * 1000;
 const DEFAULT_GET_CONVERSATION_INTERVAL_MS = 1000;
 const MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
+const SESSION_SYNC_INTERVAL_MS = 60_000;
 
 function trimOrNull(value) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-function defaultMorphzDataDirs(home = homedir(), platform = process.platform, env = process.env) {
+function isProcessAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+export function defaultMorphzDataDirs(
+  home = homedir(),
+  platform = process.platform,
+  env = process.env,
+) {
+  const dirs = [];
+  const checkAbs = platform === "win32" ? win32.isAbsolute : isAbsolute;
+  const pathJoin = platform === "win32" ? win32.join : join;
+  const envSelected = trimOrNull(env.MORPHZ_APP_DATA_DIR) || trimOrNull(env.MORPHZWORK_DATA_DIR);
+  if (envSelected && checkAbs(envSelected)) {
+    dirs.push(envSelected, pathJoin(envSelected, "center"));
+  }
   if (platform === "darwin") {
-    return [
-      join(home, "Library", "Application Support", "Morphz", "application"),
-      join(home, "Library", "Application Support", "MorphzWork"),
-    ];
+    const appSupport = join(home, "Library", "Application Support");
+    dirs.push(
+      join(appSupport, "Morphz", "center"),
+      join(appSupport, "Morphz", "application"),
+      join(appSupport, "MorphzWork-development", "center"),
+      join(appSupport, "Morphz-development", "center"),
+      join(appSupport, "MorphzWork", "center"),
+      join(appSupport, "MorphzWork"),
+    );
+  } else if (platform === "win32") {
+    const roots = [
+      trimOrNull(env.LOCALAPPDATA),
+      trimOrNull(env.APPDATA) || pathJoin(home, "AppData", "Roaming"),
+    ].filter(Boolean);
+    for (const root of new Set(roots)) {
+      dirs.push(
+        pathJoin(root, "Morphz", "center"),
+        pathJoin(root, "Morphz", "application"),
+        pathJoin(root, "MorphzWork-development", "center"),
+        pathJoin(root, "MorphzWork", "center"),
+        pathJoin(root, "MorphzWork"),
+      );
+    }
+  } else {
+    const xdg = trimOrNull(env.XDG_DATA_HOME) || join(home, ".local", "share");
+    dirs.push(
+      join(xdg, "morphz", "center"),
+      join(xdg, "morphz", "application"),
+      join(xdg, "morphzwork-development", "center"),
+      join(xdg, "morphz-work", "center"),
+      join(xdg, "morphzwork"),
+      join(xdg, "morphz-work"),
+    );
   }
-  if (platform === "win32") {
-    const appData = env.APPDATA || join(home, "AppData", "Roaming");
-    return [
-      join(appData, "Morphz", "application"),
-      join(appData, "MorphzWork"),
-    ];
-  }
-  const xdg = env.XDG_DATA_HOME || join(home, ".local", "share");
-  return [
-    join(xdg, "morphz", "application"),
-    join(xdg, "morphz-work"),
-  ];
+  return [...new Set(dirs)];
 }
 
 export function discoverMorphzUrl(env = process.env, options = {}) {
@@ -41,23 +80,56 @@ export function discoverMorphzUrl(env = process.env, options = {}) {
   const dirs =
     options.dataDirs ||
     defaultMorphzDataDirs(options.homeDir || homedir(), options.platform || process.platform, env);
-  for (const dir of dirs) {
+  const checkPid = options.checkPid !== false;
+  const pidAlive = options.isProcessAlive || isProcessAlive;
+  const candidates = [];
+
+  for (let index = 0; index < dirs.length; index += 1) {
+    const dir = dirs[index];
     const file = join(dir, "local-api.json");
     if (!existsSync(file)) continue;
     try {
       const parsed = JSON.parse(readFileSync(file, "utf8"));
-      const explicitUrl = trimOrNull(parsed?.url);
-      if (explicitUrl) return explicitUrl.replace(/\/+$/, "");
-      const port = Number(parsed?.port);
-      if (Number.isInteger(port) && port > 0 && port <= 65535) {
-        const host = trimOrNull(parsed?.host) || "127.0.0.1";
-        return `http://${host}:${port}`;
+      let candidateUrl = trimOrNull(parsed?.url);
+      if (!candidateUrl) {
+        const port = Number(parsed?.port);
+        if (Number.isInteger(port) && port > 0 && port <= 65535) {
+          const host = trimOrNull(parsed?.host) || "127.0.0.1";
+          candidateUrl = `http://${host}:${port}`;
+        }
       }
+      if (!candidateUrl) continue;
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(candidateUrl);
+      } catch {
+        continue;
+      }
+      if (
+        parsedUrl.protocol !== "http:" ||
+        (parsedUrl.hostname !== "127.0.0.1" && parsedUrl.hostname !== "localhost")
+      ) {
+        continue;
+      }
+      if (checkPid && Number.isInteger(parsed?.pid) && parsed.pid > 0) {
+        if (!pidAlive(parsed.pid)) continue;
+      }
+      const startedAtMs =
+        typeof parsed?.startedAt === "string" && parsed.startedAt
+          ? Date.parse(parsed.startedAt) || 0
+          : 0;
+      candidates.push({
+        url: candidateUrl.replace(/\/+$/, ""),
+        startedAtMs,
+        index,
+      });
     } catch {
       // Ignore malformed/partial local-api.json files and keep probing.
     }
   }
-  return null;
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.startedAtMs - a.startedAtMs || a.index - b.index);
+  return candidates[0].url;
 }
 
 function findAgentApi(env = process.env, homeDir = homedir()) {
@@ -444,6 +516,85 @@ export async function dispatchToAntigravityUi(
   };
 }
 
+export async function listAntigravityConversations(env = process.env, deps = {}) {
+  const lsAddress = trimOrNull(deps.lsAddress ?? env.ANTIGRAVITY_LS_ADDRESS);
+  const csrfToken = trimOrNull(deps.csrfToken ?? env.ANTIGRAVITY_CSRF_TOKEN);
+  if (!lsAddress || !csrfToken) return null;
+  const fetchImpl = deps.fetchImpl || globalThis.fetch;
+  const payload = await callConversationService(
+    fetchImpl,
+    lsAddress,
+    csrfToken,
+    "ListConversations",
+    { pageSize: 30, includeArchived: false },
+  );
+  const rawList = Array.isArray(payload?.conversations)
+    ? payload.conversations
+    : Array.isArray(payload?.items)
+      ? payload.items
+      : [];
+  const sessions = [];
+  for (const conv of rawList) {
+    const id = trimOrNull(conv?.id ?? conv?.conversationId);
+    if (!id) continue;
+    const rawTitle =
+      trimOrNull(conv?.annotations?.title) ||
+      trimOrNull(conv?.state?.summary) ||
+      trimOrNull(conv?.title) ||
+      "未命名会话";
+    const projectId =
+      trimOrNull(conv?.metadata?.projectId) || trimOrNull(conv?.projectId);
+    const updatedAt =
+      trimOrNull(conv?.state?.updateTime) ||
+      trimOrNull(conv?.updatedAt) ||
+      trimOrNull(conv?.updateTime);
+    sessions.push({
+      id,
+      title: rawTitle.slice(0, 120),
+      projectId,
+      updatedAt,
+    });
+  }
+  sessions.sort((a, b) => {
+    const ta = a.updatedAt ? Date.parse(a.updatedAt) || 0 : 0;
+    const tb = b.updatedAt ? Date.parse(b.updatedAt) || 0 : 0;
+    return tb - ta;
+  });
+  return sessions.slice(0, 30);
+}
+
+export async function syncAntigravitySessions({
+  fetchImpl = globalThis.fetch,
+  morphzUrl,
+  token,
+  env = process.env,
+  lsAddress,
+  csrfToken,
+} = {}) {
+  if (!morphzUrl || !token) return false;
+  const sessions = await listAntigravityConversations(env, {
+    fetchImpl,
+    lsAddress,
+    csrfToken,
+  }).catch(() => null);
+  if (!sessions) return false;
+  const res = await fetchImpl(
+    `${morphzUrl}/api/platform/collaborators/bridge/sessions`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        driver: "agy",
+        sessions,
+      }),
+    },
+  );
+  return res.ok;
+}
+
 async function reportInvocation(fetchImpl, baseUrl, token, invocationId, patch) {
   const res = await fetchImpl(
     `${baseUrl}/api/platform/collaborators/bridge/invocations/${encodeURIComponent(invocationId)}/report`,
@@ -467,17 +618,21 @@ export async function runBridgeLoop(options = {}) {
   const env = options.env || process.env;
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const token = trimOrNull(options.token || env.MORPHZ_TOKEN);
-  const morphzUrl = (
-    options.morphzUrl ||
-    discoverMorphzUrl(env, {
-      dataDirs: options.dataDirs,
-      homeDir: options.homeDir,
-      platform: options.platform,
-    })
-  )?.replace(/\/+$/, "");
+  if (!token) {
+    throw new Error("缺少 MORPHZ_TOKEN。");
+  }
 
-  if (!token || !morphzUrl) {
-    throw new Error("缺少 MORPHZ_TOKEN 或无法定位本地 Morphz 服务地址。");
+  const fixedMorphzUrl = trimOrNull(options.morphzUrl)?.replace(/\/+$/, "") || null;
+  const discoverOpts = {
+    dataDirs: options.dataDirs,
+    homeDir: options.homeDir,
+    platform: options.platform,
+    checkPid: options.checkPid,
+    isProcessAlive: options.isProcessAlive,
+  };
+  let morphzUrl = fixedMorphzUrl || discoverMorphzUrl(env, discoverOpts);
+  if (!morphzUrl && options.failFastOnMissingUrl === true) {
+    throw new Error("无法定位本地 Morphz 服务地址。");
   }
 
   const waitSeconds = options.waitSeconds ?? 25;
@@ -487,12 +642,46 @@ export async function runBridgeLoop(options = {}) {
   const activeTasks = new Set();
   let errorStreak = 0;
   let polls = 0;
+  let hasSyncedOnce = false;
+  let lastSyncAt = 0;
+
+  const maybeSyncSessions = async (activeUrl, force = false) => {
+    const now = Date.now();
+    if (!force && hasSyncedOnce && now - lastSyncAt < SESSION_SYNC_INTERVAL_MS) {
+      return;
+    }
+    try {
+      const synced = await syncAntigravitySessions({
+        fetchImpl,
+        morphzUrl: activeUrl,
+        token,
+        env,
+      });
+      if (synced) {
+        hasSyncedOnce = true;
+        lastSyncAt = Date.now();
+      }
+    } catch {
+      // Best-effort session discovery sync; never block invocation polling.
+    }
+  };
 
   while (polls < maxPolls && !signal?.aborted) {
     polls += 1;
     try {
+      if (!fixedMorphzUrl && (!morphzUrl || errorStreak > 0)) {
+        morphzUrl = discoverMorphzUrl(env, discoverOpts);
+      }
+      if (!morphzUrl) {
+        throw new Error("无法定位本地 Morphz 服务地址。");
+      }
+      const activeUrl = morphzUrl;
+      if (!hasSyncedOnce || Date.now() - lastSyncAt >= SESSION_SYNC_INTERVAL_MS) {
+        await maybeSyncSessions(activeUrl, !hasSyncedOnce);
+      }
+
       const pollRes = await fetchImpl(
-        `${morphzUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=${waitSeconds}`,
+        `${activeUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=${waitSeconds}`,
         {
           method: "GET",
           headers: {
@@ -514,29 +703,30 @@ export async function runBridgeLoop(options = {}) {
         let task;
         task = (async () => {
           try {
-            await reportInvocation(fetchImpl, morphzUrl, token, item.id, {
+            await reportInvocation(fetchImpl, activeUrl, token, item.id, {
               progressText: "已接入 Antigravity 桌面端，准备执行",
             }).catch(() => {});
             const result = await dispatchToAntigravityUi(item, env, {
               ...options.dispatchDeps,
               signal,
               onProgress: async (progress) => {
-                await reportInvocation(fetchImpl, morphzUrl, token, item.id, {
+                await reportInvocation(fetchImpl, activeUrl, token, item.id, {
                   externalSessionId: progress.externalSessionId ?? null,
                   progressText: progress.progressText ?? null,
                 }).catch(() => {});
               },
             });
-            await reportInvocation(fetchImpl, morphzUrl, token, item.id, {
+            await reportInvocation(fetchImpl, activeUrl, token, item.id, {
               status: "completed",
               externalSessionId: result.externalSessionId ?? null,
               outputText: result.outputText ?? null,
               progressText: "已完成",
               exitCode: 0,
             });
+            await maybeSyncSessions(activeUrl, true);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            await reportInvocation(fetchImpl, morphzUrl, token, item.id, {
+            await reportInvocation(fetchImpl, activeUrl, token, item.id, {
               status: "failed",
               errorMessage: msg,
               progressText: "执行失败",
@@ -552,6 +742,9 @@ export async function runBridgeLoop(options = {}) {
     } catch (err) {
       if (signal?.aborted) break;
       errorStreak += 1;
+      if (!fixedMorphzUrl) {
+        morphzUrl = null;
+      }
       const backoffMs =
         options.retryBackoffMs ?? Math.min(15_000, 1000 * Math.pow(2, errorStreak - 1));
       await sleep(backoffMs, signal);

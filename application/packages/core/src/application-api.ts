@@ -142,6 +142,7 @@ export const applicationMethods = [
   "collaborators.invocations.list",
   "collaborators.invocations.cancel",
   "collaborators.invoke",
+  "collaborators.sessions.list",
   "collaborators.bridge.status",
   "api-tokens.list",
   "api-tokens.create",

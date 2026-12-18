@@ -825,6 +825,17 @@ export class HttpApplicationClient {
         });
         break;
       }
+      case "collaborators.sessions.list": {
+        const p = fields(params ?? {});
+        const qs = query({
+          cwd: p.cwd,
+          limit: p.limit,
+        });
+        path =
+          `/api/platform/collaborators/${taskPathId(p.collaboratorId)}/sessions` +
+          (qs ? `?${qs}` : "");
+        break;
+      }
       case "collaborators.bridge.status": {
         const p = fields(params ?? {});
         path = `/api/platform/collaborators/${taskPathId(p.collaboratorId)}/bridge-status`;

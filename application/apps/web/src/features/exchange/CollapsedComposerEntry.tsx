@@ -7,8 +7,10 @@ import {
   Unplug,
 } from "lucide-react";
 import type { CollapsedComposerState } from "./collapsed-composer-state.js";
+import { BrandMark } from "../../BrandMark.js";
 import { Badge, Button } from "../../components/ui/index.js";
 import { ThinkingButterfly } from "../../ThinkingButterfly.js";
+import { useDraggableOrb } from "./use-draggable-orb.js";
 
 export function CollapsedComposerEntry({
   buttonRef,
@@ -17,6 +19,7 @@ export function CollapsedComposerEntry({
   onOpen,
   allowMotion,
   unseenReply = false,
+  orbMode = false,
 }: {
   buttonRef?: Ref<HTMLButtonElement>;
   agentName: string;
@@ -25,6 +28,7 @@ export function CollapsedComposerEntry({
   onOpen: () => void;
   allowMotion: boolean;
   unseenReply?: boolean;
+  orbMode?: boolean;
 }) {
   const active = state.kind !== "idle";
   const Icon =
@@ -39,6 +43,62 @@ export function CollapsedComposerEntry({
             : MessageCircle;
   const status =
     state.label + (state.count > 1 ? ` · ${state.count} 项工作` : "");
+  const orb = useDraggableOrb(orbMode);
+
+  if (orbMode) {
+    const ariaLabel = `向 ${agentName} 输入${active ? ` · ${status}` : ""}${unseenReply && state.kind !== "unread" ? " · 有新回复" : ""}`;
+    const title = active
+      ? `${status}${state.detail ? `\n${state.detail}` : ""}\n点击展开 · 拖动调整位置`
+      : `向 ${agentName} 输入 · 拖动调整位置`;
+    return (
+      <Button
+        unstyled
+        ref={(element) => {
+          orb.setOrbElement(element);
+          if (typeof buttonRef === "function") {
+            buttonRef(element);
+          } else if (buttonRef && "current" in buttonRef) {
+            (buttonRef as { current: HTMLButtonElement | null }).current = element;
+          }
+        }}
+        className="composer-reopen composer-reopen-orb"
+        aria-controls="global-composer"
+        aria-expanded={false}
+        aria-label={ariaLabel}
+        title={title}
+        data-state={state.kind}
+        data-animated={(allowMotion && state.animated) || undefined}
+        data-dragging={orb.dragging ? "true" : undefined}
+        style={orb.style}
+        onPointerDown={orb.onPointerDown}
+        onPointerMove={orb.onPointerMove}
+        onPointerUp={orb.onPointerUp}
+        onPointerCancel={orb.onPointerCancel}
+        onClick={() => {
+          if (orb.consumeSuppressedClick()) return;
+          onOpen();
+        }}
+      >
+        <span className="composer-entry-symbol" aria-hidden="true">
+          {state.animated ? (
+            <ThinkingButterfly
+              className="composer-entry-pulse"
+              size="sm"
+              animated={allowMotion && state.animated}
+            />
+          ) : active ? (
+            <Icon />
+          ) : (
+            <BrandMark />
+          )}
+        </span>
+        {(unseenReply || state.kind === "unread") && (
+          <span className="composer-reopen-orb-dot" aria-hidden="true" />
+        )}
+      </Button>
+    );
+  }
+
   return (
     <Button
       unstyled

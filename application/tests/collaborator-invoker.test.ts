@@ -4,12 +4,14 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { ChildProcess } from "node:child_process";
 import { PlatformStore, type CollaboratorRow } from "../packages/platform/src/store.js";
 import { localAccess, morphzAgentAccess } from "../packages/core/src/model.js";
 import {
   CollaboratorInvoker,
+  listCodexLocalSessions,
   type SpawnProcessFn,
 } from "../packages/application/src/collaborator-invoker.js";
 
@@ -477,6 +479,142 @@ test("CollaboratorInvoker upgrades agyDriver with stream-json and manages UI bri
       { status: "completed", outputText: "晚到结果" },
     );
     assert.equal(lateReport.status, "cancelled");
+  } finally {
+    await cleanup();
+  }
+});
+
+test("CollaboratorInvoker lists real Codex SQLite threads (filtering subagents/archived), falls back to session_index.jsonl, and merges bridge sessions cleanly", async () => {
+  const { store, dir, cleanup } = await createPlatformHarness();
+  try {
+    const codexHome = join(dir, "codex-home");
+    const repoDir = join(dir, "repo");
+    const repoOther = join(dir, "other-repo");
+    mkdirSync(codexHome, { recursive: true });
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(repoOther, { recursive: true });
+
+    // Create temporary Codex state_5.sqlite fixture
+    const db = new DatabaseSync(join(codexHome, "state_5.sqlite"));
+    try {
+      db.exec(`
+        CREATE TABLE threads (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          name TEXT,
+          cwd TEXT NOT NULL,
+          updated_at INTEGER NOT NULL,
+          archived INTEGER NOT NULL DEFAULT 0,
+          agent_role TEXT,
+          source TEXT
+        );
+      `);
+      db.prepare(
+        "INSERT INTO threads (id, title, name, cwd, updated_at, archived, agent_role, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run("codex-thread-other", "桌面重做标题", "桌面", repoOther, 1797561500, 0, null, "cli");
+      db.prepare(
+        "INSERT INTO threads (id, title, name, cwd, updated_at, archived, agent_role, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run("codex-thread-repo", "长描述原标题", "商业化", repoDir, 1797561000, 0, null, "vscode");
+      db.prepare(
+        "INSERT INTO threads (id, title, name, cwd, updated_at, archived, agent_role, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run("codex-subagent", "guardian", null, repoDir, 1797569999, 0, "guardian", '{"subagent":{"other":"guardian"}}');
+      db.prepare(
+        "INSERT INTO threads (id, title, name, cwd, updated_at, archived, agent_role, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run("codex-archived", "已归档", "旧会话", repoDir, 1797569999, 1, null, "cli");
+    } finally {
+      db.close();
+    }
+
+    const rawLocal = listCodexLocalSessions({ codexHome, limit: 10 });
+    assert.deepEqual(
+      rawLocal.map((s) => `${s.id}:${s.title}`),
+      ["codex-thread-other:桌面", "codex-thread-repo:商业化"],
+    );
+
+    const invoker = new CollaboratorInvoker({
+      platform: store,
+      env: { ...process.env, CODEX_HOME: codexHome },
+      binaryResolver: () => "/usr/local/bin/codex",
+      spawnImpl: (() => new MockChildProcess()) as unknown as SpawnProcessFn,
+    });
+
+    const createdCodex = await store.createCollaborator(
+      { credential: "owner" },
+      {
+        name: "Codex",
+        kind: "agent",
+        outboundDriver: "codex",
+        outboundDefaultCwd: repoDir,
+      },
+    );
+    const createdAgy = await store.createCollaborator(
+      { credential: "owner" },
+      {
+        name: "Antigravity",
+        kind: "agent",
+        outboundDriver: "agy",
+        outboundDefaultCwd: repoDir,
+      },
+    );
+
+    // Matching cwd is prioritized first while preserving cross-directory/worktree threads
+    const codexSessions = await invoker.listExternalSessions(
+      { credential: "owner" },
+      createdCodex.collaborator.collaborator_id,
+      { cwd: repoDir, codexHome },
+    );
+    assert.equal(codexSessions.length, 2);
+    assert.equal(codexSessions[0]?.id, "codex-thread-repo");
+    assert.equal(codexSessions[0]?.title, "商业化");
+    assert.equal(codexSessions[1]?.id, "codex-thread-other");
+
+    // Fallback to session_index.jsonl when state_5.sqlite is absent
+    const fallbackHome = join(dir, "codex-fallback");
+    mkdirSync(fallbackHome, { recursive: true });
+    writeFileSync(
+      join(fallbackHome, "session_index.jsonl"),
+      [
+        JSON.stringify({ id: "idx-1", thread_name: "早先会话", updated_at: "2026-12-17T01:00:00.000Z" }),
+        JSON.stringify({ id: "idx-2", thread_name: "最近索引", updated_at: "2026-12-18T02:00:00.000Z" }),
+      ].join("\n") + "\n",
+    );
+    const fallbackSessions = listCodexLocalSessions({ codexHome: fallbackHome, limit: 10 });
+    assert.deepEqual(
+      fallbackSessions.map((s) => `${s.id}:${s.title}`),
+      ["idx-2:最近索引", "idx-1:早先会话"],
+    );
+
+    // Antigravity bridge session reporting + listExternalSessions
+    const agyTokenRes = await store.createApiToken(
+      { credential: "owner" },
+      { collaboratorId: createdAgy.collaborator.collaborator_id, name: "bridge-sessions" },
+    );
+    const agyAuth = await store.authenticateApiToken("tenant-a", agyTokenRes.plaintext);
+    assert.ok(agyAuth?.collaborator);
+    const agyCredential = {
+      credential: "collaborator" as const,
+      tokenId: agyAuth.tokenId,
+      collaborator: agyAuth.collaborator,
+    };
+
+    const reported = await invoker.reportBridgeSessions(agyCredential, {
+      driver: "agy",
+      sessions: [
+        { id: "agy-conv-1", title: "桌面", projectId: "p-1", updatedAt: "2026-12-18T02:30:00.000Z" },
+        { id: "agy-conv-2", title: "商业", projectId: "p-1", updatedAt: "2026-12-18T01:30:00.000Z" },
+      ],
+    });
+    assert.deepEqual(reported, { ok: true, count: 2 });
+
+    const agySessions = await invoker.listExternalSessions(
+      { credential: "owner" },
+      createdAgy.collaborator.collaborator_id,
+    );
+    assert.deepEqual(
+      agySessions.map((s) => `${s.id}:${s.title}:${s.source}`),
+      ["agy-conv-1:桌面:bridge", "agy-conv-2:商业:bridge"],
+    );
+    invoker.dispose();
   } finally {
     await cleanup();
   }

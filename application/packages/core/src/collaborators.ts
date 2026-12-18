@@ -374,3 +374,38 @@ export const collaboratorBridgeReportInputSchema = z
 export type CollaboratorBridgeReportInput = z.infer<
   typeof collaboratorBridgeReportInputSchema
 >;
+
+export const collaboratorExternalSessionSchema = z
+  .object({
+    id: z.string().trim().min(1).max(200),
+    title: z.string().trim().min(1).max(200),
+    cwd: z.string().trim().max(1000).nullable(),
+    updatedAt: z.string().nullable(),
+    source: z.enum(["local", "bridge", "invocation"]),
+    projectId: z.string().trim().max(200).nullable().optional(),
+  })
+  .strict();
+export type CollaboratorExternalSession = z.infer<
+  typeof collaboratorExternalSessionSchema
+>;
+
+export const collaboratorBridgeSessionsInputSchema = z
+  .object({
+    driver: collaboratorOutboundDriverSchema.default("agy"),
+    sessions: z
+      .array(
+        z
+          .object({
+            id: z.string().trim().min(1).max(200),
+            title: z.string().trim().min(1).max(200),
+            projectId: z.string().trim().max(200).nullable().optional(),
+            updatedAt: z.string().nullable().optional(),
+          })
+          .strict(),
+      )
+      .max(50),
+  })
+  .strict();
+export type CollaboratorBridgeSessionsInput = z.infer<
+  typeof collaboratorBridgeSessionsInputSchema
+>;

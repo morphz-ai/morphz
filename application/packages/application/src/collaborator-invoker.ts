@@ -1,11 +1,25 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type {
   CollaboratorBridgeReportInput,
+  CollaboratorBridgeSessionsInput,
   CollaboratorBridgeStatus,
+  CollaboratorExternalSession,
   CollaboratorInvocationPermissionMode,
   CollaboratorInvocationView,
   CollaboratorOutboundDriver,
@@ -703,6 +717,264 @@ const BRIDGE_ONLINE_TTL_MS = 90_000;
 const BRIDGE_CAPABLE_DRIVERS: ReadonlySet<CollaboratorOutboundDriver> = new Set([
   "agy",
 ]);
+const SESSION_TAIL_BYTES = 256 * 1024;
+const CLAUDE_SESSION_HEAD_BYTES = 16 * 1024;
+
+function readTailLines(filePath: string, maxBytes: number): string[] {
+  if (!existsSync(filePath)) return [];
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, "r");
+    const size = fstatSync(fd).size;
+    if (size <= 0) return [];
+    const readBytes = Math.min(size, maxBytes);
+    const startOffset = size - readBytes;
+    const buf = Buffer.allocUnsafe(readBytes);
+    readSync(fd, buf, 0, readBytes, startOffset);
+    const lines = buf.toString("utf8").split(/\r?\n/);
+    if (startOffset > 0 && lines.length > 0) {
+      lines.shift();
+    }
+    return lines;
+  } catch {
+    return [];
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close failure.
+      }
+    }
+  }
+}
+
+function readHeadText(filePath: string, maxBytes: number): string {
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, "r");
+    const size = fstatSync(fd).size;
+    if (size <= 0) return "";
+    const readBytes = Math.min(size, maxBytes);
+    const buf = Buffer.allocUnsafe(readBytes);
+    const actual = readSync(fd, buf, 0, readBytes, 0);
+    return buf.subarray(0, actual).toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close failure.
+      }
+    }
+  }
+}
+
+function summarizeSessionTitle(raw: string | null | undefined, fallback: string): string {
+  const firstLine = (raw ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean);
+  return (firstLine || fallback).slice(0, 120);
+}
+
+function unixSecondsToIso(value: unknown): string | null {
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const ms = num > 1e12 ? num : num * 1000;
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+export function listCodexLocalSessions(options: {
+  codexHome?: string;
+  env?: NodeJS.ProcessEnv;
+  limit?: number;
+} = {}): CollaboratorExternalSession[] {
+  const env = options.env ?? process.env;
+  const codexHome =
+    options.codexHome || asNonEmptyString(env.CODEX_HOME) || join(homedir(), ".codex");
+  const limit = Math.max(1, Math.min(40, options.limit ?? 30));
+  const dbPath = join(codexHome, "state_5.sqlite");
+
+  if (existsSync(dbPath)) {
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      const rows = db
+        .prepare(
+          "SELECT id, COALESCE(NULLIF(trim(name), ''), trim(title)) AS label, cwd, updated_at " +
+            "FROM threads " +
+            "WHERE archived = 0 AND agent_role IS NULL AND (source IS NULL OR source NOT LIKE '%subagent%') " +
+            "ORDER BY updated_at DESC " +
+            "LIMIT ?",
+        )
+        .all(limit) as Array<{
+        id: unknown;
+        label: unknown;
+        cwd: unknown;
+        updated_at: unknown;
+      }>;
+      const sessions: CollaboratorExternalSession[] = [];
+      for (const row of rows) {
+        const id = asNonEmptyString(row.id);
+        if (!id) continue;
+        sessions.push({
+          id,
+          title: summarizeSessionTitle(
+            typeof row.label === "string" ? row.label : null,
+            `Codex ${id.slice(0, 8)}`,
+          ),
+          cwd: asNonEmptyString(row.cwd),
+          updatedAt: unixSecondsToIso(row.updated_at),
+          source: "local",
+        });
+      }
+      if (sessions.length > 0) return sessions;
+    } catch {
+      // Fallback to bounded JSONL index if SQLite schema is unavailable.
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // Ignore close failure.
+      }
+    }
+  }
+
+  const indexPath = join(codexHome, "session_index.jsonl");
+  const lines = readTailLines(indexPath, SESSION_TAIL_BYTES);
+  const seen = new Set<string>();
+  const sessions: CollaboratorExternalSession[] = [];
+  for (let i = lines.length - 1; i >= 0 && sessions.length < limit; i -= 1) {
+    const obj = safeJsonParse(lines[i] ?? "");
+    if (!obj) continue;
+    const id = asNonEmptyString(obj.id);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    sessions.push({
+      id,
+      title: summarizeSessionTitle(
+        asNonEmptyString(obj.thread_name),
+        `Codex ${id.slice(0, 8)}`,
+      ),
+      cwd: asNonEmptyString(obj.cwd),
+      updatedAt: asNonEmptyString(obj.updated_at),
+      source: "local",
+    });
+  }
+  return sessions;
+}
+
+export function listClaudeLocalSessions(options: {
+  claudeHome?: string;
+  env?: NodeJS.ProcessEnv;
+  limit?: number;
+} = {}): CollaboratorExternalSession[] {
+  const env = options.env ?? process.env;
+  const claudeHome =
+    options.claudeHome ||
+    asNonEmptyString(env.CLAUDE_CONFIG_DIR) ||
+    join(homedir(), ".claude");
+  const projectsDir = join(claudeHome, "projects");
+  if (!existsSync(projectsDir)) return [];
+  const limit = Math.max(1, Math.min(40, options.limit ?? 30));
+
+  let projectDirs: Array<{ path: string; mtimeMs: number }> = [];
+  try {
+    const entries = readdirSync(projectsDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const fullDir = join(projectsDir, entry.name);
+      try {
+        projectDirs.push({ path: fullDir, mtimeMs: statSync(fullDir).mtimeMs });
+      } catch {
+        // Ignore inaccessible folder.
+      }
+    }
+  } catch {
+    return [];
+  }
+  projectDirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  projectDirs = projectDirs.slice(0, 20);
+
+  const fileCandidates: Array<{ path: string; mtimeMs: number }> = [];
+  for (const dir of projectDirs) {
+    try {
+      const files = readdirSync(dir.path, { withFileTypes: true });
+      const jsonlFiles: Array<{ path: string; mtimeMs: number }> = [];
+      for (const file of files) {
+        if (
+          !file.isFile() ||
+          !file.name.endsWith(".jsonl") ||
+          file.name.startsWith("agent-")
+        ) {
+          continue;
+        }
+        const fullFile = join(dir.path, file.name);
+        try {
+          jsonlFiles.push({ path: fullFile, mtimeMs: statSync(fullFile).mtimeMs });
+        } catch {
+          // Ignore disappeared file.
+        }
+      }
+      jsonlFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      fileCandidates.push(...jsonlFiles.slice(0, 15));
+    } catch {
+      // Ignore unreadable project directory.
+    }
+  }
+
+  fileCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const sessions: CollaboratorExternalSession[] = [];
+  const seen = new Set<string>();
+  for (const candidate of fileCandidates) {
+    if (sessions.length >= limit) break;
+    const head = readHeadText(candidate.path, CLAUDE_SESSION_HEAD_BYTES);
+    if (!head) continue;
+    let sessionId: string | null = null;
+    let cwd: string | null = null;
+    let title: string | null = null;
+    for (const line of head.split(/\r?\n/)) {
+      const obj = safeJsonParse(line);
+      if (!obj) continue;
+      if (!sessionId) sessionId = asNonEmptyString(obj.sessionId);
+      if (!cwd) cwd = asNonEmptyString(obj.cwd);
+      if (!title && obj.type === "user") {
+        const msg =
+          obj.message && typeof obj.message === "object"
+            ? (obj.message as Record<string, unknown>)
+            : null;
+        const text = msg
+          ? typeof msg.content === "string"
+            ? msg.content
+            : extractTextFromContentArray(msg.content)
+          : "";
+        if (text.trim()) title = summarizeSessionTitle(text, "Claude Code");
+      }
+      if (sessionId && cwd && title) break;
+    }
+    const resolvedId =
+      sessionId ||
+      candidate.path
+        .split(/[\\/]+/)
+        .pop()
+        ?.replace(/\.jsonl$/, "") ||
+      null;
+    if (!resolvedId || seen.has(resolvedId)) continue;
+    seen.add(resolvedId);
+    sessions.push({
+      id: resolvedId,
+      title: title || `Claude ${resolvedId.slice(0, 8)}`,
+      cwd,
+      updatedAt: new Date(candidate.mtimeMs).toISOString(),
+      source: "local",
+    });
+  }
+  return sessions;
+}
 
 type ActiveInvocation = {
   invocationId: string;
@@ -725,6 +997,10 @@ export class CollaboratorInvoker {
   private readonly tempDir: string;
   private readonly activeRuns = new Map<string, ActiveInvocation>();
   private readonly bridgeHeartbeats = new Map<string, { at: number; iso: string }>();
+  private readonly bridgeSessions = new Map<
+    string,
+    { at: number; sessions: CollaboratorExternalSession[] }
+  >();
   private readonly bridgeWaiters = new Map<string, Set<() => void>>();
   private disposed = false;
 
@@ -790,10 +1066,15 @@ export class CollaboratorInvoker {
       collaboratorId,
       driver,
     );
+    const now = Date.now();
     this.bridgeHeartbeats.set(key, {
-      at: Date.now(),
-      iso: new Date().toISOString(),
+      at: now,
+      iso: new Date(now).toISOString(),
     });
+    const existingSessions = this.bridgeSessions.get(key);
+    if (existingSessions) {
+      existingSessions.at = now;
+    }
     if (!wasOnline) {
       this.options.onChanged?.();
     }
@@ -1037,6 +1318,175 @@ export class CollaboratorInvoker {
       collaborator.collaborator_id,
       collaborator.outbound_driver,
     );
+  }
+
+  async reportBridgeSessions(
+    actor: PlatformActor,
+    input: CollaboratorBridgeSessionsInput,
+  ): Promise<{ ok: true; count: number }> {
+    const driver = input.driver ?? "agy";
+    const scope = await this.options.platform.resolveCollaboratorBridgeScope(
+      actor,
+      driver,
+    );
+    const key = scope.collaboratorId
+      ? this.bridgeCollaboratorKey(scope.tenantId, scope.collaboratorId, driver)
+      : this.bridgeOwnerKey(scope.tenantId, scope.ownerPrincipalId, driver);
+    const seen = new Set<string>();
+    const sessions: CollaboratorExternalSession[] = [];
+    for (const item of input.sessions) {
+      const id = asNonEmptyString(item.id);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      sessions.push({
+        id,
+        title: summarizeSessionTitle(item.title, id.slice(0, 8)),
+        cwd: null,
+        updatedAt: asNonEmptyString(item.updatedAt ?? null),
+        source: "bridge",
+        projectId: asNonEmptyString(item.projectId ?? null),
+      });
+    }
+    this.bridgeSessions.set(key, {
+      at: Date.now(),
+      sessions,
+    });
+    this.touchBridgeHeartbeat(
+      scope.tenantId,
+      scope.ownerPrincipalId,
+      scope.collaboratorId,
+      driver,
+    );
+    return { ok: true, count: sessions.length };
+  }
+
+  private readBridgeSessions(
+    tenantId: string,
+    ownerPrincipalId: string,
+    collaboratorId: string | null,
+    driver: CollaboratorOutboundDriver,
+    now = Date.now(),
+  ): CollaboratorExternalSession[] {
+    const colEntry = collaboratorId
+      ? this.bridgeSessions.get(
+          this.bridgeCollaboratorKey(tenantId, collaboratorId, driver),
+        )
+      : undefined;
+    const ownerEntry = this.bridgeSessions.get(
+      this.bridgeOwnerKey(tenantId, ownerPrincipalId, driver),
+    );
+    const validCol =
+      colEntry && now - colEntry.at <= BRIDGE_ONLINE_TTL_MS ? colEntry : undefined;
+    const validOwner =
+      ownerEntry && now - ownerEntry.at <= BRIDGE_ONLINE_TTL_MS
+        ? ownerEntry
+        : undefined;
+    const picked =
+      validCol && validOwner
+        ? validCol.at >= validOwner.at
+          ? validCol
+          : validOwner
+        : (validCol ?? validOwner);
+    return picked ? picked.sessions : [];
+  }
+
+  async listExternalSessions(
+    actor: PlatformActor,
+    collaboratorId: string,
+    options: {
+      cwd?: string;
+      limit?: number;
+      codexHome?: string;
+      claudeHome?: string;
+    } = {},
+  ): Promise<CollaboratorExternalSession[]> {
+    const collaborator = await this.options.platform.getCollaborator(
+      actor,
+      collaboratorId,
+    );
+    const limit = Math.max(1, Math.min(40, options.limit ?? 30));
+    const driver = collaborator.outbound_driver;
+
+    let discovered: CollaboratorExternalSession[] = [];
+    if (driver === "codex") {
+      discovered = listCodexLocalSessions({
+        codexHome: options.codexHome,
+        env: this.env,
+        limit,
+      });
+    } else if (driver === "claude-code") {
+      discovered = listClaudeLocalSessions({
+        claudeHome: options.claudeHome,
+        env: this.env,
+        limit,
+      });
+    } else if (driver === "agy") {
+      discovered = this.readBridgeSessions(
+        collaborator.tenant_id,
+        collaborator.owner_principal_id,
+        collaborator.collaborator_id,
+        driver,
+      );
+    }
+
+    const invocations = await this.options.platform.listCollaboratorInvocations(
+      actor,
+      { collaboratorId, limit: 20 },
+    );
+
+    const byId = new Map<string, CollaboratorExternalSession>();
+    for (const session of discovered) {
+      if (!byId.has(session.id)) {
+        byId.set(session.id, session);
+      }
+    }
+    for (const row of invocations) {
+      const sid = asNonEmptyString(row.external_session_id);
+      if (!sid) continue;
+      const existing = byId.get(sid);
+      const rowUpdatedAt = row.updated_at || row.created_at;
+      if (existing) {
+        if (!existing.cwd && row.cwd) existing.cwd = row.cwd;
+        if (
+          rowUpdatedAt &&
+          (!existing.updatedAt || rowUpdatedAt > existing.updatedAt)
+        ) {
+          existing.updatedAt = rowUpdatedAt;
+        }
+        continue;
+      }
+      byId.set(sid, {
+        id: sid,
+        title: summarizeSessionTitle(row.prompt, sid.slice(0, 8)),
+        cwd: asNonEmptyString(row.cwd),
+        updatedAt: asNonEmptyString(rowUpdatedAt),
+        source: "invocation",
+      });
+    }
+
+    const normalizeCwd = (raw: string | null | undefined) => {
+      const trimmed = asNonEmptyString(raw);
+      if (!trimmed) return null;
+      try {
+        return realpathSync(resolve(trimmed));
+      } catch {
+        return resolve(trimmed);
+      }
+    };
+    const preferredCwd = normalizeCwd(options.cwd);
+    const merged = [...byId.values()];
+    merged.sort((a, b) => {
+      if (preferredCwd) {
+        const aMatch = normalizeCwd(a.cwd) === preferredCwd ? 1 : 0;
+        const bMatch = normalizeCwd(b.cwd) === preferredCwd ? 1 : 0;
+        if (aMatch !== bMatch) return bMatch - aMatch;
+      }
+      const ta = a.updatedAt ? Date.parse(a.updatedAt) || 0 : 0;
+      const tb = b.updatedAt ? Date.parse(b.updatedAt) || 0 : 0;
+      if (ta !== tb) return tb - ta;
+      return a.id.localeCompare(b.id);
+    });
+    return merged.slice(0, limit);
   }
 
   async startDirectInvocation(

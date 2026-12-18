@@ -542,6 +542,103 @@
     }
   }
 
+  /* Movable Circular Exchange Orb & Mutual Exclusion on Collaborator Surface */
+  .primary-panel[data-exchange-orb="true"]
+    > .exchange-surface:has(> .exchange-panel:not([data-open])) {
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .primary-panel[data-exchange-orb="true"]
+    > .exchange-surface
+    > .exchange-panel:not([data-open]),
+  .primary-panel[data-exchange-orb="true"]
+    > .exchange-surface
+    > .exchange-panel:not([data-open])
+    > .composer-dock,
+  .primary-panel[data-exchange-orb="true"]
+    > .exchange-surface
+    > .exchange-panel:not([data-open])
+    .composer-collapsed-entry {
+    position: static;
+    width: 0;
+    height: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    pointer-events: none;
+  }
+
+  .primary-panel[data-exchange-orb="true"]
+    > .exchange-surface
+    > .exchange-panel:not([data-open])
+    .application-dock-slot {
+    display: none;
+  }
+
+  .app .composer-reopen.composer-reopen-orb {
+    position: absolute;
+    right: 20px;
+    bottom: 20px;
+    z-index: 6;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 50%;
+    pointer-events: auto;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    transition:
+      transform var(--motion-feedback) var(--motion-ease),
+      background-color var(--motion-surface) var(--motion-ease),
+      box-shadow var(--motion-surface) var(--motion-ease);
+  }
+
+  .app .composer-reopen.composer-reopen-orb:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+
+  .app .composer-reopen.composer-reopen-orb[data-dragging="true"] {
+    cursor: grabbing;
+    transform: scale(1.05);
+    transition: none;
+  }
+
+  .composer-reopen-orb .composer-entry-symbol {
+    width: 18px;
+    height: 18px;
+    flex: none;
+  }
+
+  .composer-reopen-orb .brand-mark {
+    width: 17px;
+    height: 18px;
+    color: var(--studio-accent);
+  }
+
+  .composer-reopen-orb-dot {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--studio-accent);
+    box-shadow: 0 0 0 2px var(--studio-surface-popover);
+    pointer-events: none;
+  }
+
+  .primary-panel[data-exchange-orb="true"]:has(> .exchange-surface > .exchange-panel[data-open])
+    .collab-direct-composer-dock {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
   /* Application Dock — Preserves colored tile identities & bare hover lift */
   .application-dock {
     display: inline-flex;

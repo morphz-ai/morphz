@@ -21,6 +21,7 @@ import { TaskProperties } from "../apps/web/src/TaskArrangement.js";
 import { CreateTaskFromContentDialog } from "../apps/web/src/features/content/CreateTaskFromContentDialog.js";
 import type { TaskArtifact } from "../apps/web/src/task-list.js";
 import { deriveWorkSurface } from "../apps/web/src/host/work-surface.js";
+import { exchangeVisibility } from "../apps/web/src/host/use-exchange-controller.js";
 import { resendRecordedInput } from "../apps/web/src/host/resend-recorded-input.js";
 import type { WorkspaceClient } from "../apps/web/src/client.js";
 import { collaboratorsApplication } from "../packages/core/src/applications.js";
@@ -417,6 +418,29 @@ test("ApplicationHost wraps clickable app title inside h1.toolbar-title without 
   });
   assert.equal(codexSurface.conversationId, "dialogue-1");
   assert.equal(codexSurface.activeInstance?.state.collaboratorId, "col-1");
+  assert.equal(codexSurface.defaultExchangeCollapsed, true);
+  assert.match(codexSurface.exchangeKey, /:collaborators$/);
+
+  const collapsedDefault = exchangeVisibility(codexSurface, {}, null);
+  assert.equal(collapsedDefault.interaction, "hidden");
+  assert.equal(collapsedDefault.inputVisible, false);
+
+  const reopenedByUser = exchangeVisibility(
+    codexSurface,
+    { interactions: { [codexSurface.exchangeKey]: "input" } },
+    null,
+  );
+  assert.equal(reopenedByUser.inputVisible, true);
+
+  const convViewSource = readFileSync(
+    resolve("apps/web/src/features/collaborators/CollaboratorConversationView.tsx"),
+    "utf8",
+  );
+  assert.doesNotMatch(convViewSource, /<Select\b/);
+  assert.match(convViewSource, /className="composer collab-direct-composer"/);
+  assert.match(convViewSource, /ComposerOptions/);
+  assert.match(convViewSource, /listCollaboratorSessions/);
+  assert.match(convViewSource, /onOpenChange=\{handleSessionMenuOpenChange\}/);
 
   const claudeSurface = deriveWorkSurface({
     state: fakeWorkspace,

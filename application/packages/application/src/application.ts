@@ -72,6 +72,7 @@ import {
 } from "../../../packages/core/src/model.js";
 import {
   collaboratorBridgeReportInputSchema,
+  collaboratorBridgeSessionsInputSchema,
   collaboratorDirectInvokeInputSchema,
   collaboratorOutboundDriverSchema,
   defaultOwnerTokenScopes,
@@ -2028,6 +2029,37 @@ export class ApplicationSession {
       return this.options.collaboratorInvoker.getBridgeStatusForCollaborator(
         actor,
         id,
+      );
+    });
+  }
+  listCollaboratorSessions(collaboratorId: string, raw: unknown = {}) {
+    if (this.authContext?.collaborator)
+      throw new DomainError("forbidden", "外部协作者无权查看已有会话列表。");
+    const id = identifier.parse(collaboratorId);
+    const parsed = z
+      .object({
+        cwd: z.string().trim().min(1).max(1000).optional(),
+        limit: z.number().int().min(1).max(40).optional(),
+      })
+      .strict()
+      .parse(raw ?? {});
+    return this.work(async (_service, actor) => {
+      if (!this.options.collaboratorInvoker) return [];
+      return this.options.collaboratorInvoker.listExternalSessions(
+        actor,
+        id,
+        parsed,
+      );
+    });
+  }
+  reportCollaboratorBridgeSessions(raw: unknown = {}) {
+    const parsed = collaboratorBridgeSessionsInputSchema.parse(raw ?? {});
+    return this.work((_service, actor) => {
+      if (!this.options.collaboratorInvoker)
+        throw new DomainError("invalid", "当前宿主尚未启用协作者桌面桥接。");
+      return this.options.collaboratorInvoker.reportBridgeSessions(
+        actor,
+        parsed,
       );
     });
   }
@@ -8250,6 +8282,17 @@ export function invokeApplication(
     }
     case "collaborators.invoke":
       return session.invokeCollaborator(params);
+    case "collaborators.sessions.list": {
+      const { collaboratorId, ...options } = z
+        .object({
+          collaboratorId: identifier,
+          cwd: z.string().trim().min(1).max(1000).optional(),
+          limit: z.number().int().min(1).max(40).optional(),
+        })
+        .strict()
+        .parse(params ?? {});
+      return session.listCollaboratorSessions(collaboratorId, options);
+    }
     case "collaborators.bridge.status": {
       const { collaboratorId } = z
         .object({ collaboratorId: identifier })

@@ -273,7 +273,7 @@ function authorizeBearerRoute(
     }
     if (
       pathname === "/api/platform/collaborators" ||
-      /^\/api\/platform\/collaborators\/[a-zA-Z0-9_-]+\/(invocations|bridge-status)$/.test(
+      /^\/api\/platform\/collaborators\/[a-zA-Z0-9_-]+\/(invocations|bridge-status|sessions)$/.test(
         pathname,
       )
     ) {
@@ -338,6 +338,7 @@ function authorizeBearerRoute(
 
   if (method === "POST") {
     if (
+      pathname === "/api/platform/collaborators/bridge/sessions" ||
       /^\/api\/platform\/collaborators\/bridge\/invocations\/[a-zA-Z0-9_-]+\/report$/.test(
         pathname,
       )
@@ -1038,6 +1039,23 @@ export function createAppServer(
               collaboratorBridgeStatusMatch[1]!,
             ),
           );
+          return;
+        }
+        const collaboratorSessionsMatch =
+          /^\/api\/platform\/collaborators\/([a-zA-Z0-9_-]+)\/sessions$/.exec(
+            url.pathname,
+          );
+        if (collaboratorSessionsMatch) {
+          const query = platformQuery(url, ["cwd", "limit"]);
+          json(res, 200, {
+            sessions: await business.listCollaboratorSessions(
+              collaboratorSessionsMatch[1]!,
+              {
+                cwd: query.value("cwd"),
+                limit: query.number("limit"),
+              },
+            ),
+          });
           return;
         }
         if (url.pathname === "/api/platform/collaborators") {
@@ -2957,6 +2975,20 @@ export function createAppServer(
               ? { ...rawBody, collaboratorId: collaboratorInvokeMatch[1]! }
               : rawBody;
           json(res, 200, await business.invokeCollaborator(payload));
+          return;
+        }
+        if (url.pathname === "/api/platform/collaborators/bridge/sessions") {
+          if (!isJsonContentType(req.headers["content-type"])) {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          json(
+            res,
+            200,
+            await business.reportCollaboratorBridgeSessions(
+              await jsonBody(req, 128 * 1024),
+            ),
+          );
           return;
         }
         const collaboratorBridgeReportMatch =

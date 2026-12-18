@@ -318,12 +318,18 @@ export function deriveWorkSurface<
             ? `${rawActiveInstance.id}:code:${codeTargetProject.id}`
             : activeInstance?.id) ??
         (navigationProject?.id ?? "") + ":" + prefs.view));
-  const exchangeKey =
+  const collaboratorSurface =
+    rawActiveInstance?.applicationId === "morphz.collaborators" &&
+    Boolean(collaboratorScopeId);
+  const baseExchangeKey =
     conversationId === defaultConversation
       ? prefs.view === "content"
         ? `${navigationProject?.id ?? conversationId}:content`
         : (navigationProject?.id ?? conversationId)
       : conversationId;
+  const exchangeKey = collaboratorSurface
+    ? `${baseExchangeKey}:collaborators`
+    : baseExchangeKey;
   const legacyContextKey =
     (navigationProject?.id ?? "") +
     ":" +
@@ -354,6 +360,7 @@ export function deriveWorkSurface<
     directoryScope,
     contextKey,
     exchangeKey,
+    defaultExchangeCollapsed: collaboratorSurface,
     legacyContextKey,
     quoteKey,
     dialogueCanvas,

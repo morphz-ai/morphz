@@ -13,10 +13,25 @@ import { WorkspaceStore } from "../packages/application/src/store.js";
 import { localAccess } from "../packages/core/src/model.js";
 
 type BridgeModule = {
+  defaultMorphzDataDirs: (
+    home?: string,
+    platform?: NodeJS.Platform,
+    env?: NodeJS.ProcessEnv,
+  ) => string[];
   discoverMorphzUrl: (
     env?: NodeJS.ProcessEnv,
-    options?: { dataDirs?: string[]; homeDir?: string; platform?: NodeJS.Platform },
+    options?: {
+      dataDirs?: string[];
+      homeDir?: string;
+      platform?: NodeJS.Platform;
+      checkPid?: boolean;
+      isProcessAlive?: (pid: number) => boolean;
+    },
   ) => string | null;
+  listAntigravityConversations: (
+    env?: NodeJS.ProcessEnv,
+    deps?: Record<string, unknown>,
+  ) => Promise<Array<{ id: string; title: string; projectId: string | null; updatedAt: string | null }> | null>;
   extractConversationIdFromOutput: (text: unknown) => string | null;
   extractDirectReplyText: (text: unknown) => string | null;
   readTranscriptLastReply: (
@@ -37,7 +52,9 @@ type BridgeModule = {
 };
 
 const {
+  defaultMorphzDataDirs,
   discoverMorphzUrl,
+  listAntigravityConversations,
   dispatchToAntigravityUi,
   extractConversationIdFromOutput,
   extractDirectReplyText,
@@ -478,6 +495,184 @@ test("spawned antigravity-ui-bridge.mjs connects to real Morphz HTTP server and 
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await domains.close();
     await transport.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("discoverMorphzUrl covers center/dev dirs, filters dead PIDs, picks latest startedAt, and runBridgeLoop rediscovers changed port & syncs sessions", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-bridge-center-"));
+  const fakeHome = join(dir, "home");
+  const prodCenterDir = join(fakeHome, "Library", "Application Support", "Morphz", "center");
+  const devCenterDir = join(
+    fakeHome,
+    "Library",
+    "Application Support",
+    "MorphzWork-development",
+    "center",
+  );
+  mkdirSync(prodCenterDir, { recursive: true });
+  mkdirSync(devCenterDir, { recursive: true });
+
+  const darwinDirs = defaultMorphzDataDirs(fakeHome, "darwin", {});
+  assert.ok(darwinDirs.includes(prodCenterDir));
+  assert.ok(darwinDirs.includes(devCenterDir));
+
+  // Dead PID entry should be skipped even with newer startedAt
+  writeFileSync(
+    join(prodCenterDir, "local-api.json"),
+    JSON.stringify({
+      url: "http://127.0.0.1:41111",
+      pid: 999999,
+      startedAt: "2026-12-18T03:00:00.000Z",
+    }),
+  );
+  writeFileSync(
+    join(devCenterDir, "local-api.json"),
+    JSON.stringify({
+      url: "http://127.0.0.1:42222",
+      pid: process.pid,
+      startedAt: "2026-12-18T02:25:00.000Z",
+    }),
+  );
+  assert.equal(
+    discoverMorphzUrl(
+      {},
+      {
+        homeDir: fakeHome,
+        platform: "darwin",
+        isProcessAlive: (pid) => pid === process.pid,
+      },
+    ),
+    "http://127.0.0.1:42222",
+  );
+
+  // If both are alive, latest startedAt wins
+  writeFileSync(
+    join(prodCenterDir, "local-api.json"),
+    JSON.stringify({
+      url: "http://127.0.0.1:43333",
+      pid: process.pid,
+      startedAt: "2026-12-18T04:00:00.000Z",
+    }),
+  );
+  assert.equal(
+    discoverMorphzUrl(
+      {},
+      {
+        homeDir: fakeHome,
+        platform: "darwin",
+        isProcessAlive: (pid) => pid === process.pid,
+      },
+    ),
+    "http://127.0.0.1:43333",
+  );
+
+  // Verify ListConversations extraction
+  const mockLs = createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/product.v1.ConversationService/ListConversations") {
+      res.end(
+        JSON.stringify({
+          conversations: [
+            {
+              id: "conv-old",
+              annotations: { title: "商业" },
+              metadata: { projectId: "proj-1" },
+              state: { updateTime: "2026-12-18T01:00:00.000Z" },
+            },
+            {
+              id: "conv-new",
+              annotations: { title: "桌面" },
+              metadata: { projectId: "proj-1" },
+              state: { updateTime: "2026-12-18T02:00:00.000Z" },
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => mockLs.listen(0, "127.0.0.1", () => resolve()));
+
+  // Server 2 (new port after restart) receives synced sessions + poll
+  const syncedPayloads: Array<{ driver: string; sessions: Array<{ id: string; title: string }> }> = [];
+  let server2Polls = 0;
+  const server2 = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/platform/collaborators/bridge/sessions" && req.method === "POST") {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      syncedPayloads.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      res.end(JSON.stringify({ ok: true, count: 2 }));
+      return;
+    }
+    if (req.url?.startsWith("/api/platform/collaborators/bridge/poll")) {
+      server2Polls += 1;
+      res.end(JSON.stringify({ invocations: [] }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => server2.listen(0, "127.0.0.1", () => resolve()));
+
+  try {
+    const lsAddr = mockLs.address() as { port: number };
+    const s2Addr = server2.address() as { port: number };
+
+    const listed = await listAntigravityConversations({
+      ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${lsAddr.port}`,
+      ANTIGRAVITY_CSRF_TOKEN: "csrf_sync",
+    });
+    assert.deepEqual(
+      listed?.map((s) => `${s.id}:${s.title}`),
+      ["conv-new:桌面", "conv-old:商业"],
+    );
+
+    // Start with missing local-api.json -> wait -> rewrite on Poll 2 -> reconnect to server2 and sync sessions
+    rmSync(prodCenterDir, { recursive: true, force: true });
+    rmSync(devCenterDir, { recursive: true, force: true });
+    mkdirSync(devCenterDir, { recursive: true });
+
+    let discoverCalls = 0;
+    const origPollDirs = [devCenterDir];
+    await runBridgeLoop({
+      env: {
+        ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${lsAddr.port}`,
+        ANTIGRAVITY_CSRF_TOKEN: "csrf_sync",
+      },
+      token: "mz_col_sync",
+      dataDirs: origPollDirs,
+      waitSeconds: 0,
+      maxPolls: 2,
+      retryBackoffMs: 10,
+      fetchImpl: async (input: string, init?: RequestInit) => {
+        discoverCalls += 1;
+        return globalThis.fetch(input, init);
+      },
+      // Write local-api.json right after the first missing-url backoff via custom alive hook
+      isProcessAlive: (() => {
+        setTimeout(() => {
+          writeFileSync(
+            join(devCenterDir, "local-api.json"),
+            JSON.stringify({
+              url: `http://127.0.0.1:${s2Addr.port}`,
+              pid: process.pid,
+              startedAt: "2026-12-18T05:00:00.000Z",
+            }),
+          );
+        }, 2);
+        return (pid: number) => pid === process.pid;
+      })(),
+    });
+    assert.equal(server2Polls, 1);
+    assert.ok(discoverCalls >= 2);
+    assert.equal(syncedPayloads[0]?.sessions[0]?.id, "conv-new");
+  } finally {
+    await new Promise<void>((resolve) => mockLs.close(() => resolve()));
+    await new Promise<void>((resolve) => server2.close(() => resolve()));
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -19,7 +19,9 @@ type ExchangeSurface = Pick<
   | "contextKey"
   | "conversationId"
   | "dialogueCanvas"
->;
+> & {
+  defaultExchangeCollapsed?: boolean;
+};
 export type ExchangePreferences = {
   interactions?: Record<string, InteractionMode>;
   exchangeViews?: Record<string, "input" | "recent" | "history">;
@@ -35,7 +37,9 @@ export function exchangeVisibility(
   preferences: ExchangePreferences,
   preview: ResizePreview,
 ) {
-  const layout = preferences.interactions?.[surface.exchangeKey] ?? "input";
+  const layout =
+    preferences.interactions?.[surface.exchangeKey] ??
+    (surface.defaultExchangeCollapsed ? "hidden" : "input");
   const view = exchangeView(
     layout,
     preferences.exchangeViews?.[surface.exchangeKey],

@@ -6941,6 +6941,7 @@ function WorkspaceApp({
             data-interaction={historyVisible ? "history" : interaction}
             data-input-pinned={inputPinned || undefined}
             data-dialogue-canvas={dialogueCanvas || undefined}
+            data-exchange-orb={workSurface.defaultExchangeCollapsed ? "true" : undefined}
           >
             {readAloud && (
               <ReadAloudDialog
@@ -8699,6 +8700,7 @@ function WorkspaceApp({
                         shortcut={shortcut}
                         state={collapsedState!}
                         unseenReply={unseenReply}
+                        orbMode={Boolean(workSurface.defaultExchangeCollapsed)}
                         onOpen={() => {
                           showInput();
                           if (

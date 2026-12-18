@@ -4,6 +4,7 @@ import {
   apiTokenViewSchema,
   collaboratorBridgeStatusSchema,
   collaboratorDirectInvokeInputSchema,
+  collaboratorExternalSessionSchema,
   collaboratorInvocationViewSchema,
   collaboratorViewSchema,
   whoamiViewSchema,
@@ -12,6 +13,7 @@ import {
   type CollaboratorBridgeStatus,
   type CollaboratorCreateInput,
   type CollaboratorDirectInvokeInput,
+  type CollaboratorExternalSession,
   type CollaboratorInvocationView,
   type CollaboratorUpdateInput,
   type CollaboratorView,
@@ -135,6 +137,30 @@ export async function getCollaboratorBridgeStatus(
     { signal },
   );
   return collaboratorBridgeStatusSchema.parse(raw);
+}
+
+const collaboratorSessionsEnvelopeSchema = z.object({
+  sessions: z.array(collaboratorExternalSessionSchema),
+});
+
+export async function listCollaboratorSessions(
+  collaboratorId: string,
+  options: { cwd?: string; limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<CollaboratorExternalSession[]> {
+  const raw = await applicationCall(
+    "collaborators.sessions.list",
+    {
+      collaboratorId,
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+    },
+    { signal },
+  );
+  if (Array.isArray(raw)) {
+    return z.array(collaboratorExternalSessionSchema).parse(raw);
+  }
+  return collaboratorSessionsEnvelopeSchema.parse(raw).sessions;
 }
 
 const workspaceDirResponseSchema = z.object({
