@@ -18007,6 +18007,7 @@ button.needs-input::before,
 .composer-reasoning-control:focus {
   outline: none;
 }
+.app .composer-settings-menu .composer-evaluation-scope,
 .app .composer-settings-menu .composer-reasoning-heading {
   display: flex;
   grid-column: 1;

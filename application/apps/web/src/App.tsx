@@ -125,6 +125,7 @@ import { LocalAgentUploadDialog } from "./LocalAgentUploadDialog.js";
 import { useShowDesktopCloudEntry } from "./desktop-cloud-entry.js";
 import { useProfile } from "./useProfile.js";
 import { useComposerPreferences } from "./useComposerPreferences.js";
+import { useSessionEvaluation } from "./useSessionEvaluation.js";
 import type { SessionPermissionsSnapshot } from "../../../packages/core/src/session-permissions.js";
 import { AppearanceMenu } from "./AppearanceControls.js";
 import { CosmicButterflyBackdrop } from "./CosmicButterflyBackdrop.js";
@@ -2590,7 +2591,7 @@ function WorkspaceApp({
       });
     },
   });
-  const { draft } = readWorkSurfaceDraft(
+  const { surfaceDraft, draft } = readWorkSurfaceDraft(
     workSurface,
     drafts,
     emptyDraft,
@@ -2606,9 +2607,33 @@ function WorkspaceApp({
     setRequestExecution({ key: selectionScope, snapshot });
   }, [selectionScope]);
   const requestSettings = requestExecution?.key === selectionScope ? requestExecution.snapshot : null;
-  const inference = composerPreferences.values.inference;
+  const sessionEvaluation = useSessionEvaluation({
+    enabled: !!client.boot?.capabilities.sessionEvaluationSettings &&
+      !!conversationId && !!conversationProjectId && !selectedConversation?.archivedAt,
+    online: client.online && !!client.boot?.runtime.connected,
+    visible: inputVisible,
+    identityGeneration: client.boot?.csrfToken ?? "",
+    draftKey: conversationId,
+    scope: selectedDraft ? undefined : { projectId: conversationProjectId, conversationId },
+    // A device preference has no Session identity. Never copy it into an
+    // existing conversation, even when its current policy is inheritance.
+    seed: { model: draft.model ?? null, reasoningEffort: draft.reasoningEffort ?? null },
+    onLocalDraft: ({ model, reasoningEffort }) =>
+      updateDraft(contextKey, (current) => ({
+        ...current,
+        model: model ?? undefined,
+        reasoningEffort: reasoningEffort ?? undefined,
+      }), surfaceDraft),
+  });
+  const requestEvaluation = sessionEvaluation.enabled
+    ? draft.requestEvaluation
+    : undefined;
+  const inference = sessionEvaluation.enabled
+    ? requestEvaluation ?? sessionEvaluation.defaults
+    : composerPreferences.values.inference;
   const modelPreference = inference ? inference.model ?? undefined : draft.model;
-  const chosenModel = modelPreference ?? client.boot?.runtime.model ?? undefined;
+  const sessionModel = sessionEvaluation.enabled ? sessionEvaluation.defaults.model : null;
+  const chosenModel = modelPreference ?? sessionModel ?? client.boot?.runtime.model ?? undefined;
   const chosenReasoning = inference ? inference.reasoningEffort ?? undefined : draft.reasoningEffort;
   const reasoningScopeKey = JSON.stringify([
     client.boot?.csrfToken ?? "",
@@ -2647,9 +2672,18 @@ function WorkspaceApp({
         )
       : undefined;
   const effectiveReasoning =
-    resolvedInferenceReasoning?.key === reasoningScopeKey
+    sessionEvaluation.enabled
+      ? chosenReasoning
+      : resolvedInferenceReasoning?.key === reasoningScopeKey
       ? resolvedInferenceReasoning.effort
       : cachedResolvedReasoning ?? chosenReasoning;
+  const editInference = (model: string | null, reasoningEffort: ReasoningEffort | null) => {
+    const next = { model, reasoningEffort };
+    if (!sessionEvaluation.enabled) composerPreferences.edit("inference", next);
+    else if (requestEvaluation) {
+      updateDraft(contextKey, (current) => ({ ...current, requestEvaluation: next }), surfaceDraft);
+    } else sessionEvaluation.edit(next);
+  };
   const commentDiscussions = useCommentDiscussions({
     projectId: conversationProjectId,
     conversationId,
@@ -2661,7 +2695,7 @@ function WorkspaceApp({
       !selectedDraft &&
       !selectedConversation?.archivedAt,
     model: chosenModel,
-    reasoningEffort: effectiveReasoning,
+    reasoningEffort: effectiveReasoning ?? (requestEvaluation && sessionEvaluation.defaults.reasoningEffort) ?? undefined,
   });
   const mac = /Mac|iPhone|iPad/.test(navigator.platform),
     shortcut = mac ? "⌘J" : "Ctrl+J";
@@ -4673,6 +4707,9 @@ function WorkspaceApp({
     profile,
     prepareBrowserFiles: executionComposer.prepareBrowserFiles,
     prepareBrowserDefault: executionComposer.prepareBrowserDefault,
+    evaluation: sessionEvaluation.enabled
+      ? { prepareInput: sessionEvaluation.prepareInput }
+      : undefined,
     replies,
     execution: {
       targetExplicit: composerPreferences.values.target != null,
@@ -8619,6 +8656,18 @@ function WorkspaceApp({
                             current={client.boot!.runtime.model}
                             model={modelPreference}
                             reasoning={effectiveReasoning}
+                            evaluation={sessionEvaluation.enabled ? {
+                              ...sessionEvaluation,
+                              scopeKind: sessionEvaluation.snapshot?.source === "runtime" ||
+                                sessionEvaluation.snapshot?.canUpdate
+                                ? sessionEvaluation.snapshot.scope.kind
+                                : "not_started",
+                              once: !!requestEvaluation,
+                              setOnce: (once) => updateDraft(contextKey, (current) => ({
+                                ...current,
+                                requestEvaluation: once ? { model: null, reasoningEffort: null } : undefined,
+                              }), surfaceDraft),
+                            } : undefined}
                             preferences={composerPreferences}
                             canChooseRequestApproval={canChooseRequestApproval}
                             onExecutionSelection={onExecutionSelection}
@@ -8654,20 +8703,19 @@ function WorkspaceApp({
                               const catalog = modelCatalogCache.get(
                                 `${applicationIdentity()}:models`,
                               ) as ModelCatalog | undefined;
-                              const nextReasoning = catalog?.reasoning
+                              const nextReasoning = catalog?.reasoning && (!sessionEvaluation.enabled || effectiveReasoning)
                                 ? resolveReasoningEffort(
-                                    reasoningLevels(catalog, model),
+                                    reasoningLevels(catalog, model ||
+                                      (requestEvaluation && sessionEvaluation.defaults.model) || ""),
                                     effectiveReasoning,
                                   )
                                 : effectiveReasoning;
-                              composerPreferences.edit("inference", {
-                                model: model || null,
-                                reasoningEffort: nextReasoning ?? null,
-                              });
+                              editInference(model || null, nextReasoning ?? null);
                             }}
-                            onReasoningChange={(reasoningEffort) => composerPreferences.edit("inference", {
-                              model: modelPreference ?? null, reasoningEffort: reasoningEffort ?? null,
-                            })}
+                            onReasoningChange={(effort) => editInference(
+                              modelPreference ?? (requestEvaluation && effort ? sessionModel : null),
+                              effort ?? null,
+                            )}
                             permissionControls={
                               canAuthorizeDirectories ? (
                                 <AgentDirectories

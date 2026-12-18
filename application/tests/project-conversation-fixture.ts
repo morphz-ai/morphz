@@ -28,7 +28,7 @@ async function openMessageHost(localFiles: boolean, extraModels: string[]) {
   const server = createAppServer(host.transport, {
     ...host.applicationOptions,
     port,
-    webRoot: resolve("dist/web"),
+    webRoot: resolve(process.env.MORPHZ_TEST_WEB_ROOT || "dist/web"),
   });
   try {
     await new Promise<void>((resolve, reject) => {

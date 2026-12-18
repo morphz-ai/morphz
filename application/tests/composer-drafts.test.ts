@@ -101,6 +101,7 @@ test("接收输入只消费正文和来源，保留最高推理与模型供后�
   const admitted = {
     ...empty,
     body: "已接收的输入",
+    requestEvaluation: { model: "only-this-input", reasoningEffort: "low" as const },
     selection: "已经消费的选区",
     textQuotes: [quote(1)],
     model: "my-route",
@@ -116,6 +117,8 @@ test("接收输入只消费正文和来源，保留最高推理与模型供后�
     reasoningEffort: "max",
   });
   assert.equal(admitted.body, "已接收的输入");
+  assert.equal(Object.hasOwn(next, "requestEvaluation"), false);
+  assert.equal(admitted.requestEvaluation.reasoningEffort, "low");
   assert.equal(admitted.reasoningEffort, "max");
 });
 

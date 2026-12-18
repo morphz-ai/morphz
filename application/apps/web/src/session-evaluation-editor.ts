@@ -74,7 +74,7 @@ export class SessionEvaluationEditor {
       loading: this.loading || !this.initialized,
       saving: this.saving,
       pending: !!(
-        this.snapshot?.source === "runtime" &&
+        this.snapshot?.canUpdate &&
         this.intent &&
         !same(this.intent, this.snapshot.defaults)
       ),
@@ -110,8 +110,11 @@ export class SessionEvaluationEditor {
     this.error = "";
     this.rejected = false;
     this.cancelScheduled();
-    if (!this.snapshot || this.snapshot.source === "not_started") {
+    if (!this.snapshot || (this.snapshot.source === "not_started" && !this.snapshot.canUpdate)) {
       this.ports.localDraft(structuredClone(this.intent));
+    } else if (delay === 0) {
+      // Discrete selections must not be dropped by a quick scope switch.
+      void this.serialize(() => this.drain()).catch(() => {});
     } else {
       this.timer = setTimeout(() => {
         this.timer = undefined;
@@ -163,7 +166,7 @@ export class SessionEvaluationEditor {
       const previous = this.snapshot;
       this.snapshot = actual;
       this.initialized = true;
-      if (actual.source === "not_started") {
+      if (actual.source === "not_started" && !actual.canUpdate) {
         this.intent ??= structuredClone(this.seed);
       } else if (!previous || reconcile || !this.intent) {
         // A saved draft is never permission to change an existing Session.
@@ -191,7 +194,7 @@ export class SessionEvaluationEditor {
     this.ports.assertScope();
     if (this.blocked || this.rejected) throw new Error(this.error);
     if (!this.initialized) await this.read(false);
-    if (!this.snapshot || this.snapshot.source === "not_started") return;
+    if (!this.snapshot || (this.snapshot.source === "not_started" && !this.snapshot.canUpdate)) return;
     while (this.intent) {
       if (same(this.intent, this.snapshot.defaults)) {
         this.intent = undefined;
@@ -210,7 +213,8 @@ export class SessionEvaluationEditor {
         this.ports.assertScope();
         if (
           actual.source !== "runtime" ||
-          actual.runtimeSessionId !== baseline.runtimeSessionId ||
+          !actual.runtimeSessionId ||
+          (baseline.source === "runtime" && actual.runtimeSessionId !== baseline.runtimeSessionId) ||
           actual.scope.projectId !== baseline.scope.projectId ||
           actual.scope.conversationId !== baseline.scope.conversationId ||
           !same(actual.defaults, target)

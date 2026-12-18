@@ -10,6 +10,7 @@ import type {
 } from "../../../../packages/core/src/continuation.js";
 import type { InputIntent } from "../../../../packages/core/src/input-intent.js";
 import type { ReasoningEffort } from "../../../../packages/core/src/inference.js";
+import type { SessionEvaluationDefaults } from "../../../../packages/core/src/session-evaluation.js";
 import type { ReadingInput } from "../../../../packages/core/src/reader.js";
 import type { ScriptGeneration } from "../../../../packages/core/src/script-studio.js";
 import type { TextQuote } from "../../../../packages/core/src/text-quotes.js";
@@ -43,6 +44,8 @@ export type InputDraft = {
   /** Desktop-only selection receipts. Never included in Session IO. */
   desktopFileSources?: Record<string, string>;
   annotation?: boolean;
+  /** Consumed with this input. Never seed another session from an override. */
+  requestEvaluation?: SessionEvaluationDefaults;
   model?: string;
   reasoningEffort?: ReasoningEffort;
   body: string;

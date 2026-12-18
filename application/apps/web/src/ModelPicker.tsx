@@ -27,6 +27,7 @@ export function ModelPicker({
   compact = false,
   menu = false,
   current,
+  inheritedModel,
   runtimeConnected = true,
   onConfigureModels,
   onOpenConnection,
@@ -42,11 +43,14 @@ export function ModelPicker({
   /** Inline rows for the composer popover, not a second settings form. */
   menu?: boolean;
   current?: string;
+  inheritedModel?: string;
   runtimeConnected?: boolean;
   onConfigureModels?: () => void;
   onOpenConnection?: () => void;
   reasoning?: {
     value?: ReasoningEffort;
+    inherit?: boolean;
+    inherited?: ReasoningEffort;
     onChange(value?: ReasoningEffort): void;
     label?: string;
   };
@@ -106,7 +110,7 @@ export function ModelPicker({
       select.current?.focus({ preventScroll: true });
   }, [catalog, error, disabled]);
   const hasOptions = (catalog?.options.length ?? 0) > 0;
-  const catalogCurrent = catalog?.current.trim() || "";
+  const catalogCurrent = inheritedModel || catalog?.current.trim() || "";
   const hasValidDefault = Boolean(
     catalog
       ? catalogCurrent && catalog.options.some((m) => m.id === catalogCurrent)
@@ -119,16 +123,18 @@ export function ModelPicker({
   const missingDefaultOnly =
     !value && catalog !== null && hasOptions && !hasValidDefault;
   const selected = catalog?.options.find(
-    (m) => m.id === (value || (hasValidDefault ? catalog.current : "")),
+    (m) => m.id === (value || (hasValidDefault ? catalogCurrent : "")),
   );
-  const levels = catalog ? reasoningLevels(catalog, value) : [];
+  const levels = catalog ? reasoningLevels(catalog, value || catalogCurrent) : [];
   const invalidEffort =
     !menu && !!reasoning?.value && !!catalog && !levels.includes(reasoning.value);
-  const resolvedEffort = catalog?.reasoning
+  const resolvedEffort = reasoning?.inherit
+    ? reasoning.value
+    : catalog?.reasoning
     ? resolveReasoningEffort(levels, reasoning?.value)
     : undefined;
   const defaultName = hasValidDefault
-    ? catalog?.options.find((m) => m.id === catalog.current)
+    ? catalog?.options.find((m) => m.id === catalogCurrent)
     : undefined;
   const defaultLabel = defaultName
     ? modelLabel(defaultName)
@@ -157,13 +163,14 @@ export function ModelPicker({
   useEffect(() => {
     onSummaryChange?.(
       composerSettingsSummary({
-        model: value,
+        model: value || inheritedModel,
         current,
-        reasoning: reasoning?.value,
+        reasoning: reasoning?.value ?? reasoning?.inherited,
+        inherit: reasoning?.inherit,
         catalog,
       }),
     );
-  }, [catalog, value, current, reasoning?.value, onSummaryChange]);
+  }, [catalog, value, current, inheritedModel, reasoning?.value, reasoning?.inherited, reasoning?.inherit, onSummaryChange]);
   // A failed request is unknown, not evidence of an empty model catalog.
   // Keep the error and retry reachable even when the connection also drops.
   const showUnconfiguredGuide = menu && !error && noModelsConfigured;
@@ -304,6 +311,8 @@ export function ModelPicker({
       {reasoning && menu && !showUnconfiguredGuide && (
         <ComposerReasoningControl
           value={resolvedEffort}
+          inherit={reasoning.inherit}
+          inherited={reasoning.inherited ?? catalog?.reasoning?.current ?? undefined}
           onChange={reasoning.onChange}
           levels={levels}
           model={

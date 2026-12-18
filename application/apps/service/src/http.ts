@@ -1205,6 +1205,8 @@ export function createAppServer(
             ...bootstrap,
             capabilities: {
               ...bootstrap.capabilities,
+              sessionEvaluationSettings:
+                allowCloudOwnerSessionSettings && bootstrap.capabilities.sessionEvaluationSettings,
               requestApprovalSettings:
                 allowCloudOwnerSessionSettings && bootstrap.capabilities.requestApprovalSettings,
             },

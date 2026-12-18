@@ -843,10 +843,9 @@ export const operationSchema = z.discriminatedUnion("type", [
     .strict()
     .refine(coherentCognitiveAppInput, "认知应用原件不能混用其他原件范围。")
     .refine(
-      (value) =>
-        !value.initialSessionEvaluation ||
-        (!value.model && !value.reasoningEffort && !value.continuation),
-      "首建会话默认不能与任务模型覆盖或定向补充混用。",
+      // Creation defaults and this input's override have separate lifetimes.
+      (value) => !value.initialSessionEvaluation || !value.continuation,
+      "定向补充不能设置首建会话默认。",
     )
     .refine(
       coherentCognitiveAppApplicationInput,

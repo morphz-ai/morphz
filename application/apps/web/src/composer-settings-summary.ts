@@ -11,11 +11,13 @@ export function composerSettingsSummary({
   model,
   current,
   reasoning,
+  inherit,
   catalog,
 }: {
   model?: string;
   current?: string;
   reasoning?: ReasoningEffort;
+  inherit?: boolean;
   catalog?: ModelCatalog | null;
 }) {
   const explicitModel = model?.trim() || "";
@@ -42,10 +44,12 @@ export function composerSettingsSummary({
     ? undefined
     : catalog
       ? catalog.reasoning
-        ? resolveReasoningEffort(
-            reasoningLevels(catalog, explicitModel),
-            reasoning,
-          )
+        ? inherit
+          ? reasoning ?? catalog.reasoning.current ?? undefined
+          : resolveReasoningEffort(
+              reasoningLevels(catalog, explicitModel),
+              reasoning,
+            )
         : undefined
       : reasoning;
   return {

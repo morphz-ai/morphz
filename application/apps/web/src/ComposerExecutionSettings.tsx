@@ -23,7 +23,7 @@ import {
   type ComposerTargetControls,
   type ComposerTargetOption,
 } from "./ComposerSessionPermissions.js";
-import { Button } from "./components/ui/index.js";
+import { Button, Switch } from "./components/ui/index.js";
 
 export type ComposerExecutionSettingsProps = {
   model?: string;
@@ -65,6 +65,9 @@ export type ComposerExecutionSettingsProps = {
     error: string;
     needsRead: boolean;
     scopeKind: "global" | "conversation" | "not_started";
+    once: boolean;
+    setOnce(value: boolean): void;
+    defaults: { model: string | null; reasoningEffort: ReasoningEffort | null };
     refresh(): Promise<void>;
     reconcile(): Promise<void>;
   };
@@ -226,7 +229,10 @@ export function ComposerExecutionSettings({
     : directoryCount
       ? `已授权 ${directoryCount} 个目录`
       : "未添加授权目录";
-  const modelDescription = evaluation
+  const sessionDefault = evaluation && !evaluation.once;
+  const modelDescription = evaluation?.once
+    ? "仅用于本次发送，不修改会话默认设置。"
+    : evaluation
     ? evaluation.scopeKind === "not_started"
       ? "首次发送时保存为会话默认；后续未单独指定的执行跟随此选择。"
       : `模型与推理在${evaluation.scopeKind === "global" ? "当前全局会话持续生效，跨项目" : "当前会话持续生效"}；进行中请求不打断，后续调用跟随选择，显式任务设置优先。`
@@ -368,11 +374,17 @@ export function ComposerExecutionSettings({
             )}
             {continuation
               ? "沿用原工作"
+              : evaluation?.error
+                ? "模型设置未确认"
+              : evaluation?.saving || evaluation?.pending
+                ? "保存中…"
               : evaluation?.loading && !evaluation.editable
                 ? "读取模型…"
-                : summary.model}
+                : evaluation?.once ? `本次 · ${summary.model}` : summary.model}
           </span>
-          {!continuation && summary.configured && summary.reasoning && (
+          {!continuation && !evaluation?.error && !evaluation?.pending &&
+            !evaluation?.saving && (!evaluation?.loading || evaluation.editable) &&
+            summary.configured && summary.reasoning && (
             <span className="composer-settings-effort">
               {summary.reasoning}
             </span>
@@ -404,6 +416,22 @@ export function ComposerExecutionSettings({
               undefined
             }
           >
+            {!continuation && evaluation && (
+              <div className="composer-evaluation-scope">
+                <span>{evaluation.error ? "未确认" : evaluation.saving || evaluation.pending
+                  ? "保存中…"
+                  : evaluation.once ? "本次输入" : "会话默认"}</span>
+                <label className="flex items-center gap-2">
+                  仅本次
+                  <Switch
+                    aria-label="仅本次发送"
+                    checked={evaluation.once}
+                    disabled={disabled || !evaluation.editable || !!evaluation.error || evaluation.pending || evaluation.saving}
+                    onChange={(event) => evaluation.setOnce(event.target.checked)}
+                  />
+                </label>
+              </div>
+            )}
             {continuation ? (
               <p className="composer-continuation-settings">
                 补充沿用原工作的模型、推理与授权，不改变在途工作。
@@ -430,14 +458,17 @@ export function ComposerExecutionSettings({
                       }
                     : undefined
                 }
-                label={evaluation ? "会话模型" : undefined}
+                label={sessionDefault ? "会话模型" : undefined}
+                inheritedModel={evaluation?.once ? evaluation.defaults.model ?? undefined : undefined}
                 description={evaluation ? modelDescription : undefined}
                 disabled={disabled || (evaluation && !evaluation.editable)}
                 onChange={onModelChange}
                 reasoning={{
                   value: reasoning,
                   onChange: onReasoningChange,
-                  label: evaluation ? "会话推理强度" : undefined,
+                  label: sessionDefault ? "会话推理强度" : undefined,
+                  inherit: !!evaluation,
+                  inherited: evaluation?.once ? evaluation.defaults.reasoningEffort ?? undefined : undefined,
                 }}
                 onSummaryChange={handleSummaryChange}
               />

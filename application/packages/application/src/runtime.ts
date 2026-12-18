@@ -808,6 +808,7 @@ function platformSourceFromRuntimeRoot(
 type PlatformReadGrant = {
   personalDefault: boolean;
   projectIds: string[];
+  channelAccount?: () => Promise<string | undefined>;
   contextMode?: "shared" | "isolated";
 };
 type PlatformInputTarget = Omit<
@@ -1225,6 +1226,7 @@ export class RuntimeBridge {
         grant.personalDefault,
       ),
       shared: grant.personalDefault,
+      channelAccount: grant.channelAccount,
     };
   }
   async readSessionPermissions(
@@ -2249,7 +2251,7 @@ export class RuntimeBridge {
   private async readEvaluationPolicy(
     scope: SessionEvaluationScope,
     access: AccessContext,
-    route: { id: string; shared: boolean },
+    route: { id: string; shared: boolean; channelAccount?: PlatformReadGrant["channelAccount"] },
   ): Promise<SessionEvaluationSnapshot> {
     const verify = async () => {
       if (!this.teamIdentity) return;
@@ -2281,14 +2283,23 @@ export class RuntimeBridge {
       if (!(error instanceof UpstreamError) || error.status !== 404)
         throw error;
       await verify();
+      const channel = !route.shared && !this.teamIdentity &&
+        access.principalId === localAccess.principalId &&
+        access.actantId === localAccess.actantId
+        ? await route.channelAccount?.()
+        : undefined;
       return {
         scope: resultScope,
         runtimeSessionId: null,
         defaults: { model: null, reasoningEffort: null },
         source: "not_started",
-        canUpdate: false,
-        readOnlyReason: "not_started",
-        fingerprint: null,
+        canUpdate: !!channel,
+        readOnlyReason: channel ? null : "not_started",
+        fingerprint: channel
+          ? createHash("sha256").update(JSON.stringify([
+              "unstarted-channel", route.id, scope.projectId, scope.conversationId, channel,
+            ])).digest("hex")
+          : null,
       };
     }
     if (
@@ -2373,7 +2384,7 @@ export class RuntimeBridge {
     return this.serialSessionPolicy(route.id, async () => {
       await authorizeWrite();
       const before = await this.readEvaluationPolicy(scope, access, route);
-      if (!before.canUpdate || !before.runtimeSessionId)
+      if (!before.canUpdate)
         throw new DomainError(
           "conflict",
           "会话尚未建立，模型选择仍应保留在草稿中。",
@@ -2391,15 +2402,23 @@ export class RuntimeBridge {
       if (checked.fingerprint !== request.expectedFingerprint)
         throw new DomainError("conflict", "模型设置已变化，未覆盖新的选择。");
       await authorizeWrite();
-      await this.request(
-        `/api/sessions/${route.id}`,
-        "PATCH",
-        {
-          model_alias: request.defaults.model ?? "",
-          reasoning_effort: request.defaults.reasoningEffort ?? "",
-        },
-        access,
-      );
+      if (checked.source === "not_started") {
+        // Inside the same admission queue as an incoming channel message.
+        // A concurrent first creator wins; never PATCH over its choice.
+        const id = this.objectSession(scope.projectId, null, scope.conversationId, false);
+        this.state.sessions[id]!.platform = true;
+        await this.ensureSessionAsOwner(id, request.defaults);
+      } else {
+        await this.request(
+          `/api/sessions/${route.id}`,
+          "PATCH",
+          {
+            model_alias: request.defaults.model ?? "",
+            reasoning_effort: request.defaults.reasoningEffort ?? "",
+          },
+          access,
+        );
+      }
       const after = await this.readEvaluationPolicy(scope, access, route);
       await authorizeWrite();
       if (
@@ -14604,10 +14623,10 @@ export class RuntimeBridge {
         actor.actantId !== localAccess.actantId
       )
         throw new DomainError("forbidden", "首建会话模型只能由本机本人选择。");
-      if (input.model || input.reasoningEffort || input.continuation)
+      if (input.continuation)
         throw new DomainError(
           "invalid",
-          "首建会话默认不能与任务模型覆盖或定向补充混用。",
+          "定向补充不能设置首建会话默认。",
         );
     }
     if (
@@ -15357,14 +15376,15 @@ export class RuntimeBridge {
     id: string,
     initialEvaluation?: SessionEvaluationDefaults,
   ) {
-    return this.serialSessionPolicy(id, () =>
-      this.usesTrustedGateway
-        ? this.as(
-            { principalId: "morphz-service", actantId: "morphz-agent" },
-            () => this.ensureSessionPolicy(id, initialEvaluation),
-          )
-        : this.ensureSessionPolicy(id, initialEvaluation),
-    );
+    return this.serialSessionPolicy(id, () => this.ensureSessionAsOwner(id, initialEvaluation));
+  }
+  private ensureSessionAsOwner(id: string, initialEvaluation?: SessionEvaluationDefaults) {
+    return this.usesTrustedGateway
+      ? this.as(
+          { principalId: "morphz-service", actantId: "morphz-agent" },
+          () => this.ensureSessionPolicy(id, initialEvaluation),
+        )
+      : this.ensureSessionPolicy(id, initialEvaluation);
   }
   private async ensureSessionPolicy(
     id: string,

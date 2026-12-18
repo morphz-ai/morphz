@@ -20,6 +20,20 @@ const catalog = {
   reasoning: { current: "high" as const, levels: ["low", "high"] as const },
 };
 
+test("会话继承 Runtime 的 low 或未指定，不从支持列表猜出 medium", () => {
+  for (const current of ["low", null] as const) {
+    const input = {
+      current: catalog.current,
+      options: catalog.options,
+      reasoning: { current, levels: ["low", "medium", "high"] as ("low" | "medium" | "high")[] },
+    };
+    assert.equal(composerSettingsSummary({ inherit: true, catalog: input }).resolvedReasoning,
+      current ?? undefined);
+    assert.equal(composerSettingsSummary({ inherit: true, catalog: input, reasoning: "high" }).resolvedReasoning,
+      "high");
+  }
+});
+
 test("底栏使用真实物理模型，并按所选模型支持档位显式解析强度（无隐式默认）", () => {
   assert.deepEqual(
     composerSettingsSummary({

@@ -121,7 +121,11 @@ function finalCallbacks() {
 function profileOrder() { await ports.profile.flush(); const initialSessionEvaluation = await ports.evaluation?.prepareInput(); ports.profile.assertCurrentScope(); if (!ports.isCurrentSurface()) throw new Error("工作范围已切换，草稿已保留，请回到原处发送。"); }
 const evaluationFields = {
   ...(ports.evaluation
-    ? initialSessionEvaluation ? { initialSessionEvaluation } : {}
+    ? {
+      ...(initialSessionEvaluation ? { initialSessionEvaluation } : {}),
+      ...(captured.requestEvaluation?.model ? { model: captured.requestEvaluation.model } : {}),
+      ...(captured.requestEvaluation?.reasoningEffort ? { reasoningEffort: captured.requestEvaluation.reasoningEffort } : {}),
+    }
     : { ...(captured.model ? { model: captured.model } : {}), ...(captured.reasoningEffort ? { reasoningEffort: captured.reasoningEffort } : {}) }),
 };
 const cognitiveFields = {
@@ -576,7 +580,8 @@ function ownership(
       "type,continuation,projectId,conversationId,artifactId,artifactRevision,selection,body,textQuotes,targetActantId,attachments",
       "type,taskId,expectedRevision,body",
       "type,artifactId,artifactRevision,quote,page,body",
-      "type,dispatchMode,executionTargetId,permissionMode,interruptIfPending,initialSessionEvaluation,model,reasoningEffort,projectId,conversationId,newConversation,application,artifactId,artifactRevision,selection,cognitiveObject,cognitiveApplication,reading,body,textQuotes,scriptGeneration,directories,attachments,executionFiles,taskDirectoryProofs,browser,intent,targetActantId",
+      // The two mutually exclusive branches are explicit one-shot and legacy request.
+      "type,dispatchMode,executionTargetId,permissionMode,interruptIfPending,initialSessionEvaluation,model,reasoningEffort,model,reasoningEffort,projectId,conversationId,newConversation,application,artifactId,artifactRevision,selection,cognitiveObject,cognitiveApplication,reading,body,textQuotes,scriptGeneration,directories,attachments,executionFiles,taskDirectoryProofs,browser,intent,targetActantId",
     ];
     branches.forEach((branch, index) => {
       const execute = calls(branch, "ports.execute");

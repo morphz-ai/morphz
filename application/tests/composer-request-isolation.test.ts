@@ -41,6 +41,10 @@ const openConversation = async (page: Page) => {
 
 const model = (page: Page) =>
   page.getByRole("combobox", { name: "本次输入模型" });
+const sessionModel = (page: Page) =>
+  page.getByRole("combobox", { name: "会话模型" });
+const onlyOnce = (page: Page) =>
+  page.getByRole("switch", { name: "仅本次发送" });
 const target = (page: Page) =>
   page.getByRole("button", { name: "默认执行节点", exact: true });
 const row = (page: Page, name: string) =>
@@ -168,6 +172,7 @@ test(
       await expect(target(web)).toContainText("Web 验收节点");
 
       await openComposerSettings(web);
+      await onlyOnce(web).click();
       await model(web).selectOption("fixture-web");
       await web.getByRole("button", { name: "审批方式", exact: true }).click();
       await web
@@ -176,6 +181,7 @@ test(
       await web.keyboard.press("Escape");
 
       await openComposerSettings(native);
+      await onlyOnce(native).click();
       await expect(model(native)).not.toHaveValue("fixture-web");
       await model(native).selectOption("fixture-desktop");
       await expect(native.locator(".composer-approval-choice")).toHaveAttribute(
@@ -403,6 +409,16 @@ test(
       }
       console.log("A and B streamed under their own inputs; B finished first, only C stopped, both answers survived both reloads");
 
+      await openComposerSettings(web);
+      await expect(onlyOnce(web)).not.toBeChecked();
+      await expect(sessionModel(web)).not.toHaveValue("fixture-web");
+      await sessionModel(web).selectOption("fixture-web");
+      await expect(onlyOnce(web)).toBeEnabled();
+      await web.keyboard.press("Escape");
+      await openComposerSettings(native);
+      await expect(onlyOnce(native)).not.toBeChecked();
+      await expect(sessionModel(native)).toHaveValue("fixture-web");
+      await native.keyboard.press("Escape");
       const webSettings = await openSettings(web, "输入");
       const nativeSettings = await openSettings(native, "输入");
       for (const settings of [webSettings, nativeSettings]) {
@@ -438,7 +454,7 @@ test(
           .click();
       }
       await openComposerSettings(native);
-      await expect(model(native)).toHaveValue("fixture-web");
+      await expect(sessionModel(native)).toHaveValue("fixture-web");
       await expect(native.locator(".composer-approval-choice")).toHaveAttribute(
         "data-approval-mode",
         "request_approval",

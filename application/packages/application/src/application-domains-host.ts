@@ -1966,7 +1966,18 @@ export async function openApplicationDomainsHost(
           );
           if (grant.contextMode)
             runtime.setProjectContextMode(scope.projectId, grant.contextMode);
-          return grant;
+          // A linked channel can receive its first input without this composer.
+          // Resolve the account only for a missing Session, never on ordinary reads.
+          return {
+            ...grant,
+            channelAccount: async () => {
+              const account = await platform.findActiveChannelAccountByConversationInternal(
+                tenantId, scope.conversationId,
+              );
+              return account?.ownerPrincipalId === access.principalId &&
+                account.projectId === scope.projectId ? account.accountId : undefined;
+            },
+          };
         });
         if (options.recoverHostedRuntimeSessions)
           runtime.bindPlatformSessionCandidates?.(async (access, projectIds) => {

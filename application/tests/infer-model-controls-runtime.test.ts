@@ -125,6 +125,51 @@ test(
 );
 
 test(
+  "actual Runtime keeps first-input overrides out of Session defaults and restores both fields on the next input",
+  { skip: process.env.MORPHZ_RESPONSE_ANNOTATIONS_RUNTIME_E2E !== "1", timeout: 90_000 },
+  async () => {
+    const f = await profileActualTransportFixture({ additionalModels: ["fixture-alternate"] });
+    try {
+      const projectId = randomUUID();
+      const conversationId = randomUUID();
+      await f.client.call("projects.create", {
+        commandId: randomUUID(), projectId, title: "TEST 会话默认与仅本次",
+      }, f.options);
+      const scope = { projectId, conversationId };
+      const defaults = { model: "fixture-alternate", reasoningEffort: "high" };
+      const embedded = await f.embeddedClient();
+      for (const first of [true, false]) {
+        const commandId = randomUUID();
+        const marker = "TEST_FIRST_POLICY_" + commandId;
+        const start = f.requests.length;
+        const command = {
+          commandId,
+          operation: {
+            type: "record-input", ...scope, artifactId: null, artifactRevision: null,
+            selection: "", body: marker, targetActantId: "morphz-agent",
+            ...(first ? {
+              newConversation: { title: "TEST 首条请求覆盖" },
+              initialSessionEvaluation: defaults,
+              model: "profile-actual", reasoningEffort: "low",
+            } : {}),
+          },
+        };
+        await embedded.client.call("platform.message", command, embedded.options);
+        const wire = await f.waitRequest(marker, start);
+        assert.equal(wire.model, first ? "profile-actual" : defaults.model);
+        assert.equal(wire.reasoning_effort, first ? "low" : defaults.reasoningEffort);
+        const policy = sessionEvaluationSnapshotSchema.parse(
+          await embedded.client.call("session-evaluation.read", scope, embedded.options),
+        );
+        assert.deepEqual(policy.defaults, defaults);
+      }
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+test(
   "actual Host inherited input follows a live Session switch only after the in-flight request, while an explicit task remains fixed",
   {
     skip: process.env.MORPHZ_RESPONSE_ANNOTATIONS_RUNTIME_E2E !== "1",

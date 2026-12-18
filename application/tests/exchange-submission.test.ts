@@ -354,6 +354,22 @@ test("Session-aware ordinary admission waits for settings and omits stale per-ta
   }
 });
 
+test("首条输入的会话默认与仅本次覆盖分别进入初始化收据和激活，不从旧草稿补值", async () => {
+  const initial = { model: "session-a", reasoningEffort: "high" as const };
+  const f = fixture();
+  f.ports.evaluation = { async prepareInput() { return initial; } };
+  await submitExchangeDraft(draft({
+    model: "stale", reasoningEffort: "max",
+    requestEvaluation: { model: "only-b", reasoningEffort: "low" },
+  }), false, "parallel", context(), f.ports);
+  const operation = onlyCall(f)[0];
+  assert.equal(operation.type, "record-input");
+  assert.deepEqual(operation.initialSessionEvaluation, initial);
+  assert.equal(operation.model, "only-b");
+  assert.equal(operation.reasoningEffort, "low");
+  assert.equal(Object.hasOwn(operation, "requestEvaluation"), false);
+});
+
 test("uncertain Session settings or navigation during their save never submit the captured body", async () => {
   const f = fixture();
   f.ports.evaluation = {

@@ -1298,6 +1298,7 @@ export class ApplicationSession {
         localFiles: !!this.options.localFiles,
         browserBookmarks: !!this.options.bookmarkDomain,
         modelSettings: this.canManageModelSettings(),
+        sessionEvaluationSettings: this.canManageModelSettings() && !this.runtime().teamIdentity,
         ...(this.options.webSearch ? { webSearchSettings: true } : {}),
         requestApprovalSettings: this.canChooseRequestApproval(),
         ...(this.options.cloudWorkspaceProjection ? { cloudWorkspaceProjection: true } : {}),

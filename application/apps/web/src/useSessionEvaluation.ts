@@ -18,6 +18,7 @@ import {
 export function useSessionEvaluation({
   enabled,
   online,
+  visible = true,
   identityGeneration,
   draftKey,
   scope,
@@ -26,6 +27,7 @@ export function useSessionEvaluation({
 }: {
   enabled: boolean;
   online: boolean;
+  visible?: boolean;
   identityGeneration: string;
   draftKey: string;
   scope?: SessionEvaluationScope;
@@ -131,16 +133,18 @@ export function useSessionEvaluation({
   const editor = holder.current.editor;
   useEffect(() => {
     current.current.mounted = true;
-    if (enabled && online) void editor.refresh().catch(() => {});
     return () => {
       current.current.mounted = false;
       editor.cancelScheduled();
     };
-  }, [editor, enabled, online]);
+  }, [editor]);
+  useEffect(() => {
+    if (enabled && online && visible) void editor.refresh().catch(() => {});
+  }, [editor, enabled, online, visible]);
   return {
     enabled,
     ...editor.state,
-    edit: (patch: Partial<SessionEvaluationDefaults>) => editor.edit(patch),
+    edit: (patch: Partial<SessionEvaluationDefaults>) => editor.edit(patch, 0),
     refresh: () => editor.refresh(),
     reconcile: () => editor.refresh(true),
     prepareInput: () => editor.prepareInput(),

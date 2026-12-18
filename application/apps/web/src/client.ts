@@ -177,6 +177,7 @@ const bootSchema = z.object({
     localFiles: z.boolean().default(false),
     agentDirectories: z.boolean().default(false),
     modelSettings: z.boolean().default(false),
+    sessionEvaluationSettings: z.boolean().optional(),
     webSearchSettings: z.literal(true).optional(),
     requestApprovalSettings: z.boolean().optional(),
     taskCompletion: z.boolean().default(false),

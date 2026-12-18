@@ -156,6 +156,7 @@ const requestSettingsAppAdapter = browserFilesAppAdapter
   .replace("render: { project,", "render: { project: codeActiveProject,")
   .replace("selectedDraft, draft,", "selectedDraft, draft: mergedComposerDraft,")
   .replace("evaluation: sessionEvaluation.enabled ? { prepareInput: sessionEvaluation.prepareInput } : undefined,", `
+    evaluation: sessionEvaluation.enabled ? { prepareInput: sessionEvaluation.prepareInput } : undefined,
     replies,
     execution: {
       targetExplicit: composerPreferences.values.target != null,

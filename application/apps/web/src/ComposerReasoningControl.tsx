@@ -8,10 +8,11 @@ import {
   type ReasoningEffort,
 } from "../../../packages/core/src/inference.js";
 
-/** Stepped intensity segmented control over Runtime-declared effort levels.
- * Every supported model selects an explicit effort without an implicit default. */
+/** In session mode, an unset level follows Runtime, not the picker's fallback. */
 export function ComposerReasoningControl({
   value,
+  inherit,
+  inherited,
   levels,
   model,
   label = "本次输入推理强度",
@@ -20,6 +21,8 @@ export function ComposerReasoningControl({
   onChange,
 }: {
   value?: ReasoningEffort;
+  inherit?: boolean;
+  inherited?: ReasoningEffort;
   levels: ReasoningEffort[];
   model: string;
   label?: string;
@@ -31,15 +34,18 @@ export function ComposerReasoningControl({
   const stops = reasoningEffortSchema.options.filter((level) =>
     levels.includes(level),
   );
-  const activeLevel = resolveReasoningEffort(stops, value);
+  const activeLevel = inherit ? value : resolveReasoningEffort(stops, value);
   const activeIndex = activeLevel ? stops.indexOf(activeLevel) : -1;
-  const caption = activeLevel ? reasoningDisplayLabels[activeLevel] : "不可调";
+  const caption = activeLevel ? reasoningDisplayLabels[activeLevel]
+    : inherit && stops.length ? (inherited ? `默认 · ${reasoningDisplayLabels[inherited]}` : "默认")
+    : "不可调";
+  const canInherit = inherit && stops.length > 0;
 
   return (
     <div
       tabIndex={-1}
       className="composer-reasoning composer-setting-row composer-reasoning-control"
-      data-state={activeLevel ? "explicit" : "unavailable"}
+      data-state={activeLevel ? "explicit" : canInherit ? "inherited" : "unavailable"}
       data-level={activeLevel ?? "none"}
       title={title}
     >
@@ -63,10 +69,20 @@ export function ComposerReasoningControl({
         data-empty={!stops.length || undefined}
         style={
           {
-            "--reasoning-count": Math.max(1, stops.length),
+            "--reasoning-count": Math.max(1, stops.length + (canInherit ? 1 : 0)),
           } as CSSProperties
         }
       >
+        {canInherit && (
+          <label className="composer-reasoning-segment"
+            data-selected={!activeLevel ? "true" : undefined}
+            data-disabled={disabled ? "true" : undefined}>
+            <Radio unstyled className="visually-hidden" name={`${id}-effort`}
+              value="" checked={!activeLevel} disabled={disabled}
+              onChange={() => onChange(undefined)} />
+            <span className="composer-reasoning-segment-label">默认</span>
+          </label>
+        )}
         {stops.map((level, point) => {
           const isSelected = activeLevel === level;
           const isTrail =

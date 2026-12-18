@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer as createProbe } from "node:net";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
+import { channelKindSchema } from "../packages/core/src/channels.js";
 import { createAppServer } from "../apps/service/src/http.js";
 import { LocalApplicationConnection } from "../packages/application/src/local-connection.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
@@ -710,6 +711,65 @@ test("旧Runtime未声明原子首建能力就停止，不静默忽略设置或�
     assert.equal(t.records.size, 0);
     assert.ok(t.calls.every((c) => c.method === "GET"));
     assert.equal(delivery.request.activation.model_alias, undefined);
+  } finally {
+    await t.f.close();
+  }
+});
+
+test("每种通道的首次选择只建立已绑定会话，之后端内和通道输入沿用同一设置", async () => {
+  const t = await fixture();
+  try {
+    const { work, content } = t.f.domains;
+    const sessionIds = new Set<string>();
+    for (const channel of channelKindSchema.options) {
+      const account = await work.authority.withSession(localAccess, () => {}, (actor) =>
+        content.platform.ensureChannelAccount(actor, {
+          channel, externalAccountId: `test-${channel}`, displayName: `TEST ${channel}`,
+          credentialRef: `${channel}/fixture.json`, runtimePrincipalId: localAccess.principalId,
+          ownerPeerId: "owner-peer",
+        }),
+      );
+      const { projectId, conversationId, accountId } = account;
+      const scope = { projectId, conversationId };
+      const id = t.f.runtime.channelSessionId(projectId, conversationId);
+      const before = await t.read(scope);
+      assert.equal(before.source, "not_started");
+      assert.equal(before.canUpdate, true);
+      assert.ok(before.fingerprint);
+      assert.ok(!t.records.has(id));
+      const defaults = { model: "alternate-model", reasoningEffort: "high" as const };
+      const saved = await t.update(defaults, scope);
+      assert.equal(saved.runtimeSessionId, id);
+      sessionIds.add(id);
+      assert.deepEqual(saved.defaults, defaults);
+      assert.equal(t.internal.state.deliveries.length, (sessionIds.size - 1) * 2);
+      await assert.rejects(t.f.session().updateSessionEvaluation({
+        ...scope, defaults, expectedFingerprint: before.fingerprint,
+      }), conflicted);
+      const input = {
+        ...scope, artifactId: null, artifactRevision: null, selection: "",
+        body: "TEST inbound", targetActantId: morphzAgentAccess.actantId,
+      };
+      await t.f.runtime.as(localAccess, () => t.f.runtime.enqueuePlatformInput({
+        ...input, id: "chin_" + randomUUID().replaceAll("-", ""),
+        author: localAccess, status: "recorded", createdAt: new Date().toISOString(),
+        channelOrigin: { channel, accountId },
+      }));
+      await t.f.session().platformMessage({
+        commandId: randomUUID(), operation: { ...input, type: "record-input" },
+      });
+      for (const delivery of t.internal.state.deliveries.slice(-2)) {
+        assert.equal(delivery.sessionId, id);
+        assert.equal(delivery.request.activation?.model_alias, undefined);
+        assert.equal(delivery.request.activation?.reasoning_effort, undefined);
+        assert.equal(delivery.initialSessionEvaluation, undefined);
+      }
+      assert.equal((await t.update({ model: "isolated-model", reasoningEffort: "low" }, scope))
+        .defaults.reasoningEffort, "low");
+    }
+    assert.equal(sessionIds.size, channelKindSchema.options.length);
+    assert.equal(t.records.size, sessionIds.size);
+    assert.equal(t.internal.state.deliveries.length, sessionIds.size * 2);
   } finally {
     await t.f.close();
   }

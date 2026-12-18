@@ -421,9 +421,15 @@ export async function submitExchangeDraft(
           ...(ports.execution?.permissionMode ? { permissionMode: ports.execution.permissionMode } : {}),
           ...(interruptIfPending ? { interruptIfPending } : {}),
           ...(ports.evaluation
-            ? initialSessionEvaluation
-              ? { initialSessionEvaluation }
-              : {}
+            ? {
+                ...(initialSessionEvaluation ? { initialSessionEvaluation } : {}),
+                ...(captured.requestEvaluation?.model
+                  ? { model: captured.requestEvaluation.model }
+                  : {}),
+                ...(captured.requestEvaluation?.reasoningEffort
+                  ? { reasoningEffort: captured.requestEvaluation.reasoningEffort }
+                  : {}),
+              }
             : {
                 ...(captured.model ? { model: captured.model } : {}),
                 ...(captured.reasoningEffort

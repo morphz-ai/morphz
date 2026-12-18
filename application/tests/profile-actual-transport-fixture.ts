@@ -687,7 +687,7 @@ export async function profileActualTransportFixture(
       store.browserControlJournal().tasks.bind(options.taskBrowser);
     const hostOptions: Parameters<typeof createAppServer>[1] = {
       port: 0,
-      webRoot: resolve("dist/web"),
+      webRoot: resolve(process.env.MORPHZ_TEST_WEB_ROOT || "dist/web"),
       profiles: domains.profiles,
       platformWork: domains.work,
       platformDocuments: domains.content,

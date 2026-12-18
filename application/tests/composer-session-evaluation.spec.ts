@@ -33,7 +33,7 @@ test.use({ extraModels: [other, cloudModel] });
 /** Actual App, IPC invocation shape, local Human ingress and durable outbox.
  * Only policy receipts/catalog/connected presentation are controlled; Runtime
  * dispatch is stopped. The separate actual-Rust suite proves physical requests. */
-async function fixture(page: Page, host: Host, missing = false) {
+async function fixture(page: Page, host: Host, missing = false, writable = false) {
   const calls: ApplicationInvocation[] = [];
 
   let gate: Promise<void> | undefined, release: (() => void) | undefined;
@@ -44,6 +44,8 @@ async function fixture(page: Page, host: Host, missing = false) {
   const state = {
     missing,
     runtimeModel: model,
+    runtimeEffort: "low" as SessionEvaluationSnapshot["defaults"]["reasoningEffort"],
+    version: 1,
     loseWrite: false,
     failCapacity: false,
     independentLimits: null as { outputTokens: number | null } | null,
@@ -81,11 +83,11 @@ async function fixture(page: Page, host: Host, missing = false) {
       runtimeSessionId: state.missing ? null : "TEST-session",
       defaults: state.missing
         ? { model: null, reasoningEffort: null }
-        : { model: state.runtimeModel, reasoningEffort: "low" },
+        : { model: state.runtimeModel, reasoningEffort: state.runtimeEffort },
       source: state.missing ? "not_started" : "runtime",
       canUpdate: !state.missing,
       readOnlyReason: state.missing ? "not_started" : null,
-      fingerprint: state.missing ? null : "1".repeat(64),
+      fingerprint: state.missing ? null : state.version.toString(16).padStart(64, "0"),
     };
   }
   function budgetReply(request: ApplicationInvocation): ApplicationReply {
@@ -195,6 +197,23 @@ async function fixture(page: Page, host: Host, missing = false) {
             request.params as { projectId: string; conversationId: string },
           ),
         };
+      if (request.method === "session-evaluation.update") {
+        await gate;
+        const patch = request.params as {
+          projectId: string; conversationId: string; expectedFingerprint: string;
+          defaults: SessionEvaluationSnapshot["defaults"];
+        };
+        expect(writable).toBe(true);
+        expect(patch.expectedFingerprint).toEqual(snapshot(patch).fingerprint);
+        state.runtimeModel = patch.defaults.model ?? model;
+        state.runtimeEffort = patch.defaults.reasoningEffort;
+        state.version++;
+        if (state.loseWrite) {
+          state.loseWrite = false;
+          return { ok: false, error: { status: 503, code: "unavailable", message: "保存回执丢失" } };
+        }
+        return { ok: true, value: snapshot(patch) };
+      }
       if (request.method === "models")
         return {
           ok: true,
@@ -239,6 +258,7 @@ async function fixture(page: Page, host: Host, missing = false) {
             capabilities: {
               ...(boot.capabilities as object),
               modelSettings: true,
+              sessionEvaluationSettings: writable,
             },
           };
         }
@@ -338,7 +358,7 @@ async function fixture(page: Page, host: Host, missing = false) {
     .click();
   const input = await openInput(page);
   const settings = await openComposerSettings(page);
-  const picker = settings.getByLabel("本次输入模型", { exact: true });
+  const picker = settings.getByLabel(writable ? "会话模型" : "本次输入模型", { exact: true });
   await expect(picker).toBeEnabled();
   return {
     state,
@@ -364,6 +384,69 @@ async function enableModelSync(page: Page) {
   await expect(toggle).toBeChecked();
   await settings.getByRole("button", { name: "关闭设置", exact: true }).click();
 }
+
+test("会话模型持续生效，仅本次覆盖在受理后清除，不改变默认值", async ({
+  page, messageHost,
+}, info) => {
+  const f = await fixture(page, messageHost, false, true);
+  const once = f.settings.getByRole("switch", { name: "仅本次发送" });
+  const levels = f.settings.getByLabel("会话推理强度", { exact: true });
+  await expect(f.picker).toHaveValue(model);
+  await f.picker.selectOption(other);
+  await chooseReasoning(levels, "high");
+  await expect.poll(() => f.state.runtimeEffort).toBe("high");
+  expect(f.state.runtimeModel).toBe(other);
+  await expect(once).toBeEnabled();
+  await settleTransitions(page);
+  await page.screenshot({ path: info.outputPath("session.png") });
+  const count = f.writes().length;
+  await once.click();
+  await f.settings.getByLabel("本次输入模型", { exact: true }).selectOption(model);
+  await chooseReasoning(f.settings.getByLabel("本次输入推理强度", { exact: true }), "max");
+  await page.keyboard.press("Escape");
+  await f.input.fill("TEST 仅此请求覆盖");
+  await f.input.press("Enter");
+  await expect.poll(() => messageHost.deliveries().length).toBe(1);
+  expect(messageHost.deliveries()[0]!.request.activation).toMatchObject({
+    model_alias: model, reasoning_effort: "max",
+  });
+  await openComposerSettings(page);
+  await expect(once).not.toBeChecked();
+  await expect(f.picker).toHaveValue(other);
+  await expect(levels.getByRole("radio", { name: "高", exact: true })).toBeChecked();
+  await page.keyboard.press("Escape");
+  await f.input.fill("TEST 恢复会话默认");
+  await f.input.press("Enter");
+  await expect.poll(() => messageHost.deliveries().length).toBe(2);
+  const normal = messageHost.deliveries()[1]!;
+  expect(normal.request.activation?.model_alias).toBeUndefined();
+  expect(normal.request.activation?.reasoning_effort).toBeUndefined();
+  expect(normal.initialSessionEvaluation).toBeUndefined();
+  expect(f.writes()).toHaveLength(count);
+  expect(f.syncWrites()).toHaveLength(0);
+});
+
+test("会话保存未确认不丢草稿、不重复写，重新读取后恢复", async ({ page, messageHost }, info) => {
+  const f = await fixture(page, messageHost, false, true);
+  await page.keyboard.press("Escape");
+  await f.input.fill("TEST 保留此草稿");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openComposerSettings(page);
+  f.state.loseWrite = true;
+  await chooseReasoning(f.settings.getByLabel("会话推理强度", { exact: true }), "high");
+  const retry = f.settings.getByRole("button", { name: "重新读取", exact: true });
+  await expect(retry).toBeVisible();
+  await expect(f.settings.getByText("未确认", { exact: true })).toBeVisible();
+  await settleTransitions(page);
+  await page.screenshot({ path: info.outputPath("session-narrow.png") });
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  await expect(f.settings.getByRole("radio", { name: "高", exact: true })).toBeChecked();
+  expect(f.writes()).toHaveLength(1);
+  expect(messageHost.deliveries()).toHaveLength(0);
+  await page.keyboard.press("Escape");
+  await expect(f.input).toContainText("TEST 保留此草稿");
+});
 
 test("可在同步回执到达前发送，模型和档位按本次选择冻结到请求", async ({
   page,
@@ -407,7 +490,7 @@ test("可在同步回执到达前发送，模型和档位按本次选择冻结�
   await openInput(page);
   await openComposerSettings(page);
   await expect(f.picker).toHaveValue(other);
-  await expect(effort).toHaveAttribute("aria-valuetext", "max");
+  await expect(effort.getByRole("radio", { name: "最高", exact: true })).toBeChecked();
   await settleTransitions(page);
   await page.screenshot({
     path: info.outputPath("request-model-confirmed.png"),
@@ -485,7 +568,7 @@ test("同端模型选择跨页面和会话保留，切换页面不提交设置�
   // Navigate before the debounce: changing page must not discard the choice.
   await page.keyboard.press("Escape");
   const nav = page.getByRole("navigation", { name: "主导航" });
-  for (const name of ["事项 0", "内容库", "工作台", "对话"]) {
+  for (const name of ["事项 0", "资料", "工作台", "对话"]) {
     await navigateWorkspace(page, name);
     await openInput(page);
     const settings = await openComposerSettings(page);
@@ -494,7 +577,8 @@ test("同端模型选择跨页面和会话保留，切换页面不提交设置�
     ).toHaveValue(other);
     await expect(
       settings.getByLabel("本次输入推理强度", { exact: true }),
-    ).toHaveAttribute("aria-valuetext", "max");
+    ).toHaveAttribute("data-efforts", /max/);
+    await expect(settings.getByRole("radio", { name: "最高", exact: true })).toBeChecked();
     await page.keyboard.press("Escape");
   }
   const source = await conversationClient(page);
@@ -520,8 +604,8 @@ test("同端模型选择跨页面和会话保留，切换页面不提交设置�
     settings.getByLabel("本次输入模型", { exact: true }),
   ).toHaveValue(other);
   await expect(
-    settings.getByLabel("本次输入推理强度", { exact: true }),
-  ).toHaveAttribute("aria-valuetext", "max");
+    settings.getByLabel("本次输入推理强度", { exact: true }).getByRole("radio", { name: "最高" }),
+  ).toBeChecked();
   await page.keyboard.press("Escape");
   const expand = group.getByRole("button", {
     name: "展开项目会话：" + project.title,
@@ -537,8 +621,8 @@ test("同端模型选择跨页面和会话保留，切换页面不提交设置�
     settings.getByLabel("本次输入模型", { exact: true }),
   ).toHaveValue(other);
   await expect(
-    settings.getByLabel("本次输入推理强度", { exact: true }),
-  ).toHaveAttribute("aria-valuetext", "max");
+    settings.getByLabel("本次输入推理强度", { exact: true }).getByRole("radio", { name: "最高" }),
+  ).toBeChecked();
   await page.keyboard.press("Escape");
   await nav.getByRole("button", { name: "对话", exact: true }).click();
   await openInput(page);
@@ -547,8 +631,8 @@ test("同端模型选择跨页面和会话保留，切换页面不提交设置�
     settings.getByLabel("本次输入模型", { exact: true }),
   ).toHaveValue(other);
   await expect(
-    settings.getByLabel("本次输入推理强度", { exact: true }),
-  ).toHaveAttribute("aria-valuetext", "max");
+    settings.getByLabel("本次输入推理强度", { exact: true }).getByRole("radio", { name: "最高" }),
+  ).toBeChecked();
 });
 
 test("上下文容量按需读回，模型选择和编辑正文不引起轮询", async ({
