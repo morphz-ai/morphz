@@ -351,7 +351,13 @@ def environment(
     max_input_attachments=None,
     short_idle=False,
     gateway_principal=None,
+    offline_window=None,
 ):
+    if offline_window is not None:
+        require(
+            script is not None and type(offline_window) is int and offline_window > 0,
+            "test windows require offline responses",
+        )
     if gateway_principal:
         require(script is not None, "test gateway requires offline responses")
     if short_idle:
@@ -445,7 +451,7 @@ physical_model="{model}"
 account="bench"
 capabilities=["native-json-schema"]
 [orchestrator]
-context_hard_token_limit={WINDOW}
+context_hard_token_limit={offline_window or WINDOW}
 [orchestrator.session_posture]
 enabled=true
 {"idle_ttl_secs=1" if short_idle else ""}
@@ -654,6 +660,8 @@ def measure(events, wire, model):
                 "critical": view.get("critical_at"),
                 "after_commit": view.get("after_commit"),
                 "assignment": view.get("maintenance_assignment"),
+                "final_budget": view.get("final_budget"),
+                "final_candidate_tokens": view.get("final_candidate_tokens"),
             },
             "start": starts[aid].get("posture_reason"),
             "posture": starts[aid]["posture"],

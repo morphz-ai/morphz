@@ -6,7 +6,6 @@ last. Keep only message digests and synthetic canaries. No inference or pricing.
 
 import argparse
 import json
-import os
 import threading
 import time
 from contextlib import contextmanager
@@ -85,7 +84,7 @@ def correlate(conn, sent):
     require(not usage, "missing physical requests")
 
 
-def continuity(name, before, after, expected="reuse", known=None):
+def continuity(name, before, after, expected="reuse"):
     require(before["session"] == after["session"], name + " mixed sessions")
     require(
         before["received"]["properties"] == after["received"]["properties"],
@@ -100,19 +99,8 @@ def continuity(name, before, after, expected="reuse", known=None):
     reason = after["reason"]
     label = f"{name}: {reason}, {matched}/{n} stable items"
     accepted = (expected,) if isinstance(expected, str) else expected
-    if matched == n and reason in accepted:
-        print("PASS", label)
-        return False
-    # Known gaps are measured, not required. A different failure or losing
-    # the last protocol item still fails the ordinary regression run.
-    require(known is not None and reason in known and 0 < matched < n, label)
-    print(
-        "::warning title=Cache continuity gap::"
-        if os.getenv("GITHUB_ACTIONS")
-        else "GAP ",
-        label,
-    )
-    return True
+    require(matched == n and n > 0 and reason in accepted, label)
+    print("PASS", label)
 
 
 class Fixture:
@@ -273,7 +261,6 @@ def peer_case(f, name, case, sharing):
         name + "/resume",
         previous,
         resumed,
-        known={"contract_changed"} if not sharing and case != "parallel" else None,
     )
 
 
@@ -342,13 +329,9 @@ def spawn_case(f, name, warm):
         continuity(name + "/entry", base, start)
     else:
         require(start["reason"] == "initial", "missing cold control")
-    blocked = {"cross_turn_blocked"}
-    gap = continuity(
-        name + "/return", start, continuation, known=blocked if warm else None
-    )
-    gap |= continuity(name + "/monitor", start, monitor, known=blocked)
-    gap |= continuity(name + "/monitor-again", monitor, again, known=blocked)
-    return gap
+    continuity(name + "/return", start, continuation)
+    continuity(name + "/monitor", start, monitor)
+    continuity(name + "/monitor-again", monitor, again)
 
 
 def maintenance_case(f, name, case, sharing):
@@ -397,7 +380,6 @@ def maintenance_case(f, name, case, sharing):
             base,
             resumed,
             "append_mind",
-            {"directory_changed"} if sharing == "shared" else None,
         )
     require(
         writer["file"] and not any(w["file"] for w in (committed, resumed, following)),
@@ -406,13 +388,12 @@ def maintenance_case(f, name, case, sharing):
     if case == "seen-retire":
         continuity(name + "/before", base, previous)
         print("PASS", name, "removed visible file")
-        return False
+        return
     return continuity(
         name + "/reader",
         base,
         resumed,
         ("reuse", "append_mind"),
-        {"mind_projection_changed"},
     )
 
 
@@ -427,16 +408,16 @@ def run(binary, case, scope=None):
         sharing = scope if scope in ("shared", "isolated") else None
         f = Fixture(env, Path(tmp), sharing)
         if case == "delegate":
-            gap = delegate_case(f, name, scope)
+            delegate_case(f, name, scope)
         elif case == "spawn":
-            gap = spawn_case(f, name, scope == "warm")
+            spawn_case(f, name, scope == "warm")
         elif case in ("retire", "seen-retire", "checkpoint"):
-            gap = maintenance_case(f, name, case, sharing)
+            maintenance_case(f, name, case, sharing)
         elif case in ("parallel", "late-low", "effort"):
-            gap = peer_case(f, name, case, sharing)
+            peer_case(f, name, case, sharing)
         else:
             raise ValueError(name)
-        return gap, len(f.meter.rows)
+        return len(f.meter.rows)
 
 
 CASES = (
@@ -509,7 +490,178 @@ def check_surface(binary):
         chat, work, again = calls
         require(chat["schema"] != work["schema"], "expected distinct tool views")
         continuity("posture/stable-work", work, again)
-        return False, len(calls)
+        return len(calls)
+
+
+def check_waiting_parent(binary):
+    """Both children read files. Parent waits for their summary in a later activation."""
+    ready = threading.Barrier(3, timeout=25)
+    waiting = False
+
+    def answer(handler, q, meta):
+        nonlocal waiting
+        s = handler.server
+        n = len(s.rows)
+        if n <= 2:
+            return respond(handler, q, meta)
+        if n == 3:
+            step = (
+                "schedule_tx",
+                {
+                    "group": {"policy": "all"},
+                    "operations": [
+                        {
+                            "op": "spawn",
+                            "client_id": label,
+                            "intent": "Count " + label,
+                            "lifetime": "attached",
+                            "completion": {"required": True},
+                        }
+                        for label in ("One", "Two")
+                    ],
+                    "_morphz": {
+                        "intent": "Count",
+                        "execution": {"title": "Count", "progress": "Counting"},
+                    },
+                },
+            )
+        elif meta["cache_key"] != s.rows[2]["cache_key"]:
+            if not meta["file"]:
+                ready.wait()
+                step = READ
+            else:
+                step = "child-return"
+        elif not waiting:
+            waiting = True
+            ready.wait()
+            step = ("no_reply", {"mode": "wait", "wait_secs": 120})
+        else:
+            step = "done"
+        return respond(handler, q, meta, step=step)
+
+    with (
+        TemporaryDirectory() as tmp,
+        environment(
+            binary, MODEL, "registered", Path(tmp), answer, max_requests=LIMIT
+        ) as env,
+    ):
+        f = Fixture(env, Path(tmp), None)
+        f.baseline("waiting")
+        family = f.turn("family")
+        resumed, _ = f.finish("waiting")
+        parent = family[0]["thread"]
+        start, wait, wake = [r for r in family if r["thread"] == parent]
+        require(
+            f.conn.execute(
+                "SELECT count(*) FROM threads WHERE parent_thread_id=? AND status='completed'",
+                (parent,),
+            ).fetchone()[0]
+            == 2,
+            "two completed children required",
+        )
+        require(
+            f.conn.execute(
+                "SELECT 1 FROM events WHERE topic='runtime/thread_waiting' AND thread_id=? LIMIT 1",
+                (parent,),
+            ).fetchone(),
+            "parent did not actually wait",
+        )
+        require(
+            len({r["thread"] for r in family if r["file"]}) == 2
+            and not wake["file"]
+            and resumed["file"],
+            "wrong parent/child evidence scope",
+        )
+        continuity("waiting/before", start, wait)
+        continuity("waiting/terminal", start, wake)
+        continuity("waiting/followup", wake, resumed)
+        return len(f.meter.rows)
+
+
+def check_final_budget(binary):
+    """Calibrate against this build, then bracket the same post-binding estimate."""
+    from work_cost_long import long_tasks
+
+    tasks = [task[1] for task in long_tasks()[:5]] + ["Check final " + " A" * 8772]
+
+    def probe(hard):
+        with (
+            TemporaryDirectory() as tmp,
+            environment(
+                binary,
+                MODEL,
+                "registered",
+                Path(tmp),
+                respond,
+                max_requests=len(tasks),
+                offline_window=hard,
+            ) as env,
+        ):
+
+            def capture(q, meta):
+                inspect(q, meta)
+                meta["warning"] = "(level warning)" in json.dumps(q["input"][-2:])
+
+            meter, ipc, conn, *_ = env
+            meter.before_forward = capture
+            meter.plan = []
+            for i, text in enumerate(tasks):
+                msg = ipc({"text": text, "id": f"q-{i}", "posture": "work"})
+                msg["activation"]["dispatch_mode"] = "parallel"
+                events, replies, wire, state = run_turn(env, msg, timeout=40)
+                require(
+                    len(wire) == len(replies) == 1 and not state["total"],
+                    "extra call or effect at pressure boundary",
+                )
+            correlate(conn, meter.rows)
+            (usage,) = (p for topic, p in events if topic == "runtime/model_usage")
+            view = usage["context_shadow"]["view"]
+            require(
+                usage["context_token_budget"]["effective_hard_token_limit"] == hard,
+                "wrong pressure probe window",
+            )
+            return (
+                view,
+                usage["context_token_budget"]["soft_token_limit"],
+                meter.rows[-2:],
+            )
+
+    normal, _, (prev, tail) = probe(131072)
+    continuity("budget/normal", prev, tail)
+    require(
+        not tail["warning"] and not normal.get("final_budget"),
+        "unexpected warning in control",
+    )
+    # Only fixture configuration changes. Use the same input in all three
+    # runs. These are actual locally measured counts, not billed tokens.
+    threshold = normal["encoded"] - 40
+    alarm, soft, (prev, tail) = probe(round(threshold / 0.8))
+    continuity("budget/owner", prev, tail)
+    require(
+        alarm.get("final_budget") == "coordinated"
+        and alarm["maintenance_assignment"] == "owner"
+        and alarm["full"]
+        < soft
+        <= alarm["final_candidate_tokens"]
+        <= alarm["encoded"]
+        < alarm["critical_at"]
+        and tail["warning"],
+        "missing coordinated post-binding warning",
+    )
+    denied, _, (_, tail) = probe(
+        round((normal["full"] + normal["encoded"]) / 2 / 0.875)
+    )
+    require(
+        denied.get("final_budget") == "critical"
+        and tail["reason"] == "late_budget"
+        and denied["full"]
+        == denied["encoded"]
+        < denied["critical_at"]
+        <= denied["final_candidate_tokens"],
+        "oversized final candidate did not yield to canonical request",
+    )
+    print("PASS budget/critical safe fallback")
+    return len(tasks) * 3
 
 
 def main():
@@ -518,18 +670,18 @@ def main():
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="also reject all outstanding continuity gaps",
+        help="strict continuity is now always checked",
     )
     args = parser.parse_args()
     binary = args.bin.resolve()
     results = [check_surface(binary)]
     results.extend(run(binary, *case) for case in CASES)
-    gaps = sum(gap for gap, _ in results)
+    print(f"PASS {len(results)} cases, {sum(results)} physical requests.")
+    family = check_waiting_parent(binary)
+    pressure = check_final_budget(binary)
     print(
-        f"{len(results)} cases, {sum(n for _, n in results)} physical requests, {gaps} cases with known gaps. No provider hits or prices measured."
+        f"PASS parallel read/wait and final budget, {family + pressure} additional physical requests. No provider hits or prices measured."
     )
-    if args.strict and gaps:
-        raise SystemExit("unresolved branch continuity gaps")
 
 
 if __name__ == "__main__":

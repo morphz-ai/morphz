@@ -1,10 +1,10 @@
 # Runtime 缓存依赖与组合场景审计
 
-2026-12-18 · Runtime 源码 `45b785eeaa59` · 本地检查点 `225b5ad8a88c`
+2026-12-18 · 初版审计基线 · Runtime 源码 `45b785eeaa59` · 本地检查点 `225b5ad8a88c`
 
 **首要问题是复用的判断范围过大。** 两个任务可以共用认知、目录或调度器，同时具有不同的可复用历史。一次工作既会读取已有信息，也会改变其他工作的可见内容。判定应以每个读取者已经发出的内容为单位，结合这次要发什么、有没有权继续发送来做。
 
-本轮在真实 Runtime 上复现了四类问题，涉及候选快照、线程组、认知版本、目录与认知增量的组合。每一类都安排了对照。没有更改生产复用条件。以下成本观察来自既有模型用量，组合实验使用本地受控响应，二者不混算。
+初版审计在真实 Runtime 上复现了四类问题，涉及候选快照、线程组、认知版本、目录与认知增量的组合。每一类都安排了对照。初版只采集证据。修复后的结果见[分支复用复测](cache_branch_validation.md)。以下成本观察来自既有模型用量，组合实验使用本地受控响应，二者不混算。
 
 ## 先看用户遇到的情况
 
@@ -107,9 +107,9 @@ python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz
 python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz --strict
 ```
 
-常规检查用于阻止新退化。任何未知的丢失、跨界内容、漏请求、工具名漂移或属性不一致都会失败。已记录的失败只允许存在于对应场景和具体判断，仍逐项打印 `GAP`。严格检查在还有缺口时返回非零，本次如预期未通过。修复时删除相应的例外，并同时复跑其他分支。测试宿主不计费用。不要把常规检查通过解释成缓存问题全部解决。
+初版允许对应场景报告已知缺口，严格检查当时失败。修复后常规检查和严格检查都会拒绝任何缺口，包含原来允许的四类结果。工具名、物理消息边界、请求属性、线程归属与授权仍分别校验。离线回归不涉及供应商缓存命中或价格。
 
-[静态检查](../../morphz-evals/tools/test_work_cost.py) 按当前 Rust 声明逐一比对下表的 44 项类型或操作表，覆盖 346 个字段、变体与操作，另用实际请求校对 Chat 和 Work 工具名。它会提醒新增入口进行审查，无法检测所有同名字段的语义变化。应在新增能力时同时补一个“有干扰”和一个“无干扰”用例。Application 的离线检查独立于模型评测密钥，专用模型评测开始前也会跑组合检查。
+[静态检查](../../morphz-evals/tools/test_work_cost.py) 按当前 Rust 声明逐一比对下表的 45 项类型或操作表，覆盖 352 个字段、变体与操作，另用实际请求校对 Chat 和 Work 工具名。它会提醒新增入口进行审查，无法检测所有同名字段的语义变化。应在新增能力时同时补一个“有干扰”和一个“无干扰”用例。Application 的离线检查独立于模型评测密钥，专用模型评测开始前也会跑组合检查。
 
 ## 修复顺序与验收
 
@@ -191,6 +191,7 @@ python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz 
 | `PromptCacheTransportSeed` | context_message context_observation_ids initial_deltas seed_max_observation_sequence | 必须覆盖完整快照、初始工具增量和已见事件上界。 |
 | `PromptCacheLineageStep` | version seed_event_id seed_event_sequence root_turn_id activation_id appended_deltas | 依据来源与顺序回放。旧分支的增量不得自动拼入当前分支。 |
 | `PromptCacheDeltaKind` | ToolOutput Observation MindAppend TurnEntry | 工具、观察、认知增量与临时求值分开。仅可替换状态的协议可丢弃旧求值。 |
+| `FinalBudget` | MissingCount Incomparable Critical WarningRequired RescueGrowth Coordinated | 区分最终计量缺失、口径不一致、硬边界、需要告警、救援增长及成功协调。 |
 | `MaintenanceAssignment` | Headroom Peer Owner Critical Ineligible | 维护职责在推理前分配。它不能证明某个读取者的前缀一定受事务影响。 |
 | `DeltaReason` | Disabled UnsupportedShape MissingMeasurement CriticalProjection Recovery PolicyChanged | 策略、协议、计量、安全恢复、压力或路由不允许。未量出安全预算不得冒险。 |
 | `DeltaReason` | Initial DirectoryUnavailable SeedUnavailable | 冷启动、指针目录缺证据、选中记录无有效快照分开处理。 |

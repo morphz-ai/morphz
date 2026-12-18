@@ -23,6 +23,7 @@ from work_cost import (
     received,
     record,
 )
+from work_cost_branches import compare as compare_branches
 from work_cost_continuity import analyze, selected
 from work_cost_gate import check_report, compare
 from work_cost_images import variants
@@ -114,7 +115,7 @@ class CacheInventory(unittest.TestCase):
             "memory/contract/context_and_work.rs": "WorkAssignmentStatus",
             "config.rs": "ModelProtocol PromptCacheStrategy ModelRouteAffinity ModelRouteSelection",
             "session_io/mod.rs": "Activation Content InitialPosture",
-            "context_economics/shadow.rs": "DeltaReason MaintenanceAssignment",
+            "context_economics/shadow.rs": "DeltaReason MaintenanceAssignment FinalBudget",
             "memory/contract/thread_schedule_and_objective.rs": "ThreadKind ThreadLifetime ThreadSupervisorKind ThreadControlAction ThreadPhase DeliveryStatus ScheduleStatus ObjectiveWaitCondition ObjectiveStatus DelegationStatus",
             "memory/contract/session_and_activation.rs": "MessageDispatchMode SessionContextSharing SessionMountKind",
             "memory/contract/thread_group_and_approval.rs": "ThreadGroupPolicy",
@@ -164,29 +165,68 @@ class CacheInventory(unittest.TestCase):
         }
         after = {**before, "parts": ["protocol", "seed", "append"], "reason": "reuse"}
         with patch("builtins.print"):
-            self.assertFalse(
-                continuity("ok", before, after, known={"contract_changed"})
-            )
+            continuity("ok", before, after)
             lost = {**after, "parts": ["protocol", "other"]}
-            self.assertTrue(
-                continuity(
-                    "known",
-                    before,
-                    {**lost, "reason": "contract_changed"},
-                    known={"contract_changed"},
-                )
-            )
             for bad in (
+                {**lost, "reason": "contract_changed"},
+                {**after, "reason": "cross_turn_blocked"},
+                {**after, "reason": "directory_changed"},
+                {**after, "reason": "mind_projection_changed"},
                 lost,
                 {**after, "session": "sibling"},
                 {**after, "received": {"properties": "changed"}},
                 {**after, "parts": ["different"], "reason": "contract_changed"},
             ):
                 with self.assertRaises(ValueError):
-                    continuity("unexpected", before, bad, known={"contract_changed"})
+                    continuity("unexpected", before, bad)
 
 
 class Accounting(unittest.TestCase):
+    def test_branch_cost_requires_completed_matching_tasks_and_wire_receipts(self):
+        tasks = [("audit-1", False, "q", "a"), ("audit-2", False, "q2", "b")]
+        attempts = [
+            dict(row(n), admission={"soft": 90}, cache_wire={"request": str(n)})
+            for n in range(2)
+        ]
+        report = {
+            "scenario": "threads",
+            "route": "local",
+            "complete": True,
+            "version": "test",
+            "fixture": digest(tasks),
+            "rates": RATES[MODEL],
+            "effort": "high",
+            "model": MODEL,
+            "window": WINDOW,
+            "totals": aggregate(attempts, RATES[MODEL]),
+            "turns": [
+                {
+                    "label": label,
+                    "pass": True,
+                    "answer_correct": True,
+                    "operations": ["retire"] if n else [],
+                    "attempts": [attempts[n]],
+                }
+                for n, (label, *_) in enumerate(tasks)
+            ],
+        }
+        with patch("work_cost_branches.batches", return_value=tasks):
+            summary = compare_branches(report, report)
+            self.assertEqual(summary["after_first"]["before"]["requests"], 1)
+            self.assertEqual(summary["all"]["cost_change"], 0)
+            missed = copy.deepcopy(report)
+            missed["turns"][1]["attempts"][0]["cached"] = 0
+            for bad in (
+                missed,
+                dict(report, route="new"),
+                dict(report, turns=report["turns"][:1]),
+                dict(report, complete=False),
+                dict(report, fixture="foreign"),
+                dict(report, effort="low"),
+            ):
+                with self.assertRaises(ValueError):
+                    compare_branches(report, bad)
+
     def test_pure_chat_and_signature_probes_reject_other_actions(self):
         for suite in (TALK, SIGNATURES):
             chat = suite is TALK
