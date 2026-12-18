@@ -823,26 +823,19 @@ test("Agent 阅读经已认证的 Platform 范围进入与 UI 相同的 Reader �
           },
         ),
     },
-    work: {
-      listContent: async (_actor: unknown, query: unknown) => {
-        catalogQueries.push(query);
-        return [
-          {
-            id: "content-one",
-            projectId: "reader-project",
-            appId: "morphz.objects",
+    content: {
+      instanceIds: { objects: "objects-instance", reader: "reader-instance" },
+      platform: {
+        agentReaderEntries: async (actor: unknown, instances: unknown, query: unknown) => {
+          catalogQueries.push({ actor, instances, query });
+          return [{
+            content_id: "content-one",
             kind: "document",
             title: "正文",
-            availability: "available",
-            observedVersionRef: "2",
-            updatedAt: "2026-09-27T00:00:00.000Z",
-          },
-        ];
-      },
-    },
-    content: {
-      instanceIds: { objects: "objects-instance" },
-      platform: {
+            observed_version_ref: "2",
+            updated_at: "2026-09-27T00:00:00.000Z",
+          }];
+        },
         content: async () => ({
           app_id: "morphz.reader",
           kind: "publication",
@@ -895,13 +888,10 @@ test("Agent 阅读经已认证的 Platform 范围进入与 UI 相同的 Reader �
   );
   assert.deepEqual(catalogQueries, [
     {
-      projectId: "reader-project",
-      appIds: ["morphz.objects", "morphz.reader"],
-      kinds: ["document", "publication"],
-      availability: "available",
-      before: undefined,
+      actor: { credential: "verified-agent" },
+      instances: { objects: "objects-instance", reader: "reader-instance" },
       // One lookahead row for the continuation cursor, not a 100-row scan.
-      limit: 21,
+      query: { before: undefined, limit: 21 },
     },
   ]);
   const read = (

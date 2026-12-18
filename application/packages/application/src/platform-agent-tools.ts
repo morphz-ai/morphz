@@ -1055,69 +1055,31 @@ export class PlatformAgentTools {
         );
       }
       if (request.action === "catalog") {
-        if (request.offset && (request.after || scope.delegatedReaderContextId))
-          throw new DomainError(
-            "invalid",
-            "请用上一页的 nextCursor 续读目录。",
-          );
-        const projectBooks = (before: typeof request.after, limit: number) =>
-          work.listContent(actor, {
-            projectId,
-            appIds: ["morphz.objects", "morphz.reader"],
-            kinds: ["document", "publication"],
-            availability: "available",
-            limit,
-            before,
-          });
-        type Entry = Awaited<ReturnType<typeof projectBooks>>[number];
-        const isBook = (item: Entry) =>
-          (item.appId === "morphz.objects" && item.kind === "document") ||
-          (item.appId === "morphz.reader" && item.kind === "publication");
-        const book = (item: Entry) => ({
-          artifactId: item.id,
-          title: item.title,
-          revision: Number(item.observedVersionRef),
-          kind: item.kind,
-          source: null,
-        });
-        const cursor = (item: Entry) => ({
-          key: item.updatedAt,
-          contentId: item.id,
-        });
-        if (!request.offset) {
-          const page = await projectBooks(request.after, request.limit + 1);
-          const rows = page.slice(0, request.limit);
-          const hasMore = page.length > rows.length;
-          return {
-            ok: true,
-            hasMore,
-            nextCursor: hasMore ? cursor(rows.at(-1)!) : null,
-            books: rows.filter(isBook).map(book),
-          };
-        }
-
-        // Compatibility for existing direct invocations using an offset.
-        const books: Entry[] = [];
-        let before: typeof request.after;
-        for (;;) {
-          const page = await projectBooks(before, 100);
-          for (const item of page) {
-            if (isBook(item)) books.push(item);
-            if (books.length > request.offset + request.limit) break;
-          }
-          if (
-            books.length > request.offset + request.limit ||
-            page.length < 100
-          )
-            break;
-          before = cursor(page.at(-1)!);
-        }
+        const { offset, limit, after } = request;
+        if (offset && (after || scope.delegatedReaderContextId || offset + limit >= 100))
+          throw new DomainError("invalid", "请用上一页的 nextCursor 续读目录。");
+        // Legacy offsets must fit in a single bounded read, including lookahead.
+        const page = await content.platform.agentReaderEntries(
+          actor,
+          content.instanceIds,
+          { limit: offset + limit + 1, before: after },
+        );
+        const rows = page.slice(offset, offset + limit);
+        const hasMore = page.length > offset + limit;
+        const last = rows.at(-1);
         return {
           ok: true,
-          hasMore: books.length > request.offset + request.limit,
-          books: books
-            .slice(request.offset, request.offset + request.limit)
-            .map(book),
+          hasMore,
+          nextCursor: hasMore && last
+            ? { key: last.updated_at, contentId: last.content_id }
+            : null,
+          books: rows.map((item) => ({
+            artifactId: item.content_id,
+            title: item.title,
+            revision: Number(item.observed_version_ref),
+            kind: item.kind,
+            source: null,
+          })),
         };
       }
       const contentId =

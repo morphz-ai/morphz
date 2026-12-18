@@ -15,6 +15,8 @@ import { WorkspaceStore } from "../packages/application/src/store.js";
 import { localAccess } from "../packages/core/src/model.js";
 import type { PlatformActor } from "../packages/platform/src/store.js";
 import { agentDomainFixture } from "./agent-domain-fixture.js";
+import { readPage, resource } from "./native-read-fixture.js";
+import type { SqlQuery } from "../packages/storage/src/sql.js";
 
 const postgresUrl = process.env.MORPHZ_TEST_POSTGRES_URL;
 
@@ -419,8 +421,11 @@ const readDocument = (id: string) => ({
   },
 });
 
-async function contentAgent(backend: "sqlite" | "postgres") {
-  if (backend === "sqlite") return agentDomainFixture();
+async function contentAgent(
+  backend: "sqlite" | "postgres",
+  additionalHumans?: { principalId: string; actantId: string }[],
+) {
+  if (backend === "sqlite") return agentDomainFixture({ additionalHumans });
   const schema = "wx_catalog_" + randomUUID().replaceAll("-", "");
   const admin = new Pool({ connectionString: postgresUrl! });
   await admin.query(`CREATE SCHEMA "${schema}"`);
@@ -432,6 +437,7 @@ async function contentAgent(backend: "sqlite" | "postgres") {
     }
   };
   const f = await agentDomainFixture({
+    additionalHumans,
     storage: {
       platform: { kind: "postgres", connectionString: postgresUrl!, schema },
     },
@@ -453,6 +459,340 @@ async function contentAgent(backend: "sqlite" | "postgres") {
 
 for (const backend of ["sqlite", "postgres"] as const) {
   const options = { skip: backend === "postgres" && !postgresUrl };
+  test(
+    `${backend}: 前台桌面与已绑定微信使用同一书目和原件权限，逐页复核绑定与受众`,
+    options,
+    async (t) => {
+      const extra = { principalId: "extra-member", actantId: "extra-human" };
+      const f = await contentAgent(backend, [extra]);
+      try {
+        const tenant = f.transport.identity();
+        const platform = f.domains.content.platform;
+        const spaces = await f.withHuman((actor) =>
+          f.domains.work.service.ensurePersonalSpaces(actor),
+        );
+        const desktop = f.input(spaces.deskId);
+        const account = await f.withHuman((actor) =>
+          platform.ensureChannelAccount(actor, {
+            channel: "wechat",
+            externalAccountId: "wx-reading",
+            displayName: "合成微信",
+            credentialRef: "wechat/fixture.json",
+            runtimePrincipalId: localAccess.principalId,
+            ownerPeerId: "owner-peer",
+          }),
+        );
+        const inputId = "chin_" + randomUUID().replaceAll("-", "");
+        const wx = f.input(account.projectId, "读书", "", undefined, {
+          inputId,
+          channel: "wechat",
+          channelBinding: account,
+        });
+        const unbound = f.input(account.projectId, "读书", "", undefined, {
+          channel: "wechat",
+        });
+        const receipt = await platform.recordInboundChannelDelivery(tenant, {
+          accountId: account.accountId,
+          conversationId: account.conversationId,
+          externalMessageId: "external-message",
+          peerId: "owner-peer",
+        });
+        const publish = async (name: string) =>
+          (
+            await f.withHuman((actor) =>
+              f.domains.reader.service.import(actor, {
+                commandId: randomUUID(),
+                projectId: f.projectId,
+                name: name + ".md",
+                bytes: Buffer.from(
+                  Array.from(
+                    { length: 18 },
+                    (_, i) =>
+                      "# Chapter " +
+                      (i + 1) +
+                      "\n\n" +
+                      name +
+                      "-marker-" +
+                      (i + 1) +
+                      "正文".repeat(140),
+                  ).join("\n\n"),
+                ),
+              }),
+            )
+          ).entityId;
+        const first = await publish("alpha");
+        const second = await publish("beta");
+        type Cursor = { key: string; contentId: string };
+        const catalog = (route: typeof wx, after?: Cursor) =>
+          f.call<{
+            books: { artifactId: string; revision: number }[];
+            nextCursor: Cursor | null;
+            hasMore: boolean;
+          }>(
+            {
+              action: "operations",
+              operations: {
+                action: "invoke",
+                operationId: "reader.catalog",
+                parameters: { limit: 1, ...(after ? { after } : {}) },
+              },
+            },
+            route,
+          );
+        const read = (route: typeof wx, cursor?: string) =>
+          readPage<{ text: string; location: unknown }>(
+            f,
+            resource(first, cursor ? "text" : "auto", {
+              revision: 1,
+              entry: "section-18",
+              limit: 200,
+              cursor,
+            }),
+            route,
+          );
+        // Origin metadata alone grants nothing, even to a valid local user.
+        await assert.rejects(read(wx), /绑定/);
+        await assert.rejects(catalog(wx), /绑定/);
+        await platform.attachInboundDeliveryInputId(
+          tenant,
+          receipt.deliveryId,
+          wx.session_id,
+          inputId,
+        );
+        await assert.rejects(read(unbound), { code: "forbidden" });
+        assert.deepEqual((await catalog(unbound)).books, []);
+        const page = await catalog(wx);
+        assert.deepEqual(page, await catalog(desktop));
+        assert.deepEqual(page, await catalog(f.input(spaces.dialogueId)));
+        const child = f.delegatedReader(wx);
+        assert.deepEqual((await catalog(child)).books, []);
+        await assert.rejects(read(child), { code: "forbidden" });
+        const sameProject = f.delegatedReader(f.route);
+        assert.equal(
+          (await read(sameProject)).text,
+          (await read(f.route)).text,
+        );
+        const otherProject = "other-reader-project";
+        await f.withHuman((actor) =>
+          f.domains.work.service.createProject(actor, {
+            commandId: randomUUID(),
+            projectId: otherProject,
+            title: "另一个项目",
+          }),
+        );
+        const other = f.input(otherProject);
+        await assert.rejects(read(other), { code: "forbidden" });
+        assert.deepEqual((await catalog(other)).books, []);
+        const { collaborator } = await f.withHuman((actor) =>
+          platform.createCollaborator(actor, {
+            name: "只读协作者",
+            kind: "agent",
+            role: "阅读",
+            projectAccess: "selected",
+            projectIds: [f.projectId],
+            unfiledDocAccess: "none",
+            scopes: ["docs:read"],
+          }),
+        );
+        const collab = f.input(spaces.dialogueId, "测试", "", undefined, {
+          collaborator,
+        });
+        await assert.rejects(read(collab), { code: "forbidden" });
+        await assert.rejects(catalog(collab), { code: "forbidden" });
+        assert.equal(page.books.length, 1);
+        assert.ok(page.hasMore && page.nextCursor);
+        const rest = await catalog(wx, page.nextCursor);
+        assert.equal(rest.hasMore, false);
+        assert.equal(rest.nextCursor, null);
+        assert.deepEqual(
+          new Set([...page.books, ...rest.books].map((b) => b.artifactId)),
+          new Set([first, second]),
+        );
+        const part = await read(wx);
+        assert.match(part.text, /alpha-marker-18/);
+        assert.equal(part.text, (await read(desktop)).text);
+        assert.ok(part.nextCursor);
+        assert.ok((await read(wx, part.nextCursor)).text.length > 0);
+        await assert.rejects(read(desktop, part.nextCursor), /续读位置/);
+        await assert.rejects(
+          f.call(
+            {
+              action: "reader",
+              reader: { action: "catalog", offset: 100000, limit: 1 },
+            },
+            wx,
+          ),
+          /nextCursor/,
+        );
+        await assert.rejects(
+          f.call(
+            {
+              action: "reader",
+              reader: {
+                action: "mark-add",
+                artifactId: first,
+                artifactRevision: 1,
+                location: part.location,
+                quote: part.text,
+                kind: "note",
+                note: "forbidden",
+              },
+            },
+            wx,
+          ),
+          /不属于/,
+        );
+        // Revoke after the private store has returned a page, before Host
+        // releases any of its text to the model.
+        const reader = f.domains.reader.service;
+        const original = reader.readSlice.bind(reader);
+        const revoked = t.mock.method(
+          reader,
+          "readSlice",
+          async (...args: Parameters<typeof original>) => {
+            const result = await original(...args);
+            await f.withHuman((actor) =>
+              platform.deleteChannelAccount(actor, {
+                commandId: randomUUID(),
+                accountId: account.accountId,
+                expectedRevision: account.revision,
+              }),
+            );
+            return result;
+          },
+          { times: 1 },
+        );
+        await assert.rejects(read(wx), /绑定/);
+        assert.equal(revoked.mock.callCount(), 1);
+        await assert.rejects(read(wx, part.nextCursor), /绑定/);
+        await assert.rejects(catalog(wx, page.nextCursor), /绑定/);
+        assert.equal((await read(desktop)).text, part.text);
+        await platform.reconcileOperatorMembers(tenant, [
+          {
+            ...extra,
+            projectIds: [f.projectId],
+            enabled: true,
+          },
+        ]);
+        await assert.rejects(read(desktop), /范围/);
+        assert.deepEqual((await catalog(desktop)).books, []);
+        assert.equal((await read(f.route)).text, part.text);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+  test(
+    `${backend}: reader.catalog seeks over retained history, including timestamp ties and pins`,
+    options,
+    async () => {
+      const f = await contentAgent(backend);
+      try {
+        const { platform } = f.domains.content;
+        const { deskId } = await f.withHuman((a) =>
+          f.domains.work.service.ensurePersonalSpaces(a),
+        );
+        const route = f.input(deskId);
+        const id = (
+          await f.withHuman((a) =>
+            f.domains.reader.service.import(a, {
+              commandId: randomUUID(),
+              projectId: f.projectId,
+              name: "index.md",
+              bytes: Buffer.from("# Index"),
+            }),
+          )
+        ).entityId;
+        const transaction = Reflect.get(platform, "transaction");
+        await Reflect.apply(transaction, platform, [
+          async (q: SqlQuery) => {
+            await q.change(
+              `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12000)
+          INSERT INTO content_entries (tenant_id,content_id,app_id,instance_id,app_object_id,project_id,kind,title,observed_version_ref,availability,revision,created_at,updated_at,pinned_at)
+          SELECT tenant_id,'history-'||n.i,app_id,instance_id,'history-'||n.i,project_id,kind,title,'1',availability,revision,created_at,'2025-01-01T00:00:00.000Z',
+            CASE WHEN n.i%2=0 THEN created_at ELSE NULL END
+          FROM content_entries CROSS JOIN n WHERE tenant_id=? AND content_id=?`,
+              [f.transport.identity(), id],
+            );
+            await q.exec("ANALYZE content_entries");
+          },
+        ]);
+        const plans: string[] = [];
+        Reflect.set(
+          platform,
+          "transaction",
+          function (
+            this: typeof platform,
+            work: (q: SqlQuery) => Promise<unknown>,
+            mode: string,
+          ) {
+            return Reflect.apply(transaction, this, [
+              (q: SqlQuery) =>
+                work({
+                  ...q,
+                  async all<T extends Record<string, unknown>>(
+                    sql: string,
+                    values?: Parameters<SqlQuery["all"]>[1],
+                  ) {
+                    if (
+                      sql.includes(
+                        "SELECT c.content_id,c.kind,c.title,c.observed_version_ref,c.updated_at",
+                      )
+                    ) {
+                      const rows = await q.all(
+                        (backend === "sqlite"
+                          ? "EXPLAIN QUERY PLAN "
+                          : "EXPLAIN (ANALYZE,COSTS OFF) ") + sql,
+                        values,
+                      );
+                      plans.push(
+                        rows.map((r) => r.detail ?? r["QUERY PLAN"]).join("\n"),
+                      );
+                    }
+                    return q.all<T>(sql, values);
+                  },
+                }),
+              mode,
+            ]);
+          },
+        );
+        try {
+          const result = await f.call<{
+            books: { artifactId: string }[];
+            nextCursor: { contentId: string };
+          }>(
+            {
+              action: "reader",
+              reader: {
+                action: "catalog",
+                limit: 2,
+                after: {
+                  key: "2025-01-01T00:00:00.000Z",
+                  contentId: "history-5000",
+                },
+              },
+            },
+            route,
+          );
+          assert.deepEqual(
+            result.books.map((b) => b.artifactId),
+            ["history-500", "history-50"],
+          );
+          assert.equal(result.nextCursor.contentId, "history-50");
+          assert.equal(plans.length, 1);
+          assert.match(plans[0]!, /content_(?:active|live)_by_updated/);
+          assert.doesNotMatch(
+            plans[0]!,
+            /TEMP B-TREE|Seq Scan on content_entries|Sort |SCAN c\b/,
+          );
+        } finally {
+          Reflect.set(platform, "transaction", transaction);
+        }
+      } finally {
+        await f.close();
+      }
+    },
+  );
   test(
     `${backend}: 普通和微信对话默认保存到未归项目，查回、修订和指定项目均沿用原身份`,
     options,

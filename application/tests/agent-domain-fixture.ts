@@ -105,6 +105,7 @@ export async function agentDomainFixture(
       projectId: string;
       authorActantId: string;
       channel?: "wechat";
+      channelBinding?: { accountId: string; conversationId: string };
       text: string;
       selection: string;
       reading?: ReadingInput;
@@ -113,7 +114,8 @@ export async function agentDomainFixture(
       attachments?: InputAttachment[];
     }
   >();
-  let resolveScope: ((route: HostInvocation) => Promise<ToolScope>) | undefined;
+  let resolveScope: ((route: HostInvocation, allowDelegatedReader?: boolean) => Promise<ToolScope>) | undefined;
+  const delegations = new Map<string, HostInvocation>();
   type ControlledExecution = { state: string; cancelRequested: boolean };
   const executions = () =>
     (transport.serviceState("fixture-input-execution") ?? {}) as Record<
@@ -174,6 +176,19 @@ export async function agentDomainFixture(
     inputEvidenceReader: () => ({
       async readThreadInputSource(sessionId: string, threadId: string) {
         const { snapshot } = await this.readThread(sessionId, threadId);
+        const parent = delegations.get(threadId);
+        if (parent) {
+          const root = roots.get(parent.thread_id)!;
+          return {
+            thread: snapshot.thread,
+            source: {
+              kind: "delegated-input",
+              origin_context_id: parent.context_id,
+              origin_session_id: parent.session_id,
+              input_event: await this.readSessionEvent(parent.session_id, root.inputId),
+            },
+          };
+        }
         return {
           thread: snapshot.thread,
           source: {
@@ -225,6 +240,17 @@ export async function agentDomainFixture(
               request: {
                 io_version: "1",
                 client_message_id: root.inputId,
+                client_metadata: storedData({
+                  kind: "morphz.platform-input",
+                  source: {
+                    projectId: root.projectId,
+                    author: localAccess,
+                    conversationId: root.channelBinding?.conversationId ?? root.projectId,
+                    ...(root.channelBinding ? {
+                      channelOrigin: { channel: root.channel, accountId: root.channelBinding.accountId },
+                    } : {}),
+                  },
+                }),
                 message: {
                   format: { id: "morphz.application.input", version: root.channel ? "17" : "1" },
                   content: {
@@ -233,7 +259,7 @@ export async function agentDomainFixture(
                       input_id: root.inputId,
                       workspace_id: root.projectId,
                       author_actant_id: root.authorActantId,
-                      ...(root.channel ? { channel_origin: { channel: root.channel, account_id: "wx-test" } } : {}),
+                      ...(root.channel ? { channel_origin: { channel: root.channel, account_id: root.channelBinding?.accountId ?? "wx-test" } } : {}),
                       text: root.text,
                       selection: root.selection,
                       ...(root.directories
@@ -290,6 +316,7 @@ export async function agentDomainFixture(
       inputId?: string;
       collaborator?: { principal_id: string; actant_id: string };
       channel?: "wechat";
+      channelBinding?: { accountId: string; conversationId: string };
       scriptGeneration?: ScriptGeneration;
       directories?: DirectoryGrant[];
       attachments?: InputAttachment[];
@@ -300,7 +327,7 @@ export async function agentDomainFixture(
     const route: HostInvocation = {
       job_id: "fixture-job",
       tool_call_id: "fixture-call",
-      session_id: "fixture-shared-session",
+      session_id: source?.channelBinding?.conversationId ?? "fixture-shared-session",
       context_id: "fixture-shared-context",
       principal_id: source?.collaborator
         ? `morphz:collab:${source.collaborator.principal_id}`
@@ -315,6 +342,7 @@ export async function agentDomainFixture(
       projectId: ownerProjectId,
       authorActantId: source?.collaborator?.actant_id ?? localAccess.actantId,
       ...(source?.channel ? { channel: source.channel } : {}),
+      ...(source?.channelBinding ? { channelBinding: source.channelBinding } : {}),
       text,
       selection,
       ...(source?.directories
@@ -357,7 +385,7 @@ export async function agentDomainFixture(
   const createTools = (token = "test-host-token") =>
     new AgentTools({
       token,
-      resolveScope: (invocation) => resolveScope!(invocation),
+      resolveScope: (invocation, allowed) => resolveScope!(invocation, allowed),
       platformInput: readAcceptedInput,
       platformAgent: new PlatformAgentTools({
         authority: bound.authority,
@@ -391,6 +419,14 @@ export async function agentDomainFixture(
     route,
     titleSyncs,
     input,
+    delegatedReader(parent: HostInvocation) {
+      const root = roots.get(parent.thread_id)!;
+      const child = input(root.projectId);
+      child.context_id = "fixture-delegated-context";
+      child.session_id = "fixture-delegated-session";
+      delegations.set(child.thread_id, parent);
+      return child;
+    },
     readAcceptedInput,
     setInputExecution(
       state: string | null,

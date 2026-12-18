@@ -376,10 +376,20 @@ async function objectPage(
   const delegated = scope.delegatedReaderContextId !== undefined;
   if (delegated && !book && !document) denied();
   const table = isObject && entry.kind === "interactive";
+  const checkPublication = async () => {
+    const [authorized] = await content.platform.agentReaderEntries(
+      actor,
+      content.instanceIds,
+      { publication: ref.id, projectId: entry.project_id },
+    );
+    if (!authorized) denied();
+  };
   if (entry.project_id !== scope.projectId) {
-    if (delegated || scope.platformSource !== "input" || (!document && !table))
-      denied();
-    await content.platform.agentContentProject(actor, entry.project_id, "reference");
+    if (delegated || scope.platformSource !== "input") denied();
+    if (book) await checkPublication();
+    else if (document || table)
+      await content.platform.agentContentProject(actor, entry.project_id, "reference");
+    else denied();
   }
   if (!table && (select.columns || select.query !== undefined || select.sort))
     invalid("仅表格支持列、筛选和排序。");
@@ -476,6 +486,7 @@ async function objectPage(
     current.kind !== entry.kind
   )
     denied();
+  if (book && entry.project_id !== scope.projectId) await checkPublication();
   return result;
 }
 

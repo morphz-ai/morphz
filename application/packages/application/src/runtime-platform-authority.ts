@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { z } from "zod";
+import { channelInputFormat } from "./session-io.js";
 import type { HostInvocation } from "./agent-tools.js";
 import {
   resolveRuntimeInvocationEvidence,
@@ -11,6 +13,7 @@ import {
   type CollaboratorGrant,
   type PlatformActor,
   type PlatformAuthorityVerifier,
+  type ReaderInput,
 } from "../../platform/src/store.js";
 
 export type RuntimePlatformIdentity = {
@@ -18,8 +21,93 @@ export type RuntimePlatformIdentity = {
   principalId: string;
   humanActantId: string;
   agentActantId: string;
+  channelPrincipalId?: string;
   collaborator?: CollaboratorGrant;
 };
+
+const storedString = z.object({
+  type: z.literal("string"),
+  value: z.string().min(1),
+});
+const storedObject = <T extends z.ZodRawShape>(shape: T) =>
+  z.object({ type: z.literal("object"), value: z.object(shape) });
+const storedReaderInput = z.object({
+  request: z.object({
+    client_metadata: storedObject({
+      kind: z.object({ value: z.literal("morphz.platform-input") }),
+      source: storedObject({
+        projectId: storedString,
+        conversationId: storedString,
+        author: storedObject({
+          principalId: storedString,
+          actantId: storedString,
+        }),
+        channelOrigin: storedObject({
+          channel: storedString,
+          accountId: storedString,
+        }).optional(),
+      }),
+    }),
+    message: z.object({
+      format: z.object({ version: z.string() }),
+      content: z.object({
+        value: storedObject({
+          channel_origin: storedObject({
+            channel: storedString,
+            account_id: storedString,
+          }).optional(),
+        }),
+      }),
+    }),
+  }),
+});
+
+// This only narrows an already verified input. A channel hint cannot grant
+// access: Platform also needs the exact inbound receipt and live owner binding.
+function readerInput(
+  source: Extract<
+    Awaited<ReturnType<typeof resolveRuntimeInvocationEvidence>>,
+    { kind: "input" }
+  >,
+  identity: RuntimePlatformIdentity,
+): ReaderInput | undefined {
+  if (source.delegatedReaderContextId || identity.collaborator) return;
+  const parsed = storedReaderInput.safeParse(
+    source.inputEvent.payload.session_io,
+  );
+  if (!parsed.success) return;
+  const { client_metadata, message } = parsed.data.request;
+  const metadata = client_metadata.value.source.value;
+  if (
+    metadata.projectId.value !== source.projectId ||
+    metadata.author.value.principalId.value !== identity.principalId ||
+    metadata.author.value.actantId.value !== identity.humanActantId
+  )
+    return;
+  const origin = metadata.channelOrigin?.value;
+  const visible = message.content.value.value.channel_origin?.value;
+  const channelFormat = message.format.version === channelInputFormat.version;
+  if (!origin) {
+    if (visible || channelFormat || source.inputId.startsWith("chin_")) return;
+    return { kind: "direct" };
+  }
+  if (
+    (channelFormat && !visible) ||
+    (visible &&
+      (visible.channel.value !== origin.channel.value ||
+        visible.account_id.value !== origin.accountId.value))
+  )
+    return;
+  return {
+    kind: "channel",
+    accountId: origin.accountId.value,
+    channel: origin.channel.value,
+    conversationId: metadata.conversationId.value,
+    sessionId: source.sessionId,
+    runtimePrincipalId:
+      identity.channelPrincipalId ?? source.runtimePrincipalId,
+  };
+}
 
 type IssuedSource =
   | {
@@ -31,6 +119,7 @@ type IssuedSource =
   | { kind: "task-run"; admission: TaskRunAdmission };
 
 type Issued = {
+  readerInput?: ReaderInput;
   runtimePrincipalId: string;
   runtimeAgentId: string;
   source: IssuedSource;
@@ -155,6 +244,7 @@ export class RuntimePlatformAuthority {
       );
     const credential = randomBytes(32).toString("hex");
     this.issued.set(credential, {
+      readerInput: source.kind === "input" ? readerInput(source, identity) : undefined,
       runtimePrincipalId: source.runtimePrincipalId,
       runtimeAgentId: route.agent_id,
       source: issuedSource,
@@ -226,6 +316,7 @@ export class RuntimePlatformAuthority {
               ? issued.source.inputId
               : issued.source.admission.sourceInputId,
           initiatingHumanActantId: current.humanActantId,
+          ...(issued.readerInput ? { readerInput: issued.readerInput } : {}),
           ...(current.collaborator ? { collaborator: current.collaborator } : {}),
           scopeProjectId:
             issued.source.kind === "input"

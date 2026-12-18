@@ -5,6 +5,77 @@ import { zip, epubFiles } from "./fixtures/reader-publication.js";
 import { profileActualTransportFixture } from "./profile-actual-transport-fixture.js";
 
 test(
+  "actual Runtime: a personal Desktop input discovers and reads an authorized project publication",
+  {
+    skip: process.env.MORPHZ_READER_IMPORT_RUNTIME_E2E !== "1",
+    timeout: 120_000,
+  },
+  async () => {
+    let step = 0;
+    let bookId = "";
+    const f = await profileActualTransportFixture({
+      responseAnnotations: "off",
+      deterministicTool() {
+        if (++step === 1)
+          return {
+            name: "host_morphz",
+            arguments: {
+              action: "operations",
+              operations: {
+                action: "invoke",
+                operationId: "reader.catalog",
+                parameters: { limit: 1 },
+              },
+            },
+          };
+        if (step === 2)
+          return {
+            name: "read",
+            arguments: {
+              ref: { source: "host:morphz-objects", id: bookId, revision: "1" },
+              select: { entry: "section-18", limit: 200 },
+            },
+          };
+        return { text: "TEST completed." };
+      },
+    });
+    try {
+      const { client, options } = await f.embeddedClient();
+      const { deskId } = (await client.call("spaces.ensure", {}, options)) as { deskId: string };
+      const projectId = "reader_" + randomUUID().replaceAll("-", "");
+      await client.call("projects.create", {
+        commandId: randomUUID(), projectId, title: "TEST Reader project",
+      }, options);
+      const book = (await client.call("reader.import", {
+        commandId: randomUUID(), projectId, relativePath: "test.md",
+        data: Buffer.from(Array.from({ length: 18 }, (_, i) =>
+          "# Section " + (i + 1) + "\n\nTEST_READ_MARKER_" + (i + 1),
+        ).join("\n\n")),
+      }, options)) as { entityId: string };
+      bookId = book.entityId;
+      await client.call("platform.message", {
+        commandId: randomUUID(),
+        operation: {
+          type: "record-input", projectId: deskId, artifactId: null,
+          artifactRevision: null, selection: "", body: "TEST: 读第 18 节。",
+          targetActantId: "morphz-agent",
+        },
+      }, options);
+      for (let i = 0; i < 300 && step < 3; i++)
+        await new Promise((done) => setTimeout(done, 100));
+      const outputs = f.sql<{ payload: string }>(
+        "SELECT payload FROM events WHERE topic='chat/tool_output' ORDER BY rowid LIMIT 3",
+      ).map(row => JSON.parse(JSON.parse(row.payload).text));
+      assert.equal(outputs.length, 2, JSON.stringify(outputs));
+      assert.equal(outputs[0].books?.[0]?.artifactId, bookId, JSON.stringify(outputs));
+      assert.match(outputs[1].content?.text ?? "", /TEST_READ_MARKER_18/, JSON.stringify(outputs));
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+test(
   "actual Runtime: a blank Sub Agent can read project books through Reader",
   {
     skip: process.env.MORPHZ_READER_IMPORT_RUNTIME_E2E !== "1",

@@ -394,6 +394,8 @@ export type PlatformAuthorityVerifier = {
     kind: "human" | "agent" | "collaborator";
     runtimeInputId: string | null;
     collaborator?: CollaboratorGrant;
+    /** Only a verified, non-delegated Runtime input may carry this evidence. */
+    readerInput?: ReaderInput;
     /** For Agent invocations, the persisted input's authenticated Human. */
     initiatingHumanActantId?: string;
     /** A trusted Runtime ingress may bind Agent authority to one input project. */
@@ -477,6 +479,17 @@ export type CommittedAppOrigin = {
   instanceId: string;
   receiptId: string;
 };
+export type ReaderInput =
+  | { kind: "direct" }
+  | {
+      kind: "channel";
+      accountId: string;
+      channel: string;
+      conversationId: string;
+      sessionId: string;
+      runtimePrincipalId: string;
+    };
+
 type ResolvedActor = {
   tenantId: string;
   principalId: string;
@@ -484,6 +497,7 @@ type ResolvedActor = {
   kind: "human" | "agent" | "provider" | "collaborator";
   runtimeInputId: string | null;
   collaborator?: CollaboratorGrant;
+  readerInput?: ReaderInput;
   initiatingHumanActantId?: string;
   scopeProjectId?: string;
   runtimeTaskRun?: {
@@ -9109,16 +9123,12 @@ export class PlatformStore {
         projectId,
       ]);
     await this.assertProjectReader(q, actor, actor.scopeProjectId, executor);
-    const audience = async (id: string) =>
-      (
-        await q.all<{ principal_id: string }>(
-          "SELECT principal_id FROM project_members WHERE tenant_id=? AND project_id=? ORDER BY principal_id",
-          [actor.tenantId, id],
-        )
-      ).map((row) => row.principal_id);
-    const sourceMembers = await audience(actor.scopeProjectId);
-    const targetMembers = await audience(projectId);
-    if (JSON.stringify(sourceMembers) !== JSON.stringify(targetMembers))
+    const [equal] = await q.all(
+      `SELECT 1 AS allowed FROM projects p WHERE p.tenant_id=? AND p.project_id=?
+       AND ${this.equalAudienceConditions("p").join(" AND ")}`,
+      [actor.tenantId, projectId, actor.scopeProjectId, actor.scopeProjectId],
+    );
+    if (!equal)
       throw denied();
   }
 
@@ -12587,6 +12597,126 @@ export class PlatformStore {
       observedVersionRef: entry.observed_version_ref,
       catalogRevision: safeInteger(entry.revision, "目录修订"),
     };
+  }
+
+  /** A channel is evidence of origin, not a capability. Recheck the exact
+   * inbound delivery and the current owner DM on every page, including cursors. */
+  private async assertReaderChannel(
+    q: Query,
+    actor: ResolvedActor,
+    input: Extract<ReaderInput, { kind: "channel" }>,
+  ) {
+    const [bound] = await q.all(
+      `SELECT 1 AS allowed FROM channel_accounts a
+       JOIN channel_deliveries d ON d.tenant_id=a.tenant_id AND d.account_id=a.account_id
+         AND d.direction='inbound' AND d.origin='im' AND d.state='delivered'
+         AND d.peer_id=a.owner_peer_id
+       JOIN channel_peer_bindings b ON b.tenant_id=a.tenant_id AND b.account_id=a.account_id
+         AND b.scope='owner_dm' AND b.peer_id=a.owner_peer_id AND b.state='active'
+         AND b.identity_id=a.owner_identity_id AND b.conversation_id=a.conversation_id
+       JOIN conversations v ON v.tenant_id=b.tenant_id AND v.conversation_id=b.conversation_id
+         AND v.project_id=b.project_id AND v.archived_at IS NULL
+       JOIN principal_identities i ON i.tenant_id=b.tenant_id AND i.identity_id=b.identity_id
+         AND i.platform_principal_id=a.owner_principal_id AND i.runtime_principal_id=b.runtime_principal_id
+         AND i.subject_kind='owner' AND i.revoked_at IS NULL AND i.provider_kind=a.channel
+         AND i.provider_account_id=a.external_account_id AND i.external_subject_id=b.peer_id
+       WHERE a.tenant_id=? AND a.account_id=? AND a.owner_principal_id=? AND a.channel=?
+         AND a.conversation_id=? AND a.deleted_at IS NULL AND a.status NOT IN ('paused','auth_expired')
+         AND b.project_id=? AND b.runtime_principal_id=? AND d.runtime_session_id=? AND d.runtime_input_id=?
+         AND d.created_at>=i.created_at AND d.created_at>=b.created_at LIMIT 1`,
+      [
+        actor.tenantId, input.accountId, actor.principalId, input.channel,
+        input.conversationId, actor.scopeProjectId!, input.runtimePrincipalId,
+        input.sessionId, actor.runtimeInputId,
+      ],
+    );
+    if (!bound)
+      throw new PlatformStorageError("forbidden", "阅读请求的通道绑定已失效。");
+  }
+
+  /** Reader discovery and cross-project publication references share one
+   * live predicate. Neither the locator nor the cursor specifies authority. */
+  async agentReaderEntries(
+    access: PlatformActor,
+    instances: { objects: string; reader?: string },
+    request:
+      | { publication: string; projectId: string }
+      | { limit: number; before?: { key: string; contentId: string } },
+  ) {
+    const actor = await this.authorize(access);
+    const sourceId = actor.scopeProjectId;
+    if (actor.kind !== "agent" || !sourceId)
+      throw new PlatformStorageError("forbidden", "缺少阅读请求的项目范围。");
+    const exact = "publication" in request;
+    if (exact) {
+      requireId(request.publication, "内容标识");
+      requireId(request.projectId, "项目标识");
+    } else {
+      if (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > 100)
+        throw new PlatformStorageError("invalid", "阅读目录分页大小无效。");
+      if (request.before) {
+        this.assertValidTimestamp(request.before.key, "目录游标");
+        requireId(request.before.contentId, "内容标识");
+      }
+    }
+    return this.transaction(async (q) => {
+      const input = actor.readerInput;
+      const [source] = await q.all<{ kind: string; owner_principal_id: string | null }>(
+        "SELECT kind,owner_principal_id FROM projects WHERE tenant_id=? AND project_id=? AND archived_at IS NULL AND deleted_at IS NULL",
+        [actor.tenantId, sourceId],
+      );
+      if (!source)
+        throw new PlatformStorageError("forbidden", "原始对话空间不可用。");
+      const personal = input && actor.runtimeInputId && actor.initiatingHumanActantId &&
+        !actor.runtimeTaskRun && !actor.collaborator &&
+        source.owner_principal_id === actor.principalId &&
+        (source.kind === "dialogue" || source.kind === "desk");
+      if (exact && !personal)
+        throw new PlatformStorageError("forbidden", "读物不属于本次输入的项目。");
+      if (personal && input.kind === "channel")
+        await this.assertReaderChannel(q, actor, input);
+      const { fromWhere, values } = await this.contentFilter(
+        q, actor,
+        {
+          projectId: personal ? undefined : sourceId,
+          availability: "available",
+          ...(exact ? { contentIds: [request.publication] } : {}),
+        },
+        exact ? undefined : "live-updated",
+      );
+      // Documents retain the existing project catalog. Only publications
+      // can additionally appear from a personal desk / equal-audience project.
+      let where = " AND i.state='active' AND p.archived_at IS NULL AND (";
+      if (!exact) {
+        where += "(c.app_id='morphz.objects' AND c.kind='document' AND c.instance_id=? AND c.project_id=?) OR ";
+        values.push(instances.objects, sourceId);
+      }
+      where += "(c.app_id='morphz.reader' AND c.kind='publication' AND c.instance_id=?))";
+      values.push(instances.reader ?? null);
+      if (personal) {
+        where += " AND (p.project_id=? OR p.kind='project' OR (p.kind='desk' AND p.owner_principal_id=?))";
+        values.push(sourceId, actor.principalId);
+      }
+      if (exact) {
+        where += " AND c.project_id=?";
+        values.push(request.projectId);
+      } else if (request.before) {
+        where += " AND (c.updated_at,c.content_id)<(?,?)";
+        values.push(request.before.key, request.before.contentId);
+      }
+      values.push(exact ? 1 : request.limit);
+      return q.all<{
+        content_id: string;
+        kind: string;
+        title: string;
+        observed_version_ref: string;
+        updated_at: string;
+      }>(
+        `SELECT c.content_id,c.kind,c.title,c.observed_version_ref,c.updated_at
+         ${fromWhere}${where} ORDER BY c.updated_at DESC,c.content_id DESC LIMIT ?`,
+        values,
+      );
+    }, "read");
   }
 
   /** Single-transaction fused catalog read + application object authorization for ReaderService. */
@@ -20439,6 +20569,7 @@ export class PlatformStore {
     q: Query,
     actor: ResolvedActor,
     options: ContentFilter,
+    order?: "live-updated",
   ): Promise<{ fromWhere: string; values: Scalar[] }> {
     if (options.projectId) requireId(options.projectId, "项目标识");
     if (options.contentIds !== undefined) {
@@ -20583,8 +20714,7 @@ export class PlatformStore {
         // Match the already established personal-input object authorization.
         // Filter both audience set differences before pagination and counts;
         // project inputs and scheduled work still remain project-bound.
-        where +=
-          " AND NOT EXISTS (SELECT 1 FROM project_members sm WHERE sm.tenant_id=p.tenant_id AND sm.project_id=? AND NOT EXISTS (SELECT 1 FROM project_members tm WHERE tm.tenant_id=p.tenant_id AND tm.project_id=p.project_id AND tm.principal_id=sm.principal_id)) AND NOT EXISTS (SELECT 1 FROM project_members tm WHERE tm.tenant_id=p.tenant_id AND tm.project_id=p.project_id AND NOT EXISTS (SELECT 1 FROM project_members sm WHERE sm.tenant_id=p.tenant_id AND sm.project_id=? AND sm.principal_id=tm.principal_id))";
+        where += " AND " + this.equalAudienceConditions("p").join(" AND ");
         values.push(actor.scopeProjectId!, actor.scopeProjectId!);
       } else {
         where += " AND c.project_id=?";
@@ -20652,8 +20782,14 @@ export class PlatformStore {
           : " AND instr(lower(c.title),lower(?))>0";
       values.push(word);
     }
+    // A mixed app/kind OR can otherwise choose a multi-index scan and sort
+    // the entire result. Drive this specific live keyset page from its index.
+    const index = order === "live-updated" && this.backend.kind === "sqlite"
+      ? " INDEXED BY " + (options.projectId ? "content_project_live_by_updated" : "content_live_by_updated")
+      : "";
+    const join = index ? "CROSS JOIN" : "JOIN";
     return {
-      fromWhere: `FROM content_entries c JOIN app_instances i ON i.tenant_id=c.tenant_id AND i.instance_id=c.instance_id AND i.app_id=c.app_id JOIN project_members m ON m.tenant_id=c.tenant_id AND m.project_id=c.project_id JOIN projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE ${where}`,
+      fromWhere: `FROM content_entries c${index} ${join} app_instances i ON i.tenant_id=c.tenant_id AND i.instance_id=c.instance_id AND i.app_id=c.app_id ${join} project_members m ON m.tenant_id=c.tenant_id AND m.project_id=c.project_id ${join} projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE ${where}`,
       values,
     };
   }

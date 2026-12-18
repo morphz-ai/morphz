@@ -424,6 +424,14 @@ test("后台事项在未确认回执时仍用已提交准入证明身份，撤�
         });
         const tasks = await platform.listTasks(actor, "project-one");
         assert.equal(tasks.length, 1);
+        await assert.rejects(
+          platform.agentReaderEntries(
+            actor,
+            { objects: "objects", reader: "reader" },
+            { publication: "other-book", projectId: "project-two" },
+          ),
+          { code: "forbidden" },
+        );
         active = false;
         await assert.rejects(
           platform.listTasks(actor, "project-one"),

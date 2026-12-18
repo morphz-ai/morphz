@@ -438,6 +438,11 @@ export async function openApplicationDomainsHost(
           principalId: access.principalId,
           humanActantId: access.actantId,
           agentActantId: morphzAgentAccess.actantId,
+          // Match the identity stored by ChannelRouter, including single-user
+          // Runtime deployments that use the Runtime's default principal.
+          channelPrincipalId: runtime.usesTrustedGateway
+            ? runtimePrincipalId
+            : access.principalId,
         };
       },
       {
