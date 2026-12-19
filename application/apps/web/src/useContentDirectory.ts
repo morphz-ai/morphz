@@ -31,6 +31,7 @@ async function readPage(
     archived?: "exclude" | "only" | "all";
     pinnedOnly?: boolean;
     starredOnly?: boolean;
+    tags?: string[];
     query?: string;
     sort: ContentSort;
   },
@@ -66,6 +67,7 @@ export function useContentDirectory(
     archived?: "exclude" | "only" | "all";
     pinnedOnly?: boolean;
     starredOnly?: boolean;
+    tags?: string[];
     query?: string;
     sort: ContentSort;
   },

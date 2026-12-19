@@ -1,5 +1,5 @@
 import { renderSVG } from "uqr";
-import { deriveFamilyPrincipalId } from "./runtime-principal.js";
+import { deriveSharedPrincipalId } from "./runtime-principal.js";
 
 function toQrSvgDataUrl(qrUrl?: string | null): string | undefined {
   if (!qrUrl) return undefined;
@@ -2782,6 +2782,12 @@ export class ApplicationSession {
   }
   starPlatformContent(raw: unknown) {
     return this.work((service, actor) => service.starContent(actor, raw));
+  }
+  listPlatformContentTags(raw: unknown) {
+    return this.work((service, actor) => service.listContentTags(actor, raw));
+  }
+  updatePlatformContentTags(raw: unknown) {
+    return this.work((service, actor) => service.updateContentTags(actor, raw));
   }
   async purgePlatformContent(raw: unknown) {
     const { commandId } = z
@@ -8168,7 +8174,7 @@ export class ApplicationSession {
         deriveRuntimePrincipalId: (memberPrincipalId) =>
           this.options.runtime?.usesTrustedGateway
             ? this.options.runtime.principalId(memberPrincipalId)
-            : deriveFamilyPrincipalId("local", memberPrincipalId),
+            : deriveSharedPrincipalId("local", memberPrincipalId),
       }),
     );
   }
@@ -8747,6 +8753,10 @@ export function invokeApplication(
       return session.pinPlatformContent(params);
     case "content.star":
       return session.starPlatformContent(params);
+    case "content.tags.list":
+      return session.listPlatformContentTags(params);
+    case "content.tags.update":
+      return session.updatePlatformContentTags(params);
     case "content.purge":
       return session.purgePlatformContent(params);
     case "content.storage-candidates":

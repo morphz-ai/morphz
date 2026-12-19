@@ -292,7 +292,14 @@ type ContentFilter = {
   includeDeleted?: boolean;
   pinnedOnly?: boolean;
   starredOnly?: boolean;
+  tag?: string;
+  tags?: string[];
   query?: string;
+};
+export type ContentTagSummary = {
+  tagKey: string;
+  label: string;
+  count: number;
 };
 type ContentOrder = "updated" | "created" | "title" | "archived" | "size";
 export type ApplicationProviderRoute = {
@@ -703,6 +710,7 @@ export type ContentRow = {
   preview_excerpt: string | null;
   byte_length: number;
   source_app_id: string | null;
+  tags: string[];
 };
 /** A Platform reference used to ask the owning app for an exact version.
  * observedVersionRef is only a catalog CAS premise, never the app head. */
@@ -1362,15 +1370,76 @@ function normalizeByteLength(value?: number): number {
 const CONTENT_ROW_COLUMNS =
   "c.content_id,c.app_id,c.instance_id,i.revision AS provider_revision,c.app_object_id,c.project_id,c.kind,c.title,c.observed_version_ref,c.availability,c.revision,c.created_at,c.updated_at,c.archived_at,c.pinned_at,c.starred_at,c.author_kind,c.source_task_id,c.preview_excerpt,c.byte_length,c.source_app_id";
 
+const MAX_CONTENT_TAGS_PER_ITEM = 20;
+const MAX_CONTENT_TAG_LENGTH = 40;
+const MAX_CONTENT_TAG_FILTER_COUNT = 5;
+
+function normalizeContentTag(raw: string): { key: string; label: string } {
+  if (typeof raw !== "string")
+    throw new PlatformStorageError("invalid", "标签名称无效。");
+  const normalized = raw.normalize("NFKC").replace(/\s+/gu, " ").trim();
+  if (
+    !normalized ||
+    normalized.length > MAX_CONTENT_TAG_LENGTH ||
+    /[\u0000-\u001F\u007F]/u.test(normalized)
+  )
+    throw new PlatformStorageError(
+      "invalid",
+      `标签名称长度须为 1–${MAX_CONTENT_TAG_LENGTH} 个字符，且不能包含控制字符。`,
+    );
+  const key = normalized.toLocaleLowerCase("en-US");
+  if (!key || key.length > 64)
+    throw new PlatformStorageError("invalid", "标签键长度超出限制。");
+  return { key, label: normalized };
+}
+
+function normalizeContentTags(
+  tags: readonly string[],
+): Array<{ key: string; label: string }> {
+  if (!Array.isArray(tags))
+    throw new PlatformStorageError("invalid", "标签列表无效。");
+  const byKey = new Map<string, { key: string; label: string }>();
+  for (const raw of tags) {
+    const tag = normalizeContentTag(raw);
+    if (!byKey.has(tag.key)) byKey.set(tag.key, tag);
+  }
+  if (byKey.size > MAX_CONTENT_TAGS_PER_ITEM)
+    throw new PlatformStorageError(
+      "invalid",
+      `每份资料最多可添加 ${MAX_CONTENT_TAGS_PER_ITEM} 个标签。`,
+    );
+  return [...byKey.values()];
+}
+
+function normalizeTagFilterKeys(
+  tag?: string,
+  tags?: readonly string[],
+): string[] {
+  const keys = new Set<string>();
+  if (tag !== undefined) keys.add(normalizeContentTag(tag).key);
+  if (tags !== undefined) {
+    if (!Array.isArray(tags))
+      throw new PlatformStorageError("invalid", "标签筛选参数无效。");
+    for (const raw of tags) keys.add(normalizeContentTag(raw).key);
+  }
+  if (keys.size > MAX_CONTENT_TAG_FILTER_COUNT)
+    throw new PlatformStorageError(
+      "invalid",
+      `最多同时按 ${MAX_CONTENT_TAG_FILTER_COUNT} 个标签筛选。`,
+    );
+  return [...keys];
+}
+
 function normalizeContentRow(
   row: Omit<
     ContentRow,
-    "revision" | "provider_revision" | "byte_length" | "author_kind"
+    "revision" | "provider_revision" | "byte_length" | "author_kind" | "tags"
   > & {
     revision: number | string;
     provider_revision: number | string;
     byte_length?: number | string | null;
     author_kind?: string | null;
+    tags?: string[] | null;
   },
 ): ContentRow {
   return {
@@ -1400,6 +1469,7 @@ function normalizeContentRow(
     preview_excerpt: row.preview_excerpt ?? null,
     byte_length: safeInteger(row.byte_length ?? 0, "内容字节大小"),
     source_app_id: row.source_app_id ?? null,
+    tags: Array.isArray(row.tags) ? [...row.tags] : [],
   };
 }
 
@@ -3853,6 +3923,8 @@ export class PlatformStore {
       const v26SchemaSha256 = "ebb2662a4a13409f26c8e8b9cca2e70734bffbfdca2e88c963d2312f06548d70";
       const v28SchemaSha256 =
         "67af9e37d7727ae10690abfe5e962d5590778dab65d912edbb4ae82080b1a87f";
+      const v29SchemaSha256 =
+        "8fad946699c0962c41cd835c62c90c96029d961ae04c31c777d003ebc1ad326d";
       const v25SchemaSha256 =
         "a89e1cf1ee74728fd688636658b95b1b68bb400206737edf4dc255880ea81043";
       const v23SchemaSha256 =
@@ -3905,7 +3977,8 @@ export class PlatformStore {
           version !== 26 &&
           version !== 27 &&
           version !== 28 &&
-          version !== 29
+          version !== 29 &&
+          version !== 30
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3953,7 +4026,8 @@ export class PlatformStore {
           (version === 25 && installedHash !== v25SchemaSha256) ||
           (version === 26 && installedHash !== v26SchemaSha256) ||
           ((version === 27 || version === 28) && installedHash !== v28SchemaSha256) ||
-          (version === 29 && installedHash !== schemaSha256)
+          (version === 29 && installedHash !== v29SchemaSha256) ||
+          (version === 30 && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
@@ -4643,10 +4717,22 @@ export class PlatformStore {
           await q.exec(platformSchemaSql.slice(start, end));
           const advanced = await q.change(
             "UPDATE platform_schema_version SET version=29,schema_sha256=? WHERE version=28 AND schema_sha256=?",
-            [schemaSha256, v28SchemaSha256],
+            [v29SchemaSha256, v28SchemaSha256],
           );
           if (advanced !== 1)
             throw new PlatformStorageError("conflict", "共享智能体结构迁移未能确认旧版本。");
+        }
+        if (version < 30) {
+          const start = platformSchemaSql.indexOf("-- BEGIN content-tags-v30");
+          const end = platformSchemaSql.indexOf("-- END content-tags-v30", start);
+          if (start < 0 || end < 0) throw new Error("缺少资料标签结构定义。");
+          await q.exec(platformSchemaSql.slice(start, end));
+          const advanced = await q.change(
+            "UPDATE platform_schema_version SET version=30,schema_sha256=? WHERE version=29 AND schema_sha256=?",
+            [schemaSha256, v29SchemaSha256],
+          );
+          if (advanced !== 1)
+            throw new PlatformStorageError("conflict", "资料标签结构迁移未能确认旧版本。");
         }
         try {
           await verifySchemaObjects(q, this.backend.kind, platformSchemaSql, [
@@ -4664,7 +4750,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(29,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(30,?)",
         [schemaSha256],
       );
     });
@@ -9092,6 +9178,7 @@ export class PlatformStore {
       case "unpin-content":
       case "star-content":
       case "unstar-content":
+      case "update-content-tags":
       case "purge-content":
       case "link-work":
       case "unlink-work":
@@ -11889,7 +11976,7 @@ export class PlatformStore {
         order_rank: safeInteger(row.order_rank, "事项顺序"),
         revision: safeInteger(row.revision, "事项修订"),
       }));
-      const [currentSources, focusTasks] = await Promise.all([
+      const [currentSources, focusTasks, recentContentWithTags] = await Promise.all([
         understandingRow && understandingSourcesParsed.length
           ? this.directRead<{
               content_id: string;
@@ -11911,6 +11998,10 @@ export class PlatformStore {
               "read",
             )
           : Promise.resolve([] as TaskListRow[]),
+        this.attachContentTagsDirect(
+          actor.tenantId,
+          contentRows.map(normalizeContentRow),
+        ),
       ]);
       const sourceById = new Map(
         currentSources.map((source) => [source.content_id, source]),
@@ -11947,7 +12038,7 @@ export class PlatformStore {
         countsRow.app_link_total,
         appLinkRows,
         countsRow.content_total,
-        contentRows,
+        recentContentWithTags,
       );
     }
     return this.transaction(async (q) => {
@@ -12026,6 +12117,11 @@ export class PlatformStore {
         `SELECT ${CONTENT_ROW_COLUMNS} ${contentFilterResult.fromWhere} ORDER BY c.updated_at DESC,c.content_id DESC LIMIT 6`,
         contentFilterResult.values,
       );
+      const taggedContentRows = await this.attachContentTags(
+        q,
+        actor.tenantId,
+        contentRows.map(normalizeContentRow),
+      );
       return buildOverviewResult(
         projectRaw,
         memberships,
@@ -12036,7 +12132,7 @@ export class PlatformStore {
         appLinkTotalRows[0]!.total,
         appLinkRows,
         contentTotalRows[0]!.total,
-        contentRows,
+        taggedContentRows,
       );
     }, "read");
   }
@@ -18840,7 +18936,11 @@ export class PlatformStore {
       );
       if (!rows[0])
         throw new PlatformStorageError("not_found", "内容不存在或无权访问。");
-      return normalizeContentRow(rows[0]);
+      return (
+        await this.attachContentTagsDirect(actor.tenantId, [
+          normalizeContentRow(rows[0]),
+        ])
+      )[0]!;
     }
     return this.transaction(async (q) => {
       const row = (
@@ -18863,7 +18963,11 @@ export class PlatformStore {
       } else {
         await this.assertProjectReader(q, actor, row.project_id);
       }
-      return normalizeContentRow(row);
+      return (
+        await this.attachContentTags(q, actor.tenantId, [
+          normalizeContentRow(row),
+        ])
+      )[0]!;
     }, "read");
   }
 
@@ -18905,7 +19009,11 @@ export class PlatformStore {
           "conflict",
           "多个应用实例有同名对象，请指定应用实例。",
         );
-      return normalizeContentRow(rows[0]!);
+      return (
+        await this.attachContentTagsDirect(actor.tenantId, [
+          normalizeContentRow(rows[0]!),
+        ])
+      )[0]!;
     }
     return this.transaction(async (q) => {
       const grant = this.collaboratorOf(actor);
@@ -18960,7 +19068,11 @@ export class PlatformStore {
       } else {
         await this.assertProjectReader(q, actor, row.project_id);
       }
-      return normalizeContentRow(row);
+      return (
+        await this.attachContentTags(q, actor.tenantId, [
+          normalizeContentRow(row),
+        ])
+      )[0]!;
     }, "read");
   }
 
@@ -19402,6 +19514,149 @@ export class PlatformStore {
     };
   }
 
+  async updateContentTags(
+    access: PlatformActor,
+    request: {
+      commandId: string;
+      contentId: string;
+      expectedRevision: number;
+      tags: string[];
+      now?: string;
+    },
+  ): Promise<{ contentId: string; revision: number; tags: string[] }> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "agent" && actor.runtimeTaskRun)
+      throw new PlatformStorageError(
+        "forbidden",
+        "后台自主任务不能修改用户资料标签。",
+      );
+    requireId(request.commandId, "命令标识");
+    requireId(request.contentId, "内容标识");
+    if (
+      !Number.isSafeInteger(request.expectedRevision) ||
+      request.expectedRevision < 1
+    )
+      throw new PlatformStorageError("invalid", "内容修订号无效。");
+    const normalizedTags = normalizeContentTags(request.tags);
+    const hash = fingerprint({
+      actor,
+      commandId: request.commandId,
+      contentId: request.contentId,
+      expectedRevision: request.expectedRevision,
+      tags: normalizedTags.map((tag) => [tag.key, tag.label]),
+    });
+    const now = request.now ?? new Date().toISOString();
+    const resultId = await this.transaction(async (q) => {
+      const earlier = await this.replay(q, actor, request.commandId, hash);
+      if (earlier) return earlier;
+      const source = (
+        await q.all<{
+          project_id: string;
+          revision: number | string;
+          archived_at: string | null;
+        }>(
+          "SELECT project_id,revision,archived_at FROM content_entries WHERE tenant_id=? AND content_id=? AND deleted_at IS NULL",
+          [actor.tenantId, request.contentId],
+        )
+      )[0];
+      if (!source) throw new PlatformStorageError("not_found", "资料不存在。");
+      await this.assertMember(q, actor, source.project_id);
+      if (Number(source.revision) !== request.expectedRevision)
+        throw new PlatformStorageError(
+          "conflict",
+          "资料已变化，请查看最新版本。",
+        );
+      if (source.archived_at !== null)
+        throw new PlatformStorageError(
+          "conflict",
+          "已归档资料不能修改标签，请先恢复。",
+        );
+      // Increment revision for CAS without disturbing updated_at ordering.
+      const changed = await q.change(
+        "UPDATE content_entries SET revision=revision+1 WHERE tenant_id=? AND content_id=? AND revision=? AND archived_at IS NULL AND deleted_at IS NULL",
+        [actor.tenantId, request.contentId, request.expectedRevision],
+      );
+      if (changed !== 1)
+        throw new PlatformStorageError(
+          "conflict",
+          "资料已变化，请查看最新版本。",
+        );
+      const existing = await q.all<{ tag_key: string; tag_label: string }>(
+        "SELECT tag_key,tag_label FROM content_tags WHERE tenant_id=? AND content_id=?",
+        [actor.tenantId, request.contentId],
+      );
+      const existingMap = new Map(
+        existing.map((row) => [row.tag_key, row.tag_label]),
+      );
+      const desiredKeys = new Set(normalizedTags.map((tag) => tag.key));
+      for (const row of existing) {
+        if (!desiredKeys.has(row.tag_key)) {
+          await q.change(
+            "DELETE FROM content_tags WHERE tenant_id=? AND content_id=? AND tag_key=?",
+            [actor.tenantId, request.contentId, row.tag_key],
+          );
+        }
+      }
+      const baseMs = Date.parse(now);
+      let insertOffset = 0;
+      for (const tag of normalizedTags) {
+        const previousLabel = existingMap.get(tag.key);
+        if (previousLabel === undefined) {
+          const createdAt = Number.isFinite(baseMs)
+            ? new Date(baseMs + insertOffset++).toISOString()
+            : now;
+          await q.change(
+            "INSERT INTO content_tags(tenant_id,content_id,tag_key,tag_label,created_at,created_by_principal_id) VALUES(?,?,?,?,?,?)",
+            [
+              actor.tenantId,
+              request.contentId,
+              tag.key,
+              tag.label,
+              createdAt,
+              actor.principalId,
+            ],
+          );
+        } else if (previousLabel !== tag.label) {
+          await q.change(
+            "UPDATE content_tags SET tag_label=? WHERE tenant_id=? AND content_id=? AND tag_key=?",
+            [tag.label, actor.tenantId, request.contentId, tag.key],
+          );
+        }
+      }
+      await this.receipt(
+        q,
+        actor,
+        request.commandId,
+        hash,
+        "update-content-tags",
+        request.contentId,
+        now,
+      );
+      await q.change(
+        "INSERT INTO outbox(tenant_id,event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload,created_at) VALUES(?,?,'content',?,?,'content.tags.updated',?,?)",
+        [
+          actor.tenantId,
+          request.commandId,
+          request.contentId,
+          request.expectedRevision + 1,
+          JSON.stringify({
+            contentId: request.contentId,
+            revision: request.expectedRevision + 1,
+            tags: normalizedTags.map((tag) => tag.label),
+          }),
+          now,
+        ],
+      );
+      return request.contentId;
+    });
+    const row = await this.content(access, resultId);
+    return {
+      contentId: row.content_id,
+      revision: row.revision,
+      tags: row.tags,
+    };
+  }
+
   async purgeContent(
     access: PlatformActor,
     request: {
@@ -19550,6 +19805,10 @@ export class PlatformStore {
           "conflict",
           "资料已变化，请查看最新版本。",
         );
+      await q.change(
+        "DELETE FROM content_tags WHERE tenant_id=? AND content_id=?",
+        [actor.tenantId, request.contentId],
+      );
       await this.receipt(
         q,
         actor,
@@ -19684,7 +19943,11 @@ export class PlatformStore {
         pageValues,
       );
       return {
-        items: rows.map(normalizeContentRow),
+        items: await this.attachContentTags(
+          q,
+          actor.tenantId,
+          rows.map(normalizeContentRow),
+        ),
         totalBytes: safeInteger(sumRows[0]?.total_bytes ?? 0, "总字节数"),
       };
     }, "read");
@@ -20682,12 +20945,73 @@ export class PlatformStore {
     }, "read");
   }
 
+  private async attachContentTags(
+    q: Query,
+    tenantId: string,
+    rows: ContentRow[],
+  ): Promise<ContentRow[]> {
+    if (!rows.length) return rows;
+    const ids = [...new Set(rows.map((row) => row.content_id))];
+    const byContent = new Map<string, string[]>();
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const chunk = ids.slice(offset, offset + 100);
+      const tagRows = await q.all<{ content_id: string; tag_label: string }>(
+        `SELECT content_id,tag_label FROM content_tags WHERE tenant_id=? AND content_id IN (${chunk.map(() => "?").join(",")}) ORDER BY content_id,created_at ASC,tag_key ASC`,
+        [tenantId, ...chunk],
+      );
+      for (const tagRow of tagRows) {
+        let list = byContent.get(tagRow.content_id);
+        if (!list) {
+          list = [];
+          byContent.set(tagRow.content_id, list);
+        }
+        list.push(tagRow.tag_label);
+      }
+    }
+    return rows.map((row) => ({
+      ...row,
+      tags: byContent.get(row.content_id) ?? [],
+    }));
+  }
+
+  private async attachContentTagsDirect(
+    tenantId: string,
+    rows: ContentRow[],
+  ): Promise<ContentRow[]> {
+    if (!rows.length) return rows;
+    const ids = [...new Set(rows.map((row) => row.content_id))];
+    const byContent = new Map<string, string[]>();
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const chunk = ids.slice(offset, offset + 100);
+      const tagRows = await this.directRead<{
+        content_id: string;
+        tag_label: string;
+      }>(
+        (tbl) =>
+          `SELECT content_id,tag_label FROM ${tbl("content_tags")} WHERE tenant_id=? AND content_id IN (${chunk.map(() => "?").join(",")}) ORDER BY content_id,created_at ASC,tag_key ASC`,
+        [tenantId, ...chunk],
+      );
+      for (const tagRow of tagRows) {
+        let list = byContent.get(tagRow.content_id);
+        if (!list) {
+          list = [];
+          byContent.set(tagRow.content_id, list);
+        }
+        list.push(tagRow.tag_label);
+      }
+    }
+    return rows.map((row) => ({
+      ...row,
+      tags: byContent.get(row.content_id) ?? [],
+    }));
+  }
+
   private async contentFilter(
     q: Query,
     actor: ResolvedActor,
     options: ContentFilter,
     order?: "live-updated",
-  ): Promise<{ fromWhere: string; values: Scalar[] }> {
+  ): Promise<{ fromWhere: string; joins: string; where: string; values: Scalar[] }> {
     if (options.projectId) requireId(options.projectId, "项目标识");
     if (options.contentIds !== undefined) {
       if (
@@ -20891,6 +21215,12 @@ export class PlatformStore {
     }
     if (options.pinnedOnly) where += " AND c.pinned_at IS NOT NULL";
     if (options.starredOnly) where += " AND c.starred_at IS NOT NULL";
+    const tagKeys = normalizeTagFilterKeys(options.tag, options.tags);
+    for (const tagKey of tagKeys) {
+      where +=
+        " AND EXISTS (SELECT 1 FROM content_tags ct WHERE ct.tenant_id=c.tenant_id AND ct.content_id=c.content_id AND ct.tag_key=?)";
+      values.push(tagKey);
+    }
     for (const word of options.query?.trim().split(/\s+/u).filter(Boolean) ??
       []) {
       where +=
@@ -20905,10 +21235,88 @@ export class PlatformStore {
       ? " INDEXED BY " + (options.projectId ? "content_project_live_by_updated" : "content_live_by_updated")
       : "";
     const join = index ? "CROSS JOIN" : "JOIN";
+    const joins = `${join} app_instances i ON i.tenant_id=c.tenant_id AND i.instance_id=c.instance_id AND i.app_id=c.app_id ${join} project_members m ON m.tenant_id=c.tenant_id AND m.project_id=c.project_id ${join} projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id`;
     return {
-      fromWhere: `FROM content_entries c${index} ${join} app_instances i ON i.tenant_id=c.tenant_id AND i.instance_id=c.instance_id AND i.app_id=c.app_id ${join} project_members m ON m.tenant_id=c.tenant_id AND m.project_id=c.project_id ${join} projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE ${where}`,
+      fromWhere: `FROM content_entries c${index} ${joins} WHERE ${where}`,
+      joins,
+      where,
       values,
     };
+  }
+
+  async listContentTags(
+    access: PlatformActor,
+    options: Omit<ContentFilter, "tag" | "tags" | "query"> & {
+      query?: string;
+      limit?: number;
+      after?: { tagKey: string };
+    } = {},
+  ): Promise<{
+    items: ContentTagSummary[];
+    nextCursor: { tagKey: string } | null;
+  }> {
+    const actor = await this.authorize(access);
+    const limit = options.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw new PlatformStorageError("invalid", "标签分页大小无效。");
+    let tagQuery = "";
+    if (options.query !== undefined) {
+      if (typeof options.query !== "string" || options.query.length > 64)
+        throw new PlatformStorageError("invalid", "标签筛选关键词无效。");
+      tagQuery = options.query
+        .normalize("NFKC")
+        .replace(/\s+/gu, " ")
+        .trim()
+        .toLocaleLowerCase("en-US");
+    }
+    let afterTagKey: string | undefined;
+    if (options.after !== undefined) {
+      if (
+        !options.after ||
+        typeof options.after.tagKey !== "string" ||
+        !options.after.tagKey ||
+        options.after.tagKey.length > 64
+      )
+        throw new PlatformStorageError("invalid", "标签游标无效。");
+      afterTagKey = options.after.tagKey;
+    }
+    const { query: _query, limit: _limit, after: _after, ...contentOptions } =
+      options;
+    return this.transaction(async (q) => {
+      const filter = await this.contentFilter(q, actor, contentOptions);
+      const values: Scalar[] = [actor.tenantId, ...filter.values];
+      let extra = "";
+      if (afterTagKey !== undefined) {
+        extra += " AND t.tag_key>?";
+        values.push(afterTagKey);
+      }
+      if (tagQuery) {
+        extra += " AND t.tag_key LIKE ? ESCAPE '\\'";
+        values.push(`%${tagQuery.replace(/[\\%_]/g, "\\$&")}%`);
+      }
+      values.push(limit + 1);
+      const rows = await q.all<{
+        tag_key: string;
+        tag_label: string;
+        item_count: number | string;
+      }>(
+        `SELECT t.tag_key,MIN(t.tag_label) AS tag_label,COUNT(*) AS item_count FROM content_tags t JOIN content_entries c ON c.tenant_id=t.tenant_id AND c.content_id=t.content_id ${filter.joins} WHERE t.tenant_id=? AND ${filter.where}${extra} GROUP BY t.tag_key ORDER BY t.tag_key ASC LIMIT ?`,
+        values,
+      );
+      const hasMore = rows.length > limit;
+      const sliced = (hasMore ? rows.slice(0, limit) : rows).map((row) => ({
+        tagKey: row.tag_key,
+        label: row.tag_label,
+        count: safeInteger(row.item_count, "标签资料数"),
+      }));
+      return {
+        items: sliced,
+        nextCursor:
+          hasMore && sliced.length
+            ? { tagKey: sliced[sliced.length - 1]!.tagKey }
+            : null,
+      };
+    }, "read");
   }
 
   private assertValidTimestamp(value: string, label: string) {
@@ -20989,7 +21397,11 @@ export class PlatformStore {
           );
           rows.push(...unpinned);
         }
-        return rows.map(normalizeContentRow);
+        return this.attachContentTags(
+          q,
+          actor.tenantId,
+          rows.map(normalizeContentRow),
+        );
       }
 
       if (
@@ -21024,7 +21436,11 @@ export class PlatformStore {
           `SELECT ${CONTENT_ROW_COLUMNS} ${starredWhere} ORDER BY c.starred_at DESC,c.updated_at DESC,c.content_id DESC LIMIT ?`,
           starredValues,
         );
-        return rows.map(normalizeContentRow);
+        return this.attachContentTags(
+          q,
+          actor.tenantId,
+          rows.map(normalizeContentRow),
+        );
       }
 
       if (sort === "size") {
@@ -21059,7 +21475,11 @@ export class PlatformStore {
           `SELECT ${CONTENT_ROW_COLUMNS} ${sizeWhere} ORDER BY c.byte_length DESC,${timeField} DESC,c.content_id DESC LIMIT ?`,
           sizeValues,
         );
-        return rows.map(normalizeContentRow);
+        return this.attachContentTags(
+          q,
+          actor.tenantId,
+          rows.map(normalizeContentRow),
+        );
       }
 
       const field =
@@ -21102,7 +21522,11 @@ export class PlatformStore {
         `SELECT ${CONTENT_ROW_COLUMNS} ${pageWhere} ORDER BY ${field} ${direction},c.content_id ${direction} LIMIT ?`,
         pageValues,
       );
-      return rows.map(normalizeContentRow);
+      return this.attachContentTags(
+        q,
+        actor.tenantId,
+        rows.map(normalizeContentRow),
+      );
     }, "read");
   }
 
@@ -21366,10 +21790,15 @@ export class PlatformStore {
         "SELECT revision FROM navigation_heads WHERE tenant_id=?",
         [actor.tenantId],
       );
+      const taggedRows = await this.attachContentTags(
+        q,
+        actor.tenantId,
+        rows.map(normalizeContentRow),
+      );
       return {
-        rows: rows.map((row) => ({
-          ...normalizeContentRow(row),
-          project_title: row.project_title,
+        rows: taggedRows.map((row, index) => ({
+          ...row,
+          project_title: rows[index]!.project_title,
         })),
         total: safeInteger(count[0]?.count ?? 0, "内容数量"),
         catalogVersion: safeInteger(head[0]?.revision ?? 0, "目录修订"),

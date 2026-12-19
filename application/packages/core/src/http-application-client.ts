@@ -958,6 +958,8 @@ export class HttpApplicationClient {
             includeDeleted: p.includeDeleted,
             pinnedOnly: p.pinnedOnly,
             starredOnly: p.starredOnly,
+            tag: p.tag,
+            tags: Array.isArray(p.tags) ? JSON.stringify(p.tags) : p.tags,
             query: p.query,
             sort: p.sort,
             limit: p.limit,
@@ -1010,7 +1012,33 @@ export class HttpApplicationClient {
             includeDeleted: p.includeDeleted,
             pinnedOnly: p.pinnedOnly,
             starredOnly: p.starredOnly,
+            tag: p.tag,
+            tags: Array.isArray(p.tags) ? JSON.stringify(p.tags) : p.tags,
             query: p.query,
+          });
+        break;
+      }
+      case "content.tags.list": {
+        const p = fields(params ?? {});
+        const after = p.after ? fields(p.after) : {};
+        path =
+          "/api/platform/content/tags?" +
+          query({
+            projectId: p.projectId,
+            appId: p.appId,
+            appIds: Array.isArray(p.appIds)
+              ? JSON.stringify(p.appIds)
+              : p.appIds,
+            sourceAppId: p.sourceAppId,
+            kind: p.kind,
+            kinds: Array.isArray(p.kinds) ? JSON.stringify(p.kinds) : p.kinds,
+            availability: p.availability,
+            archived: p.archived,
+            pinnedOnly: p.pinnedOnly,
+            starredOnly: p.starredOnly,
+            query: p.query,
+            limit: p.limit,
+            afterTagKey: after.tagKey,
           });
         break;
       }
@@ -1069,6 +1097,10 @@ export class HttpApplicationClient {
         break;
       case "content.star":
         path = "/api/platform/content/star";
+        post(params);
+        break;
+      case "content.tags.update":
+        path = "/api/platform/content/tags";
         post(params);
         break;
       case "content.purge":

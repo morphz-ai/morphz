@@ -312,10 +312,21 @@ export const platformContentSchema = z.object({
     .optional(),
   previewExcerpt: z.string().nullable().optional(),
   byteLength: z.number().int().nonnegative().optional(),
+  tags: z.array(z.string()).optional(),
   createdAt: isoTime,
   updatedAt: isoTime,
 });
 export type PlatformContent = z.infer<typeof platformContentSchema>;
+export const platformContentTagSchema = z.object({
+  tagKey: z.string(),
+  label: z.string(),
+  count: z.number().int().nonnegative(),
+});
+export type PlatformContentTag = z.infer<typeof platformContentTagSchema>;
+export const platformContentTagPageSchema = z.object({
+  items: z.array(platformContentTagSchema),
+  nextCursor: z.object({ tagKey: z.string() }).nullable(),
+});
 export const platformContentDeliverySchema = z.object({
   commandId: id,
   operation: z.enum(["record-content", "refresh-content"]),
@@ -1772,6 +1783,8 @@ export class PlatformClient {
       includeDeleted?: boolean;
       pinnedOnly?: boolean;
       starredOnly?: boolean;
+      tag?: string;
+      tags?: string[];
       query?: string;
       sort?: ContentSort;
       limit?: number;
@@ -1794,6 +1807,8 @@ export class PlatformClient {
       options.archived === undefined &&
       options.pinnedOnly === undefined &&
       options.starredOnly === undefined &&
+      options.tag === undefined &&
+      options.tags === undefined &&
       options.query === undefined &&
       options.sort === undefined &&
       options.before === undefined &&
@@ -1957,6 +1972,8 @@ export class PlatformClient {
       includeDeleted?: boolean;
       pinnedOnly?: boolean;
       starredOnly?: boolean;
+      tag?: string;
+      tags?: string[];
       query?: string;
     } = {},
     signal?: AbortSignal,
@@ -1974,6 +1991,8 @@ export class PlatformClient {
       options.archived === undefined &&
       options.pinnedOnly === undefined &&
       options.starredOnly === undefined &&
+      options.tag === undefined &&
+      options.tags === undefined &&
       options.query === undefined &&
       this.startupPrefill?.contentCounts
     ) {
@@ -2070,6 +2089,47 @@ export class PlatformClient {
         starredAt: isoTime.nullable(),
       })
       .parse(await this.call("content.star", input));
+  }
+
+  async listContentTags(
+    options: {
+      projectId?: string;
+      appId?: string;
+      appIds?: string[];
+      sourceAppId?: string;
+      kind?: string;
+      kinds?: string[];
+      availability?: string;
+      archived?: "exclude" | "only" | "all";
+      pinnedOnly?: boolean;
+      starredOnly?: boolean;
+      query?: string;
+      limit?: number;
+      after?: { tagKey: string };
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<{
+    items: PlatformContentTag[];
+    nextCursor: { tagKey: string } | null;
+  }> {
+    return platformContentTagPageSchema.parse(
+      await this.call("content.tags.list", options, signal),
+    );
+  }
+
+  async updateContentTags(input: {
+    commandId: string;
+    contentId: string;
+    expectedRevision: number;
+    tags: string[];
+  }) {
+    return z
+      .object({
+        contentId: id,
+        revision: z.number().int().positive(),
+        tags: z.array(z.string()),
+      })
+      .parse(await this.call("content.tags.update", input));
   }
 
   async purgeContent(input: {

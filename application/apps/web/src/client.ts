@@ -2869,6 +2869,34 @@ export function useWorkspace() {
       await refreshAfterMutation();
       return receipt;
     },
+    listContentTags: async (
+      options?: Parameters<PlatformClient["listContentTags"]>[0],
+      signal?: AbortSignal,
+    ) => {
+      const source = platform.current;
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
+      return source.listContentTags(options, signal);
+    },
+    getContent: async (contentId: string, signal?: AbortSignal) => {
+      const source = platform.current;
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
+      return source.getContent(contentId, signal);
+    },
+    updateContentTags: async (request: {
+      commandId: string;
+      contentId: string;
+      expectedRevision: number;
+      tags: string[];
+    }) => {
+      const source = platform.current;
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
+      const receipt = await source.updateContentTags(request);
+      await refreshAfterMutation();
+      return receipt;
+    },
     purgeContent: async (request: {
       commandId: string;
       contentId: string;

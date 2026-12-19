@@ -40,6 +40,25 @@ export const contentStarOpSchema = z
     starred: z.boolean(),
   })
   .strict();
+export const contentTagsListOpSchema = z
+  .object({
+    projectId: contentIdField.optional(),
+    archived: z.enum(["exclude", "only", "all"]).optional(),
+    query: z.string().max(64).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+    after: z
+      .object({ tagKey: z.string().min(1).max(64) })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export const contentTagsUpdateOpSchema = z
+  .object({
+    contentId: contentIdField,
+    revision: z.number().int().positive(),
+    tags: z.array(z.string().min(1).max(64)).max(20),
+  })
+  .strict();
 export const contentStorageCandidatesOpSchema = z
   .object({
     projectId: contentIdField.optional(),
@@ -269,11 +288,11 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
   );
   simple(
     "content.list",
-    "列出内容与确切版本（前台可按 archived 筛选已归档资料）",
+    "列出内容与确切版本（前台可按 archived、tag、tags 筛选资料）",
     "read",
     "list",
     "",
-    "archived contentOnly sort offset cursor limit projectId",
+    "archived contentOnly sort offset cursor limit projectId tag tags",
   );
   simple(
     "content.search",
@@ -334,6 +353,20 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     "write",
     contentStarOpSchema,
     (params) => ({ action: "content-star", ...params }),
+  );
+  add(
+    "content.tags.list",
+    "查询当前可访问资料的已有标签及数量（支持分页与前缀筛选）",
+    "read",
+    contentTagsListOpSchema,
+    (params) => ({ action: "content-tags-list", ...params }),
+  );
+  add(
+    "content.tags.update",
+    "设置资料标签（前台对话可用；不改变项目归属、权限、正文或实质修改时间）",
+    "write",
+    contentTagsUpdateOpSchema,
+    (params) => ({ action: "content-tags-update", ...params }),
   );
   add(
     "content.storage-candidates",

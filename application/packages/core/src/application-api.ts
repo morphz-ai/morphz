@@ -203,6 +203,8 @@ export const applicationMethods = [
   "content.unarchive",
   "content.pin",
   "content.star",
+  "content.tags.list",
+  "content.tags.update",
   "content.purge",
   "content.storage-candidates",
   "content.import-attachment",

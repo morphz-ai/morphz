@@ -1251,3 +1251,18 @@ CREATE TABLE shared_quota_usage (
   FOREIGN KEY (tenant_id, member_id) REFERENCES shared_members(tenant_id, member_id)
 );
 -- END shared-agent-v29
+
+-- BEGIN content-tags-v30
+CREATE TABLE content_tags (
+  tenant_id TEXT NOT NULL,
+  content_id TEXT NOT NULL,
+  tag_key TEXT NOT NULL CHECK (length(tag_key) BETWEEN 1 AND 64),
+  tag_label TEXT NOT NULL CHECK (length(tag_label) BETWEEN 1 AND 64),
+  created_at TEXT NOT NULL,
+  created_by_principal_id TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, content_id, tag_key),
+  FOREIGN KEY (tenant_id, content_id) REFERENCES content_entries(tenant_id, content_id) ON DELETE CASCADE
+);
+CREATE INDEX content_tags_by_tag ON content_tags(tenant_id, tag_key, content_id, tag_label);
+CREATE INDEX content_tags_by_content ON content_tags(tenant_id, content_id, created_at, tag_key);
+-- END content-tags-v30

@@ -6,6 +6,7 @@ import {
   ArrowRight,
   ArrowUpDown,
   CalendarPlus,
+  Check,
   ChevronDown,
   Clapperboard,
   FilePlus2,
@@ -25,13 +26,18 @@ import {
   Sparkles,
   SquarePen,
   Star,
+  Tag,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import type { Artifact, Workspace } from "../../../packages/core/src/model.js";
 import { localizedOwnershipTitle } from "./project-option-labels.js";
 import { RequestError, scopedStorage, type WorkspaceClient } from "./client.js";
-import { type PlatformContent } from "./platform-client.js";
+import {
+  type PlatformContent,
+  type PlatformContentTag,
+} from "./platform-client.js";
 import { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
 import {
   AppShortcutMenu,
@@ -73,6 +79,7 @@ import {
   type BatchMoveOutcome,
 } from "./BatchContentMoveDialog.js";
 import { buildProjectOptionLabels } from "./project-option-labels.js";
+import { ContentTagDialog } from "./features/content/ContentTagDialog.js";
 import { CreateTaskFromContentDialog } from "./features/content/CreateTaskFromContentDialog.js";
 import { LibraryGraphView } from "./features/content/LibraryGraphView.js";
 import {
@@ -99,6 +106,8 @@ import {
   DialogHeader,
   DialogTitle,
   EmptyState,
+  Input,
+  PopoverSurface,
   Select,
 } from "./components/ui/index.js";
 import { t, useLocale } from "./i18n/index.js";
@@ -232,6 +241,19 @@ export function ObjectCollection({
   const [searchFocused, setSearchFocused] = useState(false);
   const [rowContextMenu, setRowContextMenu] =
     useState<AppShortcutMenuAnchor | null>(null);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [tagFilterOpen, setTagFilterOpen] = useState(false);
+  const [tagCatalog, setTagCatalog] = useState<PlatformContentTag[]>([]);
+  const [tagCatalogBusy, setTagCatalogBusy] = useState(false);
+  const [tagCatalogError, setTagCatalogError] = useState("");
+  const [tagSearch, setTagSearch] = useState("");
+  const [taggingTarget, setTaggingTarget] = useState<{
+    id: string;
+    title: string;
+    revision: number;
+    tags: string[];
+  } | null>(null);
+  const tagFilterRef = useRef<HTMLDivElement | null>(null);
   const [protectedArchive, setProtectedArchive] = useState<{
     row: PlatformContent;
     message: string;
@@ -341,6 +363,67 @@ export function ObjectCollection({
       ? "archived"
       : "updated";
 
+  useEffect(() => {
+    if (!tagFilterOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!tagFilterRef.current?.contains(event.target as Node | null)) {
+        setTagFilterOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setTagFilterOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [tagFilterOpen]);
+
+  useEffect(() => {
+    if (!tagFilterOpen || !client.online) return;
+    const controller = new AbortController();
+    setTagCatalogBusy(true);
+    setTagCatalogError("");
+    void client
+      .listContentTags(
+        {
+          ...(scope === "all" ? {} : { projectId: scope }),
+          appIds: listedApps,
+          archived: isArchivedMode ? "only" : "exclude",
+          ...(isStarredMode ? { starredOnly: true } : {}),
+          limit: 100,
+        },
+        controller.signal,
+      )
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        setTagCatalog(page.items);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setTagCatalogError(
+          err instanceof Error ? err.message : t("library.tags.loadFailed"),
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setTagCatalogBusy(false);
+      });
+    return () => controller.abort();
+  }, [
+    tagFilterOpen,
+    client,
+    client.online,
+    client.contentCatalogVersion,
+    scope,
+    isArchivedMode,
+    isStarredMode,
+  ]);
+
   const directory = useContentDirectory(
     client,
     {
@@ -353,6 +436,7 @@ export function ObjectCollection({
           ? "all"
           : "exclude",
       ...(isStarredMode ? { starredOnly: true } : {}),
+      ...(selectedTags.length ? { tags: selectedTags } : {}),
       ...(query.trim() ? { query: query.trim() } : {}),
       sort: effectiveSort,
     },
@@ -409,7 +493,7 @@ export function ObjectCollection({
 
   useEffect(() => {
     setSelectedIds(new Set());
-  }, [viewMode, filter, scope, query, effectiveSort]);
+  }, [viewMode, filter, scope, query, effectiveSort, selectedTags]);
 
   function switchViewMode(next: "all" | "starred" | "archived") {
     if (next === viewMode) return;
@@ -597,6 +681,78 @@ export function ObjectCollection({
     };
   }
 
+  function normalizeTagKey(value: string): string {
+    return value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLocaleLowerCase("en-US");
+  }
+
+  function toggleTagFilter(label: string) {
+    const key = normalizeTagKey(label);
+    if (!key) return;
+    setSelectedTags((prev) => {
+      if (prev.some((item) => normalizeTagKey(item) === key)) {
+        return prev.filter((item) => normalizeTagKey(item) !== key);
+      }
+      if (prev.length >= 5) return prev;
+      return [...prev, label];
+    });
+  }
+
+  function openTagDialogForRow(row: PlatformContent, title?: string) {
+    setTaggingTarget({
+      id: row.id,
+      title: title ?? row.title,
+      revision: row.revision,
+      tags: row.tags ?? [],
+    });
+  }
+
+  function tagMenuOption(row: PlatformContent, title?: string) {
+    return {
+      label: t("library.common.manageTags"),
+      icon: <Tag />,
+      disabled: !client.online || busy,
+      onSelect: () => openTagDialogForRow(row, title),
+    };
+  }
+
+  function renderContentTags(tags: readonly string[] | undefined) {
+    if (!tags?.length) return null;
+    const shown = tags.slice(0, 3);
+    const overflow = tags.length - shown.length;
+    const selectedKeys = new Set(selectedTags.map(normalizeTagKey));
+    return (
+      <div className="content-tag-row">
+        {shown.map((label) => {
+          const key = normalizeTagKey(label);
+          const active = selectedKeys.has(key);
+          return (
+            <Button
+              key={key}
+              variant="ghost"
+              size="xs"
+              type="button"
+              className={`content-tag-chip${active ? " is-active" : ""}`}
+              aria-pressed={active}
+              aria-label={t("library.tags.filterByAria", { tag: label })}
+              onClick={() => toggleTagFilter(label)}
+            >
+              <Tag className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{label}</span>
+            </Button>
+          );
+        })}
+        {overflow > 0 && (
+          <span
+            className="content-tag-overflow"
+            title={t("library.tags.overflowTitle", { count: overflow })}
+          >
+            +{overflow}
+          </span>
+        )}
+      </div>
+    );
+  }
+
   async function archiveItem(row: PlatformContent, confirmProtected = false) {
     if (!client.online || busy) return;
     setBusy(true);
@@ -698,6 +854,13 @@ export function ObjectCollection({
           icon: <Star size={15} fill={isStarred ? "currentColor" : "none"} />,
           disabled: !client.online || busy,
           onSelect: () => void toggleStar(row),
+        },
+        {
+          id: "tags",
+          label: t("library.common.manageTags"),
+          icon: <Tag size={15} />,
+          disabled: !client.online || busy,
+          onSelect: () => openTagDialogForRow(row, title),
         },
       );
       if (onOpenWriting && kind === "document") {
@@ -1345,6 +1508,144 @@ export function ObjectCollection({
                 </Select>
               </span>
             )}
+            <div className="library-tag-filter-wrap" ref={tagFilterRef}>
+              <Button
+                variant="ghost"
+                size="xs"
+                type="button"
+                className={`library-tag-trigger${selectedTags.length > 0 ? " is-active" : ""}`}
+                aria-expanded={tagFilterOpen}
+                aria-label={
+                  selectedTags.length > 0
+                    ? t("library.tags.activeCountAria", {
+                        count: selectedTags.length,
+                      })
+                    : t("library.tags.filterAria")
+                }
+                title={t("library.tags.filterTitle")}
+                onClick={() => {
+                  setTagFilterOpen((prev) => {
+                    if (prev) setTagSearch("");
+                    return !prev;
+                  });
+                }}
+              >
+                <Tag className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{t("library.tags.filterButton")}</span>
+                {selectedTags.length > 0 && (
+                  <span className="library-tag-trigger-count">
+                    {selectedTags.length}
+                  </span>
+                )}
+              </Button>
+              {tagFilterOpen && (
+                <PopoverSurface
+                  className="library-tag-popover"
+                  role="region"
+                  aria-label={t("library.tags.filterTitle")}
+                >
+                  <Input
+                    value={tagSearch}
+                    aria-label={t("library.tags.filterSearchAria")}
+                    placeholder={t("library.tags.filterSearchPlaceholder")}
+                    onChange={(e) => setTagSearch(e.target.value)}
+                  />
+                  <div className="library-tag-popover-list">
+                    {tagCatalogBusy ? (
+                      <p className="library-tag-popover-hint">
+                        {t("library.tags.loading")}
+                      </p>
+                    ) : tagCatalogError ? (
+                      <p className="library-tag-popover-hint">
+                        {tagCatalogError}
+                      </p>
+                    ) : (
+                      (() => {
+                        const needle = normalizeTagKey(tagSearch);
+                        const filtered = needle
+                          ? tagCatalog.filter(
+                              (item) =>
+                                item.tagKey.includes(needle) ||
+                                normalizeTagKey(item.label).includes(needle),
+                            )
+                          : tagCatalog;
+                        if (!filtered.length) {
+                          return (
+                            <p className="library-tag-popover-hint">
+                              {tagCatalog.length
+                                ? t("library.tags.noMatch")
+                                : t("library.tags.empty")}
+                            </p>
+                          );
+                        }
+                        const selectedKeys = new Set(
+                          selectedTags.map(normalizeTagKey),
+                        );
+                        return filtered.map((item) => {
+                          const active = selectedKeys.has(item.tagKey);
+                          const disabled = !active && selectedTags.length >= 5;
+                          return (
+                            <Button
+                              key={item.tagKey}
+                              variant="ghost"
+                              size="xs"
+                              type="button"
+                              className={`library-tag-option${active ? " is-selected" : ""}`}
+                              aria-pressed={active}
+                              disabled={disabled}
+                              onClick={() => toggleTagFilter(item.label)}
+                            >
+                              {active ? (
+                                <Check
+                                  className="w-3.5 h-3.5 shrink-0"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <Tag
+                                  className="w-3.5 h-3.5 shrink-0"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span className="truncate">{item.label}</span>
+                              <span className="library-tag-option-count">
+                                {item.count}
+                              </span>
+                            </Button>
+                          );
+                        });
+                      })()
+                    )}
+                  </div>
+                  {selectedTags.length >= 5 && (
+                    <p className="library-tag-popover-hint">
+                      {t("library.tags.maxFiltersHint")}
+                    </p>
+                  )}
+                  <div className="library-tag-popover-footer">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      type="button"
+                      disabled={!selectedTags.length}
+                      onClick={() => setSelectedTags([])}
+                    >
+                      {t("library.tags.clearFilter")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      type="button"
+                      onClick={() => {
+                        setTagFilterOpen(false);
+                        setTagSearch("");
+                      }}
+                    >
+                      {t("library.common.close")}
+                    </Button>
+                  </div>
+                </PopoverSurface>
+              )}
+            </div>
             <div
               className="library-search-wrap"
               onFocus={() => setSearchFocused(true)}
@@ -1501,6 +1802,40 @@ export function ObjectCollection({
               <Badge variant="outline" className="text-[11px] py-0 px-1.5">
                 {t("library.collection.starredOnlyHint")}
               </Badge>
+            )}
+            {selectedTags.length > 0 && (
+              <div className="library-active-tags">
+                {selectedTags.map((label) => (
+                  <Badge
+                    key={normalizeTagKey(label)}
+                    variant="default"
+                    className="library-active-tag-chip"
+                  >
+                    <Tag className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>{label}</span>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      type="button"
+                      className="w-4 h-4 min-w-0 min-h-0 p-0"
+                      aria-label={t("library.tags.removeFilterAria", {
+                        tag: label,
+                      })}
+                      onClick={() => toggleTagFilter(label)}
+                    >
+                      <X className="w-3 h-3" aria-hidden="true" />
+                    </Button>
+                  </Badge>
+                ))}
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  type="button"
+                  onClick={() => setSelectedTags([])}
+                >
+                  {t("library.tags.clearFilter")}
+                </Button>
+              </div>
             )}
             {isArchivedMode && (
               <span className="library-archive-hint">
@@ -1859,6 +2194,7 @@ export function ObjectCollection({
                       </time>
                     </div>
                   </Button>
+                  {renderContentTags(row?.tags)}
                   <div className="content-item-actions" key="content-actions">
                     {isArchivedMode ? (
                       <>
@@ -1910,6 +2246,7 @@ export function ObjectCollection({
                             ...referenceOptions(row.id),
                             starMenuOption(row),
                             pinMenuOption(row),
+                            tagMenuOption(row, script.title),
                             {
                               label: t("library.common.rename"),
                               icon: <PencilLine />,
@@ -2075,6 +2412,7 @@ export function ObjectCollection({
                       </time>
                     </div>
                   </Button>
+                  {renderContentTags(row.tags)}
                   {row.sourceTaskId && (
                     <div className="content-related">
                       <Button
@@ -2164,6 +2502,7 @@ export function ObjectCollection({
                             ...referenceOptions(row.id),
                             starMenuOption(row),
                             pinMenuOption(row),
+                            tagMenuOption(row, a.title),
                             {
                               label: t("library.common.rename"),
                               icon: <PencilLine />,
@@ -2295,6 +2634,7 @@ export function ObjectCollection({
                       </time>
                     </div>
                   </Button>
+                  {renderContentTags(row?.tags)}
                   <div className="content-item-actions" key="content-actions">
                     {isArchivedMode && row ? (
                       <>
@@ -2352,7 +2692,11 @@ export function ObjectCollection({
                           options={[
                             ...referenceOptions(contentId),
                             ...(row
-                              ? [starMenuOption(row), pinMenuOption(row)]
+                              ? [
+                                  starMenuOption(row),
+                                  pinMenuOption(row),
+                                  tagMenuOption(row, p.title),
+                                ]
                               : []),
                             {
                               label: t("library.common.rename"),
@@ -2495,6 +2839,7 @@ export function ObjectCollection({
                     </time>
                   </div>
                 </Button>
+                {renderContentTags(row?.tags)}
                 {(tasks.length > 0 || row?.sourceTaskId) && (
                   <div className="content-related">
                     <span>{t("library.collection.fromTask")}</span>
@@ -2616,7 +2961,11 @@ export function ObjectCollection({
                             : []),
                           ...referenceOptions(a.id),
                           ...(row
-                            ? [starMenuOption(row), pinMenuOption(row)]
+                            ? [
+                                starMenuOption(row),
+                                pinMenuOption(row),
+                                tagMenuOption(row, a.title),
+                              ]
                             : []),
                           {
                             label: t("library.common.rename"),
@@ -2712,25 +3061,36 @@ export function ObjectCollection({
               }
               title={
                 isArchivedMode
-                  ? query || filter !== "all" || (catalog && scope !== "all")
-                    ? t("library.collection.emptyArchivedFiltered")
+                  ? query ||
+                    filter !== "all" ||
+                    selectedTags.length > 0 ||
+                    (catalog && scope !== "all")
+                    ? selectedTags.length > 0
+                      ? t("library.tags.emptyFilteredTitle")
+                      : t("library.collection.emptyArchivedFiltered")
                     : t("library.collection.emptyArchived")
                   : isStarredMode
                     ? t("library.collection.emptyStarred")
-                    : query || filter !== "all"
-                      ? t("library.collection.emptyFiltered")
-                      : t("library.collection.emptyAll")
+                    : selectedTags.length > 0
+                      ? t("library.tags.emptyFilteredTitle")
+                      : query || filter !== "all"
+                        ? t("library.collection.emptyFiltered")
+                        : t("library.collection.emptyAll")
               }
               description={
                 isArchivedMode
                   ? t("library.collection.emptyArchivedDesc")
-                  : viewMode === "all" && !query && filter === "all"
+                  : viewMode === "all" &&
+                      !query &&
+                      filter === "all" &&
+                      selectedTags.length === 0
                     ? t("library.collection.emptyAllDesc")
                     : undefined
               }
               action={
                 query ||
                 filter !== "all" ||
+                selectedTags.length > 0 ||
                 (catalog && scope !== "all") ? (
                   <Button
                     variant="outline"
@@ -2738,10 +3098,13 @@ export function ObjectCollection({
                     onClick={() => {
                       setFilter("all");
                       setQuery("");
+                      setSelectedTags([]);
                       if (catalog && scope !== "all") onScopeChange?.("all");
                     }}
                   >
-                    {t("library.common.showAllLibrary")}
+                    {selectedTags.length > 0 && !query && filter === "all"
+                      ? t("library.tags.clearFilter")
+                      : t("library.common.showAllLibrary")}
                   </Button>
                 ) : isStarredMode || isArchivedMode ? (
                   <Button
@@ -2848,6 +3211,25 @@ export function ObjectCollection({
           client={client}
           onClose={() => setBatchMoveTargets(null)}
           onCompleted={handleBatchMoveCompleted}
+        />
+      )}
+
+      {taggingTarget && (
+        <ContentTagDialog
+          open
+          contentId={taggingTarget.id}
+          title={taggingTarget.title}
+          revision={taggingTarget.revision}
+          initialTags={taggingTarget.tags}
+          client={client}
+          onClose={() => setTaggingTarget(null)}
+          onSaved={() => {
+            setFeedbackBanner({
+              message: t("library.tags.updatedNotice", {
+                title: taggingTarget.title,
+              }),
+            });
+          }}
         />
       )}
 

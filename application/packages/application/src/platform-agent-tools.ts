@@ -339,6 +339,20 @@ export class PlatformAgentTools {
           starred: boolean;
         }
       | {
+          action: "content-tags-list";
+          projectId?: string;
+          archived?: "exclude" | "only" | "all";
+          query?: string;
+          limit?: number;
+          after?: { tagKey: string };
+        }
+      | {
+          action: "content-tags-update";
+          contentId: string;
+          expectedRevision: number;
+          tags: string[];
+        }
+      | {
           action: "content-storage-candidates";
           projectId?: string;
           minBytes?: number;
@@ -444,6 +458,20 @@ export class PlatformAgentTools {
           contentId: string;
           expectedRevision: number;
           starred: boolean;
+        }
+      | {
+          action: "content-tags-list";
+          projectId?: string;
+          archived?: "exclude" | "only" | "all";
+          query?: string;
+          limit?: number;
+          after?: { tagKey: string };
+        }
+      | {
+          action: "content-tags-update";
+          contentId: string;
+          expectedRevision: number;
+          tags: string[];
         }
       | {
           action: "content-storage-candidates";
@@ -747,6 +775,33 @@ export class PlatformAgentTools {
         contentId: args.contentId,
         expectedRevision: args.expectedRevision,
         starred: args.starred,
+      });
+      return {
+        ok: true,
+        ...result,
+        receipt: { commandId, entityId: result.contentId },
+      };
+    }
+    if (args.action === "content-tags-list") {
+      const { action: _action, ...params } = args;
+      const result = await work.listContentTags(actor, params);
+      return {
+        ok: true,
+        ...result,
+      };
+    }
+    if (args.action === "content-tags-update") {
+      this.assertForegroundInput(
+        platformSource,
+        inputId,
+        "后台自主任务不能修改用户资料标签。",
+      );
+      const commandId = this.commandId(route);
+      const result = await work.updateContentTags(actor, {
+        commandId,
+        contentId: args.contentId,
+        expectedRevision: args.expectedRevision,
+        tags: args.tags,
       });
       return {
         ok: true,
@@ -3200,6 +3255,8 @@ export class PlatformAgentTools {
       const rows = await work.listContent(actor, {
         projectId: await contentProject(args.projectId),
         archived,
+        ...(args.tag ? { tag: args.tag } : {}),
+        ...(args.tags ? { tags: args.tags } : {}),
         limit: limit + 1,
         ...(args.cursor
           ? {

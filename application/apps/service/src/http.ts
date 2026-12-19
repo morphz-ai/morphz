@@ -319,6 +319,7 @@ function authorizeBearerRoute(
     if (
       pathname === "/api/platform/content" ||
       pathname === "/api/platform/content/counts" ||
+      pathname === "/api/platform/content/tags" ||
       pathname === "/api/platform/content/resolve" ||
       /^\/api\/platform\/content\/[a-zA-Z0-9_-]+$/.test(pathname) ||
       /^\/api\/platform\/objects\/[a-zA-Z0-9_-]+$/.test(pathname) ||
@@ -1740,6 +1741,8 @@ export function createAppServer(
             "archived",
             "pinnedOnly",
             "starredOnly",
+            "tag",
+            "tags",
             "query",
           ]);
           json(
@@ -1758,7 +1761,48 @@ export function createAppServer(
               archived: query.value("archived"),
               pinnedOnly: query.boolean("pinnedOnly"),
               starredOnly: query.boolean("starredOnly"),
+              tag: query.value("tag"),
+              tags: platformArrayQuery(query.value("tags")),
               query: query.value("query"),
+            }),
+          );
+          return;
+        }
+        if (url.pathname === "/api/platform/content/tags") {
+          const query = platformQuery(url, [
+            "projectId",
+            "appId",
+            "appIds",
+            "sourceAppId",
+            "kind",
+            "kinds",
+            "availability",
+            "archived",
+            "pinnedOnly",
+            "starredOnly",
+            "query",
+            "limit",
+            "afterTagKey",
+          ]);
+          json(
+            res,
+            200,
+            await business.listPlatformContentTags({
+              projectId: query.value("projectId"),
+              appId: query.value("appId"),
+              appIds: platformArrayQuery(query.value("appIds")),
+              sourceAppId: query.value("sourceAppId"),
+              kind: query.value("kind"),
+              kinds: platformArrayQuery(query.value("kinds")),
+              availability: query.value("availability"),
+              archived: query.value("archived"),
+              pinnedOnly: query.boolean("pinnedOnly"),
+              starredOnly: query.boolean("starredOnly"),
+              query: query.value("query"),
+              limit: query.number("limit"),
+              ...(query.value("afterTagKey")
+                ? { after: { tagKey: query.value("afterTagKey") } }
+                : {}),
             }),
           );
           return;
@@ -1916,6 +1960,8 @@ export function createAppServer(
             "includeDeleted",
             "pinnedOnly",
             "starredOnly",
+            "tag",
+            "tags",
             "query",
             "sort",
             "limit",
@@ -1939,6 +1985,8 @@ export function createAppServer(
               includeDeleted: query.boolean("includeDeleted"),
               pinnedOnly: query.boolean("pinnedOnly"),
               starredOnly: query.boolean("starredOnly"),
+              tag: query.value("tag"),
+              tags: platformArrayQuery(query.value("tags")),
               query: query.value("query"),
               sort: query.value("sort"),
               limit: query.number("limit"),
@@ -3886,6 +3934,7 @@ export function createAppServer(
           url.pathname === "/api/platform/content/unarchive" ||
           url.pathname === "/api/platform/content/pin" ||
           url.pathname === "/api/platform/content/star" ||
+          url.pathname === "/api/platform/content/tags" ||
           url.pathname === "/api/platform/content/purge" ||
           url.pathname === "/api/platform/content/import-attachment" ||
           url.pathname === "/api/platform/work/relations" ||
@@ -3949,7 +3998,12 @@ export function createAppServer(
                                           payload,
                                         )
                                       : url.pathname ===
-                                        "/api/platform/content/purge"
+                                          "/api/platform/content/tags"
+                                        ? await business.updatePlatformContentTags(
+                                            payload,
+                                          )
+                                        : url.pathname ===
+                                          "/api/platform/content/purge"
                                       ? await business.purgePlatformContent(
                                           payload,
                                         )

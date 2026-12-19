@@ -58,6 +58,8 @@ import {
   contentGraphOpSchema,
   contentPinOpSchema,
   contentStarOpSchema,
+  contentTagsListOpSchema,
+  contentTagsUpdateOpSchema,
   contentStorageCandidatesOpSchema,
   contentUnlinkOpSchema,
   contentUpdateRelationOpSchema,
@@ -416,6 +418,8 @@ const requestSchema = z
     metadata: contentOrganizationChangesSchema.optional(),
     contentOnly: z.boolean().optional(),
     content: contentRefSchema.optional(),
+    tag: z.string().min(1).max(64).optional(),
+    tags: z.array(z.string().min(1).max(64)).min(1).max(5).optional(),
     archived: searchSchema.shape.archived,
     sort: z.enum(["updated", "created", "title"]).optional(),
     markdown: z.string().max(500000).optional(),
@@ -498,6 +502,8 @@ const platformOperationIds = new Set([
   "content.unarchive",
   "content.pin",
   "content.star",
+  "content.tags.list",
+  "content.tags.update",
   "content.storage-candidates",
   "content.relations",
   "content.graph",
@@ -794,6 +800,8 @@ export const workToolDefinition = {
           resultIds: true,
           contentOnly: true,
           sources: true,
+          tag: true,
+          tags: true,
           archived: true,
         }),
       { io: "input" },
@@ -1374,6 +1382,7 @@ export class AgentTools {
         "content.unarchive",
         "content.pin",
         "content.star",
+        "content.tags.update",
         "content.storage-candidates",
         "content.update-relation",
         "content.unlink",
@@ -1463,6 +1472,22 @@ export class AgentTools {
             contentId: parsed.contentId,
             expectedRevision: parsed.revision,
             starred: parsed.starred,
+          });
+        }
+        if (request.operationId === "content.tags.list") {
+          const parsed = contentTagsListOpSchema.parse(request.parameters ?? {});
+          return this.options.platformAgent!.call(envelope.invocation, scope, {
+            action: "content-tags-list",
+            ...parsed,
+          });
+        }
+        if (request.operationId === "content.tags.update") {
+          const parsed = contentTagsUpdateOpSchema.parse(request.parameters);
+          return this.options.platformAgent!.call(envelope.invocation, scope, {
+            action: "content-tags-update",
+            contentId: parsed.contentId,
+            expectedRevision: parsed.revision,
+            tags: parsed.tags,
           });
         }
         if (request.operationId === "content.storage-candidates") {

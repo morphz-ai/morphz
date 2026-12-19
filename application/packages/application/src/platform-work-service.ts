@@ -470,6 +470,8 @@ const contentPage = z
     includeDeleted: z.boolean().optional(),
     pinnedOnly: z.boolean().optional(),
     starredOnly: z.boolean().optional(),
+    tag: z.string().min(1).max(64).optional(),
+    tags: z.array(z.string().min(1).max(64)).min(1).max(5).optional(),
     query: z.string().max(200).optional(),
     sort: z.enum(["updated", "created", "title", "archived", "size"]).optional(),
     limit: pageSize.optional(),
@@ -544,6 +546,50 @@ const contentStar = z
     contentId: id,
     expectedRevision: z.number().int().positive(),
     starred: z.boolean(),
+  })
+  .strict();
+const contentTagsList = z
+  .object({
+    projectId: id.optional(),
+    appId: z
+      .string()
+      .regex(/^[a-z][a-z0-9.-]{2,80}$/)
+      .optional(),
+    appIds: z
+      .array(z.string().regex(/^[a-z][a-z0-9.-]{2,80}$/))
+      .min(1)
+      .max(16)
+      .refine((ids) => new Set(ids).size === ids.length)
+      .optional(),
+    sourceAppId: z
+      .string()
+      .regex(/^[a-z][a-z0-9.-]{2,80}$/)
+      .optional(),
+    kind: z.string().min(1).max(80).optional(),
+    kinds: z
+      .array(z.string().min(1).max(80))
+      .min(1)
+      .max(16)
+      .refine((kinds) => new Set(kinds).size === kinds.length)
+      .optional(),
+    availability: z.string().min(1).max(80).optional(),
+    archived: z.enum(["exclude", "only", "all"]).optional(),
+    pinnedOnly: z.boolean().optional(),
+    starredOnly: z.boolean().optional(),
+    query: z.string().max(64).optional(),
+    limit: pageSize.optional(),
+    after: z
+      .object({ tagKey: z.string().min(1).max(64) })
+      .strict()
+      .optional(),
+  })
+  .strict();
+const contentTagsUpdate = z
+  .object({
+    commandId: id,
+    contentId: id,
+    expectedRevision: z.number().int().positive(),
+    tags: z.array(z.string().min(1).max(64)).max(20),
   })
   .strict();
 const contentStorageCandidatesPage = z
@@ -805,6 +851,7 @@ function contentView(row: ContentRow) {
     sourceAppId: row.source_app_id,
     previewExcerpt: row.preview_excerpt,
     byteLength: row.byte_length,
+    tags: row.tags,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1537,6 +1584,14 @@ export class PlatformWorkService {
 
   starContent(actor: PlatformActor, raw: unknown) {
     return this.platform.starContent(actor, contentStar.parse(raw));
+  }
+
+  listContentTags(actor: PlatformActor, raw: unknown = {}) {
+    return this.platform.listContentTags(actor, contentTagsList.parse(raw));
+  }
+
+  updateContentTags(actor: PlatformActor, raw: unknown) {
+    return this.platform.updateContentTags(actor, contentTagsUpdate.parse(raw));
   }
 
   purgeContent(actor: PlatformActor, raw: unknown) {

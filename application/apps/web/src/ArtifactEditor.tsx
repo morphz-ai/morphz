@@ -19,6 +19,7 @@ import {
   PinOff,
   Save,
   Star,
+  Tag,
   X,
   History,
   Volume2,
@@ -26,6 +27,7 @@ import {
   LoaderCircle,
   RotateCcw,
 } from "lucide-react";
+import { ContentTagDialog } from "./features/content/ContentTagDialog.js";
 import { CreateTaskFromContentDialog } from "./features/content/CreateTaskFromContentDialog.js";
 import { DocumentRewritePanel } from "./features/content/DocumentRewritePanel.js";
 import { DocumentMarksBar } from "./features/content/DocumentMarksBar.js";
@@ -91,6 +93,7 @@ import {
   workspaceCacheScope,
 } from "./cache/workspace-caches.js";
 import {
+  Badge,
   Button,
   Dialog,
   DialogBody,
@@ -208,6 +211,13 @@ export function ArtifactEditor({
     | null
   >(null);
   const [taskDialogOpen, setTaskDialogOpen] = useState(false);
+  const [tagDialogOpen, setTagDialogOpen] = useState(false);
+  const [loadedTagEntry, setLoadedTagEntry] = useState<{
+    id: string;
+    revision: number;
+    tags: string[];
+    archivedAt?: string | null;
+  } | null>(null);
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
   const [protectedArchive, setProtectedArchive] = useState<{
     revision: number;
@@ -735,6 +745,28 @@ export function ArtifactEditor({
     </div>
   );
   const catalogEntry = client.contentCatalog.find((entry) => entry.id === artifact.id);
+  const effectiveTagEntry =
+    loadedTagEntry && loadedTagEntry.id === artifact.id
+      ? {
+          id: loadedTagEntry.id,
+          revision:
+            catalogEntry && catalogEntry.revision > loadedTagEntry.revision
+              ? catalogEntry.revision
+              : loadedTagEntry.revision,
+          tags:
+            catalogEntry && catalogEntry.revision > loadedTagEntry.revision
+              ? (catalogEntry.tags ?? [])
+              : loadedTagEntry.tags,
+          archivedAt: catalogEntry?.archivedAt ?? loadedTagEntry.archivedAt ?? null,
+        }
+      : catalogEntry
+        ? {
+            id: catalogEntry.id,
+            revision: catalogEntry.revision,
+            tags: catalogEntry.tags ?? [],
+            archivedAt: catalogEntry.archivedAt ?? null,
+          }
+        : null;
   const isPinned = Boolean(catalogEntry?.pinnedAt);
   const isStarred = Boolean(catalogEntry?.starredAt);
   const isUnderstandingDoc =
@@ -761,6 +793,16 @@ export function ArtifactEditor({
     copyReference(link, true),
     sourceOption(link),
     ...(compact ? (catalogEntry ? [taskAction, starAction] : [taskAction]) : []),
+    ...(!old && shown.content.kind !== "task" && !effectiveTagEntry?.archivedAt
+      ? [
+          {
+            label: t("library.common.manageTags"),
+            icon: <Tag />,
+            disabled: !client.online || lifecycleBusy,
+            onSelect: () => void openTagDialog(),
+          },
+        ]
+      : []),
     ...(artifact.content.kind === "document" && onOpenReader
       ? [
           {
@@ -800,6 +842,32 @@ export function ArtifactEditor({
         ]
       : []),
   ];
+
+  async function openTagDialog() {
+    if (!client.online) return;
+    if (effectiveTagEntry) {
+      setTagDialogOpen(true);
+      return;
+    }
+    try {
+      const entry = await client.getContent(artifact.id);
+      if (entry.archivedAt) {
+        onNotice(t("library.tags.archivedReadonly"));
+        return;
+      }
+      setLoadedTagEntry({
+        id: entry.id,
+        revision: entry.revision,
+        tags: entry.tags ?? [],
+        archivedAt: entry.archivedAt ?? null,
+      });
+      setTagDialogOpen(true);
+    } catch (e) {
+      onNotice(
+        e instanceof Error ? e.message : t("library.tags.loadFailed"),
+      );
+    }
+  }
 
   async function toggleStarCurrent() {
     if (lifecycleBusy || !client.online || !catalogEntry) return;
@@ -1385,6 +1453,35 @@ export function ArtifactEditor({
             </time>
           </div>
         )}
+        {!old &&
+          shown.content.kind !== "task" &&
+          !isPdf &&
+          effectiveTagEntry &&
+          !effectiveTagEntry.archivedAt && (
+            <div className="artifact-tag-bar">
+              {effectiveTagEntry.tags.map((label) => (
+                <Badge key={label} variant="default" className="text-[11px] gap-1">
+                  <Tag className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
+                </Badge>
+              ))}
+              <Button
+                variant="ghost"
+                size="xs"
+                type="button"
+                className="artifact-tag-add-btn"
+                disabled={!client.online || lifecycleBusy}
+                onClick={() => void openTagDialog()}
+              >
+                <Tag className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>
+                  {effectiveTagEntry.tags.length > 0
+                    ? t("library.common.manageTags")
+                    : t("library.tags.addTagButton")}
+                </span>
+              </Button>
+            </div>
+          )}
         {artifact.source && !isPdf && (
           <details className="source-strip">
             <summary>
@@ -1899,6 +1996,28 @@ export function ArtifactEditor({
             )}
           </DialogFooter>
         </Dialog>
+      )}
+      {tagDialogOpen && effectiveTagEntry && (
+        <ContentTagDialog
+          open
+          contentId={artifact.id}
+          title={artifact.title}
+          revision={effectiveTagEntry.revision}
+          initialTags={effectiveTagEntry.tags}
+          client={client}
+          onClose={() => setTagDialogOpen(false)}
+          onSaved={(result) => {
+            setLoadedTagEntry({
+              id: result.contentId,
+              revision: result.revision,
+              tags: result.tags,
+              archivedAt: null,
+            });
+            onNotice(
+              t("library.tags.updatedNotice", { title: artifact.title }),
+            );
+          }}
+        />
       )}
       {taskDialogOpen && (
         <CreateTaskFromContentDialog
