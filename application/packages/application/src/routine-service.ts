@@ -3,7 +3,10 @@ import { DomainError, type AccessContext } from "../../core/src/model.js";
 import {
   routineCallSchema,
   routineItemSchema,
+  type RoutineFeedEntry,
   type RoutineItem,
+  type RoutineMindUpdate,
+  type RoutineRun,
   type RoutineSpec,
 } from "../../core/src/routine.js";
 import {
@@ -56,6 +59,11 @@ function verified(raw: unknown, id: string, threadId?: string) {
     mismatch();
   return result;
 }
+const HISTORY_EVENT_PAGE_LIMIT = 100;
+const HISTORY_MAX_PAGES = 4;
+const FEED_MAX_PAGES_PER_ROUTINE = 2;
+const FEED_RUNS_PER_ROUTINE = 2;
+
 const traceEvent = z.object({
   id: z.string(),
   sequence: z.number(),
@@ -64,10 +72,288 @@ const traceEvent = z.object({
   actor: z.string().optional(),
   payload: z.record(z.string(), z.unknown()),
 });
+type TraceEvent = z.infer<typeof traceEvent>;
 const tracePage = z.object({
-  events: z.array(traceEvent).max(32),
+  events: z.array(traceEvent).max(200),
   next_before_sequence: z.number().nullish(),
 });
+
+const PUBLIC_STEP_TOPICS = new Set([
+  "chat/schedule_due",
+  "chat/reply",
+  "chat/runtime_error",
+  "runtime/response_protocol_fused",
+  "chat/no_reply",
+]);
+const RUN_AGGREGATION_TOPICS = new Set([
+  ...PUBLIC_STEP_TOPICS,
+  "session/io_output",
+  "chat/context_tx_committed",
+  "runtime/thread_result",
+  "runtime/thread_terminal",
+  "chat/assistant_call",
+  "runtime/model_reasoning_summary",
+  "runtime/model_public_output",
+  "chat/progress",
+]);
+const PROCESS_TRACE_TOPICS = new Set([
+  "session/io_output",
+  "chat/assistant_call",
+  "runtime/model_reasoning_summary",
+  "runtime/model_public_output",
+  "chat/progress",
+]);
+
+function nonEmptyStr(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+function nonNegIntOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+    ? value
+    : null;
+}
+function extractTargetLabel(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    return (
+      nonEmptyStr(obj.name) ??
+      nonEmptyStr(obj.label) ??
+      nonEmptyStr(obj.title) ??
+      nonEmptyStr(obj.kind) ??
+      nonEmptyStr(obj.id)
+    );
+  }
+  return undefined;
+}
+function parseMindUpdate(event: TraceEvent): RoutineMindUpdate {
+  const ops = new Set<string>();
+  const targets = new Set<string>();
+  const changes = Array.isArray(event.payload.changes)
+    ? event.payload.changes
+    : [];
+  for (const entry of changes) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const op = nonEmptyStr(rec.operation);
+    if (op && ops.size < 16) ops.add(op);
+    const target = extractTargetLabel(rec.target);
+    if (target && targets.size < 16) targets.add(target);
+  }
+  return {
+    id: event.id,
+    sequence: Math.max(0, Math.trunc(event.sequence)),
+    createdAt: event.timestamp,
+    beforeVersion: nonNegIntOrNull(event.payload.before_version),
+    afterVersion: nonNegIntOrNull(event.payload.after_version),
+    operations: [...ops],
+    targets: [...targets],
+  };
+}
+function isAnnotationsIoOutput(event: TraceEvent): boolean {
+  if (event.topic !== "session/io_output") return false;
+  const ioMessage = event.payload.io_message;
+  if (!ioMessage || typeof ioMessage !== "object") return false;
+  const format = (ioMessage as Record<string, unknown>).format;
+  if (!format || typeof format !== "object") return false;
+  return (format as Record<string, unknown>).id === "morphz.response.annotations";
+}
+function extractTriggerSummary(event: TraceEvent): string | null {
+  const raw =
+    nonEmptyStr(event.payload.intent) ?? nonEmptyStr(event.payload.text);
+  if (!raw) return null;
+  const cleaned = raw.replace(/^SCHEDULE_DUE:\s*[^\n]+\n?/u, "").trim();
+  if (!cleaned) return null;
+  return cleaned.length > 160 ? cleaned.slice(0, 159) + "…" : cleaned;
+}
+
+type RunBucket = {
+  id: string;
+  hasTrigger: boolean;
+  events: TraceEvent[];
+  maxSequence: number;
+};
+
+function assembleRoutineRuns(rawEvents: readonly TraceEvent[]): {
+  runs: RoutineRun[];
+  oldestHasTrigger: boolean;
+} {
+  const ordered = [...rawEvents]
+    .filter(
+      (e) =>
+        RUN_AGGREGATION_TOPICS.has(e.topic) &&
+        e.payload.model_output_visibility !== "internal" &&
+        (e.topic !== "session/io_output" || isAnnotationsIoOutput(e)),
+    )
+    .sort((a, b) => a.sequence - b.sequence);
+
+  const buckets: RunBucket[] = [];
+  const byEventId = new Map<string, RunBucket>();
+  const byRootTurnId = new Map<string, RunBucket>();
+  const byThreadId = new Map<string, RunBucket>();
+  const byActivationId = new Map<string, RunBucket>();
+
+  const register = (event: TraceEvent, bucket: RunBucket) => {
+    byEventId.set(event.id, bucket);
+    const rootTurnId = nonEmptyStr(event.payload.root_turn_id);
+    if (rootTurnId && !rootTurnId.startsWith("delivery_reply_")) {
+      byRootTurnId.set(rootTurnId, bucket);
+    }
+    const threadId =
+      nonEmptyStr(event.payload.scheduled_thread_id) ??
+      nonEmptyStr(event.payload.thread_id);
+    if (threadId) byThreadId.set(threadId, bucket);
+    const activationId = nonEmptyStr(event.payload.activation_id);
+    if (activationId) byActivationId.set(activationId, bucket);
+  };
+
+  const createBucket = (event: TraceEvent, hasTrigger: boolean): RunBucket => {
+    const bucket: RunBucket = {
+      id:
+        nonEmptyStr(event.payload.root_turn_id)?.startsWith("delivery_reply_")
+          ? event.id
+          : (nonEmptyStr(event.payload.root_turn_id) ?? event.id),
+      hasTrigger,
+      events: [],
+      maxSequence: event.sequence,
+    };
+    buckets.push(bucket);
+    return bucket;
+  };
+
+  for (const event of ordered) {
+    // Only assistant_call is needed as label helper when no run exists yet.
+    const isAuxOnly =
+      event.topic === "chat/assistant_call" && !nonEmptyStr(event.payload.text);
+    const rootTurnId = nonEmptyStr(event.payload.root_turn_id);
+    const threadId =
+      nonEmptyStr(event.payload.scheduled_thread_id) ??
+      nonEmptyStr(event.payload.thread_id);
+    const activationId = nonEmptyStr(event.payload.activation_id);
+
+    let bucket: RunBucket | undefined;
+    if (event.topic === "chat/schedule_due") {
+      if (rootTurnId && !rootTurnId.startsWith("delivery_reply_")) {
+        bucket = byRootTurnId.get(rootTurnId);
+      }
+      if (!bucket && threadId) bucket = byThreadId.get(threadId);
+      if (!bucket) bucket = createBucket(event, true);
+      else bucket.hasTrigger = true;
+    } else {
+      if (event.topic === "chat/reply" && Array.isArray(event.payload.result_event_ids)) {
+        for (const refId of event.payload.result_event_ids) {
+          if (typeof refId === "string" && byEventId.has(refId)) {
+            bucket = byEventId.get(refId);
+            break;
+          }
+        }
+      }
+      if (!bucket && rootTurnId && !rootTurnId.startsWith("delivery_reply_")) {
+        bucket = byRootTurnId.get(rootTurnId);
+      }
+      if (!bucket && threadId) bucket = byThreadId.get(threadId);
+      if (!bucket && activationId) bucket = byActivationId.get(activationId);
+      if (!bucket && buckets.length > 0) bucket = buckets[buckets.length - 1];
+      if (!bucket) {
+        if (isAuxOnly) continue;
+        bucket = createBucket(event, false);
+      }
+    }
+
+    bucket.events.push(event);
+    if (event.sequence > bucket.maxSequence) bucket.maxSequence = event.sequence;
+    register(event, bucket);
+  }
+
+  const meaningfulBuckets = buckets.filter((bucket) =>
+    bucket.events.some(
+      (e) =>
+        e.topic !== "chat/assistant_call" ||
+        Boolean(nonEmptyStr(e.payload.text)),
+    ),
+  );
+
+  const runs: RoutineRun[] = meaningfulBuckets.map((bucket) => {
+    const firstEvent = bucket.events[0]!;
+    const triggerEvent = bucket.events.find((e) => e.topic === "chat/schedule_due");
+    let replyText: string | null = null;
+    let threadResultText: string | null = null;
+    let errorText: string | null = null;
+    let sawNoReply = false;
+    let terminalKind: string | null = null;
+    let endedAt: string | null = null;
+    const mindUpdates: RoutineMindUpdate[] = [];
+
+    for (const e of bucket.events) {
+      if (e.topic === "chat/reply") {
+        if (typeof e.payload.text === "string" && e.payload.text.trim()) {
+          replyText = e.payload.text;
+        }
+        endedAt = e.timestamp;
+      } else if (e.topic === "runtime/thread_result") {
+        if (typeof e.payload.text === "string" && e.payload.text.trim()) {
+          threadResultText = e.payload.text;
+        }
+      } else if (e.topic === "chat/no_reply") {
+        sawNoReply = true;
+        endedAt = e.timestamp;
+      } else if (e.topic === "runtime/thread_terminal") {
+        terminalKind = nonEmptyStr(e.payload.terminal_kind) ?? terminalKind;
+        endedAt = e.timestamp;
+      } else if (
+        e.topic === "chat/runtime_error" ||
+        e.topic === "runtime/response_protocol_fused"
+      ) {
+        const msg =
+          nonEmptyStr(e.payload.error) ??
+          nonEmptyStr(e.payload.message) ??
+          nonEmptyStr(e.payload.text);
+        if (msg) errorText = msg;
+        endedAt = e.timestamp;
+      } else if (e.topic === "chat/context_tx_committed") {
+        mindUpdates.push(parseMindUpdate(e));
+      }
+    }
+
+    const finalReply =
+      replyText ??
+      (!sawNoReply && terminalKind === "completed" ? threadResultText : null);
+
+    let outcome: RoutineRun["outcome"];
+    if (errorText || terminalKind === "failed") outcome = "failed";
+    else if (finalReply) outcome = "replied";
+    else if (sawNoReply || terminalKind === "completed" || terminalKind === "cancelled")
+      outcome = "silent";
+    else outcome = "running";
+
+    const processEvents = bucket.events.filter((e) =>
+      PROCESS_TRACE_TOPICS.has(e.topic),
+    );
+    const traceSteps = projectTaskRunTraceEvents(processEvents).steps.filter(
+      (step) => step.kind !== "trigger" && step.kind !== "silent_end",
+    );
+
+    return {
+      id: bucket.id,
+      sequence: Math.max(0, Math.trunc(bucket.maxSequence)),
+      startedAt: triggerEvent?.timestamp ?? firstEvent.timestamp,
+      endedAt: outcome === "running" ? null : (endedAt ?? bucket.events.at(-1)!.timestamp),
+      outcome,
+      replyText: finalReply,
+      errorText,
+      triggerSummary: triggerEvent ? extractTriggerSummary(triggerEvent) : null,
+      mindUpdates,
+      traceSteps,
+    };
+  });
+
+  const oldestHasTrigger =
+    meaningfulBuckets.length > 0 && meaningfulBuckets[0]!.hasTrigger;
+  return {
+    runs: runs.sort((a, b) => b.sequence - a.sequence),
+    oldestHasTrigger,
+  };
+}
 
 /** One private execution Session per rule. Runtime owns the clock, the
  * dispatcher and the occurrence threads. There is no renderer timer. */
@@ -292,6 +578,57 @@ export class RoutineService {
         throw new DomainError("conflict", "日常安排已更新，请刷新。");
       return { items, next: page.next };
     }
+    if (request.action === "feed") {
+      const read = () =>
+        this.store.withRoutines(actor, "read", async (repo, owner) => ({
+          ...(await repo.list(undefined, request.limit)),
+          owner,
+        }));
+      const page = await read();
+      const collected: RoutineFeedEntry[] = [];
+      for (let i = 0; i < page.items.length; i += 4) {
+        const chunk = page.items.slice(i, i + 4);
+        const results = await Promise.all(
+          chunk.map(async (row) => {
+            if (!row.binding || row.pending) return [];
+            try {
+              const [item, hist] = await Promise.all([
+                this.item(row, page.owner),
+                this.history(row, page.owner, undefined, {
+                  maxPages: FEED_MAX_PAGES_PER_ROUTINE,
+                }),
+              ]);
+              return (hist.runs ?? [])
+                .slice(0, FEED_RUNS_PER_ROUTINE)
+                .map(
+                  (run): RoutineFeedEntry => ({
+                    routineId: item.id,
+                    routineTitle: item.title,
+                    routineStatus: item.status,
+                    intervalSeconds: item.intervalSeconds,
+                    nextAt: item.nextAt,
+                    run,
+                  }),
+                );
+            } catch {
+              return [];
+            }
+          }),
+        );
+        for (const list of results) collected.push(...list);
+      }
+      collected.sort((a, b) => {
+        const ta = Date.parse(a.run.endedAt ?? a.run.startedAt) || 0;
+        const tb = Date.parse(b.run.endedAt ?? b.run.startedAt) || 0;
+        if (tb !== ta) return tb - ta;
+        return b.run.sequence - a.run.sequence;
+      });
+      const entries = collected.slice(0, request.limit);
+      return {
+        entries,
+        truncated: Boolean(page.next) || collected.length > request.limit,
+      };
+    }
     if (request.action === "get" || request.action === "history") {
       const { row, owner } = await lookup(request.id);
       const result =
@@ -348,25 +685,62 @@ export class RoutineService {
       throw new DomainError("conflict", "日常安排已更新，请刷新。");
     return { action: request.action, confirmed: !saved.pending, item };
   }
-  private async history(row: RoutineRecord, owner: Owner, before?: number) {
+  private async history(
+    row: RoutineRecord,
+    owner: Owner,
+    before?: number,
+    options?: { maxPages?: number },
+  ) {
     const s = await this.runtime.session(row.id, row.projectId, owner, false);
-    const query = new URLSearchParams({ limit: "32" });
-    if (before) query.set("before_sequence", String(before));
-    const page = tracePage.parse(
-      await this.runtime.request(base(s) + "/events?" + query, owner),
+    const maxPages = Math.max(
+      1,
+      Math.min(HISTORY_MAX_PAGES, options?.maxPages ?? HISTORY_MAX_PAGES),
     );
+    const byKey = new Map<string, TraceEvent>();
+    let cursor = before;
+    let nextCursor: number | null = null;
+    let truncated = false;
+    let runs: RoutineRun[] = [];
+
+    for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+      const query = new URLSearchParams({
+        limit: String(HISTORY_EVENT_PAGE_LIMIT),
+      });
+      if (cursor) query.set("before_sequence", String(cursor));
+      const page = tracePage.parse(
+        await this.runtime.request(base(s) + "/events?" + query, owner),
+      );
+      for (const e of page.events) byKey.set(e.id, e);
+      nextCursor = page.next_before_sequence ?? null;
+      const assembled = assembleRoutineRuns([...byKey.values()]);
+      runs = assembled.runs;
+
+      if (nextCursor == null || nextCursor === cursor) {
+        nextCursor = null;
+        break;
+      }
+      if (
+        runs.length > 0 &&
+        (page.events.length < HISTORY_EVENT_PAGE_LIMIT ||
+          assembled.oldestHasTrigger)
+      ) {
+        break;
+      }
+      if (pageIdx === maxPages - 1) {
+        truncated = true;
+        break;
+      }
+      cursor = nextCursor;
+    }
+
+    const collected = [...byKey.values()].sort((a, b) => a.sequence - b.sequence);
     // Only the public delivery is a result. Assistant calls and thread
     // results can precede it on other pages, or be folded into one reply.
     // Deduplicating their text would also lose distinct, identical runs.
-    const visible = page.events.filter(
+    const visible = collected.filter(
       (e) =>
-        [
-          "chat/schedule_due",
-          "chat/reply",
-          "chat/runtime_error",
-          "runtime/response_protocol_fused",
-          "chat/no_reply",
-        ].includes(e.topic) && e.payload.model_output_visibility !== "internal",
+        PUBLIC_STEP_TOPICS.has(e.topic) &&
+        e.payload.model_output_visibility !== "internal",
     );
     const delivered = new Map(visible.map((e) => [e.id, e]));
     const steps = projectTaskRunTraceEvents(visible)
@@ -385,6 +759,11 @@ export class RoutineService {
         return step;
       })
       .reverse();
-    return { steps, next: page.next_before_sequence ?? null };
+    return {
+      steps,
+      runs,
+      next: nextCursor,
+      ...(truncated ? { truncated: true } : {}),
+    };
   }
 }

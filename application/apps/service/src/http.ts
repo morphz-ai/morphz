@@ -1794,7 +1794,7 @@ export function createAppServer(
           try {value=JSON.parse(platformQuery(url,["request"]).value("request")??"");}
           catch{throw new DomainError("invalid","日常安排请求无效。")}
           const payload=routineCallSchema.parse(value);
-          if(!["list","get","history"].includes(payload.request.action))
+          if(!["list","get","history","feed"].includes(payload.request.action))
             throw new DomainError("invalid","读取请求不能更改日常安排。");
           json(res,200,await business.routine(payload));
           return;

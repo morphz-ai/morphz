@@ -12,6 +12,7 @@ import {
   type RoutineRuntime,
 } from "../packages/application/src/routine-service.js";
 import {
+  routineFeedSchema,
   routinePageSchema,
   routineResultSchema,
   routineItemSchema,
@@ -111,7 +112,7 @@ function scheduler() {
       const key = path.split("/").at(-1)!;
       if (path.includes("/events?")) {
         const url = new URL(path, "http://localhost");
-        assert.equal(url.searchParams.get("limit"), "32");
+        assert.equal(url.searchParams.get("limit"), "100");
         const entry = (
           sequence: number,
           topic: string,
@@ -467,3 +468,397 @@ for (const pg of [false, true]) {
     },
   );
 }
+
+test("routines · multi-page run aggregation, silent Mind updates, bounded paging and feed isolation", async () => {
+  type Event = {
+    id: string;
+    thread_id: string;
+    source_turn_id: string;
+    not_before: string;
+    interval_seconds: number | null;
+    revision: number;
+    status: string;
+  };
+  const rows = new Map<string, Event>();
+  const eventPagesBySession = new Map<
+    string,
+    { pages: Array<{ events: unknown[]; next: number | null }>; calls: number; byCursor?: boolean }
+  >();
+  const runtime: RoutineRuntime = {
+    checkModel: async () => {},
+    session: async (id) => ({ sessionId: "sess_" + id, contextId: "ctx" }),
+    async request(path, _, body) {
+      if (path.includes("/events?")) {
+        const sid = path.split("/")[3]!;
+        const url = new URL(path, "http://localhost");
+        assert.equal(url.searchParams.get("limit"), "100");
+        const cfg = eventPagesBySession.get(sid);
+        if (!cfg) return { events: [], next_before_sequence: null };
+        const idx = cfg.calls++;
+        let page = cfg.pages[Math.min(idx, cfg.pages.length - 1)]!;
+        if (cfg.byCursor) {
+          const before = url.searchParams.get("before_sequence");
+          page = !before
+            ? cfg.pages[0]!
+            : cfg.pages[1]!;
+        }
+        return {
+          events: page.events,
+          next_before_sequence: page.next,
+        };
+      }
+      if (path.endsWith("/schedules")) {
+        const data = body as Event;
+        const created: Event = {
+          ...data,
+          thread_id: "thread_" + data.id,
+          source_turn_id: "client-schedule-" + data.id,
+          revision: 1,
+          status: "queued",
+        };
+        rows.set(data.id, created);
+        return created;
+      }
+      const key = path.split("/").at(-1)!;
+      if (path.includes("/turns/")) {
+        const root = path.split("/").at(-2)!;
+        const r = rows.get(root.slice("client-schedule-".length))!;
+        return {
+          thread_id: r.thread_id,
+          session_id: path.split("/")[3],
+          root_turn_id: root,
+          revision: 1,
+          lifecycle: "open",
+        };
+      }
+      return rows.get(key)!;
+    },
+  };
+
+  const f = await agentDomainFixture({
+    additionalHumans: [{ principalId: "alice", actantId: "alice-human" }],
+    routineRuntime: runtime,
+  });
+  try {
+    const human = (request: unknown, commandId = randomUUID()) =>
+      f.withHuman((actor) =>
+        new RoutineService(f.domains.content.platform, runtime).call(actor, {
+          projectId: f.projectId,
+          commandId,
+          request,
+        }),
+      );
+
+    const reportRoutine = routineResultSchema.parse(
+      await human({ action: "create", ...spec, title: "商业机会调研" }),
+    ).item;
+    const silentRoutine = routineResultSchema.parse(
+      await human({ action: "create", ...spec, title: "每日新闻阅读" }),
+    ).item;
+    const noisyRoutine = routineResultSchema.parse(
+      await human({ action: "create", ...spec, title: "高频噪点" }),
+    ).item;
+
+    // 1. Multi-page replied run (100+ noise events across 2 pages)
+    const reportNoise1 = Array.from({ length: 95 }, (_, i) => ({
+      id: `rn_${i}`,
+      sequence: 100 + i,
+      timestamp: "2035-10-01T09:00:00Z",
+      topic: "runtime/model_usage",
+      payload: {},
+    }));
+    eventPagesBySession.set("sess_" + reportRoutine.id, {
+      calls: 0,
+      byCursor: true,
+      pages: [
+        {
+          next: 99,
+          events: [
+            ...reportNoise1,
+            {
+              id: "r_tx",
+              sequence: 196,
+              timestamp: "2035-10-01T09:01:00Z",
+              topic: "chat/context_tx_committed",
+              payload: {
+                activation_id: "act_r",
+                before_version: 1424,
+                after_version: 1425,
+                changes: [
+                  { operation: "derive", target: "market-signal" },
+                ],
+              },
+            },
+            {
+              id: "r_result",
+              sequence: 197,
+              timestamp: "2035-10-01T09:02:00Z",
+              topic: "runtime/thread_result",
+              payload: {
+                thread_id: "t_report",
+                root_turn_id: "sched_report",
+                text: "## 今日简报\n\n- [来源](https://example.com)",
+              },
+            },
+            {
+              id: "r_term",
+              sequence: 198,
+              timestamp: "2035-10-01T09:02:01Z",
+              topic: "runtime/thread_terminal",
+              payload: {
+                thread_id: "t_report",
+                terminal_kind: "completed",
+              },
+            },
+            {
+              id: "r_reply",
+              sequence: 199,
+              timestamp: "2035-10-01T09:02:02Z",
+              topic: "chat/reply",
+              payload: {
+                root_turn_id: "delivery_reply_abc",
+                result_event_ids: ["r_result"],
+                text: "## 今日简报\n\n- [来源](https://example.com)",
+              },
+            },
+            {
+              id: "r_internal",
+              sequence: 200,
+              timestamp: "2035-10-01T09:02:03Z",
+              topic: "chat/reply",
+              payload: {
+                model_output_visibility: "internal",
+                text: "SECRET_INTERNAL",
+              },
+            },
+          ],
+        },
+        {
+          next: null,
+          events: [
+            {
+              id: "r_due",
+              sequence: 10,
+              timestamp: "2035-10-01T08:59:00Z",
+              topic: "chat/schedule_due",
+              payload: {
+                root_turn_id: "sched_report",
+                scheduled_thread_id: "t_report",
+                intent: "排查商业机会",
+              },
+            },
+            {
+              id: "r_io",
+              sequence: 20,
+              timestamp: "2035-10-01T08:59:30Z",
+              topic: "session/io_output",
+              payload: {
+                thread_id: "t_report",
+                root_turn_id: "sched_report",
+                activation_id: "act_r",
+                io_message: {
+                  format: { id: "morphz.response.annotations" },
+                  content: {
+                    value: {
+                      type: "object",
+                      value: {
+                        execution: {
+                          type: "object",
+                          value: {
+                            progress: {
+                              type: "string",
+                              value: "正在检索今日招采公告",
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const reportHistory = routineHistorySchema.parse(
+      await human({ action: "history", id: reportRoutine.id }),
+    );
+    assert.equal(reportHistory.runs?.length, 1);
+    const r0 = reportHistory.runs![0]!;
+    assert.equal(r0.outcome, "replied");
+    assert.equal(r0.replyText, "## 今日简报\n\n- [来源](https://example.com)");
+    assert.equal(r0.mindUpdates.length, 1);
+    assert.equal(r0.mindUpdates[0]!.beforeVersion, 1424);
+    assert.equal(r0.mindUpdates[0]!.afterVersion, 1425);
+    assert.deepEqual(r0.mindUpdates[0]!.targets, ["market-signal"]);
+    assert.ok(
+      r0.traceSteps.some(
+        (s) => s.kind !== "trigger" && s.text.includes("招采公告"),
+      ),
+    );
+    assert.ok(!JSON.stringify(reportHistory).includes("SECRET_INTERNAL"));
+
+    // 2. Silent completion with io_output steps + Mind updates
+    eventPagesBySession.set("sess_" + silentRoutine.id, {
+      calls: 0,
+      pages: [
+        {
+          next: null,
+          events: [
+            {
+              id: "s_due",
+              sequence: 10,
+              timestamp: "2035-10-01T10:00:00Z",
+              topic: "chat/schedule_due",
+              payload: {
+                root_turn_id: "sched_silent",
+                scheduled_thread_id: "t_silent",
+                intent: "每日新闻阅读",
+              },
+            },
+            {
+              id: "s_io",
+              sequence: 12,
+              timestamp: "2035-10-01T10:01:00Z",
+              topic: "session/io_output",
+              payload: {
+                thread_id: "t_silent",
+                root_turn_id: "sched_silent",
+                activation_id: "act_s",
+                io_message: {
+                  format: { id: "morphz.response.annotations" },
+                  content: {
+                    value: {
+                      type: "object",
+                      value: {
+                        calls: {
+                          type: "array",
+                          value: [
+                            {
+                              type: "object",
+                              value: {
+                                index: { type: "number", value: 0 },
+                                intent: {
+                                  type: "string",
+                                  value: "阅读科技与政策头条",
+                                },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            {
+              id: "s_tx",
+              sequence: 14,
+              timestamp: "2035-10-01T10:02:00Z",
+              topic: "chat/context_tx_committed",
+              payload: {
+                activation_id: "act_s",
+                before_version: 1422,
+                after_version: 1424,
+                changes: [
+                  {
+                    operation: "derive",
+                    target: "effective-dated-judgment",
+                  },
+                ],
+              },
+            },
+            {
+              id: "s_noreply",
+              sequence: 16,
+              timestamp: "2035-10-01T10:02:10Z",
+              topic: "chat/no_reply",
+              payload: {
+                thread_id: "t_silent",
+                root_turn_id: "sched_silent",
+                text: "",
+              },
+            },
+            {
+              id: "s_term",
+              sequence: 17,
+              timestamp: "2035-10-01T10:02:11Z",
+              topic: "runtime/thread_terminal",
+              payload: {
+                thread_id: "t_silent",
+                terminal_kind: "completed",
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const silentHistory = routineHistorySchema.parse(
+      await human({ action: "history", id: silentRoutine.id }),
+    );
+    assert.equal(silentHistory.runs?.length, 1);
+    const s0 = silentHistory.runs![0]!;
+    assert.equal(s0.outcome, "silent");
+    assert.equal(s0.replyText, null);
+    assert.equal(s0.mindUpdates[0]!.afterVersion, 1424);
+    assert.ok(
+      s0.traceSteps.some(
+        (step) =>
+          step.kind !== "trigger" && step.text.includes("阅读科技与政策头条"),
+      ),
+    );
+
+    // 3. Bounded page cap (max 4 pages of pure noise)
+    const noisyCfg = {
+      calls: 0,
+      pages: [0, 1, 2, 3, 4, 5].map((p) => ({
+        next: 500 - p * 100,
+        events: [
+          {
+            id: `noise_${p}`,
+            sequence: 600 - p * 100,
+            timestamp: "2035-10-01T07:00:00Z",
+            topic: "runtime/model_usage",
+            payload: {},
+          },
+        ],
+      })),
+    };
+    eventPagesBySession.set("sess_" + noisyRoutine.id, noisyCfg);
+    const noisyHistory = routineHistorySchema.parse(
+      await human({ action: "history", id: noisyRoutine.id }),
+    );
+    assert.equal(noisyCfg.calls, 4);
+    assert.equal(noisyHistory.truncated, true);
+    assert.equal(noisyHistory.next, 200);
+    assert.equal(noisyHistory.runs?.length, 0);
+
+    // 4. Feed merges replied + silent sorted newest-first and respects principal isolation
+    const feed = routineFeedSchema.parse(
+      await human({ action: "feed", limit: 8 }),
+    );
+    assert.equal(feed.entries.length, 2);
+    assert.equal(feed.entries[0]!.routineTitle, "每日新闻阅读");
+    assert.equal(feed.entries[0]!.run.outcome, "silent");
+    assert.equal(feed.entries[1]!.routineTitle, "商业机会调研");
+    assert.equal(feed.entries[1]!.run.outcome, "replied");
+
+    const aliceFeed = routineFeedSchema.parse(
+      await f.domains.work.authority.withSession(
+        { principalId: "alice", actantId: "alice-human" },
+        () => {},
+        (actor) =>
+          new RoutineService(f.domains.content.platform, runtime).call(actor, {
+            request: { action: "feed", limit: 8 },
+          }),
+      ),
+    );
+    assert.equal(aliceFeed.entries.length, 0);
+  } finally {
+    await f.close();
+  }
+});

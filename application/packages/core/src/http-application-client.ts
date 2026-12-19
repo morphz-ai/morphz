@@ -1457,7 +1457,7 @@ export class HttpApplicationClient {
         break;
       case "routines.invoke":
         path = "/api/platform/routines";
-        if(["list","get","history"].includes(String(fields(fields(params).request).action)))
+        if(["list","get","history","feed"].includes(String(fields(fields(params).request).action)))
           path+="?"+query({request:JSON.stringify(params)});
         else post(params);
         break;

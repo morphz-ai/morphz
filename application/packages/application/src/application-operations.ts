@@ -595,6 +595,7 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     const title = {
       create: "按用户要求添加日常提醒或定期工作，首次时间带时区",
       list: "查看我的日常",
+      feed: "查看最近运行动态",
       get: "查看日常安排和当前版本",
       history: "分页查看日常运行记录",
       update: "修改日常安排及首次运行时间",
@@ -604,7 +605,7 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
       cancel: "取消后续安排，保留历史",
       retry: "按原命令核对待确认操作",
     }[action];
-    add("routines."+action,title,["get","history","list"].includes(action)?"read":"execute",
+    add("routines."+action,title,["get","history","list","feed"].includes(action)?"read":"execute",
       withoutAction(schema),(params)=>({action:"routines",routines:{action,...params}}));
   }
   for (const schema of bookmarkRequestSchema.options) {

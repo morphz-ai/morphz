@@ -30,6 +30,12 @@ export const routineRequestSchema = z.discriminatedUnion("action", [
       limit: z.number().int().min(1).max(16).default(8),
     })
     .strict(),
+  z
+    .object({
+      action: z.literal("feed"),
+      limit: z.number().int().min(1).max(12).default(8),
+    })
+    .strict(),
   z.object({ action: z.literal("get"), id }).strict(),
   z
     .object({
@@ -48,7 +54,7 @@ export type RoutineSpec = z.infer<typeof routineSpecSchema>;
 export type RoutineRequest = z.infer<typeof routineRequestSchema>;
 export type RoutineWrite = Exclude<
   RoutineRequest,
-  { action: "list" | "get" | "history" }
+  { action: "list" | "get" | "history" | "feed" }
 >;
 export const routineCallSchema = z
   .object({
@@ -87,10 +93,55 @@ export const routinePageSchema = z.object({
   items: z.array(routineItemSchema),
   next: id.nullable(),
 });
+export const routineMindUpdateSchema = z.object({
+  id: z.string(),
+  sequence: z.number().int().nonnegative(),
+  createdAt: z.string(),
+  beforeVersion: z.number().int().nonnegative().nullable(),
+  afterVersion: z.number().int().nonnegative().nullable(),
+  operations: z.array(z.string()).max(16),
+  targets: z.array(z.string()).max(16),
+});
+export type RoutineMindUpdate = z.infer<typeof routineMindUpdateSchema>;
+
+export const routineRunSchema = z.object({
+  id: z.string(),
+  sequence: z.number().int().nonnegative(),
+  startedAt: z.string(),
+  endedAt: z.string().nullable(),
+  outcome: z.enum(["replied", "silent", "running", "failed"]),
+  replyText: z.string().nullable(),
+  errorText: z.string().nullable(),
+  triggerSummary: z.string().nullable(),
+  mindUpdates: z.array(routineMindUpdateSchema),
+  traceSteps: z.array(taskRunTraceStepSchema),
+});
+export type RoutineRun = z.infer<typeof routineRunSchema>;
+
 export const routineHistorySchema = z.object({
   steps: z.array(taskRunTraceStepSchema),
   next: z.number().int().nullable(),
+  runs: z.array(routineRunSchema).optional(),
+  truncated: z.boolean().optional(),
 });
+export type RoutineHistory = z.infer<typeof routineHistorySchema>;
+
+export const routineFeedEntrySchema = z.object({
+  routineId: id,
+  routineTitle: z.string(),
+  routineStatus: z.enum(routineLabelsKeys()),
+  intervalSeconds: z.number().int().nullable(),
+  nextAt: z.string().nullable(),
+  run: routineRunSchema,
+});
+export type RoutineFeedEntry = z.infer<typeof routineFeedEntrySchema>;
+
+export const routineFeedSchema = z.object({
+  entries: z.array(routineFeedEntrySchema),
+  truncated: z.boolean().optional(),
+});
+export type RoutineFeed = z.infer<typeof routineFeedSchema>;
+
 export const routineResultSchema = z.object({
   item: routineItemSchema,
   action: z.string(),
