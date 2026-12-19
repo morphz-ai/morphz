@@ -145,9 +145,8 @@ async fn main() -> Result<(), AppError> {
     if morphz::execution_target::run_windows_ssh_askpass_if_requested()? {
         return Ok(());
     }
-    #[cfg(target_os = "macos")]
-    if std::env::args().nth(1).as_deref() == Some(morphz::browser_use::native::ORIGIN) {
-        return morphz::browser_use::native::host().await;
+    if morphz::edge_cli::run_browser_native_host_if_requested().await? {
+        return Ok(());
     }
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     // Language is needed before Clap can render help or parse errors. Load the
@@ -402,6 +401,11 @@ async fn main() -> Result<(), AppError> {
     } else {
         morphz::host_tools::HostExtensions::default()
     };
+    if invocation.command_path() == ["serve"] {
+        if let Ok(namespace) = std::env::var("MORPHZ_PERSONAL_WORKSPACE_NAMESPACE") {
+            resolved.enable_personal_workspace(&namespace)?;
+        }
+    }
     let mut app_config = resolved.config;
     app_config.session_io.formats.extend(host_tools.formats);
     let explicit_sqlite_path = std::env::var("MORPHZ_STORAGE_SQLITE_PATH")

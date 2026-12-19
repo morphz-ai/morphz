@@ -64,13 +64,21 @@ pub struct EdgeCliRuntimeContext {
     pub set_overrides: Vec<String>,
 }
 
-pub async fn run_standalone_main() -> Result<(), AppError> {
+pub async fn run_browser_native_host_if_requested() -> Result<bool, AppError> {
     #[cfg(target_os = "macos")]
     if std::env::args_os()
         .nth(1)
         .is_some_and(|v| v == crate::browser_use::native::ORIGIN)
     {
-        return crate::browser_use::native::host().await;
+        crate::browser_use::native::host().await?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub async fn run_standalone_main() -> Result<(), AppError> {
+    if run_browser_native_host_if_requested().await? {
+        return Ok(());
     }
     let matches = standalone_edge_command().get_matches();
     #[cfg(target_os = "macos")]
