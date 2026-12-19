@@ -48,6 +48,10 @@ async fn runtime_builder_keeps_sqlite_when_only_postgres_url_is_present() {
 pub(super) async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     const CHILD_ENV: &str = "MORPHZ_STORAGE_BUILDER_TEST_CHILD";
     if std::env::var(CHILD_ENV).as_deref() == Ok(test_name) {
+        if scenario == "historical-fork" {
+            Box::pin(cognitive_fork::history::exercise(true, true)).await.unwrap();
+            return;
+        }
         if scenario == "detached-restart" {
             Box::pin(super::scheduler_lifecycle_tests::detached_restart(true)).await;
             return;

@@ -616,6 +616,11 @@ impl Tool for DelegateTool {
             None
         };
         let mut args: DelegateArgs = serde_json::from_str(arguments)?;
+        if args.task.trim() == crate::orchestrator::context::cognitive_version::historical::ORIGINAL
+            && fork.as_ref().is_none_or(|(_, spec, _, implicit)| *implicit || spec.execution.profile != "sealed")
+        {
+            return Err("@original requires an explicit sealed historical snapshot".into());
+        }
         let calling_model = CURRENT_CALLING_MODEL.try_with(Clone::clone).ok().flatten();
         args.model_selection.authorize_delegate(
             &self

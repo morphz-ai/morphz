@@ -8,6 +8,8 @@ pub struct CognitiveSnapshotRef {
     pub event_watermark: u64,
     pub manifest_digest: String,
     pub expires_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation: Option<EvaluationBoundary>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Owner {
@@ -105,6 +107,18 @@ pub struct SnapshotPage {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Capture,
+    Evaluations {
+        cursor: Option<String>,
+        limit: Option<usize>,
+    },
+    BeforeEvaluation {
+        call_event_id: String,
+    },
+    Result {
+        delegation_id: String,
+        cursor: Option<String>,
+        limit: Option<usize>,
+    },
     Capabilities,
     Audit {
         delegation_id: String,
@@ -145,6 +159,24 @@ pub(super) fn directory(m: &MindState, inbox: &BTreeMap<i64, String>) -> [Vec<Va
 }
 
 macro_rules! with_native {
+    ($v:expr, $kind:ident,$db:ident,$ledger:ident,$body:block) => {
+        match &$v.reader {
+            Reader::Sqlite {
+                original: $db,
+                ledger: $ledger,
+            } => {
+                use super::sqlite as $kind;
+                $body
+            }
+            Reader::Pg {
+                original: $db,
+                ledger: $ledger,
+            } => {
+                use super::pg as $kind;
+                $body
+            }
+        }
+    };
     ($v:expr, $kind:ident,$db:ident,$body:block) => {
         match &$v.reader {
             Reader::Sqlite { original: $db, .. } => {
@@ -181,6 +213,26 @@ impl Versions {
         view: Option<&ContextViewManifest>,
         call: Option<&str>,
     ) -> ResultOf<CognitiveSnapshotRef> {
+        self.freeze(o, view, call, None).await
+    }
+
+    pub(crate) async fn capture_before_evaluation(
+        &self,
+        o: &Owner,
+        event: &str,
+        call: Option<&str>,
+    ) -> ResultOf<CognitiveSnapshotRef> {
+        historical::validate_call_id(event)?;
+        self.freeze(o, None, call, Some(event)).await
+    }
+
+    async fn freeze(
+        &self,
+        o: &Owner,
+        view: Option<&ContextViewManifest>,
+        call: Option<&str>,
+        historical: Option<&str>,
+    ) -> ResultOf<CognitiveSnapshotRef> {
         let id = format!(
             "snap_{}",
             match call {
@@ -188,12 +240,14 @@ impl Versions {
                 None => storage::nonce()?,
             }
         );
-        with_native!(self, k, db, {
+        with_native!(self, k, db, ledger, {
             // Resolve the cut and build its directory in one read snapshot.
             // Never reserve the SQLite writer while replaying historical Mind.
-            let mut reader = k::begin_read(db).await?;
+            let mut reader = k::begin_read(if historical.is_some() { ledger } else { db }).await?;
             let prepared = if call.is_some() && k::fact(&mut reader, o, &id).await?.is_some() {
                 None
+            } else if let Some(event) = historical {
+                Some(k::capture_historical(&mut reader, o, &id, &self.generation, event).await?)
             } else {
                 Some(k::capture(&mut reader, o, &id, &self.generation, view).await?)
             };
@@ -204,9 +258,12 @@ impl Versions {
             // Race with another capture of this call, a release or revocation.
             // The first committed identity wins; never refresh an old handle.
             if k::fact(&mut tx, o, &id).await?.is_some() {
-                return Ok(k::snapshot(&mut tx, o, &id, &self.generation, false)
-                    .await?
-                    .info);
+                let f = k::snapshot(&mut tx, o, &id, &self.generation, false).await?;
+                if historical != f.info.evaluation.as_ref().map(|e| e.call_event_id.as_str()) {
+                    return Err("snapshot command conflict".into());
+                }
+                k::check_sources(&mut tx, &f.sources, &self.generation).await?;
+                return Ok(f.info);
             }
             let (f, dir) = prepared.ok_or("snapshot no longer available")?;
             k::active(&mut tx, o, &self.generation, &f, None).await?;
@@ -374,7 +431,11 @@ impl crate::tool::Tool for SnapshotTool {
         crate::tool::ToolExecutionClass::LogicalInline
     }
     fn definition(&self) -> crate::llm::ToolDefinition {
-        crate::llm::ToolDefinition{name:self.name().into(),description:"Freeze this view for delegate.initial_context. List IDs only; release stops new forks.".into(),parameters:json!({"type":"object","properties":{"op":{"enum":["capture","list","release","audit","capabilities"],"type":"string"},"delegation_id":{"type":"string"},"snapshot_id":{"type":"string"},"collection":{"type":"string","enum":["mind","inbox","relations","sources","summary","patch","pruned_edges","rounds"]},"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["op"],"additionalProperties":false})}
+        crate::llm::ToolDefinition {
+            name: self.name().into(),
+            description: "Capture current view or evaluations → before_evaluation(call_event_id) for delegate.initial_context. Historical: sealed, detached, task=@original, both all, no patch. result(delegation_id) reads private answer. list needs snapshot_id.".into(),
+            parameters:json!({"type":"object","properties":{"op":{"enum":["capture","evaluations","before_evaluation","result","list","release","audit","capabilities"],"type":"string"},"call_event_id":{"type":"string"},"delegation_id":{"type":"string"},"snapshot_id":{"type":"string"},"collection":{"type":"string","enum":["mind","inbox","relations","sources","summary","patch","pruned_edges","rounds"]},"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["op"],"additionalProperties":false})
+        }
     }
     async fn execute(&self, args: &str) -> ResultOf<String> {
         use crate::tool::*;
@@ -386,8 +447,35 @@ impl crate::tool::Tool for SnapshotTool {
                 .ok_or("snapshot requires principal")?,
         };
         let result = match serde_json::from_str(args)? {
+            Action::Evaluations { cursor, limit } => json!(
+                self.0
+                    .evaluations(&owner, cursor.as_deref(), limit.unwrap_or(10))
+                    .await?
+            ),
+            Action::BeforeEvaluation { call_event_id } => {
+                let key = CURRENT_FORK_CALL.try_with(Clone::clone)?;
+                json!(
+                    self.0
+                        .capture_before_evaluation(&owner, &call_event_id, Some(&key))
+                        .await?
+                )
+            }
+            Action::Result {
+                delegation_id,
+                cursor,
+                limit,
+            } => json!(
+                self.0
+                    .historical_result(
+                        &owner,
+                        &delegation_id,
+                        cursor.as_deref(),
+                        limit.unwrap_or(8)
+                    )
+                    .await?
+            ),
             Action::Capabilities => {
-                json!({"profiles":["normal","sealed"],"independent":{"available":false,"workspace":["project_revision","workspace_id"]},"audit":["summary","mind","inbox","patch","pruned_edges","sources","rounds"]})
+                json!({"profiles":["normal","sealed"],"historical":{"op":"before_evaluation","profile":"sealed","task":"@original","mode":"detached","mind":"all","inbox":"all","result":"private"},"independent":{"available":false,"workspace":["project_revision","workspace_id"]},"audit":["summary","mind","inbox","patch","pruned_edges","sources","rounds"]})
             }
             Action::Audit {
                 delegation_id,

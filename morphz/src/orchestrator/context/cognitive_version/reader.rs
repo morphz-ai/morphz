@@ -294,12 +294,31 @@ pub(super) async fn check_rewind_plan(
         SELECT id,context_id,'other-session',{} FROM events WHERE context_id=$1 AND id LIKE 'noise_%'",ncol))
         .bind(ctx).execute(&mut *tx).await?;
     if !D.sqlite() {
+        // Exercise a hot topic across many other Sessions. A rare topic
+        // otherwise masks the cost of filtering a global topic index.
+        sqlx::query("INSERT INTO events(id,timestamp,actor,type,topic,context_id,session_id,payload)
+            SELECT 'other_call_'||i,'2026-01-01T00:00:00Z','Agent-Morphz','agent_call',
+            'chat/assistant_call',$1,'other_'||(i%64),'{}'::jsonb
+            FROM generate_series(1,65536) AS n(i)")
+            .bind(ctx).execute(&mut *tx).await?;
         sqlx::query("ANALYZE session_projections")
             .execute(&mut *tx)
             .await?;
         sqlx::query("ANALYZE events").execute(&mut *tx).await?;
     }
     let frontier=format!("'watermark',COALESCE((SELECT {ncol} FROM events WHERE context_id=c.id ORDER BY {ncol} DESC LIMIT 1),0),");
+    let page_plan=sqlx::query(&format!("{explain} {}",evaluation_page_sql()))
+        .bind(session).bind(i64::MAX).bind(3i64).bind(ctx).bind(principal)
+        .fetch_all(&mut *tx).await?.into_iter()
+        .map(|r|r.get::<String,_>(if D.sqlite(){3}else{0})).collect::<Vec<_>>().join("\n");
+    assert!(
+        page_plan.contains("events_session_topic")
+            && !page_plan.contains("Seq Scan on events")
+            && !page_plan.contains("SCAN events")
+            && (D.sqlite() || page_plan.lines().any(|line| line.contains("Index Cond:")
+                && line.contains("session_id") && line.contains("topic") && line.contains("sequence <"))),
+        "{page_plan}"
+    );
     let query = bounded_capture_sql("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &frontier, "", "");
     let plan = sqlx::query(&format!("{explain} {query}"))
         .bind(session)

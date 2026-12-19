@@ -74,6 +74,33 @@ let next = runtime.session(&line.session_id);
 
 回退本身不新增表、字段、索引、触发器或后台任务。只在回退时创建独立工作线。初始 AST、种子、版本 0 快照、活跃观察与索引占用正常业务存储，不计入版本清单的 256 MiB 限额，也不随清单回收。
 
+### 按历史求值定位分叉
+
+消息受理时的版本不等于模型看到的版本。例如受理时 Mind 是 v0，排队期间变成 v1，回复后又变成 v2。回退从 v0 开始，历史分叉取 v1，当前快照取 v2。只有显式定位才读取历史，不从 v2 删除消息猜测 v1。
+
+在启用认知版本的 Work 会话中，以下是各次原生工具的参数：
+
+1. `context_snapshot`：`{"op":"evaluations","limit":10}`。按事件序号倒序分页，只给当前主体有权查看的调用标识、输入标识、激活标识、序号和时间。按 `next_cursor` 续读；目录中的调用不保证仍可恢复。
+2. `context_snapshot`：`{"op":"before_evaluation","call_event_id":"call_…"}`。返回普通快照字段及 `evaluation`，包括物理尝试 ID、原始输入和触发事件的 ID 与序号、输入摘要和投影差异。用现有 `list` 分页核对 Mind、Inbox、关系和来源。不要为不同模型重新捕获。
+3. `delegate`：复用同一快照，只改模型别名。例如以下别名必须在该 Agent 的求值授权和可用的提供商账户范围内。服务已配置路由不等于授权。未授权、无法确认物理模型、候选会换模型或执行中路由改变均不改用默认模型。
+
+```json
+{
+  "mode": "detached", "task": "@original",
+  "model": "deepseek-flash", "reasoning_effort": "provider_default",
+  "initial_context": {
+    "snapshot_id": "snap_…", "mind": {"base": "all"}, "inbox": {"base": "all"}
+  },
+  "execution": {"profile": "sealed"}
+}
+```
+
+4. `context_snapshot`：`{"op":"result","delegation_id":"delegation_sealed_…","limit":8}`。按需读取状态、请求别名、绑定的物理模型及完成后的原文；按 `next_cursor` 拼接 UTF-8 片段，`result_digest` 对应完整文本。结果只留在原有私有记录中，不自动触发主线或写入主线 Recall。主动调用工具读取结果会把这一页交给调用者；需要盲评时由宿主单独读取、隐藏模型信息。宿主接口分别是 `SessionHandle::evaluations_as_principal`、`capture_before_evaluation_as_principal` 和 `historical_fork_result_as_principal`。
+
+**证据边界。** 受原有活跃单主体、版本期限、来源权限和配额限制。先核对调用、Activation、物理请求、原输入版本及授权代次，再用该次 Context View 清单的 Mind 版本、可见事件成员和可见性上界回放，按事件顺序重建 Inbox。只接收可验证的单输入首轮；缺清单、缺历史、预览不全、外部材料、跨会话观察、重试或续接不能还原时明确报错。旧记录不回填。启用版本管理时，无注解的终结调用也在既有事件内记录同类 ID 清单，不追加正文、不增加普通路径 SQL 或数据库结构。
+
+**比较边界。** `sealed_text_v1` 是逻辑材料投影，不是历史协议报文重放。保留驻留帧、修订号、可见端点之间的关系与来源；观察使用分支局部 ID。原话作为独立的最后一条 user 消息，不允许覆写任务、补丁或验收提示。省略不可见引用、退役历史、个性化和调度信息，改用统一的密封系统提示和本地工具；具体差异见 `evaluation.differences`。后续轮次仅用分身自己的 Mind、Recall 和工具结果，不接入原线程的模型续接。
+
 ### Cognitive Fork：从同一即时快照派生多个分身
 
 与「输入前版本」不同，快照只在显式请求时生成，不要求父侧再发一条消息。使用相同的 `[storage] cognitive_versions`、可见性和主体限制。不启用时不注册快照工具，显式传入新参数报错，不降级成普通委托。当前只开放普通 Work 求值中的原生工具和 SessionHandle 快照 API；不为评测工具集、无可验证请求视图、无持久化调用身份的通道提供隐式替代。
@@ -148,6 +175,8 @@ python3 -B -m unittest discover -s scripts/tests -p test_runtime_postgres_ci.py
 [运行时回归](../../morphz/src/runtime/tests/cognitive_versions.rs)覆盖旧库升级、未启用、重复输入、共享 Mind 修改前后正文、同根会话隔离、错误回执、归档和重新激活、重启、清单空间用尽以及错配。授权、重放与写入均在原生 Runtime 和测试数据库上执行，验证连续三次回退、并发重试、独立修改、Recall、重启和撤权。
 
 [认知分叉回归](../../morphz/src/runtime/tests/cognitive_fork.rs)使用可捕获输入的模型替身，覆盖同快照四组、父侧变化、历史观察退役、补丁、撤权、重启和不确定派发；Work 工具到 attached 原线程的完整路径在 SQLite 验证。数据库用例在 SQLite 和独立 PostgreSQL schema 上运行。
+
+[历史分叉回归](../../morphz/src/runtime/tests/historical_fork.rs)把受理、求值、分叉分置于 v0、v1、v2。通过真实路由和回环 HTTP 替身检查 Chat / Responses 请求中的模型、首轮消息、关系、原话、下一轮私有 Recall、分段原文还原，以及授权撤销和禁止回退到其他模型。测试不需要线上凭据，不证明第三方实际使用了何种模型。
 
 ### 2026-12-15 独立分支复审
 

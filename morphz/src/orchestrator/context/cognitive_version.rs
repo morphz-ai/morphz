@@ -6,6 +6,8 @@ use schema::{scope, Dialect};
 use sqlx::Row;
 mod audit;
 mod fork;
+pub(crate) mod historical;
+pub use historical::EvaluationBoundary;
 mod local_recall;
 pub use audit::ForkAuditCollection;
 pub(crate) mod ordinary;
@@ -161,6 +163,7 @@ macro_rules! backend {
             include!("cognitive_version/migration.rs");
             include!("cognitive_version/claim.rs");
             include!("cognitive_version/snapshot_sql.rs");
+            include!("cognitive_version/historical_sql.rs");
             include!("cognitive_version/records.rs");
             include!("cognitive_version/writable_sql.rs");
             include!("cognitive_version/writable_index_sql.rs");

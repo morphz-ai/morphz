@@ -1,0 +1,402 @@
+//! The model call, not the reception of the message, determines membership.
+//! Persist references only. Never use today's session_projections or a
+//! provider checkpoint as a substitute for missing historical evidence.
+use super::rewind::digest;
+use super::snapshot::{with_native, Owner};
+use super::*;
+use serde_json::Value;
+
+pub(crate) const ORIGINAL: &str = "@original";
+pub(crate) const SCOPE_ERROR: &str =
+    "HISTORY_SCOPE_UNAVAILABLE: requires active single-principal shared root or rewind session";
+
+/// Parent-only receipt. Not a reusable provider transcript.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EvaluationBoundary {
+    pub call_event_id: String,
+    pub model_attempt_id: String,
+    pub input_event_id: String,
+    pub input_sequence: u64,
+    pub trigger_event_id: String,
+    pub trigger_sequence: u64,
+    pub input_digest: String,
+    pub projection: String,
+    pub differences: Vec<String>,
+}
+
+pub(super) fn validate_call_id(id: &str) -> ResultOf<()> {
+    if !id.starts_with("call_") || validated_id(id).is_err() {
+        return Err("expected an assistant call_event_id from evaluations".into());
+    }
+    Ok(())
+}
+
+pub(super) fn input_text(event: &Event) -> ResultOf<String> {
+    if !crate::event::is_input_event(event) || event.topic != "chat/user_message" {
+        return Err("HISTORY_INPUT_UNAVAILABLE: expected user input".into());
+    }
+    // A rendered resource pointer is not permission to fetch its contents.
+    let original = rewind::material(event)?;
+    let text = if let Some(message) = crate::session_io::event_message(event) {
+        use crate::session_io::{Content, Data};
+        match message.content {
+            Content::Utf8 { value } => value,
+            Content::Json {
+                value: Data::Object(mut fields),
+            } if message.format.id == "morphz.chat" => {
+                let Some(Data::String(text)) = fields.remove("text") else {
+                    return Err("HISTORY_INPUT_UNAVAILABLE: no chat text".into());
+                };
+                if fields.iter().any(|(key, v)| {
+                    !matches!(key.as_str(), "attachments" | "references")
+                        || !matches!(v,Data::Array(a) if a.is_empty())
+                }) {
+                    return Err("HISTORY_INPUT_UNAVAILABLE: structured chat fields".into());
+                }
+                text
+            }
+            _ => return Err("HISTORY_INPUT_UNAVAILABLE: non-text input".into()),
+        }
+    } else {
+        original
+    };
+    if text.trim().is_empty() || text.len() > MAX_EVENT_BYTES {
+        return Err("HISTORY_INPUT_UNAVAILABLE: empty or over budget".into());
+    }
+    Ok(text)
+}
+
+// Some references can name nonresident objects in the original graph. Do not
+// make those objects (including retired frames) retrievable through local Recall.
+pub(super) fn visible_mind(
+    m: &mut MindState,
+    live: &BTreeMap<i64, String>,
+    view: Option<&ContextViewManifest>,
+) -> ResultOf<()> {
+    m.frames.retain(|f| !m.retired.contains(&f.id));
+    let frames = m
+        .frames
+        .iter()
+        .map(|f| f.id.clone())
+        .collect::<BTreeSet<_>>();
+    if frames.len() != m.frames.len()
+        || view.is_some_and(|v| frames.iter().ne(v.resident_frame_ids.iter()))
+    {
+        return Err("HISTORY_MIND_MEMBERSHIP_MISMATCH".into());
+    }
+    let mut visible = frames;
+    visible.extend(live.values().cloned());
+    for f in &mut m.frames {
+        f.sources.retain(|s| visible.contains(s));
+    }
+    m.relations
+        .retain(|r| visible.contains(&r.subject) && visible.contains(&r.object));
+    m.protected.retain(|s| visible.contains(s));
+    m.retired.clear();
+    m.retiring.clear();
+    m.checkpoints.clear();
+    if m.frames.len() + m.relations.len() + live.len() > 4096
+        || m.frames.iter().map(|f| f.sources.len()).sum::<usize>() > 16384
+    {
+        return Err("HISTORY_MEMBERSHIP_OVER_BUDGET".into());
+    }
+    Ok(())
+}
+
+pub(super) fn visible_text(e: &Event) -> ResultOf<String> {
+    if [
+        "concurrent_assistant_reply",
+        "interrupted_assistant_reply",
+        "model_attachments",
+    ]
+    .iter()
+    .any(|k| {
+        e.payload
+            .get(*k)
+            .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty))
+    }) {
+        return Err("HISTORY_INCOMPLETE_MATERIAL: partial reply or media".into());
+    }
+    let _ = rewind::material(e)?;
+    if e.event_type == TYPE_TOOL_OUTPUT
+        && e.payload
+            .get("tool_name")
+            .and_then(Value::as_str)
+            .is_some_and(|t| matches!(t, "recall" | "exec"))
+    {
+        return Err("HISTORY_INCOMPLETE_MATERIAL: compact tool representation".into());
+    }
+    use crate::session_io::{self, projection};
+    if let Some(msg) = session_io::event_message(e) {
+        let budget = if let Some(v) = e.payload.get("session_io") {
+            let input: session_io::AcceptedInput = serde_json::from_value(v.clone())?;
+            input
+                .binding
+                .limits
+                .max_projection_bytes
+                .saturating_sub(projection::input_overhead(&input.binding))
+        } else {
+            let limits: session_io::Limits = e
+                .payload
+                .get("io_limits")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?
+                .unwrap_or_default();
+            let binding: Option<session_io::FormatBinding> = e
+                .payload
+                .get("io_format_binding")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?;
+            limits.max_projection_bytes.saturating_sub(
+                binding
+                    .as_ref()
+                    .map(projection::definition_bytes)
+                    .unwrap_or_default(),
+            )
+        };
+        if msg
+            .content
+            .expression()
+            .to_string()
+            .len()
+            .saturating_add(128)
+            > budget
+        {
+            return Err("HISTORY_INCOMPLETE_MATERIAL: typed preview".into());
+        }
+    }
+    // event_text is what the Inbox used. material() would add hidden
+    // tool arguments even when only assistant text was rendered.
+    Ok(event_text(e))
+}
+
+pub(super) fn original_for(
+    p: &snapshot::Basis,
+    s: &sealed::Start,
+) -> ResultOf<Option<(usize, String)>> {
+    let Some(b) = p.frozen.info.evaluation.as_ref() else {
+        if s.task == ORIGINAL {
+            return Err("@original requires before_evaluation".into());
+        }
+        return Ok(None);
+    };
+    let i = &s.spec.initial_context;
+    let all = |sel: &CognitiveSelection| matches!(sel,CognitiveSelection::All{exclude} if exclude.is_empty());
+    if s.task != ORIGINAL
+        || s.spec.execution.profile != "sealed"
+        || s.success_when.is_some()
+        || s.routing.get("private_result") != Some(&Value::Bool(true))
+        || !all(&i.mind)
+        || !all(&i.inbox)
+        || !i.patch.is_empty()
+    {
+        return Err(
+            "HISTORY_REQUIRES_SEALED: detached, task=@original, both all; no patch or success_when"
+                .into(),
+        );
+    }
+    let (n, event) = p
+        .events
+        .iter()
+        .enumerate()
+        .find(|(_, e)| e.id == b.input_event_id)
+        .ok_or("missing historical user input")?;
+    let text = input_text(event)?;
+    if digest(&text)? != b.input_digest {
+        return Err("historical input mismatch".into());
+    }
+    Ok(Some((n, text)))
+}
+
+impl Versions {
+    // Only the sealed runner owns settlement. A private result is already
+    // durable at this point; crash recovery uses it without another request.
+    pub(crate) async fn finish_historical(
+        &self,
+        o: &Owner,
+        delegation: &crate::memory::DelegationRecord,
+        success: bool,
+        text: &str,
+    ) -> ResultOf<()> {
+        with_native!(self, k, db, {
+            let mut tx = k::enter(db, o).await?;
+            let id = &delegation.id;
+            let status = if success { "completed" } else { "failed" };
+            let changed=sqlx::query("UPDATE delegations SET status=$1,updated_at=$2
+                WHERE id=$3 AND parent_context_id=$4 AND parent_session_id=$5 AND initiating_principal_id=$6
+                AND status='running' AND context_scope='cognitive_sealed' AND task='@original'")
+                .bind(status).bind(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos,true))
+                .bind(id).bind(&o.context).bind(&o.session).bind(&o.principal).execute(&mut *tx).await?;
+            if changed.rows_affected() == 0 {
+                return Ok(());
+            }
+            if success {
+                if let Err(e) = k::verify_fork_answer(&mut tx, delegation, text).await {
+                    if !e.is::<sealed::DeliveryRevoked>() {
+                        return Err(e);
+                    }
+                    sqlx::query("UPDATE delegations SET status='failed' WHERE id=$1")
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            } else if let Some(meta) = k::private(&mut tx, o, &audit::metadata(id)).await? {
+                let failure = serde_json::from_str::<Value>(text)?;
+                let until = meta["expires_at"].as_i64().ok_or("missing audit expiry")?;
+                // quota() rejects before any write. Even a full private store
+                // must let the CAS settle a failed branch, never re-dispatch.
+                match k::write_private(&mut tx, o, &format!("fork_{id}_result_1"), &failure, until)
+                    .await
+                {
+                    Ok(()) => self.expiry.notify(until),
+                    Err(e) if e.to_string() == "FORK_QUOTA_EXCEEDED" => (),
+                    Err(e) => return Err(e),
+                }
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+}
+
+pub(super) fn verify_route(
+    engine: &ContextEngine,
+    client: &dyn crate::llm::Client,
+    s: &sealed::Start,
+    b: &ModelAttemptBinding,
+) -> ResultOf<()> {
+    let alias = s.model.as_deref().ok_or("HISTORY_MODEL_UNAVAILABLE")?;
+    if !client.model_is_agent_allowed(alias)
+        || !engine
+            .agent_allowed_evaluation_models()
+            .iter()
+            .any(|m| m == alias)
+    {
+        return Err("HISTORY_MODEL_NOT_AUTHORIZED".into());
+    }
+    let candidates = client.tool_projection_models(alias);
+    if b.requested_alias != alias
+        || b.physical_model.trim().is_empty()
+        || b.physical_model == "unknown"
+        || (candidates.is_empty() && b.physical_model != alias)
+        || candidates.iter().any(|m| m.model != b.physical_model)
+    {
+        return Err("HISTORY_MODEL_MISMATCH: require an unambiguous single-model route".into());
+    }
+    Ok(())
+}
+
+impl Versions {
+    pub(crate) async fn historical_result(
+        &self,
+        o: &Owner,
+        id: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> ResultOf<SnapshotPage> {
+        validated_id(id)?;
+        if !id.starts_with("delegation_sealed_") || !(1..=50).contains(&limit) {
+            return Err("invalid historical result request".into());
+        }
+        with_native!(self, k, db, {
+            let mut tx = k::begin_read(db).await?;
+            let meta = k::private(&mut tx, o, &audit::metadata(id))
+                .await?
+                .ok_or("private result unavailable")?;
+            let f = k::snapshot(
+                &mut tx,
+                o,
+                meta["snapshot_id"].as_str().ok_or("missing result owner")?,
+                &self.generation,
+                true,
+            )
+            .await?;
+            if f.info.evaluation.is_none()
+                || meta["delegation_id"] != id
+                || meta["version"] != f.info.manifest_digest
+            {
+                return Err("not a historical fork".into());
+            }
+            let status = k::fork_status(&mut tx, o, id).await?.0;
+            let mut item = json!({"status":status,"delegation_id":id,"model":meta["model"],"requested_model":meta["requested_model"]});
+            let mut next_cursor = None;
+            if status == "failed" {
+                item["reason"] = json!("private_execution_failed");
+                if let Some(failure) =
+                    k::private(&mut tx, o, &format!("fork_{id}_result_1")).await?
+                {
+                    item["reason"] = failure["reason"].clone();
+                }
+            }
+            if status == "completed" {
+                let done = k::private(&mut tx, o, &format!("fork_{id}_result_0"))
+                    .await?
+                    .ok_or("private answer expired")?;
+                if done["delegation_id"] != id
+                    || done["projection_digest"] != meta["projection_digest"]
+                    || done["model"] != meta["model"]
+                    || done["version_digest"] != meta["version"]
+                {
+                    return Err("historical result mismatch".into());
+                }
+                let raw = done["result"].as_str().ok_or("missing private text")?;
+                let hash = digest(&raw)?;
+                let tag = |n: usize| digest(&(id, o, &hash, n));
+                let start = if let Some(s) = cursor {
+                    let (n, sig) = s.split_once(':').ok_or("invalid result cursor")?;
+                    let n = n.parse::<usize>()?;
+                    if n >= raw.len() || !raw.is_char_boundary(n) || sig != tag(n)? {
+                        return Err("wrong result cursor".into());
+                    }
+                    n
+                } else {
+                    0
+                };
+                let mut end = raw.len().min(start + limit.min(16) * 1024);
+                while !raw.is_char_boundary(end) {
+                    end -= 1;
+                }
+                item["result"] = json!(&raw[start..end]);
+                item["result_digest"] = json!(hash);
+                if end < raw.len() {
+                    next_cursor = Some(format!("{end}:{}", tag(end)?));
+                }
+            } else if cursor.is_some() {
+                return Err("no completed result".into());
+            }
+            tx.commit().await?;
+            let mut fresh = db.acquire().await?;
+            k::authorize(&mut fresh, o, &f, &self.generation).await?;
+            k::check_sources(&mut fresh, &f.sources, &self.generation).await?;
+            Ok(SnapshotPage {
+                items: vec![item],
+                next_cursor,
+            })
+        })
+    }
+}
+
+impl Versions {
+    pub(crate) async fn evaluations(
+        &self,
+        o: &Owner,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> ResultOf<SnapshotPage> {
+        if !(1..=50).contains(&limit) {
+            return Err("evaluation limit must be 1..50".into());
+        }
+        with_native!(self, k, db, {
+            let mut tx = k::begin_read(db).await?;
+            let (page, lease) = k::evaluations(&mut tx, o, &self.generation, cursor, limit).await?;
+            tx.commit().await?;
+            let mut fresh = db.acquire().await?;
+            if k::authenticated(&mut fresh, o, &self.generation).await? != lease {
+                return Err(SCOPE_ERROR.into());
+            }
+            Ok(page)
+        })
+    }
+}

@@ -1,7 +1,11 @@
 // Included once per dialect. All writes target only the native database, never
 // the SQLite ledger connection (which attaches the source read-only).
 use super::snapshot::{Frozen, Owner};
-async fn authenticated(c: &mut Conn, owner: &Owner, generation: &str) -> ResultOf<String> {
+pub(super) async fn authenticated(
+    c: &mut Conn,
+    owner: &Owner,
+    generation: &str,
+) -> ResultOf<String> {
     let q=format!("SELECT b.bound_at||':'||COALESCE(s.mz_version_epoch,'initial')||':'||COALESCE(c.mz_version_source,'initial')||':'||$4 {} AND s.id=$1 AND b.principal_id=$2 AND c.id=$3",scope(D));
     Ok(sqlx::query_scalar(&q)
         .bind(&owner.session)
@@ -186,6 +190,7 @@ pub(super) async fn capture(
         event_watermark: watermark,
         manifest_digest: rewind::digest(&body)?,
         expires_at: Utc::now() + chrono::Duration::hours(24),
+        evaluation: None,
     };
     let mut b = Budget {
         generation: Some(generation.to_owned()),
@@ -225,12 +230,22 @@ pub(super) async fn resolve(
     let f = snapshot(&mut tx, owner, id, generation, attached).await?;
     let point: Point = serde_json::from_str(&f.body)?;
     let cut = &point.cut;
+    let historical = f.info.evaluation.as_ref();
+    if let Some(boundary) = historical {
+        if cut.client != rewind::digest(boundary)?
+            || cut.through != i64::try_from(f.info.event_watermark)?
+            || point.live.get(&i64::try_from(boundary.input_sequence)?)
+                != Some(&boundary.input_event_id)
+        {
+            return Err("invalid historical input anchor".into());
+        }
+    }
     if cut.session != owner.session
         || cut.context != owner.context
         || cut.principal != owner.principal
         || cut.binding != f.binding
         || cut.input != id
-        || cut.format != 4
+        || cut.format != if historical.is_some() { 5 } else { 4 }
         || cut.revision != f.info.mind_version
         || point.live.len() > MAX_LIVE
         || cut.members != point.live.len() as i64
@@ -247,7 +262,10 @@ pub(super) async fn resolve(
         b = budget;
         m
     } else {
-        let (state, _) = mind(&mut tx, cut, &mut b).await?;
+        let (mut state, _) = mind(&mut tx, cut, &mut b).await?;
+        if historical.is_some() {
+            historical::visible_mind(&mut state, &point.live, None)?;
+        }
         if b.sources != f.sources {
             return Err("historical source authorization changed".into());
         }
@@ -271,6 +289,13 @@ pub(super) async fn resolve(
                 || state.retired.contains(id)
             {
                 return Err("invalid frozen observation".into());
+            }
+            if let Some(boundary) = historical {
+                if e.id == boundary.input_event_id
+                    && rewind::digest(&historical::input_text(&e)?)? != boundary.input_digest
+                {
+                    return Err("historical input changed".into());
+                }
             }
             events.push(e);
         }
@@ -388,6 +413,19 @@ pub(crate) async fn verify_fork_delivery(
     d: &crate::memory::DelegationRecord,
     event: &Event,
 ) -> ResultOf<()> {
+    let text = event
+        .payload
+        .get("text")
+        .and_then(|v| v.as_str())
+        .ok_or(sealed::DeliveryRevoked)?;
+    verify_fork_answer(c, d, text).await
+}
+
+pub(super) async fn verify_fork_answer(
+    c: &mut Conn,
+    d: &crate::memory::DelegationRecord,
+    text: &str,
+) -> ResultOf<()> {
     let o = Owner {
         session: d.parent_session_id.clone(),
         context: d.parent_context_id.clone(),
@@ -442,11 +480,6 @@ pub(crate) async fn verify_fork_delivery(
         .map_err(|_| sealed::DeliveryRevoked)?;
     let done = fact(c, &o, &format!("fork_{}_result_0", d.id))
         .await?
-        .ok_or(sealed::DeliveryRevoked)?;
-    let text = event
-        .payload
-        .get("text")
-        .and_then(|v| v.as_str())
         .ok_or(sealed::DeliveryRevoked)?;
     if done != serde_json::from_str::<serde_json::Value>(text)?
         || done["delegation_id"] != d.id

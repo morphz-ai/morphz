@@ -567,12 +567,16 @@ impl Orchestrator {
             ),
         ];
         payload.push(("direct_reply".into(), json!(direct_reply)));
+        // Terminal text without annotations used to omit the request boundary.
+        // Reuse the same ID-only manifest as tool calls, never the prompt body.
+        if self.context_engine.versions.is_some()
+            || annotation_bundle.is_some()
+            || matches!(decision, TerminalDecision::UserInput(_))
+        {
+            payload.push(("context_view_manifest".into(), json!(context_view_manifest)));
+        }
         if let Some(bundle) = annotation_bundle {
             append_response_annotation_bundle(&mut payload, bundle, true);
-            payload.push((
-                "context_view_manifest".to_string(),
-                json!(context_view_manifest),
-            ));
             if let Some(continuation) = provider_continuation {
                 payload.push(("provider_continuation".to_string(), json!(continuation)));
             }
@@ -586,7 +590,6 @@ impl Orchestrator {
         }
         if matches!(decision, TerminalDecision::UserInput(_)) {
             if annotation_bundle.is_none() {
-                payload.push(("context_view_manifest".into(), json!(context_view_manifest)));
                 if let Some(continuation) = provider_continuation {
                     payload.push(("provider_continuation".into(), json!(continuation)));
                 }

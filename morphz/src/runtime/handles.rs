@@ -21,6 +21,43 @@ impl SessionHandle {
             .capture_snapshot(&owner, None, None)
             .await
     }
+    /// Newest first, identifiers only. A directory entry is not proof of replayability.
+    pub async fn evaluations_as_principal(
+        &self,
+        principal: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<SnapshotPage, RuntimeError> {
+        self.snapshot_versions()?
+            .evaluations(&self.snapshot_owner(principal).await?, cursor, limit)
+            .await
+    }
+    /// Freeze this exact historical physical call, never a nearby input or the live view.
+    pub async fn capture_before_evaluation_as_principal(
+        &self,
+        principal: &str,
+        call_event_id: &str,
+    ) -> Result<CognitiveSnapshotRef, RuntimeError> {
+        self.snapshot_versions()?
+            .capture_before_evaluation(&self.snapshot_owner(principal).await?, call_event_id, None)
+            .await
+    }
+    pub async fn historical_fork_result_as_principal(
+        &self,
+        principal: &str,
+        delegation_id: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<SnapshotPage, RuntimeError> {
+        self.snapshot_versions()?
+            .historical_result(
+                &self.snapshot_owner(principal).await?,
+                delegation_id,
+                cursor,
+                limit,
+            )
+            .await
+    }
     fn snapshot_versions(&self) -> Result<&Versions, RuntimeError> {
         self.runtime
             .inner

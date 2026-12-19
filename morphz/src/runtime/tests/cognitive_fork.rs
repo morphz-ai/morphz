@@ -134,7 +134,16 @@ impl Client for Probe {
 }
 
 async fn send(rt: &MorphzRuntime, call: &str, args: Value) -> Result<String, RuntimeError> {
-    let tool = rt.inner.registry.get("delegate").unwrap();
+    send_tool(rt, call, "delegate", args).await
+}
+
+async fn send_tool(
+    rt: &MorphzRuntime,
+    call: &str,
+    name: &str,
+    args: Value,
+) -> Result<String, RuntimeError> {
+    let tool = rt.inner.registry.get(name).unwrap();
     let body = args.to_string();
     CURRENT_CONTEXT_ID
         .scope(
@@ -881,6 +890,8 @@ async fn postgres_cognitive_fork() {
 
 #[path = "cognitive_fork_wire.rs"]
 mod boundary;
+#[path = "historical_fork.rs"]
+pub(super) mod history;
 #[tokio::test]
 async fn sqlite_cognitive_fork_wire() -> Result<(), RuntimeError> {
     for responses in [false, true] {

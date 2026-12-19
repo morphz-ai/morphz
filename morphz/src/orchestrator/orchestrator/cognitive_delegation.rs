@@ -97,6 +97,12 @@ impl Orchestrator {
             return Err("invalid fork task".into());
         }
         let mut routing = serde_json::Map::new();
+        if task.trim() == crate::orchestrator::context::cognitive_version::historical::ORIGINAL {
+            if request.payload["mode"] != "detached" {
+                return Err("HISTORY_REQUIRES_DETACHED: read via context_snapshot.result".into());
+            }
+            routing.insert("private_result".into(), json!(true));
+        }
         if let Some(root) = request.payload.get("root_turn_id") {
             routing.insert("cost_parent_root".into(), root.clone());
         }
@@ -275,6 +281,8 @@ impl Orchestrator {
                     "fork round limit reached" => "round_limit",
                     "fork deadline elapsed" | "deadline has elapsed" => "timeout",
                     "INPUT_TOO_LARGE" => "input_too_large",
+                    "HISTORY_MODEL_NOT_AUTHORIZED" => "model_not_authorized",
+                    "fork route changed" => "model_route_changed",
                     _ => "sealed_execution_failed",
                 };
                 (
@@ -283,6 +291,11 @@ impl Orchestrator {
                 )
             }
         };
+        if d.task == crate::orchestrator::context::cognitive_version::historical::ORIGINAL {
+            // Never turn either the answer or an error into a parent signal,
+            // a Recall document, a Session reply or a new Activation.
+            return v.finish_historical(&o, &d, status == "success", &text).await;
+        }
         let event = Event::new(
             format!("fork_return_{}", d.id),
             format!("Sub-Agent-{}", d.child_session_id),

@@ -23,10 +23,17 @@ impl std::error::Error for DeliveryRevoked {}
 
 impl Projection {
     pub(super) fn presentation(&self) -> ResultOf<String> {
+        self.presentation_with_input(None)
+    }
+    fn presentation_with_input(&self, input: Option<usize>) -> ResultOf<String> {
         let active = |id: &String| !self.mind.retired.contains(id);
         let frames=self.mind.frames.iter().filter(|f|active(&f.id)).map(|f|{
             let sources=f.sources.iter().filter(|id|active(id)).collect::<Vec<_>>();
-            json!({"id":f.id,"body":f.body,"sources":sources,"constructed":self.constructed.contains(&f.id)})
+            let mut frame = json!({"id":f.id,"body":f.body,"sources":sources,"constructed":self.constructed.contains(&f.id)});
+            if input.is_some() {
+                frame["revision"] = json!(f.revision);
+            }
+            frame
         }).collect::<Vec<_>>();
         let edges=self.mind.relations.iter().filter(|e|active(&e.subject)&&active(&e.object)).map(|e|json!({"from":e.subject,"type":e.relation,"to":e.object,
             "constructed":self.constructed_edges.contains(&relation_logical_id(&e.subject,&e.relation,&e.object))})).collect::<Vec<_>>();
@@ -38,7 +45,13 @@ impl Projection {
             .enumerate()
             .filter_map(|(n, (constructed, text))| {
                 let id = local_observation(n);
-                active(&id).then(|| json!({"id":id,"constructed":constructed,"text":text}))
+                active(&id).then(|| {
+                    if input == Some(n) {
+                        json!({"id":id,"current_user_input":true})
+                    } else {
+                        json!({"id":id,"constructed":constructed,"text":text})
+                    }
+                })
             })
             .collect::<Vec<_>>();
         Ok(serde_json::to_string(
@@ -79,7 +92,11 @@ impl snapshot::Basis {
             .collect::<HashMap<_, _>>();
         for o in &mut compiled.inbox {
             let e = events.get(&o.id).ok_or("missing selected observation")?;
-            o.text = material(e)?;
+            o.text = if p.frozen.info.evaluation.is_some() {
+                historical::visible_text(e)?
+            } else {
+                material(e)?
+            };
             o.timestamp = Some(e.timestamp);
         }
 
@@ -269,6 +286,7 @@ impl Projection {
 
 struct Local {
     projection: Projection,
+    original: Option<(usize, String)>,
     index: Option<local_recall::Index>,
     scope: String,
     feedback: Vec<Value>,
@@ -316,6 +334,17 @@ impl Local {
     }
 
     fn messages(&self, s: &Start, round: u32) -> ResultOf<Vec<Message>> {
+        if let Some((index, text)) = &self.original {
+            let state = self.projection.presentation_with_input(Some(*index))?;
+            let feedback = json!({"round":round,"max_rounds":s.spec.execution.max_rounds,
+                "mind_version":self.projection.mind.version,"last_results":self.feedback});
+            return Ok(vec![
+                message("system", SYSTEM.into()),
+                message("user", state),
+                message("user", feedback.to_string()),
+                message("user", text.clone()),
+            ]);
+        }
         let state = self.projection.presentation()?;
         let control = serde_json::to_string(
             &json!({"task":s.task,"round":round,"max_rounds":s.spec.execution.max_rounds,
@@ -459,7 +488,7 @@ impl Start {
             patch: i.patch.clone(),
         }
     }
-    fn id(&self, kind: &str, n: u32) -> String {
+    pub(super) fn id(&self, kind: &str, n: u32) -> String {
         format!("fork_{}_{kind}_{n}", self.command)
     }
 }
@@ -515,6 +544,9 @@ impl Versions {
         let b = self.prepare(s, false).await?;
         let mut first = b.local.messages(s, 1)?;
         let binding = bind(client, s, 1).await?;
+        if b.point.info.evaluation.is_some() {
+            historical::verify_route(engine, client, s, &binding)?;
+        }
         if s.spec.execution.profile == "normal" {
             let (system, definitions) = native.ok_or("missing normal work budget")?;
             first[0].content = system.to_owned();
@@ -527,7 +559,7 @@ impl Versions {
         let log = s.owner.record(
             s.id("start", 0),
             json!({"start":s,"version":b.point.info.manifest_digest,
-            "projection":b.projection,"task_digest":digest(&s.task)?,"route":fingerprint(&binding)?}),
+            "projection":b.projection,"task_digest":b.point.info.evaluation.as_ref().map(|v|v.input_digest.clone()).unwrap_or(digest(&s.task)?),"route":fingerprint(&binding)?}),
         )?;
         let work = if s.spec.execution.profile == "normal" {
             let start = s.clone();
@@ -549,9 +581,10 @@ impl Versions {
             .map(audit::redact)
             .collect::<ResultOf<Vec<_>>>()?;
         let meta = json!({"delegation_id":s.command,"snapshot_id":i.snapshot_id,"version":b.point.info.manifest_digest,
+            "evaluation":b.point.info.evaluation,
             "mind":b.mind,"inbox":b.inbox,"frames":b.mind.matches('1').count(),"observations":observations,
             "patch_count":patch.len(),"pruned_count":pruned.len(),
-            "projection_digest":b.projection,"task_digest":digest(&s.task)?,"execution":s.spec.execution.profile,
+            "projection_digest":b.projection,"task_digest":log.payload["data"]["task_digest"],"execution":s.spec.execution.profile,
             "model":binding.physical_model,"requested_model":s.model,"reasoning_effort":s.effort,
             "max_rounds":if work.is_some(){0}else{s.spec.execution.max_rounds},
             "expires_at":s.deadline+super::PRIVATE_LIFE});
@@ -642,6 +675,7 @@ impl Versions {
         let start = s.clone();
         tokio::task::spawn_blocking(move || {
             let s = &start;
+            let original = historical::original_for(&p, s)?;
             let mind = audit::bitmap(
                 &s.spec.initial_context.mind,
                 p.mind.frames.iter().map(|f| f.id.as_str()),
@@ -670,6 +704,7 @@ impl Versions {
                 projection: hash,
                 local: Local {
                     projection,
+                    original,
                     index: None,
                     scope: s.command.clone(),
                     count: 0,
@@ -862,12 +897,18 @@ impl Versions {
             }
             self.check(&b.point, Some(&s.command)).await?;
             let messages = b.local.messages(s, n)?;
-            let count = measure(client, s, engine, &messages, &tools(), 256).await?;
             let binding = bind(client, s, n).await?;
             if log["route"] != fingerprint(&binding)? {
                 return Err("fork route changed".into());
             }
+            if b.point.info.evaluation.is_some() {
+                historical::verify_route(engine, client, s, &binding)?;
+            }
+            let count = measure(client, s, engine, &messages, &tools(), 256).await?;
             let _permit = acquire(client.provider_resource_key_for_binding(&binding)).await?;
+            if b.point.info.evaluation.is_some() {
+                historical::verify_route(engine, client, s, &binding)?;
+            }
             self.put(
                 s,
                 &b.point,
