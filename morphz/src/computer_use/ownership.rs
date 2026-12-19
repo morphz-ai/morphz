@@ -5,6 +5,7 @@ use std::fs::File;
 
 pub(super) struct Claim {
     _file: File,
+    #[cfg(unix)]
     path: std::path::PathBuf,
 }
 impl Drop for Claim {
@@ -66,7 +67,7 @@ fn claim(dir: &std::path::Path, name: &str) -> Result<Claim> {
                 err.to_string()
             }
         })?;
-    Ok(Claim { _file: file, path })
+    Ok(Claim { _file: file })
 }
 
 #[cfg(all(unix, not(test)))]

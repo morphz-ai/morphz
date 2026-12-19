@@ -18,7 +18,9 @@ mod native;
 mod ownership;
 pub(crate) mod relay;
 mod stream;
-mod win_protocol;
+mod protocol;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
 pub(crate) use control::{Computer, Control};
@@ -428,7 +430,7 @@ impl Tool for ComputerTool {
         ToolDefinition {
             name:TOOL.into(),
             description:concat!(
-                "Desktop (macOS/Windows): status permissions, displays bounds, windows(after?) visible, launch(app_id/bundle_id) without focus. ",
+                "Desktop (macOS/Windows/Linux): status permissions, displays bounds, windows(after?) visible, launch(app_id/bundle_id) without focus. ",
                 "observe(window,cursor?) for image/controls. Each input needs window+fresh frame. Verify by observing. Never retry uncertain input, bypass denial or act during takeover. ",
                 "Actions target the window in the background by default without stealing focus. Prefer element press, show_menu, set_scroll(position), set_value(whole field); coordinate click/drag/scroll/type/key/shortcut also run in the background via PID-targeted delivery. ",
                 "UTF-16: read_text(element,offset=0,limit=2048) minimally, next on same frame. replace_text(element,offset,old_text,text) exact nonempty match. Verify changes. type max 256. ",

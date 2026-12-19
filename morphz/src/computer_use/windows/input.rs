@@ -1,9 +1,9 @@
 //! Physical input dispatch for Windows: prefers background UIA Invoke/Scroll
 //! when the target window is not focused, enforces UIPI & occlusion guards,
 //! and dispatches mouse/Unicode/VK events via SendInput with self-tick tracking.
-use super::super::win_protocol::{
+use super::super::protocol::{
     screen_to_sendinput_abs, window_point_to_screen, windows_semantic_shortcut, windows_vk_for_key,
-    windows_vk_for_modifier, WinControlLedger, VK_RETURN,
+    windows_vk_for_modifier, ControlLedger, VK_RETURN,
 };
 use super::uia::UiaSession;
 use super::win32;
@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
-fn send_inputs(ledger: &mut WinControlLedger, inputs: &[INPUT]) -> bool {
+fn send_inputs(ledger: &mut ControlLedger, inputs: &[INPUT]) -> bool {
     if inputs.is_empty() {
         return true;
     }
@@ -122,7 +122,7 @@ fn bounds_from_value(value: &Value) -> Option<[i32; 4]> {
 
 pub(super) fn dispatch_physical_input(
     uia: &UiaSession,
-    ledger: &mut WinControlLedger,
+    ledger: &mut ControlLedger,
     request: &Value,
     win: &Value,
     hwnd: HWND,

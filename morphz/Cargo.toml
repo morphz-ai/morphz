@@ -120,6 +120,11 @@ quote = "1"
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31.3", features = ["signal", "process", "poll", "fs", "dir"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Already locked via keyring's secret-service store; zero new crates added.
+libc = "0.2"
+zbus = "5"
+
 [target.'cfg(windows)'.dependencies]
 # Pinned to one audited upstream revision. Only the Windows target resolves
 # this dependency; macOS/Linux builds do not carry the Windows subsystem.

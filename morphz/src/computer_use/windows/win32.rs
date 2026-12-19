@@ -1,6 +1,6 @@
 //! Win32 desktop, window enumeration, DPI awareness, UIPI integrity checks,
 //! process launch, display layout, and plain-text clipboard helpers.
-use super::super::win_protocol::{
+use super::super::protocol::{
     format_window_key, is_blocked_windows_shell_app, parse_window_key, utf16_clipboard_page,
 };
 use super::super::Result;

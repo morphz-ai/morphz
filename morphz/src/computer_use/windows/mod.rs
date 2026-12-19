@@ -1,5 +1,5 @@
 //! Windows native computer_use backend hosted on a dedicated MTA COM thread.
-use super::win_protocol::WinControlLedger;
+use super::protocol::ControlLedger;
 use super::{Result, Value};
 use serde_json::json;
 use std::sync::mpsc::{self, Sender};
@@ -35,7 +35,7 @@ fn backend() -> Result<&'static BackendHandle> {
                     let _ = ready_tx.send(Err("ui_automation_unavailable".into()));
                     return;
                 };
-                let mut ledger = WinControlLedger::new();
+                let mut ledger = ControlLedger::new();
                 let mut frames = capture::FrameCache::default();
                 let mut overlay = overlay::OverlayController::new();
                 let _ = ready_tx.send(Ok(()));
@@ -100,7 +100,7 @@ fn bounds_from_value(value: &Value) -> Option<[i32; 4]> {
 
 fn handle_request(
     uia: &uia::UiaSession,
-    ledger: &mut WinControlLedger,
+    ledger: &mut ControlLedger,
     frames: &mut capture::FrameCache,
     overlay: &mut overlay::OverlayController,
     request: &Value,

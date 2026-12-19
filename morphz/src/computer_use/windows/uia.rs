@@ -2,7 +2,7 @@
 //! Bounded UI Automation (UIA) MTA session for Windows: control tree paging,
 //! background semantic actions (Invoke/Toggle/Select/Expand/Value/Text/Scroll),
 //! menu bar & popup menu enumeration/selection, and password protection checks.
-use super::super::win_protocol::{utf16_page, utf16_replace};
+use super::super::protocol::{utf16_page, utf16_replace};
 use super::win32;
 use serde_json::{json, Value};
 use windows::core::BSTR;

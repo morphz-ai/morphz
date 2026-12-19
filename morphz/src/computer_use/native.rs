@@ -40,10 +40,21 @@ pub(crate) fn capabilities() -> BackendCapabilities {
             rtc_stream: true,
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
     {
         BackendCapabilities {
             platform: "linux",
+            installed: installed(),
+            background_input: true,
+            background_physical_input: false,
+            menu_bar: true,
+            rtc_stream: true,
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        BackendCapabilities {
+            platform: "unknown",
             installed: false,
             background_input: false,
             background_physical_input: false,
@@ -62,7 +73,11 @@ pub(crate) fn installed() -> bool {
     {
         super::windows::installed()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        super::linux::installed()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         false
     }
@@ -81,7 +96,11 @@ pub(super) fn perform(request: Value) -> Result<Value> {
 pub(super) fn perform(request: Value) -> Result<Value> {
     super::windows::perform(request)
 }
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub(super) fn perform(request: Value) -> Result<Value> {
+    super::linux::perform(request)
+}
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub(super) fn perform(_: Value) -> Result<Value> {
     Err("computer_use native backend is not yet available on this platform".into())
 }
