@@ -2751,7 +2751,7 @@ pub(in crate::orchestrator::context) fn render_protocol_with_options(
                     list(
                         "maintain",
                         vec![
-                            pair("rule", atom("exclusive context_tx; cools down to reply/no_reply/act")),
+                            pair("rule", atom("standalone context_tx; on_success if offered and finished, otherwise continue to reply/no_reply/act")),
                         ],
                     ),
                     list(
@@ -2898,7 +2898,7 @@ pub(crate) fn render_chat_protocol(include_language_card: bool) -> SExpr {
                     "maintain",
                     vec![pair(
                         "rule",
-                        atom("context_tx/recall for Mind updates and warning/critical compaction; cools down to reply/no_reply/morph"),
+                        atom("context_tx/recall for Mind or pressure; standalone context_tx can finish via advertised on_success, otherwise continue to reply/no_reply/morph"),
                     )],
                 ),
                 list(

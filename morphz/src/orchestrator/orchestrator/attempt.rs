@@ -2,6 +2,8 @@ use super::{outcomes_and_delivery::ModelAttemptRequestShape, *};
 
 #[path = "thread_images.rs"]
 mod thread_images;
+#[path = "tx_completion.rs"]
+mod tx_completion;
 
 /// The canonical request already exists before Delta admission. Keep that
 /// exact projection (including native tool receipts) for this attempt only.
@@ -974,6 +976,7 @@ impl Orchestrator {
         // including historical native output. Only an actually new return
         // boundary adopts native v3. IDs/eligible observations remain Runtime-owned
         // and are refreshed for the current Evaluation, not copied from prose.
+        let mut tx_return = None;
         if let Some(source) = persisted_assistant_call.as_ref().filter(|source| {
             source
                 .payload
@@ -999,6 +1002,11 @@ impl Orchestrator {
                 {
                     return Err(
                         "Frozen Session IO source differs from its Execution scope or mode".into(),
+                    );
+                }
+                if let Some(receipt) = trigger_event.as_ref() {
+                    tx_return = tx_completion::pending_return(
+                        activation, &thread, source, receipt, &bundle,
                     );
                 }
                 if let Some(frozen) = bundle.return_binding {
@@ -1426,9 +1434,7 @@ impl Orchestrator {
         if thread.executor_kind != "plan_infer" {
             stable_work_tools.push(no_reply_tool_definition());
         }
-        let native_return_mode = self
-            .activation_route(&attempt_id)
-            .is_some_and(|route| route.return_binding.is_native());
+        let native_return_mode = return_binding.is_native();
         if native_return_mode {
             // Pure infer's actual requires scope excludes every action,
             // including independent publication. No text heuristic is used.
@@ -1452,7 +1458,20 @@ impl Orchestrator {
         if native_return_mode {
             stable_work_tools = crate::session_io::native::model_tools(&stable_work_tools)?;
         }
-        let stable_chat_tools = build_chat_tools(&self.tool_definitions, native_return_mode)?;
+        let mut stable_chat_tools = build_chat_tools(&self.tool_definitions, native_return_mode)?;
+        // Only this scheduler-owned return lane can settle a transaction
+        // receipt. Typed infer, objectives and delivery have their own finish
+        // protocols. Keep the schema stable across pressure and cooldown.
+        let can_return_on_commit = native_return_mode && thread.executor_kind == "self"
+            && thread.kind != ThreadKind::Delivery
+            && !objective_control_available && !recovering_completion_intent
+            && !initial_objective_closure_review
+            && harness_activation.is_none()
+            && return_binding.format.id == "morphz.chat";
+        if can_return_on_commit {
+            crate::session_io::native::offer_tx_completion(&mut stable_work_tools)?;
+            crate::session_io::native::offer_tx_completion(&mut stable_chat_tools)?;
+        }
         // A completed cleanup within an otherwise conversational root can
         // invalidate the Work seed before the next user message. Settle at
         // that receipt, never after already paying to seed Work again.
@@ -1689,7 +1708,32 @@ impl Orchestrator {
         }
         let context_tx_cooldown = effective_phase != "final-reply"
             && context.pressure.level != "critical"
-            && context_tx_receipt == ContextTxReceipt::Committed;
+            && context_tx_receipt == ContextTxReceipt::Committed
+            && persisted_assistant_call.as_ref().is_none_or(|call|
+                call.payload.get("tool_calls").and_then(serde_json::Value::as_array)
+                    .is_none_or(|calls| calls.len() == 1));
+        if can_return_on_commit && context.pressure.level != "critical" && !safety_refusal_recovery_active {
+            if let Some(pending) = tx_return {
+                if Box::pin(self.finish_committed_tx(
+                    activation, &thread, &context, session_store.as_ref(), &pending,
+                )).await? {
+                    if let Some(monitor) = self.economics.get() {
+                        monitor.finish(&thread.id, &activation.root_turn_id, activation.generation);
+                    }
+                    if let Some(change) = self.record_posture_turn_outcome(
+                        &heat_key, accepted_sequence, active_posture,
+                        thread.kind == ThreadKind::DialogueTurn, false, false,
+                        delta_requested.then_some((context_id.as_str(), context.state.version)),
+                    ) {
+                        self.record_chat_settlement(session_id, &pending.model_attempt_id, change).await;
+                    }
+                    if let Some(lease) = dialogue_lease.as_mut() {
+                        lease.release();
+                    }
+                    return Ok(());
+                }
+            }
+        }
         let runtime_directive = if safety_refusal_recovery_active {
             Some(("safety-refusal-recovery", SAFETY_REFUSAL_RECOVERY_PROMPT))
         } else {
@@ -2212,7 +2256,11 @@ impl Orchestrator {
                 response_annotations,
                 harness_profile: harness_context.as_ref().map(|item| item.profile.as_str()),
                 harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
-                runtime_directive: model_directive.as_ref().map(|(phase, prompt)| (phase.as_str(), *prompt)),
+                // This one-shot cooldown lives in the replaceable evaluation
+                // tail. It does not change the tool schema, authority or seed.
+                runtime_directive: model_directive.as_ref()
+                    .filter(|(_, prompt)| *prompt != CONTEXT_TX_COOLDOWN_PROMPT)
+                    .map(|(phase, prompt)| (phase.as_str(), *prompt)),
                 return_binding: &return_binding,
                 capability_bindings: &context.capability_bindings,
                 execution_targets: &context.execution_targets,
@@ -4072,6 +4120,7 @@ impl Orchestrator {
                 ),
                 Some(Ok(None)) | None => Ok(()),
             }
+            .and_then(|_| tx_completion::validate_batch(annotation_bundle.as_ref()))
             .and_then(|_| validate_schedule_tx_response(&response, native_arguments))
                 .and_then(|_| validate_objective_completion_call(&response, native_arguments))
                 .and_then(|_| classify_terminal_response(&response, native_arguments))
@@ -4554,7 +4603,7 @@ impl Orchestrator {
                 || pending_schedules > 0
                 || has_pending_thread_group
                 || objective_control_available;
-            if let Some((morph_count, settle_after)) = self.record_posture_turn_outcome(
+            if let Some(change) = self.record_posture_turn_outcome(
                 &heat_key,
                 accepted_sequence,
                 active_posture,
@@ -4563,16 +4612,7 @@ impl Orchestrator {
                 has_active_work_state,
                 delta_boundary,
             ) {
-                self.record_session_posture_changed(
-                    session_id,
-                    Some(&terminal_model_attempt_id),
-                    SessionPosture::Work,
-                    SessionPosture::Chat,
-                    "pure_chat_hysteresis",
-                    &format!("{settle_after} consecutive pure-chat turns"),
-                    morph_count,
-                )
-                .await;
+                self.record_chat_settlement(session_id, &terminal_model_attempt_id, change).await;
             }
             if let Some(lease) = dialogue_lease.as_mut() {
                 lease.release();
@@ -5089,6 +5129,24 @@ impl Orchestrator {
             }
             state.note_work(delta);
         }
+    }
+
+    async fn record_chat_settlement(
+        &self,
+        session_id: &str,
+        model_attempt_id: &str,
+        (morph_count, settle_after): (u64, u32),
+    ) {
+        self.record_session_posture_changed(
+            session_id,
+            Some(model_attempt_id),
+            SessionPosture::Work,
+            SessionPosture::Chat,
+            "pure_chat_hysteresis",
+            &format!("{settle_after} consecutive pure-chat turns"),
+            morph_count,
+        )
+        .await;
     }
 
     fn record_posture_turn_outcome(

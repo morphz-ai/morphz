@@ -23,6 +23,9 @@ pub struct Binding {
     pub message_encoding: MessageEncoding,
     /// Exact native call names for which Runtime reserved the metadata field.
     pub metadata_tools: Vec<String>,
+    /// Only a request that actually advertised this control can authorize it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context_tx_completion: bool,
     pub tools_sha256: String,
     pub generation_schema: Option<Value>,
     pub strict: bool,
@@ -145,6 +148,89 @@ fn step_schema() -> Value {
     })
 }
 
+/// Project a conditional return only for the native Chat carrier owned by the
+/// scheduler. The Context engine, embedded infer and historical carriers keep
+/// their original transaction-only business schema.
+pub(crate) fn offer_tx_completion(tools: &mut [ToolDefinition]) -> IoResult<()> {
+    let Some(tool) = tools.iter_mut().find(|tool| tool.name == "context_tx") else {
+        return Ok(());
+    };
+    let properties = tool.parameters["properties"]
+        .as_object_mut()
+        .ok_or_else(|| fail("Missing context_tx properties"))?;
+    if properties.contains_key("on_success") {
+        return Err(fail("context_tx already owns reserved on_success"));
+    }
+    properties.insert("on_success".into(), tx_completion_schema());
+    Ok(())
+}
+
+fn tx_completion_schema() -> Value {
+    json!({
+        "type":"object",
+        "description":"Only when this transaction alone finishes the task, choose exactly one final reply or intentional silence on commit. Omit to continue, including with other tools.",
+        "properties":{"reply":{"type":"string","minLength":1},"silent":{"type":"boolean","enum":[true]}},
+        "additionalProperties":false
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TxCompletion {
+    Reply(String),
+    Silent,
+}
+
+fn parse_completion(value: Data) -> IoResult<TxCompletion> {
+    if let Data::Object(mut fields) = value {
+        if fields.len() == 1 {
+            match fields.pop_first() {
+                Some((key, Data::String(text))) if key == "reply" && !text.trim().is_empty() => {
+                    return Ok(TxCompletion::Reply(text));
+                }
+                Some((key, Data::Boolean(true))) if key == "silent" => {
+                    return Ok(TxCompletion::Silent)
+                }
+                _ => {}
+            }
+        }
+    }
+    Err(fail(
+        "context_tx.on_success needs exactly one nonempty reply or silent=true",
+    ))
+}
+
+/// Read only from the original, validated native call, never from the tool
+/// result, annotation metadata, progress text or an unbound old recording.
+pub(crate) fn tx_completion(raw: &Response, binding: &Binding) -> IoResult<Option<TxCompletion>> {
+    if !binding.context_tx_completion
+        || binding.caller.format.id != "morphz.chat"
+        || !binding
+            .metadata_tools
+            .iter()
+            .any(|name| name == "context_tx")
+    {
+        return Ok(None);
+    }
+    for call in raw
+        .tool_calls
+        .iter()
+        .filter(|c| c.func_name == "context_tx")
+    {
+        // Malformed argument JSON stays intact for ordinary tool rejection.
+        let Ok(mut args) = parse_tool_arguments(&call.arguments) else {
+            continue;
+        };
+        let Some(value) = args.remove("on_success") else {
+            continue;
+        };
+        if raw.tool_calls.len() != 1 || !raw.content.trim().is_empty() {
+            return Err(fail("context_tx.on_success requires one standalone transaction without a separate message or other call; omit on_success to continue"));
+        }
+        return parse_completion(value).map(Some);
+    }
+    Ok(None)
+}
+
 fn caller_schema(caller: &ReturnBinding) -> Option<Value> {
     caller.body_value_schema.clone().or_else(|| {
         if caller.format.id == "morphz.chat" || caller.format.encoding == "utf8" {
@@ -222,6 +308,11 @@ pub fn prepare_projected(
     let binding = Binding {
         caller: caller.clone(),
         message_encoding,
+        context_tx_completion: caller.format.id == "morphz.chat"
+            && tools.iter().any(|tool| {
+                tool.name == "context_tx"
+                    && tool.parameters["properties"]["on_success"] == tx_completion_schema()
+            }),
         metadata_tools: tools
             .iter()
             .filter(|tool| tool.name != "deliver_message" && tool.name != "morph")
@@ -338,10 +429,22 @@ pub fn decode(raw: &Response, binding: &Binding, attempt: &str) -> IoResult<Resp
             }
             continue;
         }
-        let Some(metadata) = arguments.remove(METADATA_KEY) else {
+        let completion = if binding.context_tx_completion && call.func_name == "context_tx" {
+            arguments.remove("on_success")
+        } else {
+            None
+        };
+        // Project only business arguments to streams and dispatch. Validate
+        // the control with the complete batch before dispatch so a malformed
+        // proposal can use the normal bounded correction loop.
+        let metadata = arguments.remove(METADATA_KEY);
+        if completion.is_none() && metadata.is_none() {
+            continue;
+        }
+        call.arguments = Data::Object(arguments).json();
+        let Some(metadata) = metadata else {
             continue;
         };
-        call.arguments = Data::Object(arguments).json();
         if !caller.annotations_enabled {
             continue;
         }

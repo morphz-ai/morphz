@@ -12,6 +12,26 @@ from urllib.error import HTTPError
 from work_cost import digest, environment, require, run_turn
 
 
+def output_item(step, index):
+    if isinstance(step, str):
+        return {
+            "type": "message",
+            "id": f"msg_{index}",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": step}],
+        }
+    name, args = step
+    return {
+        "type": "function_call",
+        "id": f"fc_{index}",
+        "status": "completed",
+        "call_id": f"call_{index}",
+        "name": name,
+        "arguments": json.dumps(args),
+    }
+
+
 def respond(handler, q, meta, *, step=None, index=None):
     state = handler.server
     if index is None:
@@ -20,31 +40,18 @@ def respond(handler, q, meta, *, step=None, index=None):
         step = state.plan.pop(0) if state.plan else "ACK"
     if callable(step):
         step = step()
-    if isinstance(step, str):
-        item = {
-            "type": "message",
-            "id": f"msg_{index}",
-            "status": "completed",
-            "role": "assistant",
-            "content": [{"type": "output_text", "text": step}],
-        }
-    else:
-        name, args = step
-        item = {
-            "type": "function_call",
-            "id": f"fc_{index}",
-            "status": "completed",
-            "call_id": f"call_{index}",
-            "name": name,
-            "arguments": json.dumps(args),
-        }
+    items = (
+        [output_item(s, f"{index}_{i}") for i, s in enumerate(step)]
+        if isinstance(step, list)
+        else [output_item(step, index)]
+    )
     meta["typed"] = "morphz.application.input" in json.dumps(q["input"])
     response = {
         "id": f"resp_{index}",
         "object": "response",
         "model": q["model"],
         "status": "completed",
-        "output": [item],
+        "output": items,
         # Exercise the usage event without inventing a billable measurement.
         "usage": {"input_tokens": 0, "output_tokens": 0},
     }
@@ -52,7 +59,10 @@ def respond(handler, q, meta, *, step=None, index=None):
     handler.send_header("Content-Type", "text/event-stream")
     handler.end_headers()
     for obj in [
-        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        *(
+            {"type": "response.output_item.done", "output_index": i, "item": item}
+            for i, item in enumerate(items)
+        ),
         {"type": "response.completed", "response": response},
     ]:
         handler.wfile.write(("data: " + json.dumps(obj) + "\n\n").encode())

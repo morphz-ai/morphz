@@ -34,12 +34,21 @@
 cargo build --locked --release -p morphz --features remote-store --bin morphz
 python3 -B -m unittest discover -s morphz-evals/tools -p test_work_cost.py -v
 python3 -B morphz-evals/tools/work_cost_wire.py --bin target/release/morphz
+python3 -B morphz-evals/tools/work_cost_tx_completion.py --bin target/release/morphz
 python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz
 reports="$(mktemp -d)"
 python3 -B morphz-evals/tools/work_cost_media.py --bin target/release/morphz --out "$reports/media-peer.json"
 python3 -B morphz-evals/tools/work_cost_media.py --bin target/release/morphz --out "$reports/media-dual.json" --both-images --history 4 --recall
 python3 -B morphz-evals/tools/work_cost_images.py --bin target/release/morphz --out "$reports/sequence.json"
 ```
+
+### 认知维护与交付
+
+在原生聊天返回协议下，Chat 和 Work 都可以在 `context_tx` 中声明可选的 `on_success`。普通的单独维护会继续推理，工具旁的文字仍是进度。只有任务在这次提交后就能完成时，才使用 `{"on_success":{"reply":"已记住。"}}` 或 `{"on_success":{"silent":true}}`。这两个示例只展示可选字段，`transaction` 仍必填。需要等待结果时，保留原有的等待流程。
+
+Runtime 从原始调用中提取结束意图，仅把事务参数交给认知引擎。后续激活核对所属线程、执行代次、调用和成功回执，再通过原有交付流程回复或静默结束。提交失败、收到新输入、压力仍处于 critical 或存在未完工作时，继续处理。涉及独立物理工具时，同轮提交事务和工具调用，省略 `on_success`。若依赖工具结果，先读到结果，再提交事务。
+
+[离线检查](../../morphz-evals/tools/work_cost_tx_completion.py)验证真实 Runtime 的请求次数、回执顺序、失败和纠错、用户插话、子任务等待及重启后的唯一交付。检查维护后的临时提示是否只出现在当前求值中，并核对缓存标识。对比模型费用时，应把首次请求、失败重试和后续追问全部计入，并单独列出必须继续工作的任务。少一次高命中的确认请求也可能使全程缓存命中率降低。
 
 付费对照使用专用 `MORPHZ_EVAL_BASE_URL` 和 `MORPHZ_EVAL_KEY`，端点应支持 Responses 流式协议、所测模型和明确的缓存用量。由受信环境提供凭据。脚本不读取现有 Agent 配置，也不会让 Host 和 Runtime 继承上游密钥。每次选择新目录。以下命令会实际消耗模型额度，长任务可能累计数百万至上千万输入 Token。
 

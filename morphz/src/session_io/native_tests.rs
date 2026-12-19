@@ -36,6 +36,116 @@ fn call(id: &str, arguments: &str) -> ToolCallRepr {
     }
 }
 
+#[test]
+fn conditional_tx_returns_are_frozen_and_separate_from_work_and_display_metadata() {
+    for enabled in [false, true] {
+        let caller = ReturnBinding::new("execution", 1, "activation", enabled).with_native_output();
+        let mut projected = model_tools(&[ToolDefinition {
+            name: "context_tx".into(),
+            description: String::new(),
+            parameters: json!({"type":"object","properties":{"transaction":{"type":"string"}}}),
+        }])
+        .unwrap();
+        let old = prepare_projected(&caller, &[], projected.clone())
+            .unwrap()
+            .binding;
+        assert!(json!(old).get("context_tx_completion").is_none());
+        let old: Binding = serde_json::from_value(json!(old)).unwrap();
+        offer_tx_completion(&mut projected).unwrap();
+        let binding = prepare_projected(&caller, &[], projected).unwrap().binding;
+        assert_ne!(old.tools_sha256, binding.tools_sha256);
+        let proposal = |control: Value| Response {
+            content: String::new(),
+            tool_calls: vec![ToolCallRepr {
+                func_name: "context_tx".into(),
+                ..call(
+                    "tx",
+                    &json!({"transaction":"(context-tx)", "on_success":control,
+                    "_morphz":{"intent":"记住偏好"}})
+                    .to_string(),
+                )
+            }],
+        };
+        for (control, expected) in [
+            (
+                json!({"reply":"已记住。"}),
+                TxCompletion::Reply("已记住。".into()),
+            ),
+            (json!({"silent":true}), TxCompletion::Silent),
+        ] {
+            let response = proposal(control);
+            assert_eq!(tx_completion(&response, &old).unwrap(), None);
+            assert!(decode(&response, &old, "attempt")
+                .unwrap()
+                .response
+                .tool_calls[0]
+                .arguments
+                .contains("on_success"));
+            let parts = decode(&response, &binding, "attempt").unwrap();
+            assert_eq!(
+                parts.response.tool_calls[0].arguments,
+                r#"{"transaction":"(context-tx)"}"#
+            );
+            assert!(parts.response.content.is_empty());
+            assert_eq!(parts.annotation_messages.len(), usize::from(enabled));
+            assert_eq!(tx_completion(&response, &binding).unwrap(), Some(expected));
+
+            // No part of an uncommitted answer can be pushed to the UI as
+            // raw tool arguments, even when they arrive one character at a time.
+            let mut stream = Stream::new(binding.clone());
+            stream.push(ModelStreamEvent::ToolCallStarted {
+                index: 0,
+                id: "tx".into(),
+                name: "context_tx".into(),
+            });
+            for c in response.tool_calls[0].arguments.chars() {
+                assert!(stream
+                    .push(ModelStreamEvent::ToolArgumentsDelta {
+                        index: 0,
+                        delta: c.to_string(),
+                    })
+                    .is_empty());
+            }
+            let mut events = stream.push(ModelStreamEvent::ToolCallCompleted { index: 0 });
+            events.extend(stream.push(ModelStreamEvent::Completed));
+            assert_eq!(
+                events
+                    .iter()
+                    .filter_map(|event| match event {
+                        ModelStreamEvent::ToolArgumentsDelta { delta, .. } => Some(delta.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>(),
+                parts.response.tool_calls[0].arguments
+            );
+            assert!(!events.iter().any(|event| matches!(
+                event,
+                ModelStreamEvent::TextDelta { .. }
+                    | ModelStreamEvent::TextSnapshot { .. }
+                    | ModelStreamEvent::Failed { .. }
+            )));
+        }
+        for invalid in [
+            Value::Null,
+            json!({}),
+            json!({"reply":"   "}),
+            json!({"reply":42}),
+            json!({"reply":"not yet","silent":true}),
+            json!({"silent":false}),
+            json!({"wait":true}),
+            json!({"silent":true,"session":"elsewhere"}),
+        ] {
+            assert!(tx_completion(&proposal(invalid), &binding).is_err());
+        }
+        let mut mixed = proposal(json!({"silent":true}));
+        mixed.tool_calls.push(call("read", "{}"));
+        assert!(tx_completion(&mixed, &binding).is_err());
+        mixed.tool_calls.pop();
+        mixed.content = "ambiguous".into();
+        assert!(tx_completion(&mixed, &binding).is_err());
+    }
+}
+
 fn control_prepared(enabled: bool) -> Prepared {
     let mut directory = tools();
     directory.push(ToolDefinition {
