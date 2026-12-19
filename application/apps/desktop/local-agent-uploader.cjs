@@ -589,7 +589,7 @@ function sanitizeStagedWorkspaceSqlite(stagedWorkspaceSqlitePath, ownerPrincipal
                 ? parsed.runtimePrincipalId.trim()
                 : "";
             const isIndependentNonOwner =
-              current.startsWith("morphz:family:") ||
+              current.startsWith("morphz:shared:") ||
               current.startsWith("morphz:ext:") ||
               current.startsWith("morphz:collab:") ||
               current.startsWith("morphz:group:");

@@ -49,7 +49,7 @@ export function deriveRuntimePrincipalId(
     return deriveCollaboratorPrincipalId(namespace, platformPrincipalId);
   }
   if (platformPrincipalId.startsWith("shmem_")) {
-    return deriveFamilyPrincipalId(namespace, platformPrincipalId);
+    return deriveSharedPrincipalId(namespace, platformPrincipalId);
   }
   const digest = sha256Hex(`${namespace}:member:${platformPrincipalId}`).slice(
     0,
@@ -58,13 +58,15 @@ export function deriveRuntimePrincipalId(
   return `morphz:member:${digest}`;
 }
 
-/** Reserved derivation for future Family (`morphz.family`) member principals. */
-export function deriveFamilyPrincipalId(
+/** Runtime Principal derivation for shared agent (`io.morphz.sharing`) member principals. */
+export function deriveSharedPrincipalId(
   namespace: string,
-  familyMemberId: string,
+  sharedMemberPrincipalId: string,
 ): string {
-  const digest = sha256Hex(`${namespace}:family:${familyMemberId}`).slice(0, 32);
-  return `morphz:family:${digest}`;
+  const digest = sha256Hex(
+    `${namespace}:shared:${sharedMemberPrincipalId}`,
+  ).slice(0, 32);
+  return `morphz:shared:${digest}`;
 }
 
 /** Reserved derivation for future Salon (`morphz.salon`) external 1v1 / group speaker principals. */
@@ -94,7 +96,7 @@ export function deriveChannelGroupPrincipalId(
 }
 
 export function isMorphzRuntimePrincipalId(value: string): boolean {
-  return /^morphz:(owner|service|member|collab|family|ext|group):[0-9a-f]{16,32}$/.test(
+  return /^morphz:(owner|service|member|collab|shared|ext|group):[0-9a-f]{16,32}$/.test(
     value,
   );
 }

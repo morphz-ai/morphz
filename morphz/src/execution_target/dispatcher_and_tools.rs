@@ -2416,10 +2416,10 @@ mod shared_principal_guard_tests {
         // Owner is allowed.
         assert!(ensure_target_authorized_for_principal(&target, Some(&owner)).is_ok());
 
-        // Non-owner shared member (family/ext/collab) and anonymous are blocked.
+        // Non-owner shared member (shared/ext/collab) and anonymous are blocked.
         assert!(ensure_target_authorized_for_principal(
             &target,
-            Some("morphz:family:0123456789abcdef0123456789abcdef")
+            Some("morphz:shared:0123456789abcdef0123456789abcdef")
         )
         .is_err());
         assert!(ensure_target_authorized_for_principal(&target, None).is_err());

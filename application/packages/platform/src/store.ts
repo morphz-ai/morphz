@@ -3838,6 +3838,101 @@ export class PlatformStore {
       throw new PlatformStorageError("conflict", "事项负责人迁移未通过外键检查。");
   }
 
+  private async migrateSharedPrincipalNaming(q: Query) {
+    if (this.backend.kind === "postgres") {
+      for (const [table, column, newConstraint, checkSql] of [
+        [
+          "principal_identities",
+          "subject_kind",
+          "principal_identities_subject_kind_check",
+          "CHECK (subject_kind IN ('owner','member','shared_member','external_peer','channel_group'))",
+        ],
+        [
+          "channel_peer_bindings",
+          "scope",
+          "channel_peer_bindings_scope_check",
+          "CHECK (scope IN ('owner_dm','shared_dm','external_dm','group'))",
+        ],
+      ] as const) {
+        const checks = await q.all<{ conname: string; def: string }>(
+          `SELECT c.conname, pg_get_constraintdef(c.oid) AS def
+           FROM pg_catalog.pg_constraint c
+           JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+           JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+           WHERE n.nspname = current_schema()
+             AND t.relname = $1
+             AND c.contype = 'c'`,
+          [table],
+        );
+        for (const row of checks) {
+          if (new RegExp(`\\b${column}\\b`, "i").test(row.def)) {
+            const quoted = `"${row.conname.replaceAll('"', '""')}"`;
+            await q.exec(`ALTER TABLE ${table} DROP CONSTRAINT ${quoted}`);
+          }
+        }
+        if (table === "principal_identities") {
+          await q.change(
+            "UPDATE principal_identities SET subject_kind='shared_member' WHERE subject_kind='family_member'",
+          );
+        } else {
+          await q.change(
+            "UPDATE channel_peer_bindings SET scope='shared_dm' WHERE scope='family_dm'",
+          );
+          await q.change(
+            "UPDATE channel_peer_bindings SET scope='group' WHERE scope='family_group'",
+          );
+        }
+        await q.exec(
+          `ALTER TABLE ${table} ADD CONSTRAINT ${newConstraint} ${checkSql}`,
+        );
+      }
+      return;
+    }
+    const objects = await q.all<{ sql: string }>(
+      "SELECT sql FROM sqlite_master WHERE tbl_name IN ('principal_identities','channel_peer_bindings') AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type",
+    );
+    const sourceColumns = new Map<string, Set<string>>();
+    await q.exec("PRAGMA defer_foreign_keys=ON");
+    for (const table of ["channel_peer_bindings", "principal_identities"]) {
+      const fields = await q.all<{ name: string }>(`PRAGMA table_xinfo(${table})`);
+      sourceColumns.set(table, new Set(fields.map(({ name }) => name)));
+      await q.exec(
+        `CREATE TEMP TABLE saved_${table} AS SELECT * FROM ${table}; DROP TABLE ${table}`,
+      );
+    }
+    for (const table of ["principal_identities", "channel_peer_bindings"]) {
+      const start = platformSchemaSql.indexOf(`CREATE TABLE ${table} (`);
+      const end = platformSchemaSql.indexOf(";", start);
+      if (start < 0 || end < 0) throw new Error(`缺少 ${table} 表结构定义。`);
+      await q.exec(platformSchemaSql.slice(start, end + 1));
+      const fields = await q.all<{ name: string }>(`PRAGMA table_info(${table})`);
+      const source = sourceColumns.get(table)!;
+      if (source.size !== fields.length || fields.some(({ name }) => !source.has(name)))
+        throw new PlatformStorageError(
+          "conflict",
+          `旧库 ${table} 的列与预期不符，已拒绝升级。`,
+        );
+      const columns = fields.map(({ name }) => `"${name}"`).join(",");
+      const selectExprs = fields
+        .map(({ name }) => {
+          if (table === "principal_identities" && name === "subject_kind") {
+            return "CASE WHEN \"subject_kind\"='family_member' THEN 'shared_member' ELSE \"subject_kind\" END";
+          }
+          if (table === "channel_peer_bindings" && name === "scope") {
+            return "CASE WHEN \"scope\"='family_dm' THEN 'shared_dm' WHEN \"scope\"='family_group' THEN 'group' ELSE \"scope\" END";
+          }
+          return `"${name}"`;
+        })
+        .join(",");
+      await q.exec(
+        `INSERT INTO ${table} (${columns}) SELECT ${selectExprs} FROM saved_${table}; DROP TABLE saved_${table}`,
+      );
+    }
+    for (const { sql } of objects) await q.exec(sql);
+    if ((await q.all("PRAGMA foreign_key_check")).length)
+      throw new PlatformStorageError("conflict", "共享主体命名迁移未通过外键检查。");
+  }
+
   private async initialize() {
     await this.transaction(async (q) => {
       if (this.backend.kind === "postgres")
@@ -3925,6 +4020,8 @@ export class PlatformStore {
         "67af9e37d7727ae10690abfe5e962d5590778dab65d912edbb4ae82080b1a87f";
       const v29SchemaSha256 =
         "8fad946699c0962c41cd835c62c90c96029d961ae04c31c777d003ebc1ad326d";
+      const v30SchemaSha256 =
+        "793fc10d268386daabab43f8295a9038a8459d2d10b4ec8731f1131e622d66c4";
       const v25SchemaSha256 =
         "a89e1cf1ee74728fd688636658b95b1b68bb400206737edf4dc255880ea81043";
       const v23SchemaSha256 =
@@ -3978,7 +4075,8 @@ export class PlatformStore {
           version !== 27 &&
           version !== 28 &&
           version !== 29 &&
-          version !== 30
+          version !== 30 &&
+          version !== 31
         )
           throw new PlatformStorageError(
             "conflict",
@@ -4027,7 +4125,8 @@ export class PlatformStore {
           (version === 26 && installedHash !== v26SchemaSha256) ||
           ((version === 27 || version === 28) && installedHash !== v28SchemaSha256) ||
           (version === 29 && installedHash !== v29SchemaSha256) ||
-          (version === 30 && installedHash !== schemaSha256)
+          (version === 30 && installedHash !== v30SchemaSha256) ||
+          (version === 31 && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
@@ -4729,10 +4828,19 @@ export class PlatformStore {
           await q.exec(platformSchemaSql.slice(start, end));
           const advanced = await q.change(
             "UPDATE platform_schema_version SET version=30,schema_sha256=? WHERE version=29 AND schema_sha256=?",
-            [schemaSha256, v29SchemaSha256],
+            [v30SchemaSha256, v29SchemaSha256],
           );
           if (advanced !== 1)
             throw new PlatformStorageError("conflict", "资料标签结构迁移未能确认旧版本。");
+        }
+        if (version < 31) {
+          await this.migrateSharedPrincipalNaming(q);
+          const advanced = await q.change(
+            "UPDATE platform_schema_version SET version=31,schema_sha256=? WHERE version=30 AND schema_sha256=?",
+            [schemaSha256, v30SchemaSha256],
+          );
+          if (advanced !== 1)
+            throw new PlatformStorageError("conflict", "共享主体命名迁移未能确认旧版本。");
         }
         try {
           await verifySchemaObjects(q, this.backend.kind, platformSchemaSql, [
@@ -4750,7 +4858,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(30,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(31,?)",
         [schemaSha256],
       );
     });
@@ -22688,7 +22796,7 @@ export class PlatformStore {
       subjectKind:
         | "owner"
         | "member"
-        | "family_member"
+        | "shared_member"
         | "external_peer"
         | "channel_group";
       providerKind:
@@ -27306,7 +27414,7 @@ export class PlatformStore {
           tenantId: params.tenantId,
           platformPrincipalId: member.memberPrincipalId,
           runtimePrincipalId: member.runtimePrincipalId,
-          subjectKind: "family_member",
+          subjectKind: "shared_member",
           providerKind: "wechat",
           providerAccountId: params.externalAccountId,
           externalSubjectId: params.peerId,
@@ -27348,7 +27456,7 @@ export class PlatformStore {
              tenant_id, binding_id, account_id, scope, peer_id, peer_name,
              identity_id, runtime_principal_id, conversation_id, project_id,
              state, last_inbound_at, created_at, updated_at
-           ) VALUES (?, ?, ?, 'family_dm', ?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?)`,
+           ) VALUES (?, ?, ?, 'shared_dm', ?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?)`,
           [
             params.tenantId,
             bindingId,
@@ -27585,7 +27693,7 @@ export class PlatformStore {
                 conversation_id, project_id, state
          FROM channel_peer_bindings
          WHERE tenant_id = ? AND account_id = ? AND peer_id = ?
-           AND scope IN ('family_dm','external_dm')
+           AND scope IN ('shared_dm','external_dm')
          ORDER BY updated_at DESC LIMIT 1`,
         [tenantId, accountId, peerId],
       );
@@ -27625,7 +27733,7 @@ export class PlatformStore {
       }>(
         `SELECT binding_id, account_id, peer_id, state
          FROM channel_peer_bindings
-         WHERE tenant_id = ? AND conversation_id = ? AND scope IN ('family_dm','external_dm')
+         WHERE tenant_id = ? AND conversation_id = ? AND scope IN ('shared_dm','external_dm')
          LIMIT 50`,
         [tenantId, conversationId],
       );

@@ -4,7 +4,7 @@ import { localAccess } from "../packages/core/src/model.js";
 import {
   deriveChannelGroupPrincipalId,
   deriveExternalPeerPrincipalId,
-  deriveFamilyPrincipalId,
+  deriveSharedPrincipalId,
   deriveRuntimePrincipalId,
   isMorphzRuntimePrincipalId,
   MORPHZ_SERVICE_PRINCIPAL,
@@ -34,9 +34,17 @@ test("deriveRuntimePrincipalId uses clean morphz:<kind>:<id> scheme with workspa
   assert.notEqual(memberA, memberB);
   assert.ok(isMorphzRuntimePrincipalId(memberA));
 
-  const fam = deriveFamilyPrincipalId(nsA, "spouse");
-  assert.match(fam, /^morphz:family:[0-9a-f]{32}$/);
-  assert.ok(isMorphzRuntimePrincipalId(fam));
+  const shared = deriveSharedPrincipalId(nsA, "shmem_alice");
+  assert.match(shared, /^morphz:shared:[0-9a-f]{32}$/);
+  assert.ok(isMorphzRuntimePrincipalId(shared));
+  assert.equal(
+    deriveRuntimePrincipalId(nsA, "shmem_alice"),
+    shared,
+  );
+  assert.equal(
+    isMorphzRuntimePrincipalId("morphz:family:0123456789abcdef0123456789abcdef"),
+    false,
+  );
 
   const ext = deriveExternalPeerPrincipalId(nsA, "wecom", "bot_1", "user_42");
   assert.match(ext, /^morphz:ext:[0-9a-f]{32}$/);

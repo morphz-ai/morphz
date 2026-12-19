@@ -996,7 +996,7 @@ export async function claimSharedInvitationByCodeTx(
       tenantId: string;
       platformPrincipalId: string;
       runtimePrincipalId: string;
-      subjectKind: "family_member";
+      subjectKind: "shared_member";
       providerKind: ChannelKind;
       providerAccountId: string;
       externalSubjectId: string;
@@ -1046,7 +1046,7 @@ export async function claimSharedInvitationByCodeTx(
     tenantId: params.tenantId,
     platformPrincipalId: member.memberPrincipalId,
     runtimePrincipalId: member.runtimePrincipalId,
-    subjectKind: "family_member",
+    subjectKind: "shared_member",
     providerKind: params.channel,
     providerAccountId: params.externalAccountId,
     externalSubjectId: params.peerId,
@@ -1057,7 +1057,7 @@ export async function claimSharedInvitationByCodeTx(
 
   const existingBinding = await q.all<{ binding_id: string }>(
     `SELECT binding_id FROM channel_peer_bindings
-     WHERE tenant_id = ? AND account_id = ? AND scope = 'family_dm' AND peer_id = ?`,
+     WHERE tenant_id = ? AND account_id = ? AND scope = 'shared_dm' AND peer_id = ?`,
     [params.tenantId, params.accountId, params.peerId],
   );
   const bindingId = existingBinding[0]?.binding_id ?? `chbind_${randomUUID()}`;
@@ -1084,7 +1084,7 @@ export async function claimSharedInvitationByCodeTx(
          tenant_id, binding_id, account_id, scope, peer_id, peer_name,
          identity_id, runtime_principal_id, conversation_id, project_id,
          state, last_inbound_at, created_at, updated_at
-       ) VALUES (?, ?, ?, 'family_dm', ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+       ) VALUES (?, ?, ?, 'shared_dm', ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
       [
         params.tenantId,
         bindingId,

@@ -3616,7 +3616,7 @@ export class RuntimeBridge {
               };
             }
           }
-          if (!access && runtimePrincipalId?.startsWith("morphz:family:")) {
+          if (!access && runtimePrincipalId?.startsWith("morphz:shared:")) {
             const member =
               await this.sharedMemberResolver?.byRuntimePrincipal(
                 runtimePrincipalId,

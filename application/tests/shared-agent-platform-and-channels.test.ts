@@ -7,11 +7,16 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { localAccess, morphzAgentAccess } from "../packages/core/src/model.js";
 import { extractSharedInviteCode } from "../packages/core/src/sharing.js";
-import { deriveFamilyPrincipalId } from "../packages/application/src/runtime-principal.js";
+import { deriveSharedPrincipalId } from "../packages/application/src/runtime-principal.js";
 import { platformSchemaSql } from "../packages/platform/src/schema.js";
 import { PlatformStore, PlatformStorageError } from "../packages/platform/src/store.js";
 import { schemaHash } from "../packages/storage/src/sql.js";
-import { platformV28Hash, platformV28Sql } from "./fixtures/platform-schema-history.js";
+import {
+  platformV28Hash,
+  platformV28Sql,
+  platformV30Hash,
+  platformV30Sql,
+} from "./fixtures/platform-schema-history.js";
 
 const require = createRequire(import.meta.url);
 const { sanitizeStagedWorkspaceSqlite } = require("../apps/desktop/local-agent-uploader.cjs") as {
@@ -64,7 +69,7 @@ test("Platform SQLite 从 v28 迁移到 v29 保留现有通道并创建共享智
       const ver = check
         .prepare("SELECT version, schema_sha256 FROM platform_schema_version")
         .get() as { version: number; schema_sha256: string };
-      assert.equal(ver.version, 29);
+      assert.equal(ver.version, 31);
       assert.equal(ver.schema_sha256, schemaHash(platformSchemaSql));
 
       const tables = check
@@ -127,7 +132,7 @@ test("共享成员拥有独立对称隐私 dialogue 空间，Owner 不在成员�
     const member = await store.createSharedMember(ownerActor, {
       displayName: "林悦",
       relationshipLabel: "家人",
-      deriveRuntimePrincipalId: (id) => deriveFamilyPrincipalId(ns, id),
+      deriveRuntimePrincipalId: (id) => deriveSharedPrincipalId(ns, id),
     });
     assert.equal(member.status, "active");
     assert.equal(member.quota, null);
@@ -376,8 +381,8 @@ test("local-agent-uploader 迁移至云端时保留非 Owner runtimePrincipalId"
     db.prepare("INSERT INTO runtime_sessions(id, body) VALUES('s_owner', ?)").run(
       JSON.stringify({ runtimePrincipalId: "morphz:owner:0123456789abcdef" }),
     );
-    db.prepare("INSERT INTO runtime_sessions(id, body) VALUES('s_family', ?)").run(
-      JSON.stringify({ runtimePrincipalId: "morphz:family:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
+    db.prepare("INSERT INTO runtime_sessions(id, body) VALUES('s_shared', ?)").run(
+      JSON.stringify({ runtimePrincipalId: "morphz:shared:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
     );
     db.prepare("INSERT INTO runtime_sessions(id, body) VALUES('s_empty', ?)").run(
       JSON.stringify({}),
@@ -390,8 +395,8 @@ test("local-agent-uploader 迁移至云端时保留非 Owner runtimePrincipalId"
     const owner = JSON.parse(
       (verify.prepare("SELECT body FROM runtime_sessions WHERE id='s_owner'").get() as { body: string }).body,
     );
-    const family = JSON.parse(
-      (verify.prepare("SELECT body FROM runtime_sessions WHERE id='s_family'").get() as { body: string }).body,
+    const shared = JSON.parse(
+      (verify.prepare("SELECT body FROM runtime_sessions WHERE id='s_shared'").get() as { body: string }).body,
     );
     const empty = JSON.parse(
       (verify.prepare("SELECT body FROM runtime_sessions WHERE id='s_empty'").get() as { body: string }).body,
@@ -399,8 +404,89 @@ test("local-agent-uploader 迁移至云端时保留非 Owner runtimePrincipalId"
     verify.close();
 
     assert.equal(owner.runtimePrincipalId, "cloud-owner-principal");
-    assert.equal(family.runtimePrincipalId, "morphz:family:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    assert.equal(shared.runtimePrincipalId, "morphz:shared:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     assert.equal(empty.runtimePrincipalId, "cloud-owner-principal");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Platform SQLite 从 v30 无损迁移到 v31 并转换旧 family_member / family_dm / family_group", async () => {
+  const dir = makeTempDir("morphz-platform-v30-v31-");
+  const dbPath = join(dir, "platform.sqlite");
+  const tenantId = "tenant_v30_v31";
+  const now = "2026-12-20T04:00:00.000Z";
+  try {
+    assert.equal(schemaHash(platformV30Sql), platformV30Hash);
+    const db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA foreign_keys=ON;");
+    db.exec(platformV30Sql);
+    db.exec(
+      "CREATE TABLE platform_schema_version (version BIGINT PRIMARY KEY CHECK(version > 0), schema_sha256 TEXT NOT NULL)",
+    );
+    db.prepare(
+      "INSERT INTO platform_schema_version(version, schema_sha256) VALUES(30, ?)",
+    ).run(platformV30Hash);
+    db.prepare("INSERT INTO tenants(tenant_id, created_at) VALUES(?, ?)").run(
+      tenantId,
+      now,
+    );
+    db.prepare(
+      "INSERT INTO navigation_heads(tenant_id, revision) VALUES(?, 0)",
+    ).run(tenantId);
+    db.prepare(
+      `INSERT INTO projects(tenant_id, project_id, kind, owner_principal_id, title, context_mode, revision, created_at, updated_at)
+       VALUES(?, 'proj_1', 'dialogue', 'shmem_1', '对话', 'shared', 1, ?, ?)`,
+    ).run(tenantId, now, now);
+    db.prepare(
+      `INSERT INTO conversations(tenant_id, conversation_id, project_id, kind, title, revision, created_at, updated_at)
+       VALUES(?, 'proj_1', 'proj_1', 'default', '对话', 1, ?, ?)`,
+    ).run(tenantId, now, now);
+    db.prepare(
+      `INSERT INTO principal_identities(tenant_id, identity_id, platform_principal_id, runtime_principal_id, subject_kind, provider_kind, provider_account_id, external_subject_id, display_name, verified_by, created_at, updated_at)
+       VALUES(?, 'id_legacy_1', 'shmem_1', 'morphz:shared:0123456789abcdef0123456789abcdef', 'family_member', 'feishu', 'bot_1', 'peer_1', '旧成员', 'claim_code', ?, ?)`,
+    ).run(tenantId, now, now);
+    db.prepare(
+      `INSERT INTO channel_accounts(tenant_id, account_id, owner_principal_id, channel, external_account_id, display_name, credential_ref, owner_identity_id, owner_peer_id, account_role, status, conversation_id, revision, created_at, updated_at)
+       VALUES(?, 'acc_1', ?, 'feishu', 'bot_1', '飞书助手', 'cred_1', 'id_legacy_1', 'peer_1', 'owner', 'online', 'proj_1', 1, ?, ?)`,
+    ).run(tenantId, localAccess.principalId, now, now);
+    db.prepare(
+      `INSERT INTO channel_peer_bindings(tenant_id, binding_id, account_id, scope, peer_id, peer_name, identity_id, runtime_principal_id, conversation_id, project_id, state, created_at, updated_at)
+       VALUES(?, 'bind_dm', 'acc_1', 'family_dm', 'peer_1', '旧成员', 'id_legacy_1', 'morphz:shared:0123456789abcdef0123456789abcdef', 'proj_1', 'proj_1', 'active', ?, ?)`,
+    ).run(tenantId, now, now);
+    db.prepare(
+      `INSERT INTO channel_peer_bindings(tenant_id, binding_id, account_id, scope, peer_id, peer_name, identity_id, runtime_principal_id, conversation_id, project_id, state, created_at, updated_at)
+       VALUES(?, 'bind_grp', 'acc_1', 'family_group', 'grp_1', '旧群', 'id_legacy_1', 'morphz:shared:0123456789abcdef0123456789abcdef', 'proj_1', 'proj_1', 'active', ?, ?)`,
+    ).run(tenantId, now, now);
+    db.close();
+
+    const store = await PlatformStore.sqlite(dbPath, makeStoreOptions(tenantId));
+    await store.close();
+
+    const verify = new DatabaseSync(dbPath, { readOnly: true });
+    const ver = verify
+      .prepare("SELECT version, schema_sha256 FROM platform_schema_version")
+      .get() as { version: number; schema_sha256: string };
+    assert.equal(ver.version, 31);
+    assert.equal(ver.schema_sha256, schemaHash(platformSchemaSql));
+
+    const ident = verify
+      .prepare("SELECT subject_kind FROM principal_identities WHERE identity_id = 'id_legacy_1'")
+      .get() as { subject_kind: string };
+    assert.equal(ident.subject_kind, "shared_member");
+
+    const scopes = verify
+      .prepare("SELECT binding_id, scope FROM channel_peer_bindings ORDER BY binding_id")
+      .all() as Array<{ binding_id: string; scope: string }>;
+    assert.deepEqual(
+      scopes.map((r) => ({ binding_id: r.binding_id, scope: r.scope })),
+      [
+        { binding_id: "bind_dm", scope: "shared_dm" },
+        { binding_id: "bind_grp", scope: "group" },
+      ],
+    );
+    assert.deepEqual(verify.prepare("PRAGMA foreign_key_check").all(), []);
+    verify.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
