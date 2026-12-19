@@ -6429,19 +6429,6 @@ summary:focus-visible {
   margin: 24px 0 12px;
   font-size: 13px;
 }
-.settings-shortcuts {
-  margin: 0 0 16px;
-}
-.settings-shortcuts > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 8px 0;
-  font-size: 13px;
-}
-.settings-shortcuts dd {
-  margin: 0;
-}
 .notification-modes {
   display: flex;
   gap: 2px;
@@ -24514,45 +24501,6 @@ button.needs-input::before,
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
-}
-
-.settings-labs-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.settings-labs-list {
-  list-style: none;
-  margin: 4px 0 0;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-}
-
-.settings-labs-item {
-  padding: 10px 12px;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--studio-hairline);
-  background: var(--studio-surface-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.settings-labs-item-head {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 13px;
-  color: var(--studio-ink);
-}
-
-.settings-labs-item p {
-  margin: 0;
-  font-size: 12px;
-  color: var(--studio-muted);
-  line-height: 1.5;
 }
 
 @container library-graph (max-width: 760px) {

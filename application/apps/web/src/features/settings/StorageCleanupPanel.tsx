@@ -199,7 +199,7 @@ export function StorageCleanupPanel({
         actions={
           <div className="settings-storage-stat" role="status">
             {t("settings.storage.totalUsage")}
-            <strong className="ml-1 text-ink tabular-nums">
+            <strong className="text-ink tabular-nums">
               {formatContentBytes(totalBytes) || "0 B"}
             </strong>
           </div>

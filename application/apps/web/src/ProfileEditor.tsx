@@ -28,7 +28,6 @@ import {
   Input,
   Radio,
   Slider,
-  Switch,
   Textarea,
 } from "./components/ui/index.js";
 import { t, translate, useLocale } from "./i18n/index.js";
@@ -521,7 +520,7 @@ export function ProfileEditor({
       ? t("settings.profile.usage.agentDesc")
       : t("settings.profile.usage.humanDesc");
   const isSettingsVariant = variant === "settings";
-  const usageToggle = isSettingsVariant ? null : (
+  const usageToggle = (
     <label
       className="personality-master"
       title={
@@ -545,21 +544,11 @@ export function ProfileEditor({
   );
   const usageRow = isSettingsVariant ? (
     <SettingsRow
-      as="label"
+      as="div"
       className="personality-usage-row"
       label={usageLabel}
       description={usageDesc}
-      control={
-        <Switch
-          aria-label={usageLabel}
-          checked={subject === "agent" ? enabled : configured && enabled}
-          disabled={!editable || (subject === "human" && !configured)}
-          onChange={(e) => {
-            activateText.clear();
-            change((current) => current, e.target.checked);
-          }}
-        />
-      }
+      control={usageToggle}
     />
   ) : null;
   if (profile.accessDenied)

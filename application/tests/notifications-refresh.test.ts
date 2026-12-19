@@ -456,7 +456,7 @@ test(
         await action(page, "mutate", "External setting", "off");
         await action(page, "bump");
         await page
-          .getByRole("radio", { name: "不提示", exact: true })
+          .getByRole("radio", { name: "静音关闭", exact: true })
           .waitFor();
         await page.waitForFunction(
           () =>
@@ -465,7 +465,7 @@ test(
         );
         await action(page, "failSettings");
         await page
-          .getByRole("radio", { name: "全部提醒", exact: true })
+          .getByRole("radio", { name: "全部接收", exact: true })
           .click();
         await page
           .getByRole("alert")
@@ -474,7 +474,7 @@ test(
         await readCount(page, 4);
         assert.match((await report(page)).body, /通知设置未确认保存/);
         await page
-          .getByRole("radio", { name: "全部提醒", exact: true })
+          .getByRole("radio", { name: "全部接收", exact: true })
           .click();
         await page.waitForFunction(
           () =>

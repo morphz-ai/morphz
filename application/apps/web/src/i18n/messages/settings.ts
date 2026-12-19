@@ -834,7 +834,7 @@ export const settingsMessages = defineMessages({
     "settings.dialog.input.shortcut.dismiss": "关闭弹窗或菜单",
     "settings.dialog.input.shortcutsNote": "在对话页中按 {modifier} J 可直接聚焦到输入框。",
     "settings.dialog.labs.aria": "实验室功能",
-    "settings.dialog.labs.showExperimental": "显示实验性内置应用",
+    "settings.dialog.labs.showExperimental": "显示实验性应用",
     "settings.dialog.labs.desc":
       "开启后在应用目录与快捷入口中展示仍在打磨中的内置应用（带「实验版」标记）；原有资料始终可在资料库中查看。",
     "settings.dialog.labs.listAria": "实验性应用清单",

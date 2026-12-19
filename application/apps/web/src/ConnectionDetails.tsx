@@ -511,9 +511,17 @@ export function ConnectionSettings({
           </div>
           <small className="muted">{t("settings.connection.tokenHint")}</small>
         </form>
-      ) : (
+      ) : (() => {
+        const showConfigure = Boolean(client.online && details?.configurable);
+        const showModels = Boolean(
+          client.online &&
+            details?.state === "connected" &&
+            details.modelSettingsAvailable,
+        );
+        if (!showConfigure && !showModels) return null;
+        return (
           <div className="connection-actions">
-            {client.online && details?.configurable && (
+            {showConfigure && (
               <Button
                 ref={setupButton}
                 variant="secondary"
@@ -526,23 +534,22 @@ export function ConnectionSettings({
                 {setupLabel}
               </Button>
             )}
-            {client.online &&
-              details?.state === "connected" &&
-              details.modelSettingsAvailable && (
-                <Button
-                  variant="secondary"
-                  size={embedded ? "sm" : undefined}
-                  className={embedded ? undefined : "secondary-action"}
-                  disabled={busy}
-                  title={t("settings.connection.modelsTitle")}
-                  onClick={onModels}
-                >
-                  <Settings2 size={14} aria-hidden="true" />
-                  {t("settings.connection.setModels")}
-                </Button>
-              )}
+            {showModels && (
+              <Button
+                variant="secondary"
+                size={embedded ? "sm" : undefined}
+                className={embedded ? undefined : "secondary-action"}
+                disabled={busy}
+                title={t("settings.connection.modelsTitle")}
+                onClick={onModels}
+              >
+                <Settings2 size={14} aria-hidden="true" />
+                {t("settings.connection.setModels")}
+              </Button>
+            )}
           </div>
-      )}
+        );
+      })()}
       {(client.error || runtime.error) && (
         <details className="connection-error-detail">
           <summary>{t("settings.connection.errorDetails")}</summary>

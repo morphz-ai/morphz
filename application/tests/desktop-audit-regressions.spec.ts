@@ -218,7 +218,7 @@ test("指针焦点抑制、三大内置应用单层顶栏融合、阅读边缘�
     .getByRole("button", { name: "设置", exact: true })
     .click();
   const labSettings = page.getByRole("dialog", { name: "设置", exact: true });
-  await labSettings.getByRole("button", { name: "实验室", exact: true }).click();
+  await labSettings.getByRole("button", { name: "系统与高级", exact: true }).click();
   await labSettings.getByRole("switch", { name: "显示实验性应用" }).click();
   await labSettings.getByRole("button", { name: "关闭设置" }).click();
 
@@ -547,7 +547,7 @@ test("全局应用保持独立不挂在项目下、阅读与写作严格隔离�
     .click();
   const settingsDialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(settingsDialog).toBeVisible();
-  await settingsDialog.getByRole("button", { name: "实验室", exact: true }).click();
+  await settingsDialog.getByRole("button", { name: "系统与高级", exact: true }).click();
   await settingsDialog.getByRole("switch", { name: "显示实验性应用" }).click();
   await expect(
     settingsDialog.getByRole("switch", { name: "显示实验性应用" }),

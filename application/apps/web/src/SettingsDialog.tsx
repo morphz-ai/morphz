@@ -621,7 +621,7 @@ export function SettingsDialog({
               />
               <SettingsGroup
                 id="settings-card-send"
-                title={t("settings.dialog.input.sendModesHeading")}
+                title={t("settings.search.input.send.title")}
                 highlighted={highlightedAnchor === "settings-card-send"}
               >
                 <SettingsRow
@@ -654,7 +654,10 @@ export function SettingsDialog({
                   }
                 />
                 <div className="settings-row-embed">
-                  <p className="settings-description m-0">
+                  <div className="settings-row-label">
+                    {t("settings.dialog.input.sendModesHeading")}
+                  </div>
+                  <p className="settings-description m-0 mt-0.5">
                     {t("settings.dialog.input.sendModesDesc", { option })}
                   </p>
                 </div>

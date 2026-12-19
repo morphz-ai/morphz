@@ -377,9 +377,10 @@ test("notification settings are not list filters and dialog centers in content",
   await expect(dialog.getByRole("radio")).toHaveCount(0);
   await dialog.getByRole("button", { name: "通知设置", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "设置", exact: true });
-  await expect(dialog.getByRole("radio")).toHaveCount(2);
-  await expect(dialog.getByRole("radio", { name: "全部提醒" })).toBeVisible();
-  await expect(dialog.getByRole("radio", { name: "不提示" })).toBeVisible();
+  const modeGroup = dialog.getByRole("group", { name: "通知提醒", exact: true });
+  await expect(modeGroup.getByRole("button")).toHaveCount(2);
+  await expect(modeGroup.getByRole("button", { name: "全部接收" })).toBeVisible();
+  await expect(modeGroup.getByRole("button", { name: "静音关闭" })).toBeVisible();
   const content = await page.locator(".workspace").boundingBox();
   const bounds = await dialog.boundingBox();
   expect(
