@@ -1457,6 +1457,7 @@ fn late_warning_keeps_published_messages_and_binds_both_evaluations() {
     let mut message = segmented_text_message(
         "user",
         SegmentedModelText {
+            mind_prefix: false,
             parts: vec![before.clone(), part(&entry.text, false), annotation.clone()],
             prompt_cache_key: Some("original".into()),
         },
@@ -1677,6 +1678,7 @@ fn prompt_cache_transport_seed_round_trip_is_one_user_message_with_structured_bl
     let context = segmented_text_message(
         "user",
         SegmentedModelText {
+            mind_prefix: false,
             parts: vec![
                 ModelTextPart {
                     text: "stable context".to_string(),
@@ -2076,6 +2078,7 @@ fn prompt_cache_transport_rebases_for_context_commit_but_not_delta_retirement() 
     let context = segmented_text_message(
         "user",
         SegmentedModelText {
+            mind_prefix: false,
             parts: vec![ModelTextPart {
                 text: "(context (inbox (observation (ref @e1))))".to_string(),
                 cache_boundary_after: true,
@@ -3851,6 +3854,7 @@ fn delta_mind_requires_an_exact_projection_and_contiguous_additive_receipts() {
     let segmented = segmented_text_message(
         "user",
         SegmentedModelText {
+            mind_prefix: false,
             parts: vec![ModelTextPart {
                 text: seed.content.clone(),
                 cache_boundary_after: true,
@@ -4543,6 +4547,7 @@ fn delta_scheduler_wire_reuses_only_rows_available_in_the_request() {
     let seed = segmented_text_message(
         "user",
         SegmentedModelText {
+            mind_prefix: false,
             parts: vec![ModelTextPart {
                 text: "Context:\n(context (kernel) (evaluation-environment) (evaluate))".into(),
                 cache_boundary_after: true,
@@ -4863,7 +4868,7 @@ fn delta_long_mind_reuses_whole_frames_and_rebinds_only_the_current_return() {
     let wire = |message| segmented_model_text(&split(message)).unwrap();
     let first = wire(&a);
     let rebuilt = wire(&b);
-    assert!(first.has_split_seed());
+    assert!(first.has_split_seed() && first.mind_prefix && rebuilt.mind_prefix);
     assert_eq!(first.parts.len(), 2);
     assert_eq!(first.parts[0], rebuilt.parts[0]);
     assert_ne!(first.parts[0], wire(&c).parts[0]);
@@ -5651,6 +5656,7 @@ fn delta_projected_schema_survives_only_verified_ref_updates() {
     let mut message = segmented_text_message(
         "user",
         SegmentedModelText {
+            mind_prefix: false,
             parts: parts.clone(),
             prompt_cache_key: None,
         },
@@ -5759,6 +5765,7 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
     let seed = segmented_text_message(
         "user",
         SegmentedModelText {
+            mind_prefix: false,
             parts: vec![ModelTextPart {
                 text: "(context (inbox))".into(),
                 cache_boundary_after: true,
@@ -5801,6 +5808,22 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
             let full = split_state_delta_message(&seed, chain, None, "scope", Some(step)).unwrap();
             append_execution_message(&full, chain, SessionPosture::Work).unwrap_or(full)
         };
+        if i == 1 {
+            let mut scheduled = history.clone();
+            scheduled.last_mut().unwrap().text =
+                body.replace("(queue)", "(queue (scheduled (id alarm)))");
+            let mut status = patch.clone();
+            status.text = patch.text.replace("(queue)", "(queue same-as-seed)");
+            assert_eq!(
+                encode(&scheduled, &status).name.as_deref(),
+                Some(crate::llm::MODEL_APPEND_DELTA_NAME)
+            );
+            for change in ["(queue)", "(queue (scheduled (id other)))"] {
+                status.text = patch.text.replace("(queue)", change);
+                assert!(model_visible_message_text(&encode(&scheduled, &status))
+                    .contains("(operation set-active-evaluation)"));
+            }
+        }
         let msg = encode(&history, &patch);
         assert_eq!(
             msg.name.as_deref(),

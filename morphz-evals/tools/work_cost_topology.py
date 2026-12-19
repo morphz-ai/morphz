@@ -400,14 +400,14 @@ def maintenance_case(f, name, case, sharing):
     )
 
 
-def restart_case(binary):
+def restart_case(binary, *, retired=False):
     with (
         TemporaryDirectory() as tmp,
         environment(
-            binary, MODEL, "registered", Path(tmp), respond, max_requests=8
+            binary, MODEL, "registered", Path(tmp), respond, max_requests=10
         ) as env,
     ):
-        f = Fixture(env, Path(tmp), None)
+        f = Fixture(env, Path(tmp), "shared" if retired else None)
 
         def send(label, *actions, posture=None):
             f.meter.plan = list(actions)
@@ -417,11 +417,13 @@ def restart_case(binary):
                 len(replies) == 1 and not f.meter.plan and not state["writes"],
                 label + " unexpected side effect",
             )
+            if retired and label != "TESTHISTORY_717":
+                require(not any(m["history"] for m in wire), "retired input leaked")
             return [m["posture"] for m in wire]
 
         require(
             send(
-                "start",
+                "TESTHISTORY_717" if retired else "start",
                 (
                     "morph",
                     {
@@ -438,6 +440,19 @@ def restart_case(binary):
             == ["chat", "work", "work"],
             "display metadata retried or bypassed the work transition",
         )
+        if retired:
+            target = f.conn.execute(
+                "SELECT rowid FROM events WHERE session_id=? AND topic='chat/user_message' "
+                "ORDER BY rowid DESC LIMIT 1", (f.a,)
+            ).fetchone()[0]
+            f.turn(
+                "retire-peer",
+                ("context_tx", {
+                    "transaction": f"(context-tx (base-version 0) (reason done) (retire @e{target}))"
+                }),
+                other=True,
+                commits=1,
+            )
         f.meter.restart_runtime()
         require(send("restart") == ["work"], "lost work hint across restart")
         f.meter.restart_runtime()
@@ -448,7 +463,7 @@ def restart_case(binary):
         )
         f.meter.restart_runtime()
         require(send("stay") == ["chat"], "reused older work past a chat decision")
-        print("PASS restart, same work branch and explicit chat", len(f.meter.rows))
+        print("PASS restart, same work branch and explicit chat", "retired" if retired else "visible", len(f.meter.rows))
         return len(f.meter.rows)
 
 
@@ -928,6 +943,7 @@ def main():
             f"PASS derive/{sharing} {run(binary, 'derive', sharing)} physical requests"
         )
     restart_case(binary)
+    restart_case(binary, retired=True)
     family = check_waiting_parent(binary)
     pressure = check_final_budget(binary)
     print(

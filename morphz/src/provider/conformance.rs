@@ -866,6 +866,7 @@ fn anthropic_explicit_cache_breakpoints_are_bounded_and_off_is_silent() {
     let segmented = segmented_text_message(
         "user",
         SegmentedModelText {
+            mind_prefix: false,
             parts: vec![
                 ModelTextPart {
                     text: "stable".into(),
@@ -977,6 +978,7 @@ fn anthropic_cache_rotates_inbox_boundaries_without_mutating_content() {
             segmented_text_message(
                 "user",
                 SegmentedModelText {
+                    mind_prefix: false,
                     parts,
                     prompt_cache_key: None,
                 },
@@ -1119,6 +1121,7 @@ fn large_mind_candidate_gets_breakpoint_without_displacing_inbox_history() {
             segmented_text_message(
                 "user",
                 SegmentedModelText {
+                    mind_prefix: false,
                     parts,
                     prompt_cache_key: None,
                 },
@@ -1204,6 +1207,7 @@ fn claude_oauth_cache_profile_never_mixes_generic_5m_before_1h_breakpoints() {
         segmented_text_message(
             "user",
             SegmentedModelText {
+                mind_prefix: false,
                 parts: vec![ModelTextPart {
                     text: "stable context".into(),
                     cache_boundary_after: true,
@@ -1284,6 +1288,7 @@ fn claude_oauth_legacy_model_preserves_multi_turn_1h_prefix_before_dynamic_tail(
             segmented_text_message(
                 "user",
                 SegmentedModelText {
+                    mind_prefix: false,
                     parts,
                     prompt_cache_key: None,
                 },
@@ -1358,6 +1363,7 @@ fn claude_oauth_mid_conversation_system_precedes_dynamic_context_and_stays_cache
             segmented_text_message(
                 "user",
                 SegmentedModelText {
+                    mind_prefix: false,
                     parts: vec![
                         ModelTextPart {
                             text: "(context (protocol (version 1)) (inbox (obs a)".into(),

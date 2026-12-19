@@ -39,6 +39,9 @@ const STEP_RULE: &str = "Only a final input-step or tool-step updates evaluate. 
 struct Step {
     binding: SExpr,
     event: SExpr,
+    // Part of the proof, never part of the model-visible step. The patch
+    // may reference a queue only if the canonical entry actually had one.
+    scheduled: bool,
 }
 
 // When the seed was created by a maintenance/tool continuation it carries
@@ -88,20 +91,27 @@ fn turn_start(control: &SExpr, patch: bool) -> Option<SExpr> {
     Some(delta_pair("turn-start", delta_atom(left)))
 }
 
-fn one_thread(kernel: &SExpr) -> Option<&SExpr> {
+fn one_thread(kernel: &SExpr, patch: bool) -> Option<(&SExpr, bool)> {
     let scheduler = named_form(kernel, "thread-scheduler")?;
     only(scheduler, &["threads", "thread-groups", "queue"])?;
     let [row] = children(named_form(scheduler, "threads")?)? else {
         return None;
     };
-    if !children(named_form(scheduler, "queue")?)?.is_empty()
-        || !children(named_form(scheduler, "thread-groups")?)?.is_empty()
+    let queue = children(named_form(scheduler, "queue")?)?;
+    let scheduled = match queue {
+        [] => false,
+        // LiveFields only emits this marker after exact Seed equality.
+        [SExpr::Atom(tag)] if patch && tag == "same-as-seed" => true,
+        rows if !patch && rows.iter().all(|r| form_name(r) == Some("scheduled")) => true,
+        _ => return None,
+    };
+    if !children(named_form(scheduler, "thread-groups")?)?.is_empty()
         || atom(row, &["phase"])? != "running"
         || atom(row, &["lifecycle"])? != "open"
     {
         return None;
     }
-    Some(row)
+    Some((row, scheduled))
 }
 
 // Derive from the immutable, already visibility-checked event and the
@@ -132,12 +142,13 @@ fn describe(
         return None;
     }
     let kernel = named_form(form, "kernel")?;
-    let row = if !tool && named_form(kernel, "thread-scheduler").is_none() {
+    let (row, scheduled) = if !tool && named_form(kernel, "thread-scheduler").is_none() {
         // The Chat projection has no work scheduler. Its verified
         // evaluate/thread and root-turn are still present.
-        None
+        (None, false)
     } else {
-        Some(one_thread(kernel)?)
+        let (row, scheduled) = one_thread(kernel, original.is_some())?;
+        (Some(row), scheduled)
     };
     let scope = named_form(
         form,
@@ -256,6 +267,7 @@ fn describe(
         ),
     ];
     Some(Step {
+        scheduled,
         binding: delta_list(
             if tool {
                 "execution-binding"
@@ -624,7 +636,7 @@ fn verify_current(
         let observed = crate::sexpr::parse(&last.text).ok()?;
         let obs = observed.get_path(&["inbox-append", "observation"])?;
         let session = atom(current, &["patch-session", "id"])?;
-        if has_scheduler && atom(one_thread(kernel)?, &["session"])? != session {
+        if has_scheduler && atom(one_thread(kernel, true)?.0, &["session"])? != session {
             return None;
         }
         return (last.observation_id == root

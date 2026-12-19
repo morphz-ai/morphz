@@ -696,6 +696,7 @@ fn structured_delta_cache_emits_one_user_item_with_multiple_text_blocks() {
         let message = segmented_text_message(
             "user",
             SegmentedModelText {
+                mind_prefix: false,
                 parts: vec![
                     ModelTextPart {
                         text: "(context (inbox))".to_string(),
@@ -862,7 +863,41 @@ fn structured_delta_cache_emits_one_user_item_with_multiple_text_blocks() {
         assert_eq!(reset["prompt_cache_key"], fresh["prompt_cache_key"]);
         long_seed.parts[1].text = "more volatile than stable".repeat(5);
         long.content = serde_json::to_string(&long_seed).unwrap();
-        assert_eq!(send(long)["input"].as_array().unwrap().len(), 3);
+        assert_eq!(send(long.clone())["input"].as_array().unwrap().len(), 3);
+        // Long Mind + a larger Inbox. Content boundaries survive inside
+        // the second item. A later independent event is never folded in.
+        long_seed.mind_prefix = true;
+        let r = long_seed.parts.pop().unwrap();
+        for label in ["chunkA", "chunkB", "chunkC"] {
+            let mut block = long_seed.parts[1].clone();
+            block.text = label.into();
+            long_seed.parts.push(block);
+        }
+        long_seed.parts.push(r);
+        long.content = serde_json::to_string(&long_seed).unwrap();
+        let grouped = send(long.clone());
+        assert_eq!(grouped["input"].as_array().unwrap().len(), 2);
+        assert_eq!(grouped["input"][0], fresh["input"][0]);
+        assert_eq!(grouped["input"][1]["content"][4]["text"], receipt);
+        long_seed.parts.pop();
+        let mut delta = long_seed.parts[1].clone();
+        delta.cache_boundary_candidate_after = true;
+        delta.text = "new event".into();
+        long_seed.parts.push(delta);
+        long.content = serde_json::to_string(&long_seed).unwrap();
+        for tag in [
+            crate::llm::MODEL_APPEND_DELTA_NAME,
+            crate::llm::MODEL_DELTA_TAIL_NAME,
+        ] {
+            long.name = Some(tag.into());
+            let next = send(long.clone());
+            assert_eq!(next["input"][0], grouped["input"][0]);
+            assert_eq!(
+                next["input"][1]["content"].as_array().unwrap(),
+                &grouped["input"][1]["content"].as_array().unwrap()[..4]
+            );
+            assert_eq!(next["input"][2]["content"][0]["text"], "new event");
+        }
         assert_eq!(fresh["input"].as_array().unwrap().len(), 2);
         assert_eq!(fresh["input"][0], continued["input"][0]);
         assert_ne!(fresh["input"][1], continued["input"][1]);
@@ -908,6 +943,7 @@ fn structured_delta_cache_preserves_native_text_blocks_across_protocols() {
     let message = segmented_text_message(
         "user",
         SegmentedModelText {
+            mind_prefix: false,
             parts: vec![
                 ModelTextPart {
                     text: "(context (inbox))".to_string(),
@@ -1240,6 +1276,7 @@ fn providers_without_explicit_breakpoint_support_receive_canonical_text() {
     let message = segmented_text_message(
         "user",
         SegmentedModelText {
+            mind_prefix: false,
             parts: vec![
                 ModelTextPart {
                     text: "alpha".to_string(),

@@ -327,6 +327,7 @@ mod tests {
         let seed = segmented_text_message(
             "user",
             SegmentedModelText {
+                mind_prefix: false,
                 parts: vec![ModelTextPart {
                     text: "(context (inbox))".into(),
                     cache_boundary_after: true,
@@ -445,6 +446,7 @@ mod tests {
         let seed = segmented_text_message(
             "user",
             SegmentedModelText {
+                mind_prefix: false,
                 parts: vec![ModelTextPart {
                     text: "(context (inbox))".into(),
                     cache_boundary_after: true,

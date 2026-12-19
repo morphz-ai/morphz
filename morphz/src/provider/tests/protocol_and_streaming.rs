@@ -2194,6 +2194,7 @@ fn default_delta_and_full_preserve_text_and_cohort_on_public_and_codex() {
     let context = segmented_text_message(
         "user",
         SegmentedModelText {
+            mind_prefix: false,
             parts: vec![
                 ModelTextPart {
                     text: "stable".to_string(),

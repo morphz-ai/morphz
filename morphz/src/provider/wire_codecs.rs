@@ -356,11 +356,40 @@ pub(in crate::provider) fn build_openai_responses_request(
             }));
             continue;
         }
-        if let Some(segmented) = segmented_model_text(message) {
+        if let Some(mut segmented) = segmented_model_text(message) {
             // Only the leading segment receives the provider's routing key.
             // Later fragments around native images share that same cohort.
             if prompt_cache_key.is_none() {
                 prompt_cache_key = segmented.prompt_cache_key.clone();
+            }
+            if prompt_cache_wire_mode == PromptCacheWireMode::ImplicitContentBoundaries
+                && segmented.mind_prefix
+                && crate::llm::is_delta_envelope(message)
+                && segmented.has_split_seed()
+            {
+                // Keep one closed Mind item. Sending each old Inbox chunk as
+                // another item can cost the next rebase its entire Mind hit.
+                // Keep the original blocks, in order, in a single second item.
+                // Only a fresh snapshot's ephemeral receipt can join it, never
+                // a Delta, an evaluation patch, or anything across an image.
+                let fixed = segmented
+                    .parts
+                    .iter()
+                    .take_while(|p| p.cache_boundary_after && !p.cache_boundary_candidate_after)
+                    .count();
+                let receipt = matches!(&segmented.parts[fixed..], [p]
+                    if !p.cache_boundary_after && !p.cache_boundary_candidate_after
+                    && p.text.starts_with("\n(current-response-annotations "));
+                let mut seed = segmented
+                    .parts
+                    .drain(..fixed + usize::from(receipt))
+                    .map(|part| json!({"type":"input_text","text":part.text}));
+                let head = seed.next().expect("split seed has at least two parts");
+                input.push(json!({"role": message.role, "content": [head]}));
+                input.push(json!({"role": message.role, "content": seed.collect::<Vec<_>>()}));
+                if segmented.parts.is_empty() {
+                    continue;
+                }
             }
             if prompt_cache_wire_mode == PromptCacheWireMode::ImplicitMessageBoundaries {
                 // Do not reuse the explicit-breakpoint planner here. Its
