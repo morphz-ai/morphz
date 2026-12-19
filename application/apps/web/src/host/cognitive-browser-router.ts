@@ -58,6 +58,7 @@ export interface CognitiveBrowserRouterPorts {
     signal: AbortSignal,
   ): Promise<BrowserResultMap["bindProject"]>;
   setToolbarActions?(actions: readonly DeclarativeToolbarAction[]): void;
+  copyText?(text: string, signal: AbortSignal): Promise<{ copied: boolean }>;
   /** Optional v1 SDK host extensions for private storage, live stream & invalidation. */
   v1Extensions?: {
     privateStore?: {
@@ -445,6 +446,12 @@ export function createCognitiveBrowserRouter(
         case "setToolbarActions": {
           ports.setToolbarActions?.(structuredClone(request.actions));
           result = { updated: true };
+          break;
+        }
+        case "copyText": {
+          result = ports.copyText
+            ? await ports.copyText(request.text, signal)
+            : { copied: false };
           break;
         }
       }

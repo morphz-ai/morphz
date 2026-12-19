@@ -11,17 +11,89 @@
     any: "任意机器人",
   };
 
-  const STATUS_LABELS = {
-    active: "使用中",
-    paused: "已暂停",
-    revoked: "已撤销",
+  const CHANNEL_SVG_PATHS = {
+    wechat:
+      '<path d="M9.5 11.5a4.5 4.5 0 1 1 5.66 4.35L17 17.5l-1.95-.55A4.5 4.5 0 0 1 9.5 11.5Z"/><path d="M6.5 9.5a5 5 0 0 1 6.76-4.68"/><path d="M8.5 14.5A5 5 0 0 1 3 9.5a5 5 0 0 1 2.2-4.14"/>',
+    feishu:
+      '<path d="M4 17 15 4l5 4-9 11-7-2Z"/><path d="M9 11.5 15 14"/>',
+    dingtalk:
+      '<path d="M12 3a9 9 0 1 0 9 9"/><path d="M8 10h8l-3 5h3l-5 5 1.2-4H9l-1-6Z"/>',
+    wecom:
+      '<rect x="4" y="6" width="16" height="12" rx="3"/><path d="m4 10 8 4 8-4"/>',
+    telegram:
+      '<path d="m21 4-3 15-6.5-4.5L9 19l-1-5.5L21 4Z"/><path d="M8 13.5 21 4"/>',
+    discord:
+      '<path d="M7.5 17.5c-2.5-.8-3.5-2.5-3.5-6 0-3 1.5-5.5 4-6.5l1 2h6l1-2c2.5 1 4 3.5 4 6.5 0 3.5-1 5.2-3.5 6l-1.5-2h-6l-1.5 2Z"/><circle cx="9.5" cy="11.5" r="1"/><circle cx="14.5" cy="11.5" r="1"/>',
+    any:
+      '<rect x="5" y="7" width="14" height="10" rx="2"/><circle cx="9.5" cy="12" r="1"/><circle cx="14.5" cy="12" r="1"/><path d="M12 4v3"/>',
   };
 
+  // Mirrors @morphz/cognitive-app-sdk/tokens 1:1 for air-gapped plain JS execution.
   const ACCENT_PALETTE = {
-    cyan: { primary: "#0ea5b7", ring: "rgba(14, 165, 183, 0.35)", muted: "rgba(14, 165, 183, 0.12)" },
-    iris: { primary: "#6366f1", ring: "rgba(99, 102, 241, 0.35)", muted: "rgba(99, 102, 241, 0.12)" },
-    coral: { primary: "#e16f53", ring: "rgba(225, 111, 83, 0.35)", muted: "rgba(225, 111, 83, 0.12)" },
-    mono: { primary: "#52525b", ring: "rgba(82, 82, 91, 0.3)", muted: "rgba(82, 82, 91, 0.12)" },
+    cyan: {
+      light: {
+        primary: "#0f7b88",
+        strong: "#095c66",
+        onAccent: "#ffffff",
+        soft: "rgba(15, 123, 136, 0.11)",
+        ring: "rgba(15, 123, 136, 0.32)",
+      },
+      dark: {
+        primary: "#56d0de",
+        strong: "#39b4c3",
+        onAccent: "#0a181a",
+        soft: "rgba(86, 208, 222, 0.15)",
+        ring: "rgba(86, 208, 222, 0.35)",
+      },
+    },
+    iris: {
+      light: {
+        primary: "#684ed0",
+        strong: "#4f36b5",
+        onAccent: "#ffffff",
+        soft: "rgba(104, 78, 208, 0.11)",
+        ring: "rgba(104, 78, 208, 0.32)",
+      },
+      dark: {
+        primary: "#a58cff",
+        strong: "#9d84fa",
+        onAccent: "#141024",
+        soft: "rgba(165, 140, 255, 0.16)",
+        ring: "rgba(165, 140, 255, 0.35)",
+      },
+    },
+    coral: {
+      light: {
+        primary: "#bc5246",
+        strong: "#963b31",
+        onAccent: "#ffffff",
+        soft: "rgba(188, 82, 70, 0.11)",
+        ring: "rgba(188, 82, 70, 0.32)",
+      },
+      dark: {
+        primary: "#f08a7e",
+        strong: "#df7164",
+        onAccent: "#250f0d",
+        soft: "rgba(240, 138, 126, 0.16)",
+        ring: "rgba(240, 138, 126, 0.35)",
+      },
+    },
+    mono: {
+      light: {
+        primary: "#272930",
+        strong: "#111217",
+        onAccent: "#ffffff",
+        soft: "rgba(39, 41, 48, 0.09)",
+        ring: "rgba(39, 41, 48, 0.28)",
+      },
+      dark: {
+        primary: "#e2e4eb",
+        strong: "#ffffff",
+        onAccent: "#141418",
+        soft: "rgba(226, 228, 235, 0.13)",
+        ring: "rgba(226, 228, 235, 0.32)",
+      },
+    },
   };
 
   function applyTheme(theme) {
@@ -37,27 +109,123 @@
               ? false
               : typeof matchMedia === "function" &&
                 matchMedia("(prefers-color-scheme: dark)").matches;
-    const accent = ACCENT_PALETTE[theme.accent] || ACCENT_PALETTE.cyan;
+    const set = ACCENT_PALETTE[theme.accent] || ACCENT_PALETTE.cyan;
+    const accent = isDark ? set.dark : set.light;
+    const highContrast = theme.nativeContrast === true;
+    const reducedTransparency = theme.reducedTransparency === true;
+    const solidSurfaces = reducedTransparency || highContrast;
+    const reducedMotion = theme.motion === "reduced";
     const root = document.documentElement;
+    const canvas = isDark ? "#1b1b1f" : "#ffffff";
+    const ink = isDark ? "#f4f4f5" : "#18181b";
+    const muted = isDark ? "#9898a4" : "#62626b";
+    const border = highContrast
+      ? isDark
+        ? "#8e8e98"
+        : "#898992"
+      : isDark
+        ? "rgba(255, 255, 255, 0.08)"
+        : "rgba(24, 24, 27, 0.08)";
+    const hairline = highContrast
+      ? border
+      : isDark
+        ? "rgba(255, 255, 255, 0.06)"
+        : "rgba(24, 24, 27, 0.06)";
+    const borderStrong = highContrast
+      ? ink
+      : isDark
+        ? "rgba(255, 255, 255, 0.12)"
+        : "rgba(24, 24, 27, 0.14)";
+    const controlBorder = highContrast
+      ? ink
+      : isDark
+        ? "rgba(255, 255, 255, 0.14)"
+        : "rgba(24, 24, 27, 0.12)";
+    const solidDialog = isDark ? "#26262c" : "#ffffff";
+
+    root.setAttribute("data-scheme", isDark ? "dark" : "light");
     root.setAttribute("data-appearance", theme.appearance || "system");
     root.setAttribute("data-accent", theme.accent || "cyan");
-    root.setAttribute("data-scheme", isDark ? "dark" : "light");
-    root.style.setProperty("color-scheme", isDark ? "dark" : "light");
-    root.style.setProperty("--morphz-bg", isDark ? "#111318" : "#f7f8fa");
-    root.style.setProperty("--morphz-surface", isDark ? "#181b22" : "#ffffff");
-    root.style.setProperty("--morphz-surface-raised", isDark ? "#1f242d" : "#ffffff");
-    root.style.setProperty(
-      "--morphz-border",
-      isDark ? "rgba(255, 255, 255, 0.1)" : "rgba(15, 23, 42, 0.1)",
-    );
-    root.style.setProperty("--morphz-ink", isDark ? "#f4f6f9" : "#0f172a");
-    root.style.setProperty("--morphz-ink-muted", isDark ? "#9aa4b2" : "#64748b");
-    root.style.setProperty("--morphz-accent", accent.primary);
-    root.style.setProperty("--morphz-accent-ring", accent.ring);
-    root.style.setProperty("--morphz-accent-muted", accent.muted);
-    root.style.setProperty("--morphz-danger", isDark ? "#f87171" : "#dc2626");
-    root.style.setProperty("--morphz-success", isDark ? "#34d399" : "#059669");
-    root.style.setProperty("--morphz-warning", isDark ? "#fbbf24" : "#d97706");
+    root.setAttribute("data-reduced-transparency", reducedTransparency ? "true" : "false");
+    root.setAttribute("data-native-contrast", highContrast ? "more" : "no-preference");
+    root.setAttribute("data-app-motion", reducedMotion ? "reduce" : "full");
+
+    const vars = {
+      "color-scheme": isDark ? "dark" : "light",
+      "--motion-feedback": reducedMotion ? "0ms" : "110ms",
+      "--morphz-canvas": canvas,
+      "--morphz-bg": canvas,
+      "--morphz-surface": isDark ? "#222227" : "#f8f8fa",
+      "--morphz-surface-subtle": isDark ? "#2a2a31" : "#f3f3f7",
+      "--morphz-surface-raised": isDark ? "#28282f" : "#ffffff",
+      "--morphz-hover": isDark ? "#2e2e35" : "#e7e7ec",
+      "--morphz-selection": isDark ? "#36363e" : "#e8e8ee",
+      "--morphz-control-fill": isDark ? "#2b2b31" : "#ffffff",
+      "--morphz-segment-track": isDark
+        ? "rgba(255, 255, 255, 0.06)"
+        : "rgba(24, 24, 27, 0.055)",
+      "--morphz-segment-active": isDark
+        ? "rgba(255, 255, 255, 0.12)"
+        : "#ffffff",
+      "--morphz-ink": ink,
+      "--morphz-ink-secondary": isDark ? "#b3b3bc" : "#4a4a52",
+      "--morphz-ink-muted": muted,
+      "--morphz-muted": muted,
+      "--morphz-hairline": hairline,
+      "--morphz-border": border,
+      "--morphz-border-strong": borderStrong,
+      "--morphz-control-border": controlBorder,
+      "--morphz-accent": accent.primary,
+      "--morphz-accent-strong": accent.strong,
+      "--morphz-on-accent": accent.onAccent,
+      "--morphz-accent-soft": accent.soft,
+      "--morphz-accent-muted": accent.soft,
+      "--morphz-accent-ring": accent.ring,
+      "--morphz-success": isDark ? "#70d48c" : "#187d3d",
+      "--morphz-success-soft": isDark
+        ? "rgba(112, 212, 140, 0.16)"
+        : "rgba(24, 125, 61, 0.11)",
+      "--morphz-warning": isDark ? "#f0b86d" : "#8a4e16",
+      "--morphz-warning-soft": isDark
+        ? "rgba(240, 184, 109, 0.16)"
+        : "rgba(138, 78, 22, 0.11)",
+      "--morphz-danger": isDark ? "#f28b91" : "#b4232c",
+      "--morphz-danger-soft": isDark
+        ? "rgba(242, 139, 145, 0.16)"
+        : "rgba(180, 35, 44, 0.1)",
+      "--morphz-on-danger": isDark ? "#2e0d10" : "#ffffff",
+      "--morphz-surface-dialog": solidSurfaces
+        ? solidDialog
+        : isDark
+          ? "rgba(34, 34, 39, 0.88)"
+          : "rgba(255, 255, 255, 0.92)",
+      "--morphz-surface-popover": solidSurfaces
+        ? solidDialog
+        : isDark
+          ? "rgba(34, 34, 39, 0.86)"
+          : "rgba(255, 255, 255, 0.92)",
+      "--morphz-popup-blur": solidSurfaces ? "none" : "blur(28px) saturate(1.8)",
+      "--morphz-backdrop": isDark
+        ? "rgba(0, 0, 0, 0.52)"
+        : "rgba(15, 23, 42, 0.16)",
+      "--morphz-elevation-small": isDark
+        ? "0 1px 2px rgba(0, 0, 0, 0.24)"
+        : "0 1px 2px rgba(0, 0, 0, 0.04)",
+      "--morphz-elevation-popover": isDark
+        ? "0 14px 36px -6px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.34)"
+        : "0 14px 36px -6px rgba(15, 23, 42, 0.15), 0 2px 8px rgba(15, 23, 42, 0.07)",
+      "--morphz-elevation-modal": isDark
+        ? "0 32px 80px -14px rgba(0, 0, 0, 0.72), 0 4px 14px rgba(0, 0, 0, 0.4)"
+        : "0 32px 80px -14px rgba(15, 23, 42, 0.24), 0 4px 14px rgba(15, 23, 42, 0.08)",
+      "--morphz-glass-rim": solidSurfaces
+        ? "none"
+        : isDark
+          ? "inset 0 1px 0 rgba(255, 255, 255, 0.11), inset 0 -0.5px 0 rgba(0, 0, 0, 0.45)"
+          : "inset 0 1px 0 rgba(255, 255, 255, 0.88), inset 0 -0.5px 0 rgba(15, 23, 42, 0.06)",
+    };
+    for (const [key, value] of Object.entries(vars)) {
+      root.style.setProperty(key, value);
+    }
   }
 
   // ---- Pure SDK Browser Wire Client (morphz-cognitive-ui/v1) ----
@@ -111,7 +279,8 @@
 
   function initBridge() {
     if (typeof window.__morphzCognitiveDocument !== "function") {
-      showNotice("请在 Morphz 桌面或网页中打开「共享」。", "error");
+      el("loadingStage").hidden = true;
+      showToast("请在 Morphz 桌面或网页中打开「共享」。", "error", 0);
       rejectReady(new Error("unsupported"));
       return;
     }
@@ -154,8 +323,8 @@
             return;
           }
           if (msg.type === "morphz-cognitive-ui/v1:toolbarAction") {
-            if (msg.actionId === "invite") openInviteModal();
-            else if (msg.actionId === "refresh") void refreshAll();
+            if (msg.actionId === "invite") openInviteDialog();
+            else if (msg.actionId === "refresh") void refreshAll({ notify: true });
             return;
           }
           if (msg.type === "morphz-cognitive-ui/v1:retire") {
@@ -168,7 +337,9 @@
             pending.delete(msg.requestId);
             if (!msg.ok) {
               const code = (msg.error && msg.error.code) || "unavailable";
-              entry.reject(new Error(code === "forbidden" ? "没有权限执行该操作。" : "操作未能完成，请重试。"));
+              entry.reject(
+                new Error(code === "forbidden" ? "没有权限执行该操作。" : "操作未能完成，请重试。"),
+              );
             } else {
               entry.resolve(msg.result);
             }
@@ -194,216 +365,1000 @@
 
   // ---- App State ----
   const state = {
+    loaded: false,
     members: [],
     invitations: [],
     availableChannels: [],
-    summary: { totalMembers: 0, activeMembers: 0, totalChannels: 0, todayMessages: 0 },
+    filter: "all",
     selectedMemberId: null,
-    revokeTarget: null,
+    editingProfile: false,
+    mobileDetailOpen: false,
     activeWechatLoginId: null,
     activeWechatMemberId: null,
     lastInviteCode: "",
     lastInviteChannelLabel: "",
+    confirmAction: null,
+    toastTimer: null,
+    copyTimer: null,
+    lastFocusedBeforeInvite: null,
+    lastFocusedBeforeConfirm: null,
+    menuAnchorEl: null,
+    quotaSavedMemberId: null,
+    quotaSavedTimer: null,
+    submittingInvite: false,
+    submittingConfirm: false,
   };
 
   function el(id) {
     return document.getElementById(id);
   }
 
-  function showNotice(text, kind) {
-    const bar = el("noticeBar");
-    if (!text) {
-      bar.hidden = true;
-      return;
-    }
-    bar.hidden = false;
-    bar.className = "notice-bar" + (kind ? " " + kind : "");
-    bar.textContent = text;
-  }
-
-  function formatQuotaText(member) {
-    const u = member.usage || { dailyMessages: 0, monthlyMessages: 0, dailyLimit: null, monthlyLimit: null };
-    const parts = [];
-    if (u.dailyLimit !== null && u.dailyLimit !== undefined) {
-      parts.push("今日 " + u.dailyMessages + " / " + u.dailyLimit + " 次");
-    } else if (u.monthlyLimit !== null && u.monthlyLimit !== undefined) {
-      parts.push("本月 " + u.monthlyMessages + " / " + u.monthlyLimit + " 次");
-    } else {
-      parts.push("不限额度");
-      if (u.dailyMessages > 0) parts.push("今日已聊 " + u.dailyMessages + " 次");
-    }
-    return parts.join(" · ");
-  }
-
   function clearChildren(node) {
     while (node.firstChild) node.removeChild(node.firstChild);
   }
 
-  function makeBadge(text, cls) {
+  function showToast(text, kind, durationMs) {
+    const toast = el("toast");
+    if (state.toastTimer) {
+      clearTimeout(state.toastTimer);
+      state.toastTimer = null;
+    }
+    if (!text) {
+      toast.hidden = true;
+      return;
+    }
+    toast.hidden = false;
+    toast.className = "toast" + (kind ? " is-" + kind : "");
+    toast.textContent = text;
+    const ms = durationMs === undefined ? 2600 : durationMs;
+    if (ms > 0) {
+      state.toastTimer = setTimeout(() => {
+        toast.hidden = true;
+        state.toastTimer = null;
+      }, ms);
+    }
+  }
+
+  function avatarToneIndex(seed) {
+    const str = String(seed || "m");
+    let hash = 0;
+    for (let i = 0; i < str.length; i++) {
+      hash = (hash * 31 + str.charCodeAt(i)) | 0;
+    }
+    return Math.abs(hash) % 5;
+  }
+
+  function createAvatar(name, seed, size) {
     const span = document.createElement("span");
-    span.className = "badge" + (cls ? " " + cls : "");
-    span.textContent = text;
+    const tone = avatarToneIndex(seed || name);
+    span.className = "avatar avatar-" + (size || "sm") + " avatar-tone-" + tone;
+    const text = String(name || "?").trim();
+    span.textContent = text ? Array.from(text)[0].toUpperCase() : "?";
+    span.setAttribute("aria-hidden", "true");
     return span;
   }
 
-  function renderSummary() {
-    const bar = el("summaryBar");
-    clearChildren(bar);
-    const items = [
-      ["共享成员", state.summary.totalMembers],
-      ["使用中", state.summary.activeMembers],
-      ["已绑通道", state.summary.totalChannels],
-      ["今日消息", state.summary.todayMessages],
-    ];
-    for (const [label, value] of items) {
-      const chip = document.createElement("span");
-      chip.className = "summary-item";
-      const strong = document.createElement("strong");
-      strong.textContent = String(value);
-      const txt = document.createTextNode(label + " ");
-      chip.appendChild(txt);
-      chip.appendChild(strong);
-      bar.appendChild(chip);
+  function createSvg(pathMarkup, size, className) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", String(size || 14));
+    svg.setAttribute("height", String(size || 14));
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.75");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    if (className) svg.setAttribute("class", className);
+    svg.innerHTML = pathMarkup;
+    return svg;
+  }
+
+  function createChannelIcon(channelName, size) {
+    const paths = CHANNEL_SVG_PATHS[channelName] || CHANNEL_SVG_PATHS.any;
+    return createSvg(paths, size || 14);
+  }
+
+  function activeChannelsOf(member) {
+    return (member.channels || []).filter((c) => c.state !== "blocked");
+  }
+
+  function pendingInvitesOf(memberId) {
+    return state.invitations.filter(
+      (i) => i.memberId === memberId && i.status === "pending",
+    );
+  }
+
+  // Truthful status derivation: never show green "使用中" when 0 channels are bound.
+  function deriveMemberDisplayState(member) {
+    if (member.status === "revoked") {
+      return { key: "revoked", label: "已停止", tone: "muted" };
+    }
+    if (member.status === "paused") {
+      return { key: "paused", label: "已暂停", tone: "muted" };
+    }
+    const activeChannels = activeChannelsOf(member);
+    if (activeChannels.length > 0) {
+      return { key: "active", label: "使用中", tone: "success" };
+    }
+    const pendingCount = Math.max(
+      Number(member.pendingInvitationCount || 0),
+      pendingInvitesOf(member.memberId).length,
+    );
+    if (pendingCount > 0) {
+      return { key: "pending", label: "等待加入", tone: "warning" };
+    }
+    return { key: "unbound", label: "未连接", tone: "muted" };
+  }
+
+  function formatExpiry(iso) {
+    if (!iso) return "24 小时内有效";
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return "24 小时内有效";
+    const m = String(dt.getMonth() + 1).padStart(2, "0");
+    const d = String(dt.getDate()).padStart(2, "0");
+    const h = String(dt.getHours()).padStart(2, "0");
+    const min = String(dt.getMinutes()).padStart(2, "0");
+    return m + "月" + d + "日 " + h + ":" + min + " 前有效";
+  }
+
+  function filteredMembers() {
+    if (state.filter === "pending") {
+      return state.members.filter((m) => {
+        const d = deriveMemberDisplayState(m);
+        return d.key === "pending" || d.key === "unbound";
+      });
+    }
+    if (state.filter === "inactive") {
+      return state.members.filter(
+        (m) => m.status === "paused" || m.status === "revoked",
+      );
+    }
+    return state.members;
+  }
+
+  function ensureSelection() {
+    const visible = filteredMembers();
+    if (
+      state.selectedMemberId &&
+      visible.some((m) => m.memberId === state.selectedMemberId)
+    ) {
+      return;
+    }
+    if (
+      state.selectedMemberId &&
+      state.members.some((m) => m.memberId === state.selectedMemberId)
+    ) {
+      return;
+    }
+    state.selectedMemberId = visible[0]
+      ? visible[0].memberId
+      : state.members[0]
+        ? state.members[0].memberId
+        : null;
+  }
+
+  function renderFilterCounts() {
+    const counts = {
+      all: state.members.length,
+      pending: state.members.filter((m) => {
+        const d = deriveMemberDisplayState(m);
+        return d.key === "pending" || d.key === "unbound";
+      }).length,
+      inactive: state.members.filter(
+        (m) => m.status === "paused" || m.status === "revoked",
+      ).length,
+    };
+    for (const tab of document.querySelectorAll(".filter-tab")) {
+      const f = tab.dataset.filter;
+      const active = f === state.filter;
+      tab.classList.toggle("is-active", active);
+      tab.setAttribute("aria-selected", active ? "true" : "false");
+    }
+    for (const countEl of document.querySelectorAll(".filter-count")) {
+      const key = countEl.dataset.count;
+      countEl.textContent = String(counts[key] ?? 0);
     }
   }
 
-  function renderMembers() {
-    const list = el("memberList");
-    clearChildren(list);
-    if (!state.members.length) {
-      const empty = document.createElement("div");
-      empty.className = "empty-state";
-      const h2 = document.createElement("h2");
-      h2.textContent = "还没有共享成员";
-      const p = document.createElement("p");
-      p.textContent = "邀请亲友通过微信或机器人接入，共用你的同一个智能体。";
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "btn btn-primary";
-      btn.textContent = "邀请第一位成员";
-      btn.addEventListener("click", () => openInviteModal());
-      empty.appendChild(h2);
-      empty.appendChild(p);
-      empty.appendChild(btn);
-      list.appendChild(empty);
+  function render() {
+    el("loadingStage").hidden = true;
+    const hasMembers = state.members.length > 0;
+    el("emptyStage").hidden = hasMembers;
+    el("workspace").hidden = !hasMembers;
+    if (!hasMembers) {
+      hideMemberActionMenu();
       return;
     }
 
-    for (const member of state.members) {
-      const card = document.createElement("article");
-      card.className = "member-card";
-      card.dataset.memberId = member.memberId;
+    ensureSelection();
+    renderFilterCounts();
+    el("workspace").classList.toggle("is-detail-open", state.mobileDetailOpen);
 
-      const main = document.createElement("div");
-      main.className = "member-main";
+    // Render left rail
+    const list = el("memberList");
+    clearChildren(list);
+    const items = filteredMembers();
+    el("railEmptyHint").hidden = items.length > 0;
 
-      const titleRow = document.createElement("div");
-      titleRow.className = "member-title-row";
-      const nameEl = document.createElement("span");
-      nameEl.className = "member-name";
-      nameEl.textContent = member.displayName;
-      titleRow.appendChild(nameEl);
-      if (member.relationshipLabel) {
-        titleRow.appendChild(makeBadge(member.relationshipLabel));
+    for (const member of items) {
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      const selected = member.memberId === state.selectedMemberId;
+      const derived = deriveMemberDisplayState(member);
+      btn.type = "button";
+      btn.className = "member-row" + (selected ? " is-selected" : "");
+      if (selected) btn.setAttribute("aria-current", "page");
+      btn.dataset.memberId = member.memberId;
+
+      btn.appendChild(createAvatar(member.displayName, member.memberId, "sm"));
+
+      const copy = document.createElement("span");
+      copy.className = "member-row-copy";
+      const name = document.createElement("span");
+      name.className = "member-row-name";
+      name.textContent = member.displayName;
+      const meta = document.createElement("span");
+      meta.className = "member-row-meta";
+      const metaParts = [];
+      if (member.relationshipLabel) metaParts.push(member.relationshipLabel);
+      metaParts.push(derived.label);
+      meta.textContent = metaParts.join(" · ");
+      copy.appendChild(name);
+      copy.appendChild(meta);
+      btn.appendChild(copy);
+
+      const tail = document.createElement("span");
+      tail.className = "member-row-tail";
+      const channels = activeChannelsOf(member);
+      if (channels.length > 0) {
+        const glyph = document.createElement("span");
+        glyph.className = "channel-glyph";
+        glyph.title = CHANNEL_LABELS[channels[0].channel] || channels[0].channel;
+        glyph.appendChild(createChannelIcon(channels[0].channel, 14));
+        tail.appendChild(glyph);
       }
-      titleRow.appendChild(makeBadge(STATUS_LABELS[member.status] || member.status, member.status));
+      const dot = document.createElement("span");
+      dot.className =
+        "status-dot" + (derived.tone !== "muted" ? " is-" + derived.tone : "");
+      dot.setAttribute("aria-hidden", "true");
+      tail.appendChild(dot);
+      btn.appendChild(tail);
 
-      for (const ch of member.channels || []) {
-        if (ch.state === "blocked") continue;
-        const label = CHANNEL_LABELS[ch.channel] || ch.channel;
-        titleRow.appendChild(makeBadge(label, "channel"));
-      }
-      if (member.pendingInvitationCount > 0) {
-        titleRow.appendChild(makeBadge("待认领 " + member.pendingInvitationCount));
-      }
+      btn.addEventListener("click", () => {
+        state.selectedMemberId = member.memberId;
+        state.editingProfile = false;
+        state.mobileDetailOpen = true;
+        hideMemberActionMenu();
+        render();
+      });
 
-      const meta = document.createElement("div");
-      meta.className = "member-meta";
-      meta.textContent = formatQuotaText(member);
-
-      main.appendChild(titleRow);
-      main.appendChild(meta);
-
-      const actions = document.createElement("div");
-      actions.className = "member-actions";
-
-      const manageBtn = document.createElement("button");
-      manageBtn.type = "button";
-      manageBtn.className = "btn btn-sm";
-      manageBtn.textContent = "管理";
-      manageBtn.addEventListener("click", () => openDetailDrawer(member.memberId));
-      actions.appendChild(manageBtn);
-
-      if (member.status === "active") {
-        const pauseBtn = document.createElement("button");
-        pauseBtn.type = "button";
-        pauseBtn.className = "btn btn-sm";
-        pauseBtn.textContent = "暂停";
-        pauseBtn.addEventListener("click", () => void togglePause(member));
-        actions.appendChild(pauseBtn);
-      } else if (member.status === "paused") {
-        const resumeBtn = document.createElement("button");
-        resumeBtn.type = "button";
-        resumeBtn.className = "btn btn-sm";
-        resumeBtn.textContent = "恢复";
-        resumeBtn.addEventListener("click", () => void togglePause(member));
-        actions.appendChild(resumeBtn);
-      }
-
-      if (member.status !== "revoked") {
-        const revokeBtn = document.createElement("button");
-        revokeBtn.type = "button";
-        revokeBtn.className = "btn btn-sm btn-danger";
-        revokeBtn.textContent = "撤销";
-        revokeBtn.addEventListener("click", () => openRevokeModal(member));
-        actions.appendChild(revokeBtn);
-      }
-
-      card.appendChild(main);
-      card.appendChild(actions);
-      list.appendChild(card);
+      li.appendChild(btn);
+      list.appendChild(li);
     }
+
+    renderDetailCanvas();
   }
 
-  async function refreshAll() {
+  function renderDetailCanvas() {
+    const canvas = el("detailCanvas");
+    clearChildren(canvas);
+    const member = state.members.find(
+      (m) => m.memberId === state.selectedMemberId,
+    );
+    if (!member) return;
+
+    const derived = deriveMemberDisplayState(member);
+    const activeChannels = activeChannelsOf(member);
+    const pendingInvs = pendingInvitesOf(member.memberId);
+
+    // 1. Hero Header
+    const hero = document.createElement("header");
+    hero.className = "detail-hero";
+
+    const lead = document.createElement("div");
+    lead.className = "detail-hero-lead";
+    lead.appendChild(createAvatar(member.displayName, member.memberId, "lg"));
+
+    const copy = document.createElement("div");
+    copy.className = "detail-hero-copy";
+    const h2 = document.createElement("h2");
+    h2.className = "detail-name";
+    h2.textContent = member.displayName;
+    copy.appendChild(h2);
+
+    const subline = document.createElement("div");
+    subline.className = "detail-subline";
+    if (member.relationshipLabel) {
+      const rel = document.createElement("span");
+      rel.textContent = member.relationshipLabel;
+      subline.appendChild(rel);
+    }
+    const pill = document.createElement("span");
+    pill.className =
+      "status-pill" + (derived.tone !== "muted" ? " is-" + derived.tone : "");
+    const dot = document.createElement("span");
+    dot.className =
+      "status-dot" + (derived.tone !== "muted" ? " is-" + derived.tone : "");
+    pill.appendChild(dot);
+    pill.appendChild(document.createTextNode(derived.label));
+    subline.appendChild(pill);
+    copy.appendChild(subline);
+    lead.appendChild(copy);
+    hero.appendChild(lead);
+
+    if (member.status !== "revoked") {
+      const actions = document.createElement("div");
+      actions.className = "detail-hero-actions";
+
+      const pauseBtn = document.createElement("button");
+      pauseBtn.type = "button";
+      pauseBtn.className = "btn btn-secondary btn-sm";
+      pauseBtn.textContent = member.status === "active" ? "暂停" : "恢复";
+      pauseBtn.addEventListener("click", () => void togglePause(member, pauseBtn));
+      actions.appendChild(pauseBtn);
+
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "btn btn-ghost btn-icon-sm";
+      moreBtn.setAttribute("aria-label", "更多成员操作");
+      moreBtn.setAttribute("aria-haspopup", "menu");
+      moreBtn.appendChild(
+        createSvg(
+          '<circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/>',
+          16,
+        ),
+      );
+      moreBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        toggleMemberActionMenu(moreBtn);
+      });
+      actions.appendChild(moreBtn);
+
+      hero.appendChild(actions);
+    }
+
+    canvas.appendChild(hero);
+
+    // Inline profile editor
+    if (state.editingProfile && member.status !== "revoked") {
+      canvas.appendChild(renderProfileEditor(member));
+    }
+
+    if (member.status === "revoked") {
+      const banner = document.createElement("div");
+      banner.className = "revoked-banner";
+      banner.textContent =
+        "已停止与「" + member.displayName + "」的共享，对方无法再通过原有方式与智能体对话。";
+      canvas.appendChild(banner);
+    }
+
+    // 2. Connection Methods
+    const channelSection = document.createElement("section");
+    channelSection.className = "detail-section";
+    const chHead = document.createElement("div");
+    chHead.className = "section-head";
+    const chTitle = document.createElement("h3");
+    chTitle.className = "section-title";
+    chTitle.textContent = "连接方式";
+    chHead.appendChild(chTitle);
+    if (member.status !== "revoked" && activeChannels.length > 0) {
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "btn btn-ghost btn-sm";
+      addBtn.appendChild(
+        createSvg('<path d="M12 5v14"/><path d="M5 12h14"/>', 13),
+      );
+      addBtn.appendChild(document.createTextNode("添加新方式"));
+      addBtn.addEventListener("click", () => openInviteDialog(member.memberId));
+      chHead.appendChild(addBtn);
+    }
+    channelSection.appendChild(chHead);
+
+    if (activeChannels.length > 0) {
+      const rows = document.createElement("div");
+      rows.className = "section-list";
+      for (const ch of activeChannels) {
+        const row = document.createElement("div");
+        row.className = "item-row";
+        const rLead = document.createElement("div");
+        rLead.className = "item-row-lead";
+        const badge = document.createElement("span");
+        badge.className = "item-icon-badge";
+        badge.appendChild(createChannelIcon(ch.channel, 16));
+        rLead.appendChild(badge);
+        const rCopy = document.createElement("div");
+        rCopy.className = "item-row-copy";
+        const rTitle = document.createElement("span");
+        rTitle.className = "item-row-title";
+        rTitle.textContent = CHANNEL_LABELS[ch.channel] || ch.channel;
+        const rSub = document.createElement("span");
+        rSub.className = "item-row-sub";
+        rSub.textContent = ch.peerName || ch.displayName || "已连接";
+        rCopy.appendChild(rTitle);
+        rCopy.appendChild(rSub);
+        rLead.appendChild(rCopy);
+        row.appendChild(rLead);
+
+        if (member.status !== "revoked") {
+          const unbindBtn = document.createElement("button");
+          unbindBtn.type = "button";
+          unbindBtn.className = "btn btn-ghost btn-sm btn-danger-ghost";
+          unbindBtn.textContent = "解绑";
+          unbindBtn.addEventListener("click", () =>
+            openConfirmDialog({
+              title: "解绑连接方式",
+              description:
+                "解绑后，「" +
+                member.displayName +
+                "」将无法继续通过该" +
+                (CHANNEL_LABELS[ch.channel] || ch.channel) +
+                "连接与智能体对话。",
+              confirmText: "解绑",
+              onConfirm: async () => {
+                await capabilityCall("channels:bind", "channels.unbind", {
+                  memberId: member.memberId,
+                  bindingId: ch.bindingId,
+                });
+                showToast("已解绑连接方式", "success");
+                await refreshAll();
+              },
+            }),
+          );
+          row.appendChild(unbindBtn);
+        }
+        rows.appendChild(row);
+      }
+      channelSection.appendChild(rows);
+    } else if (member.status !== "revoked") {
+      const callout = document.createElement("div");
+      callout.className = "empty-channel-callout";
+      const txt = document.createElement("p");
+      txt.className = "empty-channel-text";
+      txt.textContent =
+        pendingInvs.length > 0
+          ? "已发送邀请，等待对方扫码或发送邀请码完成连接。"
+          : "尚未连接任何聊天方式。";
+      callout.appendChild(txt);
+      const btns = document.createElement("div");
+      btns.className = "empty-channel-actions";
+      const wxBtn = document.createElement("button");
+      wxBtn.type = "button";
+      wxBtn.className = "btn btn-secondary btn-sm";
+      wxBtn.textContent = "微信扫码绑定";
+      wxBtn.addEventListener("click", () =>
+        openInviteDialog(member.memberId, "wechat"),
+      );
+      const botBtn = document.createElement("button");
+      botBtn.type = "button";
+      botBtn.className = "btn btn-secondary btn-sm";
+      botBtn.textContent = "生成邀请码";
+      botBtn.addEventListener("click", () =>
+        openInviteDialog(member.memberId, "bot"),
+      );
+      btns.appendChild(wxBtn);
+      btns.appendChild(botBtn);
+      callout.appendChild(btns);
+      channelSection.appendChild(callout);
+    } else {
+      const hint = document.createElement("p");
+      hint.className = "field-hint";
+      hint.textContent = "当前没有已连接的聊天方式。";
+      channelSection.appendChild(hint);
+    }
+    canvas.appendChild(channelSection);
+
+    // 3. Pending Invitations (only when present)
+    if (pendingInvs.length > 0) {
+      const invSection = document.createElement("section");
+      invSection.className = "detail-section";
+      const ih = document.createElement("h3");
+      ih.className = "section-title";
+      ih.textContent = "待加入邀请";
+      invSection.appendChild(ih);
+
+      const rows = document.createElement("div");
+      rows.className = "section-list";
+      for (const inv of pendingInvs) {
+        const row = document.createElement("div");
+        row.className = "item-row";
+        const rLead = document.createElement("div");
+        rLead.className = "item-row-lead";
+        const badge = document.createElement("span");
+        badge.className = "item-icon-badge";
+        badge.appendChild(createChannelIcon(inv.channel, 16));
+        rLead.appendChild(badge);
+        const rCopy = document.createElement("div");
+        rCopy.className = "item-row-copy";
+        const rTitle = document.createElement("span");
+        rTitle.className = "item-row-title";
+        rTitle.textContent =
+          (CHANNEL_LABELS[inv.channel] || inv.channel) +
+          (inv.codeHint ? " · " + inv.codeHint : "");
+        const rSub = document.createElement("span");
+        rSub.className = "item-row-sub";
+        rSub.textContent = formatExpiry(inv.expiresAt);
+        rCopy.appendChild(rTitle);
+        rCopy.appendChild(rSub);
+        rLead.appendChild(rCopy);
+        row.appendChild(rLead);
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "btn btn-ghost btn-sm btn-danger-ghost";
+        cancelBtn.textContent = "撤回邀请";
+        cancelBtn.addEventListener("click", () =>
+          openConfirmDialog({
+            title: "撤回邀请",
+            description: "撤回后，对方将无法再使用这条邀请加入。",
+            confirmText: "撤回邀请",
+            onConfirm: async () => {
+              await capabilityCall("sharing:manage", "invitations.revoke", {
+                invitationId: inv.invitationId,
+              });
+              showToast("已撤回邀请", "success");
+              await refreshAll();
+            },
+          }),
+        );
+        row.appendChild(cancelBtn);
+        rows.appendChild(row);
+      }
+      invSection.appendChild(rows);
+      canvas.appendChild(invSection);
+    }
+
+    // 4. Usage Quota
+    canvas.appendChild(renderQuotaSection(member));
+
+    // 5. Privacy Boundary Note
+    const privacy = document.createElement("div");
+    privacy.className = "privacy-note";
+    privacy.appendChild(
+      createSvg(
+        '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+        15,
+      ),
+    );
+    const pText = document.createElement("span");
+    pText.textContent =
+      "与你共享同一个智能体的记忆与理解；双方的私聊记录、你的项目资料与认知图谱彼此不可见。";
+    privacy.appendChild(pText);
+    canvas.appendChild(privacy);
+  }
+
+  function renderProfileEditor(member) {
+    const form = document.createElement("div");
+    form.className = "profile-edit-form";
+    form.setAttribute("role", "form");
+
+    const grid = document.createElement("div");
+    grid.className = "profile-edit-grid";
+
+    const nameField = document.createElement("div");
+    nameField.className = "field";
+    const nameLabel = document.createElement("label");
+    nameLabel.className = "field-label";
+    nameLabel.htmlFor = "editDisplayName";
+    nameLabel.textContent = "称呼";
+    const nameInput = document.createElement("input");
+    nameInput.id = "editDisplayName";
+    nameInput.className = "field-control";
+    nameInput.type = "text";
+    nameInput.maxLength = 120;
+    nameInput.value = member.displayName;
+    nameField.appendChild(nameLabel);
+    nameField.appendChild(nameInput);
+
+    const relField = document.createElement("div");
+    relField.className = "field";
+    const relLabel = document.createElement("label");
+    relLabel.className = "field-label";
+    relLabel.htmlFor = "editRelationship";
+    relLabel.textContent = "关系标签";
+    const relInput = document.createElement("input");
+    relInput.id = "editRelationship";
+    relInput.className = "field-control";
+    relInput.type = "text";
+    relInput.maxLength = 60;
+    relInput.value = member.relationshipLabel || "";
+    relInput.placeholder = "可选";
+    relField.appendChild(relLabel);
+    relField.appendChild(relInput);
+
+    grid.appendChild(nameField);
+    grid.appendChild(relField);
+    form.appendChild(grid);
+
+    const foot = document.createElement("div");
+    foot.className = "profile-edit-foot";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn btn-secondary btn-sm";
+    cancelBtn.textContent = "取消";
+    cancelBtn.addEventListener("click", () => {
+      state.editingProfile = false;
+      renderDetailCanvas();
+    });
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "btn btn-primary btn-sm";
+    saveBtn.textContent = "保存";
+    foot.appendChild(cancelBtn);
+    foot.appendChild(saveBtn);
+    form.appendChild(foot);
+
+    async function saveProfile() {
+      const nextName = nameInput.value.trim();
+      if (!nextName) {
+        showToast("请填写称呼", "error");
+        nameInput.focus();
+        return;
+      }
+      saveBtn.disabled = true;
+      try {
+        await capabilityCall("sharing:manage", "members.update", {
+          memberId: member.memberId,
+          displayName: nextName,
+          relationshipLabel: relInput.value.trim() || null,
+          quota: member.quota || null,
+          expectedRevision: member.revision,
+        });
+        state.editingProfile = false;
+        showToast("已更新备注", "success");
+        await refreshAll();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "保存失败", "error");
+        saveBtn.disabled = false;
+      }
+    }
+
+    saveBtn.addEventListener("click", () => void saveProfile());
+    form.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        state.editingProfile = false;
+        renderDetailCanvas();
+      } else if (ev.key === "Enter") {
+        ev.preventDefault();
+        void saveProfile();
+      }
+    });
+
+    queueMicrotask(() => nameInput.focus());
+    return form;
+  }
+
+  function renderQuotaSection(member) {
+    const section = document.createElement("section");
+    section.className = "detail-section";
+    const title = document.createElement("h3");
+    title.className = "section-title";
+    title.textContent = "使用额度";
+    section.appendChild(title);
+
+    const panel = document.createElement("div");
+    panel.className = "quota-panel";
+
+    const usage = member.usage || {
+      dailyMessages: 0,
+      monthlyMessages: 0,
+      dailyLimit: null,
+      monthlyLimit: null,
+    };
+    const origDaily =
+      member.quota &&
+      member.quota.dailyMessages !== null &&
+      member.quota.dailyMessages !== undefined
+        ? Number(member.quota.dailyMessages)
+        : null;
+    const origMonthly =
+      member.quota &&
+      member.quota.monthlyMessages !== null &&
+      member.quota.monthlyMessages !== undefined
+        ? Number(member.quota.monthlyMessages)
+        : null;
+    const origLimited = origDaily !== null || origMonthly !== null;
+
+    let draftLimited = origLimited;
+    let draftDaily = origDaily !== null ? String(origDaily) : "30";
+    let draftMonthly = origMonthly !== null ? String(origMonthly) : "";
+
+    const topRow = document.createElement("div");
+    topRow.className = "quota-top-row";
+    const usageText = document.createElement("span");
+    usageText.className = "quota-usage-text";
+    usageText.textContent =
+      origDaily !== null
+        ? "今日已对话 " + usage.dailyMessages + " / " + origDaily + " 次"
+        : "今日已对话 " + usage.dailyMessages + " 次";
+    topRow.appendChild(usageText);
+
+    if (member.status !== "revoked") {
+      const switchWrap = document.createElement("div");
+      switchWrap.className = "switch-label";
+      const switchLabel = document.createElement("span");
+      switchLabel.id = "quotaSwitchLabel";
+      switchLabel.textContent = "限制每日次数";
+      const switchBtn = document.createElement("button");
+      switchBtn.type = "button";
+      switchBtn.className = "studio-switch";
+      switchBtn.setAttribute("role", "switch");
+      switchBtn.setAttribute("aria-labelledby", "quotaSwitchLabel");
+      switchBtn.setAttribute("aria-checked", draftLimited ? "true" : "false");
+      const thumb = document.createElement("span");
+      thumb.className = "studio-switch-thumb";
+      switchBtn.appendChild(thumb);
+      switchWrap.appendChild(switchLabel);
+      switchWrap.appendChild(switchBtn);
+      topRow.appendChild(switchWrap);
+      panel.appendChild(topRow);
+
+      const controls = document.createElement("div");
+      controls.className = "quota-controls";
+      controls.hidden = !draftLimited;
+
+      const presets = document.createElement("div");
+      presets.className = "chip-row";
+      const presetDefs = [
+        { label: "不限", daily: null },
+        { label: "30 次/天", daily: 30 },
+        { label: "100 次/天", daily: 100 },
+      ];
+      const presetButtons = [];
+
+      const inputs = document.createElement("div");
+      inputs.className = "quota-inputs";
+
+      const dailyField = document.createElement("div");
+      dailyField.className = "field";
+      const dailyLabel = document.createElement("label");
+      dailyLabel.className = "field-label";
+      dailyLabel.htmlFor = "quotaDailyInput";
+      dailyLabel.textContent = "每日上限";
+      const dailyInput = document.createElement("input");
+      dailyInput.id = "quotaDailyInput";
+      dailyInput.className = "field-control";
+      dailyInput.type = "number";
+      dailyInput.min = "1";
+      dailyInput.max = "100000";
+      dailyInput.value = draftDaily;
+      dailyField.appendChild(dailyLabel);
+      dailyField.appendChild(dailyInput);
+
+      const monthlyField = document.createElement("div");
+      monthlyField.className = "field";
+      const monthlyLabel = document.createElement("label");
+      monthlyLabel.className = "field-label";
+      monthlyLabel.htmlFor = "quotaMonthlyInput";
+      monthlyLabel.textContent = "每月上限（可选）";
+      const monthlyInput = document.createElement("input");
+      monthlyInput.id = "quotaMonthlyInput";
+      monthlyInput.className = "field-control";
+      monthlyInput.type = "number";
+      monthlyInput.min = "1";
+      monthlyInput.max = "1000000";
+      monthlyInput.value = draftMonthly;
+      monthlyInput.placeholder = "不限";
+      monthlyField.appendChild(monthlyLabel);
+      monthlyField.appendChild(monthlyInput);
+
+      inputs.appendChild(dailyField);
+      inputs.appendChild(monthlyField);
+
+      const saveRow = document.createElement("div");
+      saveRow.className = "quota-save-row";
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "btn btn-primary btn-sm";
+      saveBtn.textContent = "保存额度";
+      saveBtn.hidden = true;
+      const savedText = document.createElement("span");
+      savedText.className = "save-feedback";
+      savedText.textContent = "已保存";
+      savedText.hidden = state.quotaSavedMemberId !== member.memberId;
+      saveRow.appendChild(saveBtn);
+      saveRow.appendChild(savedText);
+
+      function isDirty() {
+        if (draftLimited !== origLimited) return true;
+        if (!draftLimited) return false;
+        const curDaily = dailyInput.value.trim() ? Number(dailyInput.value) : null;
+        const curMonthly = monthlyInput.value.trim()
+          ? Number(monthlyInput.value)
+          : null;
+        return curDaily !== origDaily || curMonthly !== origMonthly;
+      }
+
+      function syncQuotaUi() {
+        switchBtn.setAttribute("aria-checked", draftLimited ? "true" : "false");
+        controls.hidden = !draftLimited;
+        const curDaily = dailyInput.value.trim() ? Number(dailyInput.value) : null;
+        for (const item of presetButtons) {
+          const matched =
+            item.def.daily === null
+              ? !draftLimited
+              : draftLimited && curDaily === item.def.daily;
+          item.btn.classList.toggle("is-active", matched);
+        }
+        const dirty = isDirty();
+        saveBtn.hidden = !dirty;
+        if (dirty) savedText.hidden = true;
+        saveRow.hidden = !dirty && savedText.hidden;
+      }
+
+      for (const def of presetDefs) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "preset-chip";
+        b.textContent = def.label;
+        b.addEventListener("click", () => {
+          if (def.daily === null) {
+            draftLimited = false;
+          } else {
+            draftLimited = true;
+            draftDaily = String(def.daily);
+            dailyInput.value = draftDaily;
+          }
+          syncQuotaUi();
+        });
+        presetButtons.push({ def, btn: b });
+        presets.appendChild(b);
+      }
+
+      switchBtn.addEventListener("click", () => {
+        draftLimited = !draftLimited;
+        if (draftLimited && !dailyInput.value.trim()) {
+          dailyInput.value = "30";
+        }
+        syncQuotaUi();
+      });
+      switchLabel.style.cursor = "pointer";
+      switchLabel.addEventListener("click", () => switchBtn.click());
+
+      dailyInput.addEventListener("input", syncQuotaUi);
+      monthlyInput.addEventListener("input", syncQuotaUi);
+
+      saveBtn.addEventListener("click", async () => {
+        const parsedDaily = dailyInput.value.trim()
+          ? Math.floor(Number(dailyInput.value))
+          : null;
+        const parsedMonthly = monthlyInput.value.trim()
+          ? Math.floor(Number(monthlyInput.value))
+          : null;
+        if (draftLimited && parsedDaily !== null && parsedDaily < 1) {
+          showToast("每日上限需为正整数", "error");
+          return;
+        }
+        if (draftLimited && parsedMonthly !== null && parsedMonthly < 1) {
+          showToast("每月上限需为正整数", "error");
+          return;
+        }
+        saveBtn.disabled = true;
+        try {
+          await capabilityCall("sharing:manage", "members.update", {
+            memberId: member.memberId,
+            displayName: member.displayName,
+            relationshipLabel: member.relationshipLabel || null,
+            quota: draftLimited
+              ? { dailyMessages: parsedDaily, monthlyMessages: parsedMonthly }
+              : null,
+            expectedRevision: member.revision,
+          });
+          state.quotaSavedMemberId = member.memberId;
+          if (state.quotaSavedTimer) clearTimeout(state.quotaSavedTimer);
+          state.quotaSavedTimer = setTimeout(() => {
+            state.quotaSavedMemberId = null;
+            savedText.hidden = true;
+            saveRow.hidden = !isDirty();
+          }, 2200);
+          await refreshAll();
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : "保存额度失败", "error");
+          saveBtn.disabled = false;
+        }
+      });
+
+      controls.appendChild(presets);
+      controls.appendChild(inputs);
+      panel.appendChild(controls);
+      panel.appendChild(saveRow);
+      syncQuotaUi();
+    } else {
+      panel.appendChild(topRow);
+    }
+
+    section.appendChild(panel);
+    return section;
+  }
+
+  // ---- Member Action Menu ----
+  function toggleMemberActionMenu(anchor) {
+    const menu = el("memberActionMenu");
+    if (!menu.hidden && state.menuAnchorEl === anchor) {
+      hideMemberActionMenu();
+      return;
+    }
+    state.menuAnchorEl = anchor;
+    const rect = anchor.getBoundingClientRect();
+    menu.style.top = Math.round(rect.bottom + 6) + "px";
+    menu.style.right =
+      Math.max(8, Math.round(window.innerWidth - rect.right)) + "px";
+    menu.style.left = "auto";
+    menu.hidden = false;
+  }
+
+  function hideMemberActionMenu() {
+    el("memberActionMenu").hidden = true;
+    state.menuAnchorEl = null;
+  }
+
+  // ---- Data Loading ----
+  async function refreshAll(options) {
     try {
-      const [membersPage, invRes, chRes, summary] = await Promise.all([
+      const [membersPage, invRes, chRes] = await Promise.all([
         capabilityCall("sharing:manage", "members.list", { limit: 50 }),
         capabilityCall("sharing:manage", "invitations.list", { limit: 50 }),
         capabilityCall("channels:bind", "channels.available", {}),
-        capabilityCall("sharing:manage", "usage.summary", {}),
       ]);
+      state.loaded = true;
       state.members = (membersPage && membersPage.members) || [];
       state.invitations = (invRes && invRes.invitations) || [];
       state.availableChannels = (chRes && chRes.channels) || [];
-      state.summary = summary || state.summary;
-      renderSummary();
-      renderMembers();
-      if (state.selectedMemberId) renderDetailDrawer();
+      render();
+      if (options && options.notify) {
+        showToast("已刷新", "success", 1400);
+      }
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "加载失败，请重试。", "error");
+      el("loadingStage").hidden = true;
+      showToast(err instanceof Error ? err.message : "加载失败，请重试", "error");
     }
   }
 
-  async function togglePause(member) {
+  async function togglePause(member, triggerBtn) {
+    if (triggerBtn) triggerBtn.disabled = true;
     try {
-      const action = member.status === "active" ? "members.pause" : "members.resume";
-      await capabilityCall("sharing:manage", action, { memberId: member.memberId });
-      showNotice(
-        member.status === "active" ? "已暂停 " + member.displayName + " 的共享访问。" : "已恢复 " + member.displayName + " 的共享访问。",
+      const action =
+        member.status === "active" ? "members.pause" : "members.resume";
+      await capabilityCall("sharing:manage", action, {
+        memberId: member.memberId,
+      });
+      showToast(
+        member.status === "active"
+          ? "已暂停「" + member.displayName + "」"
+          : "已恢复「" + member.displayName + "」",
         "success",
       );
       await refreshAll();
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "状态更新失败。", "error");
+      showToast(err instanceof Error ? err.message : "状态更新失败", "error");
+      if (triggerBtn) triggerBtn.disabled = false;
     }
   }
 
-  // ---- Invite Modal ----
+  // ---- Invite Dialog ----
+  function setInviteError(text) {
+    const box = el("inviteError");
+    if (!text) {
+      box.hidden = true;
+      box.textContent = "";
+      return;
+    }
+    box.hidden = false;
+    box.textContent = text;
+  }
+
   function syncInviteChannelUi() {
     const selected = document.querySelector('input[name="channelKind"]:checked');
     const isBot = selected && selected.value === "bot";
+    for (const option of document.querySelectorAll(".segment-option")) {
+      const radio = option.querySelector('input[type="radio"]');
+      option.classList.toggle("is-selected", Boolean(radio && radio.checked));
+    }
     el("botPickerField").hidden = !isBot;
+    el("channelKindDesc").textContent = isBot
+      ? "通过已接入的飞书、钉钉、企业微信、Telegram 或 Discord 绑定。"
+      : "为对方接入独立的微信连接，不影响你自己的微信。";
     const bots = state.availableChannels.filter((c) => c.supportsInviteCode);
     const select = el("selectBotAccount");
     clearChildren(select);
@@ -411,63 +1366,124 @@
       const opt = document.createElement("option");
       opt.value = bot.accountId;
       opt.dataset.channel = bot.channel;
-      opt.textContent = (CHANNEL_LABELS[bot.channel] || bot.channel) + " · " + bot.displayName;
+      opt.textContent =
+        (CHANNEL_LABELS[bot.channel] || bot.channel) + " · " + bot.displayName;
       select.appendChild(opt);
     }
     el("botEmptyHint").hidden = bots.length > 0;
   }
 
-  function openInviteModal(preselectMemberId) {
-    el("inviteStepForm").hidden = false;
+  function syncRelationshipChips() {
+    const val = el("inputRelationship").value.trim();
+    for (const chip of document.querySelectorAll(".preset-chip[data-rel]")) {
+      chip.classList.toggle("is-active", chip.dataset.rel === val);
+    }
+  }
+
+  function openInviteDialog(preselectMemberId, preselectChannel) {
+    hideMemberActionMenu();
+    state.lastFocusedBeforeInvite = document.activeElement;
+    setInviteError("");
+    el("copyFeedback").hidden = true;
+    el("btnCopyCode").textContent = "复制邀请说明";
+    el("inviteForm").hidden = false;
     el("inviteStepWechat").hidden = true;
     el("inviteStepCode").hidden = true;
     el("btnRetryWechat").hidden = true;
+    el("btnSubmitInvite").disabled = false;
+    el("btnSubmitInvite").textContent = "继续";
     el("inputDisplayName").value = "";
     el("inputRelationship").value = "";
+    syncRelationshipChips();
 
+    const activeMembers = state.members.filter((m) => m.status !== "revoked");
     const modeSelect = el("inviteModeSelect");
     clearChildren(modeSelect);
     const newOpt = document.createElement("option");
     newOpt.value = "__new__";
     newOpt.textContent = "新建共享成员";
     modeSelect.appendChild(newOpt);
-    for (const m of state.members) {
-      if (m.status === "revoked") continue;
+    for (const m of activeMembers) {
       const opt = document.createElement("option");
       opt.value = m.memberId;
-      opt.textContent = m.displayName + (m.relationshipLabel ? " · " + m.relationshipLabel : "");
+      opt.textContent =
+        m.displayName + (m.relationshipLabel ? " · " + m.relationshipLabel : "");
       modeSelect.appendChild(opt);
     }
     modeSelect.value = preselectMemberId || "__new__";
+    el("inviteTargetField").hidden = activeMembers.length === 0 && !preselectMemberId;
     el("newMemberFields").hidden = modeSelect.value !== "__new__";
+    el("inviteTitle").textContent =
+      modeSelect.value === "__new__" ? "邀请成员" : "添加连接方式";
+
+    const kind = preselectChannel === "bot" ? "bot" : "wechat";
+    const radio = document.querySelector(
+      'input[name="channelKind"][value="' + kind + '"]',
+    );
+    if (radio) radio.checked = true;
     syncInviteChannelUi();
-    el("inviteModal").hidden = false;
+
+    const dlg = el("inviteDialog");
+    if (!dlg.open) dlg.showModal();
+    queueMicrotask(() => {
+      if (modeSelect.value === "__new__") {
+        el("inputDisplayName").focus();
+      } else {
+        el("btnSubmitInvite").focus();
+      }
+    });
   }
 
-  function closeInviteModal() {
-    el("inviteModal").hidden = true;
+  function closeInviteDialog() {
+    const dlg = el("inviteDialog");
+    if (dlg.open) dlg.close();
+  }
+
+  function cleanupInviteState() {
+    setInviteError("");
+    if (state.copyTimer) {
+      clearTimeout(state.copyTimer);
+      state.copyTimer = null;
+    }
     if (state.activeWechatLoginId) {
       const id = state.activeWechatLoginId;
       state.activeWechatLoginId = null;
       state.activeWechatMemberId = null;
-      void capabilityCall("channels:bind", "wechat.cancel", { loginId: id }).catch(() => {});
+      void capabilityCall("channels:bind", "wechat.cancel", {
+        loginId: id,
+      }).catch(() => {});
+    }
+    if (
+      state.lastFocusedBeforeInvite &&
+      typeof state.lastFocusedBeforeInvite.focus === "function"
+    ) {
+      try {
+        state.lastFocusedBeforeInvite.focus();
+      } catch {
+        /* ignore detached element */
+      }
+      state.lastFocusedBeforeInvite = null;
     }
   }
 
   async function startWechatFlow(memberId) {
-    el("inviteStepForm").hidden = true;
+    setInviteError("");
+    el("inviteForm").hidden = true;
     el("inviteStepWechat").hidden = false;
     el("inviteStepCode").hidden = true;
     el("btnRetryWechat").hidden = true;
     el("wechatStatusText").textContent = "正在生成专属二维码…";
-    el("wechatQrBox").textContent = "等待宿主返回二维码";
+    el("wechatQrBox").textContent = "等待生成…";
     state.activeWechatMemberId = memberId;
     try {
-      const snap = await capabilityCall("channels:bind", "wechat.start", { memberId });
+      const snap = await capabilityCall("channels:bind", "wechat.start", {
+        memberId,
+      });
       state.activeWechatLoginId = snap.loginId;
       renderWechatSnap(snap);
     } catch (err) {
-      el("wechatStatusText").textContent = err instanceof Error ? err.message : "启动微信扫码失败。";
+      el("wechatStatusText").textContent =
+        err instanceof Error ? err.message : "启动微信扫码失败";
       el("btnRetryWechat").hidden = false;
     }
   }
@@ -478,7 +1494,7 @@
       qr_ready: "等待对方扫码",
       scanned: "已扫码，请在手机上确认",
       verify_code_required: "请在手机上完成安全验证",
-      confirmed: "已成功接入微信通道",
+      confirmed: "已成功连接微信",
       expired: "二维码已过期，请重新生成",
       cancelled: "已取消扫码",
       error: snap.message || "微信扫码失败，请重试",
@@ -501,9 +1517,9 @@
     if (snap.status === "confirmed") {
       state.activeWechatLoginId = null;
       el("btnRetryWechat").hidden = true;
-      showNotice("已成功接入受邀人的独立微信通道。", "success");
+      showToast("已成功连接微信", "success");
       setTimeout(() => {
-        el("inviteModal").hidden = true;
+        closeInviteDialog();
         void refreshAll();
       }, 600);
     } else if (snap.status === "expired" || snap.status === "error") {
@@ -513,7 +1529,9 @@
 
   async function checkWechatLogin(loginId) {
     try {
-      const snap = await capabilityCall("channels:bind", "wechat.get", { loginId });
+      const snap = await capabilityCall("channels:bind", "wechat.get", {
+        loginId,
+      });
       if (state.activeWechatLoginId !== loginId) return;
       renderWechatSnap(snap);
     } catch {
@@ -522,353 +1540,275 @@
   }
 
   async function submitInviteForm() {
+    if (state.submittingInvite) return;
+    setInviteError("");
+    const submitBtn = el("btnSubmitInvite");
+    let memberId = el("inviteModeSelect").value;
+    const selected = document.querySelector('input[name="channelKind"]:checked');
+    const isBot = selected && selected.value === "bot";
+
+    if (memberId === "__new__" && !el("inputDisplayName").value.trim()) {
+      setInviteError("请先填写受邀人的称呼。");
+      el("inputDisplayName").focus();
+      return;
+    }
+    if (isBot && !el("selectBotAccount").value) {
+      setInviteError("当前没有可用的机器人连接。");
+      return;
+    }
+
+    state.submittingInvite = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = "处理中…";
     try {
-      let memberId = el("inviteModeSelect").value;
       if (memberId === "__new__") {
-        const displayName = el("inputDisplayName").value.trim();
-        if (!displayName) {
-          showNotice("请先填写受邀人的称呼。", "error");
-          return;
-        }
         const created = await capabilityCall("sharing:manage", "members.create", {
-          displayName,
+          displayName: el("inputDisplayName").value.trim(),
           relationshipLabel: el("inputRelationship").value.trim() || null,
         });
         memberId = created.memberId;
+        state.selectedMemberId = memberId;
       }
 
-      const selected = document.querySelector('input[name="channelKind"]:checked');
-      const isBot = selected && selected.value === "bot";
       if (!isBot) {
         await startWechatFlow(memberId);
+        await refreshAll();
         return;
       }
+
       const botSelect = el("selectBotAccount");
       const accountId = botSelect.value;
-      if (!accountId) {
-        showNotice("当前没有可用的机器人通道。", "error");
-        return;
-      }
       const opt = botSelect.selectedOptions[0];
       const channelKind = (opt && opt.dataset.channel) || "any";
-      const createdInv = await capabilityCall("sharing:manage", "invitations.create", {
-        memberId,
-        channel: channelKind,
-        accountId,
-      });
+      const createdInv = await capabilityCall(
+        "sharing:manage",
+        "invitations.create",
+        {
+          memberId,
+          channel: channelKind,
+          accountId,
+        },
+      );
       state.lastInviteCode = createdInv.claimCode;
       state.lastInviteChannelLabel = CHANNEL_LABELS[channelKind] || channelKind;
+      const guide =
+        "请打开" +
+        state.lastInviteChannelLabel +
+        "私聊对应机器人，发送这 6 位数字即可加入：" +
+        state.lastInviteCode;
       el("generatedCodeText").textContent = createdInv.claimCode;
       el("generatedCodeExpire").textContent =
-        "通道：" + state.lastInviteChannelLabel + " · 24 小时内有效";
-      el("inviteStepForm").hidden = true;
+        state.lastInviteChannelLabel + " · " + formatExpiry(createdInv.expiresAt);
+      el("inviteGuidePreview").value = guide;
+      el("copyFeedback").hidden = true;
+      el("btnCopyCode").textContent = "复制邀请说明";
+      el("inviteForm").hidden = true;
       el("inviteStepWechat").hidden = true;
       el("inviteStepCode").hidden = false;
       await refreshAll();
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "创建邀请失败。", "error");
+      setInviteError(err instanceof Error ? err.message : "创建邀请失败。");
+    } finally {
+      state.submittingInvite = false;
+      submitBtn.disabled = false;
+      submitBtn.textContent = "继续";
     }
   }
 
-  // ---- Detail Drawer ----
-  function openDetailDrawer(memberId) {
-    state.selectedMemberId = memberId;
-    renderDetailDrawer();
-    el("detailDrawer").hidden = false;
+  // ---- Confirm Dialog ----
+  function openConfirmDialog(cfg) {
+    hideMemberActionMenu();
+    state.lastFocusedBeforeConfirm = document.activeElement;
+    state.confirmAction = cfg.onConfirm;
+    el("confirmTitle").textContent = cfg.title;
+    el("confirmDesc").textContent = cfg.description;
+    el("confirmError").hidden = true;
+    el("btnSubmitConfirm").textContent = cfg.confirmText || "确认";
+    el("btnSubmitConfirm").disabled = false;
+    const dlg = el("confirmDialog");
+    if (!dlg.open) dlg.showModal();
   }
 
-  function closeDetailDrawer() {
-    state.selectedMemberId = null;
-    el("detailDrawer").hidden = true;
+  function closeConfirmDialog() {
+    const dlg = el("confirmDialog");
+    if (dlg.open) dlg.close();
   }
 
-  function renderDetailDrawer() {
-    const member = state.members.find((m) => m.memberId === state.selectedMemberId);
-    if (!member) {
-      closeDetailDrawer();
-      return;
-    }
-    el("detailTitle").textContent = member.displayName;
-    const body = el("detailBody");
-    clearChildren(body);
-
-    // Basic profile
-    const nameField = document.createElement("div");
-    nameField.className = "field";
-    const nameLabel = document.createElement("label");
-    nameLabel.textContent = "称呼";
-    const nameInput = document.createElement("input");
-    nameInput.type = "text";
-    nameInput.value = member.displayName;
-    nameField.appendChild(nameLabel);
-    nameField.appendChild(nameInput);
-
-    const relField = document.createElement("div");
-    relField.className = "field";
-    const relLabel = document.createElement("label");
-    relLabel.textContent = "关系标签";
-    const relInput = document.createElement("input");
-    relInput.type = "text";
-    relInput.value = member.relationshipLabel || "";
-    relField.appendChild(relLabel);
-    relField.appendChild(relInput);
-
-    // Optional quota
-    const quotaSection = document.createElement("div");
-    quotaSection.className = "detail-section";
-    const qh = document.createElement("h3");
-    qh.textContent = "使用额度";
-    const switchRow = document.createElement("label");
-    switchRow.className = "switch-row";
-    const quotaToggle = document.createElement("input");
-    quotaToggle.type = "checkbox";
-    const hasLimit = Boolean(
-      member.quota &&
-        ((member.quota.dailyMessages !== null && member.quota.dailyMessages !== undefined) ||
-          (member.quota.monthlyMessages !== null && member.quota.monthlyMessages !== undefined)),
-    );
-    quotaToggle.checked = hasLimit;
-    switchRow.appendChild(quotaToggle);
-    switchRow.appendChild(document.createTextNode("启用消息次数上限（默认不限额度）"));
-
-    const dailyField = document.createElement("div");
-    dailyField.className = "field";
-    dailyField.hidden = !hasLimit;
-    const dLabel = document.createElement("label");
-    dLabel.textContent = "每日上限次数";
-    const dInput = document.createElement("input");
-    dInput.type = "number";
-    dInput.min = "1";
-    dInput.max = "100000";
-    dInput.value = member.quota && member.quota.dailyMessages ? String(member.quota.dailyMessages) : "50";
-    dailyField.appendChild(dLabel);
-    dailyField.appendChild(dInput);
-
-    const monthlyField = document.createElement("div");
-    monthlyField.className = "field";
-    monthlyField.hidden = !hasLimit;
-    const mLabel = document.createElement("label");
-    mLabel.textContent = "每月上限次数（可选）";
-    const mInput = document.createElement("input");
-    mInput.type = "number";
-    mInput.min = "1";
-    mInput.max = "1000000";
-    mInput.value = member.quota && member.quota.monthlyMessages ? String(member.quota.monthlyMessages) : "";
-    monthlyField.appendChild(mLabel);
-    monthlyField.appendChild(mInput);
-
-    quotaToggle.addEventListener("change", () => {
-      dailyField.hidden = !quotaToggle.checked;
-      monthlyField.hidden = !quotaToggle.checked;
-    });
-
-    const saveBtn = document.createElement("button");
-    saveBtn.type = "button";
-    saveBtn.className = "btn btn-primary";
-    saveBtn.textContent = "保存设置";
-    saveBtn.addEventListener("click", async () => {
-      try {
-        const quota = quotaToggle.checked
-          ? {
-              dailyMessages: dInput.value.trim() ? Number(dInput.value) : null,
-              monthlyMessages: mInput.value.trim() ? Number(mInput.value) : null,
-            }
-          : null;
-        await capabilityCall("sharing:manage", "members.update", {
-          memberId: member.memberId,
-          displayName: nameInput.value.trim() || member.displayName,
-          relationshipLabel: relInput.value.trim() || null,
-          quota,
-          expectedRevision: member.revision,
-        });
-        showNotice("已保存成员设置。", "success");
-        await refreshAll();
-      } catch (err) {
-        showNotice(err instanceof Error ? err.message : "保存失败。", "error");
-      }
-    });
-
-    quotaSection.appendChild(qh);
-    quotaSection.appendChild(switchRow);
-    quotaSection.appendChild(dailyField);
-    quotaSection.appendChild(monthlyField);
-    quotaSection.appendChild(saveBtn);
-
-    // Boundary description
-    const boundarySection = document.createElement("div");
-    boundarySection.className = "detail-section";
-    const bh = document.createElement("h3");
-    bh.textContent = "使用边界";
-    const bn = document.createElement("div");
-    bn.className = "boundary-note";
-    bn.textContent =
-      "对方与你共用同一个智能体和记忆。双方都无法查看彼此的私聊记录、资料文档与认知图谱，对方也不能操作你的本机文件与终端。";
-    boundarySection.appendChild(bh);
-    boundarySection.appendChild(bn);
-
-    // Bound channels
-    const channelSection = document.createElement("div");
-    channelSection.className = "detail-section";
-    const chTitle = document.createElement("h3");
-    chTitle.textContent = "已绑定通道";
-    channelSection.appendChild(chTitle);
-    const activeChannels = (member.channels || []).filter((c) => c.state !== "blocked");
-    if (!activeChannels.length) {
-      const hint = document.createElement("p");
-      hint.className = "field-hint";
-      hint.textContent = "尚未绑定通道。";
-      channelSection.appendChild(hint);
-    } else {
-      for (const ch of activeChannels) {
-        const row = document.createElement("div");
-        row.className = "sub-row";
-        const label = document.createElement("span");
-        label.textContent =
-          (CHANNEL_LABELS[ch.channel] || ch.channel) + " · " + (ch.peerName || ch.displayName);
-        const unbindBtn = document.createElement("button");
-        unbindBtn.type = "button";
-        unbindBtn.className = "btn btn-sm btn-danger";
-        unbindBtn.textContent = "解绑";
-        unbindBtn.addEventListener("click", async () => {
-          try {
-            await capabilityCall("channels:bind", "channels.unbind", {
-              memberId: member.memberId,
-              bindingId: ch.bindingId,
-            });
-            showNotice("已解绑通道。", "success");
-            await refreshAll();
-          } catch (err) {
-            showNotice(err instanceof Error ? err.message : "解绑失败。", "error");
-          }
-        });
-        row.appendChild(label);
-        row.appendChild(unbindBtn);
-        channelSection.appendChild(row);
-      }
-    }
-    if (member.status !== "revoked") {
-      const addChBtn = document.createElement("button");
-      addChBtn.type = "button";
-      addChBtn.className = "btn btn-sm";
-      addChBtn.textContent = "追加通道";
-      addChBtn.addEventListener("click", () => {
-        closeDetailDrawer();
-        openInviteModal(member.memberId);
-      });
-      channelSection.appendChild(addChBtn);
-    }
-
-    // Pending invitations
-    const invSection = document.createElement("div");
-    invSection.className = "detail-section";
-    const ih = document.createElement("h3");
-    ih.textContent = "待认领邀请码";
-    invSection.appendChild(ih);
-    const pendingInvs = state.invitations.filter(
-      (i) => i.memberId === member.memberId && i.status === "pending",
-    );
-    if (!pendingInvs.length) {
-      const hint = document.createElement("p");
-      hint.className = "field-hint";
-      hint.textContent = "当前没有待认领邀请码。";
-      invSection.appendChild(hint);
-    } else {
-      for (const inv of pendingInvs) {
-        const row = document.createElement("div");
-        row.className = "sub-row";
-        const label = document.createElement("span");
-        label.textContent =
-          (CHANNEL_LABELS[inv.channel] || inv.channel) + " · " + inv.codeHint;
-        const cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.className = "btn btn-sm btn-danger";
-        cancelBtn.textContent = "作废";
-        cancelBtn.addEventListener("click", async () => {
-          try {
-            await capabilityCall("sharing:manage", "invitations.revoke", {
-              invitationId: inv.invitationId,
-            });
-            showNotice("已作废邀请码。", "success");
-            await refreshAll();
-          } catch (err) {
-            showNotice(err instanceof Error ? err.message : "作废失败。", "error");
-          }
-        });
-        row.appendChild(label);
-        row.appendChild(cancelBtn);
-        invSection.appendChild(row);
-      }
-    }
-
-    body.appendChild(nameField);
-    body.appendChild(relField);
-    body.appendChild(quotaSection);
-    body.appendChild(boundarySection);
-    body.appendChild(channelSection);
-    body.appendChild(invSection);
-  }
-
-  // ---- Revoke Modal ----
-  function openRevokeModal(member) {
-    state.revokeTarget = member;
-    el("revokeDesc").textContent =
-      "撤销后将立即断开「" + member.displayName + "」的微信与机器人接入，并作废其待认领邀请码。此操作不影响你自己的通道。";
-    el("revokeModal").hidden = false;
-  }
-
-  function closeRevokeModal() {
-    state.revokeTarget = null;
-    el("revokeModal").hidden = true;
-  }
-
-  // ---- Bind Static Controls ----
-  el("btnRefresh").addEventListener("click", () => void refreshAll());
-  el("btnInvite").addEventListener("click", () => openInviteModal());
-  el("btnCloseInvite").addEventListener("click", closeInviteModal);
-  el("btnCancelInvite").addEventListener("click", closeInviteModal);
-  el("btnSubmitInvite").addEventListener("click", () => void submitInviteForm());
-  el("btnCancelWechat").addEventListener("click", closeInviteModal);
-  el("btnRetryWechat").addEventListener("click", () => {
-    if (state.activeWechatMemberId) void startWechatFlow(state.activeWechatMemberId);
+  // ---- Static Event Bindings ----
+  el("btnFallbackRefresh").addEventListener("click", () =>
+    void refreshAll({ notify: true }),
+  );
+  el("btnFallbackInvite").addEventListener("click", () => openInviteDialog());
+  el("btnEmptyInvite").addEventListener("click", () => openInviteDialog());
+  el("btnMobileBack").addEventListener("click", () => {
+    state.mobileDetailOpen = false;
+    render();
   });
-  el("btnDoneCode").addEventListener("click", closeInviteModal);
-  el("btnCopyCode").addEventListener("click", () => {
-    const guide =
-      "请打开" +
-      (state.lastInviteChannelLabel || "对应机器人") +
-      "私聊，发送这 6 位数字即可接入：" +
-      state.lastInviteCode;
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      void navigator.clipboard.writeText(guide).then(
-        () => showNotice("已复制邀请指引。", "success"),
-        () => showNotice(guide, ""),
-      );
+
+  for (const tab of document.querySelectorAll(".filter-tab")) {
+    tab.addEventListener("click", () => {
+      state.filter = tab.dataset.filter || "all";
+      render();
+    });
+  }
+
+  el("btnCloseInvite").addEventListener("click", closeInviteDialog);
+  el("btnCancelInvite").addEventListener("click", closeInviteDialog);
+  el("btnCancelWechat").addEventListener("click", closeInviteDialog);
+  el("btnDoneCode").addEventListener("click", closeInviteDialog);
+  el("inviteDialog").addEventListener("close", cleanupInviteState);
+  el("inviteDialog").addEventListener("click", (ev) => {
+    if (ev.target === el("inviteDialog")) closeInviteDialog();
+  });
+  el("btnSubmitInvite").addEventListener("click", () => {
+    void submitInviteForm();
+  });
+  for (const inputId of ["inputDisplayName", "inputRelationship"]) {
+    el(inputId).addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        void submitInviteForm();
+      }
+    });
+  }
+  el("btnRetryWechat").addEventListener("click", () => {
+    if (state.activeWechatMemberId) {
+      void startWechatFlow(state.activeWechatMemberId);
+    }
+  });
+  el("btnCopyCode").addEventListener("click", async () => {
+    const guide = el("inviteGuidePreview").value;
+    const feedback = el("copyFeedback");
+    const copyBtn = el("btnCopyCode");
+    let copied = false;
+    try {
+      const res = await hostCall("copyText", { text: guide });
+      copied = Boolean(res && res.copied);
+    } catch {
+      copied = false;
+    }
+    if (copied) {
+      copyBtn.textContent = "✓ 已复制";
+      feedback.hidden = true;
+      if (state.copyTimer) clearTimeout(state.copyTimer);
+      state.copyTimer = setTimeout(() => {
+        copyBtn.textContent = "复制邀请说明";
+      }, 1800);
     } else {
-      showNotice(guide, "");
+      const textarea = el("inviteGuidePreview");
+      textarea.focus();
+      textarea.select();
+      feedback.textContent = "已选中邀请说明，请按 ⌘C 复制";
+      feedback.hidden = false;
     }
   });
   el("inviteModeSelect").addEventListener("change", (ev) => {
-    el("newMemberFields").hidden = ev.target.value !== "__new__";
+    const isNew = ev.target.value === "__new__";
+    el("newMemberFields").hidden = !isNew;
+    el("inviteTitle").textContent = isNew ? "邀请成员" : "添加连接方式";
+    setInviteError("");
   });
+  el("inputRelationship").addEventListener("input", syncRelationshipChips);
+  for (const chip of document.querySelectorAll(".preset-chip[data-rel]")) {
+    chip.addEventListener("click", () => {
+      const rel = chip.dataset.rel || "";
+      const input = el("inputRelationship");
+      input.value = input.value.trim() === rel ? "" : rel;
+      syncRelationshipChips();
+    });
+  }
   for (const radio of document.querySelectorAll('input[name="channelKind"]')) {
     radio.addEventListener("change", syncInviteChannelUi);
   }
-  el("btnCloseDetail").addEventListener("click", closeDetailDrawer);
-  el("btnCloseRevoke").addEventListener("click", closeRevokeModal);
-  el("btnCancelRevoke").addEventListener("click", closeRevokeModal);
-  el("btnConfirmRevoke").addEventListener("click", async () => {
-    const target = state.revokeTarget;
-    if (!target) return;
+
+  el("btnCloseConfirm").addEventListener("click", closeConfirmDialog);
+  el("btnCancelConfirm").addEventListener("click", closeConfirmDialog);
+  el("confirmDialog").addEventListener("click", (ev) => {
+    if (ev.target === el("confirmDialog")) closeConfirmDialog();
+  });
+  el("confirmDialog").addEventListener("close", () => {
+    state.confirmAction = null;
+    if (
+      state.lastFocusedBeforeConfirm &&
+      typeof state.lastFocusedBeforeConfirm.focus === "function"
+    ) {
+      try {
+        state.lastFocusedBeforeConfirm.focus();
+      } catch {
+        /* ignore */
+      }
+      state.lastFocusedBeforeConfirm = null;
+    }
+  });
+  el("btnSubmitConfirm").addEventListener("click", async () => {
+    if (state.submittingConfirm || !state.confirmAction) return;
+    state.submittingConfirm = true;
+    const btn = el("btnSubmitConfirm");
+    btn.disabled = true;
+    el("confirmError").hidden = true;
     try {
-      await capabilityCall("sharing:manage", "members.revoke", { memberId: target.memberId });
-      closeRevokeModal();
-      showNotice("已撤销「" + target.displayName + "」的共享访问。", "success");
-      await refreshAll();
+      await state.confirmAction();
+      closeConfirmDialog();
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "撤销失败。", "error");
+      el("confirmError").textContent =
+        err instanceof Error ? err.message : "操作失败，请重试。";
+      el("confirmError").hidden = false;
+      btn.disabled = false;
+    } finally {
+      state.submittingConfirm = false;
     }
   });
 
+  // Member popover menu actions
+  el("menuEditMember").addEventListener("click", () => {
+    hideMemberActionMenu();
+    state.editingProfile = true;
+    renderDetailCanvas();
+  });
+  el("menuStopSharing").addEventListener("click", () => {
+    const member = state.members.find(
+      (m) => m.memberId === state.selectedMemberId,
+    );
+    hideMemberActionMenu();
+    if (!member) return;
+    openConfirmDialog({
+      title: "停止共享",
+      description:
+        "停止后将立即断开「" +
+        member.displayName +
+        "」的微信与机器人连接，并撤回待加入邀请。不会影响你自己的使用。",
+      confirmText: "停止共享",
+      onConfirm: async () => {
+        await capabilityCall("sharing:manage", "members.revoke", {
+          memberId: member.memberId,
+        });
+        showToast("已停止共享", "success");
+        await refreshAll();
+      },
+    });
+  });
+
+  document.addEventListener("pointerdown", (ev) => {
+    const menu = el("memberActionMenu");
+    if (menu.hidden) return;
+    if (
+      menu.contains(ev.target) ||
+      (state.menuAnchorEl && state.menuAnchorEl.contains(ev.target))
+    ) {
+      return;
+    }
+    hideMemberActionMenu();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !el("memberActionMenu").hidden) {
+      const anchor = state.menuAnchorEl;
+      hideMemberActionMenu();
+      anchor?.focus?.();
+    }
+  });
+  window.addEventListener("resize", hideMemberActionMenu);
+
+  // ---- Boot ----
   initBridge();
   void hostCall("ready", {})
     .then(async (ctx) => {
@@ -876,14 +1816,19 @@
       try {
         await hostCall("setToolbarActions", {
           actions: [
-            { id: "invite", label: "邀请成员", kind: "button", active: true },
             { id: "refresh", label: "刷新", kind: "button", icon: "refresh" },
+            {
+              id: "invite",
+              label: "邀请成员",
+              kind: "button",
+              icon: "plus",
+              active: true,
+            },
           ],
         });
-        const headerActions = document.querySelector(".header-actions");
-        if (headerActions) headerActions.hidden = true;
+        el("fallbackBar").hidden = true;
       } catch {
-        /* Older hosts keep inline actions. */
+        el("fallbackBar").hidden = false;
       }
       await refreshAll();
     })

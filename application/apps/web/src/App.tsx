@@ -3804,6 +3804,14 @@ function WorkspaceApp({
   const isBrowserWorkspace =
     applicationWorkspaceOpen &&
     activeInstance?.applicationId === browserApplication.id;
+  const standaloneCognitiveAppOpen = Boolean(
+    cognitiveView.requested &&
+      !applicationWorkspaceOpen &&
+      !cognitive.requested &&
+      !artifact &&
+      creating !== "document" &&
+      !(prefs.view === "projects" && prefs.projectOpen),
+  );
   const ambientBackdropMode =
     !ambientEnv.transparencyBlocked &&
     prefs.ambientBackdrop !== "solid"
@@ -6979,7 +6987,9 @@ function WorkspaceApp({
           view={{
             applicationWorkspaceOpen,
             view: prefs.view,
-            viewLabel: labels[prefs.view],
+            viewLabel: standaloneCognitiveAppOpen
+              ? (cognitiveView.value?.manifest.title ?? t("shell.scope.appView"))
+              : labels[prefs.view],
             projectTitle: project.title,
             projectOpen: prefs.projectOpen,
             artifact: artifact
@@ -6987,7 +6997,7 @@ function WorkspaceApp({
               : null,
             cognitiveTitle: cognitive.requested
               ? (cognitive.value?.original.title ?? t("shell.scope.original"))
-              : cognitiveView.requested
+              : cognitiveView.requested && !standaloneCognitiveAppOpen
                 ? (cognitiveView.value?.manifest.title ??
                   t("shell.scope.appView"))
                 : undefined,
@@ -7326,12 +7336,12 @@ function WorkspaceApp({
                           nativeContrast: Boolean(
                             typeof document !== "undefined" &&
                               document.documentElement.dataset
-                                .nativeContrast === "true",
+                                .nativeContrast === "more",
                           ),
                           motion:
                             typeof document !== "undefined" &&
                             document.documentElement.dataset.appMotion ===
-                              "reduced"
+                              "reduce"
                               ? "reduced"
                               : "full",
                         },
@@ -7343,7 +7353,11 @@ function WorkspaceApp({
                       }}
                       onRetry={cognitiveView.reload}
                       onClose={() => prefer({ cognitiveLocation: null })}
-                      toolbarTarget={detailToolbarTarget}
+                      toolbarTarget={
+                        standaloneCognitiveAppOpen
+                          ? pageToolbarTarget
+                          : detailToolbarTarget
+                      }
                       invalidationRevision={
                         client.workspaceChangeRevision +
                         (client.domainChangeRevisions?.channels ?? 0)

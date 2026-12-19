@@ -1,5 +1,30 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
+import {
+  Activity,
+  BookOpen,
+  Code2,
+  Globe,
+  Layers,
+  List,
+  MessageSquareText,
+  MoreHorizontal,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCw,
+  Terminal,
+  X,
+} from "lucide-react";
 import type {
   AppInvalidationMessage,
   DeclarativeToolbarAction,
@@ -10,7 +35,7 @@ import {
   createCognitiveDocumentConsumer,
   type CognitiveDocumentPresentation,
 } from "../../host/cognitive-document-consumer.js";
-import { Button } from "../../components/ui/index.js";
+import { Button, PopoverSurface } from "../../components/ui/index.js";
 import { t, useLocale } from "../../i18n/index.js";
 
 export interface CognitiveDocumentViewProps {
@@ -29,6 +54,24 @@ export interface CognitiveDocumentViewProps {
   onRetry(): void;
   onClose(): void;
 }
+
+type ToolbarIconName = NonNullable<DeclarativeToolbarAction["icon"]>;
+const TOOLBAR_ICONS: Record<
+  ToolbarIconName,
+  ComponentType<{ className?: string; "aria-hidden"?: boolean }>
+> = {
+  activity: Activity,
+  annotations: MessageSquareText,
+  outline: List,
+  book: BookOpen,
+  layers: Layers,
+  code: Code2,
+  play: Play,
+  refresh: RefreshCw,
+  plus: Plus,
+  terminal: Terminal,
+  globe: Globe,
+};
 
 type Consumer = ReturnType<typeof createCognitiveDocumentConsumer>;
 type Plan = {
@@ -51,11 +94,18 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
   useLocale();
   const container = useRef<HTMLDivElement>(null);
   const mounted = useRef<Mount | null>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [failedPlan, setFailedPlan] = useState<Plan | null>(null);
   const [readyPlan, setReadyPlan] = useState<Plan | null>(null);
   const [toolbarActions, setToolbarActions] = useState<
     readonly DeclarativeToolbarAction[]
   >([]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuCoords, setMenuCoords] = useState<{ top: number; right: number }>({
+    top: 44,
+    right: 12,
+  });
   const executable = props.status === "ready" && props.source !== null;
   // Capture callbacks for this exact immutable source/owner. A subsequent
   // callback cannot lend a new owner's authority to the old Document.
@@ -132,6 +182,23 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
         container: container.current,
         routerPorts: {
           ...plan.routerPorts,
+          copyText:
+            plan.routerPorts.copyText ??
+            (async (text) => {
+              try {
+                if (
+                  typeof navigator !== "undefined" &&
+                  navigator.clipboard &&
+                  typeof navigator.clipboard.writeText === "function"
+                ) {
+                  await navigator.clipboard.writeText(text);
+                  return { copied: true };
+                }
+              } catch {
+                /* Host clipboard may be unavailable or denied; let guest fall back. */
+              }
+              return { copied: false };
+            }),
           setToolbarActions: (actions) => {
             if (!current(mount)) return;
             setToolbarActions(actions);
@@ -172,16 +239,24 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
 
   useEffect(() => {
     setToolbarActions([]);
+    setMenuOpen(false);
   }, [plan]);
 
   useEffect(() => {
     const mount = mounted.current;
-    if (!mount?.live || mount.plan !== plan || !mount.consumer || !props.invalidationEvent)
+    if (
+      !mount?.live ||
+      mount.plan !== plan ||
+      !mount.consumer ||
+      !props.invalidationEvent
+    )
       return;
     mount.consumer.emitEvent(props.invalidationEvent);
   }, [plan, props.invalidationEvent]);
 
-  const lastInvalidationRev = useRef<number | undefined>(props.invalidationRevision);
+  const lastInvalidationRev = useRef<number | undefined>(
+    props.invalidationRevision,
+  );
   useEffect(() => {
     if (
       props.invalidationRevision === undefined ||
@@ -200,6 +275,160 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
     });
   }, [plan, props.invalidationRevision]);
 
+  const closeMenu = useCallback((restoreFocus = false) => {
+    setMenuOpen(false);
+    if (restoreFocus) {
+      queueMicrotask(() => menuTriggerRef.current?.focus());
+    }
+  }, []);
+
+  const toggleMenu = useCallback(() => {
+    setMenuOpen((prev) => {
+      if (prev) return false;
+      const rect = menuTriggerRef.current?.getBoundingClientRect();
+      if (rect && typeof window !== "undefined") {
+        setMenuCoords({
+          top: Math.round(rect.bottom + 6),
+          right: Math.max(8, Math.round(window.innerWidth - rect.right)),
+        });
+      }
+      return true;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (
+        target &&
+        (menuRef.current?.contains(target) ||
+          menuTriggerRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMenu(true);
+      }
+    };
+    const onDismiss = () => setMenuOpen(false);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", onDismiss);
+    window.addEventListener("blur", onDismiss);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", onDismiss);
+      window.removeEventListener("blur", onDismiss);
+    };
+  }, [menuOpen, closeMenu]);
+
+  const renderToolbarNodes = (): ReactNode[] => {
+    const nodes: ReactNode[] = [];
+    let i = 0;
+    while (i < toolbarActions.length) {
+      const action = toolbarActions[i]!;
+      if (action.kind === "segmented") {
+        const group: DeclarativeToolbarAction[] = [];
+        while (
+          i < toolbarActions.length &&
+          toolbarActions[i]!.kind === "segmented"
+        ) {
+          group.push(toolbarActions[i]!);
+          i++;
+        }
+        nodes.push(
+          <div
+            key={`seg-${group[0]!.id}`}
+            className="cognitive-toolbar-segment"
+            role="group"
+          >
+            {group.map((item) => {
+              const Icon = item.icon ? TOOLBAR_ICONS[item.icon] : undefined;
+              return (
+                <Button
+                  key={item.id}
+                  variant="ghost"
+                  size="sm"
+                  className={
+                    item.active
+                      ? "cognitive-toolbar-segment-item is-active"
+                      : "cognitive-toolbar-segment-item"
+                  }
+                  aria-pressed={Boolean(item.active)}
+                  disabled={item.disabled}
+                  onClick={() =>
+                    mounted.current?.consumer?.emitToolbarAction(item.id)
+                  }
+                >
+                  {Icon && <Icon className="h-3.5 w-3.5" aria-hidden={true} />}
+                  <span>{item.label}</span>
+                </Button>
+              );
+            })}
+          </div>,
+        );
+        continue;
+      }
+      i++;
+      const Icon = action.icon ? TOOLBAR_ICONS[action.icon] : undefined;
+      if (action.kind === "button" && action.icon === "refresh" && !action.active) {
+        nodes.push(
+          <Button
+            key={action.id}
+            variant="ghost"
+            size="icon-sm"
+            className="icon-button"
+            aria-label={action.label}
+            title={action.label}
+            disabled={action.disabled}
+            onClick={() =>
+              mounted.current?.consumer?.emitToolbarAction(action.id)
+            }
+          >
+            <RefreshCw className="h-4 w-4" aria-hidden={true} />
+          </Button>,
+        );
+      } else if (action.active) {
+        nodes.push(
+          <Button
+            key={action.id}
+            variant="primary"
+            size="sm"
+            disabled={action.disabled}
+            onClick={() =>
+              mounted.current?.consumer?.emitToolbarAction(action.id)
+            }
+          >
+            {Icon && <Icon className="h-3.5 w-3.5" aria-hidden={true} />}
+            <span>{action.label}</span>
+          </Button>,
+        );
+      } else {
+        nodes.push(
+          <Button
+            key={action.id}
+            variant="secondary"
+            size="sm"
+            disabled={action.disabled}
+            onClick={() =>
+              mounted.current?.consumer?.emitToolbarAction(action.id)
+            }
+          >
+            {Icon && <Icon className="h-3.5 w-3.5" aria-hidden={true} />}
+            <span>{action.label}</span>
+          </Button>,
+        );
+      }
+    }
+    return nodes;
+  };
+
   const failedCurrent = failedPlan === plan;
   const showDocument = executable && !failedCurrent;
   const handshaking = showDocument && readyPlan !== plan;
@@ -212,37 +441,65 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
     <section className="application-host">
       {props.toolbarTarget &&
         createPortal(
-          <div className="cognitive-document-toolbar flex items-center gap-2">
-            {toolbarActions.map((action) => (
-              <Button
-                key={action.id}
-                variant={action.active ? "primary" : "secondary"}
-                size="sm"
-                className={action.active ? "" : "secondary-action"}
-                disabled={action.disabled}
-                onClick={() => mounted.current?.consumer?.emitToolbarAction(action.id)}
-              >
-                {action.label}
-              </Button>
-            ))}
+          <div className="cognitive-document-toolbar ml-auto flex items-center gap-1.5">
+            {renderToolbarNodes()}
             <Button
-              variant="secondary"
-              size="sm"
-              className="secondary-action"
-              onClick={props.onRetry}
+              ref={menuTriggerRef}
+              variant="ghost"
+              size="icon-sm"
+              className="icon-button"
+              aria-label={t("applications.document.moreActions")}
+              title={t("applications.document.moreActions")}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={toggleMenu}
             >
-              {t("applications.document.refresh")}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="secondary-action"
-              onClick={props.onClose}
-            >
-              {t("applications.document.close")}
+              <MoreHorizontal className="h-4 w-4" aria-hidden={true} />
             </Button>
           </div>,
           props.toolbarTarget,
+        )}
+      {menuOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <PopoverSurface
+            ref={menuRef}
+            role="menu"
+            className="cognitive-document-menu"
+            style={{
+              position: "fixed",
+              top: menuCoords.top,
+              right: menuCoords.right,
+            }}
+          >
+            <Button
+              variant="ghost"
+              size="sm"
+              role="menuitem"
+              className="cognitive-document-menu-item"
+              onClick={() => {
+                setMenuOpen(false);
+                props.onRetry();
+              }}
+            >
+              <RotateCw className="h-3.5 w-3.5" aria-hidden={true} />
+              <span>{t("applications.document.refresh")}</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              role="menuitem"
+              className="cognitive-document-menu-item"
+              onClick={() => {
+                setMenuOpen(false);
+                props.onClose();
+              }}
+            >
+              <X className="h-3.5 w-3.5" aria-hidden={true} />
+              <span>{t("applications.document.close")}</span>
+            </Button>
+          </PopoverSurface>,
+          document.body,
         )}
       <div
         ref={container}

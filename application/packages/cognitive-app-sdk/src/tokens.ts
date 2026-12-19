@@ -26,6 +26,47 @@ export const MORPHZ_THEME_TOKEN_NAMES = Object.freeze([
   "--ui-space-6",
   "--ui-radius-control",
   "--ui-radius-panel",
+  "--morphz-shell",
+  "--morphz-bg",
+  "--morphz-canvas",
+  "--morphz-surface",
+  "--morphz-surface-subtle",
+  "--morphz-surface-raised",
+  "--morphz-hover",
+  "--morphz-selection",
+  "--morphz-control-fill",
+  "--morphz-segment-track",
+  "--morphz-segment-active",
+  "--morphz-ink",
+  "--morphz-ink-secondary",
+  "--morphz-ink-muted",
+  "--morphz-muted",
+  "--morphz-faint",
+  "--morphz-hairline",
+  "--morphz-border",
+  "--morphz-border-strong",
+  "--morphz-control-border",
+  "--morphz-accent",
+  "--morphz-accent-strong",
+  "--morphz-on-accent",
+  "--morphz-accent-soft",
+  "--morphz-accent-muted",
+  "--morphz-accent-ring",
+  "--morphz-success",
+  "--morphz-success-soft",
+  "--morphz-warning",
+  "--morphz-warning-soft",
+  "--morphz-danger",
+  "--morphz-danger-soft",
+  "--morphz-on-danger",
+  "--morphz-surface-dialog",
+  "--morphz-surface-popover",
+  "--morphz-popup-blur",
+  "--morphz-backdrop",
+  "--morphz-elevation-small",
+  "--morphz-elevation-popover",
+  "--morphz-elevation-modal",
+  "--morphz-glass-rim",
 ] as const);
 
 export type MorphzHostThemeSnapshot = Readonly<{
@@ -37,29 +78,81 @@ export type MorphzHostThemeSnapshot = Readonly<{
   motion?: "full" | "reduced";
 }>;
 
+type AccentEntry = {
+  readonly primary: string;
+  readonly strong: string;
+  readonly onAccent: string;
+  readonly soft: string;
+  readonly ring: string;
+};
+
 const ACCENT_PALETTE: Record<
   MorphzHostThemeSnapshot["accent"],
-  { readonly primary: string; readonly ring: string; readonly muted: string }
+  { readonly light: AccentEntry; readonly dark: AccentEntry }
 > = {
   cyan: {
-    primary: "#0ea5b7",
-    ring: "rgba(14, 165, 183, 0.35)",
-    muted: "rgba(14, 165, 183, 0.12)",
+    light: {
+      primary: "#0f7b88",
+      strong: "#095c66",
+      onAccent: "#ffffff",
+      soft: "rgba(15, 123, 136, 0.11)",
+      ring: "rgba(15, 123, 136, 0.32)",
+    },
+    dark: {
+      primary: "#56d0de",
+      strong: "#39b4c3",
+      onAccent: "#0a181a",
+      soft: "rgba(86, 208, 222, 0.15)",
+      ring: "rgba(86, 208, 222, 0.35)",
+    },
   },
   iris: {
-    primary: "#6366f1",
-    ring: "rgba(99, 102, 241, 0.35)",
-    muted: "rgba(99, 102, 241, 0.12)",
+    light: {
+      primary: "#684ed0",
+      strong: "#4f36b5",
+      onAccent: "#ffffff",
+      soft: "rgba(104, 78, 208, 0.11)",
+      ring: "rgba(104, 78, 208, 0.32)",
+    },
+    dark: {
+      primary: "#a58cff",
+      strong: "#9d84fa",
+      onAccent: "#141024",
+      soft: "rgba(165, 140, 255, 0.16)",
+      ring: "rgba(165, 140, 255, 0.35)",
+    },
   },
   coral: {
-    primary: "#e16f53",
-    ring: "rgba(225, 111, 83, 0.35)",
-    muted: "rgba(225, 111, 83, 0.12)",
+    light: {
+      primary: "#bc5246",
+      strong: "#963b31",
+      onAccent: "#ffffff",
+      soft: "rgba(188, 82, 70, 0.11)",
+      ring: "rgba(188, 82, 70, 0.32)",
+    },
+    dark: {
+      primary: "#f08a7e",
+      strong: "#df7164",
+      onAccent: "#250f0d",
+      soft: "rgba(240, 138, 126, 0.16)",
+      ring: "rgba(240, 138, 126, 0.35)",
+    },
   },
   mono: {
-    primary: "#52525b",
-    ring: "rgba(82, 82, 91, 0.3)",
-    muted: "rgba(82, 82, 91, 0.12)",
+    light: {
+      primary: "#272930",
+      strong: "#111217",
+      onAccent: "#ffffff",
+      soft: "rgba(39, 41, 48, 0.09)",
+      ring: "rgba(39, 41, 48, 0.28)",
+    },
+    dark: {
+      primary: "#e2e4eb",
+      strong: "#ffffff",
+      onAccent: "#141418",
+      soft: "rgba(226, 228, 235, 0.13)",
+      ring: "rgba(226, 228, 235, 0.32)",
+    },
   },
 };
 
@@ -77,12 +170,40 @@ export function buildMorphzThemeCssVariables(
             ? false
             : typeof matchMedia === "function" &&
               matchMedia("(prefers-color-scheme: dark)").matches;
-  const accent = ACCENT_PALETTE[snapshot.accent] ?? ACCENT_PALETTE.cyan;
+  const accentSet = ACCENT_PALETTE[snapshot.accent] ?? ACCENT_PALETTE.cyan;
+  const accent = isDark ? accentSet.dark : accentSet.light;
   const reducedMotion = snapshot.motion === "reduced";
   const highContrast = snapshot.nativeContrast === true;
+  const solidSurfaces = snapshot.reducedTransparency === true || highContrast;
+  const canvas = isDark ? "#1b1b1f" : "#ffffff";
+  const ink = isDark ? "#f4f4f5" : "#18181b";
+  const muted = isDark ? "#9898a4" : "#62626b";
+  const border = highContrast
+    ? isDark
+      ? "#8e8e98"
+      : "#898992"
+    : isDark
+      ? "rgba(255, 255, 255, 0.08)"
+      : "rgba(24, 24, 27, 0.08)";
+  const hairline = highContrast
+    ? border
+    : isDark
+      ? "rgba(255, 255, 255, 0.06)"
+      : "rgba(24, 24, 27, 0.06)";
+  const borderStrong = highContrast
+    ? ink
+    : isDark
+      ? "rgba(255, 255, 255, 0.12)"
+      : "rgba(24, 24, 27, 0.14)";
+  const controlBorder = highContrast
+    ? ink
+    : isDark
+      ? "rgba(255, 255, 255, 0.14)"
+      : "rgba(24, 24, 27, 0.12)";
+  const solidDialog = isDark ? "#26262c" : "#ffffff";
 
   return {
-    "color-scheme": snapshot.appearance === "system" ? "light dark" : isDark ? "dark" : "light",
+    "color-scheme": isDark ? "dark" : "light",
     "--font-ui":
       '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif',
     "--font-editorial":
@@ -111,25 +232,77 @@ export function buildMorphzThemeCssVariables(
     "--motion-feedback": reducedMotion ? "0ms" : "110ms",
     "--motion-surface": reducedMotion ? "0ms" : "180ms",
     "--motion-reveal": reducedMotion ? "0ms" : "220ms",
-    "--morphz-bg": isDark ? "#111318" : "#ffffff",
-    "--morphz-surface": isDark ? "#181b22" : "#f7f8fa",
-    "--morphz-surface-raised": isDark ? "#1f242d" : "#ffffff",
-    "--morphz-border": highContrast
-      ? isDark
-        ? "rgba(255, 255, 255, 0.34)"
-        : "rgba(15, 23, 42, 0.28)"
-      : isDark
-        ? "rgba(255, 255, 255, 0.1)"
-        : "rgba(15, 23, 42, 0.1)",
-    "--morphz-ink": isDark ? "#f4f6f9" : "#0f172a",
-    "--morphz-ink-muted": isDark ? "#9aa4b2" : "#64748b",
-    "--morphz-muted": isDark ? "#9aa4b2" : "#64748b",
+    "--morphz-shell": isDark ? "#121214" : "#f3f3f6",
+    "--morphz-bg": canvas,
+    "--morphz-canvas": canvas,
+    "--morphz-surface": isDark ? "#222227" : "#f8f8fa",
+    "--morphz-surface-subtle": isDark ? "#2a2a31" : "#f3f3f7",
+    "--morphz-surface-raised": isDark ? "#28282f" : "#ffffff",
+    "--morphz-hover": isDark ? "#2e2e35" : "#e7e7ec",
+    "--morphz-selection": isDark ? "#36363e" : "#e8e8ee",
+    "--morphz-control-fill": isDark ? "#2b2b31" : "#ffffff",
+    "--morphz-segment-track": isDark
+      ? "rgba(255, 255, 255, 0.06)"
+      : "rgba(24, 24, 27, 0.055)",
+    "--morphz-segment-active": isDark
+      ? "rgba(255, 255, 255, 0.12)"
+      : "#ffffff",
+    "--morphz-ink": ink,
+    "--morphz-ink-secondary": isDark ? "#b3b3bc" : "#4a4a52",
+    "--morphz-ink-muted": muted,
+    "--morphz-muted": muted,
+    "--morphz-faint": isDark ? "#6b6b76" : "#a1a1aa",
+    "--morphz-hairline": hairline,
+    "--morphz-border": border,
+    "--morphz-border-strong": borderStrong,
+    "--morphz-control-border": controlBorder,
     "--morphz-accent": accent.primary,
+    "--morphz-accent-strong": accent.strong,
+    "--morphz-on-accent": accent.onAccent,
+    "--morphz-accent-soft": accent.soft,
+    "--morphz-accent-muted": accent.soft,
     "--morphz-accent-ring": accent.ring,
-    "--morphz-accent-muted": accent.muted,
-    "--morphz-danger": isDark ? "#f87171" : "#dc2626",
-    "--morphz-success": isDark ? "#34d399" : "#059669",
-    "--morphz-warning": isDark ? "#fbbf24" : "#d97706",
+    "--morphz-success": isDark ? "#70d48c" : "#187d3d",
+    "--morphz-success-soft": isDark
+      ? "rgba(112, 212, 140, 0.16)"
+      : "rgba(24, 125, 61, 0.11)",
+    "--morphz-warning": isDark ? "#f0b86d" : "#8a4e16",
+    "--morphz-warning-soft": isDark
+      ? "rgba(240, 184, 109, 0.16)"
+      : "rgba(138, 78, 22, 0.11)",
+    "--morphz-danger": isDark ? "#f28b91" : "#b4232c",
+    "--morphz-danger-soft": isDark
+      ? "rgba(242, 139, 145, 0.16)"
+      : "rgba(180, 35, 44, 0.10)",
+    "--morphz-on-danger": isDark ? "#2e0d10" : "#ffffff",
+    "--morphz-surface-dialog": solidSurfaces
+      ? solidDialog
+      : isDark
+        ? "rgba(34, 34, 39, 0.88)"
+        : "rgba(255, 255, 255, 0.9)",
+    "--morphz-surface-popover": solidSurfaces
+      ? solidDialog
+      : isDark
+        ? "rgba(34, 34, 39, 0.84)"
+        : "rgba(255, 255, 255, 0.88)",
+    "--morphz-popup-blur": solidSurfaces ? "none" : "blur(28px) saturate(1.8)",
+    "--morphz-backdrop": isDark
+      ? "rgba(0, 0, 0, 0.56)"
+      : "rgba(15, 23, 42, 0.24)",
+    "--morphz-elevation-small": isDark
+      ? "0 1px 2px rgba(0, 0, 0, 0.24)"
+      : "0 1px 2px rgba(0, 0, 0, 0.04)",
+    "--morphz-elevation-popover": isDark
+      ? "0 14px 36px -6px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.34)"
+      : "0 14px 36px -6px rgba(15, 23, 42, 0.15), 0 2px 8px rgba(15, 23, 42, 0.07)",
+    "--morphz-elevation-modal": isDark
+      ? "0 32px 80px -14px rgba(0, 0, 0, 0.72), 0 4px 14px rgba(0, 0, 0, 0.4)"
+      : "0 32px 80px -14px rgba(15, 23, 42, 0.24), 0 4px 14px rgba(15, 23, 42, 0.08)",
+    "--morphz-glass-rim": solidSurfaces
+      ? "none"
+      : isDark
+        ? "inset 0 1px 0 rgba(255, 255, 255, 0.11), inset 0 -0.5px 0 rgba(0, 0, 0, 0.45)"
+        : "inset 0 1px 0 rgba(255, 255, 255, 0.88), inset 0 -0.5px 0 rgba(15, 23, 42, 0.06)",
   };
 }
 
@@ -140,6 +313,8 @@ export function applyMorphzThemeTokens(
   },
   snapshot: MorphzHostThemeSnapshot,
 ): void {
+  const vars = buildMorphzThemeCssVariables(snapshot);
+  root.setAttribute("data-scheme", vars["color-scheme"]!);
   root.setAttribute("data-appearance", snapshot.appearance);
   root.setAttribute("data-accent", snapshot.accent);
   root.setAttribute(
@@ -148,10 +323,12 @@ export function applyMorphzThemeTokens(
   );
   root.setAttribute(
     "data-native-contrast",
-    snapshot.nativeContrast ? "true" : "false",
+    snapshot.nativeContrast ? "more" : "no-preference",
   );
-  root.setAttribute("data-app-motion", snapshot.motion ?? "full");
-  const vars = buildMorphzThemeCssVariables(snapshot);
+  root.setAttribute(
+    "data-app-motion",
+    snapshot.motion === "reduced" ? "reduce" : "full",
+  );
   for (const [name, value] of Object.entries(vars)) {
     root.style.setProperty(name, value);
   }

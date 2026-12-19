@@ -196,6 +196,7 @@ const toolbarActionShape = z
         "code",
         "play",
         "refresh",
+        "plus",
         "terminal",
         "globe",
       ])
@@ -474,6 +475,12 @@ const requestShape = z.discriminatedUnion("method", [
       actions: z.array(toolbarActionShape).max(8),
     })
     .strict(),
+  z
+    .object({
+      method: z.literal("copyText"),
+      text: z.string().min(1).max(4096).refine(isPortableText),
+    })
+    .strict(),
 ]);
 type RequestShape = z.infer<typeof requestShape>;
 export type BrowserRequest =
@@ -662,6 +669,7 @@ export type BrowserResultMap = {
       };
   capabilityCall: JsonValue;
   setToolbarActions: { readonly updated: true };
+  copyText: { readonly copied: boolean };
 };
 function validateSummaries(objects: readonly DomainObjectSummary[]) {
   check(
@@ -924,6 +932,8 @@ export function parseBrowserResult(
       return parseWireJson(raw);
     case "setToolbarActions":
       return z.object({ updated: z.literal(true) }).strict().parse(raw);
+    case "copyText":
+      return z.object({ copied: z.boolean() }).strict().parse(raw);
   }
 }
 

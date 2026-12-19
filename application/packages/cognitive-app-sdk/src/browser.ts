@@ -86,6 +86,7 @@ export type CognitiveBrowserClient = Readonly<{
   setToolbarActions(
     actions: readonly DeclarativeToolbarAction[],
   ): Promise<BrowserResultMap["setToolbarActions"]>;
+  copyText(text: string): Promise<BrowserResultMap["copyText"]>;
   onInvalidated(listener: (event: AppInvalidationMessage) => void): () => void;
   onToolbarAction(listener: (actionId: string) => void): () => void;
   onContextChange(listener: (context: BrowserContext) => void): () => void;
@@ -620,6 +621,7 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
       input: Omit<BrowserRequestFor<"capabilityCall">, "method">,
     ): Promise<T> => (await request("capabilityCall", input)) as T,
     setToolbarActions: (actions) => request("setToolbarActions", { actions }),
+    copyText: (text) => request("copyText", { text }),
     onInvalidated: (listener) => {
       if (!active()) throw new CognitiveBrowserError("disposed");
       if (typeof listener !== "function")

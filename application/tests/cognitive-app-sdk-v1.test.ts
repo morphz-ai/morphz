@@ -255,12 +255,16 @@ test("@morphz/cognitive-app-sdk/tokens mirrors host semantic variables cleanly",
     resolvedScheme: "dark",
     accent: "iris",
     motion: "reduced",
+    nativeContrast: true,
   });
   for (const name of MORPHZ_THEME_TOKEN_NAMES) {
     assert.ok(name in vars, `missing token ${name}`);
   }
   assert.equal(vars["--motion-feedback"], "0ms");
-  assert.equal(vars["--morphz-accent"], "#6366f1");
+  assert.equal(vars["--morphz-accent"], "#a58cff");
+  assert.equal(vars["--morphz-on-accent"], "#141024");
+  assert.equal(vars["--morphz-canvas"], "#1b1b1f");
+  assert.equal(vars["--morphz-popup-blur"], "none");
 
   const attrs = new Map<string, string>();
   const styles = new Map<string, string>();
@@ -269,10 +273,15 @@ test("@morphz/cognitive-app-sdk/tokens mirrors host semantic variables cleanly",
       setAttribute: (k, v) => attrs.set(k, v),
       style: { setProperty: (k, v) => styles.set(k, v) },
     },
-    { appearance: "light", accent: "cyan" },
+    { appearance: "light", accent: "cyan", motion: "reduced", nativeContrast: true },
   );
   assert.equal(attrs.get("data-appearance"), "light");
-  assert.equal(styles.get("--morphz-accent"), "#0ea5b7");
+  assert.equal(attrs.get("data-scheme"), "light");
+  assert.equal(attrs.get("data-native-contrast"), "more");
+  assert.equal(attrs.get("data-app-motion"), "reduce");
+  assert.equal(styles.get("--morphz-accent"), "#0f7b88");
+  assert.equal(styles.get("--morphz-on-accent"), "#ffffff");
+  assert.equal(styles.get("--morphz-canvas"), "#ffffff");
 });
 
 test("@morphz/cognitive-app-sdk/server SQLite ledger, Unix Socket IPC, and Stdio NDJSON roundtrips", async () => {

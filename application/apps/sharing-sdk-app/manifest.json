@@ -24,26 +24,26 @@
   "harness": null,
   "ui": {
     "packageVersion": "1.0.0",
-    "sha256": "07f1b661ab503b52e43e3e639bccb822803fd717b1fed9153efbf4ba459d57be",
+    "sha256": "f3b0441e3acbdbdceaf54651ca1ad0c5440e98815c8e7af96dca94f4d08c0600",
     "entry": "ui/index.html",
     "assets": [
       {
         "path": "ui/index.html",
         "mediaType": "text/html;charset=utf-8",
-        "sha256": "07f1b661ab503b52e43e3e639bccb822803fd717b1fed9153efbf4ba459d57be",
-        "byteLength": 6346
+        "sha256": "f3b0441e3acbdbdceaf54651ca1ad0c5440e98815c8e7af96dca94f4d08c0600",
+        "byteLength": 12658
       },
       {
         "path": "ui/app.css",
         "mediaType": "text/css;charset=utf-8",
-        "sha256": "d0b073669378c090d1c7ad69034adad76e8e5753198f150335da483a2aeaef60",
-        "byteLength": 9528
+        "sha256": "53b9e33ae3d532e12be44d26dc219d7dfad4da66fdbb04fe68acea8f89eabe1b",
+        "byteLength": 25711
       },
       {
         "path": "ui/app.js",
         "mediaType": "application/javascript;charset=utf-8",
-        "sha256": "8a3e9aa523650394937382b8b6963ab9f73d57ba71b8e490385507351ada432a",
-        "byteLength": 33165
+        "sha256": "29cbb658ea3f1ac3351be42571e361c3f19a93540cce6cbd5176252fa32d13b6",
+        "byteLength": 64524
       }
     ]
   },

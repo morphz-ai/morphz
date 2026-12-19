@@ -91,6 +91,7 @@ export const applicationsMessages = defineMessages({
     "applications.document.loading": "正在加载应用界面…",
     "applications.document.refresh": "刷新界面",
     "applications.document.close": "关闭界面",
+    "applications.document.moreActions": "更多界面操作",
 
     // Cognitive application choices & picker
     "applications.choices.helpView":
@@ -485,6 +486,7 @@ export const applicationsMessages = defineMessages({
     "applications.document.loading": "Loading app view…",
     "applications.document.refresh": "Refresh view",
     "applications.document.close": "Close view",
+    "applications.document.moreActions": "More view actions",
 
     // Cognitive application choices & picker
     "applications.choices.helpView":

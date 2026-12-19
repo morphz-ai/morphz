@@ -273,40 +273,87 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
     )
     .toBe("light");
 
-  // 3. Create a shared member ("妈妈", "家人") via Morphz native topbar action (verifying toolbarAction round-trip!).
-  const topbarInviteBtn = page.getByRole("button", { name: "邀请成员", exact: true });
+  // 3. Verify clean topbar title ("共享", no "应用管理 >" breadcrumb), icon refresh button, and "⋯" menu.
+  const topbar = page.locator("header.topbar");
+  await expect(topbar.locator("h1.toolbar-title")).toHaveText("共享");
+  await expect(topbar).not.toContainText("应用管理");
+  await expect(topbar.getByRole("button", { name: "刷新", exact: true })).toBeVisible();
+  const moreHostBtn = topbar.getByRole("button", { name: "更多界面操作", exact: true });
+  await expect(moreHostBtn).toBeVisible();
+  await moreHostBtn.click();
+  const hostMenu = page.getByRole("menu");
+  await expect(hostMenu.getByRole("menuitem", { name: "刷新界面" })).toBeVisible();
+  await expect(hostMenu.getByRole("menuitem", { name: "关闭界面" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // 4. Create a shared member ("妈妈", "家人") via Morphz native topbar action (verifying toolbarAction round-trip!).
+  const topbarInviteBtn = topbar.getByRole("button", { name: "邀请成员", exact: true });
   await expect(topbarInviteBtn).toBeVisible({ timeout: 10_000 });
-  // Confirm duplicate inline .header-actions inside the iframe is hidden when native toolbar is active.
-  await expect(frame.locator(".header-actions")).toBeHidden();
+  // Confirm duplicate inline fallback bar inside the iframe is hidden when native toolbar is active.
+  await expect(frame.locator("#fallbackBar")).toBeHidden();
   await topbarInviteBtn.click();
+  const inviteDialog = frame.locator("#inviteDialog");
+  await expect(inviteDialog).toBeVisible({ timeout: 10_000 });
   await frame.locator("#inputDisplayName").fill("妈妈");
-  await frame.locator("#inputRelationship").fill("家人");
-  await frame.locator('input[name="channelKind"][value="bot"]').check();
+  await frame.locator('.preset-chip[data-rel="家人"]').click();
+  await expect(frame.locator("#inputRelationship")).toHaveValue("家人");
+  await frame.locator('input[name="channelKind"][value="bot"]').check({ force: true });
   await expect(frame.locator("#botPickerField")).toBeVisible();
+
+  // Capture Liquid Glass invite dialog screenshot (light mode).
+  await expect(frame.locator('.preset-chip[data-rel="家人"]')).toHaveClass(/is-active/);
+  await expect(frame.locator(".segment-option.is-selected")).toContainText("机器人邀请码");
+  await page.screenshot({
+    path: join(SCREENSHOT_DIR, "sharing-app-invite-modal.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+
   await frame.locator("#btnSubmitInvite").click();
 
   const codeText = frame.locator("#generatedCodeText");
   await expect(codeText).toHaveText(/^\d{6}$/, { timeout: 10_000 });
+  await expect(frame.locator("#inviteGuidePreview")).toHaveValue(/\d{6}/);
+  // Test host-powered copyText capability (or graceful inline fallback).
+  await frame.locator("#btnCopyCode").click();
+  await expect
+    .poll(async () => {
+      const btnText = await frame.locator("#btnCopyCode").innerText();
+      const fbVisible = await frame.locator("#copyFeedback").isVisible();
+      return btnText.includes("已复制") || fbVisible;
+    })
+    .toBe(true);
   await frame.locator("#btnDoneCode").click();
 
-  // Confirm member card appears with default unlimited quota.
+  // Confirm Master-Detail layout, non-zero rounded corners (IACVT fixed), and truthful "等待加入" status.
   await expect(frame.locator("#memberList")).toContainText("妈妈");
   await expect(frame.locator("#memberList")).toContainText("家人");
-  await expect(frame.locator("#memberList")).toContainText("不限额度");
-  await expect(frame.locator("#summaryBar")).toContainText("1");
+  await expect(frame.locator("#memberList")).toContainText("等待加入");
+  await expect(frame.locator("#memberList")).not.toContainText("使用中");
+  await expect(frame.locator("#detailCanvas")).toContainText("妈妈");
+  await expect(frame.locator("#detailCanvas")).toContainText("等待加入");
+  await expect(frame.locator("#detailCanvas")).toContainText("待加入邀请");
+  await expect(frame.locator("#detailCanvas")).toContainText("彼此不可见");
+
+  const radiusCheck = await frame
+    .locator(".member-row.is-selected, .quota-panel, .empty-channel-callout")
+    .first()
+    .evaluate((node) => getComputedStyle(node).borderRadius);
+  expect(parseFloat(radiusCheck)).toBeGreaterThanOrEqual(8);
 
   // Assert zero bracketed English developer terms in iframe DOM.
   const bodyText = await frame.locator("body").innerText();
   expect(bodyText).not.toMatch(/\(Air-Gapped\)|\(SDK|\(human-only\)/i);
   expect(bodyText).not.toContain(SECRET_OWNER_MESSAGE);
 
-  // Capture Light Mode screenshot (with active member visible).
+  // Capture Light Mode screenshot (master-detail with active member).
   await page.screenshot({
     path: join(SCREENSHOT_DIR, "sharing-app-light.png"),
     fullPage: false,
+    animations: "disabled",
   });
 
-  // 4. Test invalidation live refresh without polling: update member label directly in SQLite & publish invalidation.
+  // 5. Test invalidation live refresh without polling: update member label directly in SQLite & publish invalidation.
   const db = new DatabaseSync(join(tmpDir, "platform.sqlite"));
   try {
     db.prepare(
@@ -319,11 +366,14 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
   await expect(frame.locator("#memberList")).toContainText("最亲家人", {
     timeout: 10_000,
   });
+  await expect(frame.locator("#detailCanvas")).toContainText("最亲家人", {
+    timeout: 10_000,
+  });
 
-  // 5. Test WeChat invitee QR login flow + live status push update.
+  // 6. Test WeChat invitee QR login flow + live status push update.
   await topbarInviteBtn.click();
   await frame.locator("#inviteModeSelect").selectOption({ label: "妈妈 · 最亲家人" });
-  await frame.locator('input[name="channelKind"][value="wechat"]').check();
+  await frame.locator('input[name="channelKind"][value="wechat"]').check({ force: true });
   await frame.locator("#btnSubmitInvite").click();
   await expect(frame.locator("#wechatStatusText")).toContainText("等待对方扫码", {
     timeout: 10_000,
@@ -343,7 +393,7 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
   });
   await frame.locator("#btnCancelWechat").click();
 
-  // 6. Switch Morphz to Dark mode via the real 「外观设置」 UI control (no reload!) and verify live theme mirroring.
+  // 7. Switch Morphz to Dark mode via the real 「外观设置」 UI control (no reload!) and verify live theme mirroring.
   await page.getByRole("button", { name: "外观设置", exact: true }).click();
   const darkOption = page.getByRole("button", { name: /深色|暗色/ }).first();
   await expect(darkOption).toBeVisible({ timeout: 10_000 });
@@ -359,21 +409,31 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
   await page.screenshot({
     path: join(SCREENSHOT_DIR, "sharing-app-dark.png"),
     fullPage: false,
+    animations: "disabled",
   });
 
-  // 7. Pause -> Resume -> Update quota -> Revoke member with confirmation dialog.
-  await frame.getByRole("button", { name: "暂停" }).click();
+  // 8. Quota switch -> save -> Pause -> Resume -> Stop sharing via "⋯" menu & confirm dialog.
+  await frame.locator('.studio-switch[role="switch"]').click();
+  await expect(frame.locator("#quotaDailyInput")).toBeVisible();
+  await frame.getByRole("button", { name: "30 次/天" }).click();
+  await frame.getByRole("button", { name: "保存额度" }).click();
+  await expect(frame.locator("#detailCanvas")).toContainText("今日已对话 0 / 30 次", {
+    timeout: 10_000,
+  });
+
+  await frame.locator("#detailCanvas").getByRole("button", { name: "暂停" }).click();
   await expect(frame.locator("#memberList")).toContainText("已暂停", {
     timeout: 10_000,
   });
-  await frame.getByRole("button", { name: "恢复" }).click();
-  await expect(frame.locator("#memberList")).toContainText("使用中", {
+  await frame.locator("#detailCanvas").getByRole("button", { name: "恢复" }).click();
+  await expect(frame.locator("#memberList")).toContainText("等待加入", {
     timeout: 10_000,
   });
-  await frame.getByRole("button", { name: "撤销" }).click();
-  await expect(frame.locator("#revokeModal")).toBeVisible();
-  await frame.locator("#btnConfirmRevoke").click();
-  await expect(frame.locator("#memberList")).toContainText("已撤销", {
+  await frame.getByRole("button", { name: "更多成员操作" }).click();
+  await frame.getByRole("menuitem", { name: "停止共享" }).click();
+  await expect(frame.locator("#confirmDialog")).toBeVisible();
+  await frame.locator("#btnSubmitConfirm").click();
+  await expect(frame.locator("#memberList")).toContainText("已停止", {
     timeout: 10_000,
   });
 
