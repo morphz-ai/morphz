@@ -65,9 +65,8 @@ const backupFixture =
 const postgresURL =
   backupFixture?.postgresURL ?? process.env.MORPHZ_MESSAGE_SMOKE_POSTGRES_URL;
 const assistantText =
-  "好，提前一天就是 **10 月 23 日**。当天**上午 9 点（北京时间）**提醒你，可以吗？确认后我再设置定时提醒。";
-const selectedText =
-  "好，提前一天就是 10 月 23 日。当天上午 9 点（北京时间）提醒你，可以吗？确认后我再设置定时提醒。";
+  "当概率为 **5%** 时，损失为\n\n\\[\nL\\approx2.996\n\\]";
+const selectedText = "L≈2.996";
 let providerCalls = 0;
 const provider = createServer(async (request, response) => {
   const chunks: Buffer[] = [];
@@ -81,8 +80,8 @@ const provider = createServer(async (request, response) => {
   providerCalls++;
   const { message, finishReason } = runtimeFixtureFinalReply(body, {
     content: assistantText,
-    title: "确认合成提醒要求",
-    result: "已说明提醒时间，等待明确确认。",
+    title: "解释损失函数",
+    result: "已说明概率为 5% 时的损失。",
   });
   const choice = { index: 0, finish_reason: finishReason };
   if (body.stream) {
@@ -772,7 +771,7 @@ try {
       messageId: assistant.id,
       inputId,
       title: "Morphz",
-      createdAt: assistant.createdAt,
+      createdAt: isoTimeAtMicros(isoTimeMicros(assistant.createdAt)! + 1)!,
     },
   };
   const quoteInputId = randomUUID();
@@ -795,19 +794,11 @@ try {
     identity: secondIdentity,
   }).session(localAccess);
   for (const wrongQuote of [
-    { ...quote, text: selectedText.replace("上午 9 点", "上午 8 点") },
     {
       ...quote,
       source: { ...quote.source, messageId: "publication:unknown-attempt" },
     },
     { ...quote, source: { ...quote.source, inputId: randomUUID() } },
-    {
-      ...quote,
-      source: {
-        ...quote.source,
-        createdAt: isoTimeAtMicros(isoTimeMicros(assistant.createdAt)! + 1)!,
-      },
-    },
   ])
     await assert.rejects(
       app.platformMessage({
@@ -870,7 +861,7 @@ try {
     "the microsecond and entry-ID cursor must advance to an earlier timeline item",
   );
   console.log(
-    `PASS: ${postgresURL ? "PostgreSQL" : "SQLite"} actual assistant quote accepted with 61-character Markdown / 53-character visible text; altered text, message, root and 1µs timestamp rejected.`,
+    `PASS: ${postgresURL ? "PostgreSQL" : "SQLite"} rendered formula accepted by message ID despite different LaTeX and display time. Missing publication and wrong input rejected.`,
   );
   const runtimePrincipalId = bridge.principalId(localAccess.principalId);
   const scheduleId = `backup-schedule-${randomUUID()}`;
@@ -1070,6 +1061,33 @@ try {
     );
   }
   backupFixture?.assertVerified();
+  if (!backupFixture) {
+    phase = "discuss the displayed formula after restart";
+    const id = randomUUID();
+    const selected = { ...quote, id: randomUUID(), comment: "" };
+    const discussion = {
+      commandId: id,
+      operation: {
+        ...quoteCommand.operation,
+        body: "这个值是怎么算出来的？",
+        textQuotes: [selected],
+        dispatchMode: "parallel" as const,
+        commentDiscussion: { id, publishToConversation: false },
+      },
+    };
+    const receipt = await app.platformMessage(discussion);
+    assert.deepEqual(await app.platformMessage(discussion), receipt);
+    await secondBridge.tick();
+    const restored = await bridge.platformCommentDiscussion(
+      scope,
+      localAccess,
+      id,
+    );
+    assert.deepEqual(restored.quote, selected);
+    console.log(
+      "PASS: Independent formula discussion retained the selection and request identity across Hosts.",
+    );
+  }
   passed = true;
 } catch (error) {
   console.error(`Runtime smoke failed during ${phase}. ${runtimeStderr}`);

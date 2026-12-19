@@ -8,7 +8,10 @@ import {
 } from "react";
 import type { Workspace } from "../../../../../packages/core/src/model.js";
 import type { LiveMessage } from "../../../../../packages/core/src/live-conversation.js";
-import type { TextQuote } from "../../../../../packages/core/src/text-quotes.js";
+import {
+  quotedMessageId,
+  type TextQuote,
+} from "../../../../../packages/core/src/text-quotes.js";
 import type { WorkspaceClient } from "../../client.js";
 import { t } from "../../i18n/index.js";
 import type { ReplyReceipt } from "../../conversation-read.js";
@@ -460,14 +463,17 @@ export function useConversationViewportCommit(
     const quote = quoteReveal.quote.source;
     if (quote.kind !== "message") return;
     const el = scroller.current;
+    const entryId = quotedMessageId(quote.messageId);
     const message = el?.querySelector<HTMLElement>(
-      `[data-message-id="${CSS.escape(quote.messageId)}"]`,
+      `[data-message-id="${CSS.escape(quote.messageId)}"],[data-message-id="${CSS.escape(entryId)}"]`,
     );
     if (!message) {
       if (
         focused &&
         (allInputs.some((item) => item.id === quote.messageId) ||
-          messages.some((item) => item.id === quote.messageId))
+          messages.some(
+            (item) => item.id === quote.messageId || item.id === entryId,
+          ))
       ) {
         setAllHistory(true);
       } else if (
@@ -475,7 +481,7 @@ export function useConversationViewportCommit(
         loadingQuote.current !== quoteReveal.token
       ) {
         loadingQuote.current = quoteReveal.token;
-        void client.loadHistoryUntil(quote.messageId).then(
+        void client.loadHistoryUntil(entryId).then(
           (found) => {
             if (!found) {
               revealedQuote.current = quoteReveal.token;

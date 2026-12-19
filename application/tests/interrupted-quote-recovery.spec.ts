@@ -47,6 +47,7 @@ test("引用被打断的回复（含实时纳秒与刷新后微秒精度）成�
   const rootInputId = randomUUID();
   const attempt = "interrupted-attempt-1";
   const interruptedMessageId = `publication:${attempt}`;
+  const streamMessageId = `stream:${attempt}`;
   const liveCreatedAt = "2026-10-15T00:00:01.123456789Z";
   const timelineCreatedAt = "2026-10-15T00:00:01.123456Z";
   let currentReplyCreatedAt = liveCreatedAt;
@@ -62,7 +63,7 @@ test("引用被打断的回复（含实时纳秒与刷新后微秒精度）成�
       connected: true,
       messages: [
         {
-          id: interruptedMessageId,
+          id: currentReplyCreatedAt === liveCreatedAt ? streamMessageId : interruptedMessageId,
           ...source.scope,
           inputId: rootInputId,
           artifactId: null,
@@ -116,7 +117,7 @@ test("引用被打断的回复（含实时纳秒与刷新后微秒精度）成�
   await openInput(page);
 
   const interruptedReply = page.locator(
-    `[data-message-id="${interruptedMessageId}"]`,
+    `[data-message-id="${streamMessageId}"]`,
   );
   await expect(interruptedReply).toBeVisible();
   await selectText(
@@ -161,10 +162,10 @@ test("引用被打断的回复（含实时纳秒与刷新后微秒精度）成�
     )
     .toEqual({
       text: "这是被打断前已公开的段落。",
-      messageId: interruptedMessageId,
+      messageId: streamMessageId,
     });
 
-  // Simulate reload where timeline returns microsecond precision timestamp
+  // The same message now has its durable publication ID and timeline time.
   currentReplyCreatedAt = timelineCreatedAt;
   await page.reload();
   await openInput(page);

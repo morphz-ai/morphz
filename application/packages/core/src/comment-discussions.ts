@@ -10,6 +10,7 @@ export type {
 import {
   textQuoteSchema,
   textQuoteSourceSchema,
+  quotedMessageId,
   type TextQuote,
   type TextQuoteSource,
 } from "./text-quotes.js";
@@ -142,14 +143,11 @@ export type CommentDiscussion = z.infer<typeof commentDiscussionSchema>;
 
 export function commentDiscussionSourceKey(source: TextQuoteSource): string {
   switch (source.kind) {
-    case "message":
-      return source.messageId === source.inputId
-        ? `input:${source.inputId}`
-        : source.messageId.startsWith("stream:")
-          ? `publication:${source.messageId.slice("stream:".length)}`
-          : source.messageId.startsWith("publication:")
-            ? source.messageId
-            : `event:${source.messageId}`;
+    case "message": {
+      if (source.messageId === source.inputId) return `input:${source.inputId}`;
+      const id = quotedMessageId(source.messageId);
+      return id.startsWith("publication:") ? id : `event:${id}`;
+    }
     case "artifact":
     case "reading":
       return `artifact:${source.artifactId}`;

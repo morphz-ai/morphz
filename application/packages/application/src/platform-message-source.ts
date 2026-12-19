@@ -39,10 +39,8 @@ const normalize = (value: string) => value.replace(/\s+/gu, " ").trim();
 // Match SafeMarkdown's parsing rules, including emphasis next to CJK text.
 const markdown = unified().use(remarkParse).use(markdownRemarkPlugins);
 
-/** Message text can be selected in the rendered Markdown view. Verify the
- * actual quoted words against either the saved source or its visible text.
- * The source locator alone does not certify client-supplied quote content.
- */
+/** Verify excerpts from versioned resources (documents, books and scripts).
+ * Conversation selections are attached by message ID, never by text. */
 export function sourceContainsSelection(source: string, selected: string) {
   const target = normalize(selected);
   if (!target) return false;

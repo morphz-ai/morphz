@@ -164,7 +164,36 @@ test("加入讨论回复在主动提交时验证原文和正式回复，持久�
   }
 });
 
-test("本人发出的引用评论可再次引用并跨Host重开，外部原资料不冒充本人评论", async () => {
+test("是否摘录由发送操作决定，公式选区不必与消息源码一致，直接输入同样文字仍是普通消息", async () => {
+  const f = await platformMessageFixture();
+  try {
+    const app = f.session();
+    const sourceId = randomUUID();
+    await app.platformMessage({
+      commandId: sourceId,
+      operation: input("概率为 5% 时\n\\[\nL\\approx2.996\n\\]"),
+    });
+    const selection = { ...quote(f.input(sourceId)), text: "L≈2.996" };
+    const referenceId = randomUUID();
+    await app.platformMessage({
+      commandId: referenceId,
+      operation: input("怎么算的？", [selection]),
+    });
+    const directId = randomUUID();
+    await app.platformMessage({
+      commandId: directId,
+      operation: input(selection.text),
+    });
+    assert.deepEqual(f.input(referenceId).textQuotes, [selection]);
+    assert.equal(f.input(directId).textQuotes, undefined);
+    assert.equal(f.input(directId).body, selection.text);
+    assert.equal(f.sourceReads.length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test("跨 Host 重开后可以摘录消息的评论或其中显示的引文", async () => {
   const f = await platformMessageFixture();
   try {
     const app = f.session();
@@ -190,17 +219,14 @@ test("本人发出的引用评论可再次引用并跨Host重开，外部原资�
       commandId: randomUUID(),
       operation: input("再解释一下", [citation]),
     });
-    const before = structuredClone(f.deliveries());
-    await assert.rejects(
-      f.session().platformMessage({
-        commandId: randomUUID(),
-        operation: input("不可伪造本人原话", [
-          { ...citation, text: selected.text },
-        ]),
-      }),
-      /引用的原消息已不可用/,
-    );
-    assert.deepEqual(f.deliveries(), before);
+    const nested = { ...citation, text: selected.text };
+    const nestedId = randomUUID();
+    await f.session().platformMessage({
+      commandId: nestedId,
+      operation: input("再讨论引用的这段", [nested]),
+    });
+    assert.deepEqual(f.input(nestedId).textQuotes, [nested]);
+    assert.equal(authoredMessageText(saved).text, selected.comment);
     f.assertNoLegacyData();
   } finally {
     await f.close();
@@ -510,7 +536,7 @@ test("历史引用按实际身份核对来源，不允许跨越无权限项目�
         projectId: "other-project",
         conversationId: "other-project",
       },
-      { ...selected.source, createdAt: "2026-09-24T00:00:00.000Z" },
+      { ...selected.source, inputId: randomUUID() },
       { ...selected.source, messageId: "forged" },
     ]) {
       await assert.rejects(
@@ -683,7 +709,7 @@ test("activityIntentTitle 剥离 quotedInputText 包装，提取用户消息、�
   );
 });
 
-test("同会话引用 runtime/dialogue_interrupted 成功送达，仍严格拒绝未公开文本与跨项目伪造", async (t) => {
+test("已打断的回复仍能按原流式消息 ID 摘录，拒绝错误的输入归属和跨项目引用", async (t) => {
   const f = await platformMessageFixture();
   try {
     const app = f.session();
@@ -696,7 +722,7 @@ test("同会话引用 runtime/dialogue_interrupted 成功送达，仍严格拒�
     assert.ok(runtime);
     const scope = { projectId: "first-project", conversationId: "first-project" };
     const createdAt = "2026-10-15T00:00:01.123456Z";
-    const publishedPrefix = "SYNTHETIC_INTERRUPTED_PREFIX 前半段已公开内容。";
+    const publishedPrefix = "SYNTHETIC_INTERRUPTED_PREFIX\n\\[\nL\\approx2.996\n\\]";
     const interruptedAttempt = "attempt-interrupted-1";
     const sessionId = (
       runtime as unknown as {
@@ -870,35 +896,31 @@ test("同会话引用 runtime/dialogue_interrupted 成功送达，仍严格拒�
       1,
     );
 
+    const selection = {
+      id: randomUUID(),
+      source: {
+        ...quotedSource,
+        messageId: `stream:${interruptedAttempt}`,
+        createdAt: "2026-10-15T00:00:01.123457Z",
+      },
+      text: "L≈2.996",
+      comment: "",
+    };
+    const selectionId = randomUUID();
+    await app.platformMessage({
+      commandId: selectionId,
+      operation: input("这里是怎么算的？", [selection]),
+    });
+    assert.deepEqual(f.input(selectionId).textQuotes, [selection]);
     const beforeDeliveries = structuredClone(f.deliveries());
-    for (const invalidText of ["迟到未公开文本不应被接受", "伪造的片段"]) {
-      await assert.rejects(
-        app.platformMessage({
-          commandId: randomUUID(),
-          operation: input("禁止引用未公开文本", [
-            {
-              id: randomUUID(),
-              source: quotedSource,
-              text: invalidText,
-              comment: "不可伪造",
-            },
-          ]),
-        }),
-        /引用的原消息已不可用/,
-      );
-    }
     await assert.rejects(
       app.platformMessage({
         commandId: randomUUID(),
-        operation: input("伪造时间戳", [
+        operation: input("错误的输入归属", [
           {
-            id: randomUUID(),
-            source: {
-              ...quotedSource,
-              createdAt: "2026-10-15T00:00:01.123457Z",
-            },
+            ...selection,
+            source: { ...quotedSource, inputId: randomUUID() },
             text: publishedPrefix,
-            comment: "差 1 微秒也不允许",
           },
         ]),
       }),

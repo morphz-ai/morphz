@@ -41,6 +41,7 @@ async function fixture(
   page: Page,
   failure?: "reject-once" | "lose-once",
   ownMessage?: { body: string; comments: string[] },
+  replyMarkdown?: string,
 ) {
   const inputId = randomUUID();
   const createdAt = "2026-09-30T00:00:00.000Z";
@@ -90,8 +91,9 @@ async function fixture(
       kind: "reply",
       createdAt: "2026-09-30T00:00:00.001Z",
       text:
-        "先**理解问题**，再选择工具。\n\n第二段：可以比较多个方案。\n\n" +
-        "\u0060代码与标点 <tag> 🦋\u0060 也可以引用。",
+        replyMarkdown ??
+        ("先**理解问题**，再选择工具。\n\n第二段：可以比较多个方案。\n\n" +
+          "\u0060代码与标点 <tag> 🦋\u0060 也可以引用。"),
     },
   ];
   await page.route("**/api/platform/messages", async (route) => {
@@ -197,6 +199,41 @@ async function selectText(locator: Locator, text: string) {
     document.dispatchEvent(new Event("selectionchange"));
   }, text);
 }
+
+test("从排版公式摘录会附上消息 ID，直接输入相同公式不会附上引用", async ({
+  page,
+}) => {
+  const f = await fixture(
+    page,
+    undefined,
+    undefined,
+    "概率为 5% 时\n\n\\[\nL\\approx2.996\n\\]",
+  );
+  const formula = "L≈2.996";
+  await selectText(f.reply.locator(".katex-html"), formula);
+  await page.getByRole("button", { name: "加入对话", exact: true }).click();
+  await page.getByLabel("引用 1 的评论（可选）").fill("这个值是怎么算出来的？");
+  await page.keyboard.press("Escape");
+  const send = page.getByRole("button", { name: "发送消息", exact: true });
+  await send.click();
+  await expect.poll(() => f.records.size).toBe(1);
+  expect(f.records.get(f.sentIds[0]!)!.operation.textQuotes).toMatchObject([
+    {
+      text: formula,
+      source: {
+        kind: "message",
+        messageId: "publication:quote-fixture",
+        inputId: f.inputId,
+      },
+    },
+  ]);
+  await page.getByLabel("AI 输入内容").fill(formula);
+  await send.click();
+  await expect.poll(() => f.records.size).toBe(2);
+  const direct = f.records.get(f.sentIds[1]!)!.operation;
+  expect(direct.body).toBe(formula);
+  expect(direct.textQuotes).toBeUndefined();
+});
 
 test("本人已发送消息可用真实鼠标选中并引用，来源和返回原文保持精确", async ({
   page,
@@ -1157,6 +1194,7 @@ test("切换命名对话不带入另一 Session 的评论草稿", async ({ page 
   await client.createProject(title, randomUUID(), randomUUID());
   // This suite controls invalidations as well as Runtime presentation data.
   await refresh();
+  await page.getByRole("button", { name: title, exact: true }).hover();
   await page
     .getByRole("button", { name: "新建项目对话：" + title, exact: true })
     .click();

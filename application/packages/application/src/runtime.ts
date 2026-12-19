@@ -33,6 +33,7 @@ import {
   type DiscussionReplyNotices,
 } from "../../core/src/comment-discussions.js";
 import {
+  quotedMessageId,
   textQuoteSchema,
   type TextQuoteSource,
 } from "../../core/src/text-quotes.js";
@@ -8463,6 +8464,93 @@ export class RuntimeBridge {
     return output?.createdAt ?? event.timestamp;
   }
 
+  private async readPlatformTimelineEntry(
+    sessionId: string,
+    entryId: string,
+    access: AccessContext,
+  ) {
+    let response: unknown;
+    try {
+      response = await this.request(
+        `/api/sessions/${encodeURIComponent(sessionId)}/timeline/entries/${encodeURIComponent(entryId)}`,
+        "GET",
+        undefined,
+        access,
+        undefined,
+      );
+    } catch (error) {
+      if (error instanceof UpstreamError && error.status === 404) return null;
+      throw error;
+    }
+    const { entry } = z
+      .object({ entry: sessionTimelineItemSchema })
+      .parse(response);
+    return entry.entry_id === entryId ? entry : null;
+  }
+
+  /** A selection is a reference to a visible message, not a request for its
+   * original text. The exact timeline entry already proves the owning input,
+   * including for a stream that has since finished or been interrupted. */
+  async canReferencePlatformMessage(
+    source: Pick<
+      Extract<TextQuoteSource, { kind: "message" }>,
+      "projectId" | "conversationId" | "messageId" | "inputId"
+    >,
+    access: AccessContext,
+  ): Promise<boolean> {
+    const { projectId, conversationId, messageId, inputId } = source;
+    const scope = { projectId, conversationId };
+    const entryId = quotedMessageId(messageId);
+    const publication = entryId.startsWith("publication:");
+    if (inputId && (messageId === inputId || !publication)) {
+      // An outbox input need not have a timeline row yet. Native event IDs
+      // (including progress) also have an existing, scoped point resolver.
+      const match = await this.platformMessageSource(
+        scope,
+        access,
+        messageId,
+        inputId,
+      );
+      return (
+        match?.id === messageId &&
+        match.inputId === inputId &&
+        match.projectId === projectId &&
+        match.conversationId === conversationId
+      );
+    }
+    const authorize = this.authorizePlatformRead;
+    if (!authorize)
+      throw new DomainError("invalid", "Platform 对话读取尚未接入。");
+    const grant = await authorize(scope, access);
+    const sessionId = this.objectSessionId(
+      projectId,
+      conversationId,
+      grant.personalDefault,
+    );
+    const item = await this.readPlatformTimelineEntry(sessionId, entryId, access);
+    if (!item || internalModelOutput(item.event, item.root_event)) return false;
+    if (
+      publication &&
+      (!item.attempt_id || entryId !== `publication:${item.attempt_id}`)
+    )
+      return false;
+    const current = await authorize(scope, access);
+    if (current.personalDefault !== grant.personalDefault) return false;
+    const origin = this.platformTimelineOrigin(
+      item,
+      sessionId,
+      scope,
+      access,
+      current,
+    );
+    return (
+      !!origin &&
+      (!inputId || origin.inputId === inputId) &&
+      origin.source.projectId === projectId &&
+      origin.source.conversationId === conversationId
+    );
+  }
+
   /** Resolve the stable publication at Runtime's exact timeline key. Its
    * authenticated input may differ from a Goal's synthetic execution root. */
   private async platformPublicationEvent(
@@ -8476,25 +8564,14 @@ export class RuntimeBridge {
     acceptedCreatedAts: string[];
   } | null> {
     if (!attemptId || attemptId.length > 256) return null;
-    let response: unknown;
-    try {
-      response = await this.request(
-        `/api/sessions/${encodeURIComponent(sessionId)}/timeline/entries/${encodeURIComponent(`publication:${attemptId}`)}`,
-        "GET",
-        undefined,
-        access,
-        undefined,
-      );
-    } catch (error) {
-      if (error instanceof UpstreamError && error.status === 404) return null;
-      throw error;
-    }
-    const { entry } = z
-      .object({ entry: sessionTimelineItemSchema })
-      .parse(response);
-    if (internalModelOutput(entry.event, entry.root_event)) return null;
+    const entry = await this.readPlatformTimelineEntry(
+      sessionId,
+      `publication:${attemptId}`,
+      access,
+    );
     if (
-      entry.entry_id !== `publication:${attemptId}` ||
+      !entry ||
+      internalModelOutput(entry.event, entry.root_event) ||
       entry.attempt_id !== attemptId ||
       entry.input_event?.id !== rootId ||
       !entry.final_event ||
@@ -8685,7 +8762,8 @@ export class RuntimeBridge {
           payloadString(event, "message");
         if (
           !kind ||
-          (!publication && sourced?.input_event?.id !== root.id) ||
+          (!publication &&
+            (event.id !== messageId || sourced?.input_event?.id !== root.id)) ||
           !published
         )
           return null;
@@ -9113,20 +9191,13 @@ export class RuntimeBridge {
    * event; a personal default conversation retains authorized cross-project
    * history instead of filtering one Session by the selected project.
    */
-  private platformTimelineEntry(
+  private platformTimelineOrigin(
     item: SessionTimelineItem,
     sessionId: string,
     scope: { projectId: string; conversationId: string },
     access: AccessContext,
     grant: PlatformReadGrant,
-  ): HistoryEntry | null {
-    const evaluation = [
-      "runtime/model_evaluation_output",
-      "runtime/inference_value",
-      "plan/infer_result",
-    ].includes(item.event.topic);
-    if (internalModelOutput(item.event, item.root_event) && !evaluation)
-      return null;
+  ) {
     const root = item.input_event;
     if (
       !root ||
@@ -9150,8 +9221,34 @@ export class RuntimeBridge {
       !this.platformSourceReadable(source, scope, access, grant)
     )
       return null;
+    if (item.display_kind === "input" && item.entry_id !== inputId) return null;
+    return { inputId, root, source, body: source.body };
+  }
+
+  private platformTimelineEntry(
+    item: SessionTimelineItem,
+    sessionId: string,
+    scope: { projectId: string; conversationId: string },
+    access: AccessContext,
+    grant: PlatformReadGrant,
+  ): HistoryEntry | null {
+    const evaluation = [
+      "runtime/model_evaluation_output",
+      "runtime/inference_value",
+      "plan/infer_result",
+    ].includes(item.event.topic);
+    if (internalModelOutput(item.event, item.root_event) && !evaluation)
+      return null;
+    const origin = this.platformTimelineOrigin(
+      item,
+      sessionId,
+      scope,
+      access,
+      grant,
+    );
+    if (!origin) return null;
+    const { inputId, root, source } = origin;
     if (item.display_kind === "input") {
-      if (item.entry_id !== inputId) return null;
       const input: PlatformConversationHistory["inputs"][number] = {
         id: inputId,
         ...inputInferenceSelection(root.payload),
@@ -9159,7 +9256,7 @@ export class RuntimeBridge {
         conversationId: source.conversationId,
         author: source.author,
         targetActantId: source.targetActantId,
-        body: source.body,
+        body: origin.body,
         ...(source.artifactId ? { artifactId: source.artifactId } : {}),
         ...(source.cognitiveObject
           ? { cognitiveObject: source.cognitiveObject }

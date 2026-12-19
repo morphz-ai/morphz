@@ -2771,7 +2771,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
     };
     const cjkAttempt = `attempt-cjk-${command.commandId}`;
     const cjkSource =
-      "好，提前一天就是 **10 月 23 日**。当天**上午 9 点（北京时间）**提醒你，可以吗？确认后我再设置定时提醒。";
+      "好，提前一天就是 **10 月 23 日**。当天**上午 9 点（北京时间）**提醒你，可以吗？确认后我再设置定时提醒。\n\n\\[\nL\\approx2.996\n\\]";
     firstEvents.push(
       {
         id: `model_public_output_${cjkAttempt}`,
@@ -2902,7 +2902,21 @@ test("Platform-only project sends a durable Runtime input without a legacy works
       },
       text: progressText,
     };
-    const quotes = [quote, nanosQuote, offsetQuote, cjkQuote, progressQuote];
+    const quotes = [
+      quote, nanosQuote, offsetQuote, cjkQuote, progressQuote,
+      {
+        ...cjkQuote,
+        id: randomUUID(),
+        text: "L≈2.996",
+        source: { ...cjkQuote.source, createdAt: "2026-10-15T01:00:00Z" },
+      },
+      { ...cjkQuote, id: randomUUID(), text: "上午 8 点" },
+      {
+        ...progressQuote,
+        id: randomUUID(),
+        source: { ...progressQuote.source, createdAt: progressWrittenAt },
+      },
+    ];
     quotedInput.operation.textQuotes = quotes;
     const fullHistory = t.mock.method(
       runtime,
@@ -2926,46 +2940,25 @@ test("Platform-only project sends a durable Runtime input without a legacy works
       }),
       /引用的原消息已不可用/,
     );
-    for (const alteredQuote of [
-      { ...quote, source: { ...quote.source, inputId: randomUUID() } },
-      {
-        ...quote,
-        source: {
-          ...quote.source,
-          createdAt: quote.source.createdAt.replace(
-            /\.(\d{6})Z$/,
-            (_, fraction: string) =>
-              `.${String(Number(fraction) + 1).padStart(6, "0")}Z`,
-          ),
-        },
-      },
-      { ...cjkQuote, text: cjkQuote.text.replace("上午 9 点", "上午 8 点") },
-      {
-        ...progressQuote,
-        source: { ...progressQuote.source, createdAt: progressWrittenAt },
-      },
-    ])
-      await assert.rejects(
-        session().platformMessage({
-          ...quotedInput,
-          operation: { ...quotedInput.operation, textQuotes: [alteredQuote] },
-        }),
-        /引用的原消息已不可用/,
-      );
     await assert.rejects(
       session().platformMessage({
         ...quotedInput,
         operation: {
           ...quotedInput.operation,
-          textQuotes: [{ ...quote, text: "原消息没有说过这句话" }],
+          textQuotes: [
+            { ...quote, source: { ...quote.source, inputId: randomUUID() } },
+          ],
         },
       }),
       /引用的原消息已不可用/,
     );
+    const lookup = t.mock.method(runtime, "canReferencePlatformMessage");
     assert.deepEqual(await session().platformMessage(quotedInput), {
       commandId: quotedInput.commandId,
       entityId: quotedInput.commandId,
     });
+    assert.equal(lookup.mock.callCount(), 3, "one check per message ID");
+    lookup.mock.restore();
     assert.equal(fullHistory.mock.callCount(), 0);
     fullHistory.mock.restore();
     await runtime.tick();
@@ -2980,6 +2973,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
       source: { body: string; textQuotes: unknown[] };
     };
     assert.match(quoteRequest.content.value.text, /回复 从新项目发送/);
+    assert.match(quoteRequest.content.value.text, /L≈2\.996/);
     assert.match(quoteRequest.content.value.text, /继续讨论/);
     assert.equal(quoteMetadata.source.body, "继续讨论");
     assert.deepEqual(quoteMetadata.source.textQuotes, quotes);

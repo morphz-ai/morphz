@@ -258,7 +258,7 @@ import {
   taskRunTraceSchema,
 } from "../../core/src/task-run-trace.js";
 import { sourceContainsSelection } from "./platform-message-source.js";
-import { sameIsoTimeMicros } from "./iso-time.js";
+import { quoteSourceKey } from "../../core/src/text-quotes.js";
 import type { ReaderService } from "./reader-service.js";
 import {
   readerCommandSchema,
@@ -4216,12 +4216,9 @@ export class ApplicationSession {
               };
             })
           : undefined;
-    // Each source is checked against its owning authority and exact version.
-    // The client locator is never itself a read grant or proof of the quote.
-    const quotedSources = new Map<
-      string,
-      Awaited<ReturnType<RuntimeBridge["platformMessageSource"]>>
-    >();
+    // Verify each distinct message once per command. A textQuotes entry is
+    // the user's selection, independent of the stored Markdown or its layout.
+    const quotedSources = new Set<string>();
     for (const quote of op.textQuotes ?? []) {
       // A continuation reuses the exact already accepted, owner-authorized
       // snapshot. It grants no new access to the current source object.
@@ -4439,38 +4436,19 @@ export class ApplicationSession {
           );
         continue;
       }
-      if (source.kind !== "message" || !source.inputId)
+      if (source.kind !== "message")
         throw new DomainError(
           "invalid",
           "这个引用的来源尚未接入新消息路径，请重新选择原文。",
         );
-      const key = `${source.projectId}\u0000${source.conversationId}\u0000${source.messageId}\u0000${source.inputId}\u0000${source.createdAt}`;
-      let matched = quotedSources.get(key);
-      if (matched === undefined) {
-        matched = await runtime.platformMessageSource(
-          {
-            projectId: source.projectId,
-            conversationId: source.conversationId,
-          },
-          this.access,
-          source.messageId,
-          source.inputId,
-          source.createdAt,
-        );
-        quotedSources.set(key, matched);
-      }
-      if (
-        !matched ||
-        matched.projectId !== source.projectId ||
-        matched.conversationId !== source.conversationId ||
-        !sameIsoTimeMicros(matched.createdAt, source.createdAt) ||
-        !sourceContainsSelection(matched.text, quote.text) ||
-        matched.inputId !== source.inputId
-      )
+      const key = quoteSourceKey(source);
+      if (quotedSources.has(key)) continue;
+      if (!(await runtime.canReferencePlatformMessage(source, this.access)))
         throw new DomainError(
           "invalid",
           "引用的原消息已不可用，请检查引用后重试。",
         );
+      quotedSources.add(key);
     }
     this.active();
     const input: RecordedInput = {

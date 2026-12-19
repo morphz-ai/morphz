@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { isoTimeAtMicros, isoTimeMicros } from "./iso-time.js";
 import { readingLocationSchema } from "./reader.js";
 
 const id = z.string().min(1).max(100);
@@ -154,6 +153,13 @@ export function authoredMessageText(input: {
   return { text, comments };
 }
 
+/** A streamed answer keeps its publication identity when the final row lands. */
+export function quotedMessageId(id: string) {
+  return id.startsWith("stream:")
+    ? "publication:" + id.slice("stream:".length)
+    : id;
+}
+
 export function quoteSourceKey(source: TextQuoteSource): string {
   if (source.kind === "reading") {
     return JSON.stringify({
@@ -162,11 +168,15 @@ export function quoteSourceKey(source: TextQuoteSource): string {
     });
   }
   if (source.kind === "message") {
-    const micros = isoTimeMicros(source.createdAt);
-    const normalized = micros !== null ? isoTimeAtMicros(micros) : null;
-    return JSON.stringify(
-      normalized ? { ...source, createdAt: normalized } : source,
-    );
+    // A display label, rendering or timestamp cannot change which message
+    // a user selected. Keep the owning input and conversation in the key.
+    return JSON.stringify([
+      source.kind,
+      source.projectId,
+      source.conversationId,
+      source.inputId,
+      quotedMessageId(source.messageId),
+    ]);
   }
   return JSON.stringify(source);
 }

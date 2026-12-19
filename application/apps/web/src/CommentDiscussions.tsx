@@ -590,8 +590,8 @@ export function useCommentDiscussions(options: {
       const previous = [...controller.views.values()].find(
         (view) =>
           view.quote.text === selected.quote.text &&
-          JSON.stringify(view.quote.source) ===
-            JSON.stringify(selected.quote.source) &&
+          quoteSourceKey(view.quote.source) ===
+            quoteSourceKey(selected.quote.source) &&
           JSON.stringify(view.quote.anchor) ===
             JSON.stringify(selected.quote.anchor),
       );
@@ -808,6 +808,9 @@ export function CommentDiscussionPanel({
     return () => document.removeEventListener("pointerdown", outside, true);
   }, [controller, view?.id, view?.draft, view?.sending]);
   if (!view) return null;
+  // A restored pending request has no in-memory error. Its frozen envelope
+  // still owns the disabled composer and must remain explicitly retryable.
+  const retrySend = !!view.pending && view.sourceReady && !view.sending;
   const known = new Map(
     view.directory.map((item) => [item.id, item.title || item.preview]),
   );
@@ -935,6 +938,8 @@ export function CommentDiscussionPanel({
           </Button>
         )}
         {view.messages.map((message) => {
+          // The unsent question is still visible in the composer.
+          if (retrySend && message.id === view.pending?.commandId) return null;
           const response =
             message.kind === "input" ? responses?.get(message.id) : undefined;
           const streaming =
@@ -1043,14 +1048,15 @@ export function CommentDiscussionPanel({
           </div>
         )}
       </div>
-      {view.error && (
+      {(view.error || retrySend) && (
         <div className="discussion-error" role="alert">
-          {view.error}
+          {view.error || t("common.discussions.pendingRetry")}
           <Button
             variant="secondary"
             size="xs"
+            disabled={view.sending || view.loading}
             onClick={() =>
-              view.pending ? void controller.send() : controller.retryRead()
+              retrySend ? void controller.send() : controller.retryRead()
             }
           >
             {t("common.discussions.retry")}

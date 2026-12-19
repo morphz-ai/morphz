@@ -643,7 +643,10 @@ export class CommentDiscussionController<Q> {
     } catch (error) {
       if (!view.acceptedIds.has(command.commandId)) {
         view.awaitingResponse = undefined;
-        view.error = `${error instanceof Error ? error.message : String(error)}。保留了这条消息，重试会使用同一个请求。`;
+        const reason = (
+          error instanceof Error ? error.message : String(error)
+        ).trim();
+        view.error = `${reason}${/[。！？.!?]$/u.test(reason) ? "" : "。"}消息已保留。`;
       }
     } finally {
       view.sending = false;

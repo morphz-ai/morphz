@@ -154,6 +154,10 @@ const bridge = {
         nextCursor: null,
       });
     if (request.method === "platform.message") {
+      if (sessionStorage.getItem("fail-next-discussion-send")) {
+        sessionStorage.removeItem("fail-next-discussion-send");
+        throw new Error("发送失败。");
+      }
       const command = commandSchema.parse(p),
         op = command.operation;
       if (op.type !== "record-input" || !op.commentDiscussion)

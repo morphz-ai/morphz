@@ -134,7 +134,7 @@ test("real Desktop and Dashboard discussion components preserve main drafts, sco
             `http://${lane === "desktop" ? "localhost" : "fixture.test"}/fixture?theme=${theme}`,
           );
           await expect(page.locator("#source-a")).toBeVisible();
-          if (lane === "desktop") {
+          const discussSelection = async () => {
             await page.locator("#source-a").evaluate((node) => {
               const selection = getSelection()!,
                 range = document.createRange();
@@ -149,7 +149,9 @@ test("real Desktop and Dashboard discussion components preserve main drafts, sco
             await page
               .getByRole("button", { name: "讨论", exact: true })
               .click();
-          } else
+          };
+          if (lane === "desktop") await discussSelection();
+          else
             await page.evaluate(() =>
               Reflect.get(window, "discussionFixture").open("a"),
             );
@@ -171,7 +173,37 @@ test("real Desktop and Dashboard discussion components preserve main drafts, sco
             await expect(input).toHaveValue("");
           };
           await expect(input).toBeVisible();
-          await send("这段如何保留主线？");
+          const question = "这段如何保留主线？";
+          if (lane === "desktop" && theme === "light") {
+            const commands = () => page.evaluate(() =>
+              Reflect.get(window, "discussionFixture").report().requests
+                .filter((r: { method: string }) => r.method === "platform.message")
+                .map((r: { params: unknown }) => r.params),
+            );
+            await page.evaluate(() =>
+              sessionStorage.setItem("fail-next-discussion-send", "1"),
+            );
+            await input.fill(question);
+            await input.press("Enter");
+            const retry = page.locator(".discussion-error button");
+            await expect(retry).toBeVisible();
+            const original = await commands();
+            assert.equal(original.length, 1);
+            await page.reload();
+            await expect(page.locator("#source-a")).toBeVisible();
+            await discussSelection();
+            await expect(input).toHaveValue(question);
+            await expect(retry).toBeEnabled();
+            await expect(page.locator(".discussion-message.input")).toHaveCount(0);
+            assert.deepEqual(await commands(), [], "never auto-send a restored draft");
+            if (screenshots)
+              await page.screenshot({
+                path: resolve(screenshots, `desktop-retry-${width}.png`),
+              });
+            await retry.click();
+            await expect(input).toHaveValue("");
+            assert.deepEqual(await commands(), original, "retry the exact stored request once");
+          } else await send(question);
           const first = await page.evaluate(
             () => Reflect.get(window, "discussionFixture").report().active,
           );

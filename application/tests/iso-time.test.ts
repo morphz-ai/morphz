@@ -61,7 +61,7 @@ test("microsecond cursor formatting also preserves instants before the Unix epoc
   assert.equal(isoTimeAtMicros(-1), "1969-12-31T23:59:59.999999Z");
 });
 
-test("quoteSourceKey normalizes live nanoseconds and timeline microseconds for message sources", () => {
+test("message references use the same identity through stream, publication and timestamp changes", () => {
   const base = {
     kind: "message" as const,
     projectId: "p1",
@@ -78,8 +78,19 @@ test("quoteSourceKey normalizes live nanoseconds and timeline microseconds for m
     quoteSourceKey({ ...base, createdAt: "2026-09-30T23:47:20.670650+08:00" }),
     quoteSourceKey({ ...base, createdAt: "2026-09-30T15:47:20.670650Z" }),
   );
-  assert.notEqual(
-    quoteSourceKey({ ...base, createdAt: "2026-09-30T15:47:20.670651Z" }),
-    quoteSourceKey({ ...base, createdAt: "2026-09-30T15:47:20.670650Z" }),
+  const source = { ...base, createdAt: "2026-09-30T15:47:20.670650Z" };
+  assert.equal(
+    quoteSourceKey({
+      ...base,
+      messageId: "stream:attempt-1",
+      title: "Agent",
+      createdAt: "2026-09-30T15:47:20.670651Z",
+    }),
+    quoteSourceKey(source),
   );
+  for (const key of ["projectId", "conversationId", "inputId", "messageId"])
+    assert.notEqual(
+      quoteSourceKey({ ...source, [key]: "other" }),
+      quoteSourceKey(source),
+    );
 });
