@@ -751,7 +751,7 @@ h3 {
 .object-paper {
   max-width: 816px;
   margin: 0 auto;
-  padding: 37px 38px 25px;
+  padding: 37px 38px 108px;
   background: var(--paper);
 }
 .object-paper h1 {
@@ -2794,10 +2794,37 @@ body:has(dialog[open]) .cognitive-application-frame {
 }
 .sidebar-project-heading .project-new-conversation {
   opacity: 0;
+  transition: opacity var(--motion-feedback) ease;
 }
 .sidebar-project-heading:hover .project-new-conversation,
 .sidebar-project-heading:has(:focus-visible) .project-new-conversation {
   opacity: 1;
+}
+@media (hover: hover) and (pointer: fine) {
+  .app .sidebar-project-heading .project-new-conversation,
+  .app .sidebar-project-heading > .composer-more {
+    width: 0;
+    min-width: 0;
+    padding-inline: 0;
+    margin-inline: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .app .sidebar-project-heading:hover .project-new-conversation,
+  .app .sidebar-project-heading:focus-within .project-new-conversation,
+  .app .sidebar-project-heading:hover > .composer-more,
+  .app .sidebar-project-heading:focus-within > .composer-more {
+    width: 28px;
+    min-width: 28px;
+    padding-inline: 6px;
+    overflow: visible;
+    pointer-events: auto;
+  }
+  .app .sidebar-project-heading .project-disclosure {
+    width: 22px;
+    min-width: 22px;
+    padding-inline: 2px;
+  }
 }
 @media (hover: none) {
 .sidebar-project-heading .project-new-conversation {
@@ -9718,6 +9745,19 @@ summary:focus-visible {
 .app .task-prop-select {
   appearance: none;
   padding-right: 24px;
+}
+.app .task-prop-date[data-empty="true"],
+.app .task-prop-time[data-empty="true"] {
+  color: var(--studio-muted);
+  opacity: 0.62;
+}
+.app .task-prop-date[data-empty="true"]::-webkit-datetime-edit,
+.app .task-prop-time[data-empty="true"]::-webkit-datetime-edit {
+  color: var(--studio-muted);
+}
+.app .task-prop-date[data-empty="true"]:is(:hover, :focus-visible),
+.app .task-prop-time[data-empty="true"]:is(:hover, :focus-visible) {
+  opacity: 0.95;
 }
 .app .task-prop-select:is(:hover, :focus-visible),
 .app .task-prop-date:is(:hover, :focus-visible),
@@ -18399,7 +18439,10 @@ button.needs-input::before,
   padding: 8px 16px var(--composer-tools-height, 32px);
 }
 .exchange-panel:has(> .exchange-controls-slot) > .conversation {
-  padding-top: 44px;
+  padding-top: 52px;
+}
+.exchange-panel:has(> .exchange-controls-slot) > .conversation > :first-child {
+  scroll-margin-top: 52px;
 }
 .exchange-panel:has(> .exchange-controls-slot) > .exchange-panel-header {
   padding-right: calc(var(--exchange-controls-width) + 24px);
@@ -24259,8 +24302,10 @@ button.needs-input::before,
 }
 
 .library-graph-append-fields select {
+  flex: 0 0 auto;
   width: auto;
-  min-width: 82px;
+  min-width: 108px;
+  padding-inline-end: 28px;
 }
 
 .library-graph-append-fields input {

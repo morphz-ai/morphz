@@ -1035,16 +1035,25 @@ export function LibraryGraphView({
           isNeighbor ||
           isLinkEndpoint ||
           isSearchHit ||
-          (node.degree >= 2 && globalScale >= 1.1) ||
+          (node.degree >= 2 && globalScale >= 0.85) ||
+          (node.degree >= 1 && globalScale >= 0.95) ||
           globalScale >= 1.65;
 
         if (showLabel) {
-          const fontSize = Math.max(3.8, Math.min(12.2, 11 / globalScale));
+          const isPrimaryLabel =
+            isSelected || isHovered || isLinkEndpoint || isSearchHit || node.degree >= 2;
+          const fontSize = Math.max(
+            3.8,
+            Math.min(
+              isPrimaryLabel ? 12.2 : 10.6,
+              (isPrimaryLabel ? 11 : 9.6) / globalScale,
+            ),
+          );
           const text =
             node.title.length > 18
               ? `${node.title.slice(0, 17)}…`
               : node.title;
-          ctx.font = `${isSelected || isHovered || isLinkEndpoint ? "580" : "460"} ${fontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
+          ctx.font = `${isSelected || isHovered || isLinkEndpoint ? "580" : isPrimaryLabel ? "520" : "440"} ${fontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
           ctx.textAlign = "center";
           ctx.textBaseline = "top";
           const ty = node.y + r + 3.6 / Math.max(0.7, globalScale);
@@ -1072,7 +1081,7 @@ export function LibraryGraphView({
             ctx.lineWidth = Math.max(2, fontSize * 0.28);
             ctx.strokeStyle = p.labelHalo;
             ctx.strokeText(text, node.x, ty);
-            ctx.fillStyle = rgbStr(p.ink, 0.94);
+            ctx.fillStyle = rgbStr(p.ink, isPrimaryLabel ? 0.94 : 0.74);
             ctx.fillText(text, node.x, ty);
           }
         }

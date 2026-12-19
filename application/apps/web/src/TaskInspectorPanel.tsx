@@ -481,24 +481,98 @@ export function TaskInspectorPanel({
       controller.abort();
     };
   }, [missingScope]);
-  const deliverables = content.resultIds.map((id) => {
-    const entry =
-      state.artifacts.find((a) => a.id === id) ??
-      client.contentCatalog.find((item) => item.id === id) ??
-      (resolvedResults.scope === missingScope
-        ? resolvedResults.entries.get(id)
-        : undefined);
-    const isDeleted =
-      !!entry &&
-      "availability" in entry &&
-      entry.availability === "deleted";
-    return {
-      id,
-      title: entry?.title ?? "查看交付产物",
-      deleted: isDeleted,
-      unavailable: !entry,
+  const [linkedDeliverables, setLinkedDeliverables] = useState<{
+    scope: string;
+    items: Array<{ id: string; title: string; deleted: boolean; unavailable: boolean }>;
+  }>({ scope: "", items: [] });
+  const relationScope = `${client.boot?.csrfToken ?? ""}:${task.id}:${task.revision}`;
+  useEffect(() => {
+    const currentClient = clientRef.current;
+    if (!currentClient.online || typeof currentClient.workRelationsFor !== "function") return;
+    const controller = new AbortController();
+    void (async () => {
+      const rels = await currentClient.workRelationsFor(task.id, controller.signal).catch(() => []);
+      if (controller.signal.aborted) return;
+      const candidateIds = [
+        ...new Set(
+          rels
+            .filter(
+              (rel) =>
+                (rel.type === "produces" || rel.type === "references") &&
+                rel.fromId === task.id &&
+                !content.resultIds.includes(rel.toId),
+            )
+            .map((rel) => rel.toId),
+        ),
+      ].slice(0, 10);
+      if (candidateIds.length === 0) {
+        setLinkedDeliverables({ scope: relationScope, items: [] });
+        return;
+      }
+      const fetched = new Map<string, PlatformContent>();
+      const missing = candidateIds.filter(
+        (id) =>
+          !state.artifacts.some((a) => a.id === id) &&
+          !currentClient.contentCatalog.some((c) => c.id === id),
+      );
+      if (missing.length > 0 && typeof currentClient.listContentPage === "function") {
+        const page = await currentClient
+          .listContentPage(
+            {
+              contentIds: missing,
+              archived: "all",
+              includeDeleted: true,
+              limit: missing.length,
+            },
+            controller.signal,
+          )
+          .catch(() => null);
+        if (controller.signal.aborted) return;
+        for (const item of page?.items ?? []) fetched.set(item.id, item);
+      }
+      const items = candidateIds
+        .map((id) => {
+          const entry =
+            state.artifacts.find((a) => a.id === id) ??
+            currentClient.contentCatalog.find((c) => c.id === id) ??
+            fetched.get(id);
+          if (!entry) return null;
+          if ("content" in entry && entry.content.kind === "task") return null;
+          return {
+            id,
+            title: entry.title,
+            deleted: Boolean("availability" in entry && entry.availability === "deleted"),
+            unavailable: false,
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+      setLinkedDeliverables({ scope: relationScope, items });
+    })();
+    return () => {
+      controller.abort();
     };
-  });
+  }, [relationScope, task.id, content.resultIds]);
+  const deliverables = [
+    ...content.resultIds.map((id) => {
+      const entry =
+        state.artifacts.find((a) => a.id === id) ??
+        client.contentCatalog.find((item) => item.id === id) ??
+        (resolvedResults.scope === missingScope
+          ? resolvedResults.entries.get(id)
+          : undefined);
+      const isDeleted =
+        !!entry &&
+        "availability" in entry &&
+        entry.availability === "deleted";
+      return {
+        id,
+        title: entry?.title ?? "查看交付产物",
+        deleted: isDeleted,
+        unavailable: !entry,
+      };
+    }),
+    ...(linkedDeliverables.scope === relationScope ? linkedDeliverables.items : []),
+  ];
 
   async function runAction(fn: () => Promise<unknown>) {
     if (busy || arrangement.busy) return;
@@ -1294,6 +1368,7 @@ export function TaskInspectorPanel({
               unstyled
               type="date"
               className="task-prop-date"
+              data-empty={content.scheduledFor ? undefined : "true"}
               aria-label="详情页计划日期"
               value={content.scheduledFor ?? ""}
               disabled={allBusy}
@@ -1315,6 +1390,7 @@ export function TaskInspectorPanel({
                 unstyled
                 type="date"
                 className="task-prop-date"
+                data-empty={content.dueDate && dueDateDay(content.dueDate) ? undefined : "true"}
                 aria-label="详情页截止日期"
                 value={content.dueDate ? dueDateDay(content.dueDate) : ""}
                 disabled={allBusy}
@@ -1332,6 +1408,7 @@ export function TaskInspectorPanel({
                 unstyled
                 type="time"
                 className="task-prop-time"
+                data-empty={content.dueDate && dueDateTimePart(content.dueDate) ? undefined : "true"}
                 aria-label="详情页截止时间"
                 value={content.dueDate ? dueDateTimePart(content.dueDate) : ""}
                 disabled={allBusy}
@@ -1359,6 +1436,7 @@ export function TaskInspectorPanel({
                   unstyled
                   type="datetime-local"
                   className="task-prop-date"
+                  data-empty={content.notBefore ? undefined : "true"}
                   aria-label="详情页定时触发时间"
                   value={isoToLocalDateTimeInput(content.notBefore)}
                   disabled={allBusy || runBusy}

@@ -301,12 +301,25 @@ export function conversationGroups<
 
 /** Presentation order is independent of causal ownership. Never reinsert a late reply under its input. */
 export function conversationTimeline<
-  T extends { id: string; createdAt: string },
+  T extends {
+    id: string;
+    createdAt: string;
+    input?: { id: string } | null;
+    reply?: { inputId?: string | null } | null;
+  },
 >(items: T[]): T[] {
-  return [...items].sort(
-    (a, b) =>
-      a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
-  );
+  const rank = (item: T) => (item.input ? 0 : item.reply ? 1 : 2);
+  return [...items].sort((a, b) => {
+    const time = a.createdAt.localeCompare(b.createdAt);
+    if (time !== 0) return time;
+    // Same-millisecond causal tie-breaker: keep an input ahead of its reply
+    // without moving genuinely late replies out of chronological order.
+    if (a.input && b.reply && b.reply.inputId === a.input.id) return -1;
+    if (b.input && a.reply && a.reply.inputId === b.input.id) return 1;
+    const role = rank(a) - rank(b);
+    if (role !== 0) return role;
+    return a.id.localeCompare(b.id);
+  });
 }
 export const disconnectedRuntime: ConversationRuntime = {
   configured: false,

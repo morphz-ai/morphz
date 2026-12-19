@@ -372,6 +372,78 @@ export function ArtifactEditor({
       : undefined;
   const shown = old ?? artifact;
   const isPdf = shown.content.kind === "pdf";
+  const shownMarkdown = shown.content.kind === "document" ? shown.content.markdown : "";
+  const hydratedImageAssetsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!client.online || !shownMarkdown || !shownMarkdown.includes("/api/assets/")) return;
+    const assetMatches = [...shownMarkdown.matchAll(/\/api\/assets\/([a-f0-9]{64})/g)].map(
+      (match) => match[1]!,
+    );
+    const missingHashes = [...new Set(assetMatches)].filter(
+      (hash) =>
+        !hydratedImageAssetsRef.current.has(hash) &&
+        !state.artifacts.some(
+          (item) => item.content.kind === "image" && item.content.assetId === hash,
+        ),
+    );
+    if (missingHashes.length === 0) return;
+    const controller = new AbortController();
+    void (async () => {
+      const candidateIds: string[] = [];
+      const seen = new Set<string>();
+      const pushCandidate = (id: string) => {
+        if (!id || seen.has(id) || candidateIds.length >= 8) return;
+        seen.add(id);
+        candidateIds.push(id);
+      };
+      // Prefer explicit morphz://content image references and linked relations first.
+      for (const match of shownMarkdown.matchAll(/morphz:\/\/content\/([a-zA-Z0-9_-]+)/g)) {
+        const entry = client.contentCatalog.find((c) => c.id === match[1]);
+        if (entry?.kind === "image" && entry.availability !== "deleted") pushCandidate(entry.id);
+      }
+      if (typeof client.workRelationsFor === "function") {
+        const rels = await client.workRelationsFor(artifact.id, controller.signal).catch(() => []);
+        if (controller.signal.aborted) return;
+        for (const rel of rels) {
+          const otherId = rel.fromId === artifact.id ? rel.toId : rel.fromId;
+          const entry = client.contentCatalog.find((c) => c.id === otherId);
+          if (entry?.kind === "image" && entry.availability !== "deleted") {
+            pushCandidate(entry.id);
+          } else if (otherId && !entry) {
+            pushCandidate(otherId);
+          }
+        }
+      }
+      for (const entry of client.contentCatalog) {
+        if (entry.kind === "image" && entry.availability !== "deleted") pushCandidate(entry.id);
+      }
+      if (candidateIds.length === 0 && typeof client.listContentPage === "function") {
+        const page = await client
+          .listContentPage(
+            { kind: "image", availability: "available", limit: 8 },
+            controller.signal,
+          )
+          .catch(() => null);
+        if (controller.signal.aborted) return;
+        for (const entry of page?.items ?? []) pushCandidate(entry.id);
+      }
+      const targetSet = new Set(missingHashes);
+      for (const id of candidateIds) {
+        if (controller.signal.aborted || targetSet.size === 0) break;
+        const alreadyLoaded = state.artifacts.some((a) => a.id === id);
+        if (alreadyLoaded) continue;
+        const resolved = await client.resolveArtifact(id).catch(() => undefined);
+        if (controller.signal.aborted) return;
+        if (resolved?.content.kind === "image" && targetSet.has(resolved.content.assetId)) {
+          hydratedImageAssetsRef.current.add(resolved.content.assetId);
+          targetSet.delete(resolved.content.assetId);
+        }
+      }
+    })();
+    return () => {
+      controller.abort();
+    };
+  }, [artifact.id, shownMarkdown, client, state.artifacts]);
   const dirty =
     !!draft &&
     (draft.title !== artifact.title ||

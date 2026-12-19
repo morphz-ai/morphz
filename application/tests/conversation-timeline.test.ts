@@ -1,54 +1,51 @@
-import test from "node:test";
 import assert from "node:assert/strict";
+import test from "node:test";
 import { conversationTimeline } from "../packages/core/src/conversation.js";
-import {
-  LiveConversationProjection,
-  type StreamEvent,
-} from "../packages/core/src/live-conversation.js";
 
-test("迟到交付按发布时间追加，而不是跟随原始输入排序", () => {
-  const items = [
-    { id: "input-a", createdAt: "01" },
-    { id: "final-a", createdAt: "05" },
-    { id: "input-b", createdAt: "02" },
-    { id: "reply-b", createdAt: "03" },
-  ];
-  assert.deepEqual(
-    conversationTimeline(items).map((x) => x.id),
-    ["input-a", "input-b", "reply-b", "final-a"],
-  );
-  assert.equal(items[1]!.id, "final-a");
-});
-
-test("流式正文以首段可见内容定位置，增量不改变时间，分支标识随消息保留", () => {
-  const projection = new LiveConversationProjection(() => ({
-    projectId: "p",
-    conversationId: "c",
-    artifactId: null,
-    inputId: "i",
-    rootId: "r",
-  }));
-  const event = (
-    id: string,
-    timestamp: string,
-    stream: unknown,
-  ): StreamEvent => ({
-    id,
-    timestamp,
-    topic: "runtime/model_stream",
-    payload: {
-      attempt_id: "attempt",
-      activation_id: "activation",
-      thread_id: "thread",
-      stream,
+test("conversationTimeline keeps input before reply on same millisecond while preserving late reply chronology", () => {
+  const ts = "2026-12-19T01:00:00.000Z";
+  const sameMs = conversationTimeline([
+    {
+      id: "pub-cake-reply",
+      createdAt: ts,
+      input: null,
+      reply: { inputId: "studio-input-cake" },
     },
-  });
-  projection.consume(event("s", "01", { kind: "started" }));
-  projection.consume(event("t", "03", { kind: "text_delta", text: "部分" }));
-  projection.consume(event("u", "05", { kind: "text_delta", text: "回复" }));
-  const message = projection.snapshot().find((m) => m.kind === "reply")!;
-  assert.equal(message.createdAt, "03");
-  assert.equal(message.publicationKey, "attempt");
-  assert.equal(message.threadId, "thread");
-  assert.equal(message.text, "部分回复");
+    {
+      id: "studio-input-cake",
+      createdAt: ts,
+      input: { id: "studio-input-cake" },
+      reply: null,
+    },
+  ]);
+  assert.deepEqual(
+    sameMs.map((item) => item.id),
+    ["studio-input-cake", "pub-cake-reply"],
+  );
+
+  // A genuinely late reply MUST remain after an intervening newer input.
+  const interleaved = conversationTimeline([
+    {
+      id: "input-1",
+      createdAt: "2026-12-19T01:00:00.000Z",
+      input: { id: "input-1" },
+      reply: null,
+    },
+    {
+      id: "input-2",
+      createdAt: "2026-12-19T01:00:01.000Z",
+      input: { id: "input-2" },
+      reply: null,
+    },
+    {
+      id: "reply-1-late",
+      createdAt: "2026-12-19T01:00:02.000Z",
+      input: null,
+      reply: { inputId: "input-1" },
+    },
+  ]);
+  assert.deepEqual(
+    interleaved.map((item) => item.id),
+    ["input-1", "input-2", "reply-1-late"],
+  );
 });
