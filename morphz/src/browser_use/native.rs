@@ -9,13 +9,11 @@ use std::{
     collections::HashMap,
     env, fs,
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::mpsc,
     time::timeout,
 };
@@ -23,30 +21,19 @@ pub(crate) const ORIGIN: &str = "chrome-extension://pbnclfhggfiijhlpkcjpkkachoae
 const HOST: &str = "ai.morphz.browser";
 const FRAME: usize = 900 * 1024;
 mod files;
+mod platform;
 
-fn base() -> Result<PathBuf> {
-    Ok(PathBuf::from(env::var_os("HOME").ok_or("missing home")?)
-        .join("Library/Application Support"))
-}
 fn root() -> Result<PathBuf> {
     let path = env::var_os("MORPHZ_BROWSER_HOME")
         .map(PathBuf::from)
-        .unwrap_or(base()?.join("Morphz/Browser"));
+        .unwrap_or(platform::default_root()?);
     if !path.is_absolute() {
         return Err("invalid browser home".into());
     }
     Ok(path)
 }
 fn private(path: &Path) -> Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)?;
-    let meta = fs::symlink_metadata(path)?;
-    if !meta.is_dir() || meta.mode() & 0o077 != 0 {
-        return Err("browser home must be a private directory".into());
-    }
-    Ok(())
+    platform::private_dir(path)
 }
 fn random() -> Result<String> {
     let mut b = [0u8; 16];
@@ -74,24 +61,11 @@ fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension(random()?);
-    let mut f = fs::OpenOptions::new()
-        .mode(0o600)
-        .write(true)
-        .create_new(true)
-        .open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    fs::rename(tmp, path)?;
-    Ok(())
+    platform::write_atomic(path, bytes, &random()?)
 }
 fn selected(base: &Path) -> Result<String> {
     let v = fs::read_to_string(base.join("selected"))?;
     Ok(id(&v)?.to_owned())
-}
-fn socket(base: &Path, profile: &str) -> PathBuf {
-    let uid = format!("{:x}", Sha256::digest(profile.as_bytes()));
-    base.join(format!("{}.sock", &uid[..16]))
 }
 fn grant(base: &Path, profile: &str) -> PathBuf {
     base.join(format!("{profile}.grant"))
@@ -101,37 +75,14 @@ pub(super) fn connected() -> bool {
     let Ok(profile) = selected(&base) else {
         return false;
     };
-    let path = socket(&base, &profile);
-    grant(&base, &profile).is_file()
-        && fs::symlink_metadata(&path).is_ok_and(|v| v.file_type().is_socket())
-        // Query the host-held lock. A connection used only to check status
-        // can disappear before accept() obtains peer credentials on macOS.
-        && fs::File::open(path.with_extension("lock")).is_ok_and(|f|
-            matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+    grant(&base, &profile).is_file() && platform::endpoint_is_ready(&base, &profile)
 }
-fn install() -> Result<()> {
+fn install(base: &Path) -> Result<()> {
     let exe = env::current_exe()?;
     if !exe.is_absolute() || !exe.is_file() {
         return Err("browser host executable path must be an absolute file".into());
     }
-    for product in ["Google/Chrome", "Microsoft Edge"] {
-        let folder = base()?.join(product).join("NativeMessagingHosts");
-        fs::create_dir_all(&folder)?;
-        let dest = folder.join(format!("{HOST}.json"));
-        if dest.exists() {
-            let old: Value = from_slice(&fs::read(&dest)?)?;
-            if old["name"] != HOST || old["allowed_origins"] != json!([ORIGIN]) {
-                return Err("another host already owns this manifest".into());
-            }
-        }
-        write(
-            &dest,
-            &serde_json::to_vec_pretty(
-                &json!({"name":HOST,"description":"Morphz browser connection","path":exe,"type":"stdio","allowed_origins":[ORIGIN]}),
-            )?,
-        )?;
-    }
-    Ok(())
+    platform::install_manifests(base, &exe, HOST, ORIGIN, &random()?)
 }
 pub(crate) fn manage(args: &clap::ArgMatches) -> Result<()> {
     let base = root()?;
@@ -139,13 +90,18 @@ pub(crate) fn manage(args: &clap::ArgMatches) -> Result<()> {
     let (cmd, sub) = args.subcommand().ok_or("choose a browser action")?;
     match cmd {
         "pair" => {
-            install()?;
+            install(&base)?;
             let code = random()?.replace("-", "");
             write(
                 &base.join("invite"),
                 &serde_json::to_vec(&json!({"code":code,"expires":now()?+600}))?,
             )?;
-            println!("在需要连接的浏览器配置中打开 Morphz 扩展，选择「连接这台 Mac」，输入配对码。十分钟内有效，仅限一次。\n{code}");
+            let label = if cfg!(target_os = "macos") {
+                "连接这台 Mac"
+            } else {
+                "连接这台电脑"
+            };
+            println!("在需要连接的浏览器配置中打开 Morphz 扩展，选择「{label}」，输入配对码。十分钟内有效，仅限一次。\n{code}");
         }
         "status" => println!(
             "{}",
@@ -154,9 +110,17 @@ pub(crate) fn manage(args: &clap::ArgMatches) -> Result<()> {
         "select" | "forget" => {
             let p = id(sub.get_one::<String>("id").ok_or("missing profile")?)?;
             if cmd == "forget" {
-                fs::remove_file(grant(&base, p))?;
+                match fs::remove_file(grant(&base, p)) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
+                }
                 if selected(&base).as_deref().ok() == Some(p) {
-                    fs::remove_file(base.join("selected"))?;
+                    match fs::remove_file(base.join("selected")) {
+                        Ok(()) => {}
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                        Err(err) => return Err(err.into()),
+                    }
                 }
             } else {
                 if !grant(&base, p).is_file() {
@@ -172,14 +136,18 @@ pub(crate) fn manage(args: &clap::ArgMatches) -> Result<()> {
 fn authenticate(base: &Path, profile: &str, hello: &Value) -> Result<String> {
     let path = grant(base, id(profile)?);
     if let Some(code) = hello["code"].as_str() {
+        let _lock = platform::open_host_lock(&base.join("invite.lock"))?;
         let invite = base.join("invite");
-        let mut f = fs::File::open(&invite)?;
+        let f = fs::File::open(&invite)?;
         f.try_lock()?;
-        let token: Value = serde_json::from_reader(&mut f)?;
+        let identity_ok = platform::file_identity_matches(&invite, &f)?;
+        let token: Value = serde_json::from_reader(&f)?;
+        // Drop the file handle before removing invite so Windows does not fail with AccessDenied.
+        drop(f);
         if code.is_empty()
             || token["code"] != code
             || token["expires"].as_u64().unwrap_or(0) < now()?
-            || fs::metadata(&invite)?.ino() != f.metadata()?.ino()
+            || !identity_ok
         {
             return Err("pairing code invalid or expired".into());
         }
@@ -218,12 +186,12 @@ fn read_native(input: &mut impl Read) -> Result<Value> {
     input.read_exact(&mut v)?;
     Ok(from_slice(&v)?)
 }
-async fn read(s: &mut UnixStream) -> Result<Value> {
+async fn read<S: AsyncRead + Unpin>(s: &mut S) -> Result<Value> {
     let mut data = vec![0; size(s.read_u32_le().await?)?];
     s.read_exact(&mut data).await?;
     Ok(from_slice(&data)?)
 }
-async fn write_local(s: &mut UnixStream, v: &Value) -> Result<()> {
+async fn write_local<S: AsyncWrite + Unpin>(s: &mut S, v: &Value) -> Result<()> {
     s.write_all(&encoded(v)?).await?;
     Ok(())
 }
@@ -238,8 +206,8 @@ enum Event {
     Part(Value),
     Done(String, bool),
 }
-async fn client(
-    mut stream: UnixStream,
+async fn client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    mut stream: S,
     tx: mpsc::Sender<Event>,
     profile: String,
     proof: String,
@@ -280,13 +248,8 @@ async fn client(
     let _ = tx.send(Event::Done(call, result.is_err())).await;
     result
 }
-struct Bound(PathBuf);
-impl Drop for Bound {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
 pub(crate) async fn host() -> Result<()> {
+    platform::prepare_stdio_binary();
     let base = root()?;
     private(&base)?;
     let (inputs, mut rx) = mpsc::channel(8);
@@ -302,22 +265,9 @@ pub(crate) async fn host() -> Result<()> {
         .await?
         .ok_or("browser closed")?;
     let profile = id(first["profile"].as_str().ok_or("missing profile")?)?.to_string();
-    let path = socket(&base, &profile);
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(path.with_extension("lock"))?;
-    lock.try_lock()?;
+    let _lock = platform::open_host_lock(&platform::lock_path(&base, &profile))?;
     let proof = authenticate(&base, &profile, &first)?;
-    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
-        fs::remove_file(&path)?;
-    }
-    let listener = UnixListener::bind(&path)?;
-    let _remove = Bound(path.clone());
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    let uid = fs::metadata(&path)?.uid();
+    let mut listener = platform::LocalListener::bind(&base, &profile)?;
     send(&json!({"connected":true,"profile":profile,"proof":proof}))?;
     let mut active: HashMap<String, mpsc::Sender<Value>> = HashMap::new();
     let (tx, mut events) = mpsc::channel(32);
@@ -340,10 +290,8 @@ pub(crate) async fn host() -> Result<()> {
           }
          }
          incoming=listener.accept()=>{
-          let (stream,_)=incoming?;
-          if stream.peer_cred().is_ok_and(|cred|cred.uid()==uid){
-           tokio::spawn(client(stream,tx.clone(),profile.clone(),proof.clone()));
-          }
+          let stream = incoming?;
+          tokio::spawn(client(stream,tx.clone(),profile.clone(),proof.clone()));
          }
          Some(event)=events.recv()=>match event{
           Event::Start(k,v,ch)=>{active.insert(k,ch);send(&v)?;}
@@ -357,13 +305,13 @@ pub(crate) async fn host() -> Result<()> {
     }
     Ok(())
 }
-async fn connect(base: &Path, profile: &str, request: Value, input: Value) -> Result<UnixStream> {
-    let mut peer = UnixStream::connect(socket(base, profile))
-        .await
-        .map_err(|_| "paired browser offline; reconnect the selected profile")?;
-    if peer.peer_cred()?.uid() != fs::metadata(base)?.uid() {
-        return Err("unexpected browser host".into());
-    }
+async fn connect(
+    base: &Path,
+    profile: &str,
+    request: Value,
+    input: Value,
+) -> Result<impl AsyncRead + AsyncWrite + Unpin + Send> {
+    let mut peer = platform::connect_local(base, profile).await?;
     let proof = fs::read_to_string(grant(base, profile))?;
     write_local(
         &mut peer,
@@ -398,7 +346,7 @@ pub(crate) async fn control(
 
 pub(super) async fn run(work: Work, mut task: Value, source: Option<PathBuf>) -> Result<String> {
     let base = root()?;
-    let profile = selected(&base).map_err(|_| "connect this Mac to the browser extension first")?;
+    let profile = selected(&base).map_err(|_| "connect this device to the browser extension first")?;
     if task.get("profile").is_some() && task["profile"] != profile {
         return Err("browser profile changed; confirm the selected browser".into());
     }
@@ -506,5 +454,60 @@ mod tests {
             STANDARD.encode(b"exact")
         );
         assert_eq!(read.uploaded().unwrap()["version"], receipt["version"]);
+    }
+    #[test]
+    fn filename_rejects_windows_reserved_and_invalid_names() {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "c:d",
+            "report?.txt",
+            "a<b>c",
+            "pipe|name",
+            "wild*card",
+            "quote\"name",
+            "trailing.",
+            "trailing ",
+            "CON",
+            "con.txt",
+            "PRN",
+            "aux.log",
+            "NUL.json",
+            "COM1",
+            "com9.csv",
+            "LPT1",
+            "lpt9.dat",
+        ] {
+            assert!(files::filename(Some(bad)).is_err(), "expected reject: {bad:?}");
+        }
+        assert_eq!(files::filename(Some("report-2026.csv")).unwrap(), "report-2026.csv");
+        assert_eq!(files::filename(Some("console.txt")).unwrap(), "console.txt");
+    }
+    #[tokio::test]
+    async fn local_ipc_listener_and_client_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let base_buf = dir.path().join("browser");
+        let base = base_buf.as_path();
+        private(base).unwrap();
+        let profile = random().unwrap();
+        let mut listener = platform::LocalListener::bind(base, &profile).unwrap();
+        let server = tokio::spawn(async move {
+            let mut stream = listener.accept().await.unwrap();
+            let req = read(&mut stream).await.unwrap();
+            assert_eq!(req["ping"], "hello");
+            write_local(&mut stream, &json!({"pong": true}))
+                .await
+                .unwrap();
+        });
+        let mut client = platform::connect_local(base, &profile).await.unwrap();
+        write_local(&mut client, &json!({"ping": "hello"}))
+            .await
+            .unwrap();
+        let resp = read(&mut client).await.unwrap();
+        assert_eq!(resp["pong"], true);
+        server.await.unwrap();
     }
 }

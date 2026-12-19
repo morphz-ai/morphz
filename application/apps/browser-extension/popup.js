@@ -118,6 +118,11 @@
     };
   }
   async function refresh() {
+    const isMac = /mac/i.test(
+      navigator.userAgentData?.platform || navigator.platform || "",
+    );
+    const hostLabel = isMac ? "这台 Mac" : "这台电脑";
+    const shortLabel = isMac ? "Mac" : "本机";
     const version = ++generation;
     refreshPending = false;
     const state = await message("status");
@@ -163,19 +168,19 @@
         $("#access nav"),
       );
     }
-    $("#mac").hidden = !navigator.platform.startsWith("Mac");
+    $("#mac").hidden = false;
     $("summary").textContent = mac.paired
       ? mac.connected
-        ? "管理 Mac 配对"
-        : "这台 Mac 已断开"
-      : "连接这台 Mac";
+        ? `管理 ${shortLabel} 配对`
+        : `${hostLabel} 已断开`
+      : `连接${hostLabel}`;
     $("#mac form").hidden = mac.paired;
     $("#manage").hidden = !mac.paired;
     $("#resume").hidden = mac.connected;
     $("#status").textContent = connected
       ? "工作区在线"
       : mac.connected
-        ? "Mac 在线"
+        ? `${shortLabel} 在线`
         : connector
           ? "连接中"
           : "未连接";
@@ -256,7 +261,7 @@
       if (permitted && state.choices.length) choose(state);
       else if (!permitted && !pending) permit(site);
       else if (!connected && !mac.target)
-        label("这台 Mac 已连接", "请在对话中选择这台 Mac，开始浏览器任务。");
+        label(`${hostLabel} 已连接`, `请在对话中选择${hostLabel}，开始浏览器任务。`);
       else if (permitted)
         label("需要重新连接", "请在原对话中重新连接浏览器工作区。");
     } else if (connector) {
@@ -274,7 +279,7 @@
     } else if (mac.connected)
       label(
         "在新标签页中协助",
-        "在对话中选择这台 Mac。需要使用已有页面时，请在那个标签页打开扩展。",
+        `在对话中选择${hostLabel}。需要使用已有页面时，请在那个标签页打开扩展。`,
       );
     else
       label(

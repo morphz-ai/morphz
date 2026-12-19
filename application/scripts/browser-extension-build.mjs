@@ -9,11 +9,35 @@ const { values } = parseArgs({
 const source = "apps/browser-extension";
 const out = resolve(values["out-dir"] ?? "dist", "browser-extension");
 const test = values.fixture;
+const extraOrigins = (process.env.MORPHZ_EXTENSION_ORIGINS ?? "")
+  .split(",")
+  .map((entry) => entry.trim())
+  .filter(Boolean)
+  .map((entry) => {
+    const parsed = new URL(entry);
+    const isLoopback =
+      parsed.protocol === "http:" &&
+      ["localhost", "127.0.0.1"].includes(parsed.hostname);
+    if (
+      (parsed.protocol !== "https:" && !isLoopback) ||
+      parsed.pathname !== "/" ||
+      parsed.search ||
+      parsed.hash ||
+      parsed.username ||
+      parsed.password
+    ) {
+      throw new Error(
+        `Invalid MORPHZ_EXTENSION_ORIGINS entry: ${entry} (expected bare https:// or loopback http:// origin)`,
+      );
+    }
+    return parsed.origin;
+  });
 const centers = [
   "https://morphz.ai/*",
   "https://app.morphz.ai/*",
   "http://localhost/*",
   "http://127.0.0.1/*",
+  ...new Set(extraOrigins.map((origin) => `${origin}/*`)),
 ];
 const key = (await readFile(join(source, "public-key.txt"), "utf8")).trim();
 const manifest = {
@@ -72,6 +96,9 @@ const bundle = await build({
   platform: "browser",
   target: "chrome120",
   outdir: path,
+  define: {
+    __MORPHZ_EXTRA_CENTERS__: JSON.stringify([...new Set(extraOrigins)]),
+  },
   metafile: true,
   legalComments: "inline",
 });

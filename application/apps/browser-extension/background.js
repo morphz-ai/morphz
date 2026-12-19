@@ -262,12 +262,18 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
             canOffer &&
             macStatus.target &&
             native?.target === macStatus.target
-          )
+          ) {
+            const isMac = /mac/i.test(
+              globalThis.navigator?.userAgentData?.platform ||
+                globalThis.navigator?.platform ||
+                "",
+            );
             choices.push({
               id: native.id,
               target: macStatus.target,
-              label: "这台 Mac 上的任务",
+              label: isMac ? "这台 Mac 上的任务" : "这台电脑上的任务",
             });
+          }
         }
         const route =
           ticket && active.get(target || ticket.value.binding.node_id);

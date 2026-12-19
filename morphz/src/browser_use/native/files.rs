@@ -29,13 +29,42 @@ pub(super) enum Exchange {
         offset: u64,
     },
 }
-fn filename(text: Option<&str>) -> Result<&str> {
+pub(super) fn filename(text: Option<&str>) -> Result<&str> {
     let name = text.ok_or("missing filename")?;
     if matches!(name, "." | ".." | "")
         || name.len() > 255
-        || name.contains(['/', ':', '\\'])
+        || name.contains(['/', ':', '\\', '<', '>', '"', '|', '?', '*'])
+        || name.ends_with([' ', '.'])
         || name.chars().any(char::is_control)
     {
+        return Err("invalid browser filename".into());
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
         return Err("invalid browser filename".into());
     }
     Ok(name)
@@ -104,14 +133,32 @@ impl Exchange {
         let (opened, before) = crate::runtime::open_regular_file(path)?;
         let mut src = File::from_std(opened);
         let temp = base.join(random()?);
-        let mut file = File::options()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .await?;
-        let guard = Pending(temp);
-        tokio::fs::remove_file(&guard.0).await?;
+        #[cfg(unix)]
+        let (mut file, _guard) = {
+            use std::os::unix::fs::OpenOptionsExt;
+            let opened = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&temp)?;
+            let guard = Pending(temp);
+            tokio::fs::remove_file(&guard.0).await?;
+            (File::from_std(opened), guard)
+        };
+        #[cfg(windows)]
+        let mut file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+            let opened = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .open(&temp)?;
+            File::from_std(opened)
+        };
         let mut sha = Sha256::new();
         let mut bytes = 0u64;
         let mut chunk = vec![0; 49152];

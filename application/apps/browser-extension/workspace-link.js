@@ -16,11 +16,17 @@ const nameOf = (value) =>
         .slice(0, 60)
     : "";
 const nameKey = (name) => "workspace-name:" + name.toLowerCase();
+const extraCenters =
+  typeof __MORPHZ_EXTRA_CENTERS__ !== "undefined"
+    ? __MORPHZ_EXTRA_CENTERS__
+    : [];
 export const isCenter = (url) => {
   try {
     const u = new URL(url);
     return (
-      ["https://morphz.ai", "https://app.morphz.ai"].includes(u.origin) ||
+      ["https://morphz.ai", "https://app.morphz.ai", ...extraCenters].includes(
+        u.origin,
+      ) ||
       (u.protocol === "http:" &&
         ["localhost", "127.0.0.1"].includes(u.hostname))
     );

@@ -65,7 +65,6 @@ pub struct EdgeCliRuntimeContext {
 }
 
 pub async fn run_browser_native_host_if_requested() -> Result<bool, AppError> {
-    #[cfg(target_os = "macos")]
     if std::env::args_os()
         .nth(1)
         .is_some_and(|v| v == crate::browser_use::native::ORIGIN)
@@ -81,7 +80,6 @@ pub async fn run_standalone_main() -> Result<(), AppError> {
         return Ok(());
     }
     let matches = standalone_edge_command().get_matches();
-    #[cfg(target_os = "macos")]
     if let Some(sub) = matches.subcommand_matches("browser") {
         return crate::browser_use::native::manage(sub);
     }
@@ -156,7 +154,6 @@ pub async fn run_edge_matches(
     let log_level = resolve_string_opt(ctx.log_level.as_deref(), matches, &["log-level"]);
     init_logging(log_level)?;
 
-    #[cfg(target_os = "macos")]
     if let Some(sub) = matches.subcommand_matches("browser") {
         return crate::browser_use::native::manage(sub);
     }
@@ -1525,38 +1522,21 @@ mod tests {
             .get_subcommands()
             .map(|command| command.get_name())
             .collect::<Vec<_>>();
-        let expected = if cfg!(target_os = "macos") {
-            vec![
-                "bootstrap",
-                "pair",
-                "run",
-                "service-run",
-                "status",
-                "lock-status",
-                "rotate-key",
-                "local-leases",
-                "verify-credentials",
-                "service",
-                "revoke-local-lease",
-                "update",
-                "browser",
-            ]
-        } else {
-            vec![
-                "bootstrap",
-                "pair",
-                "run",
-                "service-run",
-                "status",
-                "lock-status",
-                "rotate-key",
-                "local-leases",
-                "verify-credentials",
-                "service",
-                "revoke-local-lease",
-                "update",
-            ]
-        };
+        let expected = vec![
+            "bootstrap",
+            "pair",
+            "run",
+            "service-run",
+            "status",
+            "lock-status",
+            "rotate-key",
+            "local-leases",
+            "verify-credentials",
+            "service",
+            "revoke-local-lease",
+            "update",
+            "browser",
+        ];
         assert_eq!(commands, expected);
         assert!(!commands.contains(&"pairing-code"));
         assert!(!commands.contains(&"nodes"));

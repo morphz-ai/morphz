@@ -10,7 +10,6 @@ use crate::tool::Tool;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-#[cfg(target_os = "macos")]
 pub(crate) mod native;
 
 // Also used by bounded job headers. Only recognized action names may be projected.
@@ -65,14 +64,7 @@ pub(crate) fn browser_edge_action(target: &str, tool: &str) -> bool {
 }
 
 pub(crate) fn paired() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        native::connected()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        false
-    }
+    native::connected()
 }
 
 // Browser pairing changes outside the Runtime. Resolve it on demand for
@@ -198,7 +190,7 @@ impl Tool for BrowserTool {
               "command.type: open(url) new tab or pages then claim(handoff). Omit pageId/epoch/frame for these. Else send pageId and latest epoch, optional document frame. ",
               "Parallel independent tabs only. Serialize shared records. On page_busy wait then observe. ",
               "snapshot(role?,name?,content?,limit?). Continue pages/snapshot/frames via cursor=nextCursor. Latest snapshotId+ref for click, fill(value), scroll, key, drag(toRef), download, upload(file). ",
-              "Upload via handle or browser:/workspace/... + exact receipt SHA-256 version. Host paths only on paired Macs (authorized absolute file, optional SHA-256 version). ",
+              "Upload via handle or browser:/workspace/... + exact receipt SHA-256 version. Host paths only on paired local hosts (macOS/Linux/Windows) (authorized absolute file, optional SHA-256 version). ",
               "navigate(url), wait(name,role?,timeoutMs?), close. file(file) checks status. collect(url,name,snapshotId,ref) streams authorized resource to workspace. Never repeat downloads for reads. ",
               "interact can autosave. Use submit/publish for submission/publication. precise only for explicit browser click/key after DOM failure. ",
               "Retain pageId across app switches. Observe after input and resnapshot the same tab after handback. Preserve edits. pendingVerification records input only. Missing receipt: check draft/account/file version. Never retry uncertainty via any tool. Stop on login, takeover, changed permission or lost acknowledgement."
@@ -239,15 +231,7 @@ impl Tool for BrowserTool {
                 crate::tool::current_approval_context(),
             )
             .await?;
-        #[cfg(target_os = "macos")]
-        {
-            native::run(crate::computer_use::Work::current()?, task, source).await
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (task, source);
-            Err("browser_use requires a connected browser extension".into())
-        }
+        native::run(crate::computer_use::Work::current()?, task, source).await
     }
 }
 

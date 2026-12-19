@@ -596,7 +596,7 @@ fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkEr
 }
 
 #[cfg(windows)]
-fn open_regular_file(path: &Path) -> Result<(std::fs::File, std::fs::Metadata), SdkError> {
+pub(crate) fn open_regular_file(path: &Path) -> Result<(std::fs::File, std::fs::Metadata), SdkError> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,

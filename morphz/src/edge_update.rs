@@ -104,11 +104,21 @@ pub fn current_edge_release_target() -> Option<&'static str> {
     {
         Some("linux-arm64")
     }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        Some("windows-amd64")
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        Some("windows-arm64")
+    }
     #[cfg(not(any(
         all(target_os = "macos", target_arch = "aarch64"),
         all(target_os = "macos", target_arch = "x86_64"),
         all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "aarch64")
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "aarch64")
     )))]
     {
         None
@@ -166,6 +176,9 @@ pub fn is_cargo_dev_build_path(exe_path: &Path) -> bool {
                         | "x86_64-apple-darwin"
                         | "x86_64-unknown-linux-gnu"
                         | "aarch64-unknown-linux-gnu"
+                        | "x86_64-pc-windows-msvc"
+                        | "aarch64-pc-windows-msvc"
+                        | "x86_64-pc-windows-gnu"
                 )
             )
             && ancestor
@@ -403,11 +416,13 @@ pub(crate) async fn fetch_verified_edge_release(
     if manifest.schema_version != 1 || manifest.channel != "stable" || !version.pre.is_empty() {
         return Err("Edge auto-update requires a signed stable release manifest".into());
     }
-    let (platform, architecture) = match target {
-        "darwin-arm64" => ("macos", "aarch64"),
-        "darwin-amd64" => ("macos", "x86_64"),
-        "linux-arm64" => ("linux", "aarch64"),
-        "linux-amd64" => ("linux", "x86_64"),
+    let (platform, architecture, expected_entrypoint) = match target {
+        "darwin-arm64" => ("macos", "aarch64", "morphz-edge"),
+        "darwin-amd64" => ("macos", "x86_64", "morphz-edge"),
+        "linux-arm64" => ("linux", "aarch64", "morphz-edge"),
+        "linux-amd64" => ("linux", "x86_64", "morphz-edge"),
+        "windows-amd64" => ("windows", "x86_64", "morphz-edge.exe"),
+        "windows-arm64" => ("windows", "aarch64", "morphz-edge.exe"),
         _ => return Err("Unsupported Edge release target".into()),
     };
     let mut eligible = manifest
@@ -417,7 +432,7 @@ pub(crate) async fn fetch_verified_edge_release(
     let item = eligible
         .next()
         .ok_or("No signed Edge artifact for this target")?;
-    if eligible.next().is_some() || item.entrypoint != "morphz-edge" {
+    if eligible.next().is_some() || item.entrypoint != expected_entrypoint {
         return Err("Edge release artifact selection is ambiguous or invalid".into());
     }
     let sha256 = item
@@ -481,6 +496,40 @@ pub fn validate_binary_header_for_target(
                 .into());
             }
         }
+        "windows-amd64" | "windows-arm64" => {
+            if !(header[0] == b'M' && header[1] == b'Z') {
+                return Err(format!("downloaded binary for '{target}' is not a Windows PE").into());
+            }
+            if header.len() < 64 {
+                return Err(format!("downloaded binary for '{target}' has truncated PE header").into());
+            }
+            let pe_offset =
+                u32::from_le_bytes([header[0x3c], header[0x3d], header[0x3e], header[0x3f]])
+                    as usize;
+            let pe_end = pe_offset
+                .checked_add(6)
+                .ok_or_else(|| format!("downloaded binary for '{target}' has invalid PE offset"))?;
+            if pe_end > header.len() {
+                return Err(
+                    format!("downloaded binary for '{target}' has out-of-range PE offset").into(),
+                );
+            }
+            if &header[pe_offset..pe_offset + 4] != b"PE\0\0" {
+                return Err(format!("downloaded binary for '{target}' is not a Windows PE").into());
+            }
+            let machine = u16::from_le_bytes([header[pe_offset + 4], header[pe_offset + 5]]);
+            let expected = if target == "windows-amd64" {
+                0x8664
+            } else {
+                0xaa64
+            };
+            if machine != expected {
+                return Err(format!(
+                    "downloaded PE machine type {machine:#x} does not match target '{target}'"
+                )
+                .into());
+            }
+        }
         other => {
             return Err(format!("unsupported release target '{other}'").into());
         }
@@ -518,8 +567,13 @@ pub(crate) async fn download_and_stage_edge_binary(
         .parent()
         .ok_or("target executable has no parent directory")?;
     fs::create_dir_all(exe_dir)?;
+    let entrypoint = if target.starts_with("windows-") {
+        "morphz-edge.exe"
+    } else {
+        "morphz-edge"
+    };
     let url = format!(
-        "{}/releases/{}/morphz-edge",
+        "{}/releases/{}/{entrypoint}",
         release_base_url.trim_end_matches('/'),
         target
     );
@@ -546,7 +600,7 @@ pub(crate) async fn download_and_stage_edge_binary(
     let mut stream = response.bytes_stream();
     let mut hasher = Sha256::new();
     let mut total_bytes: u64 = 0;
-    let mut header_prefix = Vec::with_capacity(20);
+    let mut header_prefix = Vec::with_capacity(1024);
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
@@ -554,8 +608,8 @@ pub(crate) async fn download_and_stage_edge_binary(
         if total_bytes > release.size {
             return Err("downloaded Edge binary exceeded its signed size".into());
         }
-        if header_prefix.len() < 20 {
-            let need = 20 - header_prefix.len();
+        if header_prefix.len() < 1024 {
+            let need = 1024 - header_prefix.len();
             let take = need.min(chunk.len());
             header_prefix.extend_from_slice(&chunk[..take]);
         }
@@ -641,17 +695,37 @@ pub fn install_staged_edge_binary(
         return Err("Installed Edge binary changed while the update was pending".into());
     }
 
-    if let Some(dir) = staged.target_exe.parent() {
-        let backup = dir.join(PREV_BACKUP_NAME);
-        let temporary = tempfile::Builder::new()
-            .prefix(".morphz-edge.backup.")
-            .tempfile_in(dir)?;
-        fs::copy(&staged.target_exe, temporary.path())?;
-        temporary.persist(backup)?;
+    #[cfg(windows)]
+    {
+        let backup = staged
+            .target_exe
+            .parent()
+            .ok_or("target executable has no parent directory")?
+            .join(PREV_BACKUP_NAME);
+        if backup.exists() {
+            let _ = fs::remove_file(&backup);
+        }
+        fs::rename(&staged.target_exe, &backup)?;
+        if let Err(err) = fs::rename(&staged.temp_path, &staged.target_exe) {
+            let _ = fs::rename(&backup, &staged.target_exe);
+            return Err(err.into());
+        }
+        staged.keep_or_disarm();
     }
+    #[cfg(not(windows))]
+    {
+        if let Some(dir) = staged.target_exe.parent() {
+            let backup = dir.join(PREV_BACKUP_NAME);
+            let temporary = tempfile::Builder::new()
+                .prefix(".morphz-edge.backup.")
+                .tempfile_in(dir)?;
+            fs::copy(&staged.target_exe, temporary.path())?;
+            temporary.persist(backup)?;
+        }
 
-    fs::rename(&staged.temp_path, &staged.target_exe)?;
-    staged.keep_or_disarm();
+        fs::rename(&staged.temp_path, &staged.target_exe)?;
+        staged.keep_or_disarm();
+    }
 
     let sentinel = AutoUpdateSentinel {
         target_sha256: staged.sha256.clone(),
@@ -783,9 +857,47 @@ mod tests {
                 bytes[0..5].copy_from_slice(&[0x7f, b'E', b'L', b'F', 0x02]);
                 bytes[18..20].copy_from_slice(&0xb7_u16.to_le_bytes());
             }
+            Some("windows-amd64") => {
+                bytes.resize(0x88, 0);
+                bytes[0..2].copy_from_slice(b"MZ");
+                bytes[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+                bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+                bytes[0x84..0x86].copy_from_slice(&0x8664_u16.to_le_bytes());
+            }
+            Some("windows-arm64") => {
+                bytes.resize(0x88, 0);
+                bytes[0..2].copy_from_slice(b"MZ");
+                bytes[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+                bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+                bytes[0x84..0x86].copy_from_slice(&0xaa64_u16.to_le_bytes());
+            }
             _ => {}
         }
         bytes
+    }
+
+    #[test]
+    fn windows_pe_header_validation_checks_magic_offset_and_machine() {
+        let mut pe_amd64 = vec![0_u8; 0x88];
+        pe_amd64[0..2].copy_from_slice(b"MZ");
+        pe_amd64[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+        pe_amd64[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe_amd64[0x84..0x86].copy_from_slice(&0x8664_u16.to_le_bytes());
+        assert!(validate_binary_header_for_target(&pe_amd64, "windows-amd64").is_ok());
+        assert!(validate_binary_header_for_target(&pe_amd64, "windows-arm64").is_err());
+
+        let mut pe_arm64 = pe_amd64.clone();
+        pe_arm64[0x84..0x86].copy_from_slice(&0xaa64_u16.to_le_bytes());
+        assert!(validate_binary_header_for_target(&pe_arm64, "windows-arm64").is_ok());
+        assert!(validate_binary_header_for_target(&pe_arm64, "windows-amd64").is_err());
+
+        let mut bad_offset = pe_amd64.clone();
+        bad_offset[0x3c..0x40].copy_from_slice(&0xffff_u32.to_le_bytes());
+        assert!(validate_binary_header_for_target(&bad_offset, "windows-amd64").is_err());
+
+        let mut not_pe = vec![0_u8; 0x88];
+        not_pe[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        assert!(validate_binary_header_for_target(&not_pe, "windows-amd64").is_err());
     }
 
     #[test]
@@ -865,8 +977,15 @@ mod tests {
         fs::write(state_dir.join(RELEASE_PUBLIC_KEY_FILE), public_pem).unwrap();
         let platform = if target.starts_with("darwin-") {
             "macos"
+        } else if target.starts_with("windows-") {
+            "windows"
         } else {
             "linux"
+        };
+        let entrypoint = if platform == "windows" {
+            "morphz-edge.exe"
+        } else {
+            "morphz-edge"
         };
         let architecture = if target.ends_with("arm64") {
             "aarch64"
@@ -876,7 +995,7 @@ mod tests {
         let manifest = serde_json::to_vec(&serde_json::json!({
             "schema_version": 1, "channel": "stable", "version": "99.0.0",
             "artifacts": [{
-                "platform": platform, "architecture": architecture, "entrypoint": "morphz-edge",
+                "platform": platform, "architecture": architecture, "entrypoint": entrypoint,
                 "binary_sha256": payload_sha, "binary_size_bytes": payload.len()
             }]
         }))
@@ -884,7 +1003,7 @@ mod tests {
         let signed = signer.sign(&rng, &manifest).unwrap().as_ref().to_vec();
         let mut wrong_key = signer.public_key().as_ref().to_vec();
         wrong_key[64] ^= 1;
-        let bin_path = format!("/edge/releases/{target}/morphz-edge");
+        let bin_path = format!("/edge/releases/{target}/{entrypoint}");
         let bin_bytes = payload.clone();
 
         let app = Router::new()

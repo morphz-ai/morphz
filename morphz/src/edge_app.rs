@@ -923,13 +923,7 @@ pub async fn start_edge_node(
         .with_release_hint_sender(release_hint_tx.clone());
         workers.spawn(worker.run_until_shutdown(shutdown_rx.clone()));
     }
-    if !options.lock_workspace
-        && (cfg!(target_os = "macos")
-            || advertisement
-                .capabilities
-                .iter()
-                .any(|name| name == crate::computer_use::TOOL))
-    {
+    if !options.lock_workspace {
         workers.spawn(crate::edge_node::computer::run(
             gateway.clone(),
             credentials.clone(),

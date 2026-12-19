@@ -15,7 +15,7 @@ impl Drop for Claim {
     }
 }
 
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(unix)]
 fn claim(dir: &std::path::Path, name: &str) -> Result<Claim> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let path = dir.join(name);

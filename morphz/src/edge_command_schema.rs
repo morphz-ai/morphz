@@ -400,12 +400,11 @@ pub fn edge_execution_subcommands(locale: Locale) -> Vec<Command> {
                     .help(locale.text("Print JSON output", "输出 JSON")),
             ),
     ];
-    #[cfg(target_os = "macos")]
     commands.push(
         Command::new("browser")
             .about(locale.text(
-                "Pair an installed Morphz extension on this Mac",
-                "配对此 Mac 上已安装的 Morphz 浏览器扩展",
+                "Pair an installed Morphz browser extension on this device",
+                "配对此设备上已安装的 Morphz 浏览器扩展",
             ))
             .subcommand_required(true)
             .subcommand(Command::new("pair").about(locale.text(

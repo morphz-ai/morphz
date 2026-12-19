@@ -20,7 +20,7 @@ export function nativeLink(profile, serve, disconnected) {
     const proof = (await local.get(secret))[secret];
     if (!proof && !code) return;
     if (code && !/^[a-f0-9]{32}$/.test(code))
-      throw new Error("请粘贴 Mac 上生成的完整配对码。");
+      throw new Error("请粘贴终端生成的完整配对码。");
     const key = await profile;
     const port = chrome.runtime.connectNative("ai.morphz.browser");
     return new Promise((ok, fail) => {

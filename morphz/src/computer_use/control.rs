@@ -647,7 +647,6 @@ impl Computer {
         window: &str,
         command: Control,
     ) -> Result<Value> {
-        #[cfg(target_os = "macos")]
         if let Some(page) = window.strip_prefix("tab:") {
             match &command {
                 Control::Input { input, .. } if input.controller_input() => input.validate()?,

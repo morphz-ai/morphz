@@ -1886,9 +1886,6 @@ impl EdgeNodeWorker {
     pub async fn advertise(&self) -> Result<ExecutionNodeRecord, EdgeNodeError> {
         // Pairing a profile must not require restarting the Edge worker.
         // Refresh only this dynamic capability, never widen a locked workspace.
-        #[cfg(not(target_os = "macos"))]
-        let advertisement = &self.advertisement;
-        #[cfg(target_os = "macos")]
         let dynamic = {
             let mut advertisement = self.advertisement.clone();
             let online = !self.config.lock_workspace && crate::browser_use::paired();
@@ -1910,7 +1907,6 @@ impl EdgeNodeWorker {
             }
             advertisement
         };
-        #[cfg(target_os = "macos")]
         let advertisement = &dynamic;
         let (record, release_hint) = self
             .gateway
