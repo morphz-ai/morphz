@@ -362,10 +362,11 @@ def environment(
     short_idle=False,
     gateway_principal=None,
     offline_window=None,
-    offline_gemini=False,
+    offline_gemini=None,
 ):
-    if offline_gemini:
-        require(script is not None, "Gemini fixtures require an offline responder")
+    if offline_gemini is not None:
+        require(script is not None and offline_gemini in ("delta", "full"),
+                "Gemini fixtures require an offline responder and a known strategy")
     if offline_window is not None:
         require(
             script is not None and type(offline_window) is int and offline_window > 0,
@@ -396,7 +397,7 @@ def environment(
         meter.rows = []
         meter.previous = []
         meter.script = script
-        meter.offline_gemini = offline_gemini
+        meter.offline_gemini = offline_gemini is not None
         meter.max_requests = max_requests
         meter.token = secrets.token_hex(32)
         meter.model = model
@@ -441,6 +442,8 @@ def environment(
             return json.loads(host.stdout.readline())
 
         info = ipc()
+        if offline_gemini:
+            attachment_config += f'prompt_cache_strategy="{offline_gemini}"\n'
         config = home / "eval.toml"
         config.write_text(f"""[llm]
 model="{model}"

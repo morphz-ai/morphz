@@ -1061,7 +1061,9 @@ conversationTest('跨工作区保留驾驶舱时切换、刷新及返回均不�
     expect(errors).toEqual([]);
     await page.screenshot({ path: testInfo.outputPath(`${stage}.png`) });
   }
-  const createConversation = page.getByRole('button', { name: `新建项目对话：${title}`, exact: true });
+  const group = page.getByRole('group', { name: title + '的会话', exact: true });
+  await group.locator('.sidebar-project-heading').hover();
+  const createConversation = group.getByRole('button', { name: `新建项目对话：${title}`, exact: true });
   await createConversation.click();
   const input = await openInput(page);
   await input.fill('检查监控切换');

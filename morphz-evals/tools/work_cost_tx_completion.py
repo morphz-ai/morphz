@@ -264,7 +264,7 @@ def pending_child(binary):
         print("PASS pending child", flush=True)
 
 
-def gemini_joint(binary, reverse):
+def gemini_joint(binary, reverse, strategy):
     """Use a signed first Part and synthetic IDs, as in Antigravity SSE."""
     key = secrets.token_hex(10)
     parts = [
@@ -275,7 +275,15 @@ def gemini_joint(binary, reverse):
 
     def script(handler, request, meta):
         first = len(handler.server.rows) == 1
-        if not first:
+        if not first and strategy == "delta":
+            # Delta carries the commit via Mind and the tool output as
+            # observations. It must not replay an incomplete native batch.
+            body = json.dumps(request["contents"])
+            meta["match"] = (key in body and "initial planning done" in body
+                             and "context-delta" in body
+                             and "functionResponse" not in body
+                             and "opaque-test-signature" not in body)
+        elif not first:
             contents = request["contents"]
             at = next(i for i, c in enumerate(contents) if c["role"] == "model")
             replies = [
@@ -305,7 +313,7 @@ def gemini_joint(binary, reverse):
     with TemporaryDirectory() as tmp:
         home = Path(tmp)
         with environment(binary, "gemini-4-neon-xhigh", "registered", home, script,
-                         max_requests=2, offline_gemini=True) as env:
+                         max_requests=2, offline_gemini=strategy) as env:
             meter, ipc, conn, api, sid = env
             (home / "work/ledger.txt").write_text(key)
             msg = ipc({"text": "保存阶段结果并核对文件", "id": "joint", "posture": "work"})
@@ -323,15 +331,16 @@ def gemini_joint(binary, reverse):
             page = api(f"admin/contexts/{context}/model-usage?limit=2")
             require(page["totals"]["output_tokens"] == 156
                     and page["totals"]["total_tokens"] == 2782, "incorrect history")
-            print("PASS Gemini signed batch", "reverse" if reverse else "forward")
+            print("PASS Gemini signed batch", strategy, "reverse" if reverse else "forward")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", required=True, type=Path)
     binary = parser.parse_args().bin.resolve(strict=True)
-    gemini_joint(binary, False)
-    gemini_joint(binary, True)
+    for strategy in ("delta", "full"):
+        gemini_joint(binary, False, strategy)
+        gemini_joint(binary, True, strategy)
     reply = tx({"reply": "保存成功"})
     silent = tx({"silent": True})
     check(binary, "answer", [reply], "保存成功", restart=True)
