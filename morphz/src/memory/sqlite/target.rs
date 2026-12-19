@@ -40,11 +40,11 @@ pub(super) fn validate_execution_target_registration(
     Ok(())
 }
 
-#[async_trait::async_trait]
-impl ExecutionTargetStore for SqliteStore {
-    async fn register_execution_target(
+impl SqliteStore {
+    pub(crate) async fn register_target_descriptor(
         &self,
         mut registration: ExecutionTargetRegistration,
+        bootstrap_owner: Option<&str>,
     ) -> Result<ExecutionTargetRecord, Box<dyn std::error::Error + Send + Sync>> {
         validate_execution_target_registration(&registration)?;
         registration.retain_display_name(None);
@@ -88,8 +88,9 @@ impl ExecutionTargetStore for SqliteStore {
             .await?;
         let current = execution_target_from_row(&row)?;
         if inserted.rows_affected() == 0 {
+            let bind_owner = registration.binds_initial_local_owner(&current, bootstrap_owner);
             if current.kind != registration.kind
-                || current.owner_principal_id != registration.owner_principal_id
+                || (current.owner_principal_id != registration.owner_principal_id && !bind_owner)
             {
                 return Err(format!(
                     "Execution Target '{}' 已被不同 kind/owner 占用",
@@ -111,7 +112,8 @@ impl ExecutionTargetStore for SqliteStore {
                 registration.name.clone_from(&current.name);
             }
             registration.retain_display_name(Some(&current));
-            let descriptor_changed = current.provider_node_id != registration.provider_node_id
+            let descriptor_changed = bind_owner
+                || current.provider_node_id != registration.provider_node_id
                 || current.name != registration.name
                 || current.status != registration.status
                 || current.platform != registration.platform
@@ -124,7 +126,8 @@ impl ExecutionTargetStore for SqliteStore {
                     r#"UPDATE execution_targets
                        SET revision = revision + 1, provider_node_id = ?, name = ?, status = ?,
                            platform = ?, workspace_root = ?, capabilities_json = ?,
-                           metadata_json = ?, policy_digest = ?, updated_at = ?, last_seen_at = ?
+                           metadata_json = ?, policy_digest = ?, updated_at = ?, last_seen_at = ?,
+                           owner_principal_id = ?
                        WHERE id = ? AND revision = ?"#,
                 )
                 .bind(&registration.provider_node_id)
@@ -137,6 +140,7 @@ impl ExecutionTargetStore for SqliteStore {
                 .bind(&registration.policy_digest)
                 .bind(&now)
                 .bind(&last_seen_at)
+                .bind(&registration.owner_principal_id)
                 .bind(&registration.id)
                 .bind(i64::try_from(current.revision)?)
                 .execute(&mut *tx)
@@ -156,6 +160,16 @@ impl ExecutionTargetStore for SqliteStore {
         let target = execution_target_from_row(&row)?;
         tx.commit().await?;
         Ok(target)
+    }
+}
+
+#[async_trait::async_trait]
+impl ExecutionTargetStore for SqliteStore {
+    async fn register_execution_target(
+        &self,
+        registration: ExecutionTargetRegistration,
+    ) -> Result<ExecutionTargetRecord, Box<dyn std::error::Error + Send + Sync>> {
+        self.register_target_descriptor(registration, None).await
     }
 
     async fn set_browser_target_name(

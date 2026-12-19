@@ -80,6 +80,20 @@ async fn wechat(
     packets: &Packets,
     root: &std::path::Path,
 ) -> Result<(), RuntimeError> {
+    let local = rt.get_execution_target("target-default").await?.unwrap();
+    assert_eq!(local.owner_principal_id.as_deref(), Some(OWNER));
+    assert!(local.provider_node_id.is_none());
+    let mut forged =
+        crate::execution_target::local_default_registration(None, vec![], "not-a-bootstrap".into());
+    forged.owner_principal_id = Some(SERVICE.into());
+    assert!(rt.register_execution_target(forged).await.is_err());
+    assert_eq!(
+        rt.get_execution_target("target-default")
+            .await?
+            .unwrap()
+            .revision,
+        local.revision
+    );
     let sdk = crate::sdk::MorphzSdk::new(rt.clone());
     let policy = root.join("models.toml");
     assert!(rt.inner.client.model_is_agent_allowed("deepseek"));
@@ -386,6 +400,54 @@ pub(in crate::runtime::tests) async fn exercise(
 #[tokio::test]
 async fn sqlite_wechat_personal_fork() -> Result<(), RuntimeError> {
     Box::pin(run_case(false, false, true)).await
+}
+
+#[tokio::test]
+async fn personal_local_target_bootstrap_is_one_time_and_not_a_public_claim(
+) -> Result<(), RuntimeError> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("local.db");
+    let store = SqliteStore::new(path.to_str().unwrap()).await?;
+    let local = crate::execution_target::local_default_registration(None, vec![], "old".into());
+    let old = store.register_execution_target(local.clone()).await?;
+    let mut proposed = local.clone();
+    proposed.owner_principal_id = Some(OWNER.into());
+    assert!(store
+        .register_execution_target(proposed.clone())
+        .await
+        .is_err());
+    assert!(store
+        .register_target_descriptor(proposed.clone(), Some(SERVICE))
+        .await
+        .is_err());
+    assert_eq!(store.get_execution_target(&old.id).await?.unwrap(), old);
+    let adopted = store
+        .register_target_descriptor(proposed.clone(), Some(OWNER))
+        .await?;
+    assert_eq!(adopted.revision, old.revision + 1);
+    assert_eq!(adopted.owner_principal_id.as_deref(), Some(OWNER));
+    assert!(store.register_execution_target(local).await.is_err());
+    drop(store);
+    let store = SqliteStore::new(path.to_str().unwrap()).await?;
+    let again = store
+        .register_target_descriptor(proposed.clone(), Some(OWNER))
+        .await?;
+    assert_eq!(again.revision, adopted.revision);
+    proposed.owner_principal_id = Some(SERVICE.into());
+    assert!(store
+        .register_target_descriptor(proposed, Some(SERVICE))
+        .await
+        .is_err());
+    assert_eq!(
+        store
+            .get_execution_target(&old.id)
+            .await?
+            .unwrap()
+            .owner_principal_id
+            .as_deref(),
+        Some(OWNER)
+    );
+    Ok(())
 }
 
 #[tokio::test]

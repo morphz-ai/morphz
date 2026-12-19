@@ -125,6 +125,24 @@ pub struct ExecutionTargetFilter {
 }
 
 impl ExecutionTargetRegistration {
+    /// Only a native Runtime bootstrap may bind the pre-created local row.
+    /// Ordinary registration / heartbeat callers never supply this proof.
+    pub(crate) fn binds_initial_local_owner(
+        &self,
+        current: &ExecutionTargetRecord,
+        bootstrap_owner: Option<&str>,
+    ) -> bool {
+        bootstrap_owner.is_some()
+            && self.owner_principal_id.as_deref() == bootstrap_owner
+            && self.id == crate::execution_target::DEFAULT_EXECUTION_TARGET_ID
+            && current.id == self.id
+            && self.kind == ExecutionTargetKind::InProcessLocal
+            && current.kind == self.kind
+            && self.provider_node_id.is_none()
+            && current.provider_node_id.is_none()
+            && current.owner_principal_id.is_none()
+    }
+
     /// Provider announcements can refresh the descriptor and liveness.
     /// Retain the name saved through the separate presentation operation.
     pub(crate) fn retain_display_name(&mut self, current: Option<&ExecutionTargetRecord>) {

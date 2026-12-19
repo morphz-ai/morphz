@@ -248,6 +248,14 @@ impl MorphzRuntimeBuilder {
             .with_session_io(true),
         );
         let observability = Arc::new(crate::observability::Observability::default());
+        // Keep the initial local binding out of the public/remote Target
+        // registration API. Only the native store opened by this builder
+        // may adopt the placeholder inserted during database initialization.
+        enum NativeBootstrap {
+            Sqlite(Arc<SqliteStore>),
+            Postgres(Arc<PostgresStore>),
+        }
+        let mut native_bootstrap = None;
         let (store, sqlite_database_path, storage_label): (
             Arc<dyn RuntimeStore>,
             Option<String>,
@@ -281,8 +289,10 @@ impl MorphzRuntimeBuilder {
                             .await?,
                         );
                     }
+                    let sqlite_store = Arc::new(sqlite_store);
+                    native_bootstrap = Some(NativeBootstrap::Sqlite(Arc::clone(&sqlite_store)));
                     (
-                        Arc::new(sqlite_store),
+                        sqlite_store,
                         Some(database_path.clone()),
                         format!(
                             "sqlite:{database_path}:{}",
@@ -317,8 +327,10 @@ impl MorphzRuntimeBuilder {
                                 .await?,
                         );
                     }
+                    let store = Arc::new(store);
+                    native_bootstrap = Some(NativeBootstrap::Postgres(Arc::clone(&store)));
                     (
-                        Arc::new(store),
+                        store,
                         None,
                         format!(
                             "postgres:env:{url_env}:{}",
@@ -741,12 +753,6 @@ impl MorphzRuntimeBuilder {
             registry.physical_tool_names(),
             permissions.policy_digest(),
         );
-        if self.config.execution_targets.local_enabled {
-            if let Some(namespace) = self.config.personal_workspace_namespace.as_deref() {
-                local_target.owner_principal_id =
-                    Some(crate::config::personal_workspace_owner_principal_id(namespace));
-            }
-        }
         if self.config.execution_targets.local_enabled
             && registry.get(crate::host_tools::BROWSER_USE).is_some()
         {
@@ -828,7 +834,41 @@ impl MorphzRuntimeBuilder {
                 }
             }
         }
-        store.register_execution_target(local_target).await?;
+        let personal_owner = self
+            .config
+            .personal_workspace_namespace
+            .as_deref()
+            .map(crate::config::personal_workspace_owner_principal_id);
+        if let Some(owner) = personal_owner.as_deref() {
+            if self.config.server.identity.mode != crate::config::ServerIdentityMode::TrustedGateway
+                || self.config.server.identity.provider_id != "morphz-host"
+            {
+                return Err("Personal target requires the trusted Desktop gateway".into());
+            }
+            if self.config.execution_targets.local_enabled
+                || store
+                    .get_execution_target(&local_target.id)
+                    .await?
+                    .is_some_and(|t| t.owner_principal_id.as_deref() == Some(owner))
+            {
+                local_target.owner_principal_id = Some(owner.to_owned());
+            }
+        }
+        match (native_bootstrap, personal_owner.as_deref()) {
+            (Some(NativeBootstrap::Sqlite(native)), Some(owner)) => {
+                native
+                    .register_target_descriptor(local_target, Some(owner))
+                    .await?;
+            }
+            (Some(NativeBootstrap::Postgres(native)), Some(owner)) => {
+                native
+                    .register_target_descriptor(local_target, Some(owner))
+                    .await?;
+            }
+            _ => {
+                store.register_execution_target(local_target).await?;
+            }
+        }
         let mut runtime_managed_ssh_target_ids = HashSet::new();
         for target_config in &self.config.managed_ssh.targets {
             if !runtime_managed_ssh_target_ids.insert(target_config.id.trim().to_string()) {

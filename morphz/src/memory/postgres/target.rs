@@ -166,11 +166,11 @@ fn validate_registration(registration: &ExecutionTargetRegistration) -> Result<(
     Ok(())
 }
 
-#[async_trait::async_trait]
-impl ExecutionTargetStore for PostgresStore {
-    async fn register_execution_target(
+impl PostgresStore {
+    pub(crate) async fn register_target_descriptor(
         &self,
         mut registration: ExecutionTargetRegistration,
+        bootstrap_owner: Option<&str>,
     ) -> Result<ExecutionTargetRecord, StoreError> {
         validate_registration(&registration)?;
         registration.retain_display_name(None);
@@ -208,8 +208,9 @@ impl ExecutionTargetStore for PostgresStore {
             .fetch_one(&mut *tx)
             .await?;
         let current = target_from_row(&row)?;
+        let bind_owner = registration.binds_initial_local_owner(&current, bootstrap_owner);
         if current.kind != registration.kind
-            || current.owner_principal_id != registration.owner_principal_id
+            || (current.owner_principal_id != registration.owner_principal_id && !bind_owner)
         {
             return Err(format!(
                 "Execution Target '{}' 已被不同 kind/owner 占用",
@@ -227,7 +228,8 @@ impl ExecutionTargetStore for PostgresStore {
             registration.name.clone_from(&current.name);
         }
         registration.retain_display_name(Some(&current));
-        let changed = current.provider_node_id != registration.provider_node_id
+        let changed = bind_owner
+            || current.provider_node_id != registration.provider_node_id
             || current.name != registration.name
             || current.status != registration.status
             || current.platform != registration.platform
@@ -240,7 +242,8 @@ impl ExecutionTargetStore for PostgresStore {
                 r#"UPDATE execution_targets
                    SET revision = revision + 1, provider_node_id = $2, name = $3, status = $4,
                        platform = $5, workspace_root = $6, capabilities_json = $7,
-                       metadata_json = $8, policy_digest = $9, updated_at = $10, last_seen_at = $11
+                       metadata_json = $8, policy_digest = $9, updated_at = $10, last_seen_at = $11,
+                       owner_principal_id = $12
                    WHERE id = $1"#,
             )
             .bind(&registration.id)
@@ -254,6 +257,7 @@ impl ExecutionTargetStore for PostgresStore {
             .bind(&registration.policy_digest)
             .bind(&now)
             .bind(&last_seen)
+            .bind(&registration.owner_principal_id)
             .execute(&mut *tx)
             .await?;
         } else if last_seen.is_some() {
@@ -270,6 +274,16 @@ impl ExecutionTargetStore for PostgresStore {
         let target = target_from_row(&row)?;
         tx.commit().await?;
         Ok(target)
+    }
+}
+
+#[async_trait::async_trait]
+impl ExecutionTargetStore for PostgresStore {
+    async fn register_execution_target(
+        &self,
+        registration: ExecutionTargetRegistration,
+    ) -> Result<ExecutionTargetRecord, StoreError> {
+        self.register_target_descriptor(registration, None).await
     }
 
     async fn set_browser_target_name(
