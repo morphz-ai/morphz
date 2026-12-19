@@ -502,7 +502,7 @@ pub(crate) struct Admission {
 impl Versions {
     async fn read_fact(&self, o: &Owner, id: &str) -> ResultOf<Option<Value>> {
         with_native!(self, k, db, {
-            k::fact(&mut *db.acquire().await?, o, id).await
+            k::fact(&self.workspace, &mut *db.acquire().await?, o, id).await
         })
     }
     pub(crate) async fn startup(&self, o: &Owner, command: &str) -> ResultOf<Option<Start>> {
@@ -520,6 +520,7 @@ impl Versions {
             with_native!(self, k, db, {
                 let mut tx = db.begin().await?;
                 let f = k::snapshot(
+                    &self.workspace,
                     &mut tx,
                     &s.owner,
                     &s.spec.initial_context.snapshot_id,
@@ -527,7 +528,15 @@ impl Versions {
                     true,
                 )
                 .await?;
-                k::active(&mut tx, &s.owner, &self.generation, &f, Some(&s.command)).await?;
+                k::active(
+                    &self.workspace,
+                    &mut tx,
+                    &s.owner,
+                    &self.generation,
+                    &f,
+                    Some(&s.command),
+                )
+                .await?;
                 tx.commit().await?;
             });
         }
@@ -616,8 +625,16 @@ impl Versions {
             let mut tx = k::enter(db, &s.owner).await?;
             #[cfg(test)]
             let started = std::time::Instant::now();
-            k::active(&mut tx, &s.owner, &self.generation, &a.point, None).await?;
-            if let Some(prior) = k::fact(&mut tx, &s.owner, &a.log.id).await? {
+            k::active(
+                &self.workspace,
+                &mut tx,
+                &s.owner,
+                &self.generation,
+                &a.point,
+                None,
+            )
+            .await?;
+            if let Some(prior) = k::fact(&self.workspace, &mut tx, &s.owner, &a.log.id).await? {
                 if prior["start"]["intent"] != s.intent {
                     return Err("fork command conflict".into());
                 }
@@ -718,7 +735,15 @@ impl Versions {
         let record = s.owner.record(s.id(kind, n), value)?;
         with_native!(self, k, db, {
             let mut tx = k::enter(db, &s.owner).await?;
-            k::active(&mut tx, &s.owner, &self.generation, f, Some(&s.command)).await?;
+            k::active(
+                &self.workspace,
+                &mut tx,
+                &s.owner,
+                &self.generation,
+                f,
+                Some(&s.command),
+            )
+            .await?;
             k::write_private(
                 &mut tx,
                 &s.owner,

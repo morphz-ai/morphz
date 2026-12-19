@@ -1,6 +1,6 @@
-async fn base(conn: &mut Conn, cut: &Cut) -> ResultOf<Option<MindSnapshotRecord>> {
+async fn base(conn: &mut Conn, cut: &Cut) -> ResultOf<Option<(MindSnapshotRecord, String)>> {
     let sql = format!(
-        "SELECT id,revision,CASE WHEN {}<={MAX_BASE_BYTES} THEN CAST(state_json AS TEXT) END,
+        "SELECT id,revision,CASE WHEN {}<={MAX_SNAPSHOT_READ_BYTES} THEN CAST(state_json AS TEXT) END,
                     state_hash,head_event_id,created_at FROM mind_snapshots
                     WHERE context_id=$1 AND revision<=$2 ORDER BY revision DESC LIMIT 1",
         D.bytes("state_json")
@@ -13,21 +13,32 @@ async fn base(conn: &mut Conn, cut: &Cut) -> ResultOf<Option<MindSnapshotRecord>
     else {
         return Ok(None);
     };
-    Ok(Some(MindSnapshotRecord {
+    let raw = row.try_get::<Option<String>, _>(2)?.ok_or("snapshot byte budget exhausted")?;
+    Ok(Some((MindSnapshotRecord {
         context_id: cut.context.clone(),
         id: row.try_get(0)?,
         revision: row.try_get::<i64, _>(1)?.try_into()?,
-        state: serde_json::from_str(
-            &row.try_get::<Option<String>, _>(2)?
-                .ok_or("snapshot byte budget exhausted")?,
-        )?,
+        // validate_snapshot_head_event uses only the header. Decode the
+        // payload directly into MindState, not a second large JSON tree.
+        state: serde_json::Value::Null,
         state_hash: row.try_get(3)?,
         head_event_id: row.try_get(4)?,
         created_at: row.try_get::<String, _>(5)?.parse()?,
-    }))
+    }, raw)))
 }
 
-async fn event(conn: &mut Conn, c: &Cut, id: &str, b: &mut Budget) -> ResultOf<Option<Event>> {
+async fn event(workspace: &Workspace, conn: &mut Conn, c: &Cut, id: &str, b: &mut Budget) -> ResultOf<Option<Event>> {
+    read_event(workspace, conn, c, id, b, false).await
+}
+
+async fn read_event(
+    workspace: &Workspace,
+    conn: &mut Conn,
+    c: &Cut,
+    id: &str,
+    b: &mut Budget,
+    origin: bool,
+) -> ResultOf<Option<Event>> {
     b.count += 1;
     if b.count > MAX_READS || id.len() > MAX_KEY {
         return Err("event lookup budget".into());
@@ -37,11 +48,11 @@ async fn event(conn: &mut Conn, c: &Cut, id: &str, b: &mut Budget) -> ResultOf<O
     } else {
         "e.append_xid<>'0'::xid8 AND pg_visible_in_snapshot(e.append_xid,CAST(CAST($3 AS text) AS pg_snapshot))"
     };
-    let auth = scope(D);
-    let q=format!("SELECT e.{},e.actor,e.type,e.topic,e.timestamp,
-       CASE WHEN {}<={MAX_EVENT_BYTES} THEN CAST(e.payload AS TEXT) END,e.session_id
+    let auth = scope(D, workspace);
+    let payload = schema::event_payload(D, origin);
+    let q=format!("SELECT e.{},e.actor,e.type,e.topic,e.timestamp,{payload},e.session_id
        FROM events e WHERE e.id=$1 AND e.context_id=$2 AND e.lane_id IS NULL AND {visible}
-       AND EXISTS (SELECT 1 {auth} AND s.id=e.session_id AND c.id=e.context_id AND b.principal_id=$4)",D.seq(),D.bytes("e.payload"));
+       AND EXISTS (SELECT 1 {auth} AND s.id=e.session_id AND c.id=e.context_id AND b.principal_id=$4)",D.seq());
     let Some(row) = sqlx::query(&q)
         .bind(id)
         .bind(&c.context)
@@ -57,7 +68,7 @@ async fn event(conn: &mut Conn, c: &Cut, id: &str, b: &mut Budget) -> ResultOf<O
         if b.sources.len() >= MAX_LIVE {
             return Err("version source scope budget".into());
         }
-        let lease = source_lease(conn, &session, b.generation.as_deref())
+        let lease = source_lease(workspace, conn, &session, b.generation.as_deref())
             .await?
             .ok_or("historical source no longer authorized")?;
         b.sources.insert(session.clone(), lease);
@@ -79,19 +90,26 @@ async fn event(conn: &mut Conn, c: &Cut, id: &str, b: &mut Budget) -> ResultOf<O
         payload: serde_json::from_str(&payload)?,
     };
     if event_session(&e) != Some(&session)
-        || event_principal(&e).is_some_and(|a| a != c.principal)
         || e.payload.get("context_id").and_then(|v| v.as_str()) != Some(&c.context)
         || context_wide_observation_allowed(&e)
         || e.event_type == TYPE_CONTEXT_SEED
     {
         return Err("invalid event provenance".into());
     }
+    if let Some(author) = event_principal(&e).filter(|a| *a != c.principal) {
+        if !workspace.legacy_author(&c.principal, author)
+            || sqlx::query("SELECT 1 FROM session_principal_bindings WHERE session_id=$1 AND principal_id=$2 AND unbound_at IS NULL")
+                .bind(&session).bind(author).fetch_optional(&mut *conn).await?.is_none()
+        {
+            return Err("invalid event provenance".into());
+        }
+    }
     Ok(Some(e))
 }
 
 // Version zero of a rewind has a Context-scoped seed, not a Session
 // message. Never relax event() for other events or other kinds of seeds.
-fn rewind_anchor_sql() -> String {
+fn rewind_anchor_sql(workspace: &Workspace) -> String {
     let visible = if D.sqlite() {
         "$3=''"
     } else {
@@ -111,11 +129,11 @@ fn rewind_anchor_sql() -> String {
         AND e.lane_id IS NULL AND {visible} AND e.actor='System-ContextSeed' AND e.type='context_seed'
         AND e.topic='runtime/context_seeded' AND {projection}='cognitive_rewind_v1' AND {hash}=$4
         AND EXISTS (SELECT 1 {} AND c.id=e.context_id AND s.id=$5 AND b.principal_id=$6
-        AND c.seed_projection='cognitive_rewind_v1' AND e.id='rewind_seed_'||substr(c.id,12))",scope(D))
+        AND c.seed_projection='cognitive_rewind_v1' AND e.id='rewind_seed_'||substr(c.id,12))",scope(D, workspace))
 }
 
-async fn rewind_anchor(conn: &mut Conn, c: &Cut, s: &MindSnapshotRecord) -> ResultOf<()> {
-    sqlx::query(&rewind_anchor_sql())
+async fn rewind_anchor(workspace: &Workspace, conn: &mut Conn, c: &Cut, s: &MindSnapshotRecord) -> ResultOf<()> {
+    sqlx::query(&rewind_anchor_sql(workspace))
         .bind(&s.head_event_id)
         .bind(&c.context)
         .bind(&c.visibility)
@@ -128,27 +146,33 @@ async fn rewind_anchor(conn: &mut Conn, c: &Cut, s: &MindSnapshotRecord) -> Resu
     Ok(())
 }
 
-async fn mind(conn: &mut Conn, c: &Cut, b: &mut Budget) -> ResultOf<(MindState, u64)> {
+async fn mind(workspace: &Workspace, conn: &mut Conn, c: &Cut, b: &mut Budget) -> ResultOf<(MindState, u64)> {
     let snapshot = base(conn, c).await?;
-    if snapshot.as_ref().map(|s| &s.id) != c.base_id.as_ref() {
+    if snapshot.as_ref().map(|(s,_)| &s.id) != c.base_id.as_ref() {
         return Err("Mind base changed".into());
     }
-    let (mut state, mut head) = if let Some(s) = snapshot {
+    let (mut state, mut proof, mut head) = if let Some((s, raw)) = snapshot {
         if s.revision == 0 {
-            rewind_anchor(conn, c, &s).await?;
+            rewind_anchor(workspace, conn, c, &s).await?;
         } else {
-            let e = event(conn, c, &s.head_event_id, b)
+            let e = event(workspace, conn, c, &s.head_event_id, b)
                 .await?
                 .ok_or("missing Mind origin")?;
             validate_snapshot_head_event(&s, &e)?;
         }
-        let state: MindState = serde_json::from_value(s.state)?;
-        if state.version != s.revision || mind_state_hash(&state)? != s.state_hash {
-            return Err("invalid base".into());
-        }
-        (state, Some(s.head_event_id))
+        let (state, proof) = tokio::task::spawn_blocking(move || -> ResultOf<_> {
+            let state: MindState = serde_json::from_str(&raw)?;
+            let proof = crate::context_store::context_state_commitment(&state)?;
+            if state.version != s.revision || proof.state_hash() != s.state_hash {
+                return Err("invalid base".into());
+            }
+            Ok((state, proof))
+        }).await??;
+        (state, proof, Some(s.head_event_id))
     } else {
-        (MindState::default(), None)
+        let state = MindState::default();
+        let proof = crate::context_store::context_state_commitment(&state)?;
+        (state, proof, None)
     };
     let count = c.revision.checked_sub(state.version).ok_or("future Mind")?;
     if count >= 64 {
@@ -170,8 +194,8 @@ async fn mind(conn: &mut Conn, c: &Cut, b: &mut Budget) -> ResultOf<(MindState, 
             return Err("ambiguous or missing Mind revision".into());
         }
         for (rev, n, id) in page {
-            let e = event(conn, c, &id, b).await?.ok_or("missing Mind event")?;
-            let hash = e
+            let e = event(workspace, conn, c, &id, b).await?.ok_or("missing Mind event")?;
+            e
                 .payload
                 .get("after_hash")
                 .and_then(|v| v.as_str())
@@ -198,7 +222,7 @@ async fn mind(conn: &mut Conn, c: &Cut, b: &mut Budget) -> ResultOf<(MindState, 
             )?;
             for key in transaction_reference_candidates(&tx)? {
                 if visited.insert(key.clone()) {
-                    if let Some(src) = event(conn, c, &key, b).await? {
+                    if let Some(src) = read_event(workspace, conn, c, &key, b, true).await? {
                         if !is_observation(&src) || src.sequence >= e.sequence {
                             return Err("invalid origin".into());
                         }
@@ -206,8 +230,13 @@ async fn mind(conn: &mut Conn, c: &Cut, b: &mut Budget) -> ResultOf<(MindState, 
                     }
                 }
             }
-            state = replay_context_transaction_event(&state, &e, &origins)?;
-            if state.version != rev as u64 || mind_state_hash(&state)? != hash {
+            (state, proof, origins) = tokio::task::spawn_blocking(move || -> ResultOf<_> {
+                let (next, advanced) = replay_and_focus::replay_with_proof(
+                    &state, &e, &origins, Some(&proof),
+                )?;
+                Ok((next, advanced.ok_or("missing Mind commitment")?, origins))
+            }).await??;
+            if state.version != rev as u64 {
                 return Err("commit mismatch".into());
             }
             head = Some(id);
@@ -215,7 +244,7 @@ async fn mind(conn: &mut Conn, c: &Cut, b: &mut Budget) -> ResultOf<(MindState, 
     }
     if head != c.head
         || match &c.hash {
-            Some(h) => mind_state_hash(&state)? != *h,
+            Some(h) => proof.state_hash() != h,
             None => c.revision != 0,
         }
     {
@@ -228,6 +257,7 @@ async fn mind(conn: &mut Conn, c: &Cut, b: &mut Budget) -> ResultOf<(MindState, 
 // Keep the fixture in one rollback-only transaction in the private test DB.
 #[cfg(test)]
 pub(super) async fn check_rewind_plan(
+    workspace: &Workspace,
     db: &Pool,
     ctx: &str,
     session: &str,
@@ -261,7 +291,7 @@ pub(super) async fn check_rewind_plan(
             .await?
     };
     let seed = format!("rewind_seed_{}", ctx.strip_prefix("rewind_ctx_").unwrap());
-    let plan = sqlx::query(&format!("{explain} {}", rewind_anchor_sql()))
+    let plan = sqlx::query(&format!("{explain} {}", rewind_anchor_sql(workspace)))
         .bind(&seed)
         .bind(ctx)
         .bind(visibility)
@@ -319,7 +349,7 @@ pub(super) async fn check_rewind_plan(
                 && line.contains("session_id") && line.contains("topic") && line.contains("sequence <"))),
         "{page_plan}"
     );
-    let query = bounded_capture_sql("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &frontier, "", "");
+    let query = bounded_capture_sql(workspace, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &frontier, "", "");
     let plan = sqlx::query(&format!("{explain} {query}"))
         .bind(session)
         .bind(principal)

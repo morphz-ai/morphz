@@ -38,13 +38,14 @@ fn evaluation_page_sql() -> String {
 }
 
 pub(super) async fn evaluations(
+    workspace: &Workspace,
     c: &mut Conn,
     o: &Owner,
     gen: &str,
     cursor: Option<&str>,
     limit: usize,
 ) -> ResultOf<(SnapshotPage, String)> {
-    let lease = authenticated(c, o, gen)
+    let lease = authenticated(workspace, c, o, gen)
         .await
         .map_err(|_| historical::SCOPE_ERROR)?;
     let tag = |n: i64| rewind::digest(&("evaluations/v1", o, &lease, n));
@@ -154,13 +155,14 @@ async fn request_shape(
 }
 
 pub(super) async fn capture_historical(
+    workspace: &Workspace,
     c: &mut Conn,
     o: &Owner,
     id: &str,
     gen: &str,
     call: &str,
 ) -> ResultOf<(Frozen, [Vec<serde_json::Value>; 4])> {
-    let lease = authenticated(c, o, gen)
+    let lease = authenticated(workspace, c, o, gen)
         .await
         .map_err(|_| historical::SCOPE_ERROR)?;
     let q=format!("SELECT e.{},CASE WHEN {}<=1048576 THEN CAST(e.payload AS TEXT) END
@@ -265,7 +267,7 @@ pub(super) async fn capture_historical(
         event: input,
         generation: LIFE,
     };
-    let auth = permit(c, &request, Utc::now()).await?;
+    let auth = permit(workspace, c, &request, Utc::now()).await?;
     let (original, _) = load_point(c, &request, &auth).await?;
     let mut cut = original.cut;
     if cut.binding != lease || cut.revision > view.mind_version {
@@ -292,7 +294,7 @@ pub(super) async fn capture_historical(
         let [(_, head_n, head)] = heads.as_slice() else {
             return Err("HISTORY_MIND_AMBIGUOUS".into());
         };
-        let head_event = event(c, &cut, head, &mut budget)
+        let head_event = event(workspace, c, &cut, head, &mut budget)
             .await?
             .ok_or("HISTORY_MIND_HEAD_MISSING")?;
         if *head_n > i64::try_from(view.event_sequence_upper_bound)?
@@ -313,11 +315,11 @@ pub(super) async fn capture_historical(
         cut.base_id=sqlx::query_scalar("SELECT id FROM mind_snapshots WHERE context_id=$1 AND revision<=$2 ORDER BY revision DESC LIMIT 1")
             .bind(&o.context).bind(revision).fetch_optional(&mut *c).await?;
     }
-    let (mut state, _) = mind(c, &cut, &mut budget).await?;
+    let (mut state, _) = mind(workspace, c, &cut, &mut budget).await?;
     let mut live = BTreeMap::new();
     let mut input_digest = None;
     for item in &view.resident_event_ids {
-        let e = event(c, &cut, item, &mut budget)
+        let e = event(workspace, c, &cut, item, &mut budget)
             .await?
             .ok_or("HISTORY_OBSERVATION_UNAVAILABLE")?;
         let at = e.sequence.ok_or("missing sequence")?;

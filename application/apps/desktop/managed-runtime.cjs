@@ -433,7 +433,7 @@ class ManagedRuntimeManager {
     };
   }
 
-  startPrepared(prepared) {
+  startPrepared(prepared, personalNamespace) {
     return this._enqueue(async () => {
       if (!prepared || !prepared.managed) {
         return { started: false };
@@ -467,6 +467,11 @@ class ManagedRuntimeManager {
         MORPHZ_SERVER_IDENTITY_MODE: "trusted-gateway",
         MORPHZ_SERVER_IDENTITY_PROVIDER_ID: "morphz-host",
         MORPHZ_SERVER_IDENTITY_SERVICE_TOKEN_ENV: "MORPHZ_API_TOKEN",
+        // Only the embedded personal host can attest this namespace. Never
+        // inherit it from the shell or derive it from a channel or message.
+        ...(personalNamespace && personalNamespace === prepared.namespace
+          ? { MORPHZ_PERSONAL_WORKSPACE_NAMESPACE: personalNamespace }
+          : {}),
         ...(existsSync(bundledSkillsDir)
           ? { MORPHZ_BUNDLED_SKILLS_DIR: bundledSkillsDir }
           : {}),

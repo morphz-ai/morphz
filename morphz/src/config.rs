@@ -891,6 +891,12 @@ pub struct LlmConfig {
     /// always permitted and remains the default when no override is supplied.
     /// An empty list therefore grants no additional model authority.
     pub allowed_evaluation_models: Vec<String>,
+    /// Opt-outs from the managed personal host's enabled route set. A
+    /// stand-alone or team Runtime never grants access from this field.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub excluded_evaluation_models: BTreeSet<String>,
+    #[serde(skip)]
+    pub inherit_enabled_models: bool,
     /// Maximum retry count.
     pub max_retries: u32,
     /// Initial retry backoff, in seconds.
@@ -1002,6 +1008,8 @@ impl Default for LlmConfig {
             model: String::new(),
             models: Vec::new(),
             allowed_evaluation_models: Vec::new(),
+            excluded_evaluation_models: BTreeSet::new(),
+            inherit_enabled_models: false,
             max_retries: 5,
             initial_backoff_secs: 1,
             connect_timeout_secs: 30,
@@ -1743,6 +1751,9 @@ impl Default for UiConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
+    /// Attested by the embedded host at process launch, never by TOML or an input.
+    #[serde(skip)]
+    pub personal_workspace_namespace: Option<String>,
     pub server: ServerConfig,
     pub storage: StorageConfig,
     pub orchestrator: OrchestratorConfig,
@@ -1816,6 +1827,31 @@ pub struct ResolvedConfig {
 }
 
 impl ResolvedConfig {
+    pub fn enable_personal_workspace(&mut self, namespace: &str) -> Result<(), String> {
+        if self.config.server.identity.mode != ServerIdentityMode::TrustedGateway
+            || self.config.server.identity.provider_id != "morphz-host"
+            || namespace.len() != 36
+            || !namespace.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            })
+        {
+            return Err("invalid managed personal workspace identity".into());
+        }
+        self.config.personal_workspace_namespace = Some(namespace.to_owned());
+        // Even an explicitly empty list is a restriction, not an unset policy.
+        if !self.sources.contains_key("llm.allowed_evaluation_models")
+            && self.config.llm.allowed_evaluation_models.is_empty()
+        {
+            self.config.llm.inherit_enabled_models = true;
+            self.config.refresh_personal_model_policy();
+        }
+        Ok(())
+    }
+
     pub fn source_for(&self, key: &str) -> &str {
         self.sources
             .get(key)
@@ -2300,6 +2336,9 @@ pub fn save_managed_evaluation_model_policy_at(
     allowed.dedup();
 
     let mut root = read_managed_value(path)?;
+    if let Some(llm) = root.get_mut("llm").and_then(toml::Value::as_table_mut) {
+        llm.remove("excluded_evaluation_models");
+    }
     insert_managed_value(
         &mut root,
         &["llm", "model"],
@@ -2309,6 +2348,28 @@ pub fn save_managed_evaluation_model_policy_at(
         &mut root,
         &["llm", "allowed_evaluation_models"],
         toml::Value::Array(allowed.into_iter().map(toml::Value::String).collect()),
+    )?;
+    write_managed_value(path, &root)
+}
+
+pub(crate) fn save_personal_model_exclusions(
+    path: &Path,
+    primary: &str,
+    excluded: &BTreeSet<String>,
+) -> Result<(), String> {
+    let mut root = read_managed_value(path)?;
+    if root
+        .get("llm")
+        .and_then(|v| v.get("allowed_evaluation_models"))
+        .is_some()
+    {
+        return Err("explicit model policy changed; reload before saving".into());
+    }
+    insert_managed_value(&mut root, &["llm", "model"], primary.to_owned().into())?;
+    insert_managed_value(
+        &mut root,
+        &["llm", "excluded_evaluation_models"],
+        toml::Value::Array(excluded.iter().cloned().map(toml::Value::String).collect()),
     )?;
     write_managed_value(path, &root)
 }
@@ -3688,6 +3749,8 @@ fn forbidden_project_keys(value: &toml::Value) -> Vec<String> {
                 || key == "llm.base_url"
                 || key == "llm.api_key"
                 || key == "llm.protocol"
+                || key == "llm.allowed_evaluation_models"
+                || key == "llm.excluded_evaluation_models"
         })
         .collect()
 }
@@ -3779,6 +3842,29 @@ fn record_source_history(histories: &mut BTreeMap<String, Vec<String>>, key: &st
 }
 
 impl AppConfig {
+    // The logical routes are operator choices. Discovery results, raw provider
+    // model names and aliases never become independent grants. Account binding,
+    // credential and live availability checks remain in the request router.
+    pub(crate) fn refresh_personal_model_policy(&mut self) {
+        if self.llm.inherit_enabled_models {
+            self.llm.allowed_evaluation_models = self
+                .model_routes
+                .keys()
+                .filter(|id| !self.llm.excluded_evaluation_models.contains(*id))
+                .cloned()
+                .collect();
+        }
+    }
+
+    pub(crate) fn extra_evaluation_models(&self, selected: &str) -> Vec<String> {
+        self.llm
+            .allowed_evaluation_models
+            .iter()
+            .filter(|id| id.as_str() != selected)
+            .cloned()
+            .collect()
+    }
+
     /// Apply host-owned environment overrides after all durable configuration
     /// layers. These are process-local operator choices and therefore outrank
     /// project preferences without mutating any configuration file.
@@ -4168,6 +4254,41 @@ mod tests {
         let restored: AppConfig = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(restored.permissions.mode, PermissionMode::AutoReview);
         assert_eq!(restored.permissions.auto_review_model, None);
+    }
+
+    #[test]
+    fn managed_personal_model_policy_inherits_enabled_routes_not_discovery_or_explicit_lists() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let path = root.join("models.toml");
+        let load = || resolve_config_with_home(root, None, None, Some(root.into())).unwrap();
+        let ns = "44444444-5555-4aaa-8bbb-666666666666";
+        std::fs::write(&path, "[server.identity]\nmode='trusted-gateway'\nprovider_id='morphz-host'\n[llm]\nmodel='primary'\n[models.primary]\nservice='test'\nphysical_model='a'\n[models.deepseek]\nservice='test'\nphysical_model='b'\n[services.test.models.observed]\n").unwrap();
+        let mut first = load();
+        assert!(first.config.llm.allowed_evaluation_models.is_empty());
+        assert!(first.enable_personal_workspace("not-a-namespace").is_err());
+        first.enable_personal_workspace(ns).unwrap();
+        assert_eq!(
+            first.config.extra_evaluation_models("primary"),
+            ["deepseek"]
+        );
+        save_personal_model_exclusions(&path, "primary", &BTreeSet::from(["deepseek".into()]))
+            .unwrap();
+        let mut next = load();
+        next.enable_personal_workspace(ns).unwrap();
+        assert!(next.config.extra_evaluation_models("primary").is_empty());
+        next.config
+            .model_routes
+            .insert("new".into(), Default::default());
+        next.config.refresh_personal_model_policy();
+        assert_eq!(next.config.extra_evaluation_models("primary"), ["new"]);
+        for allowed in [vec![], vec!["deepseek".into()]] {
+            save_managed_evaluation_model_policy_at(&path, "primary", &allowed).unwrap();
+            let mut explicit = load();
+            explicit.enable_personal_workspace(ns).unwrap();
+            assert!(!explicit.config.llm.inherit_enabled_models);
+            assert_eq!(explicit.config.llm.allowed_evaluation_models, allowed);
+        }
     }
 
     #[test]

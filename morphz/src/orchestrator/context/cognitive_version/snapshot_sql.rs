@@ -2,11 +2,12 @@
 // the SQLite ledger connection (which attaches the source read-only).
 use super::snapshot::{Frozen, Owner};
 pub(super) async fn authenticated(
+    workspace: &Workspace,
     c: &mut Conn,
     owner: &Owner,
     generation: &str,
 ) -> ResultOf<String> {
-    let q=format!("SELECT b.bound_at||':'||COALESCE(s.mz_version_epoch,'initial')||':'||COALESCE(c.mz_version_source,'initial')||':'||$4 {} AND s.id=$1 AND b.principal_id=$2 AND c.id=$3",scope(D));
+    let q=format!("SELECT b.bound_at||':'||COALESCE(s.mz_version_epoch,'initial')||':'||COALESCE(c.mz_version_source,'initial')||':'||$4 {} AND s.id=$1 AND b.principal_id=$2 AND c.id=$3",scope(D, workspace));
     Ok(sqlx::query_scalar(&q)
         .bind(&owner.session)
         .bind(&owner.principal)
@@ -18,12 +19,13 @@ pub(super) async fn authenticated(
 }
 
 pub(super) async fn fact(
+    workspace: &Workspace,
     c: &mut Conn,
     owner: &Owner,
     id: &str,
 ) -> ResultOf<Option<serde_json::Value>> {
     if id.starts_with("fork_") || id.starts_with("snap_") {
-        if let Some(record) = private(c, owner, id).await? {
+        if let Some(record) = private(workspace, c, owner, id).await? {
             return Ok(Some(record));
         }
     }
@@ -33,7 +35,7 @@ pub(super) async fn fact(
         AND e.type='cognitive_fork' AND e.topic='runtime/cognitive_fork' AND e.lane_id IS NULL
         AND EXISTS(SELECT 1 {} AND s.id=e.session_id AND c.id=e.context_id AND b.principal_id=$4)",
         D.bytes("e.payload"),
-        scope(D)
+        scope(D, workspace)
     );
     let Some(row) = sqlx::query_scalar::<_, Option<String>>(&q)
         .bind(id)
@@ -74,18 +76,20 @@ pub(super) async fn enter(db: &Pool, owner: &Owner) -> ResultOf<LifeTx> {
 }
 
 pub(super) async fn authorize(
+    workspace: &Workspace,
     c: &mut Conn,
     owner: &Owner,
     frozen: &Frozen,
     generation: &str,
 ) -> ResultOf<()> {
-    if &frozen.owner != owner || frozen.binding != authenticated(c, owner, generation).await? {
+    if &frozen.owner != owner || frozen.binding != authenticated(workspace, c, owner, generation).await? {
         return Err("fork authorization expired".into());
     }
     Ok(())
 }
 
 pub(super) async fn snapshot(
+    workspace: &Workspace,
     c: &mut Conn,
     owner: &Owner,
     id: &str,
@@ -93,8 +97,8 @@ pub(super) async fn snapshot(
     attached: bool,
 ) -> ResultOf<Frozen> {
     let f: Frozen =
-        serde_json::from_value(fact(c, owner, id).await?.ok_or("snapshot unavailable")?)?;
-    authorize(c, owner, &f, generation).await?;
+        serde_json::from_value(fact(workspace, c, owner, id).await?.ok_or("snapshot unavailable")?)?;
+    authorize(workspace, c, owner, &f, generation).await?;
     if id != f.info.snapshot_id
         || f.body.len() > LIMIT
         || rewind::digest(&f.body)? != f.info.manifest_digest
@@ -103,7 +107,7 @@ pub(super) async fn snapshot(
     }
     if !attached
         && (f.info.expires_at <= Utc::now()
-            || fact(c, owner, &format!("released_{id}")).await?.is_some())
+            || fact(workspace, c, owner, &format!("released_{id}")).await?.is_some())
     {
         return Err("snapshot expired or released".into());
     }
@@ -114,6 +118,7 @@ pub(super) async fn snapshot(
 // The assistant call selecting this tool is already committed but was not in
 // its own request. Do not bring later events into that request's view.
 pub(super) async fn capture(
+    workspace: &Workspace,
     c: &mut Conn,
     owner: &Owner,
     id: &str,
@@ -151,7 +156,7 @@ pub(super) async fn capture(
             D.seq()
         )
     };
-    let q = bounded_capture_sql(
+    let q = bounded_capture_sql(workspace,
         generation,
         &format!("'watermark',{frontier},"),
         &filter,
@@ -196,7 +201,7 @@ pub(super) async fn capture(
         generation: Some(generation.to_owned()),
         ..Default::default()
     };
-    let (state, _) = mind(c, &point.cut, &mut b).await?;
+    let (state, _) = mind(workspace, c, &point.cut, &mut b).await?;
     if state.frames.len() + state.relations.len() + point.live.len() > 4096 {
         return Err("snapshot member limit".into());
     }
@@ -218,6 +223,7 @@ pub(super) async fn capture(
 }
 
 pub(super) async fn resolve(
+    workspace: &Workspace,
     db: &Pool,
     owner: &Owner,
     id: &str,
@@ -227,7 +233,7 @@ pub(super) async fn resolve(
     cache: &snapshot::Cache,
 ) -> ResultOf<snapshot::Basis> {
     let mut tx = begin_read(db).await?;
-    let f = snapshot(&mut tx, owner, id, generation, attached).await?;
+    let f = snapshot(workspace, &mut tx, owner, id, generation, attached).await?;
     let point: Point = serde_json::from_str(&f.body)?;
     let cut = &point.cut;
     let historical = f.info.evaluation.as_ref();
@@ -256,13 +262,13 @@ pub(super) async fn resolve(
         generation: Some(generation.to_owned()),
         ..Default::default()
     };
-    check_sources(&mut tx, &f.sources, generation).await?;
+    check_sources(workspace, &mut tx, &f.sources, generation).await?;
     let key = rewind::digest(&(&f.owner, &f.info.manifest_digest, &f.sources, generation))?;
     let state = if let Some((m, budget)) = cache.get(&key) {
         b = budget;
         m
     } else {
-        let (mut state, _) = mind(&mut tx, cut, &mut b).await?;
+        let (mut state, _) = mind(workspace, &mut tx, cut, &mut b).await?;
         if historical.is_some() {
             historical::visible_mind(&mut state, &point.live, None)?;
         }
@@ -280,7 +286,7 @@ pub(super) async fn resolve(
             if !included.contains(id.as_str()) {
                 continue;
             }
-            let e = event(&mut tx, cut, id, &mut b)
+            let e = event(workspace, &mut tx, cut, id, &mut b)
                 .await?
                 .ok_or("missing frozen observation")?;
             if e.sequence != Some((*n).try_into()?)
@@ -313,12 +319,13 @@ pub(super) async fn resolve(
 }
 
 pub(super) async fn check_sources(
+    workspace: &Workspace,
     c: &mut Conn,
     sources: &BTreeMap<String, String>,
     gen: &str,
 ) -> ResultOf<()> {
     for (id, lease) in sources {
-        if source_lease(c, id, Some(gen)).await?.as_ref() != Some(lease) {
+        if source_lease(workspace, c, id, Some(gen)).await?.as_ref() != Some(lease) {
             return Err("fork source authorization expired".into());
         }
     }
@@ -326,14 +333,15 @@ pub(super) async fn check_sources(
 }
 
 pub(super) async fn active(
+    workspace: &Workspace,
     c: &mut Conn,
     o: &Owner,
     gen: &str,
     f: &Frozen,
     branch: Option<&str>,
 ) -> ResultOf<()> {
-    authorize(c, o, f, gen).await?;
-    check_sources(c, &f.sources, gen).await?;
+    authorize(workspace, c, o, f, gen).await?;
+    check_sources(workspace, c, &f.sources, gen).await?;
     if let Some(id) = branch {
         let status:Option<String>=sqlx::query_scalar("SELECT status FROM delegations WHERE id=$1 AND parent_context_id=$2 AND parent_session_id=$3 AND initiating_principal_id=$4 AND context_scope='cognitive_sealed'")
         .bind(id).bind(&o.context).bind(&o.session).bind(&o.principal).fetch_optional(c).await?;
@@ -341,7 +349,7 @@ pub(super) async fn active(
             return Err("fork no longer active".into());
         }
     } else if f.info.expires_at <= Utc::now()
-        || fact(c, o, &format!("released_{}", f.info.snapshot_id))
+        || fact(workspace, c, o, &format!("released_{}", f.info.snapshot_id))
             .await?
             .is_some()
     {
@@ -409,6 +417,7 @@ pub(super) async fn install_branch(
 // successful return against concurrent revocation in that same transaction.
 // An error/cancel notification never carries branch material.
 pub(crate) async fn verify_fork_delivery(
+    workspace: &Workspace,
     c: &mut Conn,
     d: &crate::memory::DelegationRecord,
     event: &Event,
@@ -418,10 +427,11 @@ pub(crate) async fn verify_fork_delivery(
         .get("text")
         .and_then(|v| v.as_str())
         .ok_or(sealed::DeliveryRevoked)?;
-    verify_fork_answer(c, d, text).await
+    verify_fork_answer(workspace, c, d, text).await
 }
 
 pub(super) async fn verify_fork_answer(
+    workspace: &Workspace,
     c: &mut Conn,
     d: &crate::memory::DelegationRecord,
     text: &str,
@@ -434,7 +444,7 @@ pub(super) async fn verify_fork_answer(
             .clone()
             .ok_or(sealed::DeliveryRevoked)?,
     };
-    let start = fact(c, &o, &format!("fork_{}_start_0", d.id))
+    let start = fact(workspace, c, &o, &format!("fork_{}_start_0", d.id))
         .await?
         .ok_or(sealed::DeliveryRevoked)?;
     let s: sealed::Start = serde_json::from_value(start["start"].clone())?;
@@ -442,7 +452,7 @@ pub(super) async fn verify_fork_answer(
         return Err(sealed::DeliveryRevoked.into());
     }
     let frozen: Frozen = serde_json::from_value(
-        fact(c, &o, &s.spec.initial_context.snapshot_id)
+        fact(workspace, c, &o, &s.spec.initial_context.snapshot_id)
             .await?
             .ok_or(sealed::DeliveryRevoked)?,
     )?;
@@ -472,13 +482,13 @@ pub(super) async fn verify_fork_answer(
             .fetch_one(&mut *c)
             .await?;
     }
-    authorize(c, &o, &frozen, &gen)
+    authorize(workspace, c, &o, &frozen, &gen)
         .await
         .map_err(|_| sealed::DeliveryRevoked)?;
-    check_sources(c, &frozen.sources, &gen)
+    check_sources(workspace, c, &frozen.sources, &gen)
         .await
         .map_err(|_| sealed::DeliveryRevoked)?;
-    let done = fact(c, &o, &format!("fork_{}_result_0", d.id))
+    let done = fact(workspace, c, &o, &format!("fork_{}_result_0", d.id))
         .await?
         .ok_or(sealed::DeliveryRevoked)?;
     if done != serde_json::from_str::<serde_json::Value>(text)?

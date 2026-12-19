@@ -212,6 +212,7 @@ pub(in crate::memory::postgres) use self::tx_helpers::{
 };
 
 pub struct PostgresStore {
+    pub(crate) version_workspace: crate::orchestrator::context::cognitive_version::Workspace,
     pub(in crate::memory::postgres) pool: PgPool,
     pub(in crate::memory::postgres) observability: Arc<Observability>,
     pub(in crate::memory::postgres) edge_command_notify: Arc<Notify>,
@@ -326,6 +327,7 @@ impl PostgresStore {
             .await?;
             let store = Self {
                 pool: pool.clone(),
+                version_workspace: Default::default(),
                 observability: Arc::clone(&observability),
                 edge_command_notify: Arc::new(Notify::new()),
                 browser_edge_jobs: Arc::new(tokio::sync::broadcast::channel(128).0),

@@ -177,6 +177,7 @@ impl MorphzRuntime {
         &self,
         mut config: AppConfig,
     ) -> Result<(), RuntimeError> {
+        config.refresh_personal_model_policy();
         // Replace the actual request router before publishing the control-plane
         // snapshot. A failed catalog never becomes visible as active state.
         let reviewer_client = self
@@ -1662,7 +1663,7 @@ impl MorphzRuntime {
                 crate::config::PromptCacheStrategy::Full,
             ],
             selected_model_alias: self.model(),
-            allowed_evaluation_models: config.llm.allowed_evaluation_models.clone(),
+            allowed_evaluation_models: config.extra_evaluation_models(&self.model()),
             permission_mode: self.inner.permissions.profile().mode,
             reviewer: self.inner.permissions.profile().reviewer,
             auto_review_model: self.auto_review_model(),

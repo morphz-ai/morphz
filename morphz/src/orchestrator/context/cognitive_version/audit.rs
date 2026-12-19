@@ -99,11 +99,19 @@ impl Versions {
         }
         with_native!(self, k, db, {
             let mut tx = k::begin_read(db).await?;
-            let m = k::private(&mut tx, o, &metadata(id))
+            let m = k::private(&self.workspace, &mut tx, o, &metadata(id))
                 .await?
                 .ok_or("audit unavailable")?;
             let snapshot = m["snapshot_id"].as_str().ok_or("invalid audit")?;
-            let f = k::snapshot(&mut tx, o, snapshot, &self.generation, true).await?;
+            let f = k::snapshot(
+                &self.workspace,
+                &mut tx,
+                o,
+                snapshot,
+                &self.generation,
+                true,
+            )
+            .await?;
             if m["version"] != f.info.manifest_digest {
                 return Err("audit snapshot mismatch".into());
             }
@@ -162,7 +170,8 @@ impl Versions {
                     }
                     Rounds => {
                         let Some(row) =
-                            k::private(&mut tx, o, &round_id(id, next as u32 + 1)).await?
+                            k::private(&self.workspace, &mut tx, o, &round_id(id, next as u32 + 1))
+                                .await?
                         else {
                             more = false;
                             break;
@@ -176,7 +185,7 @@ impl Versions {
                             Sources => SnapshotCollection::Sources.page(snapshot, next),
                             _ => collection.page(id, next),
                         };
-                        let page = k::private(&mut tx, o, &key)
+                        let page = k::private(&self.workspace, &mut tx, o, &key)
                             .await?
                             .ok_or("missing audit page")?;
                         let rows = page.as_array().ok_or("invalid audit page")?;
@@ -223,8 +232,8 @@ impl Versions {
             }
             tx.commit().await?;
             let mut fresh = db.acquire().await?;
-            k::authorize(&mut fresh, o, &f, &self.generation).await?;
-            k::check_sources(&mut fresh, &f.sources, &self.generation).await?;
+            k::authorize(&self.workspace, &mut fresh, o, &f, &self.generation).await?;
+            k::check_sources(&self.workspace, &mut fresh, &f.sources, &self.generation).await?;
             let next_cursor = if more && next < total {
                 Some(format!("{next}:{}", token(next)?))
             } else {

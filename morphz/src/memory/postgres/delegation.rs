@@ -494,6 +494,7 @@ impl DelegationStore for PostgresStore {
                 && delegation.status == DelegationStatus::Completed
             {
                 crate::orchestrator::context::cognitive_version::verify_pg_fork_delivery(
+                    &self.version_workspace,
                     &mut tx,
                     &delegation,
                     event,
@@ -531,6 +532,7 @@ impl DelegationStore for PostgresStore {
             && delegation.status == DelegationStatus::Completed
         {
             crate::orchestrator::context::cognitive_version::verify_pg_fork_delivery(
+                &self.version_workspace,
                 &mut tx,
                 &delegation,
                 event,

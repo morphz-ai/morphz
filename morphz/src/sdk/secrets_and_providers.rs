@@ -1177,7 +1177,24 @@ impl MorphzSdk {
 
         let mut updated = previous.clone();
         updated.llm.model = primary_model.clone();
-        updated.llm.allowed_evaluation_models = allowed.clone();
+        let exclusions = if updated.llm.inherit_enabled_models {
+            let excluded = &mut updated.llm.excluded_evaluation_models;
+            for id in updated
+                .model_routes
+                .keys()
+                .filter(|id| *id != &primary_model)
+            {
+                if allowed.contains(id) {
+                    excluded.remove(id);
+                } else {
+                    excluded.insert(id.clone());
+                }
+            }
+            Some(excluded.clone())
+        } else {
+            updated.llm.allowed_evaluation_models = allowed.clone();
+            None
+        };
         self.runtime
             .replace_provider_catalog(updated)
             .await
@@ -1194,9 +1211,19 @@ impl MorphzSdk {
             ));
         }
 
-        if let Err(error) =
-            save_managed_evaluation_model_policy_at(managed_config_path, &primary_model, &allowed)
-        {
+        let saved = match exclusions {
+            Some(ids) => crate::config::save_personal_model_exclusions(
+                managed_config_path,
+                &primary_model,
+                &ids,
+            ),
+            None => save_managed_evaluation_model_policy_at(
+                managed_config_path,
+                &primary_model,
+                &allowed,
+            ),
+        };
+        if let Err(error) = saved {
             let rollback_catalog = self.runtime.replace_provider_catalog(previous).await;
             let rollback_model = self.runtime.set_model(&previous_selected).await;
             let rollback_error = rollback_catalog

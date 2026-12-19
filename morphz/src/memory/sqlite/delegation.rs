@@ -402,6 +402,7 @@ impl DelegationStore for SqliteStore {
             && delegation.status == DelegationStatus::Completed
         {
             crate::orchestrator::context::cognitive_version::verify_sqlite_fork_delivery(
+                &self.version_workspace,
                 &mut tx,
                 &delegation,
                 event,

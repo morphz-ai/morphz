@@ -8,6 +8,47 @@ use std::collections::BTreeMap;
 const QUESTION: &str = "读下面的片段，你怎么看？\n「站台的钟倒退了一格。」  ";
 const ANSWER: &str = "  原样返回：钟声。\n留下空行\n\n";
 type Packets = Arc<std::sync::Mutex<Vec<Value>>>;
+const NS: &str = "44444444-5555-4aaa-8bbb-666666666666";
+const OWNER: &str = "morphz:owner:a35b7985cbd5472d";
+const SERVICE: &str = "morphz:service:a35b7985cbd5472d";
+const OLD_USER: &str = "mw-763ca47c6d382dab059ace32b7f796293798186133014fd4e4fd0a0812202e1b";
+const OLD_SERVICE: &str = "mw-6259578c731a266b5363251466cc0cdc75dfcb917b52045abffbc9cfd86f13f0";
+
+async fn gateway(rt: &MorphzRuntime, who: &str) -> Result<(), RuntimeError> {
+    rt.bind_session_principal(
+        "fork-parent",
+        crate::identity::PrincipalAssertion {
+            principal_id: who.into(),
+            provider_id: "morphz-host".into(),
+            assurance: "trusted-gateway".into(),
+            display_name: None,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+async fn owner_tool(
+    rt: &MorphzRuntime,
+    call: &str,
+    name: &str,
+    args: Value,
+) -> Result<Value, RuntimeError> {
+    let tool = rt.inner.registry.get(name).unwrap();
+    let raw = CURRENT_CONTEXT_ID
+        .scope(
+            rt.identity().context_id.clone(),
+            CURRENT_SESSION_ID.scope(
+                "fork-parent".into(),
+                CURRENT_PRINCIPAL_ID.scope(
+                    Some(OWNER.into()),
+                    CURRENT_FORK_CALL.scope(call.to_owned(), tool.execute(&args.to_string())),
+                ),
+            ),
+        )
+        .await?;
+    Ok(serde_json::from_str(&raw)?)
+}
 
 #[tokio::test]
 async fn sqlite_historical_fork() -> Result<(), RuntimeError> {
@@ -33,11 +74,249 @@ fn is_child(packet: &Value) -> bool {
         .contains("Complete the task autonomously.")
 }
 
+async fn wechat(
+    rt: &MorphzRuntime,
+    a: &SessionHandle,
+    packets: &Packets,
+    root: &std::path::Path,
+) -> Result<(), RuntimeError> {
+    let sdk = crate::sdk::MorphzSdk::new(rt.clone());
+    let policy = root.join("models.toml");
+    assert!(rt.inner.client.model_is_agent_allowed("deepseek"));
+    assert!(!rt.inner.client.model_is_agent_allowed("unauthorized"));
+    sdk.put_evaluation_model_policy(&policy, "astra", vec!["ambiguous".into()])
+        .await?;
+    assert!(!rt.inner.client.model_is_agent_allowed("deepseek"));
+    let saved = crate::config::parse_managed_catalog(&std::fs::read_to_string(&policy)?)?;
+    assert!(saved.llm.excluded_evaluation_models.contains("deepseek"));
+    sdk.put_evaluation_model_policy(
+        &policy,
+        "astra",
+        vec!["deepseek".into(), "ambiguous".into()],
+    )
+    .await?;
+    assert!(rt.inner.client.model_is_agent_allowed("deepseek"));
+    for id in [OLD_USER, OLD_SERVICE, SERVICE, OWNER] {
+        gateway(rt, id).await?;
+    }
+    // A retired tool observation still supplies provenance to Mind replay.
+    // Neither the old host identity nor a large tool body should be copied
+    // into the new input, or prevent its authorized owner from forking it.
+    for (id, kind, topic) in [
+        (
+            "old_call",
+            crate::event::TYPE_AGENT_CALL,
+            "chat/assistant_call",
+        ),
+        (
+            "old_result",
+            crate::event::TYPE_TOOL_OUTPUT,
+            "chat/tool_output",
+        ),
+    ] {
+        let mut payload = json!({"session_id":"fork-parent","context_id":rt.identity().context_id,
+            "principal_id":OLD_USER,"tool_name":"read","text":"RETIRED_PRIVATE".repeat(12000)});
+        if id == "old_call" {
+            payload["tool_calls"] = json!([{"id":"prior","name":"read","arguments":"{}"}]);
+        }
+        rt.inner
+            .store
+            .append(crate::event::Event::new(
+                id.into(),
+                "Agent-Morphz".into(),
+                kind.into(),
+                topic.into(),
+                payload.as_object().unwrap().clone(),
+            ))
+            .await?;
+    }
+    rt.apply_context_transaction(&rt.identity().context_id, "fork-parent",
+        "(context-tx (base-version 0) (reason initial) (derive thesis (from old_call old_result) (fact EARLY_FRAME)) (retire old_call old_result))").await?;
+    let msg = crate::session_io::Request::parse(json!({
+        "io_version":"1","client_message_id":"wechat",
+        "message":{"format":{"id":"morphz.application.input","version":"17"},
+            "content":{"encoding":"json","value":{"text":QUESTION,"input_id":"in-a","workspace_id":"desk",
+                "author_actant_id":"human","channel_origin":{"channel":"wechat","account_id":"PRIVATE_ACCOUNT"}}}}
+    }).to_string().as_bytes(), &Default::default())?;
+    let input = a.send_io_as_principal(msg, OWNER).await?;
+    rt.wait_for_turn_reply("fork-parent", &input.id, std::time::Duration::from_secs(15))
+        .await?;
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while rt.cognitive_version_counts().unwrap().0 == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    a.cognitive_version_as_principal(OWNER, "wechat", &input.id)
+        .await?;
+    let current = a.capture_context_as_principal(OWNER).await?;
+    for id in [SERVICE, OLD_USER, OLD_SERVICE, "principal-default"] {
+        assert!(
+            a.evaluations_as_principal(id, None, 1).await.is_err(),
+            "{id}"
+        );
+        assert!(a.capture_context_as_principal(id).await.is_err(), "{id}");
+    }
+    let history = owner_tool(rt, "list", "context_snapshot", json!({"op":"evaluations"})).await?;
+    let call = &history["items"][0]["call_event_id"];
+    assert_eq!(history["items"][0]["input_event_id"], input.id);
+    let snap = owner_tool(
+        rt,
+        "freeze",
+        "context_snapshot",
+        json!({"op":"before_evaluation","call_event_id":call}),
+    )
+    .await?;
+    let mut plan = args(
+        snap["snapshot_id"].as_str().unwrap(),
+        true,
+        true,
+        "@original",
+    );
+    plan.as_object_mut().unwrap().remove("success_when");
+    plan["model"] = json!("unauthorized");
+    let before = packets.lock().unwrap().len();
+    assert!(owner_tool(rt, "denied", "delegate", plan.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("not authorized"));
+    assert_eq!(packets.lock().unwrap().len(), before);
+    plan["model"] = json!("deepseek");
+    let receipt = owner_tool(rt, "ds", "delegate", plan).await?;
+    let d = receipt["delegation_id"].as_str().unwrap();
+    wait(rt, d, DelegationStatus::Completed).await?;
+    let answer = a
+        .historical_fork_result_as_principal(OWNER, d, None, 16)
+        .await?;
+    assert_eq!(answer.items[0]["model"], "deepseek-test-physical");
+    assert_eq!(answer.items[0]["result"], ANSWER.repeat(48));
+    {
+        let sent = packets.lock().unwrap();
+        assert_eq!(sent.len(), before + 2);
+        assert!(sent[before].to_string().contains("EARLY_FRAME"));
+        assert!(sent[before + 1].to_string().contains("CHILD_ONLY"));
+        for packet in &sent[before..] {
+            assert_eq!(packet["model"], "deepseek-test-physical");
+            assert_eq!(
+                content(
+                    packet["messages"]
+                        .as_array()
+                        .or_else(|| packet["input"].as_array())
+                        .unwrap()
+                        .last()
+                        .unwrap()
+                ),
+                QUESTION
+            );
+            assert!(!packet.to_string().contains("PRIVATE_ACCOUNT"));
+            assert!(!packet.to_string().contains("RETIRED_PRIVATE"));
+        }
+    }
+    // No task locals or direct registry calls here. A new WeChat input must
+    // be able to drive Work tools and receive its own attached result.
+    let before = packets.lock().unwrap().len();
+    let request = crate::session_io::Request::parse(json!({
+        "io_version":"1","client_message_id":"wechat-direct",
+        "message":{"format":{"id":"morphz.application.input","version":"17"},
+            "content":{"encoding":"json","value":{"text":"WX_FORK_REQUEST：用 DeepSeek 做一次认知分叉",
+                "input_id":"in-b","workspace_id":"desk","author_actant_id":"human",
+                "channel_origin":{"channel":"wechat","account_id":"PRIVATE_ACCOUNT"}}}}
+    }).to_string().as_bytes(), &Default::default())?;
+    let turn = a.send_io_as_principal(request, OWNER).await?;
+    let reply = rt
+        .wait_for_turn_reply("fork-parent", &turn.id, std::time::Duration::from_secs(20))
+        .await?;
+    assert_eq!(reply.payload["text"], "WX_PARENT_DONE");
+    {
+        let sent = packets.lock().unwrap();
+        let mut children = sent[before..].iter().filter(|p| is_child(p));
+        let only = children.next().unwrap();
+        assert_eq!(only["model"], "deepseek-test-physical");
+        assert!(only.to_string().contains("EARLY_FRAME"));
+        assert!(!only.to_string().contains("PRIVATE_ACCOUNT"));
+        assert!(children.next().is_none());
+    }
+    gateway(rt, "morphz:owner:ffffffffffffffff").await?;
+    assert!(a.evaluations_as_principal(OWNER, None, 1).await.is_err());
+    assert!(a
+        .historical_fork_result_as_principal(OWNER, d, None, 16)
+        .await
+        .is_err());
+    assert!(a
+        .list_snapshot_as_principal(
+            OWNER,
+            &current.snapshot_id,
+            SnapshotCollection::Mind,
+            None,
+            1
+        )
+        .await
+        .is_err());
+    Ok(())
+}
+
 fn content(message: &Value) -> &str {
     message["content"]
         .as_str()
         .or_else(|| message["content"][0]["text"].as_str())
         .unwrap()
+}
+
+fn wechat_turn(request: &Value) -> (Value, &'static str) {
+    let raw = request.to_string();
+    let tools = request["tools"].as_array().unwrap();
+    let find = |name: &str| {
+        tools
+            .iter()
+            .map(|t| t.get("function").unwrap_or(t))
+            .find(|t| t["name"] == name)
+    };
+    let call = |name: &str, args: Value| {
+        (
+            json!({"role":"assistant","tool_calls":[
+                {"index":0,"id":format!("wx_{name}"),"type":"function","function":{"name":name,"arguments":args.to_string()}}
+            ]}),
+            "tool_calls",
+        )
+    };
+    if raw.contains("WX_CHILD_FINISHED") {
+        return (
+            json!({"role":"assistant","content":"WX_PARENT_DONE"}),
+            "stop",
+        );
+    }
+    if find("delegate").is_none() && find("morph").is_some() {
+        return call(
+            "morph",
+            json!({"to":"work","reason":"Use isolated delegation"}),
+        );
+    }
+    let delegate = find("delegate").unwrap();
+    let models = delegate["parameters"]["properties"]["model"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(models.iter().any(|m| m == "deepseek"));
+    assert!(!models.iter().any(|m| m == "unauthorized"));
+    assert!(find("context_snapshot").is_some());
+    let snapshot = raw
+        .split("snap_")
+        .skip(1)
+        .map(|s| {
+            s.chars()
+                .take_while(char::is_ascii_hexdigit)
+                .collect::<String>()
+        })
+        .find(|id| id.len() == 64);
+    match snapshot {
+        None => call("context_snapshot", json!({"op":"capture"})),
+        Some(id) => {
+            let mut branch = args(&format!("snap_{id}"), false, true, "WX_CHILD_TASK");
+            branch["mode"] = json!("attached");
+            branch["model"] = json!("deepseek");
+            call("delegate", branch)
+        }
+    }
 }
 
 async fn endpoint(
@@ -52,7 +331,14 @@ async fn endpoint(
         .iter()
         .filter(|p| p["model"] == request["model"] && is_child(p))
         .count();
-    let (delta, stop) = if child && request["model"] == "deepseek-test-physical" && round != 1 {
+    let (delta, stop) = if child && request.to_string().contains("WX_CHILD_TASK") {
+        (
+            json!({"role":"assistant","content":"WX_CHILD_FINISHED"}),
+            "stop",
+        )
+    } else if !child && request.to_string().contains("WX_FORK_REQUEST") {
+        wechat_turn(&request)
+    } else if child && request["model"] == "deepseek-test-physical" && round != 1 {
         (
             json!({"role":"assistant","tool_calls":[
                 {"index":0,"id":"query","type":"function","function":{"name":"recall","arguments":"{\"query\":\"LATER\"}"}},
@@ -93,6 +379,34 @@ async fn endpoint(
 pub(in crate::runtime::tests) async fn exercise(
     pg: bool,
     responses: bool,
+) -> Result<(), RuntimeError> {
+    run_case(pg, responses, false).await
+}
+
+#[tokio::test]
+async fn sqlite_wechat_personal_fork() -> Result<(), RuntimeError> {
+    Box::pin(run_case(false, false, true)).await
+}
+
+#[tokio::test]
+async fn sqlite_wechat_personal_fork_responses() -> Result<(), RuntimeError> {
+    Box::pin(run_case(false, true, true)).await
+}
+
+#[tokio::test]
+#[ignore = "requires private PostgreSQL schema"]
+async fn postgres_wechat_personal_fork() {
+    isolated_storage_builder_case(
+        "runtime::tests::cognitive_fork::history::postgres_wechat_personal_fork",
+        "wechat-personal-fork",
+    )
+    .await;
+}
+
+pub(in crate::runtime::tests) async fn run_case(
+    pg: bool,
+    responses: bool,
+    personal: bool,
 ) -> Result<(), RuntimeError> {
     let packets: Packets = Default::default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -165,6 +479,33 @@ pub(in crate::runtime::tests) async fn exercise(
             ..Default::default()
         },
     );
+    if personal {
+        c.server.identity.mode = crate::config::ServerIdentityMode::TrustedGateway;
+        c.server.identity.provider_id = "morphz-host".into();
+        c.llm.allowed_evaluation_models.clear();
+        c.llm
+            .excluded_evaluation_models
+            .insert("unauthorized".into());
+        let mut resolved = crate::config::ResolvedConfig {
+            config: c,
+            layers: vec![],
+            sources: Default::default(),
+            source_history: Default::default(),
+            warnings: vec![],
+        };
+        resolved.enable_personal_workspace(NS)?;
+        c = resolved.config;
+        c.session_io.formats.push(crate::session_io::Descriptor {
+            id: "morphz.application.input".into(),
+            version: "17".into(),
+            publisher: "Morphz application".into(),
+            encodings: vec!["json".into()],
+            contract: None,
+            schema: Some(json!({"type":"object"})),
+            required_visible_paths: vec![],
+            resource_paths: vec!["/attachments".into()],
+        });
+    }
     let client = crate::provider::routing::RoutedClient::new(&c, "astra".into())?;
     let rt = MorphzRuntime::builder(c, Arc::new(client))
         .secret_store(Arc::new(SecretStore::new(
@@ -189,6 +530,11 @@ pub(in crate::runtime::tests) async fn exercise(
         })
         .await?;
     let timeout = std::time::Duration::from_secs(15);
+    if personal {
+        let result = Box::pin(wechat(&rt, &a, &packets, tmp.path())).await;
+        server.abort();
+        return result;
+    }
     let early = a
         .send("EARLY_MATERIAL", "User", Some("early".into()))
         .await?;

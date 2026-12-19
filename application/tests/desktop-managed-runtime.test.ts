@@ -165,7 +165,9 @@ test("ManagedRuntimeManager generates v2 dual-token trusted_gateway config and s
     });
     try {
       const freshPrepared = await freshManager.prepare(workspaceDir);
-      await freshManager.startPrepared(freshPrepared);
+      await freshManager.startPrepared(freshPrepared, freshPrepared.namespace);
+      assert.equal(spawnedEnv?.MORPHZ_PERSONAL_WORKSPACE_NAMESPACE, freshPrepared.namespace);
+      assert.equal(safeEnv({ MORPHZ_PERSONAL_WORKSPACE_NAMESPACE: "spoof" }, {}).MORPHZ_PERSONAL_WORKSPACE_NAMESPACE, undefined);
       assert.equal(spawnedEnv?.MORPHZ_DASHBOARD_TOKEN, freshPrepared.operatorToken);
       assert.equal(spawnedEnv?.MORPHZ_API_TOKEN, freshPrepared.token);
       assert.equal(spawnedEnv?.MORPHZ_SERVER_IDENTITY_MODE, "trusted-gateway");

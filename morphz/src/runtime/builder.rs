@@ -261,17 +261,22 @@ impl MorphzRuntimeBuilder {
             ),
             None => match self.config.storage.backend {
                 StorageBackend::Sqlite => {
-                    let sqlite_store = SqliteStore::new_for_runtime(
+                    let mut sqlite_store = SqliteStore::new_for_runtime(
                         &database_path,
                         &self.config.storage.sqlite,
                         true,
                     )
                     .await?;
                     if record {
+                        sqlite_store.version_workspace =
+                            crate::orchestrator::context::cognitive_version::Workspace::new(
+                                &self.config,
+                            );
                         versions = Some(
                             Versions::sqlite(
                                 sqlite_store.pool(),
                                 std::path::Path::new(&database_path),
+                                sqlite_store.version_workspace.clone(),
                             )
                             .await?,
                         );
@@ -295,7 +300,7 @@ impl MorphzRuntimeBuilder {
                             "PostgreSQL Storage was selected, but environment variable '{url_env}' does not exist or is not valid Unicode"
                         )
                     })?;
-                    let store = PostgresStore::new_for_runtime(
+                    let mut store = PostgresStore::new_for_runtime(
                         &database_url,
                         self.config.storage.postgres.max_connections,
                         Arc::clone(&observability),
@@ -303,7 +308,14 @@ impl MorphzRuntimeBuilder {
                     )
                     .await?;
                     if record {
-                        versions = Some(Versions::postgres(store.pool()).await?);
+                        store.version_workspace =
+                            crate::orchestrator::context::cognitive_version::Workspace::new(
+                                &self.config,
+                            );
+                        versions = Some(
+                            Versions::postgres(store.pool(), store.version_workspace.clone())
+                                .await?,
+                        );
                     }
                     (
                         Arc::new(store),
@@ -731,7 +743,6 @@ impl MorphzRuntimeBuilder {
         );
         if self.config.execution_targets.local_enabled
             && registry.get(crate::host_tools::BROWSER_USE).is_some()
-            && cfg!(target_os = "macos")
         {
             local_target.metadata["browser_pairing"] = json!(true);
         }

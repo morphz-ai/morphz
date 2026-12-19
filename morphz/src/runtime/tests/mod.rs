@@ -49,7 +49,15 @@ pub(super) async fn isolated_storage_builder_case(test_name: &str, scenario: &st
     const CHILD_ENV: &str = "MORPHZ_STORAGE_BUILDER_TEST_CHILD";
     if std::env::var(CHILD_ENV).as_deref() == Ok(test_name) {
         if scenario == "historical-fork" {
-            Box::pin(cognitive_fork::history::exercise(true, true)).await.unwrap();
+            Box::pin(cognitive_fork::history::exercise(true, true))
+                .await
+                .unwrap();
+            return;
+        }
+        if scenario == "wechat-personal-fork" {
+            Box::pin(cognitive_fork::history::run_case(true, false, true))
+                .await
+                .unwrap();
             return;
         }
         if scenario == "detached-restart" {

@@ -60,7 +60,11 @@ async fn pg_side(pool: &sqlx::PgPool) -> ResultOf<sqlx::PgPool> {
 }
 
 impl Versions {
-    pub(crate) async fn sqlite(db: &SqlitePool, path: &Path) -> ResultOf<Self> {
+    pub(crate) async fn sqlite(
+        db: &SqlitePool,
+        path: &Path,
+        workspace: Workspace,
+    ) -> ResultOf<Self> {
         let path = std::fs::canonicalize(path)?;
         let file = companion(&path);
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
@@ -128,11 +132,16 @@ impl Versions {
             baseline: Default::default(),
             expiry: Expiry::start(&reader),
             reader,
-            writer: sqlite::spawn(worker, sqlite::capture_sql(&id)),
+            writer: sqlite::spawn(
+                worker,
+                sqlite::capture_sql(&workspace, &id),
+                workspace.clone(),
+            ),
+            workspace,
         })
     }
 
-    pub(crate) async fn postgres(db: &PgPool) -> ResultOf<Self> {
+    pub(crate) async fn postgres(db: &PgPool, workspace: Workspace) -> ResultOf<Self> {
         let mut tx = db.begin().await?;
         sqlx::query("SET LOCAL lock_timeout='5s'")
             .execute(&mut *tx)
@@ -181,7 +190,8 @@ impl Versions {
             baseline: Default::default(),
             expiry: Expiry::start(&reader),
             reader,
-            writer: pg::spawn(worker, pg::capture_sql(&id)),
+            writer: pg::spawn(worker, pg::capture_sql(&workspace, &id), workspace.clone()),
+            workspace,
         })
     }
 }

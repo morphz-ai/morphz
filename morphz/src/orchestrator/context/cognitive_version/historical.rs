@@ -8,7 +8,7 @@ use serde_json::Value;
 
 pub(crate) const ORIGINAL: &str = "@original";
 pub(crate) const SCOPE_ERROR: &str =
-    "HISTORY_SCOPE_UNAVAILABLE: requires active single-principal shared root or rewind session";
+    "HISTORY_SCOPE_UNAVAILABLE: requires one verified owner of an active shared root or rewind session";
 
 /// Parent-only receipt. Not a reusable provider transcript.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -41,6 +41,42 @@ pub(super) fn input_text(event: &Event) -> ResultOf<String> {
         use crate::session_io::{Content, Data};
         match message.content {
             Content::Utf8 { value } => value,
+            Content::Json {
+                value: Data::Object(mut fields),
+            } if message.format.id == "morphz.application.input"
+                && matches!(message.format.version.as_str(), "1" | "17") =>
+            {
+                // The registered application envelope is metadata, not an
+                // instruction, a routing capability or proof of identity.
+                let valid_id =
+                    |v: Option<Data>| matches!(v,Some(Data::String(id)) if !id.trim().is_empty());
+                for key in ["input_id", "workspace_id", "author_actant_id"] {
+                    if !valid_id(fields.remove(key)) {
+                        return Err(
+                            "HISTORY_INPUT_UNAVAILABLE: incomplete application envelope".into()
+                        );
+                    }
+                }
+                if message.format.version == "17" {
+                    let Some(Data::Object(mut origin)) = fields.remove("channel_origin") else {
+                        return Err("HISTORY_INPUT_UNAVAILABLE: missing channel origin".into());
+                    };
+                    if !valid_id(origin.remove("channel"))
+                        || !valid_id(origin.remove("account_id"))
+                        || !matches!(origin.remove("peer_name"), None | Some(Data::String(_)))
+                        || !origin.is_empty()
+                    {
+                        return Err("HISTORY_INPUT_UNAVAILABLE: invalid channel origin".into());
+                    }
+                }
+                let Some(Data::String(text)) = fields.remove("text") else {
+                    return Err("HISTORY_INPUT_UNAVAILABLE: no application text".into());
+                };
+                if !fields.is_empty() {
+                    return Err("HISTORY_INPUT_UNAVAILABLE: structured application material".into());
+                }
+                text
+            }
             Content::Json {
                 value: Data::Object(mut fields),
             } if message.format.id == "morphz.chat" => {
@@ -233,7 +269,9 @@ impl Versions {
                 return Ok(());
             }
             if success {
-                if let Err(e) = k::verify_fork_answer(&mut tx, delegation, text).await {
+                if let Err(e) =
+                    k::verify_fork_answer(&self.workspace, &mut tx, delegation, text).await
+                {
                     if !e.is::<sealed::DeliveryRevoked>() {
                         return Err(e);
                     }
@@ -242,7 +280,9 @@ impl Versions {
                         .execute(&mut *tx)
                         .await?;
                 }
-            } else if let Some(meta) = k::private(&mut tx, o, &audit::metadata(id)).await? {
+            } else if let Some(meta) =
+                k::private(&self.workspace, &mut tx, o, &audit::metadata(id)).await?
+            {
                 let failure = serde_json::from_str::<Value>(text)?;
                 let until = meta["expires_at"].as_i64().ok_or("missing audit expiry")?;
                 // quota() rejects before any write. Even a full private store
@@ -302,10 +342,11 @@ impl Versions {
         }
         with_native!(self, k, db, {
             let mut tx = k::begin_read(db).await?;
-            let meta = k::private(&mut tx, o, &audit::metadata(id))
+            let meta = k::private(&self.workspace, &mut tx, o, &audit::metadata(id))
                 .await?
                 .ok_or("private result unavailable")?;
             let f = k::snapshot(
+                &self.workspace,
                 &mut tx,
                 o,
                 meta["snapshot_id"].as_str().ok_or("missing result owner")?,
@@ -325,13 +366,13 @@ impl Versions {
             if status == "failed" {
                 item["reason"] = json!("private_execution_failed");
                 if let Some(failure) =
-                    k::private(&mut tx, o, &format!("fork_{id}_result_1")).await?
+                    k::private(&self.workspace, &mut tx, o, &format!("fork_{id}_result_1")).await?
                 {
                     item["reason"] = failure["reason"].clone();
                 }
             }
             if status == "completed" {
-                let done = k::private(&mut tx, o, &format!("fork_{id}_result_0"))
+                let done = k::private(&self.workspace, &mut tx, o, &format!("fork_{id}_result_0"))
                     .await?
                     .ok_or("private answer expired")?;
                 if done["delegation_id"] != id
@@ -368,8 +409,8 @@ impl Versions {
             }
             tx.commit().await?;
             let mut fresh = db.acquire().await?;
-            k::authorize(&mut fresh, o, &f, &self.generation).await?;
-            k::check_sources(&mut fresh, &f.sources, &self.generation).await?;
+            k::authorize(&self.workspace, &mut fresh, o, &f, &self.generation).await?;
+            k::check_sources(&self.workspace, &mut fresh, &f.sources, &self.generation).await?;
             Ok(SnapshotPage {
                 items: vec![item],
                 next_cursor,
@@ -390,10 +431,12 @@ impl Versions {
         }
         with_native!(self, k, db, {
             let mut tx = k::begin_read(db).await?;
-            let (page, lease) = k::evaluations(&mut tx, o, &self.generation, cursor, limit).await?;
+            let (page, lease) =
+                k::evaluations(&self.workspace, &mut tx, o, &self.generation, cursor, limit)
+                    .await?;
             tx.commit().await?;
             let mut fresh = db.acquire().await?;
-            if k::authenticated(&mut fresh, o, &self.generation).await? != lease {
+            if k::authenticated(&self.workspace, &mut fresh, o, &self.generation).await? != lease {
                 return Err(SCOPE_ERROR.into());
             }
             Ok(page)

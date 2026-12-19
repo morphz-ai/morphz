@@ -67,12 +67,13 @@ pub(super) async fn write_private(
 }
 
 pub(super) async fn private(
+    workspace: &Workspace,
     c: &mut Conn,
     o: &Owner,
     id: &str,
 ) -> ResultOf<Option<serde_json::Value>> {
     let (key, kind, n) = record_key(id)?;
-    let sql=format!("SELECT f.body,f.checksum FROM mz_fork_records f WHERE f.owner=$1 AND f.kind=$2 AND f.ordinal=$3 AND f.context_id=$4 AND f.session_id=$5 AND f.principal_id=$6 AND f.expires_at>$7 AND EXISTS(SELECT 1 {} AND s.id=f.session_id AND c.id=f.context_id AND b.principal_id=f.principal_id)",scope(D));
+    let sql=format!("SELECT f.body,f.checksum FROM mz_fork_records f WHERE f.owner=$1 AND f.kind=$2 AND f.ordinal=$3 AND f.context_id=$4 AND f.session_id=$5 AND f.principal_id=$6 AND f.expires_at>$7 AND EXISTS(SELECT 1 {} AND s.id=f.session_id AND c.id=f.context_id AND b.principal_id=f.principal_id)",scope(D, workspace));
     let Some((body, sum)) = sqlx::query_as::<_, (String, String)>(&sql)
         .bind(key)
         .bind(kind)

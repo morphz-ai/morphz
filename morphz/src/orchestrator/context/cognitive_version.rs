@@ -2,6 +2,7 @@
 //! Disabled or unsupported stores do not open a ledger or start a recorder.
 use super::*;
 use crate::memory::MessageClaim;
+pub(crate) use schema::Workspace;
 use schema::{scope, Dialect};
 use sqlx::Row;
 mod audit;
@@ -43,6 +44,9 @@ const MAX_LIVE: usize = 512;
 const MAX_EVENT_BYTES: usize = 128 * 1024;
 const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BASE_BYTES: usize = 4 * 1024 * 1024;
+// One explicitly requested, indexed base (including archived checkpoints).
+// No base body is read on message admission or by the ledger worker.
+const MAX_SNAPSHOT_READ_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ANCHOR_BYTES: usize = 4096;
 const MIND_TOPIC: &str = "chat/context_tx_committed";
 
@@ -195,6 +199,7 @@ struct Producer {
     progress: tokio::sync::watch::Receiver<Ledger>,
 }
 pub(crate) struct Versions {
+    workspace: Workspace,
     pub(crate) cancels: tokio::sync::broadcast::Sender<String>,
     generation: String,
     expiry: storage::Expiry,
@@ -213,10 +218,12 @@ impl Versions {
     ) -> ResultOf<()> {
         match &self.reader {
             Reader::Sqlite { original, .. } => {
-                sqlite::check_rewind_plan(original, ctx, session, principal, hash).await
+                sqlite::check_rewind_plan(&self.workspace, original, ctx, session, principal, hash)
+                    .await
             }
             Reader::Pg { original, .. } => {
-                pg::check_rewind_plan(original, ctx, session, principal, hash).await
+                pg::check_rewind_plan(&self.workspace, original, ctx, session, principal, hash)
+                    .await
             }
         }
     }
@@ -289,10 +296,28 @@ impl Versions {
         let now = Utc::now();
         match &self.reader {
             Reader::Sqlite { ledger, .. } => {
-                sqlite::list_from(ledger, session, principal, before, limit, now).await
+                sqlite::list_from(
+                    &self.workspace,
+                    ledger,
+                    session,
+                    principal,
+                    before,
+                    limit,
+                    now,
+                )
+                .await
             }
             Reader::Pg { ledger, .. } => {
-                pg::list_from(ledger, session, principal, before, limit, now).await
+                pg::list_from(
+                    &self.workspace,
+                    ledger,
+                    session,
+                    principal,
+                    before,
+                    limit,
+                    now,
+                )
+                .await
             }
         }
     }
@@ -312,16 +337,20 @@ impl Versions {
         };
         let now = Utc::now();
         match &self.reader {
-            Reader::Sqlite { ledger, .. } => sqlite::inspect_from(ledger, &r, now).await,
-            Reader::Pg { ledger, .. } => pg::inspect_from(ledger, &r, now).await,
+            Reader::Sqlite { ledger, .. } => {
+                sqlite::inspect_from(&self.workspace, ledger, &r, now).await
+            }
+            Reader::Pg { ledger, .. } => pg::inspect_from(&self.workspace, ledger, &r, now).await,
         }
     }
     async fn read_point(&self, r: &Request<'_>, materialize: bool) -> ResultOf<Verified> {
         match &self.reader {
             Reader::Sqlite { ledger, .. } => {
-                sqlite::open_from(ledger, r, Utc::now(), materialize).await
+                sqlite::open_from(&self.workspace, ledger, r, Utc::now(), materialize).await
             }
-            Reader::Pg { ledger, .. } => pg::open_from(ledger, r, Utc::now(), materialize).await,
+            Reader::Pg { ledger, .. } => {
+                pg::open_from(&self.workspace, ledger, r, Utc::now(), materialize).await
+            }
         }
     }
     pub(crate) fn counts(&self) -> (u64, u64, u64) {

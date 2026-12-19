@@ -244,12 +244,29 @@ impl Versions {
             // Resolve the cut and build its directory in one read snapshot.
             // Never reserve the SQLite writer while replaying historical Mind.
             let mut reader = k::begin_read(if historical.is_some() { ledger } else { db }).await?;
-            let prepared = if call.is_some() && k::fact(&mut reader, o, &id).await?.is_some() {
+            let prepared = if call.is_some()
+                && k::fact(&self.workspace, &mut reader, o, &id)
+                    .await?
+                    .is_some()
+            {
                 None
             } else if let Some(event) = historical {
-                Some(k::capture_historical(&mut reader, o, &id, &self.generation, event).await?)
+                Some(
+                    k::capture_historical(
+                        &self.workspace,
+                        &mut reader,
+                        o,
+                        &id,
+                        &self.generation,
+                        event,
+                    )
+                    .await?,
+                )
             } else {
-                Some(k::capture(&mut reader, o, &id, &self.generation, view).await?)
+                Some(
+                    k::capture(&self.workspace, &mut reader, o, &id, &self.generation, view)
+                        .await?,
+                )
             };
             reader.commit().await?;
             let mut tx = k::enter(db, o).await?;
@@ -257,16 +274,17 @@ impl Versions {
             let started = std::time::Instant::now();
             // Race with another capture of this call, a release or revocation.
             // The first committed identity wins; never refresh an old handle.
-            if k::fact(&mut tx, o, &id).await?.is_some() {
-                let f = k::snapshot(&mut tx, o, &id, &self.generation, false).await?;
+            if k::fact(&self.workspace, &mut tx, o, &id).await?.is_some() {
+                let f =
+                    k::snapshot(&self.workspace, &mut tx, o, &id, &self.generation, false).await?;
                 if historical != f.info.evaluation.as_ref().map(|e| e.call_event_id.as_str()) {
                     return Err("snapshot command conflict".into());
                 }
-                k::check_sources(&mut tx, &f.sources, &self.generation).await?;
+                k::check_sources(&self.workspace, &mut tx, &f.sources, &self.generation).await?;
                 return Ok(f.info);
             }
             let (f, dir) = prepared.ok_or("snapshot no longer available")?;
-            k::active(&mut tx, o, &self.generation, &f, None).await?;
+            k::active(&self.workspace, &mut tx, o, &self.generation, &f, None).await?;
             for collection in [
                 SnapshotCollection::Mind,
                 SnapshotCollection::Inbox,
@@ -305,10 +323,13 @@ impl Versions {
         with_native!(self, k, db, {
             let mut tx = k::enter(db, o).await?;
             let release = format!("released_{id}");
-            if k::fact(&mut tx, o, &release).await?.is_some() {
+            if k::fact(&self.workspace, &mut tx, o, &release)
+                .await?
+                .is_some()
+            {
                 return Ok(false);
             }
-            let f = k::snapshot(&mut tx, o, id, &self.generation, true).await?;
+            let f = k::snapshot(&self.workspace, &mut tx, o, id, &self.generation, true).await?;
             k::release_private(&mut tx, o, &f).await?;
             k::append_fact(&mut tx, &o.record(release, true)?).await?;
             tx.commit().await?;
@@ -327,6 +348,7 @@ impl Versions {
         validate_key(id)?;
         with_native!(self, k, db, {
             k::resolve(
+                &self.workspace,
                 db,
                 o,
                 id,
@@ -341,7 +363,15 @@ impl Versions {
     pub(super) async fn check(&self, f: &Frozen, branch: Option<&str>) -> ResultOf<()> {
         with_native!(self, k, db, {
             let mut tx = db.begin().await?;
-            k::active(&mut tx, &f.owner, &self.generation, f, branch).await?;
+            k::active(
+                &self.workspace,
+                &mut tx,
+                &f.owner,
+                &self.generation,
+                f,
+                branch,
+            )
+            .await?;
             tx.commit().await?;
             Ok(())
         })
@@ -360,7 +390,7 @@ impl Versions {
         validate_key(id)?;
         let (f, items, next, total) = with_native!(self, k, db, {
             let mut tx = db.begin().await?;
-            let f = k::snapshot(&mut tx, o, id, &self.generation, false).await?;
+            let f = k::snapshot(&self.workspace, &mut tx, o, id, &self.generation, false).await?;
             let token = |i: usize| digest(&(id, &f.info.manifest_digest, collection, i));
             let start = if let Some(c) = cursor {
                 let (n, signature) = c.split_once(':').ok_or("invalid snapshot cursor")?;
@@ -380,7 +410,7 @@ impl Versions {
             let mut items = Vec::new();
             let mut used = 0;
             'pages: while next < total && items.len() < limit {
-                let page = k::private(&mut tx, o, &collection.page(id, next))
+                let page = k::private(&self.workspace, &mut tx, o, &collection.page(id, next))
                     .await?
                     .ok_or("missing snapshot page")?;
                 let rows = page.as_array().ok_or("bad snapshot page")?;

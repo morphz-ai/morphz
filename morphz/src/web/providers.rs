@@ -822,7 +822,7 @@ pub(super) async fn handle_update_evaluation_model_policy(
                 )
             }
         };
-        let mut allowed = current.llm.allowed_evaluation_models;
+        let mut allowed = current.extra_evaluation_models(&state.runtime.model());
         allowed.sort();
         allowed.dedup();
         let mut previous = expected.allowed_evaluation_models;

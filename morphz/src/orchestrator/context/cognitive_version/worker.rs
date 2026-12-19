@@ -20,10 +20,11 @@ async fn account(conn: &mut Conn, delta: i64) -> ResultOf<()> {
     }
     Ok(())
 }
-async fn current_lease(conn: &mut Conn, session: &str) -> ResultOf<Option<String>> {
-    source_lease(conn, session, None).await
+async fn current_lease(workspace: &Workspace, conn: &mut Conn, session: &str) -> ResultOf<Option<String>> {
+    source_lease(workspace, conn, session, None).await
 }
 async fn source_lease(
+    workspace: &Workspace,
     conn: &mut Conn,
     session: &str,
     generation: Option<&str>,
@@ -33,7 +34,7 @@ async fn source_lease(
     } else {
         "(SELECT generation FROM mz_version_control WHERE singleton=1)".to_owned()
     };
-    let q=format!("SELECT b.bound_at||':'||COALESCE(s.mz_version_epoch,'initial')||':'||COALESCE(c.mz_version_source,'initial')||':'||{nonce} {} AND s.id=$1 LIMIT 1",scope(D));
+    let q=format!("SELECT b.bound_at||':'||COALESCE(s.mz_version_epoch,'initial')||':'||COALESCE(c.mz_version_source,'initial')||':'||{nonce} {} AND s.id=$1 LIMIT 1",scope(D, workspace));
     Ok(sqlx::query_scalar(&q)
         .bind(session)
         .fetch_optional(conn)
@@ -49,6 +50,7 @@ pub(crate) async fn begin_read(db: &Pool) -> ResultOf<LifeTx> {
     Ok(tx)
 }
 pub(super) async fn final_check(
+    workspace: &Workspace,
     db: &Pool,
     r: &Request<'_>,
     now: chrono::DateTime<Utc>,
@@ -57,13 +59,13 @@ pub(super) async fn final_check(
     sources: &BTreeMap<String, String>,
 ) -> ResultOf<()> {
     let mut tx = begin_read(db).await?;
-    if &permit(&mut tx, r, now.max(Utc::now())).await? != auth
+    if &permit(workspace, &mut tx, r, now.max(Utc::now())).await? != auth
         || load_point(&mut tx, r, auth).await?.1 != sum
     {
         return Err("point changed".into());
     }
     for (session, lease) in sources {
-        if current_lease(&mut tx, session).await?.as_ref() != Some(lease) {
+        if current_lease(workspace, &mut tx, session).await?.as_ref() != Some(lease) {
             return Err("historical source authorization changed".into());
         }
     }
@@ -83,7 +85,7 @@ fn due_at(stamp: &str) -> ResultOf<Time> {
             + chrono::Duration::days(DAYS),
     )
 }
-async fn service_session(db: &Pool, id: &str, now: Time) -> ResultOf<(u64, Option<Time>)> {
+async fn service_session(workspace: &Workspace, db: &Pool, id: &str, now: Time) -> ResultOf<(u64, Option<Time>)> {
     let mut read = begin_read(db).await?;
     let first = sqlx::query_as::<_, (String, String)>(FIRST_POINT)
         .bind(id)
@@ -93,7 +95,7 @@ async fn service_session(db: &Pool, id: &str, now: Time) -> ResultOf<(u64, Optio
         read.commit().await?;
         return Ok((0, None));
     };
-    let auth = current_lease(&mut read, id).await?;
+    let auth = current_lease(workspace, &mut read, id).await?;
     let deadline = due_at(&stamp)?;
     let changed = auth.as_deref() != Some(&lease);
     let boundary = minimum(&mut read, id).await?;
@@ -108,7 +110,7 @@ async fn service_session(db: &Pool, id: &str, now: Time) -> ResultOf<(u64, Optio
     }
     // A delayed invalidation must never remove a newly authorized point.
     let mut tx = owner_tx(db).await?;
-    let valid = current_lease(&mut tx, id).await?.unwrap_or_default();
+    let valid = current_lease(workspace, &mut tx, id).await?.unwrap_or_default();
     if valid == lease {
         return Ok((0, Some(deadline)));
     }
@@ -149,7 +151,7 @@ impl Scan {
             self.deadline = Some(self.deadline.map_or(t, |v| v.min(t)));
         }
     }
-    async fn step(&mut self, db: &Pool, now: Time) -> ResultOf<bool> {
+    async fn step(&mut self, workspace: &Workspace, db: &Pool, now: Time) -> ResultOf<bool> {
         for _ in 0..GC {
             let Some(id) = sqlx::query_scalar::<_, String>(FIRST_SESSION)
                 .bind(&self.after)
@@ -158,7 +160,7 @@ impl Scan {
             else {
                 return Ok(true);
             };
-            let (removed, due) = service_session(db, &id, now).await?;
+            let (removed, due) = service_session(workspace, db, &id, now).await?;
             self.removed += removed;
             if removed > 0 {
                 return Ok(false);
@@ -173,6 +175,7 @@ impl Scan {
 // Coalesce invalidations independently of the bounded candidate queue.
 // One scheduled wake for the earliest expiry, not a polling loop.
 async fn record(
+    workspace: &Workspace,
     stats: &mut Ledger,
     db: &Pool,
     first: Draft,
@@ -214,13 +217,13 @@ async fn record(
     if !encoded.is_empty() {
         for round in 0..2 {
             stats.batches += 1;
-            match publish_batch(db, &encoded, stats).await {
+            match publish_batch(workspace, db, &encoded, stats).await {
                 Ok((n, stale, full)) => {
                     saved = n;
                     if full && round == 0 {
                         stats.retries += 1;
                         let mut cleanup = Scan::default();
-                        if cleanup.step(db, Utc::now()).await.is_ok() {
+                        if cleanup.step(workspace, db, Utc::now()).await.is_ok() {
                             stats.gc += cleanup.removed;
                         }
                         refresh = true;
@@ -246,7 +249,7 @@ async fn record(
         );
     }
     for id in sessions {
-        match service_session(db, &id, Utc::now()).await {
+        match service_session(workspace, db, &id, Utc::now()).await {
             Ok((0, deadline)) => scan.earlier(deadline),
             Ok((n, _)) => {
                 stats.gc += n;
@@ -272,7 +275,7 @@ async fn record(
     }
     refresh
 }
-pub(super) fn spawn(db: Pool, sql: String) -> Producer {
+pub(super) fn spawn(db: Pool, sql: String, workspace: Workspace) -> Producer {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Draft>(SLOTS);
     let (wake, mut invalidated) = tokio::sync::watch::channel(0_u64);
     let (status, progress) = tokio::sync::watch::channel(Ledger::default());
@@ -302,7 +305,7 @@ pub(super) fn spawn(db: Pool, sql: String) -> Producer {
                 _=tokio::task::yield_now(),if scanning=>{
                     stats.runs+=1;
                     let before=scan.removed;
-                    match scan.step(&db,Utc::now()).await{
+                    match scan.step(&workspace, &db,Utc::now()).await{
                         Ok(done) => {
                             scanning = !done;
                             stats.gc += scan.removed - before;
@@ -317,7 +320,7 @@ pub(super) fn spawn(db: Pool, sql: String) -> Producer {
                 }
                 work=rx.recv()=>{
                     let Some(work)=work else{break;};
-                    if record(&mut stats,&db,work,&mut rx,&mut scan).await{
+                    if record(&workspace, &mut stats,&db,work,&mut rx,&mut scan).await{
                         scanning=true;
                         scan=Scan::default();
                     }

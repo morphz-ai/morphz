@@ -391,6 +391,9 @@ export async function openEmbeddedApplication(
     let stopping: Promise<void> | undefined;
     return {
       connection,
+      personalRuntimeNamespace: !identity && runtime?.usesTrustedGateway
+        ? config?.namespace
+        : undefined,
       browserTasks:store.browserControlJournal().tasks,
       localFiles,
       localFileExecutionNode: (access: {

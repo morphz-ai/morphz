@@ -226,6 +226,7 @@ pub(in crate::memory::sqlite) use self::{
 };
 
 pub struct SqliteStore {
+    pub(crate) version_workspace: crate::orchestrator::context::cognitive_version::Workspace,
     pub(in crate::memory::sqlite) pool: SqlitePool,
     // Only message claims using this store share a queue. SQLite remains
     // the write authority for every connection and external process.
@@ -2365,6 +2366,7 @@ impl SqliteStore {
 
         Ok(Self {
             pool,
+            version_workspace: Default::default(),
             message_writer: tokio::sync::Semaphore::new(1),
             event_database_path: if disposable_replica || db_path == ":memory:" {
                 None

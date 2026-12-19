@@ -66,6 +66,7 @@ impl Verified {
         match &versions.reader {
             Reader::Sqlite { ledger, .. } => {
                 sqlite::final_check(
+                    &versions.workspace,
                     ledger,
                     r,
                     Utc::now(),
@@ -77,6 +78,7 @@ impl Verified {
             }
             Reader::Pg { ledger, .. } => {
                 pg::final_check(
+                    &versions.workspace,
                     ledger,
                     r,
                     Utc::now(),
@@ -283,7 +285,9 @@ impl Genesis {
                     ("source_topic".into(), json!(old.topic)),
                     (
                         "source_timestamp".into(),
-                        json!(old.timestamp.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)),
+                        json!(old
+                            .timestamp
+                            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)),
                     ),
                     (
                         "text".into(),

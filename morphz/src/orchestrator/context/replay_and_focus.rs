@@ -5,6 +5,24 @@ pub(in crate::orchestrator::context) fn replay_context_transaction_event(
     event: &Event,
     observation_origins: &HashMap<String, ContextSourceOrigin>,
 ) -> Result<MindState, String> {
+    replay_with_proof(state, event, observation_origins, None).map(|(state, _)| state)
+}
+
+/// Version reads already hold the native commitment of this exact immutable
+/// predecessor. Advance it with the same protocol as a native Mind commit.
+/// General replay (no proof) retains its legacy hash compatibility.
+pub(super) fn replay_with_proof(
+    state: &MindState,
+    event: &Event,
+    observation_origins: &HashMap<String, ContextSourceOrigin>,
+    proof: Option<&crate::context_store::ContextStateCommitment>,
+) -> Result<
+    (
+        MindState,
+        Option<crate::context_store::ContextStateCommitment>,
+    ),
+    String,
+> {
     let transaction = event
         .payload
         .get("transaction")
@@ -21,7 +39,14 @@ pub(in crate::orchestrator::context) fn replay_context_transaction_event(
         .get("before_hash")
         .and_then(|value| value.as_str())
     {
-        if !mind_state_hash_matches(state, recorded_before_hash)? {
+        let matches = match proof {
+            Some(previous) => {
+                previous.state_hash() == recorded_before_hash
+                    || mind_state_hash_matches_legacy(state, recorded_before_hash)?
+            }
+            None => mind_state_hash_matches(state, recorded_before_hash)?,
+        };
+        if !matches {
             return Err(format!(
                 "Context transaction '{}' has a mismatched before_hash",
                 event.id
@@ -91,12 +116,18 @@ pub(in crate::orchestrator::context) fn replay_context_transaction_event(
         )
     })?;
 
+    let next = proof.map(|p| p.advance(state, &candidate)).transpose()?;
     match event
         .payload
         .get("after_hash")
         .and_then(|value| value.as_str())
     {
-        Some(recorded_after_hash) if !mind_state_hash_matches(&candidate, recorded_after_hash)? => {
+        Some(recorded_after_hash)
+            if match &next {
+                Some(advanced) => advanced.state_hash() != recorded_after_hash,
+                None => !mind_state_hash_matches(&candidate, recorded_after_hash)?,
+            } =>
+        {
             return Err(format!(
                 "Context transaction '{}' has a mismatched after_hash",
                 event.id
@@ -155,7 +186,7 @@ pub(in crate::orchestrator::context) fn replay_context_transaction_event(
             ));
         }
     }
-    Ok(candidate)
+    Ok((candidate, next))
 }
 
 pub(in crate::orchestrator::context) fn load_mind_from_events(

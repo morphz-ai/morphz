@@ -4,14 +4,14 @@ const GC: i64 = 16;
 const LIFE: &str = "morphz-v1";
 const LIMIT: usize = MAX_PACK + MAX_ANCHOR_BYTES;
 
-pub(super) fn capture_sql(generation: &str) -> String {
-    bounded_capture_sql(generation, "", "", "")
+pub(super) fn capture_sql(workspace: &Workspace, generation: &str) -> String {
+    bounded_capture_sql(workspace, generation, "", "", "")
 }
 
 // Additional clauses are fixed by snapshot_sql, never caller-supplied SQL.
 // Test visibility inside the bounded row projection: an invisible member
 // invalidates the cut, not a reason to scan an arbitrary number of older rows.
-fn bounded_capture_sql(generation: &str, watermark: &str, filter: &str, visible: &str) -> String {
+fn bounded_capture_sql(workspace: &Workspace, generation: &str, watermark: &str, filter: &str, visible: &str) -> String {
     // Only a validated store nonce, never an ID from a message.
     assert!(generation.len() == 32 && generation.bytes().all(|b| b.is_ascii_hexdigit()));
     let generation = format!("'{generation}'");
@@ -30,7 +30,7 @@ fn bounded_capture_sql(generation: &str, watermark: &str, filter: &str, visible:
             "json_agg(json_build_array(n,id) ORDER BY n)",
         )
     };
-    let from = scope(D).replace(
+    let from = scope(D, workspace).replace(
         "WHERE s.status",
         "LEFT JOIN contextdb_runtime_heads h ON h.context_id=c.id WHERE s.status",
     );
@@ -95,6 +95,7 @@ fn encode_point(data: &str, r: &Request<'_>) -> ResultOf<String> {
 // Same fresh authority check for sealing, reading, and revalidation.
 // Rank is over accepted messages, including gaps, not successful flushes.
 async fn authority(
+    workspace: &Workspace,
     conn: &mut Conn,
     r: &Request<'_>,
 ) -> ResultOf<(String, String, String, String, String)> {
@@ -103,7 +104,7 @@ async fn authority(
     } else {
         "e.payload->>'principal_id'"
     };
-    let from=scope(D).replace("WHERE s.status","JOIN session_message_requests r ON s.id=r.session_id
+    let from=scope(D, workspace).replace("WHERE s.status","JOIN session_message_requests r ON s.id=r.session_id
         JOIN events e ON e.id=r.event_id AND e.context_id=c.id AND e.session_id=s.id WHERE s.status");
     let q = format!(
         "SELECT c.id,a.id,b.bound_at||':'||COALESCE(s.mz_version_epoch,'initial')||':'||COALESCE(c.mz_version_source,'initial')||':'||(SELECT generation FROM mz_version_control WHERE singleton=1),s.context_sharing,r.created_at
@@ -137,11 +138,12 @@ async fn minimum(conn: &mut Conn, session: &str) -> ResultOf<Option<(String, Str
 }
 
 async fn permit(
+    workspace: &Workspace,
     conn: &mut Conn,
     r: &Request<'_>,
     now: chrono::DateTime<Utc>,
 ) -> ResultOf<(String, String, String, String, String)> {
-    let auth = authority(conn, r).await?;
+    let auth = authority(workspace, conn, r).await?;
     let t = chrono::DateTime::parse_from_rfc3339(&auth.4)?.with_timezone(&Utc);
     if t.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true) != auth.4
         || t > now
@@ -223,9 +225,9 @@ impl Prepared {
 
 // Separate validity from storage failure. One bad candidate does not poison
 // its neighbours, but a SQL error must roll back all inserts and their debit.
-async fn insert_checked(conn: &mut Conn, point: &Prepared, now: Time) -> ResultOf<bool> {
+async fn insert_checked(workspace: &Workspace, conn: &mut Conn, point: &Prepared, now: Time) -> ResultOf<bool> {
     let r = &point.request();
-    let auth = permit(conn, r, now).await?;
+    let auth = permit(workspace, conn, r, now).await?;
     verify_identity(&point.cut, r, &auth)?;
     let body = &point.body;
     let sum = checksum(&auth.4, body);
@@ -253,6 +255,7 @@ async fn insert_checked(conn: &mut Conn, point: &Prepared, now: Time) -> ResultO
 }
 
 async fn publish_batch(
+    workspace: &Workspace,
     db: &Pool,
     batch: &[Prepared],
     stats: &mut Ledger,
@@ -276,7 +279,7 @@ async fn publish_batch(
         if debit + bytes > available {
             // Full stores can still acknowledge a matching previous commit.
             let r = p.request();
-            let auth = match permit(&mut tx, &r, now).await {
+            let auth = match permit(workspace, &mut tx, &r, now).await {
                 Ok(auth) => auth,
                 Err(e) if e.downcast_ref::<sqlx::Error>().is_some() => return Err(e),
                 Err(_) => continue,
@@ -292,7 +295,7 @@ async fn publish_batch(
             }
             continue;
         }
-        match insert_checked(&mut tx, p, now).await {
+        match insert_checked(workspace, &mut tx, p, now).await {
             Ok(new) => {
                 stored += 1;
                 if new {
@@ -346,19 +349,20 @@ async fn load_point(
 // Lookup validates the anchor and the actual historical sources. Never use
 // the present projection as a fallback for a missing or expired anchor.
 pub(super) async fn open_from(
+    workspace: &Workspace,
     db: &Pool,
     r: &Request<'_>,
     now: Time,
     materialize: bool,
 ) -> ResultOf<Verified> {
     let mut tx = begin_read(db).await?;
-    let auth = permit(&mut tx, r, now).await?;
+    let auth = permit(workspace, &mut tx, r, now).await?;
     let (point, sum) = load_point(&mut tx, r, &auth).await?;
     let mut b = Budget::default();
-    let (state, _) = mind(&mut tx, &point.cut, &mut b).await?;
+    let (state, _) = mind(workspace, &mut tx, &point.cut, &mut b).await?;
     let mut events = Vec::new();
     for (n, id) in &point.live {
-        let e = event(&mut tx, &point.cut, id, &mut b)
+        let e = event(workspace, &mut tx, &point.cut, id, &mut b)
             .await?
             .ok_or("missing source")?;
         if e.sequence != Some((*n).try_into()?)
@@ -375,7 +379,7 @@ pub(super) async fn open_from(
         }
     }
     tx.commit().await?;
-    final_check(db, r, now, &auth, &sum, &b.sources).await?;
+    final_check(workspace, db, r, now, &auth, &sum, &b.sources).await?;
     Ok(Verified {
         authority: auth,
         checksum: sum,
@@ -393,11 +397,12 @@ pub(super) async fn open_from(
 }
 
 async fn session_scope_lease(
+    workspace: &Workspace,
     conn: &mut Conn,
     session: &str,
     principal: &str,
 ) -> ResultOf<(String, String, String, String)> {
-    let from = scope(D);
+    let from = scope(D, workspace);
     let q = format!(
         "SELECT c.id,a.id,b.bound_at||':'||COALESCE(s.mz_version_epoch,'initial')||':'||COALESCE(c.mz_version_source,'initial')||':'||(SELECT generation FROM mz_version_control WHERE singleton=1),s.context_sharing
         {from} AND s.id=$1 AND b.principal_id=$2"
@@ -496,6 +501,7 @@ fn summarize_point_row(
 }
 
 pub(super) async fn list_from(
+    workspace: &Workspace,
     db: &Pool,
     session: &str,
     principal: &str,
@@ -505,7 +511,7 @@ pub(super) async fn list_from(
 ) -> ResultOf<CognitiveVersionPage> {
     let page_limit = limit.clamp(1, 64);
     let mut tx = begin_read(db).await?;
-    let expected = session_scope_lease(&mut tx, session, principal).await?;
+    let expected = session_scope_lease(workspace, &mut tx, session, principal).await?;
     let cutoff = window_cutoff(&mut tx, session, now).await?;
     let bytes = D.bytes("manifest");
     let rows: Vec<(String, String, String, Option<String>, String)> = if let Some((bc, be)) = before {
@@ -573,12 +579,13 @@ pub(super) async fn list_from(
 }
 
 pub(super) async fn inspect_from(
+    workspace: &Workspace,
     db: &Pool,
     r: &Request<'_>,
     now: Time,
 ) -> ResultOf<CognitiveVersionSummary> {
     let mut tx = begin_read(db).await?;
-    let auth = authority(&mut tx, r).await?;
+    let auth = authority(workspace, &mut tx, r).await?;
     let cutoff = window_cutoff(&mut tx, r.session, now).await?;
     let q = format!(
         "SELECT lease,CASE WHEN {}<={LIMIT} THEN manifest END,checksum

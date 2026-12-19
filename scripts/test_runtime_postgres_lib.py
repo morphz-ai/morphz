@@ -35,6 +35,7 @@ CASES = (
     "runtime::tests::cognitive_fork::postgres_cognitive_fork",
     "runtime::tests::cognitive_fork::postgres_cognitive_fork_wire",
     "runtime::tests::cognitive_fork::history::postgres_historical_fork",
+    "runtime::tests::cognitive_fork::history::postgres_wechat_personal_fork",
     "runtime::tests::cognitive_fork::postgres_cognitive_fork_restart",
     "runtime::tests::cognitive_fork::postgres_fork_scaling",
     "runtime::tests::core_and_ingress::postgres_dialogue_interrupt_retains_exact_input_handoff",
