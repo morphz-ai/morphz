@@ -12398,8 +12398,7 @@ export class RuntimeBridge {
             const record = parsed.data;
             if (record.status !== "queued" && record.status !== "paused")
               continue;
-            const ownerThread = ownerThreads.get(record.thread_id);
-            if (!isHostManagedSchedule(record, ownerThread)) continue;
+            if (!ownerThreads.has(record.thread_id)) continue;
             const prev = deferredScheduleByThreadId.get(record.thread_id);
             if (!prev || record.revision >= prev.revision) {
               deferredScheduleByThreadId.set(record.thread_id, {
@@ -12446,15 +12445,13 @@ export class RuntimeBridge {
           const wait = threadWaitProjection(value);
           const deferredCandidate = deferredScheduleByThreadId.get(t.id);
           const verifiedDeferred =
-            !route &&
             t.lifecycle === "open" &&
             ["idle", "waiting"].includes(value.phase) &&
             !value.user_input_request &&
             !wait.waitKinds?.some(
               (k) => k !== "timer" && k !== "schedule_resume",
             ) &&
-            deferredCandidate &&
-            t.root_turn_id === `client-schedule-${deferredCandidate.scheduleId}`
+            deferredCandidate
               ? deferredCandidate
               : undefined;
           activity.threads.push({

@@ -606,12 +606,8 @@ export function executionActivityIsDeferred(
   )
     return false;
   if (
-    thread.inputId === null &&
-    thread.projectId === null &&
-    thread.conversationId === null &&
     thread.deferredSchedule &&
     ["queued", "paused"].includes(thread.deferredSchedule.status) &&
-    thread.rootId === `client-schedule-${thread.deferredSchedule.scheduleId}` &&
     !thread.userInputRequest &&
     !thread.waitKinds?.some(
       (kind) => kind !== "timer" && kind !== "schedule_resume",

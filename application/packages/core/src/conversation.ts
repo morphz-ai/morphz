@@ -145,9 +145,10 @@ export const activitySchema = z.object({
       waitResources: z.array(z.string()).optional(),
       /** Exact queued Schedule time, not a prediction or a parent goal's wait. */
       waitUntil: z.string().optional(),
-      /** Authoritative Runtime schedule currently deferring a Host-scheduled
-       * thread (e.g. a Routine or Task run with client-schedule-<id> root).
-       * Live projection only; stripped on SQLite save like activity.schedules. */
+      /** Authoritative live Runtime queued/paused schedule currently deferring
+       * this thread regardless of origin (chat timer, Routine, Task run, or
+       * future schedule callers). Live projection only; stripped on SQLite
+       * save like activity.schedules. */
       deferredSchedule: z
         .object({
           scheduleId: z.string(),

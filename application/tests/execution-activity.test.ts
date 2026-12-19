@@ -819,8 +819,8 @@ test("时间排序比较真实时刻，而非不同时区的时间字符串", ()
   );
 });
 
-test("托管定时日常等待触发时从进行中过滤，运行/待执行/需批准或有子任务时仍可见", () => {
-  const routineThread = (
+test("任何来源的原生 queued/paused 定时线程等待触发时均从进行中过滤，运行/待执行/需批准/普通 sleep 或有子任务时仍可见", () => {
+  const scheduledThread = (
     overrides: Partial<ActivityThread> = {},
   ): ActivityThread =>
     thread({
@@ -853,67 +853,110 @@ test("托管定时日常等待触发时从进行中过滤，运行/待执行/需
     },
   });
 
-  // Excluded from active & recent (kept in activityThreads) across waiting/idle, queued/paused, timer/schedule_resume/undefined
-  for (const phase of ["waiting", "idle"] as const) {
-    for (const status of ["queued", "paused"] as const) {
-      for (const waitKinds of [
-        ["timer"],
-        ["schedule_resume"],
-        undefined,
-      ] as const) {
-        const item = routineThread({
-          phase,
-          waitKinds: waitKinds ? [...waitKinds] : undefined,
-          deferredSchedule: { scheduleId: "routine_1", status, revision: 1 },
-        });
-        const rt = baseRuntime([item]);
-        assert.equal(executionActivityIsDeferred(item, rt), true);
-        const overview = executionActivityOverview(
-          state(),
-          [item],
-          scope,
-          true,
-          false,
-          rt,
-        );
-        assert.equal(overview.activeCount, 0);
-        assert.deepEqual(overview.active, []);
-        assert.deepEqual(overview.recent, []);
-        assert.deepEqual(
-          overview.activityThreads.map((t) => t.id),
-          ["routine-thread"],
-        );
+  // Multiple origins: Routine (inputId: null), chat-attributed (inputId set), and arbitrary future app origin
+  const origins: Array<{ label: string; base: Partial<ActivityThread> }> = [
+    {
+      label: "routine",
+      base: {
+        id: "routine-thread",
+        projectId: null,
+        conversationId: null,
+        inputId: null,
+        rootId: "client-schedule-routine_1",
+      },
+    },
+    {
+      label: "chat-origin",
+      base: {
+        id: "chat-sched-thread",
+        projectId: "first-project",
+        conversationId: "first-project",
+        inputId: "input-one",
+        rootId: "chat-root-1",
+      },
+    },
+    {
+      label: "future-custom-origin",
+      base: {
+        id: "custom-app-thread",
+        projectId: "first-project",
+        conversationId: "first-project",
+        inputId: null,
+        rootId: "custom-app-schedule-99",
+        deferredSchedule: {
+          scheduleId: "custom_sched_99",
+          status: "queued",
+          revision: 1,
+        },
+      },
+    },
+  ];
+
+  // Excluded from active & recent (kept in activityThreads) across origins, waiting/idle, queued/paused, timer/schedule_resume/undefined
+  for (const origin of origins) {
+    for (const phase of ["waiting", "idle"] as const) {
+      for (const status of ["queued", "paused"] as const) {
+        for (const waitKinds of [
+          ["timer"],
+          ["schedule_resume"],
+          undefined,
+        ] as const) {
+          const item = scheduledThread({
+            ...origin.base,
+            phase,
+            waitKinds: waitKinds ? [...waitKinds] : undefined,
+            deferredSchedule: {
+              scheduleId:
+                origin.base.deferredSchedule?.scheduleId ?? "routine_1",
+              status,
+              revision: 1,
+            },
+          });
+          const rt = baseRuntime([item]);
+          assert.equal(executionActivityIsDeferred(item, rt), true, origin.label);
+          const overview = executionActivityOverview(
+            state(),
+            [item],
+            scope,
+            true,
+            false,
+            rt,
+          );
+          assert.equal(overview.activeCount, 0, origin.label);
+          assert.deepEqual(overview.active, [], origin.label);
+          assert.deepEqual(overview.recent, [], origin.label);
+          assert.deepEqual(
+            overview.activityThreads.map((t) => t.id),
+            [item.id],
+            origin.label,
+          );
+        }
       }
     }
   }
 
-  // Must remain visible when running, runnable, root mismatch, non-timer wait, userInputRequest, offline, or schedules unavailable
-  const runningItem = routineThread({ phase: "running" });
+  // Must remain visible when running, runnable, non-timer wait, userInputRequest, offline, schedules unavailable, or ordinary timer wait without deferredSchedule
+  const runningItem = scheduledThread({ phase: "running" });
   assert.equal(
     executionActivityIsDeferred(runningItem, baseRuntime([runningItem])),
     false,
   );
-  const runnableItem = routineThread({ phase: "runnable" });
+  const runnableItem = scheduledThread({ phase: "runnable" });
   assert.equal(
     executionActivityIsDeferred(runnableItem, baseRuntime([runnableItem])),
     false,
   );
-  const mismatchedRoot = routineThread({ rootId: "client-schedule-other" });
-  assert.equal(
-    executionActivityIsDeferred(mismatchedRoot, baseRuntime([mismatchedRoot])),
-    false,
-  );
-  const permissionWait = routineThread({ waitKinds: ["timer", "permission"] });
+  const permissionWait = scheduledThread({ waitKinds: ["timer", "permission"] });
   assert.equal(
     executionActivityIsDeferred(permissionWait, baseRuntime([permissionWait])),
     false,
   );
-  const userInputWait = routineThread({ waitKinds: ["user_input"] });
+  const userInputWait = scheduledThread({ waitKinds: ["user_input"] });
   assert.equal(
     executionActivityIsDeferred(userInputWait, baseRuntime([userInputWait])),
     false,
   );
-  const withQuestion = routineThread({
+  const withQuestion = scheduledThread({
     userInputRequest: {
       request_id: "evt-q",
       session_id: "routine-session",
@@ -936,7 +979,7 @@ test("托管定时日常等待触发时从进行中过滤，运行/待执行/需
     executionActivityIsDeferred(withQuestion, baseRuntime([withQuestion])),
     false,
   );
-  const plainWaiting = routineThread();
+  const plainWaiting = scheduledThread();
   assert.equal(
     executionActivityIsDeferred(plainWaiting, {
       ...baseRuntime([plainWaiting]),
@@ -959,6 +1002,20 @@ test("托管定时日常等待触发时从进行中过滤，运行/待执行/需
         schedulesAvailable: false,
       },
     }),
+    false,
+  );
+  // Ordinary mid-execution sleep timer (no deferredSchedule and no matching activity.schedules) remains visible
+  const plainSleepTimer = scheduledThread({
+    id: "sleep-thread",
+    rootId: "exec-root-1",
+    waitKinds: ["timer"],
+    deferredSchedule: undefined,
+  });
+  assert.equal(
+    executionActivityIsDeferred(
+      plainSleepTimer,
+      baseRuntime([plainSleepTimer]),
+    ),
     false,
   );
 

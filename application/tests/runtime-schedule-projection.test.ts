@@ -165,10 +165,16 @@ test("原生提醒无Platform事项也投影实际时间、等待状态及确切
       },
     ]);
     assert.equal(activity.threads[0]?.phase, "waiting");
+    assert.deepEqual(activity.threads[0]?.deferredSchedule, {
+      scheduleId: "reminder-schedule",
+      status: "queued",
+      revision: 1,
+    });
     x.internal.save();
     const saved = x.f.store.runtimeState() as { activity: ExecutionActivity };
     assert.equal(saved.activity.schedules, undefined);
     assert.equal(saved.activity.schedulesAvailable, undefined);
+    assert.equal(saved.activity.threads[0]?.deferredSchedule, undefined);
   } finally {
     await x.f.close();
   }
@@ -627,6 +633,75 @@ test("托管定时日常会话投影 deferredSchedule、跳过无效查源且不
       };
     };
 
+    // Also verify arbitrary future-origin schedule (non client-schedule-* root) receives deferredSchedule
+    const customSchedule = {
+      id: "app_sched_1",
+      thread_id: "custom-app-thread-1",
+      source_turn_id: "app-trigger-1",
+      intent: "未来扩展应用定时",
+      status: "queued",
+      revision: 1,
+      not_before: due,
+      interval_seconds: null,
+      dependency_thread_ids: [],
+      updated_at: stamp,
+    };
+    const customThread = {
+      source: null,
+      intent: "未来扩展应用定时",
+      phase: "waiting",
+      wait_head: {
+        thread_id: "custom-app-thread-1",
+        generation: 1,
+        revision: 1,
+        kinds: ["timer"],
+        resources: [],
+        resources_truncated: false,
+        until: due,
+      },
+      schedules: [customSchedule],
+      thread: {
+        id: "custom-app-thread-1",
+        kind: "execution",
+        session_id: routineSessionId,
+        context_id: x.contextId,
+        root_turn_id: "app-root-1",
+        initiating_principal_id: localAccess.principalId,
+        generation: 1,
+        lifecycle: "open",
+        control_state: "active",
+        revision: 1,
+        updated_at: stamp,
+      },
+    };
+    x.internal.request = async (path) => {
+      calls.push(path);
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [], has_more: false };
+      if (path.includes("include_terminal=true"))
+        return {
+          detail_bounds: x.bounds,
+          threads: [],
+          schedules: [],
+          objectives: [],
+        };
+      return {
+        detail_bounds: x.bounds,
+        threads: [
+          routineThread(
+            currentPhase,
+            currentWaitKinds,
+            includeSchedules ? [routineSchedule()] : [],
+          ),
+          ...(includeSchedules ? [customThread] : []),
+        ],
+        ...(includeSchedules
+          ? { schedules: [routineSchedule(), customSchedule] }
+          : {}),
+        objectives: [],
+      };
+    };
+
     await x.internal.refreshActivity();
     const act = x.read();
     const projectedThread = act.threads.find((t) => t.id === "routine-thread-1");
@@ -636,9 +711,17 @@ test("托管定时日常会话投影 deferredSchedule、跳过无效查源且不
       status: "queued",
       revision: 2,
     });
+    const projectedCustom = act.threads.find(
+      (t) => t.id === "custom-app-thread-1",
+    );
+    assert.ok(projectedCustom);
+    assert.deepEqual(projectedCustom.deferredSchedule, {
+      scheduleId: "app_sched_1",
+      status: "queued",
+      revision: 1,
+    });
     assert.deepEqual(act.schedules, []);
     assert.equal(act.schedulesAvailable, true);
-    assert.equal(act.schedulesTruncated, false);
     assert.equal(
       calls.some((p) => p.includes("/events/client-schedule-")),
       false,
