@@ -9,6 +9,7 @@ import json
 import threading
 import time
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -400,14 +401,14 @@ def maintenance_case(f, name, case, sharing):
     )
 
 
-def restart_case(binary):
+def restart_case(binary, *, retired=False):
     with (
         TemporaryDirectory() as tmp,
         environment(
-            binary, MODEL, "registered", Path(tmp), respond, max_requests=8
+            binary, MODEL, "registered", Path(tmp), respond, max_requests=10
         ) as env,
     ):
-        f = Fixture(env, Path(tmp), None)
+        f = Fixture(env, Path(tmp), "shared" if retired else None)
 
         def send(label, *actions, posture=None):
             f.meter.plan = list(actions)
@@ -417,11 +418,13 @@ def restart_case(binary):
                 len(replies) == 1 and not f.meter.plan and not state["writes"],
                 label + " unexpected side effect",
             )
+            if retired and label != "TESTHISTORY_717":
+                require(not any(m["history"] for m in wire), "retired input leaked")
             return [m["posture"] for m in wire]
 
         require(
             send(
-                "start",
+                "TESTHISTORY_717" if retired else "start",
                 (
                     "morph",
                     {
@@ -438,6 +441,23 @@ def restart_case(binary):
             == ["chat", "work", "work"],
             "display metadata retried or bypassed the work transition",
         )
+        if retired:
+            target = f.conn.execute(
+                "SELECT rowid FROM events WHERE session_id=? AND topic='chat/user_message' "
+                "ORDER BY rowid DESC LIMIT 1",
+                (f.a,),
+            ).fetchone()[0]
+            f.turn(
+                "retire-peer",
+                (
+                    "context_tx",
+                    {
+                        "transaction": f"(context-tx (base-version 0) (reason done) (retire @e{target}))"
+                    },
+                ),
+                other=True,
+                commits=1,
+            )
         f.meter.restart_runtime()
         require(send("restart") == ["work"], "lost work hint across restart")
         f.meter.restart_runtime()
@@ -448,8 +468,80 @@ def restart_case(binary):
         )
         f.meter.restart_runtime()
         require(send("stay") == ["chat"], "reused older work past a chat decision")
-        print("PASS restart, same work branch and explicit chat", len(f.meter.rows))
+        print(
+            "PASS restart, same work branch and explicit chat",
+            "retired" if retired else "visible",
+            len(f.meter.rows),
+        )
         return len(f.meter.rows)
+
+
+def schedule_case(binary):
+    with (
+        TemporaryDirectory() as tmp,
+        environment(
+            binary, MODEL, "registered", Path(tmp), respond, max_requests=10
+        ) as env,
+    ):
+        f = Fixture(env, Path(tmp), None)
+
+        def capture(q, meta):
+            inspect(q, meta)
+            last = json.dumps(q["input"][-1])
+            meta["step"] = "(tool-step " in last
+            meta["evaluation"] = "(operation set-active-evaluation)" in last
+            meta["changed"] = "(every-seconds 43200)" in last
+            meta["empty"] = "(queue)" in last
+            meta["weekly"] = "UPCOMING" in json.dumps(q["input"])
+
+        f.meter.before_forward = capture
+        path = f"sessions/{f.a}/schedules"
+        due = datetime.now(UTC) + timedelta(days=1)
+        item = f.api(
+            path,
+            {
+                "id": "weekly",
+                "intent": "UPCOMING",
+                "not_before": due.isoformat(),
+                "interval_seconds": 86400,
+            },
+        )
+        path += "/" + item["id"]
+        annotated = (
+            "read",
+            {
+                "path": "ledger.txt",
+                "_morphz": {
+                    "intent": "Check",
+                    "execution": {"title": "Review", "progress": "Reading"},
+                },
+            },
+        )
+        seed, first, second = f.turn("work1", annotated, annotated)
+        follow, third = f.turn("work2", annotated)
+        require(
+            all(r["weekly"] for r in (seed, first, second, follow, third)),
+            "waiting schedule disappeared",
+        )
+        require(second["step"] and third["step"], "unchanged schedule blocked append")
+        _, missing = f.turn("no-annotation", READ)
+        require(missing["evaluation"], "an absent receipt must not be inferred")
+        changed = f.api(
+            path,
+            {
+                "action": "reschedule",
+                "expected_revision": item["revision"],
+                "not_before": (due + timedelta(days=1)).isoformat(),
+                "interval_seconds": 43200,
+            },
+        )
+        (updated,) = f.turn("changed")
+        require(updated["evaluation"] and updated["changed"], "lost reschedule")
+        f.api(path, {"action": "cancel", "expected_revision": changed["revision"]})
+        (cancelled,) = f.turn("cleared")
+        require(cancelled["evaluation"] and cancelled["empty"], "lost clear")
+        correlate(f.conn, f.meter.rows)
+        print("PASS unchanged schedule, reschedule and cancellation", len(f.meter.rows))
 
 
 def add_frame(version):
@@ -928,6 +1020,8 @@ def main():
             f"PASS derive/{sharing} {run(binary, 'derive', sharing)} physical requests"
         )
     restart_case(binary)
+    restart_case(binary, retired=True)
+    schedule_case(binary)
     family = check_waiting_parent(binary)
     pressure = check_final_budget(binary)
     print(

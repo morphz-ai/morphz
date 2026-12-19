@@ -7,6 +7,9 @@ const CHUNK_BYTES: i64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub enum PromptCacheWindow<'a> {
+    /// Cold posture recovery only. Never return a retired message body, even
+    /// if its caller has access to the original transcript.
+    LatestUserRoute,
     CallPointers {
         root_turn_id: &'a str,
         version: u8,
@@ -51,6 +54,12 @@ pub struct PromptCacheRead<'a> {
 // Contexts or appended blocks just to select a candidate.
 fn projection(window: PromptCacheWindow<'_>, pg: bool) -> &'static str {
     match (window, pg) {
+        (PromptCacheWindow::LatestUserRoute, false) => "json_object(
+            'context_id',context_id,'principal_id',payload->'principal_id',
+            'lane_id',payload->'$.session_io.request.lane.id')",
+        (PromptCacheWindow::LatestUserRoute, true) => "jsonb_build_object(
+            'context_id',context_id,'principal_id',payload->'principal_id',
+            'lane_id',payload#>'{session_io,request,lane,id}')::text",
         // Keep the provenance, not the peer's prompt, arguments, transcript,
         // seed or ordinary results. Only standalone context_tx is eligible.
         (PromptCacheWindow::MindEvidence { .. }, false) => "json_object(
@@ -135,6 +144,15 @@ pub(super) fn sqlite_query(read: PromptCacheRead<'_>) -> sqlx::QueryBuilder<'sta
     let through = i64::try_from(read.through).unwrap_or(i64::MAX);
     let body = projection(read.window, false);
     match read.window {
+        PromptCacheWindow::LatestUserRoute => {
+            q.push("candidates AS MATERIALIZED (SELECT rowid AS sequence, CAST(")
+                .push(body)
+                .push(" AS BLOB) AS body FROM events INDEXED BY idx_events_session_topic WHERE session_id=")
+                .push_bind(read.session_id.to_owned())
+                .push(" AND topic='chat/user_message' AND rowid<=")
+                .push_bind(through)
+                .push(" ORDER BY rowid DESC LIMIT 1");
+        }
         PromptCacheWindow::BranchSeed { contract } => {
             q.push("candidates AS MATERIALIZED (SELECT rowid AS sequence, CAST(")
                 .push(body)
@@ -224,7 +242,8 @@ pub(super) fn sqlite_query(read: PromptCacheRead<'_>) -> sqlx::QueryBuilder<'sta
                             AND payload->>'tool_status'='success')) AND payload->>'principal_id'=")
                         .push_bind(principal_id.to_owned());
                 }
-                PromptCacheWindow::CallPointers { .. }
+                PromptCacheWindow::LatestUserRoute
+                | PromptCacheWindow::CallPointers { .. }
                 | PromptCacheWindow::BranchSeed { .. }
                 | PromptCacheWindow::ConcurrentSeed { .. } => unreachable!(),
             }
@@ -254,6 +273,16 @@ pub(super) fn postgres_query(
     let body = projection(read.window, true);
     let session = read.session_id;
     match read.window {
+        PromptCacheWindow::LatestUserRoute => {
+            q.push("candidates AS MATERIALIZED (SELECT sequence,convert_to(")
+                .push(body)
+                .push(",'UTF8') AS body FROM events WHERE session_id=")
+                .push_bind(session.to_owned())
+                .push(" AND topic='chat/user_message' AND sequence<=")
+                .push_bind(through);
+            visible(&mut q, read.visibility_snapshot);
+            q.push(" ORDER BY session_id,topic,sequence DESC LIMIT 1");
+        }
         PromptCacheWindow::BranchSeed { contract } => {
             q.push("candidates AS MATERIALIZED (SELECT sequence,convert_to(")
                 .push(body)
@@ -374,7 +403,8 @@ pub(super) fn postgres_query(
                         .push_bind(principal_id.to_owned());
                     " ORDER BY context_id,sequence"
                 }
-                PromptCacheWindow::CallPointers { .. }
+                PromptCacheWindow::LatestUserRoute
+                | PromptCacheWindow::CallPointers { .. }
                 | PromptCacheWindow::BranchSeed { .. }
                 | PromptCacheWindow::ConcurrentSeed { .. } => unreachable!(),
             };

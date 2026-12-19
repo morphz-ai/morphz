@@ -1335,6 +1335,7 @@ pub(super) fn compose_scheduled_context_message(
         });
     }
     let segmented = SegmentedModelText {
+        mind_prefix: false,
         parts,
         // This seed intentionally excludes Context/Session identity so equal
         // protocol prefixes can share a cache cohort. The Provider client

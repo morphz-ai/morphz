@@ -1789,6 +1789,7 @@ pub(super) fn split_state_with_activity(
 /// second copy of a large Mind just to compress the volatile item.
 pub(super) struct EvaluationPatch {
     pub(super) peers: Option<IdleActivity>,
+    pub(super) stable_schedule: bool,
     activity: Option<SExpr>,
     evaluation: SExpr,
     activation: Option<SExpr>,
@@ -1884,6 +1885,7 @@ fn evaluation_patch(
     };
     let same_model_selection = selection(base).is_some_and(|old| selection(view) == Some(old));
     Some(EvaluationPatch {
+        stable_schedule: delta_execution::stable_schedule(base, view),
         peers: if refreshed_directory {
             IdleActivity::between(base, view)
         } else {
@@ -2105,7 +2107,7 @@ fn long_mind_parts(state_and_mind: &ModelTextPart) -> Option<(String, String, St
 
 // Reconstruct from this request's authorized view only. No old row, even
 // one with the same id, can enter a new seed via the segmentation path.
-fn closed_seed_parts(context: &SegmentedModelText) -> Option<Vec<String>> {
+fn closed_seed_parts(context: &SegmentedModelText) -> Option<(Vec<String>, bool)> {
     let [protocol, inbox, rest @ ..] = context.parts.as_slice() else {
         return None;
     };
@@ -2127,6 +2129,7 @@ fn closed_seed_parts(context: &SegmentedModelText) -> Option<Vec<String>> {
         return None;
     }
     let mut parts = Vec::new();
+    let mind_prefix = mind.is_some();
     let (mut chunk, tail) = if let Some((head, suffix, state)) = mind {
         parts.push(format!("{}{head}", protocol.text));
         (suffix, format!("){state}{}", remaining[1].text))
@@ -2151,7 +2154,7 @@ fn closed_seed_parts(context: &SegmentedModelText) -> Option<Vec<String>> {
     }
     chunk.push_str(&tail);
     parts.push(chunk);
-    Some(parts)
+    Some((parts, mind_prefix))
 }
 
 fn encode_delta_message<'a>(
@@ -2170,11 +2173,14 @@ fn encode_delta_message<'a>(
         cache_boundary_candidate_after: false,
     };
     // Physical boundaries are stable for the lifetime of the canonical seed.
-    if let Some(items) = split_contract.and_then(|_| closed_seed_parts(&context)) {
-        parts.extend(items.into_iter().map(fixed));
-    } else {
-        parts.push(fixed(context.visible_text()));
-    }
+    let mind_prefix =
+        if let Some((items, has_mind)) = split_contract.and_then(|_| closed_seed_parts(&context)) {
+            parts.extend(items.into_iter().map(fixed));
+            has_mind
+        } else {
+            parts.push(fixed(context.visible_text()));
+            false
+        };
     let seed_parts = parts.len();
     let mut thread_rows = WireThreadRows::default();
     let mut observation_fields = super::projection::ObservationFields::default();
@@ -2237,6 +2243,7 @@ fn encode_delta_message<'a>(
     let mut message = segmented_text_message(
         "user",
         SegmentedModelText {
+            mind_prefix,
             parts,
             prompt_cache_key,
         },

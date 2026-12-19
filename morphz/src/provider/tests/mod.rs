@@ -197,6 +197,7 @@ pub(super) fn incremental_context_message(provisional_key: &str, observations: &
     segmented_text_message(
         "user",
         SegmentedModelText {
+            mind_prefix: false,
             parts,
             prompt_cache_key: Some(provisional_key.to_string()),
         },

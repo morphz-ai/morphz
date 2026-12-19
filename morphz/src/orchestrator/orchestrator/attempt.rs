@@ -2230,12 +2230,12 @@ impl Orchestrator {
                 context_message_prefix,
                 "observation-state",
             )?;
-            let ordinary_turn = thread.executor_kind == "self"
+            let independent = thread.executor_kind == "self"
                 && thread.kind != ThreadKind::Delivery
                 && context.objectives.is_empty()
-                && context.schedules.is_empty()
                 && context.thread_groups.is_empty()
                 && context.work_assignments.is_empty();
+            let ordinary_turn = independent && context.schedules.is_empty();
             // Do not conflate eligibility to *omit* scheduler state with
             // eligibility to replace that state in a new evaluation tail.
             let (allow_cross_turn, allow_bound_turn) = schedule_permissions(
@@ -2309,7 +2309,12 @@ impl Orchestrator {
                     context_message_prefix,
                 })
                 .await?;
-            append_execution = split_state && ordinary_turn
+            // Keep adoption policy above unchanged. Scheduled work can only
+            // share a step if the actual immutable seed already describes it.
+            append_execution = split_state && independent
+                && (ordinary_turn || (active_posture == SessionPosture::Work
+                    && allow_cross_turn && context.schedules.iter().all(|s|
+                        s.thread_id != thread.id && s.source_turn_id != activation.root_turn_id)))
                 && (active_posture == SessionPosture::Work || thread.kind == ThreadKind::DialogueTurn)
                 && continuation.media.is_empty() && context.concurrent_activations.is_empty()
                 && context.background_tasks.is_empty();
@@ -2338,6 +2343,7 @@ impl Orchestrator {
                 }
             };
             if let Some((structured, mut patch)) = candidate {
+                append_execution &= patch.as_ref().is_some_and(|p| p.stable_schedule);
                 let seed = structured
                     .prompt_cache_transport_seed
                     .as_ref()
@@ -4935,9 +4941,9 @@ impl Orchestrator {
     }
 
     // Work warmth is a routing hint only. A process restart loses the map,
-    // but not the per-root decisions. At most one indexed seek, only on an
-    // automatic new dialogue with a prior visible input. Never search back
-    // past a contrary decision or use a different lane / principal.
+    // but not the per-root decisions. Match the last decision against the
+    // latest input route even if a peer retired that input. Neither read
+    // walks past a newer decision, input, principal or lane.
     async fn restore_work_hint(
         &self,
         key: &str,
@@ -4957,29 +4963,13 @@ impl Orchestrator {
             .get("session_io")
             .and_then(|io| io.pointer("/request/lane/id"))
             .and_then(|id| id.as_str());
-        let Some(previous) = context.observations.iter().rev().find(|o| {
-            o.sequence < accepted
-                && o.topic == "chat/user_message"
-                && o.session_id.as_deref() == Some(&thread.session_id)
-        }) else {
-            return;
-        };
-        if previous.principal_id.as_deref() != Some(principal)
-            || previous
-                .session_io
-                .as_ref()
-                .and_then(|io| io.request.lane.as_ref())
-                .map(|l| l.id.as_str())
-                != lane
-        {
-            return;
-        }
+        let through = context.event_sequence_upper_bound.min(accepted - 1);
         let Ok(mut rows) = self
             .store
             .query(QueryFilter {
                 session_id: Some(thread.session_id.clone()),
                 topic: Some("runtime/turn_posture".into()),
-                through_sequence: Some(context.event_sequence_upper_bound.min(accepted - 1)),
+                through_sequence: Some(through),
                 event_visibility_snapshot: context.event_visibility_snapshot.clone(),
                 latest_k: Some(1),
                 ..Default::default()
@@ -4990,16 +4980,17 @@ impl Orchestrator {
         };
         let Some(e) = rows.pop() else { return };
         let p = &e.payload;
+        let Some(previous) = p.get("root_turn_id").and_then(|v| v.as_str()) else {
+            return;
+        };
         if e.actor != "Runtime-Orchestrator"
             || e.event_type != "runtime_control"
             || e.topic != "runtime/turn_posture"
-            || e.sequence.is_none_or(|n| n <= previous.sequence)
             || p.get("session_id").and_then(|v| v.as_str()) != Some(&thread.session_id)
             || p.get("context_id").and_then(|v| v.as_str()) != Some(&context.context_id)
             || p.get("principal_id").and_then(|v| v.as_str()) != Some(principal)
-            || p.get("root_turn_id").and_then(|v| v.as_str()) != Some(&previous.id)
             || p.get("thread_id").and_then(|v| v.as_str())
-                != Some(&crate::memory::stable_thread_id(&previous.id))
+                != Some(&crate::memory::stable_thread_id(previous))
             || p.get("posture").and_then(|v| v.as_str()) != Some("work")
             || !matches!(
                 p.get("reason").and_then(|v| v.as_str()),
@@ -5013,13 +5004,74 @@ impl Orchestrator {
         {
             return;
         }
+        let previous_sequence = if context.state.retired.contains(previous) {
+            use crate::memory::prompt_cache_page::{PromptCacheRead, PromptCacheWindow};
+            // Only the route can outlive the observation. Never fetch its
+            // text, attachments, annotations or any former tool authority.
+            let Ok(Some(routes)) = self
+                .store
+                .read_prompt_cache_events(PromptCacheRead {
+                    session_id: &thread.session_id,
+                    through,
+                    visibility_snapshot: context.event_visibility_snapshot.as_deref(),
+                    max_bytes: context.pressure.hard_limit.saturating_mul(4),
+                    window: PromptCacheWindow::LatestUserRoute,
+                })
+                .await
+            else {
+                return;
+            };
+            let [route] = routes.as_slice() else { return };
+            let Some(sequence) = route.sequence else {
+                return;
+            };
+            if route.id != previous
+                || route.topic != "chat/user_message"
+                || !matches!(
+                    route.event_type.as_str(),
+                    crate::event::TYPE_USER_MESSAGE | crate::event::TYPE_SESSION_MESSAGE
+                )
+                || route.payload.get("context_id").and_then(|v| v.as_str())
+                    != Some(&context.context_id)
+                || route.payload.get("principal_id").and_then(|v| v.as_str()) != Some(principal)
+                || route.payload.get("lane_id") != Some(&json!(lane))
+            {
+                return;
+            }
+            sequence
+        } else {
+            let Some(input) = context.observations.iter().rev().find(|o| {
+                o.sequence < accepted
+                    && o.topic == "chat/user_message"
+                    && o.session_id.as_deref() == Some(&thread.session_id)
+            }) else {
+                return;
+            };
+            if input.id != previous
+                || input.principal_id.as_deref() != Some(principal)
+                || input
+                    .session_io
+                    .as_ref()
+                    .and_then(|io| io.request.lane.as_ref())
+                    .map(|l| l.id.as_str())
+                    != lane
+            {
+                return;
+            }
+            input.sequence
+        };
+        if e.sequence
+            .is_none_or(|n| n <= previous_sequence || n > through)
+        {
+            return;
+        }
         // A late completion cannot overwrite a live decision. Do not
         // reconstruct an unproved pure-chat streak or any tool authority.
         self.session_postures
             .entry(key.to_owned())
             .or_insert_with(|| SessionPostureState {
                 posture: SessionPosture::Work,
-                accepted_sequence: previous.sequence,
+                accepted_sequence: previous_sequence,
                 last_work_activity_at: Some(e.timestamp),
                 delta_boundary: Some((context.context_id.clone(), context.state.version)),
                 ..Default::default()

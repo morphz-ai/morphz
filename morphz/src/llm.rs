@@ -508,6 +508,10 @@ pub struct ModelTextPart {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SegmentedModelText {
+    /// Transport-only. The first mandatory part is a closed Mind prefix,
+    /// followed by the rest of the same snapshot, never an appended event.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mind_prefix: bool,
     pub parts: Vec<ModelTextPart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_cache_key: Option<String>,

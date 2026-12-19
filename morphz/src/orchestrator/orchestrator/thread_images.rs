@@ -186,6 +186,7 @@ impl PhysicalRequest {
         }
         let template = self.messages.pop().expect("checked Delta envelope");
         let mut group = Vec::new();
+        let mut mind_prefix = text.mind_prefix;
         for (index, part) in text.parts.into_iter().enumerate() {
             group.push(part);
             let Some(images) = media.remove(&(index + 1)) else {
@@ -195,6 +196,7 @@ impl PhysicalRequest {
                 &template,
                 std::mem::take(&mut group),
                 text.prompt_cache_key.clone(),
+                std::mem::take(&mut mind_prefix),
             )?);
             for (ordinal, image) in images {
                 if let Some(slot) = self.retained.get_mut(ordinal) {
@@ -204,8 +206,12 @@ impl PhysicalRequest {
             }
         }
         if !group.is_empty() {
-            self.messages
-                .push(fragment(&template, group, text.prompt_cache_key)?);
+            self.messages.push(fragment(
+                &template,
+                group,
+                text.prompt_cache_key,
+                mind_prefix,
+            )?);
         }
         self.messages.extend(suffix);
         Ok(())
@@ -216,10 +222,12 @@ fn fragment(
     template: &Message,
     parts: Vec<ModelTextPart>,
     prompt_cache_key: Option<String>,
+    mind_prefix: bool,
 ) -> Result<Message, DynError> {
     let mut m = segmented_text_message(
         &template.role,
         SegmentedModelText {
+            mind_prefix,
             parts,
             prompt_cache_key,
         },
