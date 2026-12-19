@@ -18553,7 +18553,7 @@ button.needs-input::before,
 @media (min-height: 650px) {
 .primary-panel[data-interaction="recent"] .exchange-panel > .conversation {
     height: auto;
-    max-height: min(34dvh, 360px);
+    max-height: min(42dvh, 420px);
     flex-basis: auto;
   }
 .primary-panel[data-interaction="recent"]

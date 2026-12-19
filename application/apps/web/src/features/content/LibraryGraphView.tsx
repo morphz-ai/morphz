@@ -25,7 +25,7 @@ import {
   X,
 } from "lucide-react";
 import type { Workspace } from "../../../../../packages/core/src/model.js";
-import { contentOwnershipTitle } from "../../../../../packages/core/src/content.js";
+import { localizedOwnershipTitle } from "../../project-option-labels.js";
 import {
   WORK_RELATION_PAIR_MAX_REASONS,
   type WorkRelationKind,
@@ -432,7 +432,7 @@ export function LibraryGraphView({
   const projectTitleMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const p of projects) {
-      map.set(p.id, contentOwnershipTitle(p));
+      map.set(p.id, localizedOwnershipTitle(p));
     }
     return map;
   }, [projects]);
@@ -1473,7 +1473,7 @@ export function LibraryGraphView({
                     <option value="all">{t("library.common.allProjects")}</option>
                     {scopedProjects.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {contentOwnershipTitle(p)}
+                        {localizedOwnershipTitle(p)}
                       </option>
                     ))}
                   </Select>
@@ -1877,12 +1877,16 @@ export function LibraryGraphView({
             >
               <span>
                 <strong>{graph.stats.displayedNodes}</strong>{" "}
-                {t("library.common.libraryItem")}
+                {graph.stats.displayedNodes === 1
+                  ? t("library.graph.statNodesSingular")
+                  : t("library.graph.statNodes")}
               </span>
               <span aria-hidden="true">·</span>
               <span>
                 <strong>{graph.stats.displayedEdges}</strong>{" "}
-                {t("library.graph.linkTag")}
+                {graph.stats.displayedEdges === 1
+                  ? t("library.graph.statLinksSingular")
+                  : t("library.graph.statLinks")}
               </span>
               {graph.stats.truncated && (
                 <span className="library-graph-truncated-badge">

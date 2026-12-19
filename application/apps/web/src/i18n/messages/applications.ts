@@ -143,6 +143,17 @@ export const applicationsMessages = defineMessages({
       "拖到 Dock 或左侧栏固定；右键或长按打开快捷菜单",
     "applications.dock.manageApps": "管理应用",
 
+    // Builtin application titles
+    "applications.builtin.objects.title": "内容",
+    "applications.builtin.browser.title": "浏览器",
+    "applications.builtin.writing.title": "写作",
+    "applications.builtin.monitor.title": "活动监视器",
+    "applications.builtin.routines.title": "日常",
+    "applications.builtin.cognition.title": "认知",
+    "applications.builtin.collaborators.title": "协作",
+    "applications.builtin.reader.title": "阅读",
+    "applications.builtin.scriptStudio.title": "剧本工作室",
+
     // Application host
     "applications.host.stripAria": "{title}的应用",
     "applications.host.backToSpaceOverview": "返回 {title} 概览",
@@ -529,6 +540,17 @@ export const applicationsMessages = defineMessages({
     "applications.dock.launcherDragDescription":
       "Drag to the Dock or sidebar to pin. Right-click or long-press for quick actions.",
     "applications.dock.manageApps": "Manage apps",
+
+    // Builtin application titles
+    "applications.builtin.objects.title": "Content",
+    "applications.builtin.browser.title": "Browser",
+    "applications.builtin.writing.title": "Writing",
+    "applications.builtin.monitor.title": "Activity Monitor",
+    "applications.builtin.routines.title": "Routines",
+    "applications.builtin.cognition.title": "Cognition",
+    "applications.builtin.collaborators.title": "Collaborators",
+    "applications.builtin.reader.title": "Reader",
+    "applications.builtin.scriptStudio.title": "Script Studio",
 
     // Application host
     "applications.host.stripAria": "{title} apps",

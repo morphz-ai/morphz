@@ -9,7 +9,7 @@ import {
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Folder } from "lucide-react";
 import type { Workspace } from "../../../../../packages/core/src/model.js";
-import { contentOwnershipTitle } from "../../../../../packages/core/src/content.js";
+import { localizedOwnershipTitle } from "../../project-option-labels.js";
 import type { WorkspaceClient } from "../../client.js";
 import { scopedStorage, draftKey } from "../../local-preferences.js";
 import {
@@ -160,7 +160,7 @@ export function CreateDialog({
     (p) => p.id === resolvedProjectId,
   );
   const currentProjectTitle = currentProjectObj
-    ? contentOwnershipTitle(currentProjectObj)
+    ? localizedOwnershipTitle(currentProjectObj)
     : t("common_b.noProject");
   const charCount = useMemo(
     () => markdown.replace(/\s/g, "").length,
@@ -252,7 +252,7 @@ export function CreateDialog({
                 >
                   {eligibleProjects.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {contentOwnershipTitle(p)}
+                      {localizedOwnershipTitle(p)}
                     </option>
                   ))}
                 </Select>

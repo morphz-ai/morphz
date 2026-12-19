@@ -21,7 +21,11 @@ import {
 } from "../../../packages/core/src/object-reference.js";
 import { type RuntimeSchedule } from "../../../packages/core/src/conversation.js";
 import type { Workspace } from "../../../packages/core/src/model.js";
-import { actorName, type WorkspaceClient } from "./client.js";
+import {
+  actorName,
+  localizeActorDisplayName,
+  type WorkspaceClient,
+} from "./client.js";
 import { applicationCall } from "./application-transport.js";
 import {
   Button,
@@ -289,8 +293,14 @@ function ResultCard({
     label +=
       " · " +
       (task.assigneeId
-        ? (client.collaborators?.find((c) => c.actantId === task.assigneeId)
-            ?.name ?? actorName(state, task.assigneeId))
+        ? (() => {
+            const collabName = client.collaborators?.find(
+              (c) => c.actantId === task.assigneeId,
+            )?.name;
+            return collabName
+              ? localizeActorDisplayName(collabName)
+              : actorName(state, task.assigneeId);
+          })()
         : t("common.objectResults.unassigned"));
     extra =
       task.delivery === "ready"

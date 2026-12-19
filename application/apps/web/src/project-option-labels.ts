@@ -1,5 +1,14 @@
 import { contentOwnershipTitle } from "../../../packages/core/src/content.js";
 import type { Workspace } from "../../../packages/core/src/model.js";
+import { t } from "./i18n/index.js";
+
+export function localizedOwnershipTitle(
+  project: Parameters<typeof contentOwnershipTitle>[0],
+): string {
+  return project.kind === "desk"
+    ? t("library.common.noProject")
+    : contentOwnershipTitle(project);
+}
 
 function formatShortProjectDate(createdAt: string | undefined): string {
   if (!createdAt) return "";
@@ -21,12 +30,12 @@ export function buildProjectOptionLabels(
     ) {
       continue;
     }
-    const baseTitle = contentOwnershipTitle(project);
+    const baseTitle = localizedOwnershipTitle(project);
     activeTitles.set(baseTitle, (activeTitles.get(baseTitle) ?? 0) + 1);
   }
   const labels = new Map<string, string>();
   for (const project of projects) {
-    const baseTitle = contentOwnershipTitle(project);
+    const baseTitle = localizedOwnershipTitle(project);
     const duplicateCount = activeTitles.get(baseTitle) ?? 0;
     if (duplicateCount <= 1) {
       labels.set(project.id, baseTitle);

@@ -29,7 +29,7 @@ import {
   Upload,
 } from "lucide-react";
 import type { Artifact, Workspace } from "../../../packages/core/src/model.js";
-import { contentOwnershipTitle } from "../../../packages/core/src/content.js";
+import { localizedOwnershipTitle } from "./project-option-labels.js";
 import { RequestError, scopedStorage, type WorkspaceClient } from "./client.js";
 import { type PlatformContent } from "./platform-client.js";
 import { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
@@ -1339,7 +1339,7 @@ export function ObjectCollection({
                   <option value="all">{t("library.common.allProjects")}</option>
                   {scopedProjects.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {ownerTitles.get(p.id) ?? contentOwnershipTitle(p)}
+                      {ownerTitles.get(p.id) ?? localizedOwnershipTitle(p)}
                     </option>
                   ))}
                 </Select>

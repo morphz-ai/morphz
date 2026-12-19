@@ -55,6 +55,7 @@ import {
 import {
   cognitiveAvailabilityReason,
   cognitiveApplicationForPackage,
+  localizedApplicationTitle,
   presentationEnglishTitle,
   presentationKey,
   presentationTitle,
@@ -414,7 +415,9 @@ export function ApplicationHost({
                 <span className="toolbar-title-sep" aria-hidden="true">
                   /
                 </span>
-                <h1 className="toolbar-title">{activeApp.title}</h1>
+                <h1 className="toolbar-title">
+                  {localizedApplicationTitle(activeApp)}
+                </h1>
               </>
             )}
           </>
@@ -426,16 +429,18 @@ export function ApplicationHost({
             type="button"
             className="toolbar-app-back-title h-auto px-1.5 py-0.5 text-base font-semibold leading-[1.3] tracking-[-0.02em] text-ink"
             title={t("applications.host.backToAppOverview", {
-              title: activeApp.title,
+              title: localizedApplicationTitle(activeApp),
             })}
             onClick={() => onActiveAppTitleClick(activeApp.id)}
           >
-            {activeApp.title}
+            {localizedApplicationTitle(activeApp)}
           </Button>
         </h1>
       ) : (
         <h1 className="toolbar-title">
-          {activeApp ? activeApp.title : t("applications.host.manageTitle")}
+          {activeApp
+            ? localizedApplicationTitle(activeApp)
+            : t("applications.host.manageTitle")}
         </h1>
       )}
       {projectControls}
@@ -998,7 +1003,7 @@ export function ApplicationHost({
           <div
             className="application-pane"
             role="tabpanel"
-            aria-label={app.title}
+            aria-label={localizedApplicationTitle(app)}
             hidden={!isCurrent}
             data-closing={closingIds.has(instance.id) || undefined}
             key={instance.id}
@@ -1222,7 +1227,9 @@ function InstallApplication({
     >
       <DialogHeader>
         <DialogTitle>
-          {t("applications.host.installDialogTitle", { title: app.title })}
+          {t("applications.host.installDialogTitle", {
+            title: localizedApplicationTitle(app),
+          })}
         </DialogTitle>
         <DialogClose
           aria-label={t("applications.host.cancelInstallAria")}

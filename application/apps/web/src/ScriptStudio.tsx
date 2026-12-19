@@ -22,7 +22,7 @@ import {
   type ScriptGeneration,
   type ScriptItem,
 } from "../../../packages/core/src/script-studio.js";
-import { contentOwnershipTitle } from "../../../packages/core/src/content.js";
+import { localizedOwnershipTitle } from "./project-option-labels.js";
 import { ContentMetadata } from "./ContentMetadata.js";
 import type { WorkspaceClient } from "./client.js";
 import { StudioDialog } from "./features/script/StudioDialog.js";
@@ -235,7 +235,7 @@ export function ScriptStudio({
     },
     {
       label: t("script.studio.setProject"),
-      text: contentOwnershipTitle(space),
+      text: localizedOwnershipTitle(space),
       icon: <Folder />,
       onSelect: openOrganization,
       disabled: !canWrite,
@@ -304,7 +304,7 @@ export function ScriptStudio({
                 aria-label={t("script.studio.currentScript")}
                 title={t("script.studio.ownerProjectTitle", {
                   title: production.title,
-                  project: contentOwnershipTitle(space),
+                  project: localizedOwnershipTitle(space),
                 })}
                 onClick={() => choose(production.id)}
               >
@@ -323,7 +323,7 @@ export function ScriptStudio({
                   ? t("script.studio.scripts")
                   : t("script.studio.ownerProjectTitle", {
                       title: production?.title ?? "",
-                      project: contentOwnershipTitle(space),
+                      project: localizedOwnershipTitle(space),
                     })
               }
               tabIndex={-1}
@@ -348,7 +348,7 @@ export function ScriptStudio({
                 library && globalLibrary
                   ? t("script.studio.allScripts")
                   : t("script.studio.ownerProjectOnly", {
-                      project: contentOwnershipTitle(space),
+                      project: localizedOwnershipTitle(space),
                     })
               }
             >
@@ -356,7 +356,7 @@ export function ScriptStudio({
               <span>
                 {library && globalLibrary
                   ? t("script.studio.allScripts")
-                  : contentOwnershipTitle(space)}
+                  : localizedOwnershipTitle(space)}
               </span>
             </span>
           ) : null}

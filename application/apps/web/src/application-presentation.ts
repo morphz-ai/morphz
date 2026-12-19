@@ -25,7 +25,7 @@ import {
 import type { Workspace } from "../../../packages/core/src/model.js";
 import { projectStatus } from "../../../packages/core/src/projects.js";
 import { authorizedApplications } from "./application-dock-model.js";
-import { t } from "./i18n/index.js";
+import { t, translate } from "./i18n/index.js";
 
 export type CognitiveApplicationMetadata =
   CognitiveAppCatalogDto["versions"][number];
@@ -111,8 +111,40 @@ export function normalizeApplicationPresentation(
 
 export const presentationKey = (entry: ApplicationPresentationEntry) =>
   entry.key;
+export function localizedApplicationTitle(app: {
+  id: string;
+  title: string;
+}): string {
+  switch (app.id) {
+    case objectsApplication.id:
+      return app.title ===
+        translate("zh-CN", "applications.builtin.objects.title")
+        ? t("applications.builtin.objects.title")
+        : app.title;
+    case browserApplication.id:
+      return t("applications.builtin.browser.title");
+    case writingApplication.id:
+      return t("applications.builtin.writing.title");
+    case monitorApplication.id:
+      return t("applications.builtin.monitor.title");
+    case routineApplication.id:
+      return t("applications.builtin.routines.title");
+    case cognitionApplication.id:
+      return t("applications.builtin.cognition.title");
+    case collaboratorsApplication.id:
+      return t("applications.builtin.collaborators.title");
+    case readerApplication.id:
+      return t("applications.builtin.reader.title");
+    case scriptStudioApplication.id:
+      return t("applications.builtin.scriptStudio.title");
+    default:
+      return app.title;
+  }
+}
 export const presentationTitle = (entry: ApplicationPresentationEntry) =>
-  entry.kind === "cognitive" ? entry.metadata.title : entry.application.title;
+  entry.kind === "cognitive"
+    ? entry.metadata.title
+    : localizedApplicationTitle(entry.application);
 export function presentationEnglishTitle(entry: ApplicationPresentationEntry) {
   if (entry.kind === "builtin" && entry.application.id === routineApplication.id)
     return routinesName.en;

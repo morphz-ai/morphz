@@ -15,7 +15,7 @@ import {
 } from "../../../packages/core/src/connection.js";
 import { taskRuntimeSchema } from "../../../packages/core/src/task-runtime.js";
 import { retainTaskRuntimeProjections } from "./task-runtime-projection.js";
-import { t } from "./i18n/index.js";
+import { t, translate } from "./i18n/index.js";
 import {
   migrateLegacyLocalState,
   migrateApplicationLocalState,
@@ -3136,9 +3136,14 @@ export function useWorkspace() {
   };
 }
 export type WorkspaceClient = ReturnType<typeof useWorkspace>;
+export function localizeActorDisplayName(name: string): string {
+  return name === translate("zh-CN", "settings.profile.defaultHumanName")
+    ? t("settings.profile.defaultHumanName")
+    : name;
+}
 export function actorName(state: Workspace, id: string) {
-  return (
-    state.actants.find((a) => a.id === id)?.name ??
-    t("common_a.client.unknownActor")
-  );
+  const name = state.actants.find((a) => a.id === id)?.name;
+  return name
+    ? localizeActorDisplayName(name)
+    : t("common_a.client.unknownActor");
 }

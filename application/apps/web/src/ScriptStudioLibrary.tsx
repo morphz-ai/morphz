@@ -3,7 +3,7 @@ import { Clapperboard } from "lucide-react";
 import { useLayoutEffect } from "react";
 import type { ScriptLibraryEntry } from "./platform-client.js";
 import type { Workspace } from "../../../packages/core/src/model.js";
-import { contentOwnershipTitle } from "../../../packages/core/src/content.js";
+import { localizedOwnershipTitle } from "./project-option-labels.js";
 import type { WorkspaceClient } from "./client.js";
 import { useVisibleScriptOverview } from "./useVisibleScriptOverview.js";
 import { useContentDirectory } from "./useContentDirectory.js";
@@ -66,7 +66,7 @@ export function ScriptStudioLibrary({
     if (!directory.busy) onReady();
   }, [directory.items, directory.busy, onReady]);
   const ownerTitles = new Map(
-    projects.map((owner) => [owner.id, contentOwnershipTitle(owner)]),
+    projects.map((owner) => [owner.id, localizedOwnershipTitle(owner)]),
   );
   return (
     <div className="script-library">
