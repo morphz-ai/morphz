@@ -76,24 +76,26 @@ import {
   type CollaboratorTaskSummary,
 } from "../../collaborators/collaborator-client.js";
 import {
-  COLLABORATOR_PRESETS,
   buildAgentOnboardingPrompt,
   buildAntigravityBridgeEnablePrompt,
-  collaboratorScopeLabels,
-  contextSharingLabels,
   detectCollaboratorPreset,
+  getCollaboratorPresets,
+  getCollaboratorScopeLabels,
+  getContextSharingLabels,
+  getOwnerTokenScopeLabels,
+  getProjectAccessLabels,
+  getUnfiledDocAccessLabels,
+  getUnfiledTaskAccessLabels,
   isCollaboratorAssignableToProject,
-  ownerTokenScopeLabels,
-  projectAccessLabels,
   resolveNextCollaboratorTab,
   selectPartnerLocalTools,
   summarizeCollaboratorAccess,
-  unfiledDocAccessLabels,
-  unfiledTaskAccessLabels,
   type CollaboratorPresetId,
 } from "../../collaborators/collaborator-helpers.js";
 import { copyText } from "../../clipboard-text.js";
 import { CollaboratorConversationView } from "./CollaboratorConversationView.js";
+import { t, useLocale, type AppLocale } from "../../i18n/index.js";
+import { formatDateTime, formatShortDate } from "../../i18n/format.js";
 
 export type CollaboratorWorkbenchTab = "chat" | "tasks" | "settings";
 
@@ -108,34 +110,43 @@ function tokenPrefixMatches(
   );
 }
 
-const executionStatusLabel: Record<string, string> = {
-  planned: "待处理",
-  active: "进行中",
-  waiting: "等待中",
-  completed: "已完成",
-  cancelled: "已取消",
-};
+function getExecutionStatusLabels(): Record<string, string> {
+  return {
+    planned: t("collaborators.taskStatus.planned"),
+    active: t("collaborators.taskStatus.active"),
+    waiting: t("collaborators.taskStatus.waiting"),
+    completed: t("collaborators.taskStatus.completed"),
+    cancelled: t("collaborators.taskStatus.cancelled"),
+  };
+}
 
-const outboundDriverOptions: Array<{
+function getOutboundDriverOptions(): Array<{
   value: "" | CollaboratorOutboundDriver;
   label: string;
-}> = [
-  { value: "", label: "未启用，仅支持对方连入" },
-  { value: "codex", label: "Codex" },
-  { value: "claude-code", label: "Claude Code" },
-  { value: "agy", label: "Antigravity" },
-  { value: "gemini-cli", label: "Gemini CLI" },
-  { value: "cursor-cli", label: "Cursor CLI" },
-];
+}> {
+  return [
+    { value: "", label: t("collaborators.outbound.driver.none") },
+    { value: "codex", label: "Codex" },
+    { value: "claude-code", label: "Claude Code" },
+    { value: "agy", label: "Antigravity" },
+    { value: "gemini-cli", label: "Gemini CLI" },
+    { value: "cursor-cli", label: "Cursor CLI" },
+  ];
+}
 
-const outboundPermissionPolicyOptions: Array<{
+function getOutboundPermissionPolicyOptions(): Array<{
   value: CollaboratorOutboundPermissionPolicy;
   label: string;
-}> = [
-  { value: "inherit", label: "继承 Morphz 当前会话权限" },
-  { value: "readonly", label: "仅限只读分析" },
-  { value: "workspace-write", label: "允许修改工作区代码" },
-];
+}> {
+  return [
+    { value: "inherit", label: t("collaborators.outbound.policy.inherit") },
+    { value: "readonly", label: t("collaborators.outbound.policy.readonly") },
+    {
+      value: "workspace-write",
+      label: t("collaborators.outbound.policy.workspaceWrite"),
+    },
+  ];
+}
 
 function toolMonogram(id: LocalAgentToolId): string {
   switch (id) {
@@ -154,31 +165,47 @@ function toolMonogram(id: LocalAgentToolId): string {
   }
 }
 
-function formatShortDate(iso: string | null): string {
-  if (!iso) return "永不过期";
+function formatExpiryDate(iso: string | null, locale: AppLocale): string {
+  if (!iso) return t("collaborators.token.neverExpires");
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
+  return formatShortDate(
+    d,
+    {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    },
+    locale,
+  );
 }
 
-function formatRelativeOrTime(iso: string | null): string {
-  if (!iso) return "尚未连接";
+function formatRelativeOrTime(iso: string | null, locale: AppLocale): string {
+  if (!iso) return t("collaborators.status.notConnectedYet");
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
-  if (diffSec < 60) return "刚刚活跃";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  return d.toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  if (diffSec < 60) return t("collaborators.status.activeJustNow");
+  if (diffSec < 3600) {
+    return t("collaborators.chat.time.minutesAgo", {
+      count: Math.floor(diffSec / 60),
+    });
+  }
+  if (diffSec < 86400) {
+    return t("collaborators.chat.time.hoursAgo", {
+      count: Math.floor(diffSec / 3600),
+    });
+  }
+  return formatDateTime(
+    d,
+    {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    },
+    locale,
+  );
 }
 
 function expiryDaysOptionValue(days: number | null): string {
@@ -260,6 +287,18 @@ export function CollaboratorsWorkspace({
   onOpenTasks?: () => void;
   onNotice?: (message: string) => void;
 }) {
+  const locale = useLocale();
+  const collaboratorPresets = getCollaboratorPresets();
+  const collaboratorScopeLabels = getCollaboratorScopeLabels();
+  const ownerTokenScopeLabels = getOwnerTokenScopeLabels();
+  const unfiledTaskAccessLabels = getUnfiledTaskAccessLabels();
+  const unfiledDocAccessLabels = getUnfiledDocAccessLabels();
+  const projectAccessLabels = getProjectAccessLabels();
+  const contextSharingLabels = getContextSharingLabels();
+  const executionStatusLabels = getExecutionStatusLabels();
+  const outboundDriverOptions = getOutboundDriverOptions();
+  const outboundPermissionPolicyOptions = getOutboundPermissionPolicyOptions();
+
   const [collaborators, setCollaborators] = useState<CollaboratorView[]>(
     () => client.collaborators ?? [],
   );
@@ -491,7 +530,7 @@ export function CollaboratorsWorkspace({
         setLoadError(
           err instanceof Error && err.message
             ? err.message
-            : "加载失败，请稍后重试。",
+            : t("collaborators.error.loadFailed"),
         );
       } finally {
         if (!controller.signal.aborted) {
@@ -836,7 +875,7 @@ export function CollaboratorsWorkspace({
   );
 
   async function applyEditPreset(presetId: CollaboratorPresetId) {
-    const preset = COLLABORATOR_PRESETS.find((p) => p.id === presetId);
+    const preset = collaboratorPresets.find((p) => p.id === presetId);
     if (!preset) return;
     const nextProjectAccess =
       presetId === "project-partner" && activeProjects.length === 0
@@ -909,13 +948,15 @@ export function CollaboratorsWorkspace({
       void listApiTokens({ limit: 100 })
         .then((toks) => setTokens(toks))
         .catch(() => {});
-      onNotice?.(`已切换为${preset.title}`);
+      onNotice?.(
+        t("collaborators.notice.presetSwitched", { title: preset.title }),
+      );
     } catch (err) {
       if (activeSelectedIdRef.current === targetId) {
         setEditError(
           err instanceof Error && err.message
             ? err.message
-            : "保存失败，请稍后重试。",
+            : t("collaborators.error.saveFailed"),
         );
       }
     } finally {
@@ -924,7 +965,7 @@ export function CollaboratorsWorkspace({
   }
 
   function applyCreatePreset(presetId: CollaboratorPresetId) {
-    const preset = COLLABORATOR_PRESETS.find((p) => p.id === presetId);
+    const preset = collaboratorPresets.find((p) => p.id === presetId);
     if (!preset) return;
     setCFormError("");
     setCUnfiledTask(preset.boundary.unfiledTaskAccess);
@@ -973,8 +1014,8 @@ export function CollaboratorsWorkspace({
     setConnectingToolId(tool.id);
     setActionError("");
     const defaultPreset = (
-      COLLABORATOR_PRESETS.find((preset) => preset.id === "full-collab") ??
-      COLLABORATOR_PRESETS[0]!
+      collaboratorPresets.find((preset) => preset.id === "full-collab") ??
+      collaboratorPresets[0]!
     ).boundary;
     try {
       const created = await createCollaborator({
@@ -1009,17 +1050,26 @@ export function CollaboratorsWorkspace({
             plaintext: created.plaintext,
           });
           selectPartner(created.collaborator.id, "chat");
-          onNotice?.(`已接入 ${tool.name}，配置已写入 ${result.configPath}`);
+          onNotice?.(
+            t("collaborators.notice.connectedTool", {
+              name: tool.name,
+              path: result.configPath,
+            }),
+          );
           return;
         } catch (err) {
           setSecretAdvancedOpen(false);
           setRevealedSecret({
-            title: `已添加 ${created.collaborator.name}`,
+            title: t("collaborators.secret.titleAdded", {
+              name: created.collaborator.name,
+            }),
             partnerName: created.collaborator.name,
             subtitle:
               err instanceof Error && err.message
                 ? err.message
-                : `未能自动写入 ${tool.name} 配置，可复制下方提示词或展开高级选项完成接入。`,
+                : t("collaborators.secret.subtitleWriteFailed", {
+                    name: tool.name,
+                  }),
             plaintext: created.plaintext,
             tokenPrefix: created.token.tokenPrefix,
             openChatIdAfterClose: created.collaborator.id,
@@ -1030,7 +1080,9 @@ export function CollaboratorsWorkspace({
 
       setSecretAdvancedOpen(false);
       setRevealedSecret({
-        title: `已添加 ${created.collaborator.name}`,
+        title: t("collaborators.secret.titleAdded", {
+          name: created.collaborator.name,
+        }),
         partnerName: created.collaborator.name,
         plaintext: created.plaintext,
         tokenPrefix: created.token.tokenPrefix,
@@ -1038,7 +1090,9 @@ export function CollaboratorsWorkspace({
       });
     } catch (err) {
       setActionError(
-        err instanceof Error && err.message ? err.message : `接入 ${tool.name} 失败。`,
+        err instanceof Error && err.message
+          ? err.message
+          : t("collaborators.error.connectToolFailed", { name: tool.name }),
       );
     } finally {
       setConnectingToolId(null);
@@ -1087,7 +1141,12 @@ export function CollaboratorsWorkspace({
         if (openChatOnSuccess) {
           selectPartner(target.id, "chat");
         }
-        onNotice?.(`已重新同步 ${tool.name}，沿用现有令牌，配置已写入 ${result.configPath}`);
+        onNotice?.(
+          t("collaborators.notice.resyncedTool", {
+            name: tool.name,
+            path: result.configPath,
+          }),
+        );
         return;
       }
 
@@ -1122,11 +1181,16 @@ export function CollaboratorsWorkspace({
         if (openChatOnSuccess) {
           selectPartner(target.id, "chat");
         }
-        onNotice?.(`已连接 ${tool.name}，配置已写入 ${result.configPath}`);
+        onNotice?.(
+          t("collaborators.notice.boundTool", {
+            name: tool.name,
+            path: result.configPath,
+          }),
+        );
       } catch (err) {
         setSecretAdvancedOpen(false);
         setRevealedSecret({
-          title: `已生成令牌，请手动接入 ${tool.name}`,
+          title: t("collaborators.secret.titleManualBind", { name: tool.name }),
           partnerName: target.name,
           subtitle: err instanceof Error ? err.message : undefined,
           plaintext: minted.plaintext,
@@ -1136,7 +1200,9 @@ export function CollaboratorsWorkspace({
       }
     } catch (err) {
       setActionError(
-        err instanceof Error && err.message ? err.message : `连接 ${tool.name} 失败。`,
+        err instanceof Error && err.message
+          ? err.message
+          : t("collaborators.error.bindToolFailed", { name: tool.name }),
       );
     } finally {
       setConnectingToolId(null);
@@ -1150,10 +1216,12 @@ export function CollaboratorsWorkspace({
     try {
       await desktopBridge.disconnectTool({ toolId: tool.id });
       await refreshLocalTools();
-      onNotice?.(`已断开 ${tool.name}`);
+      onNotice?.(t("collaborators.notice.disconnectedTool", { name: tool.name }));
     } catch (err) {
       setActionError(
-        err instanceof Error && err.message ? err.message : `断开 ${tool.name} 失败。`,
+        err instanceof Error && err.message
+          ? err.message
+          : t("collaborators.error.disconnectToolFailed", { name: tool.name }),
       );
     } finally {
       setDisconnectingToolId(null);
@@ -1181,13 +1249,13 @@ export function CollaboratorsWorkspace({
         setAssignOpen(false);
         setObservationRev((v) => v + 1);
       }
-      onNotice?.(`已指派给 ${targetName}`);
+      onNotice?.(t("collaborators.notice.assigned", { name: targetName }));
     } catch (err) {
       if (activeSelectedIdRef.current === targetId) {
         setActionError(
           err instanceof Error && err.message
             ? err.message
-            : "指派失败，请稍后重试。",
+            : t("collaborators.error.assignFailed"),
         );
       }
     } finally {
@@ -1198,7 +1266,11 @@ export function CollaboratorsWorkspace({
   function openCreateTokenModal(collaborator: CollaboratorView | null) {
     setActionError("");
     setTFormError("");
-    setTName(collaborator ? collaborator.name : "个人令牌");
+    setTName(
+      collaborator
+        ? collaborator.name
+        : t("collaborators.token.defaultPersonalName"),
+    );
     setTScopes(
       collaborator ? [...collaborator.scopes] : [...defaultOwnerTokenScopes],
     );
@@ -1211,15 +1283,15 @@ export function CollaboratorsWorkspace({
     if (!selected || savingEdit || selected.status === "revoked") return;
     const trimmedName = editName.trim();
     if (!trimmedName) {
-      setEditError("请输入名称。");
+      setEditError(t("collaborators.error.nameRequired"));
       return;
     }
     if (editScopes.length === 0) {
-      setEditError("请至少选择一项操作权限。");
+      setEditError(t("collaborators.error.scopeRequired"));
       return;
     }
     if (editProjectAccess === "selected" && editProjectIds.length === 0) {
-      setEditError("请至少选择一个项目。");
+      setEditError(t("collaborators.error.projectRequired"));
       return;
     }
     const targetId = selected.id;
@@ -1249,13 +1321,13 @@ export function CollaboratorsWorkspace({
       void listApiTokens({ limit: 100 })
         .then((toks) => setTokens(toks))
         .catch(() => {});
-      onNotice?.("权限已保存");
+      onNotice?.(t("collaborators.notice.permissionsSaved"));
     } catch (err) {
       if (activeSelectedIdRef.current === targetId) {
         setEditError(
           err instanceof Error && err.message
             ? err.message
-            : "保存失败，请稍后重试。",
+            : t("collaborators.error.saveFailed"),
         );
       }
     } finally {
@@ -1276,12 +1348,14 @@ export function CollaboratorsWorkspace({
       void client.refreshCollaborators();
       onNotice?.(
         nextStatus === "active"
-          ? `已恢复 ${updated.name}`
-          : `已暂停 ${updated.name}`,
+          ? t("collaborators.notice.resumed", { name: updated.name })
+          : t("collaborators.notice.paused", { name: updated.name }),
       );
     } catch (err) {
       setActionError(
-        err instanceof Error && err.message ? err.message : "更新状态失败。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("collaborators.error.updateStatusFailed"),
       );
     } finally {
       setMutatingId(null);
@@ -1293,16 +1367,16 @@ export function CollaboratorsWorkspace({
     if (cSubmitting) return;
     const trimmedName = cName.trim();
     if (!trimmedName) {
-      setCFormError("请输入名称。");
+      setCFormError(t("collaborators.error.nameRequired"));
       collabNameRef.current?.focus();
       return;
     }
     if (cScopes.length === 0) {
-      setCFormError("请至少选择一项操作权限。");
+      setCFormError(t("collaborators.error.scopeRequired"));
       return;
     }
     if (cProjectAccess === "selected" && cProjectIds.length === 0) {
-      setCFormError("请至少选择一个项目。");
+      setCFormError(t("collaborators.error.projectRequired"));
       return;
     }
     setCSubmitting(true);
@@ -1328,7 +1402,9 @@ export function CollaboratorsWorkspace({
       // Defer entering chat tab until user closes the one-time token modal so
       // native chat <main hidden> does not conceal the modal dialog.
       setRevealedSecret({
-        title: `已添加 ${res.collaborator.name}`,
+        title: t("collaborators.secret.titleAdded", {
+          name: res.collaborator.name,
+        }),
         partnerName: res.collaborator.name,
         plaintext: res.plaintext,
         tokenPrefix: res.token.tokenPrefix,
@@ -1337,7 +1413,9 @@ export function CollaboratorsWorkspace({
       void client.refreshCollaborators();
     } catch (err) {
       setCFormError(
-        err instanceof Error && err.message ? err.message : "添加失败，请稍后重试。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("collaborators.error.addFailed"),
       );
     } finally {
       setCSubmitting(false);
@@ -1349,12 +1427,12 @@ export function CollaboratorsWorkspace({
     if (!tokenModal || tSubmitting) return;
     const trimmedName = tName.trim();
     if (!trimmedName) {
-      setTFormError("请输入令牌名称。");
+      setTFormError(t("collaborators.error.tokenNameRequired"));
       tokenNameRef.current?.focus();
       return;
     }
     if (tScopes.length === 0) {
-      setTFormError("请至少选择一项权限。");
+      setTFormError(t("collaborators.error.tokenScopeRequired"));
       return;
     }
     setTSubmitting(true);
@@ -1368,8 +1446,10 @@ export function CollaboratorsWorkspace({
       });
       setTokens((prev) => [res.token, ...prev]);
       const label = tokenModal.collaborator
-        ? `为 ${tokenModal.collaborator.name} 生成了新令牌`
-        : "已生成个人令牌";
+        ? t("collaborators.secret.titleMintedForPartner", {
+            name: tokenModal.collaborator.name,
+          })
+        : t("collaborators.secret.titleMintedPersonal");
       setTokenModal(null);
       setCopiedKey("");
       setSecretAdvancedOpen(false);
@@ -1383,7 +1463,9 @@ export function CollaboratorsWorkspace({
       });
     } catch (err) {
       setTFormError(
-        err instanceof Error && err.message ? err.message : "生成令牌失败。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("collaborators.error.createTokenFailed"),
       );
     } finally {
       setTSubmitting(false);
@@ -1409,10 +1491,12 @@ export function CollaboratorsWorkspace({
         selectPartner(null, "chat");
       }
       void client.refreshCollaborators();
-      onNotice?.(`已移除 ${revoked.name}`);
+      onNotice?.(t("collaborators.notice.removed", { name: revoked.name }));
     } catch (err) {
       setActionError(
-        err instanceof Error && err.message ? err.message : "移除失败，请稍后重试。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("collaborators.error.removeFailed"),
       );
     } finally {
       setMutatingId(null);
@@ -1427,10 +1511,12 @@ export function CollaboratorsWorkspace({
       const revoked = await revokeApiToken(item.id);
       setTokens((prev) => prev.map((t) => (t.id === revoked.id ? revoked : t)));
       setConfirmRevokeTokenId(null);
-      onNotice?.(`已吊销 ${revoked.name}`);
+      onNotice?.(t("collaborators.notice.revoked", { name: revoked.name }));
     } catch (err) {
       setActionError(
-        err instanceof Error && err.message ? err.message : "吊销失败，请稍后重试。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("collaborators.error.revokeFailed"),
       );
     } finally {
       setMutatingId(null);
@@ -1489,7 +1575,9 @@ export function CollaboratorsWorkspace({
         </span>
         <span className="collab-topbar-name">{selected.name}</span>
         {selected.role && <Badge variant="accent">{selected.role}</Badge>}
-        {selected.status === "disabled" && <Badge variant="warning">已暂停</Badge>}
+        {selected.status === "disabled" && (
+          <Badge variant="warning">{t("collaborators.status.paused")}</Badge>
+        )}
       </div>
       <div className="collab-toolbar-actions">
         {effectiveTab === "chat" && dialogue && selected.conversationId && (
@@ -1497,7 +1585,7 @@ export function CollaboratorsWorkspace({
             kind: "conversation", projectId: dialogue.id, id: selected.conversationId,
           }} />
         )}
-        <TabsList aria-label="伙伴视图">
+        <TabsList aria-label={t("collaborators.toolbar.tabsAria")}>
           <TabsTrigger
             value="chat"
             active={effectiveTab === "chat"}
@@ -1508,21 +1596,21 @@ export function CollaboratorsWorkspace({
               switchTab("chat");
             }}
           >
-            对话
+            {t("collaborators.toolbar.tabChat")}
           </TabsTrigger>
           <TabsTrigger
             value="tasks"
             active={effectiveTab === "tasks"}
             onClick={() => switchTab("tasks")}
           >
-            事项
+            {t("collaborators.toolbar.tabTasks")}
           </TabsTrigger>
           <TabsTrigger
             value="settings"
             active={effectiveTab === "settings"}
             onClick={() => switchTab("settings")}
           >
-            设置
+            {t("collaborators.toolbar.tabSettings")}
           </TabsTrigger>
         </TabsList>
       </div>
@@ -1530,10 +1618,22 @@ export function CollaboratorsWorkspace({
   ) : (
     <div className="collab-toolbar">
       <div className="collab-toolbar-summary">
-        <span>{activeCollaborators.length} 位伙伴</span>
+        <span>
+          {t(
+            activeCollaborators.length === 1
+              ? "collaborators.toolbar.partnerCountOne"
+              : "collaborators.toolbar.partnerCount",
+            { count: activeCollaborators.length },
+          )}
+        </span>
         {discoverableToolsForOverview.length > 0 && (
           <span className="collab-toolbar-discovery-hint">
-            · 发现 {discoverableToolsForOverview.length} 个可接入工具
+            {t(
+              discoverableToolsForOverview.length === 1
+                ? "collaborators.toolbar.discoverHintOne"
+                : "collaborators.toolbar.discoverHint",
+              { count: discoverableToolsForOverview.length },
+            )}
           </span>
         )}
       </div>
@@ -1545,14 +1645,14 @@ export function CollaboratorsWorkspace({
           onClick={() => setPatDialogOpen(true)}
         >
           <KeyRound size={13} aria-hidden="true" />
-          个人令牌
+          {t("collaborators.toolbar.personalTokens")}
         </Button>
         <Button
           type="button"
           variant="ghost"
           size="icon-sm"
-          aria-label="刷新"
-          title="刷新"
+          aria-label={t("collaborators.action.refresh")}
+          title={t("collaborators.action.refresh")}
           disabled={!client.online || refreshing || loading}
           onClick={() => {
             void fetchAll(true);
@@ -1573,7 +1673,7 @@ export function CollaboratorsWorkspace({
           onClick={openCreateCollaborator}
         >
           <Plus size={14} aria-hidden="true" />
-          添加伙伴
+          {t("collaborators.action.addPartner")}
         </Button>
       </div>
     </div>
@@ -1582,7 +1682,10 @@ export function CollaboratorsWorkspace({
   const isChatView = Boolean(selected && effectiveTab === "chat");
 
   return (
-    <section className="collab-workspace" aria-label="协作">
+    <section
+      className="collab-workspace"
+      aria-label={t("collaborators.workspace.ariaLabel")}
+    >
       {toolbarTarget ? (
         createPortal(hud, toolbarTarget)
       ) : (
@@ -1597,7 +1700,7 @@ export function CollaboratorsWorkspace({
 
       {!isChatView && loading && orderedCollaborators.length === 0 ? (
         <div className="collab-center-state" role="status">
-          正在加载…
+          {t("collaborators.workspace.loading")}
         </div>
       ) : !selected ? (
         orderedCollaborators.length === 0 ? (
@@ -1609,14 +1712,15 @@ export function CollaboratorsWorkspace({
                     <Sparkles size={20} />
                   </span>
                   <div>
-                    <h2>连接智能体与伙伴</h2>
-                    <p>
-                      每个接入的智能体都拥有独立身份与专属对话，只在你允许的范围内协作。
-                    </p>
+                    <h2>{t("collaborators.welcome.title")}</h2>
+                    <p>{t("collaborators.welcome.description")}</p>
                   </div>
                 </div>
 
-                <div className="collab-discovery-list" aria-label="本机发现的工具">
+                <div
+                  className="collab-discovery-list"
+                  aria-label={t("collaborators.welcome.toolsAria")}
+                >
                   {installedLocalTools.map((tool) => {
                     const busy = connectingToolId === tool.id;
                     return (
@@ -1650,7 +1754,9 @@ export function CollaboratorsWorkspace({
                           onClick={() => void handleQuickConnectTool(tool)}
                         >
                           <Zap size={13} aria-hidden="true" />
-                          {busy ? "接入中…" : "接入"}
+                          {busy
+                            ? t("collaborators.welcome.connecting")
+                            : t("collaborators.welcome.connect")}
                         </Button>
                       </div>
                     );
@@ -1666,15 +1772,15 @@ export function CollaboratorsWorkspace({
                     onClick={openCreateCollaborator}
                   >
                     <Plus size={14} aria-hidden="true" />
-                    手动添加智能体
+                    {t("collaborators.welcome.addManually")}
                   </Button>
                 </div>
               </div>
             ) : (
               <EmptyState
                 icon={<Bot size={22} aria-hidden="true" />}
-                title="添加第一位伙伴"
-                description="为智能体伙伴建立独立身份，指派事项并实时查看它与 Morphz 的协作过程。"
+                title={t("collaborators.empty.title")}
+                description={t("collaborators.empty.description")}
                 action={
                   <Button
                     type="button"
@@ -1684,7 +1790,7 @@ export function CollaboratorsWorkspace({
                     onClick={openCreateCollaborator}
                   >
                     <Plus size={14} aria-hidden="true" />
-                    添加伙伴
+                    {t("collaborators.action.addPartner")}
                   </Button>
                 }
               />
@@ -1696,12 +1802,19 @@ export function CollaboratorsWorkspace({
               {connectSuccessBanner && (
                 <div className="collab-connect-banner" role="status">
                   <div className="collab-connect-banner-text">
-                    <strong>已接入 {connectSuccessBanner.toolName}</strong>
+                    <strong>
+                      {t("collaborators.banner.connectedTitle", {
+                        name: connectSuccessBanner.toolName,
+                      })}
+                    </strong>
                     <span>
-                      配置已写入 <code>{connectSuccessBanner.configPath}</code>，在{" "}
-                      {connectSuccessBanner.toolName} 中新开会话即可开始协作。
+                      {t("collaborators.banner.configWrittenPrefix")}
+                      <code>{connectSuccessBanner.configPath}</code>
+                      {t("collaborators.banner.configWrittenSuffix", {
+                        name: connectSuccessBanner.toolName,
+                      })}
                       {connectSuccessBanner.toolName === "Antigravity"
-                        ? " 已同步写入 Morphz Bridge 扩展文件，在 Antigravity 设置中启用 Sidecars 后可直连桌面端会话。"
+                        ? t("collaborators.banner.antigravitySidecarNote")
                         : ""}
                     </span>
                   </div>
@@ -1715,19 +1828,19 @@ export function CollaboratorsWorkspace({
                           void copyValue(
                             "banner-agy-bridge",
                             buildAntigravityBridgeEnablePrompt(),
-                            "已复制反重力启用提示词",
+                            t("collaborators.notice.copiedBridgePrompt"),
                           )
                         }
                       >
                         {copiedKey === "banner-agy-bridge" ? (
                           <>
                             <Check size={13} aria-hidden="true" />
-                            已复制启用提示词
+                            {t("collaborators.banner.copiedBridgePrompt")}
                           </>
                         ) : (
                           <>
                             <Copy size={13} aria-hidden="true" />
-                            复制启用桥接提示词
+                            {t("collaborators.banner.copyBridgePrompt")}
                           </>
                         )}
                       </Button>
@@ -1741,19 +1854,19 @@ export function CollaboratorsWorkspace({
                           void copyValue(
                             "banner-token",
                             connectSuccessBanner.plaintext,
-                            "已复制令牌",
+                            t("collaborators.notice.copiedToken"),
                           )
                         }
                       >
                         {copiedKey === "banner-token" ? (
                           <>
                             <Check size={13} aria-hidden="true" />
-                            已复制
+                            {t("collaborators.action.copied")}
                           </>
                         ) : (
                           <>
                             <Copy size={13} aria-hidden="true" />
-                            复制令牌
+                            {t("collaborators.banner.copyToken")}
                           </>
                         )}
                       </Button>
@@ -1764,15 +1877,18 @@ export function CollaboratorsWorkspace({
                       size="xs"
                       onClick={() => setConnectSuccessBanner(null)}
                     >
-                      知道了
+                      {t("collaborators.banner.dismiss")}
                     </Button>
                   </div>
                 </div>
               )}
 
-              <section className="collab-overview-section" aria-label="伙伴">
+              <section
+                className="collab-overview-section"
+                aria-label={t("collaborators.overview.partners")}
+              >
                 <div className="collab-overview-head">
-                  <h2>伙伴</h2>
+                  <h2>{t("collaborators.overview.partners")}</h2>
                 </div>
                 <div className="collab-partner-grid">
                   {orderedCollaborators.map((collab) => {
@@ -1786,10 +1902,10 @@ export function CollaboratorsWorkspace({
                       (boundTools.length > 0 || latestUse !== null);
                     const statusText =
                       collab.status === "disabled"
-                        ? "已暂停"
+                        ? t("collaborators.status.paused")
                         : boundTools.length > 0
-                          ? "已连接"
-                          : formatRelativeOrTime(latestUse);
+                          ? t("collaborators.status.connected")
+                          : formatRelativeOrTime(latestUse, locale);
                     return (
                       <Button
                         key={collab.id}
@@ -1837,7 +1953,7 @@ export function CollaboratorsWorkspace({
                             <span>{statusText}</span>
                           </span>
                           <span className="collab-partner-card-cta">
-                            进入对话 →
+                            {t("collaborators.overview.openChat")}
                           </span>
                         </div>
                       </Button>
@@ -1849,10 +1965,10 @@ export function CollaboratorsWorkspace({
               {discoverableToolsForOverview.length > 0 && (
                 <section
                   className="collab-overview-section"
-                  aria-label="本机发现"
+                  aria-label={t("collaborators.overview.discovery")}
                 >
                   <div className="collab-overview-head">
-                    <h2>本机发现</h2>
+                    <h2>{t("collaborators.overview.discovery")}</h2>
                   </div>
                   <div className="collab-discovery-list">
                     {discoverableToolsForOverview.map((tool) => {
@@ -1902,7 +2018,9 @@ export function CollaboratorsWorkspace({
                                 )
                               }
                             >
-                              {busy ? "同步中…" : "同步配置"}
+                              {busy
+                                ? t("collaborators.overview.syncing")
+                                : t("collaborators.overview.syncConfig")}
                             </Button>
                           ) : (
                             <Button
@@ -1915,7 +2033,9 @@ export function CollaboratorsWorkspace({
                               onClick={() => void handleQuickConnectTool(tool)}
                             >
                               <Zap size={13} aria-hidden="true" />
-                              {busy ? "接入中…" : "接入"}
+                              {busy
+                                ? t("collaborators.welcome.connecting")
+                                : t("collaborators.welcome.connect")}
                             </Button>
                           )}
                         </div>
@@ -1930,10 +2050,14 @@ export function CollaboratorsWorkspace({
       ) : effectiveTab === "tasks" ? (
         <div className="collab-single-scroll">
           <div className="collab-single-canvas">
-            <section className="collab-block" aria-label="指派的事项">
+            <section
+              className="collab-block"
+              aria-label={t("collaborators.tasks.heading")}
+            >
               <div className="collab-block-head">
                 <h3>
-                  指派的事项{tasks.length > 0 ? ` · ${tasks.length}` : ""}
+                  {t("collaborators.tasks.heading")}
+                  {tasks.length > 0 ? ` · ${tasks.length}` : ""}
                 </h3>
                 <div className="collab-block-head-actions">
                   {selected.status === "active" && inboxProjectId && (
@@ -1949,7 +2073,7 @@ export function CollaboratorsWorkspace({
                       }}
                     >
                       <Plus size={13} aria-hidden="true" />
-                      新建指派
+                      {t("collaborators.tasks.newAssign")}
                     </Button>
                   )}
                   {onOpenTasks && (
@@ -1959,7 +2083,7 @@ export function CollaboratorsWorkspace({
                       size="xs"
                       onClick={onOpenTasks}
                     >
-                      查看全部
+                      {t("collaborators.tasks.viewAll")}
                     </Button>
                   )}
                 </div>
@@ -1972,7 +2096,9 @@ export function CollaboratorsWorkspace({
                 >
                   <Input
                     ref={assignInputRef}
-                    placeholder={`给 ${selected.name} 指派一项事项…`}
+                    placeholder={t("collaborators.tasks.assignPlaceholder", {
+                      name: selected.name,
+                    })}
                     maxLength={180}
                     value={assignTitle}
                     onChange={(e) => setAssignTitle(e.target.value)}
@@ -1984,12 +2110,14 @@ export function CollaboratorsWorkspace({
                     if (quickAssignProjects.length === 0) return null;
                     return (
                       <Select
-                        aria-label="所属项目"
+                        aria-label={t("collaborators.tasks.projectAria")}
                         className="collab-task-quick-project"
                         value={assignProjectId}
                         onChange={(e) => setAssignProjectId(e.target.value)}
                       >
-                        <option value={inboxProjectId}>未归类</option>
+                        <option value={inboxProjectId}>
+                          {t("collaborators.tasks.unfiled")}
+                        </option>
                         {quickAssignProjects.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.title}
@@ -2004,16 +2132,22 @@ export function CollaboratorsWorkspace({
                     size="sm"
                     disabled={!assignTitle.trim() || assigning}
                   >
-                    {assigning ? "指派中…" : "指派"}
+                    {assigning
+                      ? t("collaborators.tasks.assigning")
+                      : t("collaborators.tasks.assign")}
                   </Button>
                 </form>
               )}
 
               {tasksLoading ? (
-                <p className="collab-muted-note">正在加载事项…</p>
+                <p className="collab-muted-note">
+                  {t("collaborators.tasks.loading")}
+                </p>
               ) : tasks.length === 0 ? (
                 <div className="collab-quiet-empty">
-                  <span>还没有指派给 {selected.name} 的事项。</span>
+                  <span>
+                    {t("collaborators.tasks.empty", { name: selected.name })}
+                  </span>
                   {selected.status === "active" &&
                     inboxProjectId &&
                     !assignOpen && (
@@ -2026,7 +2160,7 @@ export function CollaboratorsWorkspace({
                           setTimeout(() => assignInputRef.current?.focus(), 0);
                         }}
                       >
-                        指派事项
+                        {t("collaborators.tasks.assignAction")}
                       </Button>
                     )}
                 </div>
@@ -2035,12 +2169,13 @@ export function CollaboratorsWorkspace({
                   {tasks.map((task) => {
                     const projTitle =
                       task.projectId === inboxProjectId
-                        ? "未归类"
-                        : (projectTitleById.get(task.projectId) ?? "项目");
+                        ? t("collaborators.tasks.unfiled")
+                        : (projectTitleById.get(task.projectId) ??
+                          t("collaborators.tasks.projectFallback"));
                     const statusText =
                       task.delivery === "ready"
-                        ? "待验收"
-                        : (executionStatusLabel[task.execution] ??
+                        ? t("collaborators.taskStatus.awaitingReview")
+                        : (executionStatusLabels[task.execution] ??
                           task.execution);
                     return (
                       <Button
@@ -2092,12 +2227,19 @@ export function CollaboratorsWorkspace({
               connectSuccessBanner.collaboratorId === selected.id && (
                 <div className="collab-connect-banner" role="status">
                   <div className="collab-connect-banner-text">
-                    <strong>已接入 {connectSuccessBanner.toolName}</strong>
+                    <strong>
+                      {t("collaborators.banner.connectedTitle", {
+                        name: connectSuccessBanner.toolName,
+                      })}
+                    </strong>
                     <span>
-                      配置已写入 <code>{connectSuccessBanner.configPath}</code>，在{" "}
-                      {connectSuccessBanner.toolName} 中新开会话即可开始协作。
+                      {t("collaborators.banner.configWrittenPrefix")}
+                      <code>{connectSuccessBanner.configPath}</code>
+                      {t("collaborators.banner.configWrittenSuffix", {
+                        name: connectSuccessBanner.toolName,
+                      })}
                       {connectSuccessBanner.toolName === "Antigravity"
-                        ? " 已同步写入 Morphz Bridge 扩展文件，在 Antigravity 设置中启用 Sidecars 后可直连桌面端会话。"
+                        ? t("collaborators.banner.antigravitySidecarNote")
                         : ""}
                     </span>
                   </div>
@@ -2111,19 +2253,19 @@ export function CollaboratorsWorkspace({
                           void copyValue(
                             "banner-agy-bridge",
                             buildAntigravityBridgeEnablePrompt(),
-                            "已复制反重力启用提示词",
+                            t("collaborators.notice.copiedBridgePrompt"),
                           )
                         }
                       >
                         {copiedKey === "banner-agy-bridge" ? (
                           <>
                             <Check size={13} aria-hidden="true" />
-                            已复制启用提示词
+                            {t("collaborators.banner.copiedBridgePrompt")}
                           </>
                         ) : (
                           <>
                             <Copy size={13} aria-hidden="true" />
-                            复制启用桥接提示词
+                            {t("collaborators.banner.copyBridgePrompt")}
                           </>
                         )}
                       </Button>
@@ -2137,19 +2279,19 @@ export function CollaboratorsWorkspace({
                           void copyValue(
                             "banner-token",
                             connectSuccessBanner.plaintext,
-                            "已复制令牌",
+                            t("collaborators.notice.copiedToken"),
                           )
                         }
                       >
                         {copiedKey === "banner-token" ? (
                           <>
                             <Check size={13} aria-hidden="true" />
-                            已复制
+                            {t("collaborators.action.copied")}
                           </>
                         ) : (
                           <>
                             <Copy size={13} aria-hidden="true" />
-                            复制令牌
+                            {t("collaborators.banner.copyToken")}
                           </>
                         )}
                       </Button>
@@ -2160,7 +2302,7 @@ export function CollaboratorsWorkspace({
                       size="xs"
                       onClick={() => setConnectSuccessBanner(null)}
                     >
-                      知道了
+                      {t("collaborators.banner.dismiss")}
                     </Button>
                   </div>
                 </div>
@@ -2171,9 +2313,12 @@ export function CollaboratorsWorkspace({
               onSubmit={(e) => void saveInlineEdits(e)}
               noValidate
             >
-              <section className="collab-block" aria-label="权限预设">
+              <section
+                className="collab-block"
+                aria-label={t("collaborators.settings.presets")}
+              >
                 <div className="collab-block-head">
-                  <h3>权限预设</h3>
+                  <h3>{t("collaborators.settings.presets")}</h3>
                   {editDirty && selected.status !== "revoked" && (
                     <div className="collab-save-actions">
                       <Button
@@ -2183,7 +2328,7 @@ export function CollaboratorsWorkspace({
                         disabled={savingEdit}
                         onClick={() => hydrateDraft(selected)}
                       >
-                        还原
+                        {t("collaborators.action.reset")}
                       </Button>
                       <Button
                         type="submit"
@@ -2191,7 +2336,9 @@ export function CollaboratorsWorkspace({
                         size="xs"
                         disabled={!client.online || savingEdit}
                       >
-                        {savingEdit ? "保存中…" : "保存"}
+                        {savingEdit
+                          ? t("collaborators.action.saving")
+                          : t("collaborators.action.save")}
                       </Button>
                     </div>
                   )}
@@ -2200,9 +2347,9 @@ export function CollaboratorsWorkspace({
                 <div
                   className="collab-preset-grid"
                   role="radiogroup"
-                  aria-label="权限预设"
+                  aria-label={t("collaborators.settings.presets")}
                 >
-                  {COLLABORATOR_PRESETS.map((preset) => {
+                  {collaboratorPresets.map((preset) => {
                     const isCurrent = currentPreset === preset.id;
                     return (
                       <Button
@@ -2235,11 +2382,13 @@ export function CollaboratorsWorkspace({
                 </div>
 
                 {editProjectAccess === "selected" && (
-                  <FieldGroup aria-label="开放的项目">
-                    <span>开放的项目</span>
+                  <FieldGroup
+                    aria-label={t("collaborators.settings.allowedProjects")}
+                  >
+                    <span>{t("collaborators.settings.allowedProjects")}</span>
                     {activeProjects.length === 0 ? (
                       <p className="collab-muted-note">
-                        还没有可用项目，创建项目后可在此选择。
+                        {t("collaborators.settings.noProjectsForEdit")}
                       </p>
                     ) : (
                       <div className="collab-check-grid">
@@ -2268,7 +2417,10 @@ export function CollaboratorsWorkspace({
                 )}
               </section>
 
-              <section className="collab-block" aria-label="高级设置">
+              <section
+                className="collab-block"
+                aria-label={t("collaborators.settings.advanced")}
+              >
                 <Button
                   type="button"
                   variant="ghost"
@@ -2282,9 +2434,11 @@ export function CollaboratorsWorkspace({
                   ) : (
                     <ChevronRight size={14} aria-hidden="true" />
                   )}
-                  <span>高级设置</span>
+                  <span>{t("collaborators.settings.advanced")}</span>
                   {currentPreset === "custom" && (
-                    <Badge variant="outline">自定义</Badge>
+                    <Badge variant="outline">
+                      {t("collaborators.settings.customBadge")}
+                    </Badge>
                   )}
                 </Button>
 
@@ -2292,7 +2446,7 @@ export function CollaboratorsWorkspace({
                   <div className="collab-advanced-pane">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <Field>
-                        <span>名称</span>
+                        <span>{t("collaborators.settings.field.name")}</span>
                         <Input
                           required
                           maxLength={80}
@@ -2305,17 +2459,21 @@ export function CollaboratorsWorkspace({
                         />
                       </Field>
                       <Field>
-                        <span>角色</span>
+                        <span>{t("collaborators.settings.field.role")}</span>
                         <Input
                           maxLength={60}
-                          placeholder="例如：开发、评审、设计"
+                          placeholder={t(
+                            "collaborators.settings.field.rolePlaceholder",
+                          )}
                           disabled={selected.status === "revoked"}
                           value={editRole}
                           onChange={(e) => setEditRole(e.target.value)}
                         />
                       </Field>
                       <Field>
-                        <span>未归类事项</span>
+                        <span>
+                          {t("collaborators.settings.field.unfiledTask")}
+                        </span>
                         <Select
                           disabled={selected.status === "revoked"}
                           value={editUnfiledTask}
@@ -2337,7 +2495,9 @@ export function CollaboratorsWorkspace({
                         </Select>
                       </Field>
                       <Field>
-                        <span>未归类资料</span>
+                        <span>
+                          {t("collaborators.settings.field.unfiledDoc")}
+                        </span>
                         <Select
                           disabled={selected.status === "revoked"}
                           value={editUnfiledDoc}
@@ -2359,7 +2519,9 @@ export function CollaboratorsWorkspace({
                         </Select>
                       </Field>
                       <Field>
-                        <span>项目范围</span>
+                        <span>
+                          {t("collaborators.settings.field.projectAccess")}
+                        </span>
                         <Select
                           disabled={selected.status === "revoked"}
                           value={editProjectAccess}
@@ -2381,7 +2543,9 @@ export function CollaboratorsWorkspace({
                         </Select>
                       </Field>
                       <Field>
-                        <span>记忆共享</span>
+                        <span>
+                          {t("collaborators.settings.field.contextSharing")}
+                        </span>
                         <Select
                           disabled={selected.status === "revoked"}
                           value={editContextSharing}
@@ -2404,8 +2568,10 @@ export function CollaboratorsWorkspace({
                       </Field>
                     </div>
 
-                    <FieldGroup aria-label="操作权限">
-                      <span>操作权限</span>
+                    <FieldGroup
+                      aria-label={t("collaborators.settings.field.scopes")}
+                    >
+                      <span>{t("collaborators.settings.field.scopes")}</span>
                       <div className="collab-check-grid">
                         {collaboratorScopeSchema.options.map((scope) => {
                           const checked = editScopes.includes(scope);
@@ -2436,9 +2602,12 @@ export function CollaboratorsWorkspace({
               </section>
 
               {selected.kind === "agent" && (
-                <section className="collab-block" aria-label="主动调用">
+                <section
+                  className="collab-block"
+                  aria-label={t("collaborators.settings.outbound")}
+                >
                   <div className="collab-block-head">
-                    <h3>主动调用</h3>
+                    <h3>{t("collaborators.settings.outbound")}</h3>
                     {editDirty && selected.status !== "revoked" && (
                       <div className="collab-save-actions">
                         <Button
@@ -2448,7 +2617,7 @@ export function CollaboratorsWorkspace({
                           disabled={savingEdit}
                           onClick={() => hydrateDraft(selected)}
                         >
-                          还原
+                          {t("collaborators.action.reset")}
                         </Button>
                         <Button
                           type="submit"
@@ -2456,7 +2625,9 @@ export function CollaboratorsWorkspace({
                           size="xs"
                           disabled={!client.online || savingEdit}
                         >
-                          {savingEdit ? "保存中…" : "保存"}
+                          {savingEdit
+                            ? t("collaborators.action.saving")
+                            : t("collaborators.action.save")}
                         </Button>
                       </div>
                     )}
@@ -2464,7 +2635,9 @@ export function CollaboratorsWorkspace({
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <Field>
-                      <span>调用驱动</span>
+                      <span>
+                        {t("collaborators.settings.outbound.driver")}
+                      </span>
                       <Select
                         disabled={selected.status === "revoked"}
                         value={editOutboundDriver ?? ""}
@@ -2485,7 +2658,9 @@ export function CollaboratorsWorkspace({
                     </Field>
 
                     <Field>
-                      <span>调用权限上限</span>
+                      <span>
+                        {t("collaborators.settings.outbound.permissionPolicy")}
+                      </span>
                       <Select
                         disabled={
                           selected.status === "revoked" || !editOutboundDriver
@@ -2508,10 +2683,14 @@ export function CollaboratorsWorkspace({
                   </div>
 
                   <Field>
-                    <span>默认工作目录</span>
+                    <span>
+                      {t("collaborators.settings.outbound.defaultCwd")}
+                    </span>
                     <Input
                       maxLength={1000}
-                      placeholder="留空则默认使用 Morphz 当前会话授权目录"
+                      placeholder={t(
+                        "collaborators.settings.outbound.defaultCwdPlaceholder",
+                      )}
                       disabled={
                         selected.status === "revoked" || !editOutboundDriver
                       }
@@ -2531,7 +2710,9 @@ export function CollaboratorsWorkspace({
                           setEditOutboundEnabled(e.target.checked)
                         }
                       />
-                      <span>允许 Morphz 主动调用</span>
+                      <span>
+                        {t("collaborators.settings.outbound.enable")}
+                      </span>
                     </label>
                     <label className="collab-check-item">
                       <Checkbox
@@ -2543,7 +2724,9 @@ export function CollaboratorsWorkspace({
                           setEditOutboundAllowBackground(e.target.checked)
                         }
                       />
-                      <span>允许后台任务自动调用</span>
+                      <span>
+                        {t("collaborators.settings.outbound.allowBackground")}
+                      </span>
                     </label>
                   </div>
                   {editOutboundDriver === "agy" && (
@@ -2556,19 +2739,19 @@ export function CollaboratorsWorkspace({
                           void copyValue(
                             "settings-agy-bridge",
                             buildAntigravityBridgeEnablePrompt(),
-                            "已复制反重力启用提示词",
+                            t("collaborators.notice.copiedBridgePrompt"),
                           )
                         }
                       >
                         {copiedKey === "settings-agy-bridge" ? (
                           <>
                             <Check size={13} aria-hidden="true" />
-                            已复制启用提示词
+                            {t("collaborators.banner.copiedBridgePrompt")}
                           </>
                         ) : (
                           <>
                             <Copy size={13} aria-hidden="true" />
-                            复制反重力启用提示词
+                            {t("collaborators.chat.bridge.copyPrompt")}
                           </>
                         )}
                       </Button>
@@ -2579,11 +2762,14 @@ export function CollaboratorsWorkspace({
             </form>
 
             {selectedMatchingLocalTools.length > 0 && selected.status === "active" && (
-              <section className="collab-block" aria-label="本机工具">
+              <section
+                className="collab-block"
+                aria-label={t("collaborators.settings.localTools")}
+              >
                 <div className="collab-block-head">
-                  <h3>本机工具</h3>
+                  <h3>{t("collaborators.settings.localTools")}</h3>
                   <span className="collab-muted-note">
-                    自动写入配置，不影响其他已有设置
+                    {t("collaborators.settings.localToolsHint")}
                   </span>
                 </div>
                 <div className="collab-token-list">
@@ -2605,11 +2791,17 @@ export function CollaboratorsWorkspace({
                             </span>
                             <span className="collab-token-name">{tool.name}</span>
                             {boundHere ? (
-                              <Badge variant="success">已连接</Badge>
+                              <Badge variant="success">
+                                {t("collaborators.status.connected")}
+                              </Badge>
                             ) : tool.configured ? (
-                              <Badge variant="outline">已连接其他伙伴</Badge>
+                              <Badge variant="outline">
+                                {t("collaborators.settings.toolBoundOther")}
+                              </Badge>
                             ) : (
-                              <Badge variant="default">未连接</Badge>
+                              <Badge variant="default">
+                                {t("collaborators.settings.toolDisconnected")}
+                              </Badge>
                             )}
                           </div>
                           <p className="collab-token-meta">
@@ -2631,10 +2823,10 @@ export function CollaboratorsWorkspace({
                             }
                           >
                             {busyConnect
-                              ? "连接中…"
+                              ? t("collaborators.action.connecting")
                               : boundHere
-                                ? "重新同步"
-                                : "连接"}
+                                ? t("collaborators.settings.toolResync")
+                                : t("collaborators.action.connect")}
                           </Button>
                           {tool.configured && (
                             <Button
@@ -2645,7 +2837,9 @@ export function CollaboratorsWorkspace({
                               onClick={() => void handleDisconnectTool(tool)}
                             >
                               <Unplug size={12} aria-hidden="true" />
-                              {busyDisconnect ? "断开中…" : "断开"}
+                              {busyDisconnect
+                                ? t("collaborators.settings.toolDisconnecting")
+                                : t("collaborators.settings.toolDisconnect")}
                             </Button>
                           )}
                         </div>
@@ -2656,10 +2850,13 @@ export function CollaboratorsWorkspace({
               </section>
             )}
 
-            <section className="collab-block" aria-label="访问令牌">
+            <section
+              className="collab-block"
+              aria-label={t("collaborators.settings.tokens")}
+            >
               <div className="collab-block-head">
                 <h3>
-                  访问令牌
+                  {t("collaborators.settings.tokens")}
                   {selectedTokens.length > 0 ? ` · ${selectedTokens.length}` : ""}
                 </h3>
                 {selected.status === "active" && (
@@ -2671,12 +2868,14 @@ export function CollaboratorsWorkspace({
                     onClick={() => openCreateTokenModal(selected)}
                   >
                     <Plus size={13} aria-hidden="true" />
-                    新建令牌
+                    {t("collaborators.settings.newToken")}
                   </Button>
                 )}
               </div>
               {selectedTokens.length === 0 ? (
-                <p className="collab-muted-note">还没有访问令牌。</p>
+                <p className="collab-muted-note">
+                  {t("collaborators.settings.noTokens")}
+                </p>
               ) : (
                 <div className="collab-token-list">
                   {selectedTokens.map((tok) => {
@@ -2684,10 +2883,19 @@ export function CollaboratorsWorkspace({
                     const busy = mutatingId === tok.id;
                     const statusBadge =
                       tok.status === "active"
-                        ? ({ variant: "success", label: "有效" } as const)
+                        ? ({
+                            variant: "success",
+                            label: t("collaborators.token.status.active"),
+                          } as const)
                         : tok.status === "expired"
-                          ? ({ variant: "warning", label: "已过期" } as const)
-                          : ({ variant: "default", label: "已吊销" } as const);
+                          ? ({
+                              variant: "warning",
+                              label: t("collaborators.token.status.expired"),
+                            } as const)
+                          : ({
+                              variant: "default",
+                              label: t("collaborators.token.status.revoked"),
+                            } as const);
                     return (
                       <article key={tok.id} className="collab-token-row">
                         <div className="collab-token-info">
@@ -2701,9 +2909,11 @@ export function CollaboratorsWorkspace({
                           <p className="collab-token-meta">
                             <code>{tok.tokenPrefix}…</code> ·{" "}
                             {tok.expiresAt
-                              ? `${formatShortDate(tok.expiresAt)} 到期`
-                              : "永不过期"}{" "}
-                            · {formatRelativeOrTime(tok.lastUsedAt)}
+                              ? t("collaborators.token.expiresAt", {
+                                  date: formatExpiryDate(tok.expiresAt, locale),
+                                })
+                              : t("collaborators.token.neverExpires")}{" "}
+                            · {formatRelativeOrTime(tok.lastUsedAt, locale)}
                           </p>
                         </div>
                         {tok.status === "active" && (
@@ -2717,7 +2927,7 @@ export function CollaboratorsWorkspace({
                                   disabled={busy}
                                   onClick={() => void handleRevokeToken(tok)}
                                 >
-                                  确认吊销
+                                  {t("collaborators.token.confirmRevoke")}
                                 </Button>
                                 <Button
                                   type="button"
@@ -2726,7 +2936,7 @@ export function CollaboratorsWorkspace({
                                   disabled={busy}
                                   onClick={() => setConfirmRevokeTokenId(null)}
                                 >
-                                  取消
+                                  {t("collaborators.action.cancel")}
                                 </Button>
                               </span>
                             ) : (
@@ -2738,7 +2948,7 @@ export function CollaboratorsWorkspace({
                                 onClick={() => setConfirmRevokeTokenId(tok.id)}
                               >
                                 <Trash2 size={13} aria-hidden="true" />
-                                吊销
+                                {t("collaborators.token.revoke")}
                               </Button>
                             )}
                           </div>
@@ -2750,7 +2960,10 @@ export function CollaboratorsWorkspace({
               )}
             </section>
 
-            <section className="collab-block" aria-label="手动配置">
+            <section
+              className="collab-block"
+              aria-label={t("collaborators.settings.manualSetup")}
+            >
               <Button
                 type="button"
                 variant="ghost"
@@ -2764,14 +2977,14 @@ export function CollaboratorsWorkspace({
                 ) : (
                   <ChevronRight size={14} aria-hidden="true" />
                 )}
-                <span>手动配置</span>
+                <span>{t("collaborators.settings.manualSetup")}</span>
               </Button>
 
               {manualSnippetsOpen && (
                 <div className="collab-snippet-grid">
                   <div className="collab-secret-box">
                     <div className="collab-secret-box-head">
-                      <span>命令行登录</span>
+                      <span>{t("collaborators.snippet.cliLogin")}</span>
                       <Button
                         type="button"
                         variant="ghost"
@@ -2783,12 +2996,12 @@ export function CollaboratorsWorkspace({
                         {copiedKey === "tpl-cli" ? (
                           <>
                             <Check size={13} aria-hidden="true" />
-                            已复制
+                            {t("collaborators.action.copied")}
                           </>
                         ) : (
                           <>
                             <Copy size={13} aria-hidden="true" />
-                            复制
+                            {t("collaborators.action.copy")}
                           </>
                         )}
                       </Button>
@@ -2799,7 +3012,7 @@ export function CollaboratorsWorkspace({
                   </div>
                   <div className="collab-secret-box">
                     <div className="collab-secret-box-head">
-                      <span>MCP 配置</span>
+                      <span>{t("collaborators.snippet.mcpConfig")}</span>
                       <Button
                         type="button"
                         variant="ghost"
@@ -2811,12 +3024,12 @@ export function CollaboratorsWorkspace({
                         {copiedKey === "tpl-mcp" ? (
                           <>
                             <Check size={13} aria-hidden="true" />
-                            已复制
+                            {t("collaborators.action.copied")}
                           </>
                         ) : (
                           <>
                             <Copy size={13} aria-hidden="true" />
-                            复制
+                            {t("collaborators.action.copy")}
                           </>
                         )}
                       </Button>
@@ -2830,14 +3043,17 @@ export function CollaboratorsWorkspace({
             </section>
 
             {selected.status !== "revoked" && (
-              <section className="collab-block" aria-label="伙伴状态">
+              <section
+                className="collab-block"
+                aria-label={t("collaborators.settings.lifecycle")}
+              >
                 <div className="collab-lifecycle-row">
                   <div>
-                    <strong>伙伴状态</strong>
+                    <strong>{t("collaborators.settings.lifecycle")}</strong>
                     <p className="collab-muted-note">
-                      暂停后将暂时无法接入；移除后关联令牌立即失效。
+                      {t("collaborators.settings.lifecycleHint")}
                       {selectedLatestActivity
-                        ? ` · ${formatRelativeOrTime(selectedLatestActivity)}`
+                        ? ` · ${formatRelativeOrTime(selectedLatestActivity, locale)}`
                         : ""}
                     </p>
                   </div>
@@ -2849,7 +3065,9 @@ export function CollaboratorsWorkspace({
                       disabled={!client.online || mutatingId === selected.id}
                       onClick={() => void toggleCollaboratorStatus(selected)}
                     >
-                      {selected.status === "active" ? "暂停" : "恢复"}
+                      {selected.status === "active"
+                        ? t("collaborators.settings.pause")
+                        : t("collaborators.settings.resume")}
                     </Button>
                     {confirmRevokeCollabId === selected.id ? (
                       <span className="collab-confirm-inline">
@@ -2862,7 +3080,7 @@ export function CollaboratorsWorkspace({
                           }
                           onClick={() => void handleRevokeCollaborator(selected)}
                         >
-                          确认移除
+                          {t("collaborators.settings.confirmRemove")}
                         </Button>
                         <Button
                           type="button"
@@ -2871,7 +3089,7 @@ export function CollaboratorsWorkspace({
                           disabled={mutatingId === selected.id}
                           onClick={() => setConfirmRevokeCollabId(null)}
                         >
-                          取消
+                          {t("collaborators.action.cancel")}
                         </Button>
                       </span>
                     ) : (
@@ -2883,7 +3101,7 @@ export function CollaboratorsWorkspace({
                         onClick={() => setConfirmRevokeCollabId(selected.id)}
                       >
                         <Trash2 size={14} aria-hidden="true" />
-                        移除伙伴
+                        {t("collaborators.settings.removePartner")}
                       </Button>
                     )}
                   </div>
@@ -2919,9 +3137,11 @@ export function CollaboratorsWorkspace({
           }}
         >
           <DialogHeader>
-            <DialogTitle id={createModalTitleId}>添加伙伴</DialogTitle>
+            <DialogTitle id={createModalTitleId}>
+              {t("collaborators.action.addPartner")}
+            </DialogTitle>
             <DialogClose
-              aria-label="关闭弹窗"
+              aria-label={t("collaborators.action.closeDialog")}
               disabled={cSubmitting}
               onClick={() => setCreateOpen(false)}
             />
@@ -2930,12 +3150,12 @@ export function CollaboratorsWorkspace({
             <DialogBody className="collab-dialog-form">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Field>
-                  <span>名称</span>
+                  <span>{t("collaborators.settings.field.name")}</span>
                   <Input
                     ref={collabNameRef}
                     required
                     maxLength={80}
-                    placeholder="例如：Codex、Claude Code"
+                    placeholder={t("collaborators.settings.field.namePlaceholder")}
                     value={cName}
                     onChange={(e) => {
                       setCName(e.target.value);
@@ -2944,20 +3164,20 @@ export function CollaboratorsWorkspace({
                   />
                 </Field>
                 <Field>
-                  <span>角色</span>
+                  <span>{t("collaborators.settings.field.role")}</span>
                   <Input
                     maxLength={60}
-                    placeholder="例如：开发、评审、设计"
+                    placeholder={t("collaborators.settings.field.rolePlaceholder")}
                     value={cRole}
                     onChange={(e) => setCRole(e.target.value)}
                   />
                 </Field>
               </div>
 
-              <FieldGroup aria-label="权限预设">
-                <span>权限预设</span>
+              <FieldGroup aria-label={t("collaborators.settings.presets")}>
+                <span>{t("collaborators.settings.presets")}</span>
                 <div className="collab-preset-grid is-compact">
-                  {COLLABORATOR_PRESETS.map((preset) => {
+                  {collaboratorPresets.map((preset) => {
                     const selectedPreset = createPreset === preset.id;
                     return (
                       <Button
@@ -2990,10 +3210,14 @@ export function CollaboratorsWorkspace({
               </FieldGroup>
 
               {cProjectAccess === "selected" && (
-                <FieldGroup aria-label="开放的项目">
-                  <span>开放的项目</span>
+                <FieldGroup
+                  aria-label={t("collaborators.settings.allowedProjects")}
+                >
+                  <span>{t("collaborators.settings.allowedProjects")}</span>
                   {activeProjects.length === 0 ? (
-                    <p className="collab-muted-note">还没有可用项目。</p>
+                    <p className="collab-muted-note">
+                      {t("collaborators.settings.noProjects")}
+                    </p>
                   ) : (
                     <div className="collab-check-grid">
                       {activeProjects.map((proj) => {
@@ -3033,14 +3257,16 @@ export function CollaboratorsWorkspace({
                   ) : (
                     <ChevronRight size={14} aria-hidden="true" />
                   )}
-                  <span>高级设置</span>
+                  <span>{t("collaborators.settings.advanced")}</span>
                 </Button>
 
                 {cAdvancedOpen && (
                   <div className="collab-advanced-pane">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <Field>
-                        <span>未归类事项</span>
+                        <span>
+                          {t("collaborators.settings.field.unfiledTask")}
+                        </span>
                         <Select
                           value={cUnfiledTask}
                           onChange={(e) =>
@@ -3061,7 +3287,9 @@ export function CollaboratorsWorkspace({
                         </Select>
                       </Field>
                       <Field>
-                        <span>未归类资料</span>
+                        <span>
+                          {t("collaborators.settings.field.unfiledDoc")}
+                        </span>
                         <Select
                           value={cUnfiledDoc}
                           onChange={(e) =>
@@ -3082,7 +3310,9 @@ export function CollaboratorsWorkspace({
                         </Select>
                       </Field>
                       <Field>
-                        <span>项目范围</span>
+                        <span>
+                          {t("collaborators.settings.field.projectAccess")}
+                        </span>
                         <Select
                           value={cProjectAccess}
                           onChange={(e) =>
@@ -3103,7 +3333,9 @@ export function CollaboratorsWorkspace({
                         </Select>
                       </Field>
                       <Field>
-                        <span>记忆共享</span>
+                        <span>
+                          {t("collaborators.settings.field.contextSharing")}
+                        </span>
                         <Select
                           value={cContextSharing}
                           onChange={(e) =>
@@ -3125,8 +3357,10 @@ export function CollaboratorsWorkspace({
                       </Field>
                     </div>
 
-                    <FieldGroup aria-label="操作权限">
-                      <span>操作权限</span>
+                    <FieldGroup
+                      aria-label={t("collaborators.settings.field.scopes")}
+                    >
+                      <span>{t("collaborators.settings.field.scopes")}</span>
                       <div className="collab-check-grid">
                         {collaboratorScopeSchema.options.map((scope) => {
                           const checked = cScopes.includes(scope);
@@ -3151,17 +3385,25 @@ export function CollaboratorsWorkspace({
                     </FieldGroup>
 
                     <Field>
-                      <span>令牌有效期</span>
+                      <span>{t("collaborators.dialog.create.expiryLabel")}</span>
                       <Select
                         value={expiryDaysOptionValue(cExpiryDays)}
                         onChange={(e) =>
                           setCExpiryDays(parseExpiryDaysOption(e.target.value))
                         }
                       >
-                        <option value="never">永不过期</option>
-                        <option value="30">30 天</option>
-                        <option value="90">90 天</option>
-                        <option value="365">365 天</option>
+                        <option value="never">
+                          {t("collaborators.token.neverExpires")}
+                        </option>
+                        <option value="30">
+                          {t("collaborators.dialog.expiry.days", { count: 30 })}
+                        </option>
+                        <option value="90">
+                          {t("collaborators.dialog.expiry.days", { count: 90 })}
+                        </option>
+                        <option value="365">
+                          {t("collaborators.dialog.expiry.days", { count: 365 })}
+                        </option>
                       </Select>
                     </Field>
                   </div>
@@ -3178,7 +3420,7 @@ export function CollaboratorsWorkspace({
                 disabled={cSubmitting}
                 onClick={() => setCreateOpen(false)}
               >
-                取消
+                {t("collaborators.action.cancel")}
               </Button>
               <Button
                 type="submit"
@@ -3186,7 +3428,9 @@ export function CollaboratorsWorkspace({
                 size="sm"
                 disabled={cSubmitting}
               >
-                {cSubmitting ? "添加中…" : "添加"}
+                {cSubmitting
+                  ? t("collaborators.dialog.create.submitting")
+                  : t("collaborators.dialog.create.submit")}
               </Button>
             </DialogFooter>
           </form>
@@ -3202,20 +3446,23 @@ export function CollaboratorsWorkspace({
           onClose={() => setPatDialogOpen(false)}
         >
           <DialogHeader>
-            <DialogTitle id={patModalTitleId}>个人令牌</DialogTitle>
+            <DialogTitle id={patModalTitleId}>
+              {t("collaborators.pat.title")}
+            </DialogTitle>
             <DialogClose
-              aria-label="关闭弹窗"
+              aria-label={t("collaborators.action.closeDialog")}
               onClick={() => setPatDialogOpen(false)}
             />
           </DialogHeader>
           <DialogBody className="collab-dialog-form">
             <DialogDescription>
-              以你本人的身份在命令行或外部工具中访问 Morphz，拥有完整权限。接入其他智能体时，建议在主界面单独添加伙伴。
+              {t("collaborators.pat.description")}
             </DialogDescription>
 
             <div className="collab-block-head">
               <strong>
-                令牌列表{ownerTokens.length > 0 ? ` · ${ownerTokens.length}` : ""}
+                {t("collaborators.pat.listHeading")}
+                {ownerTokens.length > 0 ? ` · ${ownerTokens.length}` : ""}
               </strong>
               <Button
                 type="button"
@@ -3228,12 +3475,14 @@ export function CollaboratorsWorkspace({
                 }}
               >
                 <Plus size={13} aria-hidden="true" />
-                新建令牌
+                {t("collaborators.settings.newToken")}
               </Button>
             </div>
 
             {ownerTokens.length === 0 ? (
-              <p className="collab-muted-note">还没有个人令牌。</p>
+              <p className="collab-muted-note">
+                {t("collaborators.pat.empty")}
+              </p>
             ) : (
               <div className="collab-token-list">
                 {ownerTokens.map((tok) => {
@@ -3241,10 +3490,19 @@ export function CollaboratorsWorkspace({
                   const busy = mutatingId === tok.id;
                   const statusBadge =
                     tok.status === "active"
-                      ? ({ variant: "success", label: "有效" } as const)
+                      ? ({
+                          variant: "success",
+                          label: t("collaborators.token.status.active"),
+                        } as const)
                       : tok.status === "expired"
-                        ? ({ variant: "warning", label: "已过期" } as const)
-                        : ({ variant: "default", label: "已吊销" } as const);
+                        ? ({
+                            variant: "warning",
+                            label: t("collaborators.token.status.expired"),
+                          } as const)
+                        : ({
+                            variant: "default",
+                            label: t("collaborators.token.status.revoked"),
+                          } as const);
                   return (
                     <div key={tok.id} className="collab-token-row">
                       <div className="collab-token-info">
@@ -3258,9 +3516,11 @@ export function CollaboratorsWorkspace({
                         <p className="collab-token-meta">
                           <code>{tok.tokenPrefix}…</code> ·{" "}
                           {tok.expiresAt
-                            ? `${formatShortDate(tok.expiresAt)} 到期`
-                            : "永不过期"}{" "}
-                          · {formatRelativeOrTime(tok.lastUsedAt)}
+                            ? t("collaborators.token.expiresAt", {
+                                date: formatExpiryDate(tok.expiresAt, locale),
+                              })
+                            : t("collaborators.token.neverExpires")}{" "}
+                          · {formatRelativeOrTime(tok.lastUsedAt, locale)}
                         </p>
                       </div>
                       {tok.status === "active" && (
@@ -3274,7 +3534,7 @@ export function CollaboratorsWorkspace({
                                 disabled={busy}
                                 onClick={() => void handleRevokeToken(tok)}
                               >
-                                确认吊销
+                                {t("collaborators.token.confirmRevoke")}
                               </Button>
                               <Button
                                 type="button"
@@ -3283,7 +3543,7 @@ export function CollaboratorsWorkspace({
                                 disabled={busy}
                                 onClick={() => setConfirmRevokeTokenId(null)}
                               >
-                                取消
+                                {t("collaborators.action.cancel")}
                               </Button>
                             </span>
                           ) : (
@@ -3295,7 +3555,7 @@ export function CollaboratorsWorkspace({
                               onClick={() => setConfirmRevokeTokenId(tok.id)}
                             >
                               <Trash2 size={13} aria-hidden="true" />
-                              吊销
+                              {t("collaborators.token.revoke")}
                             </Button>
                           )}
                         </div>
@@ -3308,7 +3568,7 @@ export function CollaboratorsWorkspace({
 
             <div className="collab-secret-box">
               <div className="collab-secret-box-head">
-                <span>命令行登录</span>
+                <span>{t("collaborators.snippet.cliLogin")}</span>
                 <Button
                   type="button"
                   variant="ghost"
@@ -3318,12 +3578,12 @@ export function CollaboratorsWorkspace({
                   {copiedKey === "pat-cli" ? (
                     <>
                       <Check size={13} aria-hidden="true" />
-                      已复制
+                      {t("collaborators.action.copied")}
                     </>
                   ) : (
                     <>
                       <Copy size={13} aria-hidden="true" />
-                      复制
+                      {t("collaborators.action.copy")}
                     </>
                   )}
                 </Button>
@@ -3338,7 +3598,7 @@ export function CollaboratorsWorkspace({
               size="sm"
               onClick={() => setPatDialogOpen(false)}
             >
-              关闭
+              {t("collaborators.action.close")}
             </Button>
           </DialogFooter>
         </Dialog>
@@ -3359,11 +3619,13 @@ export function CollaboratorsWorkspace({
           <DialogHeader>
             <DialogTitle id={tokenModalTitleId}>
               {tokenModal.collaborator
-                ? `为 ${tokenModal.collaborator.name} 新建令牌`
-                : "新建个人令牌"}
+                ? t("collaborators.dialog.token.titleForPartner", {
+                    name: tokenModal.collaborator.name,
+                  })
+                : t("collaborators.dialog.token.titlePersonal")}
             </DialogTitle>
             <DialogClose
-              aria-label="关闭弹窗"
+              aria-label={t("collaborators.action.closeDialog")}
               disabled={tSubmitting}
               onClick={() => setTokenModal(null)}
             />
@@ -3371,7 +3633,7 @@ export function CollaboratorsWorkspace({
           <form onSubmit={(e) => void submitTokenForm(e)} noValidate>
             <DialogBody className="collab-dialog-form">
               <Field>
-                <span>名称</span>
+                <span>{t("collaborators.settings.field.name")}</span>
                 <Input
                   ref={tokenNameRef}
                   required
@@ -3384,21 +3646,31 @@ export function CollaboratorsWorkspace({
                 />
               </Field>
               <Field>
-                <span>有效期</span>
+                <span>{t("collaborators.dialog.token.expiryLabel")}</span>
                 <Select
                   value={expiryDaysOptionValue(tExpiryDays)}
                   onChange={(e) =>
                     setTExpiryDays(parseExpiryDaysOption(e.target.value))
                   }
                 >
-                  <option value="never">永不过期</option>
-                  <option value="30">30 天</option>
-                  <option value="90">90 天</option>
-                  <option value="365">365 天</option>
+                  <option value="never">
+                    {t("collaborators.token.neverExpires")}
+                  </option>
+                  <option value="30">
+                    {t("collaborators.dialog.expiry.days", { count: 30 })}
+                  </option>
+                  <option value="90">
+                    {t("collaborators.dialog.expiry.days", { count: 90 })}
+                  </option>
+                  <option value="365">
+                    {t("collaborators.dialog.expiry.days", { count: 365 })}
+                  </option>
                 </Select>
               </Field>
-              <FieldGroup aria-label="权限">
-                <span>权限</span>
+              <FieldGroup
+                aria-label={t("collaborators.dialog.token.scopesLabel")}
+              >
+                <span>{t("collaborators.dialog.token.scopesLabel")}</span>
                 <div className="collab-check-grid">
                   {(tokenModal.collaborator
                     ? collaboratorScopeSchema.options
@@ -3434,7 +3706,7 @@ export function CollaboratorsWorkspace({
                 disabled={tSubmitting}
                 onClick={() => setTokenModal(null)}
               >
-                取消
+                {t("collaborators.action.cancel")}
               </Button>
               <Button
                 type="submit"
@@ -3442,7 +3714,9 @@ export function CollaboratorsWorkspace({
                 size="sm"
                 disabled={tSubmitting}
               >
-                {tSubmitting ? "生成中…" : "生成"}
+                {tSubmitting
+                  ? t("collaborators.dialog.token.submitting")
+                  : t("collaborators.dialog.token.submit")}
               </Button>
             </DialogFooter>
           </form>
@@ -3462,7 +3736,7 @@ export function CollaboratorsWorkspace({
               {revealedSecret.title}
             </DialogTitle>
             <DialogClose
-              aria-label="关闭弹窗"
+              aria-label={t("collaborators.action.closeDialog")}
               onClick={closeRevealedSecret}
             />
           </DialogHeader>
@@ -3472,15 +3746,13 @@ export function CollaboratorsWorkspace({
             )}
             <DialogDescription className="collab-secret-warning">
               <ShieldAlert size={15} aria-hidden="true" />
-              <span>
-                令牌仅显示一次，关闭后将无法再次查看，请妥善保存。
-              </span>
+              <span>{t("collaborators.secret.warning")}</span>
             </DialogDescription>
 
             {revealedOnboardingPrompt && (
               <div className="collab-secret-box">
                 <div className="collab-secret-box-head">
-                  <span>发给智能体的提示词</span>
+                  <span>{t("collaborators.secret.promptHeading")}</span>
                   <Button
                     type="button"
                     variant="primary"
@@ -3489,19 +3761,19 @@ export function CollaboratorsWorkspace({
                       void copyValue(
                         "secret-prompt",
                         revealedOnboardingPrompt,
-                        "已复制提示词",
+                        t("collaborators.notice.copiedPrompt"),
                       )
                     }
                   >
                     {copiedKey === "secret-prompt" ? (
                       <>
                         <Check size={13} aria-hidden="true" />
-                        已复制
+                        {t("collaborators.action.copied")}
                       </>
                     ) : (
                       <>
                         <Copy size={13} aria-hidden="true" />
-                        复制提示词
+                        {t("collaborators.secret.copyPrompt")}
                       </>
                     )}
                   </Button>
@@ -3526,7 +3798,7 @@ export function CollaboratorsWorkspace({
                 ) : (
                   <ChevronRight size={14} aria-hidden="true" />
                 )}
-                <span>高级选项</span>
+                <span>{t("collaborators.secret.advancedOptions")}</span>
               </Button>
             )}
 
@@ -3534,7 +3806,7 @@ export function CollaboratorsWorkspace({
               <>
                 <div className="collab-secret-box">
                   <div className="collab-secret-box-head">
-                    <span>访问令牌</span>
+                    <span>{t("collaborators.settings.tokens")}</span>
                     <Button
                       type="button"
                       variant="ghost"
@@ -3546,12 +3818,12 @@ export function CollaboratorsWorkspace({
                       {copiedKey === "secret-token" ? (
                         <>
                           <Check size={13} aria-hidden="true" />
-                          已复制
+                          {t("collaborators.action.copied")}
                         </>
                       ) : (
                         <>
                           <Copy size={13} aria-hidden="true" />
-                          复制
+                          {t("collaborators.action.copy")}
                         </>
                       )}
                     </Button>
@@ -3563,7 +3835,7 @@ export function CollaboratorsWorkspace({
 
                 <div className="collab-secret-box">
                   <div className="collab-secret-box-head">
-                    <span>命令行登录</span>
+                    <span>{t("collaborators.snippet.cliLogin")}</span>
                     <Button
                       type="button"
                       variant="ghost"
@@ -3575,12 +3847,12 @@ export function CollaboratorsWorkspace({
                       {copiedKey === "secret-cli" ? (
                         <>
                           <Check size={13} aria-hidden="true" />
-                          已复制
+                          {t("collaborators.action.copied")}
                         </>
                       ) : (
                         <>
                           <Copy size={13} aria-hidden="true" />
-                          复制
+                          {t("collaborators.action.copy")}
                         </>
                       )}
                     </Button>
@@ -3590,7 +3862,7 @@ export function CollaboratorsWorkspace({
 
                 <div className="collab-secret-box">
                   <div className="collab-secret-box-head">
-                    <span>MCP 配置</span>
+                    <span>{t("collaborators.snippet.mcpConfig")}</span>
                     <Button
                       type="button"
                       variant="ghost"
@@ -3602,12 +3874,12 @@ export function CollaboratorsWorkspace({
                       {copiedKey === "secret-mcp" ? (
                         <>
                           <Check size={13} aria-hidden="true" />
-                          已复制
+                          {t("collaborators.action.copied")}
                         </>
                       ) : (
                         <>
                           <Copy size={13} aria-hidden="true" />
-                          复制
+                          {t("collaborators.action.copy")}
                         </>
                       )}
                     </Button>
@@ -3624,7 +3896,7 @@ export function CollaboratorsWorkspace({
               size="sm"
               onClick={closeRevealedSecret}
             >
-              完成
+              {t("collaborators.action.done")}
             </Button>
           </DialogFooter>
         </Dialog>

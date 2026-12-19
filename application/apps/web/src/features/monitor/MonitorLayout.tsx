@@ -2,14 +2,24 @@ import { createContext, useContext, useId, useMemo, useRef, useState, type DragE
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ListFilter, Pin, RotateCcw, X } from 'lucide-react';
 import { Button, PopoverSurface, Switch } from '../../components/ui/index.js';
 import { scopedStorage } from '../../local-preferences.js';
+import { t, useLocale } from '../../i18n/index.js';
 import { CacheHint } from './MonitorCache.js';
 import { useRailPopover } from './useRailPopover.js';
 import { useMetricSort } from './useMetricSort.js';
 import './monitor-layout.css';
 
-const titles = { cache: '缓存命中率', usage: 'Token 用量', cost: '模拟费用', memory: '上下文水位', rate: '输出速率', recent: '最近调用' };
-export type Metric = keyof typeof titles;
-const all = Object.keys(titles) as Metric[];
+export type Metric = 'cache' | 'usage' | 'cost' | 'memory' | 'rate' | 'recent';
+const all: Metric[] = ['cache', 'usage', 'cost', 'memory', 'rate', 'recent'];
+function getTitles(): Record<Metric, string> {
+  return {
+    cache: t('monitor.metric.cache'),
+    usage: t('monitor.metric.usage'),
+    cost: t('monitor.metric.cost'),
+    memory: t('monitor.metric.memory'),
+    rate: t('monitor.metric.rate'),
+    recent: t('monitor.metric.recent'),
+  };
+}
 const key = 'monitor.inspector.layout.v1';
 const mime = 'application/x-morphz-monitor-metric';
 type Layout = { order: Metric[]; hidden: Metric[]; folded: Metric[] };
@@ -73,11 +83,15 @@ function dragPin(id: Metric) {
   } };
 }
 export function PinMetric({ id }: { id: Metric }) {
+  useLocale();
+  const titles = getTitles();
   const layout = useMonitorLayout();
-  const label = `将${titles[id]}固定到右侧栏`;
-  return <Button size="xs" variant="ghost" className="monitor-pin" aria-label={label} title={`${label}，也可以拖到右栏`} {...dragPin(id)} onClick={() => layout.pin(id)}><Pin size={13}/></Button>;
+  const label = t('monitor.pinMetricLabel', { title: titles[id] });
+  return <Button size="xs" variant="ghost" className="monitor-pin" aria-label={label} title={t('monitor.pinMetricTitle', { label })} {...dragPin(id)} onClick={() => layout.pin(id)}><Pin size={13}/></Button>;
 }
 export function LayoutEditor() {
+  useLocale();
+  const titles = getTitles();
   const { order, hidden, move, update, drop } = useMonitorLayout();
   const startSort = useMetricSort(order, move);
   const id = useId();
@@ -86,8 +100,8 @@ export function LayoutEditor() {
   const [open, setOpen] = useState(false);
   useRailPopover(button, surface, open);
   return <>
-    <Button size="xs" variant="ghost" ref={button} aria-label="编辑监控布局" aria-expanded={open} aria-haspopup="dialog" popoverTarget={id}><ListFilter size={14}/>布局</Button>
-    <PopoverSurface id={id} ref={surface} popover="auto" className="monitor-layout-popup" role="dialog" aria-label="编辑监控布局" onToggle={e => setOpen(e.currentTarget.matches(':popover-open'))}
+    <Button size="xs" variant="ghost" ref={button} aria-label={t('monitor.editLayout')} aria-expanded={open} aria-haspopup="dialog" popoverTarget={id}><ListFilter size={14}/>{t('monitor.layout')}</Button>
+    <PopoverSurface id={id} ref={surface} popover="auto" className="monitor-layout-popup" role="dialog" aria-label={t('monitor.editLayout')} onToggle={e => setOpen(e.currentTarget.matches(':popover-open'))}
       onKeyDown={e => {
         if (e.key !== 'Escape') return;
         e.preventDefault();
@@ -95,18 +109,20 @@ export function LayoutEditor() {
         e.currentTarget.hidePopover();
         button.current?.focus({ preventScroll: true });
       }}>
-      <div className="monitor-layout-title">监控布局<Button variant="ghost" size="xs" aria-label="关闭布局" onClick={() => surface.current?.hidePopover()}><X size={14}/></Button></div>
+      <div className="monitor-layout-title">{t('monitor.layoutTitle')}<Button variant="ghost" size="xs" aria-label={t('monitor.closeLayout')} onClick={() => surface.current?.hidePopover()}><X size={14}/></Button></div>
       {order.map((k,i) => <div className="monitor-layout-row" key={k} data-sort-key={k} onPointerDown={startSort} {...drop(k)}>
         <span>{titles[k]}</span>
-        <Button size="xs" variant="ghost" aria-label={`上移${titles[k]}`} disabled={!i} onClick={() => move(k,i-1)}><ArrowUp size={13}/></Button>
-        <Button size="xs" variant="ghost" aria-label={`下移${titles[k]}`} disabled={i===order.length-1} onClick={() => move(k,i+1)}><ArrowDown size={13}/></Button>
+        <Button size="xs" variant="ghost" aria-label={t('monitor.moveUp', { title: titles[k] })} disabled={!i} onClick={() => move(k,i-1)}><ArrowUp size={13}/></Button>
+        <Button size="xs" variant="ghost" aria-label={t('monitor.moveDown', { title: titles[k] })} disabled={i===order.length-1} onClick={() => move(k,i+1)}><ArrowDown size={13}/></Button>
         <Switch aria-label={titles[k]} checked={!hidden.includes(k)} onChange={e => update({ hidden: e.target.checked ? hidden.filter(x=>x!==k) : [...hidden,k] })}/>
       </div>)}
-      <Button size="xs" variant="ghost" onClick={() => update(normalize(null))}><RotateCcw size={13}/>恢复默认布局</Button>
+      <Button size="xs" variant="ghost" onClick={() => update(normalize(null))}><RotateCcw size={13}/>{t('monitor.resetLayout')}</Button>
     </PopoverSurface>
   </>;
 }
 export function MetricCard({ id, extra, children }: { id: Metric; extra?: ReactNode; children: ReactNode }) {
+  useLocale();
+  const titles = getTitles();
   const { folded, update, drop, order, move } = useMonitorLayout();
   const startSort = useMetricSort(order, move);
   const open = !folded.includes(id);

@@ -5,6 +5,7 @@ import {
   type CognitiveAppViewRequestMap,
   type CognitiveAppViewUi,
 } from "../../../../packages/core/src/cognitive-app-view-api.js";
+import { t } from "../i18n/index.js";
 
 const DEADLINE_MS = 30_000;
 export type CognitiveViewInvalidation =
@@ -31,7 +32,7 @@ function freeze<T>(value: T): T {
   }
   return value;
 }
-const changed = "应用窗口或保存方已有变化，请重新打开。";
+const changed = () => t("common_host.cognitive.viewOrOwnerChanged");
 
 /** Event-only metadata reconciliation, not permission, a save acknowledgement,
  * or a new source/CAS. One actual read and one latest dirty token are retained;
@@ -103,11 +104,11 @@ export function createCognitiveViewInvalidation({
     source.binding.serviceId !== source.authority.serviceId ||
     source.binding.dataAuthorityId !== source.authority.dataAuthorityId
   )
-    throw Error(changed);
+    throw Error(changed());
   const fixed = initial.view;
   const bound = (() => {
     const binding = fixed.binding;
-    if (!binding) throw Error(changed);
+    if (!binding) throw Error(changed());
     return binding;
   })();
   let live = true,
@@ -153,7 +154,10 @@ export function createCognitiveViewInvalidation({
     flight = task;
     task.clear = timing.deadline(() => {
       if (flight === task && owned())
-        retire({ status: "error", message: "应用窗口状态核验超时，请重试。" });
+        retire({
+          status: "error",
+          message: t("common_host.cognitive.viewVerificationTimeout"),
+        });
     }, DEADLINE_MS);
     // Capture this task's immutable slot, owner, deadline and cancellation.
     // A transport ignoring abort cannot publish or schedule a successor later.
@@ -169,7 +173,7 @@ export function createCognitiveViewInvalidation({
           if (timing.now() >= task.expiresAt)
             return retire({
               status: "error",
-              message: "应用窗口状态核验超时，请重试。",
+              message: t("common_host.cognitive.viewVerificationTimeout"),
             });
           task.clear();
           flight = null;
@@ -183,14 +187,14 @@ export function createCognitiveViewInvalidation({
             const location = freeze(
               parseCognitiveAppViewResponse("locate", raw),
             );
-            if (!exactSlot(location)) throw Error(changed);
+            if (!exactSlot(location)) throw Error(changed());
             const view = location.view;
             if (!view) return retire({ status: "absent", location });
             if (
               view.viewId !== fixed.viewId ||
               view.viewRevision < fixed.viewRevision
             )
-              throw Error(changed);
+              throw Error(changed());
             if (view.status === "closed")
               return retire({ status: "closed", location });
             const binding = view.binding;
@@ -202,19 +206,19 @@ export function createCognitiveViewInvalidation({
               binding.serviceId !== bound.serviceId ||
               binding.dataAuthorityId !== bound.dataAuthorityId
             )
-              throw Error(changed);
+              throw Error(changed());
             // A matching higher revision may be this Document's real save.
             // Keep its exact source/lease warm; never manufacture that ACK or
             // push a metadata revision/state into the channel or renderer.
           } catch {
-            retire({ status: "error", message: changed });
+            retire({ status: "error", message: changed() });
           }
         },
         () => {
           if (owned() && flight === task && !task.abort.signal.aborted)
             retire({
               status: "error",
-              message: "应用窗口状态无法核验，请重新打开。",
+              message: t("common_host.cognitive.viewVerificationFailed"),
             });
         },
       );
@@ -223,7 +227,7 @@ export function createCognitiveViewInvalidation({
     invalidate(token: number) {
       if (!owned()) return;
       if (!Number.isSafeInteger(token) || token < 0) {
-        retire({ status: "error", message: changed });
+        retire({ status: "error", message: changed() });
         return;
       }
       if (token <= latest) return;

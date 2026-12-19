@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ExternalLink, KeyRound } from "lucide-react";
 import { applicationCall } from "../../application-transport.js";
 import { Badge, Button, Field, Input } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 type OAuthStatusDto =
   | { readonly connected: false }
@@ -31,6 +32,7 @@ export function OAuthConnectionSection({
   csrfToken: string;
   disabled: boolean;
 }) {
+  useLocale();
   const [status, setStatus] = useState<OAuthStatusDto | null>(null);
   const [configuring, setConfiguring] = useState(false);
   const [authorizeEndpoint, setAuthorizeEndpoint] = useState("");
@@ -97,7 +99,9 @@ export function OAuthConnectionSection({
       }
     } catch (err) {
       setErrorText(
-        err instanceof Error && err.message ? err.message : "发起授权失败，请检查地址后重试。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("applications.oauth.startError"),
       );
     } finally {
       setBusy(null);
@@ -126,10 +130,12 @@ export function OAuthConnectionSection({
       setPendingSession(null);
       setConfiguring(false);
       setCallbackInput("");
-      setNote("账号已连接");
+      setNote(t("applications.oauth.connectedNotice"));
     } catch (err) {
       setErrorText(
-        err instanceof Error && err.message ? err.message : "完成授权失败，请重试。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("applications.oauth.completeError"),
       );
     } finally {
       setBusy(null);
@@ -144,18 +150,24 @@ export function OAuthConnectionSection({
   return (
     <section
       className="cognitive-app-manager-section"
-      aria-label="账号授权"
+      aria-label={t("applications.oauth.sectionTitle")}
     >
       <div className="cognitive-app-manager-action-row">
-        <h4>账号授权</h4>
+        <h4>{t("applications.oauth.sectionTitle")}</h4>
         <Badge variant={status?.connected ? "success" : "default"}>
           <KeyRound size={12} aria-hidden="true" />
-          <span>{status?.connected ? "已连接" : "未连接"}</span>
+          <span>
+            {status?.connected
+              ? t("applications.oauth.status.connected")
+              : t("applications.oauth.status.disconnected")}
+          </span>
         </Badge>
       </div>
       {status?.connected && (
         <p className="cognitive-app-manager-hint">
-          当前账号标识：{status.clientId}
+          {t("applications.oauth.currentClientId", {
+            clientId: status.clientId,
+          })}
         </p>
       )}
       {!configuring && !pendingSession && (
@@ -170,7 +182,9 @@ export function OAuthConnectionSection({
               setNote(null);
             }}
           >
-            {status?.connected ? "重新授权" : "连接账号"}
+            {status?.connected
+              ? t("applications.oauth.reauthorize")
+              : t("applications.oauth.connectAccount")}
           </Button>
           {note && (
             <span className="cognitive-app-manager-hint" role="status">
@@ -182,7 +196,7 @@ export function OAuthConnectionSection({
       {configuring && !pendingSession && (
         <div className="trust-tier-controls">
           <Field>
-            授权地址
+            {t("applications.oauth.authorizeEndpoint")}
             <Input
               value={authorizeEndpoint}
               placeholder="https://example.com/oauth/authorize"
@@ -191,7 +205,7 @@ export function OAuthConnectionSection({
             />
           </Field>
           <Field>
-            令牌地址
+            {t("applications.oauth.tokenEndpoint")}
             <Input
               value={tokenEndpoint}
               placeholder="https://example.com/oauth/token"
@@ -200,19 +214,19 @@ export function OAuthConnectionSection({
             />
           </Field>
           <Field>
-            客户端标识
+            {t("applications.oauth.clientId")}
             <Input
               value={clientId}
-              placeholder="输入客户端标识"
+              placeholder={t("applications.oauth.clientIdPlaceholder")}
               disabled={disabled || busy !== null}
               onChange={(e) => setClientId(e.target.value)}
             />
           </Field>
           <Field>
-            权限范围
+            {t("applications.oauth.scope")}
             <Input
               value={scope}
-              placeholder="可选，多个范围用空格分隔"
+              placeholder={t("applications.oauth.scopePlaceholder")}
               disabled={disabled || busy !== null}
               onChange={(e) => setScope(e.target.value)}
             />
@@ -225,7 +239,11 @@ export function OAuthConnectionSection({
               onClick={() => void startAuthorization()}
             >
               <ExternalLink size={13} aria-hidden="true" />
-              <span>{busy === "start" ? "正在打开…" : "前往授权"}</span>
+              <span>
+                {busy === "start"
+                  ? t("applications.oauth.opening")
+                  : t("applications.oauth.goAuthorize")}
+              </span>
             </Button>
             <Button
               variant="ghost"
@@ -233,7 +251,7 @@ export function OAuthConnectionSection({
               disabled={busy !== null}
               onClick={() => setConfiguring(false)}
             >
-              取消
+              {t("applications.common.cancel")}
             </Button>
           </div>
         </div>
@@ -241,13 +259,13 @@ export function OAuthConnectionSection({
       {pendingSession && (
         <div className="trust-tier-controls">
           <p className="cognitive-app-manager-hint">
-            已在浏览器打开授权页面，确认后点击下方完成连接。
+            {t("applications.oauth.pendingHint")}
           </p>
           <Field>
-            回调地址或授权码
+            {t("applications.oauth.callbackLabel")}
             <Input
               value={callbackInput}
-              placeholder="自动接收回调时可留空"
+              placeholder={t("applications.oauth.callbackPlaceholder")}
               disabled={disabled || busy !== null}
               onChange={(e) => setCallbackInput(e.target.value)}
             />
@@ -259,7 +277,9 @@ export function OAuthConnectionSection({
               disabled={disabled || busy !== null}
               onClick={() => void completeAuthorization()}
             >
-              {busy === "complete" ? "连接中…" : "完成连接"}
+              {busy === "complete"
+                ? t("applications.oauth.connecting")
+                : t("applications.oauth.completeConnection")}
             </Button>
             <Button
               variant="ghost"
@@ -270,7 +290,7 @@ export function OAuthConnectionSection({
                 setCallbackInput("");
               }}
             >
-              取消
+              {t("applications.common.cancel")}
             </Button>
           </div>
         </div>

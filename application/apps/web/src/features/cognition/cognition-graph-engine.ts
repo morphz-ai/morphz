@@ -4,6 +4,8 @@ import type {
   CognitionGraphNode,
 } from "../../../../../packages/core/src/cognition.js";
 
+import { t, type MessageKey } from "../../i18n/index.js";
+
 export type RelationCategory =
   | "evolution"
   | "support"
@@ -17,27 +19,35 @@ export type RelationMeta = {
   category: RelationCategory;
 };
 
-const RELATION_META_MAP: Record<string, RelationMeta> = {
-  supersedes: { label: "替代", category: "evolution" },
-  updates: { label: "更新", category: "evolution" },
-  corrects: { label: "修正", category: "evolution" },
-  informs: { label: "支撑", category: "support" },
-  continues: { label: "延续", category: "support" },
-  follows: { label: "承接", category: "support" },
-  qualifies: { label: "限定", category: "qualify" },
-  extends: { label: "延伸", category: "qualify" },
-  derived: { label: "形成认知", category: "observation" },
-  caused: { label: "触发", category: "message" },
+const RELATION_META_CONFIG: Record<
+  string,
+  { labelKey: MessageKey; category: RelationCategory }
+> = {
+  supersedes: { labelKey: "cognition.relation.supersedes", category: "evolution" },
+  updates: { labelKey: "cognition.relation.updates", category: "evolution" },
+  corrects: { labelKey: "cognition.relation.corrects", category: "evolution" },
+  informs: { labelKey: "cognition.relation.informs", category: "support" },
+  continues: { labelKey: "cognition.relation.continues", category: "support" },
+  follows: { labelKey: "cognition.relation.follows", category: "support" },
+  qualifies: { labelKey: "cognition.relation.qualifies", category: "qualify" },
+  extends: { labelKey: "cognition.relation.extends", category: "qualify" },
+  derived: { labelKey: "cognition.relation.derived", category: "observation" },
+  caused: { labelKey: "cognition.relation.caused", category: "message" },
 };
 
 export function relationMeta(relation: string): RelationMeta {
   const key = relation.trim().toLowerCase();
-  return (
-    RELATION_META_MAP[key] ?? {
-      label: relation || "关联",
-      category: "neutral",
-    }
-  );
+  const entry = RELATION_META_CONFIG[key];
+  if (entry) {
+    return {
+      label: t(entry.labelKey),
+      category: entry.category,
+    };
+  }
+  return {
+    label: relation || t("cognition.relation.default"),
+    category: "neutral",
+  };
 }
 
 export function nodeVisualRadius(

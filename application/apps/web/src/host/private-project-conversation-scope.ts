@@ -16,6 +16,7 @@ import type {
   NavigationIntent,
 } from "./use-workspace-navigation.js";
 import type { Preferences } from "./use-workspace-navigation-host.js";
+import { t } from "../i18n/index.js";
 
 type ScopeWorkspace = Pick<Workspace, "conversations" | "inputs">;
 type CapturedConversationClient = Pick<WorkspaceClient, "boot">;
@@ -260,7 +261,7 @@ export function createPrivateProjectConversationScope({
   }
   function discardConversationDraft(id: string) {
     if (sendPending.current) {
-      setNotice("消息正在提交，请等待结果后整理草稿。");
+      setNotice(t("common_host.conversation.messageSubmitting"));
       return;
     }
     draftCommands.discardConversation(

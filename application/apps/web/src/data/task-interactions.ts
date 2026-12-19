@@ -2,6 +2,7 @@ import { taskRuntimeSchema } from "../../../../packages/core/src/task-runtime.js
 import { taskRuntimeResponseStillCurrent } from "../task-runtime-projection.js";
 import type { applicationCall } from "../application-transport.js";
 import type { Boot } from "../client.js";
+import { t } from "../i18n/index.js";
 import type { PlatformClient } from "../platform-client.js";
 
 export type TaskInteractionPorts = {
@@ -34,12 +35,12 @@ export function createTaskInteractions({
     const identity = current.current;
     const source = platform.current;
     if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-      throw new Error("身份已变化，事项未读取。");
+      throw new Error(t("common_data.task.identityChanged"));
     // A notification can point to an authorized task outside the current
     // page. The presentation cache is not an authorization decision.
     await source.taskHead(id, AbortSignal.timeout(8000));
     if (current.current?.csrfToken !== identity.csrfToken)
-      throw new Error("身份已变化，事项未读取。");
+      throw new Error(t("common_data.task.identityChanged"));
   }
   async function taskRuntime(
     taskId: string,
@@ -51,7 +52,7 @@ export function createTaskInteractions({
     observation?: { signal?: AbortSignal; isCurrent?: () => boolean },
   ) {
     const origin = current.current;
-    if (!origin) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!origin) throw new Error(t("common_data.appNotReady"));
     const generation = ++taskRuntimeReadGeneration.current;
     taskRuntimeReads.current.set(taskId, generation);
     try {
@@ -97,7 +98,7 @@ export function createTaskInteractions({
     const identity = current.current;
     const source = platform.current;
     if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-      throw new Error("身份已变化，无法读取事项回应。");
+      throw new Error(t("common_data.task.responsesIdentityChanged"));
     return (
       await source.allTaskResponses(taskId, AbortSignal.timeout(12000))
     ).map((response) => ({

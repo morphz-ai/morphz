@@ -11,6 +11,7 @@ import { flushSync } from "react-dom";
 import { ChevronDown, Cloud, Cpu, FolderKey, Laptop } from "lucide-react";
 import type { DesktopCloudState } from "./desktop.js";
 import { approvalLabel, ComposerApprovalIcon } from "./ComposerApprovalIcon.js";
+import { t, useLocale } from "./i18n/index.js";
 import { ComposerBrowserIcon } from "./ComposerBrowserIcon.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import {
@@ -84,10 +85,24 @@ function browserCapability(target: SessionExecutionTarget) {
   if (!tools) return;
   const browserControl = tools.includes("browser_use");
   if (!target.id.startsWith("browser-edge-"))
-    return browserControl ? { browserControl, label: "可控制外置浏览器" } : undefined;
-  if (browserControl) return { browserControl, label: "可控制网页" };
-  if (tools.includes("run_program")) return { browserControl, label: "仅沙盒" };
-  if (tools.includes("read")) return { browserControl, label: "文件工作区" };
+    return browserControl
+      ? {
+          browserControl,
+          label: t("conversation.permissions.capExternalBrowser"),
+        }
+      : undefined;
+  if (browserControl)
+    return { browserControl, label: t("conversation.permissions.capWebpage") };
+  if (tools.includes("run_program"))
+    return {
+      browserControl,
+      label: t("conversation.permissions.capSandboxOnly"),
+    };
+  if (tools.includes("read"))
+    return {
+      browserControl,
+      label: t("conversation.permissions.capFileWorkspace"),
+    };
 }
 
 const attemptedSandboxAutoEnable = new Set<string>();
@@ -141,27 +156,41 @@ export function invalidateExecutionTargetsCache(): void {
     window.dispatchEvent(new CustomEvent("morphz:execution-targets-changed"));
   }
 }
-const labels: Record<NonNullable<PermissionMode>, string> = {
-  request_approval: "询问批准",
-  auto_review: "自动审批",
-  full_access: "完全访问",
-};
-const directoryDescription =
-  "额外目录仅当前对话与工作空间可读写，持续有效直到撤销。目录授权不含执行命令或删除文件；撤销会阻止进行中工作的后续目录访问。";
-const workspaceReasons: Record<string, string> = {
-  not_started: "首次发送后可查看默认工作目录。",
-  workspace_root_unavailable: "执行节点尚未配置默认工作目录。",
-  selected_target_offline: "执行节点离线，默认工作目录暂不可用。",
-  selected_target_unavailable: "执行节点不可访问。",
-  selected_target_missing: "所选执行节点不可访问。",
-  no_targets: "请先配置执行节点。",
-  no_ready_targets: "执行节点暂不可用。",
-  explicit_selection_required: "请先选择执行节点。",
-  target_selection_required: "请先选择执行节点。",
-  target_unavailable: "执行节点不可访问。",
-  target_not_selected: "请先选择执行节点。",
-  execution_target_required: "请先选择执行节点。",
-};
+const getPermissionLabels = (): Record<NonNullable<PermissionMode>, string> => ({
+  request_approval: t("conversation.approval.requestApproval"),
+  auto_review: t("conversation.approval.autoReview"),
+  full_access: t("conversation.approval.fullAccess"),
+});
+const getDirectoryDescription = () =>
+  t("conversation.permissions.directoryDescription");
+const getWorkspaceReasons = (): Record<string, string> => ({
+  not_started: t("conversation.permissions.workspaceNotStarted"),
+  workspace_root_unavailable: t(
+    "conversation.permissions.workspaceRootUnavailable",
+  ),
+  selected_target_offline: t(
+    "conversation.permissions.workspaceTargetOffline",
+  ),
+  selected_target_unavailable: t(
+    "conversation.permissions.workspaceTargetUnavailable",
+  ),
+  selected_target_missing: t(
+    "conversation.permissions.workspaceTargetMissing",
+  ),
+  no_targets: t("conversation.permissions.workspaceNoTargets"),
+  no_ready_targets: t("conversation.permissions.workspaceNoReadyTargets"),
+  explicit_selection_required: t(
+    "conversation.permissions.workspaceSelectRequired",
+  ),
+  target_selection_required: t(
+    "conversation.permissions.workspaceSelectRequired",
+  ),
+  target_unavailable: t("conversation.permissions.workspaceTargetUnavailable"),
+  target_not_selected: t("conversation.permissions.workspaceSelectRequired"),
+  execution_target_required: t(
+    "conversation.permissions.workspaceSelectRequired",
+  ),
+});
 type View = {
   key: string;
   snapshot: SessionPermissionsSnapshot | null;
@@ -207,6 +236,10 @@ export function ComposerSessionPermissions({
   preferences?: ComposerPreferences;
   canChooseRequestApproval?: boolean;
 }) {
+  const locale = useLocale();
+  const labels = getPermissionLabels();
+  const directoryDescription = getDirectoryDescription();
+  const workspaceReasons = getWorkspaceReasons();
   const identity = applicationIdentity();
   const key = JSON.stringify([
     identity,
@@ -448,7 +481,9 @@ export function ComposerSessionPermissions({
           loading: false,
           saving: false,
           error:
-            error instanceof Error ? error.message : "暂无法读取会话审批方式。",
+            error instanceof Error
+              ? error.message
+              : t("conversation.permissions.readError"),
         }));
       });
     return () => controller.abort();
@@ -595,28 +630,28 @@ export function ComposerSessionPermissions({
     !!current?.error;
   const transientNote =
     current?.loading && !snapshot
-      ? "正在读取审批方式…"
+      ? t("conversation.permissions.loadingApproval")
       : current?.saving
-        ? "正在确认审批方式…"
+        ? t("conversation.permissions.savingApproval")
         : "";
   const staticNote =
     !approvalEditable && (!scope || snapshot?.readOnlyReason === "not_started")
-      ? "首次发送后可调整"
+      ? t("conversation.permissions.afterFirstSend")
       : snapshot?.readOnlyReason === "team_managed"
-        ? "此会话由团队管理"
+        ? t("conversation.permissions.teamManaged")
         : snapshot?.readOnlyReason === "local_only"
-          ? "请在本机 Morphz 调整"
+          ? t("conversation.permissions.localOnly")
           : "";
   const note = transientNote || staticNote;
   const workspace = snapshot?.workspace;
   const directoryLabel = !directoryReady
-    ? "待核对"
+    ? t("conversation.permissions.pendingCheck")
     : directoryCount
-      ? `授权目录 (${directoryCount})`
+      ? t("conversation.permissions.authorizedDirs", { count: directoryCount })
       : workspace?.ready && workspace.workspaceRoot
-        ? "默认目录"
-        : "待核对";
-  const scopeNote = "发送时采用当前选择，进行中的任务和待审批请求沿用原设置。";
+        ? t("conversation.permissions.defaultDir")
+        : t("conversation.permissions.pendingCheck");
+  const scopeNote = t("conversation.permissions.scopeNote");
 
   function cancelFullAccess() {
     setConfirmFull(false);
@@ -629,11 +664,13 @@ export function ComposerSessionPermissions({
       data-approval-mode={chosenApproval ?? "unread"}
     >
       <ComposerApprovalIcon mode={chosenApproval} />
-      <span className="visually-hidden">审批</span>
+      <span className="visually-hidden">
+        {t("conversation.permissions.approvalShort")}
+      </span>
       <ComposerOptions
         triggerRef={approvalTrigger}
-        label="审批方式"
-        menuLabel="审批方式选项"
+        label={t("conversation.permissions.approvalLabel")}
+        menuLabel={t("conversation.permissions.approvalMenuLabel")}
         triggerClassName="composer-approval-select"
         menuClassName="composer-approval-menu"
         header={<small className="composer-approval-scope">{scopeNote}</small>}
@@ -644,7 +681,7 @@ export function ComposerSessionPermissions({
           note,
           scopeNote,
           chosenApproval === "auto_review"
-            ? "自动安全评审，可能拒绝或交由你批准"
+            ? t("conversation.permissions.autoReviewNote")
             : "",
         ]
           .filter(Boolean)
@@ -655,8 +692,8 @@ export function ComposerSessionPermissions({
               {chosenApproval
                 ? approvalLabel(chosenApproval)
                 : current?.loading
-                  ? "读取中…"
-                  : "审批方式待核对"}
+                  ? t("conversation.permissions.reading")
+                  : t("conversation.permissions.approvalPendingCheck")}
             </span>
             <ChevronDown aria-hidden="true" />
           </>
@@ -714,11 +751,13 @@ export function ComposerSessionPermissions({
     });
   const defaultTargetName = (target: SessionExecutionTarget) => {
     if (target.kind === "in_process_local" || target.id === "target-default")
-      return "本机";
+      return t("conversation.permissions.localDevice");
     if (target.id.startsWith("browser-edge-"))
       return browserTargetPresentation(target.name).name;
-    if (isCloudSandboxTarget(target)) return "云端沙盒";
-    if (target.id === localEdgeTargetId) return "本机";
+    if (isCloudSandboxTarget(target))
+      return t("conversation.permissions.cloudSandbox");
+    if (target.id === localEdgeTargetId)
+      return t("conversation.permissions.localDevice");
     if (
       !target.name ||
       target.name === target.id ||
@@ -726,7 +765,9 @@ export function ComposerSessionPermissions({
       target.name === "Edge Workspace" ||
       /^[a-f0-9]{12,}$/iu.test(target.name)
     )
-      return target.kind === "edge_node" ? "电脑" : "执行节点";
+      return target.kind === "edge_node"
+        ? t("conversation.permissions.computer")
+        : t("conversation.permissions.executionNode");
     return stripLegacyLocalPrefix(target.name);
   };
   const targetNickname = (target: SessionExecutionTarget) =>
@@ -738,10 +779,12 @@ export function ComposerSessionPermissions({
     const base =
       targetNickname(target) ||
       (target.id === currentBrowserTargetId
-        ? "当前浏览器"
+        ? t("conversation.execution.currentBrowser")
         : defaultTargetName(target));
     const online = target.status === "online" || target.status === "ready";
-    return online ? base : `${base}（离线）`;
+    return online
+      ? base
+      : t("conversation.permissions.offlineSuffix", { name: base });
   };
   const currentTarget = selectableTargets.find(
     (target) => target.id === snapshot?.workspace.targetId,
@@ -757,15 +800,15 @@ export function ComposerSessionPermissions({
   const targetDisplayLabel = currentTarget
     ? formatTargetLabel(currentTarget)
     : missingBrowser
-      ? "浏览器不可用"
+      ? t("conversation.permissions.browserUnavailable")
       : currentTargetIsCloud
-        ? "云端沙盒"
+        ? t("conversation.permissions.cloudSandbox")
         : snapshot?.workspace.targetId &&
             snapshot.workspace.targetId === localEdgeTargetId
-          ? "本机"
+          ? t("conversation.permissions.localDevice")
           : (snapshot?.workspace.targetName
               ? stripLegacyLocalPrefix(snapshot.workspace.targetName)
-              : "") || "默认执行节点";
+              : "") || t("conversation.permissions.defaultNode");
   const targetDisabled =
     !scope ||
     !identityGeneration ||
@@ -785,6 +828,7 @@ export function ComposerSessionPermissions({
   const updateTargetRef = useRef(updateTarget);
   updateTargetRef.current = updateTarget;
   const targetControlSignature = JSON.stringify([
+    locale,
     Boolean(onTargetControlsChange),
     continuation,
     cloudWorkspace,
@@ -815,11 +859,11 @@ export function ComposerSessionPermissions({
       ? [
           {
             id: "target-default",
-            label: "本机",
+            label: t("conversation.permissions.localDevice"),
             hostName: null,
             isCloud: false,
             isBrowser: false,
-            defaultName: "本机",
+            defaultName: t("conversation.permissions.localDevice"),
             nickname: "",
             displayName: null,
             canRename: false,
@@ -829,45 +873,47 @@ export function ComposerSessionPermissions({
             selected: true,
           },
         ]
-      : selectableTargets.map((t) => {
-      const online = t.status === "online" || t.status === "ready";
-      const cloud = isCloudSandboxTarget(t);
-      const isBrowser = t.id.startsWith("browser-edge-");
-      const ownBrowser = t.id === currentBrowserTargetId;
-      const browser = isBrowser ? browserTargetPresentation(t.name) : undefined;
-      const nickname = targetNickname(t);
-      const defaultName = defaultTargetName(t);
-      const capability = current?.error ? undefined : browserCapability(t);
+      : selectableTargets.map((target) => {
+      const online = target.status === "online" || target.status === "ready";
+      const cloud = isCloudSandboxTarget(target);
+      const isBrowser = target.id.startsWith("browser-edge-");
+      const ownBrowser = target.id === currentBrowserTargetId;
+      const browser = isBrowser ? browserTargetPresentation(target.name) : undefined;
+      const nickname = targetNickname(target);
+      const defaultName = defaultTargetName(target);
+      const capability = current?.error ? undefined : browserCapability(target);
       const device = ownBrowser && nickname
-        ? `当前浏览器 · ${defaultName}`
+        ? t("conversation.permissions.currentBrowserDetail", {
+            name: defaultName,
+          })
         : ownBrowser || (nickname && nickname !== defaultName)
           ? defaultName
           : undefined;
       return {
-        id: t.id,
-        label: formatTargetLabel(t),
+        id: target.id,
+        label: formatTargetLabel(target),
         hostName:
           !cloud &&
-          t.name &&
-          t.name !== "Edge Workspace" &&
-          t.name !== t.id &&
-          t.name !== t.providerNodeId &&
-          !/^[a-f0-9]{12,}$/iu.test(t.name)
-            ? stripLegacyLocalPrefix(t.name)
+          target.name &&
+          target.name !== "Edge Workspace" &&
+          target.name !== target.id &&
+          target.name !== target.providerNodeId &&
+          !/^[a-f0-9]{12,}$/iu.test(target.name)
+            ? stripLegacyLocalPrefix(target.name)
             : null,
         isCloud: cloud,
         isBrowser,
         browserBrand: browser?.brand,
         defaultName,
         nickname,
-        displayName: t.displayName ?? null,
-        canRename: snapshot?.canUpdate === true && t.canRename === true && !targetDisabled,
+        displayName: target.displayName ?? null,
+        canRename: snapshot?.canUpdate === true && target.canRename === true && !targetDisabled,
         browserControl: capability?.browserControl,
         detail: [capability?.label, device].filter(Boolean).join(" · ") || undefined,
-        isLocalEdge: t.id === localEdgeTargetId,
+        isLocalEdge: target.id === localEdgeTargetId,
         online,
-        workspaceRoot: t.workspaceRoot ?? null,
-        selected: snapshot?.workspace.targetId === t.id,
+        workspaceRoot: target.workspaceRoot ?? null,
+        selected: snapshot?.workspace.targetId === target.id,
       };
     });
     const ownBrowserIndex = targetOptions.findIndex(
@@ -879,9 +925,9 @@ export function ComposerSessionPermissions({
     const emptyCloudEntry = targetOptions.length === 0;
     publish({
       displayLabel: emptyCloudEntry && !missingBrowser
-        ? "添加执行节点"
+        ? t("conversation.permissions.addNode")
         : useLocalPlaceholder
-          ? "本机"
+          ? t("conversation.permissions.localDevice")
           : targetDisplayLabel,
       selectedIsCloud: selectedOption
         ? selectedOption.isCloud
@@ -908,7 +954,7 @@ export function ComposerSessionPermissions({
             (target) => target.id === targetId && target.canRename,
           )
         ) {
-          throw new Error("当前会话已变化，请重新打开执行节点列表。");
+          throw new Error(t("conversation.permissions.sessionChanged"));
         }
         const renamed = renameSessionTargetReceiptSchema.parse(
           await applicationCall(
@@ -973,16 +1019,18 @@ export function ComposerSessionPermissions({
       {showTargetSelector && (
         <div className="composer-setting-row">
           <Cpu size={14} aria-hidden="true" />
-          <span className="visually-hidden">执行节点</span>
+          <span className="visually-hidden">
+            {t("conversation.permissions.executionNode")}
+          </span>
           <ComposerOptions
-            label="当前会话执行节点"
-            menuLabel="执行节点选项"
+            label={t("conversation.permissions.currentNodeLabel")}
+            menuLabel={t("conversation.permissions.nodeOptionsLabel")}
             triggerClassName="composer-approval-select"
             menuClassName="composer-approval-menu"
             triggerDisabled={!!unavailable || !open}
             singleChoice
             align="start"
-            description="本机节点在线时优先在本机执行；也可随时切换为云端沙盒。"
+            description={t("conversation.permissions.nodePreferenceDesc")}
             triggerIcon={
               <>
                 <span className="composer-approval-value">
@@ -1041,7 +1089,7 @@ export function ComposerSessionPermissions({
             disabled={!scope || disabled || current.saving}
             onClick={() => setRefresh((value) => value + 1)}
           >
-            重新读取
+            {t("conversation.permissions.reload")}
           </Button>
         </div>
       )}
@@ -1050,11 +1098,9 @@ export function ComposerSessionPermissions({
           ref={confirmation}
           className="composer-permission-confirm"
           role="group"
-          aria-label="确认完全访问"
+          aria-label={t("conversation.permissions.confirmFullAccessLabel")}
         >
-          <p>
-            之后以「完全访问」发送的请求在执行工具时无需确认，仍受系统和项目权限约束。进行中的任务和待审批请求沿用原设置。
-          </p>
+          <p>{t("conversation.permissions.confirmFullAccessBody")}</p>
           <div className="composer-permission-actions">
             <Button
               variant="secondary"
@@ -1063,7 +1109,7 @@ export function ComposerSessionPermissions({
               disabled={current?.saving}
               onClick={cancelFullAccess}
             >
-              取消
+              {t("conversation.permissions.cancel")}
             </Button>
             <Button
               variant="destructive"
@@ -1071,7 +1117,7 @@ export function ComposerSessionPermissions({
               disabled={unavailable}
               onClick={() => void update("full_access", true)}
             >
-              确认完全访问
+              {t("conversation.permissions.confirmFullAccessAction")}
             </Button>
           </div>
         </div>
@@ -1079,7 +1125,9 @@ export function ComposerSessionPermissions({
       <details className="composer-directory-settings">
         <summary>
           <FolderKey aria-hidden="true" />
-          <span className="visually-hidden">工作目录</span>
+          <span className="visually-hidden">
+            {t("conversation.permissions.workspaceDir")}
+          </span>
           <span className="composer-directory-value">
             <span>{directoryLabel}</span>
             <ChevronDown aria-hidden="true" />
@@ -1096,9 +1144,11 @@ export function ComposerSessionPermissions({
                 title={workspace.workspaceRoot}
                 aria-description={
                   currentTargetIsCloud
-                    ? "执行节点：云端沙盒"
+                    ? t("conversation.permissions.nodeAriaCloud")
                     : workspace.targetName
-                      ? `执行节点：${workspace.targetName}`
+                      ? t("conversation.permissions.nodeAriaName", {
+                          name: workspace.targetName,
+                        })
                       : undefined
                 }
               >
@@ -1108,11 +1158,14 @@ export function ComposerSessionPermissions({
           ) : (
             <p role="status" title={workspace?.reason || undefined}>
               {workspace?.reason
-                ? workspaceReasons[workspace.reason] || "默认工作目录暂不可用。"
-                : "默认工作目录待核对。"}
+                ? workspaceReasons[workspace.reason] ||
+                  t("conversation.permissions.workspaceDefaultUnavailable")
+                : t("conversation.permissions.workspaceDefaultPending")}
             </p>
           )}
-          {directoryControls || <p>当前环境不提供额外本机目录授权。</p>}
+          {directoryControls || (
+            <p>{t("conversation.permissions.noExtraDirsHint")}</p>
+          )}
         </div>
       </details>
     </section>

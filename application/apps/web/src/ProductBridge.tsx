@@ -1,4 +1,5 @@
 import { BrandMark } from "./BrandMark.js";
+import { t, useLocale } from "./i18n/index.js";
 
 /** Product-family navigation belongs to Web chrome, not the embedded Desktop app. */
 function publishedDestination(value: string | undefined): string | null {
@@ -15,14 +16,15 @@ function publishedDestination(value: string | undefined): string | null {
 }
 
 export function ProductBridge({ productHomeUrl, officialUrl }: { productHomeUrl?: string; officialUrl?: string }) {
+  useLocale();
   const productHome = publishedDestination(productHomeUrl);
   const official = publishedDestination(officialUrl);
   return (
-    <div className="product-bridge" aria-label="Morphz 产品入口">
-      <span><BrandMark /> 当前：我的 Agent</span>
-      {productHome ? <a href={productHome} target="_blank" rel="noopener noreferrer">产品与开源 <b aria-hidden="true">↗</b></a> : <small>产品主页上线后开放入口</small>}
-      {official && <a href={official} target="_blank" rel="noopener noreferrer">认识官方 Morphz <b aria-hidden="true">↗</b></a>}
-      <small>你的工作空间与官方 Morphz 的共享认知彼此独立。</small>
+    <div className="product-bridge" aria-label={t("shell.productBridge.ariaLabel")}>
+      <span><BrandMark /> {t("shell.productBridge.currentMyAgent")}</span>
+      {productHome ? <a href={productHome} target="_blank" rel="noopener noreferrer">{t("shell.productBridge.productAndOss")} <b aria-hidden="true">↗</b></a> : <small>{t("shell.productBridge.productHomePending")}</small>}
+      {official && <a href={official} target="_blank" rel="noopener noreferrer">{t("shell.productBridge.officialMorphz")} <b aria-hidden="true">↗</b></a>}
+      <small>{t("shell.productBridge.isolationNote")}</small>
     </div>
   );
 }

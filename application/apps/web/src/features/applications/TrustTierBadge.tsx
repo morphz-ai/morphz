@@ -6,6 +6,7 @@ import type {
 } from "../../../../../packages/cognitive-app-sdk/src/protocol.js";
 import { applicationCall } from "../../application-transport.js";
 import { Badge, Button, Checkbox, Field, Select } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 export type TrustPolicyDto = Readonly<{
   appId: string;
@@ -16,12 +17,14 @@ export type TrustPolicyDto = Readonly<{
   updatedAt?: string;
 }>;
 
-const CONVERSATION_TIER_LABELS: Record<ConversationReadTier, string> = {
-  none: "不读取",
-  "app-scoped": "仅本应用对话",
-  project: "当前项目对话",
-  all: "全部对话",
-};
+function getConversationTierLabels(): Record<ConversationReadTier, string> {
+  return {
+    none: t("applications.trust.conversation.none"),
+    "app-scoped": t("applications.trust.conversation.appScoped"),
+    project: t("applications.trust.conversation.project"),
+    all: t("applications.trust.conversation.all"),
+  };
+}
 
 /** Describe an app's runtime boundary for end-user badges and concise summaries. */
 export function describeTrustTier(tier: TrustTier): {
@@ -30,13 +33,13 @@ export function describeTrustTier(tier: TrustTier): {
 } {
   if (tier === "air-gapped") {
     return {
-      label: "离线运行",
-      summary: "不连接网络，数据仅留在本机。",
+      label: t("applications.trust.tier.airGapped.label"),
+      summary: t("applications.trust.tier.airGapped.summary"),
     };
   }
   return {
-    label: "联网运行",
-    summary: "可访问外部服务，不可读取全部对话与记忆。",
+    label: t("applications.trust.tier.connected.label"),
+    summary: t("applications.trust.tier.connected.summary"),
   };
 }
 
@@ -50,6 +53,8 @@ export function TrustTierSection({
   csrfToken: string;
   disabled: boolean;
 }) {
+  useLocale();
+  const conversationTierLabels = getConversationTierLabels();
   const [policy, setPolicy] = useState<TrustPolicyDto | null>(null);
   const [draftTier, setDraftTier] = useState<ConversationReadTier>("app-scoped");
   const [draftMemory, setDraftMemory] = useState(false);
@@ -81,7 +86,7 @@ export function TrustTierSection({
         setErrorText(
           err instanceof Error && err.message
             ? err.message
-            : "读取设置失败，请重试。",
+            : t("applications.trust.loadError"),
         );
       })
       .finally(() => {
@@ -116,12 +121,12 @@ export function TrustTierSection({
       setPolicy(updated);
       setDraftTier(updated.conversationReadTier);
       setDraftMemory(Boolean(updated.allowMemoryRead));
-      setStatusNote("已保存");
+      setStatusNote(t("applications.common.saved"));
     } catch (err) {
       setErrorText(
         err instanceof Error && err.message
           ? err.message
-          : "保存失败，请重试。",
+          : t("applications.trust.saveError"),
       );
     } finally {
       setSaving(false);
@@ -131,10 +136,10 @@ export function TrustTierSection({
   return (
     <section
       className="cognitive-app-manager-section"
-      aria-label="运行方式与隐私"
+      aria-label={t("applications.trust.sectionTitle")}
     >
       <div className="cognitive-app-manager-action-row">
-        <h4>运行方式与隐私</h4>
+        <h4>{t("applications.trust.sectionTitle")}</h4>
         <Badge variant={effectiveTier === "air-gapped" ? "accent" : "default"}>
           {effectiveTier === "air-gapped" ? (
             <ShieldCheck size={12} aria-hidden="true" />
@@ -145,11 +150,15 @@ export function TrustTierSection({
         </Badge>
       </div>
       <p className="cognitive-app-manager-hint">{tierInfo.summary}</p>
-      {loading && <p className="cognitive-app-manager-hint">加载中…</p>}
+      {loading && (
+        <p className="cognitive-app-manager-hint">
+          {t("applications.common.loading")}
+        </p>
+      )}
       {policy && (
         <div className="trust-tier-controls">
           <Field>
-            对话读取范围
+            {t("applications.trust.conversationScopeLabel")}
             <Select
               value={draftTier}
               disabled={disabled || saving}
@@ -157,15 +166,15 @@ export function TrustTierSection({
                 setDraftTier(e.target.value as ConversationReadTier)
               }
             >
-              <option value="none">{CONVERSATION_TIER_LABELS.none}</option>
+              <option value="none">{conversationTierLabels.none}</option>
               <option value="app-scoped">
-                {CONVERSATION_TIER_LABELS["app-scoped"]}
+                {conversationTierLabels["app-scoped"]}
               </option>
               <option value="project">
-                {CONVERSATION_TIER_LABELS.project}
+                {conversationTierLabels.project}
               </option>
               {effectiveTier === "air-gapped" && (
-                <option value="all">{CONVERSATION_TIER_LABELS.all}</option>
+                <option value="all">{conversationTierLabels.all}</option>
               )}
             </Select>
           </Field>
@@ -176,7 +185,7 @@ export function TrustTierSection({
                 disabled={disabled || saving}
                 onChange={(e) => setDraftMemory(e.target.checked)}
               />
-              <span>允许读取记忆</span>
+              <span>{t("applications.trust.allowMemoryRead")}</span>
             </label>
           )}
           <div className="trust-tier-actions">
@@ -186,7 +195,9 @@ export function TrustTierSection({
               disabled={disabled || saving || !dirty}
               onClick={() => void savePolicy()}
             >
-              {saving ? "保存中…" : "保存"}
+              {saving
+                ? t("applications.common.saving")
+                : t("applications.common.save")}
             </Button>
             {statusNote && (
               <span className="cognitive-app-manager-hint" role="status">

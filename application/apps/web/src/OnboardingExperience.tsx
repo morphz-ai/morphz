@@ -14,6 +14,7 @@ import {
   useForegroundButterflyClaim,
 } from "./StartupButterflyStage.js";
 import type { StartupButterflyHandle } from "./startup-butterfly-engine.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export type GuidedTourStepSpec = {
   id: string;
@@ -23,48 +24,45 @@ export type GuidedTourStepSpec = {
   preferSide: "right" | "top" | "bottom" | "left";
 };
 
-export const DEFAULT_BUTTERFLY_TOUR_STEPS: readonly GuidedTourStepSpec[] = [
-  {
-    id: "cloud-mode",
-    selector: ".desktop-cloud-trigger",
-    title: "云端与本地",
-    description:
-      "登录云端即可多端同步，也支持添加多个账号，或随时切回本地使用。",
-    preferSide: "right",
-  },
-  {
-    id: "appearance",
-    selector: ".appearance-trigger",
-    title: "外观与背景",
-    description:
-      "自由切换亮色、暗色与主题色，也可以在「光影」「蝴蝶」「纯色」背景间随时切换。",
-    preferSide: "right",
-  },
-  {
-    id: "navigation",
-    selector: ".sidebar-navigation nav",
-    title: "对话、事项与项目",
-    description:
-      "在对话、事项、资料和项目之间一键切换，聊天、文档和待办都集中在这里。",
-    preferSide: "right",
-  },
-  {
-    id: "composer",
-    selector: "#global-composer",
-    title: "随时开始对话",
-    description:
-      "直接打字、发图片、传文件或语音输入，也可以在这里切换模型，随时提出想法。",
-    preferSide: "top",
-  },
-  {
-    id: "apps-dock",
-    selector: ".application-dock-slot",
-    title: "常用应用随时打开",
-    description:
-      "写作、阅读、浏览器和剧本工作室等工具都在这里，打开就能用，内容也能直接带进对话。",
-    preferSide: "top",
-  },
-] as const;
+export function getDefaultButterflyTourSteps(): readonly GuidedTourStepSpec[] {
+  return [
+    {
+      id: "cloud-mode",
+      selector: ".desktop-cloud-trigger",
+      title: t("shell.onboarding.tourCloudTitle"),
+      description: t("shell.onboarding.tourCloudDesc"),
+      preferSide: "right",
+    },
+    {
+      id: "appearance",
+      selector: ".appearance-trigger",
+      title: t("shell.onboarding.tourAppearanceTitle"),
+      description: t("shell.onboarding.tourAppearanceDesc"),
+      preferSide: "right",
+    },
+    {
+      id: "navigation",
+      selector: ".sidebar-navigation nav",
+      title: t("shell.onboarding.tourNavTitle"),
+      description: t("shell.onboarding.tourNavDesc"),
+      preferSide: "right",
+    },
+    {
+      id: "composer",
+      selector: "#global-composer",
+      title: t("shell.onboarding.tourComposerTitle"),
+      description: t("shell.onboarding.tourComposerDesc"),
+      preferSide: "top",
+    },
+    {
+      id: "apps-dock",
+      selector: ".application-dock-slot",
+      title: t("shell.onboarding.tourAppsTitle"),
+      description: t("shell.onboarding.tourAppsDesc"),
+      preferSide: "top",
+    },
+  ];
+}
 
 type ResolvedTourStep = GuidedTourStepSpec & {
   rect: DOMRect;
@@ -251,6 +249,7 @@ export function FirstLaunchWelcomeOverlay({
   onCompletedCloud?: () => void;
   onCancelPreview?: () => void;
 }) {
+  useLocale();
   useForegroundButterflyClaim(open);
   const cloudBridge =
     typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
@@ -304,7 +303,11 @@ export function FirstLaunchWelcomeOverlay({
       await onChooseLocal();
     } catch (e) {
       setExiting(false);
-      setError(e instanceof Error ? e.message : "切换到本地失败，请重试。");
+      setError(
+        e instanceof Error
+          ? e.message
+          : t("shell.onboarding.switchLocalFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -321,7 +324,11 @@ export function FirstLaunchWelcomeOverlay({
           : undefined,
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : "发起云端登录失败，请稍后重试。");
+      setError(
+        e instanceof Error
+          ? e.message
+          : t("shell.onboarding.startCloudLoginFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -341,7 +348,11 @@ export function FirstLaunchWelcomeOverlay({
         onCompletedCloud?.();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "邀请码验证失败，请检查后重试。");
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("shell.onboarding.inviteFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -351,21 +362,23 @@ export function FirstLaunchWelcomeOverlay({
     <div
       className="welcome-footer-shell"
       role="region"
-      aria-label="首次使用选择"
+      aria-label={t("shell.onboarding.firstLaunchRegion")}
     >
-      <p className="welcome-subtitle">蜕变 · 自演进智能体</p>
+      <p className="welcome-subtitle">{t("shell.onboarding.subtitle")}</p>
 
       {needsInvite ? (
         <form className="welcome-login-strip" onSubmit={handleRedeemInvite}>
           <span className="welcome-login-text">
-            已登录 @{cloudState?.account?.githubLogin}，输入邀请码即可启用云端
+            {t("shell.onboarding.signedInNeedInvite", {
+              login: cloudState?.account?.githubLogin ?? "",
+            })}
           </span>
           <div className="welcome-invite-row">
             <Input
-              aria-label="内测邀请码"
+              aria-label={t("shell.onboarding.inviteCodeAria")}
               value={inviteCode}
               onChange={(e) => setInviteCode(e.target.value)}
-              placeholder="输入邀请码"
+              placeholder={t("shell.onboarding.inviteCodePlaceholder")}
               disabled={busy}
             />
             <Button
@@ -374,7 +387,7 @@ export function FirstLaunchWelcomeOverlay({
               className="welcome-action-primary"
               disabled={busy || !inviteCode.trim()}
             >
-              启用云端
+              {t("shell.onboarding.enableCloud")}
             </Button>
             <Button
               unstyled
@@ -383,17 +396,18 @@ export function FirstLaunchWelcomeOverlay({
               disabled={busy}
               onClick={() => void handleChooseLocal()}
             >
-              先在本地使用
+              {t("shell.onboarding.useLocalFirst")}
             </Button>
           </div>
         </form>
       ) : waitingLogin && cloudState?.loginFlow ? (
         <div className="welcome-login-strip">
           <span className="welcome-login-text">
-            请在浏览器完成 GitHub 授权
             {cloudState.loginFlow.userCode
-              ? `（确认码：${cloudState.loginFlow.userCode}）`
-              : ""}
+              ? t("shell.onboarding.browserAuthCode", {
+                  code: cloudState.loginFlow.userCode,
+                })
+              : t("shell.onboarding.browserAuth")}
           </span>
           <div className="welcome-actions">
             {window.morphzDesktop?.openExternal && (
@@ -407,7 +421,7 @@ export function FirstLaunchWelcomeOverlay({
                   )
                 }
               >
-                重新打开浏览器
+                {t("shell.onboarding.reopenBrowser")}
               </Button>
             )}
             <Button
@@ -417,7 +431,7 @@ export function FirstLaunchWelcomeOverlay({
               disabled={busy}
               onClick={() => void cloudBridge?.cancelLogin()}
             >
-              取消登录
+              {t("shell.onboarding.cancelLogin")}
             </Button>
             <Button
               unstyled
@@ -426,7 +440,7 @@ export function FirstLaunchWelcomeOverlay({
               disabled={busy}
               onClick={() => void handleChooseLocal()}
             >
-              先在本地使用
+              {t("shell.onboarding.useLocalFirst")}
             </Button>
           </div>
         </div>
@@ -441,7 +455,7 @@ export function FirstLaunchWelcomeOverlay({
               onClick={() => void handleStartCloudLogin()}
             >
               <Cloud size={16} aria-hidden="true" />
-              <span>登录云端账号</span>
+              <span>{t("shell.onboarding.loginCloud")}</span>
             </Button>
           )}
           <Button
@@ -452,7 +466,7 @@ export function FirstLaunchWelcomeOverlay({
             onClick={() => void handleChooseLocal()}
           >
             <Laptop size={16} aria-hidden="true" />
-            <span>先在本地使用</span>
+            <span>{t("shell.onboarding.useLocalFirst")}</span>
           </Button>
           {preview && onCancelPreview && (
             <Button
@@ -462,7 +476,7 @@ export function FirstLaunchWelcomeOverlay({
               disabled={busy}
               onClick={onCancelPreview}
             >
-              返回
+              {t("shell.onboarding.back")}
             </Button>
           )}
         </div>
@@ -473,9 +487,7 @@ export function FirstLaunchWelcomeOverlay({
           {error || cloudState?.error}
         </p>
       )}
-      <p className="welcome-footnote">
-        本地数据仅保存在当前电脑，之后也可随时登录云端。
-      </p>
+      <p className="welcome-footnote">{t("shell.onboarding.footnote")}</p>
     </div>
   );
 
@@ -505,7 +517,7 @@ export function FirstLaunchWelcomeOverlay({
 export function ButterflyGuidedTour({
   open,
   theme = "dark",
-  steps = DEFAULT_BUTTERFLY_TOUR_STEPS,
+  steps,
   onFinish,
 }: {
   open: boolean;
@@ -513,6 +525,11 @@ export function ButterflyGuidedTour({
   steps?: readonly GuidedTourStepSpec[];
   onFinish: () => void;
 }) {
+  const locale = useLocale();
+  const effectiveSteps = useMemo(
+    () => steps ?? getDefaultButterflyTourSteps(),
+    [steps, locale],
+  );
   useForegroundButterflyClaim(open);
   const layerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -549,12 +566,12 @@ export function ButterflyGuidedTour({
       width: window.innerWidth || 1280,
       height: window.innerHeight || 800,
     });
-    const next = measureVisibleTourSteps(steps);
+    const next = measureVisibleTourSteps(effectiveSteps);
     setResolvedSteps(next);
     setStepIndex((idx) =>
       next.length === 0 ? 0 : Math.min(idx, next.length - 1),
     );
-  }, [steps]);
+  }, [effectiveSteps]);
 
   useLayoutEffect(() => {
     if (!open) {
@@ -716,7 +733,7 @@ export function ButterflyGuidedTour({
       data-ready-3d={ready3D ? "true" : "false"}
       role="dialog"
       aria-modal="false"
-      aria-label="Morphz 功能引导"
+      aria-label={t("shell.onboarding.tourDialogAria")}
     >
       <div
         className="butterfly-tour-spotlight"
@@ -754,7 +771,7 @@ export function ButterflyGuidedTour({
             unstyled
             type="button"
             className="butterfly-tour-close"
-            aria-label="跳过功能引导"
+            aria-label={t("shell.onboarding.tourSkipAria")}
             onClick={onFinish}
           >
             <X size={14} aria-hidden="true" />
@@ -769,7 +786,7 @@ export function ButterflyGuidedTour({
             className="butterfly-tour-skip"
             onClick={onFinish}
           >
-            跳过引导
+            {t("shell.onboarding.tourSkip")}
           </Button>
           <div className="butterfly-tour-nav">
             {!isFirst && (
@@ -780,7 +797,7 @@ export function ButterflyGuidedTour({
                 onClick={() => setStepIndex((i) => Math.max(0, i - 1))}
               >
                 <ArrowLeft size={14} aria-hidden="true" />
-                <span>上一步</span>
+                <span>{t("shell.onboarding.tourPrev")}</span>
               </Button>
             )}
             <Button
@@ -797,7 +814,11 @@ export function ButterflyGuidedTour({
                 }
               }}
             >
-              <span>{isLast ? "开始使用" : "下一步"}</span>
+              <span>
+                {isLast
+                  ? t("shell.onboarding.tourFinish")
+                  : t("shell.onboarding.tourNext")}
+              </span>
               {!isLast && <ArrowRight size={14} aria-hidden="true" />}
             </Button>
           </div>

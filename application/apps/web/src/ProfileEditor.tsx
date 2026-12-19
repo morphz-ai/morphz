@@ -30,64 +30,80 @@ import {
   Slider,
   Textarea,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
-const traits = [
-  {
-    key: "humor",
-    label: "幽默",
-    low: "克制",
-    high: "风趣",
-    values: [
-      "不开玩笑",
-      "偶尔一点",
-      "轻松一点",
-      "适度幽默",
-      "活泼风趣",
-      "很有趣",
-    ],
-  },
-  {
-    key: "rigor",
-    label: "严谨",
-    low: "轻松",
-    high: "考究",
-    values: [
-      "轻松表达",
-      "简明判断",
-      "说明要点",
-      "有理有据",
-      "细致核查",
-      "深入论证",
-    ],
-  },
-  {
-    key: "warmth",
-    label: "亲和",
-    low: "沉静",
-    high: "温暖",
-    values: ["沉静", "平和", "自然", "亲切", "温暖", "很有陪伴感"],
-  },
-  {
-    key: "verbosity",
-    label: "详略",
-    low: "简洁",
-    high: "详尽",
-    values: [
-      "一句话优先",
-      "尽量简短",
-      "重点清楚",
-      "适度展开",
-      "细致解释",
-      "详尽说明",
-    ],
-  },
-] as const;
-const styles = [
-  { value: "natural", label: "自然" },
-  { value: "concise", label: "干练" },
-  { value: "thoughtful", label: "细腻" },
-  { value: "direct", label: "直率" },
-] as const;
+function getTraits() {
+  return [
+    {
+      key: "humor" as const,
+      label: t("settings.profile.trait.humor.label"),
+      low: t("settings.profile.trait.humor.low"),
+      high: t("settings.profile.trait.humor.high"),
+      values: [
+        t("settings.profile.trait.humor.0"),
+        t("settings.profile.trait.humor.1"),
+        t("settings.profile.trait.humor.2"),
+        t("settings.profile.trait.humor.3"),
+        t("settings.profile.trait.humor.4"),
+        t("settings.profile.trait.humor.5"),
+      ],
+    },
+    {
+      key: "rigor" as const,
+      label: t("settings.profile.trait.rigor.label"),
+      low: t("settings.profile.trait.rigor.low"),
+      high: t("settings.profile.trait.rigor.high"),
+      values: [
+        t("settings.profile.trait.rigor.0"),
+        t("settings.profile.trait.rigor.1"),
+        t("settings.profile.trait.rigor.2"),
+        t("settings.profile.trait.rigor.3"),
+        t("settings.profile.trait.rigor.4"),
+        t("settings.profile.trait.rigor.5"),
+      ],
+    },
+    {
+      key: "warmth" as const,
+      label: t("settings.profile.trait.warmth.label"),
+      low: t("settings.profile.trait.warmth.low"),
+      high: t("settings.profile.trait.warmth.high"),
+      values: [
+        t("settings.profile.trait.warmth.0"),
+        t("settings.profile.trait.warmth.1"),
+        t("settings.profile.trait.warmth.2"),
+        t("settings.profile.trait.warmth.3"),
+        t("settings.profile.trait.warmth.4"),
+        t("settings.profile.trait.warmth.5"),
+      ],
+    },
+    {
+      key: "verbosity" as const,
+      label: t("settings.profile.trait.verbosity.label"),
+      low: t("settings.profile.trait.verbosity.low"),
+      high: t("settings.profile.trait.verbosity.high"),
+      values: [
+        t("settings.profile.trait.verbosity.0"),
+        t("settings.profile.trait.verbosity.1"),
+        t("settings.profile.trait.verbosity.2"),
+        t("settings.profile.trait.verbosity.3"),
+        t("settings.profile.trait.verbosity.4"),
+        t("settings.profile.trait.verbosity.5"),
+      ],
+    },
+  ] as const;
+}
+
+function getStyles() {
+  return [
+    { value: "natural" as const, label: t("settings.profile.style.natural") },
+    { value: "concise" as const, label: t("settings.profile.style.concise") },
+    {
+      value: "thoughtful" as const,
+      label: t("settings.profile.style.thoughtful"),
+    },
+    { value: "direct" as const, label: t("settings.profile.style.direct") },
+  ] as const;
+}
 
 export function ProfileEditor({
   profile,
@@ -104,6 +120,9 @@ export function ProfileEditor({
   allowMotion?: boolean;
   onBusy?: (busy: boolean) => void;
 }) {
+  useLocale();
+  const traits = getTraits();
+  const styles = getStyles();
   const actual = profile.snapshot?.[subject];
   const auto = profile.autosave[subject];
   const data: AgentProfileData | HumanProfileData =
@@ -147,7 +166,10 @@ export function ProfileEditor({
     (!hasConfiguration(textIntent.current.data) &&
       (subject === "human" || actual?.revision === 0));
   const Heading = subject === "agent" ? "h3" : "h2";
-  const headingText = subject === "agent" ? "设定" : "个人资料";
+  const headingText =
+    subject === "agent"
+      ? t("settings.profile.heading.agent")
+      : t("settings.profile.heading.human");
   const avatarPending = useRef<
     | {
         file: File;
@@ -354,7 +376,7 @@ export function ProfileEditor({
     setError("");
     try {
       if (request.file.size > avatarMaximumBytes)
-        throw new Error("头像不能超过 4 MB。");
+        throw new Error(t("settings.profile.error.avatarTooLarge"));
       await profile.setAvatar(
         subject,
         request.file,
@@ -369,7 +391,11 @@ export function ProfileEditor({
         e.code === "conflict"
       )
         setConflict("avatar");
-      setError(e instanceof Error ? e.message : "上传失败，请重试。");
+      setError(
+        e instanceof Error
+          ? e.message
+          : t("settings.profile.error.uploadFailed"),
+      );
     } finally {
       setBusy(false);
       if (fileInput.current) fileInput.current.value = "";
@@ -397,7 +423,11 @@ export function ProfileEditor({
         e.code === "conflict"
       )
         setConflict("avatar");
-      setError(e instanceof Error ? e.message : "移除失败，请重试。");
+      setError(
+        e instanceof Error
+          ? e.message
+          : t("settings.profile.error.removeFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -412,7 +442,8 @@ export function ProfileEditor({
     setBusy(true);
     try {
       const latest = await profile.refresh();
-      if (!latest) throw new Error("资料暂时无法读取，请重试。");
+      if (!latest)
+        throw new Error(t("settings.profile.error.readUnavailable"));
       {
         const fresh = latest[subject].avatar;
         if (keepChanges && avatarPending.current)
@@ -432,13 +463,17 @@ export function ProfileEditor({
         // The retained upload/removal still requires its own retry click.
         setError(
           avatarPending.current || clearPending.current
-            ? "已读取最新头像，请确认后重试。"
+            ? t("settings.profile.notice.avatarReloaded")
             : "",
         );
       }
       setConflict(undefined);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "读取失败，请重试。");
+      setError(
+        e instanceof Error
+          ? e.message
+          : t("settings.profile.error.readFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -446,7 +481,8 @@ export function ProfileEditor({
   const agent = subject === "agent" ? (data as AgentProfileData) : undefined;
   const human = subject === "human" ? (data as HumanProfileData) : undefined;
   const displayName =
-    actual?.data.name || (subject === "agent" ? "Morphz" : "我");
+    actual?.data.name ||
+    (subject === "agent" ? "Morphz" : t("settings.profile.defaultHumanName"));
   const confirmedAgent =
     subject === "agent"
       ? (actual?.data as AgentProfileData | undefined)
@@ -472,14 +508,17 @@ export function ProfileEditor({
     subject === "human"
       ? (actual?.data as HumanProfileData | undefined)?.preferredAddress
       : null;
-  const usageLabel = subject === "agent" ? "使用人格设定" : "使用个人资料";
+  const usageLabel =
+    subject === "agent"
+      ? t("settings.profile.usage.agent")
+      : t("settings.profile.usage.human");
   const usageToggle = (
     <label
       className="personality-master"
       title={
         subject === "agent"
-          ? "使用人格设定；关闭后不提供自定义名字和表达偏好，选值保留"
-          : "使用个人资料；关闭后不提供名字和称呼，选值保留"
+          ? t("settings.profile.usage.agentTitle")
+          : t("settings.profile.usage.humanTitle")
       }
     >
       <span className="profile-visually-hidden">{usageLabel}</span>
@@ -499,7 +538,11 @@ export function ProfileEditor({
     return (
       <section
         className="personality-profile"
-        aria-label={subject === "agent" ? "智能体资料" : "个人资料"}
+        aria-label={
+          subject === "agent"
+            ? t("settings.profile.aria.agent")
+            : t("settings.profile.aria.human")
+        }
       >
         {human && (
           <div className="personality-heading">
@@ -507,14 +550,14 @@ export function ProfileEditor({
           </div>
         )}
         <div className="personality-read-error" role="status">
-          {profile.error || "当前资料访问已被撤回。"}
+          {profile.error || t("settings.profile.accessRevoked")}
           <Button
             variant="secondary"
             size="sm"
             disabled={profile.loading}
             onClick={() => void profile.refresh().catch(() => {})}
           >
-            重试
+            {t("settings.profile.retry")}
           </Button>
         </div>
       </section>
@@ -522,7 +565,11 @@ export function ProfileEditor({
   return (
     <section
       className="personality-profile"
-      aria-label={subject === "agent" ? "智能体资料" : "个人资料"}
+      aria-label={
+        subject === "agent"
+          ? t("settings.profile.aria.agent")
+          : t("settings.profile.aria.human")
+      }
       aria-busy={busy}
       data-profile-use={subject === "agent" ? enabled : configured && enabled}
     >
@@ -560,9 +607,11 @@ export function ProfileEditor({
             className="personality-camera"
             type="button"
             aria-label={
-              subject === "agent" ? "上传智能体头像" : "上传自己的头像"
+              subject === "agent"
+                ? t("settings.profile.uploadAvatar.agent")
+                : t("settings.profile.uploadAvatar.human")
             }
-            title="PNG、JPEG、GIF 或 WebP，最多 4 MB"
+            title={t("settings.profile.uploadAvatar.title")}
             disabled={
               !editable || busy || !profile.snapshot?.avatarUploadAvailable
             }
@@ -584,7 +633,11 @@ export function ProfileEditor({
             id={`${id}-name-edit`}
             className="personality-name-display"
             type="button"
-            aria-label={subject === "agent" ? "编辑智能体名字" : "编辑你的名字"}
+            aria-label={
+              subject === "agent"
+                ? t("settings.profile.editName.agent")
+                : t("settings.profile.editName.human")
+            }
             title={displayName}
             hidden={editingName}
             disabled={!editable}
@@ -596,12 +649,20 @@ export function ProfileEditor({
             <Input
               unstyled
               id={`${id}-name`}
-              aria-label={subject === "agent" ? "智能体的名字" : "你的名字"}
+              aria-label={
+                subject === "agent"
+                  ? t("settings.profile.nameAria.agent")
+                  : t("settings.profile.nameAria.human")
+              }
               data-configured={data.name !== null}
               maxLength={40}
               value={compositionValues.name ?? data.name ?? ""}
               disabled={!editable}
-              placeholder={subject === "agent" ? "Morphz" : "你的名字"}
+              placeholder={
+                subject === "agent"
+                  ? "Morphz"
+                  : t("settings.profile.namePlaceholder.human")
+              }
               onChange={(e) => textChange("name", e.target.value)}
               onBlur={(e) => blurText("name", e.currentTarget.value)}
               onCompositionStart={() => composingText.current.add("name")}
@@ -619,7 +680,7 @@ export function ProfileEditor({
               disabled={!editable || busy}
               onClick={() => void clearAvatar()}
             >
-              移除头像
+              {t("settings.profile.removeAvatar")}
             </Button>
           )}
         </div>
@@ -632,23 +693,27 @@ export function ProfileEditor({
             id={`${id}-preferredAddress-edit`}
             className="personality-detail-display"
             type="button"
-            aria-label="编辑称呼"
+            aria-label={t("settings.profile.editAddress")}
             hidden={editingAddress}
             disabled={!editable}
             onClick={() => openText("preferredAddress")}
           >
-            <span>称呼</span>
-            <span>{confirmedAddress || "未设置"}</span>
+            <span>{t("settings.profile.addressLabel")}</span>
+            <span>
+              {confirmedAddress || t("settings.profile.addressUnset")}
+            </span>
           </Button>
           <div
             className="personality-inline-editor personality-address-editor"
             hidden={!editingAddress}
           >
-            <label htmlFor={`${id}-preferredAddress`}>称呼</label>
+            <label htmlFor={`${id}-preferredAddress`}>
+              {t("settings.profile.addressLabel")}
+            </label>
             <Input
               unstyled
               id={`${id}-preferredAddress`}
-              aria-label="Agent 对你的称呼"
+              aria-label={t("settings.profile.addressAria")}
               data-configured={human.preferredAddress !== null}
               maxLength={40}
               value={
@@ -656,7 +721,7 @@ export function ProfileEditor({
                 human.preferredAddress ??
                 ""
               }
-              placeholder="希望我怎么称呼你"
+              placeholder={t("settings.profile.addressPlaceholder")}
               disabled={!editable}
               onChange={(e) => textChange("preferredAddress", e.target.value)}
               onBlur={(e) =>
@@ -680,7 +745,7 @@ export function ProfileEditor({
           preferenceKey="profile:agent:expression"
         >
           <summary data-has-expression={!!expressionText}>
-            <span>个性与表达</span>
+            <span>{t("settings.profile.expressionHeading")}</span>
             {expressionText && (
               <span className="personality-expression" title={expressionText}>
                 {expressionText}
@@ -710,11 +775,15 @@ export function ProfileEditor({
                       )}
                       <label className="personality-optional">
                         <span className="profile-visually-hidden">
-                          {level === null ? "不设置" : "已设置"}
+                          {level === null
+                            ? t("settings.profile.unset")
+                            : t("settings.profile.set")}
                         </span>
                         <Checkbox
                           unstyled
-                          aria-label={`设置${trait.label}`}
+                          aria-label={t("settings.profile.setTraitAria", {
+                            trait: trait.label,
+                          })}
                           checked={level !== null}
                           disabled={!editable}
                           onChange={(e) =>
@@ -739,8 +808,13 @@ export function ProfileEditor({
                         <Slider
                           unstyled
                           id={`${id}-${trait.key}`}
-                          aria-label={`${trait.label}程度`}
-                          aria-valuetext={`${level}，${trait.values[level]}`}
+                          aria-label={t("settings.profile.traitDegreeAria", {
+                            trait: trait.label,
+                          })}
+                          aria-valuetext={t("settings.profile.traitValueText", {
+                            level,
+                            label: trait.values[level] ?? "",
+                          })}
                           min={0}
                           max={5}
                           step={1}
@@ -778,7 +852,7 @@ export function ProfileEditor({
               })}
             </div>
             <fieldset className="personality-speaking" disabled={!editable}>
-              <legend>讲话风格</legend>
+              <legend>{t("settings.profile.speechStyle")}</legend>
               <div>
                 <label>
                   <Radio
@@ -789,7 +863,7 @@ export function ProfileEditor({
                       change((current) => ({ ...current, speechStyle: null }))
                     }
                   />
-                  <span>不设置</span>
+                  <span>{t("settings.profile.unset")}</span>
                 </label>
                 {styles.map((style) => (
                   <label key={style.value}>
@@ -824,11 +898,11 @@ export function ProfileEditor({
                 className="personality-optional"
                 htmlFor={`${id}-customStyle-use`}
               >
-                <span>自定义风格</span>
+                <span>{t("settings.profile.customStyle")}</span>
                 <Checkbox
                   unstyled
                   id={`${id}-customStyle-use`}
-                  aria-label="设置自定义风格"
+                  aria-label={t("settings.profile.customStyleToggleAria")}
                   aria-controls={`${id}-customStyle`}
                   checked={profileCustomStyleEnabled(agent)}
                   disabled={!editable}
@@ -837,7 +911,7 @@ export function ProfileEditor({
               </label>
               <Textarea
                 id={`${id}-customStyle`}
-                aria-label="自定义讲话风格"
+                aria-label={t("settings.profile.customStyleAria")}
                 data-configured={agent.customStyle !== null}
                 maxLength={500}
                 rows={3}
@@ -845,7 +919,7 @@ export function ProfileEditor({
                 hidden={!profileCustomStyleEnabled(agent)}
                 disabled={!editable || !profileCustomStyleEnabled(agent)}
                 value={agent.customStyle ?? ""}
-                placeholder="例如：先给结论，再聊细节。"
+                placeholder={t("settings.profile.customStylePlaceholder")}
                 onChange={(e) => textChange("customStyle", e.target.value)}
                 onBlur={flushText}
               />
@@ -854,20 +928,22 @@ export function ProfileEditor({
         </PersistentDetails>
       )}
       {!actual?.editable && actual?.available && (
-        <p className="muted">由中心管理员管理</p>
+        <p className="muted">{t("settings.profile.managedByAdmin")}</p>
       )}
       {(!actual?.available || profile.error || profile.media.error) && (
         <div className="personality-read-error" role="status">
           {profile.loading
-            ? "读取资料…"
-            : profile.error || profile.media.error || "智能体连接后可编辑"}
+            ? t("settings.profile.loading")
+            : profile.error ||
+              profile.media.error ||
+              t("settings.profile.connectToEdit")}
           <Button
             variant="secondary"
             size="sm"
             disabled={busy || profile.loading}
             onClick={() => void profile.refresh().catch(() => {})}
           >
-            重试
+            {t("settings.profile.retry")}
           </Button>
         </div>
       )}
@@ -877,11 +953,11 @@ export function ProfileEditor({
         aria-live="polite"
       >
         {busy
-          ? "正在保存资料"
+          ? t("settings.profile.state.saving")
           : auto.dirty
-            ? "资料修改尚未确认"
+            ? t("settings.profile.state.dirty")
             : actual?.revision
-              ? "资料已保存"
+              ? t("settings.profile.state.saved")
               : ""}
       </span>
       {error && (
@@ -898,7 +974,7 @@ export function ProfileEditor({
                 disabled={busy}
                 onClick={() => void resolveConflict(false)}
               >
-                使用最新
+                {t("settings.profile.useLatest")}
               </Button>
               <Button
                 variant="primary"
@@ -906,7 +982,7 @@ export function ProfileEditor({
                 disabled={busy}
                 onClick={() => void resolveConflict(true)}
               >
-                保留修改
+                {t("settings.profile.keepChanges")}
               </Button>
             </span>
           )}
@@ -917,7 +993,7 @@ export function ProfileEditor({
               disabled={busy}
               onClick={() => void upload()}
             >
-              重试上传
+              {t("settings.profile.retryUpload")}
             </Button>
           )}
           {!conflict && clearPending.current && (
@@ -927,7 +1003,7 @@ export function ProfileEditor({
               disabled={busy}
               onClick={() => void clearAvatar()}
             >
-              重试移除
+              {t("settings.profile.retryRemove")}
             </Button>
           )}
           {!conflict && auto.error && (
@@ -937,7 +1013,7 @@ export function ProfileEditor({
               disabled={busy}
               onClick={() => void profile.retry(subject).catch(() => {})}
             >
-              重试保存
+              {t("settings.profile.retrySave")}
             </Button>
           )}
         </div>

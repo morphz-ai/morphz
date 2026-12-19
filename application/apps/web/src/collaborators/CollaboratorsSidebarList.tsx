@@ -3,6 +3,7 @@ import { Bot, Plus, UserRound } from "lucide-react";
 import type { CollaboratorView } from "../../../../packages/core/src/collaborators.js";
 import { Button } from "../components/ui/index.js";
 import { cn } from "../lib/utils.js";
+import { t, useLocale } from "../i18n/index.js";
 
 /**
  * Expandable collaborator tree mounted under `COLLABORATORS_SIDEBAR_KEY`.
@@ -24,6 +25,7 @@ export function CollaboratorsSidebarList({
   onOpenDiscovery: () => void;
   onAddCollaborator: () => void;
 }) {
+  useLocale();
   const [probedCount, setProbedCount] = useState(0);
   const activeCollaborators = collaborators.filter((c) => c.status === "active");
 
@@ -62,7 +64,7 @@ export function CollaboratorsSidebarList({
     <div
       className="sidebar-channel-list"
       role="region"
-      aria-label="伙伴对话"
+      aria-label={t("collaborators.sidebar.ariaLabel")}
     >
       {activeCollaborators.map((collab) => {
         const active = selectedCollaboratorId === collab.id;
@@ -104,7 +106,12 @@ export function CollaboratorsSidebarList({
           onClick={onOpenDiscovery}
         >
           <Plus size={14} aria-hidden="true" />
-          发现 {effectiveDiscoverCount} 个本机工具
+          {t(
+            effectiveDiscoverCount === 1
+              ? "collaborators.sidebar.discoverToolOne"
+              : "collaborators.sidebar.discoverTools",
+            { count: effectiveDiscoverCount },
+          )}
         </Button>
       ) : (
         <Button
@@ -115,7 +122,7 @@ export function CollaboratorsSidebarList({
           onClick={onAddCollaborator}
         >
           <Plus size={14} aria-hidden="true" />
-          添加伙伴
+          {t("collaborators.action.addPartner")}
         </Button>
       )}
     </div>

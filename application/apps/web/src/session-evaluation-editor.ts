@@ -5,6 +5,7 @@ import {
   type SessionEvaluationSnapshot,
   type SessionEvaluationScope,
 } from "../../../packages/core/src/session-evaluation.js";
+import { t } from "./i18n/index.js";
 
 type Ports = {
   assertScope(): void;
@@ -20,7 +21,7 @@ type Ports = {
 const same = (a: SessionEvaluationDefaults, b: SessionEvaluationDefaults) =>
   a.model === b.model && a.reasoningEffort === b.reasoningEffort;
 const failure = (error: unknown) =>
-  error instanceof Error ? error.message : "模型设置未确认。";
+  error instanceof Error ? error.message : t("common_b.sessionEval.unconfirmed");
 
 /** Surface drafts are not Session identities, including during a save. */
 export function sessionEvaluationEditorKey(input: {
@@ -102,7 +103,7 @@ export class SessionEvaluationEditor {
   edit(patch: Partial<SessionEvaluationDefaults>, delay = 80) {
     this.ports.assertScope();
     if (!this.state.editable)
-      throw new Error("请先重新读取当前会话的模型设置。");
+      throw new Error(t("common_b.sessionEval.reloadFirst"));
     this.intent = sessionEvaluationDefaultsSchema.parse({
       ...this.state.defaults,
       ...patch,
@@ -174,7 +175,7 @@ export class SessionEvaluationEditor {
       } else if (same(actual.defaults, this.intent)) {
         this.intent = undefined;
       } else if (previous.fingerprint !== actual.fingerprint) {
-        throw new Error("会话模型已变化，请重新读取后再选择；未覆盖新的设置。");
+        throw new Error(t("common_b.sessionEval.changed"));
       }
       if (this.rejected && !reconcile && this.intent) return;
       this.blocked = false;
@@ -182,7 +183,7 @@ export class SessionEvaluationEditor {
       this.error = "";
     } catch (error) {
       this.blocked = true;
-      this.error = `${failure(error)} 请重新读取；原输入草稿已保留。`;
+      this.error = t("common_b.sessionEval.readFailed", { error: failure(error) });
       throw error;
     } finally {
       this.loading = false;
@@ -201,7 +202,7 @@ export class SessionEvaluationEditor {
         break;
       }
       if (!this.snapshot.canUpdate || !this.snapshot.fingerprint)
-        throw new Error("当前会话的模型设置只读。");
+        throw new Error(t("common_b.sessionEval.readOnly"));
       const target = structuredClone(this.intent);
       const baseline = structuredClone(this.snapshot);
       this.saving = true;
@@ -219,7 +220,7 @@ export class SessionEvaluationEditor {
           actual.scope.conversationId !== baseline.scope.conversationId ||
           !same(actual.defaults, target)
         )
-          throw new Error("模型设置回执不匹配，保存结果未确认。");
+          throw new Error(t("common_b.sessionEval.receiptMismatch"));
         this.snapshot = actual;
         if (this.intent && same(this.intent, target)) this.intent = undefined;
         this.error = "";
@@ -227,8 +228,8 @@ export class SessionEvaluationEditor {
         this.rejected = this.ports.isRejected?.(error) === true;
         this.blocked = !this.rejected;
         this.error = this.rejected
-          ? `${failure(error)} 请调整模型或推理强度；原输入草稿已保留。`
-          : `${failure(error)} 请重新读取，不要重复发送；原输入草稿已保留。`;
+          ? t("common_b.sessionEval.rejected", { error: failure(error) })
+          : t("common_b.sessionEval.saveFailed", { error: failure(error) });
         throw error;
       } finally {
         this.saving = false;

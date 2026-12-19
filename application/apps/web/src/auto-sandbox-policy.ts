@@ -126,11 +126,12 @@ export function setCloudSandboxAutoEnableSuppressed(
 }
 
 import { scopeCloudFetch } from "./cloud-workspace-agent.js";
+import { t } from "./i18n/index.js";
 
 async function readCloudJson<T>(
   url: string,
   init?: RequestInit,
-  fallback = "请求失败，请稍后重试。",
+  fallback = t("common_a.sandbox.requestFailed"),
 ): Promise<T> {
   const res = await scopeCloudFetch(url, {
     credentials: "same-origin",
@@ -159,7 +160,7 @@ export async function fetchCloudSandboxStatus(): Promise<CloudSandboxStatus> {
   return readCloudJson<CloudSandboxStatus>(
     "/api/cloud/sandbox",
     { method: "GET" },
-    "读取云端沙盒状态失败。",
+    t("common_a.sandbox.readStatusFailed"),
   );
 }
 
@@ -182,7 +183,8 @@ export async function triggerCloudSandboxAction(
 export async function autoEnableCloudSandboxIfCurrent(
   isCurrent: () => boolean,
   getStatus = fetchCloudSandboxStatus,
-  enable = () => triggerCloudSandboxAction("enable", "自动开启云端沙盒失败。"),
+  enable = () =>
+    triggerCloudSandboxAction("enable", t("common_a.sandbox.autoEnableFailed")),
 ): Promise<"stale" | "enabled" | "already_enabled" | "unavailable"> {
   if (!isCurrent()) return "stale";
   const status = await getStatus();

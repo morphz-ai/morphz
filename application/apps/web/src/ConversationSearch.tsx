@@ -7,6 +7,8 @@ import type {
 } from "../../../packages/core/src/conversation-search.js";
 import { searchPreview } from "./document-presentation.js";
 import { Button, Dialog, FieldError, Input } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { intlLocale } from "./i18n/format.js";
 
 function renderHighlightedPreview(text: string, term: string) {
   const needle = term.trim();
@@ -40,6 +42,7 @@ export function ConversationSearch({
   onClose(): void;
   onReveal(messageId: string): void;
 }) {
+  const locale = useLocale();
   const dialog = useRef<HTMLDialogElement>(null),
     input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState(""),
@@ -68,7 +71,7 @@ export function ConversationSearch({
     setError("");
     if (!term || term.length > 200) {
       setLoading(false);
-      if (term.length > 200) setError("查找词请控制在 200 字符以内。");
+      if (term.length > 200) setError(t("conversation.search.tooLong"));
       return;
     }
     setLoading(true);
@@ -109,7 +112,7 @@ export function ConversationSearch({
               setError(
                 cause instanceof Error
                   ? cause.message
-                  : "对话暂时无法查找，请重试。",
+                  : t("conversation.search.failed"),
               );
           })
           .finally(() => {
@@ -139,7 +142,7 @@ export function ConversationSearch({
     <Dialog
       ref={dialog}
       className="conversation-search-dialog"
-      aria-label="查找当前对话"
+      aria-label={t("conversation.search.label")}
       lightDismiss
       initialFocus={input}
       size="lg"
@@ -181,8 +184,8 @@ export function ConversationSearch({
           <Input
             unstyled
             ref={input}
-            aria-label="查找当前对话"
-            placeholder="查找当前对话…"
+            aria-label={t("conversation.search.label")}
+            placeholder={t("conversation.search.placeholder")}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -198,8 +201,8 @@ export function ConversationSearch({
               tabIndex={-1}
               variant="ghost"
               size="icon-sm"
-              aria-label="清空查找词"
-              title="清空查找词"
+              aria-label={t("conversation.search.clear")}
+              title={t("conversation.search.clear")}
               onClick={() => {
                 setQuery("");
                 setResult(null);
@@ -217,7 +220,7 @@ export function ConversationSearch({
       <div className="conversation-search-results">
         {!term && (
           <p className="conversation-search-empty">
-            查找已保存的消息、批注评论和回复。
+            {t("conversation.search.emptyHint")}
           </p>
         )}
         {error && (
@@ -230,13 +233,13 @@ export function ConversationSearch({
                 disabled={loading}
                 onClick={() => setPage((value) => value + 1)}
               >
-                重试查找
+                {t("conversation.search.retry")}
               </Button>
             )}
           </FieldError>
         )}
         {!!result?.hits.length && (
-          <ul aria-label="对话查找结果">
+          <ul aria-label={t("conversation.search.resultsLabel")}>
             {result.hits.map((hit, index) => (
               <li key={hit.messageId}>
                 <Button
@@ -265,13 +268,13 @@ export function ConversationSearch({
                     </span>
                     <small>
                       {hit.kind === "input"
-                        ? "消息"
+                        ? t("conversation.search.kindInput")
                         : hit.kind === "error"
-                          ? "错误"
-                          : "回复"}{" "}
+                          ? t("conversation.search.kindError")
+                          : t("conversation.search.kindReply")}{" "}
                       ·{" "}
                       <time dateTime={hit.createdAt}>
-                        {new Date(hit.createdAt).toLocaleString("zh-CN")}
+                        {new Date(hit.createdAt).toLocaleString(intlLocale(locale))}
                       </time>
                     </small>
                   </span>
@@ -280,12 +283,12 @@ export function ConversationSearch({
             ))}
           </ul>
         )}
-        {loading && <p role="status">正在查找已保存的消息…</p>}
+        {loading && <p role="status">{t("conversation.search.loading")}</p>}
         {result && !loading && !error && !result.hits.length && (
           <p className="conversation-search-empty">
             {result.nextCursor
-              ? "已查范围暂无匹配，更早消息尚未查找。"
-              : "当前对话没有匹配的消息。"}
+              ? t("conversation.search.noMatchesMore")
+              : t("conversation.search.noMatches")}
           </p>
         )}
         {result?.nextCursor && !error && (
@@ -296,7 +299,7 @@ export function ConversationSearch({
             disabled={loading}
             onClick={() => setPage((value) => value + 1)}
           >
-            继续查找更早消息
+            {t("conversation.search.loadMore")}
           </Button>
         )}
       </div>

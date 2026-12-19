@@ -2,6 +2,7 @@ import { Check, Cloud, Monitor } from "lucide-react";
 import { ComposerBrowserIcon } from "./ComposerBrowserIcon.js";
 import type { ComposerTargetOption } from "./ComposerSessionPermissions.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function ExecutionNodeRows({
   targets,
@@ -16,6 +17,7 @@ export function ExecutionNodeRows({
   edit(target: ComposerTargetOption): void;
   canEdit(target: ComposerTargetOption): boolean;
 }) {
+  useLocale();
   return targets.map((target) => {
     const DisplayIcon = target.isCloud ? Cloud : Monitor;
     return (
@@ -39,7 +41,11 @@ export function ExecutionNodeRows({
             target.isLocalEdge && target.hostName !== target.label
               ? target.hostName
               : "",
-            target.workspaceRoot ? `工作目录：${target.workspaceRoot}` : "",
+            target.workspaceRoot
+              ? t("execution.nodeRows.workspaceDir", {
+                  path: target.workspaceRoot,
+                })
+              : "",
           ]
             .filter(Boolean)
             .join(" · ")}
@@ -72,11 +78,13 @@ export function ExecutionNodeRows({
             type="button"
             className="composer-target-edit"
             role="menuitem"
-            aria-label={`重命名 ${target.label}`}
+            aria-label={t("execution.nodeRows.renameAriaLabel", {
+              label: target.label,
+            })}
             disabled={disabled}
             onClick={() => edit(target)}
           >
-            编辑
+            {t("execution.nodeRows.edit")}
           </Button>
         )}
       </div>

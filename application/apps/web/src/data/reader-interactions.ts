@@ -3,6 +3,7 @@ import type { applicationCall } from "../application-transport.js";
 import { draftKey, scopedStorage } from "../local-preferences.js";
 import { runPendingFileImport } from "../pending-file-import.js";
 import type { ReaderCommand } from "../../../../packages/core/src/reader.js";
+import { t } from "../i18n/index.js";
 
 export type ReaderInteractionIdentity = {
   centerId: string;
@@ -27,7 +28,7 @@ export function createReaderInteractions(options: ReaderInteractionPorts) {
     projectId: string,
   ): Promise<{ entityId: string }> {
     const identity = current.current;
-    if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!identity) throw new Error(t("reader.error.notReady"));
     const data = new Uint8Array(await file.arrayBuffer());
     return runPendingFileImport(
       {
@@ -39,7 +40,7 @@ export function createReaderInteractions(options: ReaderInteractionPorts) {
       scopedStorage(`${identity.centerId}:${identity.principalId}`),
       (commandId) => {
         if (current.current?.csrfToken !== identity.csrfToken)
-          throw new Error("身份已切换，文件未发送。");
+          throw new Error(t("reader.error.identitySwitchedFile"));
         return applicationCall(
           "reader.import",
           {
@@ -56,9 +57,9 @@ export function createReaderInteractions(options: ReaderInteractionPorts) {
       },
       async () => {
         if (!(await refreshAfterMutation()))
-          throw new Error("导入已提交，但内容目录尚未刷新；请重试同一文件。");
+          throw new Error(t("reader.error.importCatalogPending"));
         if (current.current?.csrfToken !== identity.csrfToken)
-          throw new Error("身份已切换，导入结果尚未确认。");
+          throw new Error(t("reader.error.identitySwitchedImport"));
       },
     );
   }
@@ -70,15 +71,15 @@ export function createReaderInteractions(options: ReaderInteractionPorts) {
     import("../../../../packages/core/src/reader-ocr.js").ReaderOcrStatus
   > {
     const identity = current.current;
-    if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!identity) throw new Error(t("reader.error.notReady"));
     if (identityGeneration && identityGeneration !== identity.csrfToken)
-      throw new Error("阅读权限已变化，请重新读取。");
+      throw new Error(t("reader.error.permissionChanged"));
     const result = (await applicationCall("reader.ocr", request, {
       identityGeneration: identity.csrfToken,
       signal,
     })) as import("../../../../packages/core/src/reader-ocr.js").ReaderOcrStatus;
     if (signal?.aborted || current.current?.csrfToken !== identity.csrfToken)
-      throw new Error("阅读权限已变化，请重新读取。");
+      throw new Error(t("reader.error.permissionChanged"));
     return result;
   }
   async function readerCommand(
@@ -87,7 +88,7 @@ export function createReaderInteractions(options: ReaderInteractionPorts) {
     command: ReaderCommand,
   ): Promise<{ id: string; revision: number }> {
     const identity = current.current;
-    if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!identity) throw new Error(t("reader.error.notReady"));
     const scope = `${identity.centerId}:${identity.principalId}`;
     const { readLocal, writeLocal } = scopedStorage(scope);
     const hash = await crypto.subtle.digest(
@@ -108,7 +109,7 @@ export function createReaderInteractions(options: ReaderInteractionPorts) {
     writeLocal(key, pending);
     try {
       if (current.current?.csrfToken !== identity.csrfToken)
-        throw new Error("身份已切换，阅读操作未发送。");
+        throw new Error(t("reader.error.identitySwitchedAction"));
       const receipt = (await applicationCall(
         "reader.command",
         {

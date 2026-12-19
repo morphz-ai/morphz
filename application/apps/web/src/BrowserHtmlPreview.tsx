@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { browserPreviewDomain } from "../../../packages/core/src/resource-policy.js";
 import type { BrowserPreviewSource } from "./browser-file-preview.js";
+import { t, useLocale } from "./i18n/index.js";
 
 const previewTimeoutMs = 8_000;
 
@@ -42,6 +43,7 @@ export function BrowserHtmlPreview({
   html?: string;
   title: string;
 }) {
+  useLocale();
   const frame = useRef<HTMLIFrameElement>(null);
   const [state, setState] = useState<"opening" | "rendered" | "fallback">(
     "opening",
@@ -128,8 +130,8 @@ export function BrowserHtmlPreview({
         role="status"
       >
         {html === undefined
-          ? "互动预览暂不可用。你可以下载原文件。"
-          : "互动预览暂不可用，已显示静态内容。"}
+          ? t("common.browserHtmlPreview.unavailableDownload")
+          : t("common.browserHtmlPreview.unavailableStatic")}
       </p>
       {html === undefined ? null : (
         <div className="min-h-0 flex-1">
@@ -144,7 +146,7 @@ export function BrowserHtmlPreview({
           className="absolute inset-0 grid place-items-center text-sm text-ink-secondary"
           role="status"
         >
-          正在打开预览…
+          {t("common.browserHtmlPreview.opening")}
         </p>
       ) : null}
       <iframe

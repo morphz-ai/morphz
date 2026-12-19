@@ -26,10 +26,11 @@ import {
   Input,
   Switch,
 } from "../components/ui/index.js";
+import { t, useLocale } from "../i18n/index.js";
 import {
-  CHANNEL_UI_META,
   ChannelBrandIcon,
   channelStatusPresentation,
+  getChannelUiMeta,
 } from "./ChannelBrandIcon.js";
 import {
   deleteChannelAccount,
@@ -64,6 +65,7 @@ export function ChannelThreadBanner({
   onOpenSettings: () => void;
   onError?: (message: string) => void;
 }) {
+  useLocale();
   const [busy, setBusy] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -74,7 +76,7 @@ export function ChannelThreadBanner({
   const savingRenameRef = useRef(false);
   const confirmTitleId = useId();
 
-  const meta = CHANNEL_UI_META[account.channel];
+  const meta = getChannelUiMeta(account.channel);
   const status = channelStatusPresentation(account);
   const needsClaim = !account.ownerPeerId || account.ownerClaimPending;
   const showStatusBadge = needsClaim || account.status !== "online";
@@ -119,7 +121,9 @@ export function ChannelThreadBanner({
     } catch (err) {
       setDraftName(account.displayName);
       onError?.(
-        err instanceof Error && err.message ? err.message : "重命名通道失败。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("channels.error.renameChannel"),
       );
     } finally {
       savingRenameRef.current = false;
@@ -143,7 +147,9 @@ export function ChannelThreadBanner({
       onUpdated(updated);
     } catch (err) {
       onError?.(
-        err instanceof Error && err.message ? err.message : "更新通道状态失败。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("channels.error.updateStatus"),
       );
     } finally {
       setBusy(false);
@@ -164,7 +170,9 @@ export function ChannelThreadBanner({
       onRemoved(account.accountId);
     } catch (err) {
       setDeleteError(
-        err instanceof Error && err.message ? err.message : "解除绑定失败。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("channels.error.unbind"),
       );
     } finally {
       setBusy(false);
@@ -210,7 +218,7 @@ export function ChannelThreadBanner({
               ref={renameInputRef}
               type="text"
               className="channel-topbar-rename-input"
-              aria-label="重命名通道"
+              aria-label={t("channels.action.renameChannel")}
               maxLength={180}
               value={draftName}
               onChange={(event) => setDraftName(event.target.value)}
@@ -238,8 +246,8 @@ export function ChannelThreadBanner({
             onSelectMain={onSelectMain}
             onSelectChannel={onSelectChannel}
             onAddChannel={onAddChannel}
-            label="切换或接入通道"
-            triggerTitle="切换或接入通道"
+            label={t("channels.switcher.triggerLabel")}
+            triggerTitle={t("channels.switcher.triggerLabel")}
             triggerClassName="channel-topbar-switcher-trigger"
             triggerContent={
               <>
@@ -268,12 +276,12 @@ export function ChannelThreadBanner({
             disabled={busy}
             onClick={() => onClaimOrRebind(account)}
           >
-            完成验证
+            {t("channels.action.completeVerification")}
           </Button>
         )}
         <ComposerOptions
-          label="通道更多操作"
-          menuLabel="通道操作"
+          label={t("channels.banner.moreActionsLabel")}
+          menuLabel={t("channels.banner.actionsMenuLabel")}
           align="start"
           below
           menuClassName="channel-options-menu"
@@ -282,10 +290,14 @@ export function ChannelThreadBanner({
               <label className="channel-menu-toggle">
                 <span className="channel-menu-toggle-label">
                   <Repeat2 size={15} aria-hidden="true" />
-                  <span>同步回复到{meta.name}</span>
+                  <span>
+                    {t("channels.banner.syncRepliesTo", { name: meta.name })}
+                  </span>
                 </span>
                 <Switch
-                  aria-label={`同步回复到${meta.name}`}
+                  aria-label={t("channels.banner.syncRepliesTo", {
+                    name: meta.name,
+                  })}
                   checked={account.syncUiReplies}
                   disabled={busy}
                   onChange={(event) =>
@@ -299,7 +311,7 @@ export function ChannelThreadBanner({
             copy({ kind: "conversation", projectId: account.projectId, id: account.conversationId }),
             {
               id: "rename",
-              label: "重命名",
+              label: t("channels.action.rename"),
               icon: <Pencil />,
               disabled: busy,
               onSelect: startRename,
@@ -308,10 +320,10 @@ export function ChannelThreadBanner({
               id: "pause-resume",
               label:
                 account.status === "paused"
-                  ? "恢复连接"
+                  ? t("channels.action.resumeConnection")
                   : account.status === "error" || account.status === "stopped"
-                    ? "重新连接"
-                    : "暂停连接",
+                    ? t("channels.action.reconnect")
+                    : t("channels.action.pauseConnection"),
               icon:
                 account.status === "paused" ? (
                   <Play />
@@ -331,21 +343,23 @@ export function ChannelThreadBanner({
             },
             {
               id: "rebind",
-              label: needsClaim ? "查看验证指引" : "重新登录 / 更新凭据",
+              label: needsClaim
+                ? t("channels.action.viewVerifyGuide")
+                : t("channels.action.reloginOrUpdate"),
               icon: <RefreshCw />,
               disabled: busy,
               onSelect: () => onClaimOrRebind(account),
             },
             {
               id: "settings",
-              label: "通道设置",
+              label: t("channels.action.settings"),
               icon: <Settings2 />,
               disabled: busy,
               onSelect: onOpenSettings,
             },
             {
               id: "remove",
-              label: "解除绑定",
+              label: t("channels.action.unbind"),
               icon: <Trash2 />,
               destructive: true,
               disabled: busy,
@@ -366,16 +380,20 @@ export function ChannelThreadBanner({
         aria-labelledby={confirmTitleId}
       >
         <DialogHeader>
-          <DialogTitle id={confirmTitleId}>解除绑定</DialogTitle>
+          <DialogTitle id={confirmTitleId}>
+            {t("channels.action.unbind")}
+          </DialogTitle>
           <DialogClose
-            aria-label="取消解除绑定"
+            aria-label={t("channels.action.cancelUnbind")}
             disabled={busy}
             onClick={() => setConfirmingRemove(false)}
           />
         </DialogHeader>
         <DialogBody>
           <DialogDescription>
-            确定解除「{account.displayName}」的绑定吗？历史对话会保留在工作区，但不再收发新消息。
+            {t("channels.banner.unbindDescription", {
+              name: account.displayName,
+            })}
           </DialogDescription>
           {deleteError && <FieldError>{deleteError}</FieldError>}
         </DialogBody>
@@ -386,7 +404,7 @@ export function ChannelThreadBanner({
             disabled={busy}
             onClick={() => setConfirmingRemove(false)}
           >
-            取消
+            {t("channels.action.cancel")}
           </Button>
           <Button
             type="button"
@@ -394,7 +412,9 @@ export function ChannelThreadBanner({
             disabled={busy}
             onClick={() => void handleDelete()}
           >
-            {busy ? "解绑中…" : "确认解绑"}
+            {busy
+              ? t("channels.action.unbinding")
+              : t("channels.action.confirmUnbind")}
           </Button>
         </DialogFooter>
       </Dialog>
@@ -419,23 +439,23 @@ export function channelComposerHintText(
     return null;
   }
 
-  const meta = CHANNEL_UI_META[account.channel];
+  const meta = getChannelUiMeta(account.channel);
   if (account.ownerClaimPending || !account.ownerPeerId) {
-    return "尚未完成本人验证";
+    return t("channels.hint.unverified");
   }
   if (account.status === "paused") {
-    return "连接已暂停";
+    return t("channels.hint.paused");
   }
   if (account.status === "auth_expired") {
-    return "登录已过期";
+    return t("channels.hint.authExpired");
   }
   if (account.status === "connecting" || account.status === "reconnecting") {
-    return `正在连接${meta.name}…`;
+    return t("channels.hint.connecting", { name: meta.name });
   }
   if (account.status !== "online") {
-    return `${meta.name}连接异常`;
+    return t("channels.hint.error", { name: meta.name });
   }
-  return `未同步到${meta.name}`;
+  return t("channels.hint.unsynced", { name: meta.name });
 }
 
 /**
@@ -453,11 +473,12 @@ export function ChannelComposerHint({
   onClaimOrRebind?: (account: ChannelAccountView) => void;
   onError?: (message: string) => void;
 }) {
+  useLocale();
   const [busy, setBusy] = useState(false);
   const text = channelComposerHintText(account);
   if (!text) return null;
 
-  const meta = CHANNEL_UI_META[account.channel];
+  const meta = getChannelUiMeta(account.channel);
   const needsClaim = account.ownerClaimPending || !account.ownerPeerId;
   const canResumeSync =
     !needsClaim &&
@@ -494,7 +515,9 @@ export function ChannelComposerHint({
       onUpdated?.(updated);
     } catch (err) {
       onError?.(
-        err instanceof Error && err.message ? err.message : "恢复同步失败。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("channels.error.resumeSync"),
       );
     } finally {
       setBusy(false);
@@ -504,15 +527,18 @@ export function ChannelComposerHint({
   if (canResumeSync || canResumeConnection || canOpenVerifyOrRebind) {
     const tooltip = canOpenVerifyOrRebind
       ? needsClaim
-        ? `点击完成${meta.name}本人验证`
-        : `点击重新登录${meta.name}`
+        ? t("channels.hint.tooltipVerify", { name: meta.name })
+        : t("channels.hint.tooltipRelogin", { name: meta.name })
       : canResumeConnection
         ? account.status === "paused"
-          ? `点击恢复${meta.name}连接`
+          ? t("channels.hint.tooltipResume", { name: meta.name })
           : account.lastError
-            ? `${account.lastError}（点击重新连接${meta.name}）`
-            : `点击重新连接${meta.name}`
-        : `点击重新开启同步回复到${meta.name}`;
+            ? t("channels.hint.tooltipReconnectWithError", {
+                error: account.lastError,
+                name: meta.name,
+              })
+            : t("channels.hint.tooltipReconnect", { name: meta.name })
+        : t("channels.hint.tooltipResync", { name: meta.name });
     return (
       <Button
         type="button"

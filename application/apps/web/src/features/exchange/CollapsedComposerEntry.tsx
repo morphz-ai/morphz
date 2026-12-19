@@ -11,6 +11,7 @@ import { BrandMark } from "../../BrandMark.js";
 import { Badge, Button } from "../../components/ui/index.js";
 import { ThinkingButterfly } from "../../ThinkingButterfly.js";
 import { useDraggableOrb } from "./use-draggable-orb.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 export function CollapsedComposerEntry({
   buttonRef,
@@ -30,6 +31,7 @@ export function CollapsedComposerEntry({
   unseenReply?: boolean;
   orbMode?: boolean;
 }) {
+  useLocale();
   const active = state.kind !== "idle";
   const Icon =
     state.kind === "approval"
@@ -42,14 +44,20 @@ export function CollapsedComposerEntry({
             ? Pause
             : MessageCircle;
   const status =
-    state.label + (state.count > 1 ? ` · ${state.count} 项工作` : "");
+    state.label +
+    (state.count > 1
+      ? t("conversation.collapsed.workCount", { count: state.count })
+      : "");
   const orb = useDraggableOrb(orbMode);
 
   if (orbMode) {
-    const ariaLabel = `向 ${agentName} 输入${active ? ` · ${status}` : ""}${unseenReply && state.kind !== "unread" ? " · 有新回复" : ""}`;
+    const ariaLabel = `${t("conversation.collapsed.inputTo", { agent: agentName })}${active ? ` · ${status}` : ""}${unseenReply && state.kind !== "unread" ? t("conversation.collapsed.unreadSuffix") : ""}`;
     const title = active
-      ? `${status}${state.detail ? `\n${state.detail}` : ""}\n点击展开 · 拖动调整位置`
-      : `向 ${agentName} 输入 · 拖动调整位置`;
+      ? t("conversation.collapsed.orbActiveTitle", {
+          status,
+          detail: state.detail ? `\n${state.detail}` : "",
+        })
+      : t("conversation.collapsed.orbIdleTitle", { agent: agentName });
     return (
       <Button
         unstyled
@@ -106,11 +114,14 @@ export function CollapsedComposerEntry({
       className="composer-reopen"
       aria-controls="global-composer"
       aria-expanded={false}
-      aria-label={`向 ${agentName} 输入${active ? ` · ${status}` : ""}${unseenReply && state.kind !== "unread" ? " · 有新回复" : ""}`}
+      aria-label={`${t("conversation.collapsed.inputTo", { agent: agentName })}${active ? ` · ${status}` : ""}${unseenReply && state.kind !== "unread" ? t("conversation.collapsed.unreadSuffix") : ""}`}
       title={
         active
-          ? `${status}${state.detail ? `\n${state.detail}` : ""}\n点击展开输入`
-          : `向 ${agentName} 输入`
+          ? t("conversation.collapsed.barActiveTitle", {
+              status,
+              detail: state.detail ? `\n${state.detail}` : "",
+            })
+          : t("conversation.collapsed.inputTo", { agent: agentName })
       }
       data-state={state.kind}
       data-animated={(allowMotion && state.animated) || undefined}
@@ -141,7 +152,7 @@ export function CollapsedComposerEntry({
               </span>
               {unseenReply && state.kind !== "unread" && (
                 <Badge unstyled className="composer-entry-unread" aria-hidden="true">
-                  新回复
+                  {t("conversation.collapsed.newReplyBadge")}
                 </Badge>
               )}
             </span>
@@ -150,7 +161,7 @@ export function CollapsedComposerEntry({
             )}
           </>
         ) : (
-          <span>向 {agentName} 输入</span>
+          <span>{t("conversation.collapsed.inputTo", { agent: agentName })}</span>
         )}
       </span>
     </Button>

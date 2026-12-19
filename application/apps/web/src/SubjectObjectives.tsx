@@ -33,6 +33,7 @@ import type { QuestionObjective } from "./UserInputDialogHost.js";
 import { observeSupplementAttention } from "./supplement-attention.js";
 import { applicationCall } from "./application-transport.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 function ObjectiveHeading({
   title,
@@ -51,6 +52,7 @@ function ObjectiveHeading({
   supplement?: ReactNode;
   control?: ReactNode;
 }) {
+  useLocale();
   return (
     <div className="subject-objective-row">
       <Tooltip label={title} className="subject-objective-preview">
@@ -70,12 +72,12 @@ function ObjectiveHeading({
       </Tooltip>
       <span className="subject-objective-actions">
         {supplement}
-        <Tooltip label="查看目标">
+        <Tooltip label={t("common_a.objectives.view")}>
           <Button
             variant="ghost"
             size="icon-xs"
             className="icon-button subject-objective-view"
-            aria-label="查看目标"
+            aria-label={t("common_a.objectives.view")}
             onClick={onView}
           >
             <Eye className="w-4 h-4" />
@@ -105,6 +107,7 @@ export function SubjectObjectives({
     threads: ActivityThread[],
   ) => void;
 }) {
+  useLocale();
   const [expanded, setExpanded] = useState<string | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
   const [controlling, setControlling] = useState(""),
@@ -193,7 +196,7 @@ export function SubjectObjectives({
         setControlError(
           cause instanceof Error
             ? cause.message
-            : "目标操作未确认，请核对状态。",
+            : t("common_a.objectives.controlUnconfirmed"),
         );
     } finally {
       pendingControl.current = false;
@@ -204,7 +207,9 @@ export function SubjectObjectives({
   if (!goals.length) return null;
   const fresh =
     client.online && runtime.connected && runtime.activity?.available;
-  const label = scope ? "关联目标" : "目标";
+  const label = scope
+    ? t("common_a.objectives.relatedLabel")
+    : t("common_a.objectives.label");
   // Match Dashboard's current activity semantics, not a second authority
   // filter. Terminal goals stay in readable history and exact inspectors.
   const current = scope
@@ -241,11 +246,11 @@ export function SubjectObjectives({
       );
     const handoffLabel =
       needsApproval && needsReply
-        ? "等你审批和回复"
+        ? t("common_a.objectives.waitingApprovalAndReply")
         : needsApproval
-          ? "等待你的批准"
+          ? t("common_a.objectives.waitingApproval")
           : needsReply
-            ? "等待你回复"
+            ? t("common_a.objectives.waitingReply")
             : undefined;
     const running = goalFresh
       ? threads.filter(
@@ -273,8 +278,8 @@ export function SubjectObjectives({
               <Tooltip
                 label={
                   ["paused", "blocked"].includes(goal.status)
-                    ? "继续目标"
-                    : "暂停目标"
+                    ? t("common_a.objectives.resume")
+                    : t("common_a.objectives.pause")
                 }
               >
                 <Button
@@ -283,8 +288,8 @@ export function SubjectObjectives({
                   data-size="icon-xs"
                   aria-label={
                     ["paused", "blocked"].includes(goal.status)
-                      ? "继续目标"
-                      : "暂停目标"
+                      ? t("common_a.objectives.resume")
+                      : t("common_a.objectives.pause")
                   }
                   disabled={!goalFresh || !!controlling}
                   aria-busy={controlling === goal.id}
@@ -301,14 +306,14 @@ export function SubjectObjectives({
           }
           supplement={
             goal.pendingUserInput && onReplyObjective ? (
-              <Tooltip label="补充 · 有待答问题">
+              <Tooltip label={t("common_a.objectives.supplementPendingInput")}>
                 <Button
                   unstyled
                   type="button"
                   className="icon-button needs-input"
                   ref={observeSupplementAttention}
                   data-size="icon-xs"
-                  aria-label="补充目标"
+                  aria-label={t("common_a.objectives.supplement")}
                   disabled={!goalFresh || goal.status !== "active"}
                   onClick={() => onReplyObjective(goal, threads)}
                 >
@@ -328,9 +333,13 @@ export function SubjectObjectives({
                         goal.waitKinds,
                       )
                     : objectiveStatus(goal.status)
-                  : "状态待核对")}{" "}
-              · {threads.length} 个关联执行
-              {running > 0 && ` · ${running} 条执行中`}
+                  : t("common_a.objectives.statusPendingCheck"))}{" "}
+              ·{" "}
+              {t("common_a.objectives.linkedExecutions", {
+                count: threads.length,
+              })}
+              {running > 0 &&
+                ` · ${t("common_a.objectives.runningExecutions", { count: running })}`}
             </>
           }
         />
@@ -344,7 +353,7 @@ export function SubjectObjectives({
                       goal.readiness,
                       goal.waitKinds,
                     )
-                  : "目标状态待核对")}
+                  : t("common_a.objectives.objectiveStatusPendingCheck"))}
             </p>
             {threads.map((thread) => {
               const status = executionActivityStatus(
@@ -383,10 +392,14 @@ export function SubjectObjectives({
                 </Tooltip>
               );
             })}
-            {!threads.length && <p className="muted">当前概览中没有关联执行</p>}
+            {!threads.length && (
+              <p className="muted">
+                {t("common_a.objectives.noLinkedExecutions")}
+              </p>
+            )}
             {goal.statusReason && (
               <details className="subject-objective-diagnostics">
-                <summary>技术详情</summary>
+                <summary>{t("common_a.objectives.technicalDetails")}</summary>
                 <p>{goal.statusReason}</p>
               </details>
             )}
@@ -424,11 +437,13 @@ export function SubjectObjectives({
           }}
         >
           <summary>
-            <span>已结束目标</span>
+            <span>{t("common_a.objectives.ended")}</span>
             <small>{history.length}</small>
             <ChevronRight aria-hidden="true" />
           </summary>
-          <section aria-label="已结束目标">{history.map(renderGoal)}</section>
+          <section aria-label={t("common_a.objectives.ended")}>
+            {history.map(renderGoal)}
+          </section>
         </PersistentDetails>
       )}
       {viewing &&
@@ -474,7 +489,7 @@ export function SubjectObjectives({
                             !supplement.current
                           )
                             throw new Error(
-                              "当前工作范围已变化，未切换补充目标。",
+                              t("common_a.objectives.scopeChanged"),
                             );
                           setViewing(null);
                           // Selecting the exact loaded Thread is local. Never page

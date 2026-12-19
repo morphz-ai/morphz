@@ -1,16 +1,19 @@
 import { useMemo } from "react";
 import { encode } from "uqr";
+import { t, useLocale } from "../i18n/index.js";
 
 /** Renders any QR URL payload as a crisp single-path inline SVG with an ISO quiet zone. */
 export function QrCodeSvg({
   value,
-  label = "扫码登录二维码",
+  label,
   size = 220,
 }: {
   value: string;
   label?: string;
   size?: number;
 }) {
+  useLocale();
+  const resolvedLabel = label ?? t("channels.qr.defaultLabel");
   const isImageData = value.startsWith("data:image/");
 
   const encoded = useMemo(() => {
@@ -46,7 +49,7 @@ export function QrCodeSvg({
       <div className="channel-qr-stage bg-white text-black">
         <img
           src={value}
-          alt={label}
+          alt={resolvedLabel}
           width={size}
           height={size}
           className="block"
@@ -58,7 +61,7 @@ export function QrCodeSvg({
   if (!encoded.ok) {
     return (
       <p className="channel-qr-placeholder" role="alert">
-        无法渲染该登录二维码，请刷新二维码重试。
+        {t("channels.qr.renderFailed")}
       </p>
     );
   }
@@ -70,7 +73,7 @@ export function QrCodeSvg({
         height={size}
         viewBox={`0 0 ${encoded.viewSize} ${encoded.viewSize}`}
         role="img"
-        aria-label={label}
+        aria-label={resolvedLabel}
         shapeRendering="crispEdges"
       >
         <path d={encoded.path} fill="currentColor" />

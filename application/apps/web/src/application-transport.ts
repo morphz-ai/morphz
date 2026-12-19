@@ -31,6 +31,7 @@ import {
   type CallOptions,
 } from "../../../packages/core/src/http-application-client.js";
 import { startupScopeKey } from "./startup-preload-hint.js";
+import { t } from "./i18n/index.js";
 import {
   conversationFrameSchema,
   conversationStreamSchema,
@@ -130,7 +131,8 @@ export async function openSessionFile(
       { signal },
       (invocation) => native(invocation, intent),
     )) as SessionFileOpenResult;
-  if (intent !== "open") throw new Error("当前操作需要桌面端支持。");
+  if (intent !== "open")
+    throw new Error(t("common_a.transport.desktopRequired"));
   const file = (await applicationCall(
     "session-files.read",
     { ...request, delivery: "browser" },
@@ -140,7 +142,7 @@ export async function openSessionFile(
   )) as SessionTargetFileResult | SessionTargetFileDownload;
   if ("kind" in file) {
     if (file.kind !== "download" || !/^[a-f0-9]{64}$/.test(file.ticket))
-      throw new Error("文件下载凭证无效。");
+      throw new Error(t("common_a.transport.invalidDownloadTicket"));
     signal.throwIfAborted();
     const anchor = document.createElement("a");
     anchor.href = scopeCloudApiUrl("/api/session-files/download/" + file.ticket);
@@ -171,7 +173,11 @@ async function transportCall(
     try {
       params = parseCognitiveAppRequest(cognitive.method, params);
     } catch {
-      throw new ApplicationRequestError(400, "请求格式无效。", "invalid");
+      throw new ApplicationRequestError(
+        400,
+        t("common_a.transport.invalidRequest"),
+        "invalid",
+      );
     }
     if (
       params &&
@@ -185,7 +191,11 @@ async function transportCall(
     try {
       params = parseCognitiveAppViewRequest(view.method, params);
     } catch {
-      throw new ApplicationRequestError(400, "请求格式无效。", "invalid");
+      throw new ApplicationRequestError(
+        400,
+        t("common_a.transport.invalidRequest"),
+        "invalid",
+      );
     }
     if (
       params &&
@@ -198,7 +208,7 @@ async function transportCall(
   const cancelled = () =>
     new ApplicationRequestError(
       408,
-      "请求已取消；已提交的操作不会回滚。",
+      t("common_a.transport.requestCancelledNoRollback"),
       "cancelled",
       commandId,
     );
@@ -210,7 +220,7 @@ async function transportCall(
   if (identityTransition)
     throw new ApplicationRequestError(
       409,
-      "身份正在切换，请稍后重试。",
+      t("common_a.transport.identitySwitching"),
       guarded ? "conflict" : undefined,
       commandId,
     );
@@ -303,7 +313,10 @@ async function transportCall(
           bridge.cancel(id);
           reject(
             options.signal?.reason ??
-              new DOMException("请求已取消", "AbortError"),
+              new DOMException(
+                t("common_a.transport.requestCancelled"),
+                "AbortError",
+              ),
           );
         };
         options.signal?.addEventListener("abort", abort, { once: true });
@@ -336,11 +349,14 @@ async function transportCall(
       if (guarded)
         throw new ApplicationRequestError(
           408,
-          "身份已切换，旧响应已丢弃。",
+          t("common_a.transport.identitySwitchedDiscarded"),
           "cancelled",
           commandId,
         );
-      throw new DOMException("身份已切换，旧响应已丢弃。", "AbortError");
+      throw new DOMException(
+        t("common_a.transport.identitySwitchedDiscarded"),
+        "AbortError",
+      );
     }
     if (method === "platform.bootstrap") observeIdentity(value);
     if (method === "login" || method === "logout") {
@@ -353,7 +369,7 @@ async function transportCall(
       } catch {
         throw new ApplicationRequestError(
           503,
-          "窗口响应不符合固定契约。",
+          t("common_a.transport.windowContractMismatch"),
           "contract",
           commandId,
         );
@@ -372,7 +388,7 @@ async function transportCall(
       );
     throw new ApplicationRequestError(
       503,
-      "应用暂时不可用。",
+      t("common_a.transport.appUnavailable"),
       "unavailable",
       commandId,
     );

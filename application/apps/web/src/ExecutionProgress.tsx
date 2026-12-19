@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import type { LiveMessage } from "../../../packages/core/src/live-conversation.js";
+import { t, useLocale } from "./i18n/index.js";
+import { formatDateTime } from "./i18n/format.js";
 
 function ProgressEntry({
   message,
@@ -9,6 +11,7 @@ function ProgressEntry({
   message: LiveMessage;
   latest?: boolean;
 }) {
+  useLocale();
   const date = new Date(message.createdAt);
   const validTime = Number.isFinite(date.getTime());
   return (
@@ -18,10 +21,10 @@ function ProgressEntry({
       data-latest={latest || undefined}
     >
       <header>
-        {latest && <span>最新进展</span>}
+        {latest && <span>{t("execution.progress.latest")}</span>}
         {validTime && (
           <time dateTime={message.createdAt}>
-            {date.toLocaleString("zh-CN", {
+            {formatDateTime(date, {
               month: "numeric",
               day: "numeric",
               hour: "2-digit",
@@ -32,7 +35,7 @@ function ProgressEntry({
       </header>
       <p>{message.text}</p>
       {(message.truncated || message.incomplete) && (
-        <small>此条进展未完整接收</small>
+        <small>{t("execution.progress.incomplete")}</small>
       )}
     </article>
   );
@@ -48,6 +51,7 @@ export function ExecutionProgress({
   messages: LiveMessage[];
   running: boolean;
 }) {
+  useLocale();
   const [expanded, setExpanded] = useState(false);
   const progress = messages.filter(
     (message) => message.kind === "progress" && message.text.trim(),
@@ -58,7 +62,7 @@ export function ExecutionProgress({
   return (
     <section
       className="execution-progress"
-      aria-label="工作进展"
+      aria-label={t("execution.progress.label")}
       data-running={running || undefined}
     >
       <ProgressEntry key={latest.id} message={latest} latest />
@@ -70,7 +74,7 @@ export function ExecutionProgress({
         >
           <summary>
             <ChevronRight size={13} aria-hidden="true" />
-            此前进展 · {previous.length} 条
+            {t("execution.progress.previous", { count: previous.length })}
           </summary>
           {previous.map((message) => (
             <ProgressEntry key={message.id} message={message} />

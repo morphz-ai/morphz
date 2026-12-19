@@ -3,6 +3,7 @@ import {
   speechSampleRate,
   wavFromPCM,
 } from "../../../packages/core/src/audio.js";
+import { t } from "./i18n/index.js";
 
 export class SpeechCapture {
   private context: AudioContext | null = null;
@@ -27,7 +28,7 @@ export class SpeechCapture {
         window.morphzDesktop &&
         !(await window.morphzDesktop.voice.requestMicrophone())
       )
-        throw new Error("麦克风未授权，请在系统设置中允许后再试。");
+        throw new Error(t("common_b.speechCapture.micUnauthorized"));
       if (this.cancelled) return;
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -44,7 +45,7 @@ export class SpeechCapture {
       this.stream = stream;
       const context = this.context!;
       if (context.sampleRate !== speechSampleRate)
-        throw new Error("当前音频设备无法建立语音采样通道。");
+        throw new Error(t("common_b.speechCapture.sampleRateUnsupported"));
       await context.audioWorklet.addModule(
         new URL("./speech-capture.worklet.js", import.meta.url),
       );
@@ -73,11 +74,11 @@ export class SpeechCapture {
         if (event.data.finished) this.finishAck?.();
       };
       node.onprocessorerror = () =>
-        this.onError("语音采集中断，已识别文字保留，请重新开始。");
+        this.onError(t("common_b.speechCapture.interrupted"));
       stream.getTracks().forEach((track) =>
         track.addEventListener("ended", () => {
           if (!this.cancelled && !this.finishing)
-            this.onError("麦克风已断开，已识别文字保留。");
+            this.onError(t("common_b.speechCapture.micDisconnected"));
         }),
       );
       const source = context.createMediaStreamSource(stream);
@@ -117,7 +118,7 @@ export class SpeechCapture {
       if (this.node && !this.cancelled) {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(
-            () => reject(new Error("语音尾段处理超时，已识别文字保留。")),
+            () => reject(new Error(t("common_b.speechCapture.tailTimeout"))),
             3000,
           );
           this.finishAck = () => {

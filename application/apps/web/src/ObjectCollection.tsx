@@ -47,6 +47,8 @@ import {
   contentSorts,
   formatContentBytes,
   formatLibraryTime,
+  getArchivedContentSorts,
+  getContentSorts,
   relatedContentTasks,
   type ContentSort,
 } from "./content-catalog.js";
@@ -99,6 +101,8 @@ import {
   EmptyState,
   Select,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { intlLocale } from "./i18n/format.js";
 
 const listedApps = ["morphz.objects", "morphz.reader", "morphz.script-studio"];
 
@@ -134,9 +138,11 @@ function catalogAuthorLabel(
   fallbackKind?: string,
 ): string {
   if (fallbackKind === "publication" || row?.authorKind === "imported")
-    return "导入副本";
+    return t("library.common.importedCopy");
   if (!row?.authorKind) return "";
-  return row.authorKind === "agent" ? "Morphz生成" : "我创建";
+  return row.authorKind === "agent"
+    ? t("library.catalog.generatedByMorphz")
+    : t("library.catalog.createdByMe");
 }
 
 function contentAppSourceLabel(
@@ -144,10 +150,10 @@ function contentAppSourceLabel(
   fallbackKind?: string,
 ): string {
   if (row?.appId === "morphz.reader" || fallbackKind === "publication") {
-    return "来自阅读";
+    return t("library.catalog.fromReader");
   }
   if (row?.sourceAppId === "morphz.writing") {
-    return "来自写作";
+    return t("library.catalog.fromWriting");
   }
   return "";
 }
@@ -199,6 +205,7 @@ export function ObjectCollection({
   openingItemId?: string | null;
   onOpeningHint?: (hint: { id: string; title: string; kind?: string }) => void;
 }) {
+  useLocale();
   const storage = useState(() => scopedStorage())[0];
   const key = "library-view:" + (catalog ? "all-content" : project.id);
   const [saved] = useState(() =>
@@ -325,7 +332,9 @@ export function ObjectCollection({
 
   const isStarredMode = viewMode === "starred";
   const isArchivedMode = viewMode === "archived";
-  const activeSortMap = isArchivedMode ? archivedContentSorts : contentSorts;
+  const activeSortMap = isArchivedMode
+    ? getArchivedContentSorts()
+    : getContentSorts();
   const effectiveSort: ContentSort = Object.hasOwn(activeSortMap, sort)
     ? sort
     : isArchivedMode
@@ -382,7 +391,7 @@ export function ObjectCollection({
       ? scope
       : (deskProject?.id ?? project.id);
   const targetImportProjectTitle =
-    ownerTitles.get(targetImportProjectId) ?? "无项目";
+    ownerTitles.get(targetImportProjectId) ?? t("library.common.noProject");
 
   useEffect(() => {
     try {
@@ -454,7 +463,9 @@ export function ObjectCollection({
       }
       setUndo(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "撤销失败。");
+      setError(
+        e instanceof Error ? e.message : t("library.collection.undoFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -472,7 +483,9 @@ export function ObjectCollection({
         pinned: !row.pinnedAt,
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "置顶操作失败，请重试。");
+      setError(
+        e instanceof Error ? e.message : t("library.collection.pinFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -490,7 +503,9 @@ export function ObjectCollection({
         starred: !row.starredAt,
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "收藏操作失败，请重试。");
+      setError(
+        e instanceof Error ? e.message : t("library.collection.starFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -506,15 +521,18 @@ export function ObjectCollection({
     return (
       <>
         {isArchivedHit && (
-          <span className="library-archived-badge" title="已归档">
-            已归档
+          <span
+            className="library-archived-badge"
+            title={t("library.common.archived")}
+          >
+            {t("library.common.archived")}
           </span>
         )}
         {isPinned && (
           <span
             className="library-pin-mark"
-            aria-label="已置顶"
-            title="已置顶"
+            aria-label={t("library.collection.pinnedAria")}
+            title={t("library.collection.pinnedAria")}
           >
             <Pin className="w-3 h-3" aria-hidden="true" />
           </span>
@@ -522,8 +540,8 @@ export function ObjectCollection({
         {isStarred && (
           <span
             className="library-star-mark"
-            aria-label="已收藏"
-            title="已收藏"
+            aria-label={t("library.collection.starredAria")}
+            title={t("library.collection.starredAria")}
           >
             <Star className="w-3 h-3" fill="currentColor" aria-hidden="true" />
           </span>
@@ -540,8 +558,13 @@ export function ObjectCollection({
         variant="ghost"
         size="icon-xs"
         className={isStarred ? "library-row-star-btn is-starred text-brand hover:text-brand" : "library-row-star-btn"}
-        aria-label={isStarred ? `取消收藏：${title}` : `收藏：${title}`}
-        title={isStarred ? "取消收藏" : "收藏"}
+        aria-label={t(
+          isStarred
+            ? "library.collection.unstarFor"
+            : "library.collection.starFor",
+          { title },
+        )}
+        title={isStarred ? t("library.common.unstar") : t("library.common.star")}
         disabled={!client.online || busy}
         onClick={() => void toggleStar(row)}
       >
@@ -557,7 +580,7 @@ export function ObjectCollection({
   function pinMenuOption(row: PlatformContent) {
     const isPinned = Boolean(row.pinnedAt);
     return {
-      label: isPinned ? "取消置顶" : "置顶",
+      label: isPinned ? t("library.common.unpin") : t("library.common.pin"),
       icon: isPinned ? <PinOff /> : <Pin />,
       disabled: !client.online || busy,
       onSelect: () => void togglePin(row),
@@ -567,7 +590,7 @@ export function ObjectCollection({
   function starMenuOption(row: PlatformContent) {
     const isStarred = Boolean(row.starredAt);
     return {
-      label: isStarred ? "取消收藏" : "收藏",
+      label: isStarred ? t("library.common.unstar") : t("library.common.star"),
       icon: <Star fill={isStarred ? "currentColor" : "none"} />,
       disabled: !client.online || busy,
       onSelect: () => void toggleStar(row),
@@ -609,7 +632,9 @@ export function ObjectCollection({
       ) {
         setProtectedArchive({ row, message: e.message });
       } else {
-        setError(e instanceof Error ? e.message : "归档失败，请重试。");
+        setError(
+          e instanceof Error ? e.message : t("library.collection.archiveFailed"),
+        );
       }
     } finally {
       setBusy(false);
@@ -632,7 +657,7 @@ export function ObjectCollection({
     const items: AppShortcutMenuItem[] = [
       {
         id: "open",
-        label: "打开",
+        label: t("library.common.open"),
         icon: <ArrowRight size={15} />,
         onSelect: () => onOpen(id),
       },
@@ -642,14 +667,14 @@ export function ObjectCollection({
       items.push(
         {
           id: "restore",
-          label: "恢复为活跃",
+          label: t("library.collection.restoreActive"),
           icon: <RotateCcw size={15} />,
           disabled: !client.online || busy,
           onSelect: () => void restoreItems([row]),
         },
         {
           id: "purge",
-          label: "彻底删除",
+          label: t("library.common.purge"),
           icon: <Trash2 size={15} />,
           destructive: true,
           disabled: !client.online || busy,
@@ -662,14 +687,14 @@ export function ObjectCollection({
       items.push(
         {
           id: "pin",
-          label: isPinned ? "取消置顶" : "置顶",
+          label: isPinned ? t("library.common.unpin") : t("library.common.pin"),
           icon: isPinned ? <PinOff size={15} /> : <Pin size={15} />,
           disabled: !client.online || busy,
           onSelect: () => void togglePin(row),
         },
         {
           id: "star",
-          label: isStarred ? "取消收藏" : "收藏",
+          label: isStarred ? t("library.common.unstar") : t("library.common.star"),
           icon: <Star size={15} fill={isStarred ? "currentColor" : "none"} />,
           disabled: !client.online || busy,
           onSelect: () => void toggleStar(row),
@@ -678,7 +703,7 @@ export function ObjectCollection({
       if (onOpenWriting && kind === "document") {
         items.push({
           id: "writing",
-          label: "在写作中打开",
+          label: t("library.common.openInWriting"),
           icon: <PenLine size={15} />,
           onSelect: () => onOpenWriting(id),
         });
@@ -686,21 +711,21 @@ export function ObjectCollection({
       items.push(
         {
           id: "rename",
-          label: "重命名",
+          label: t("library.common.rename"),
           icon: <PencilLine size={15} />,
           disabled: !client.online,
           onSelect: () => setEditing({ entry, mode: "rename" }),
         },
         {
           id: "move",
-          label: "设置项目",
+          label: t("library.common.setProject"),
           icon: <FolderOpen size={15} />,
           disabled: !client.online,
           onSelect: () => setEditing({ entry, mode: "move" }),
         },
         {
           id: "create-task",
-          label: "基于此新建事项",
+          label: t("library.common.createTaskFromContent"),
           icon: <CalendarPlus size={15} />,
           disabled: !client.online,
           onSelect: () =>
@@ -708,7 +733,7 @@ export function ObjectCollection({
         },
         {
           id: "archive",
-          label: "归档",
+          label: t("library.common.archive"),
           icon: <Archive size={15} />,
           disabled: !client.online || busy,
           onSelect: () => void archiveItem(row),
@@ -719,7 +744,7 @@ export function ObjectCollection({
       x: event.clientX,
       y: event.clientY,
       returnFocusTo: event.currentTarget,
-      label: `资料操作：${title}`,
+      label: t("library.common.libraryActionsFor", { title }),
       items,
     });
   }
@@ -740,7 +765,13 @@ export function ObjectCollection({
         restored += 1;
       } catch (e) {
         failed.push(
-          `${row.title}（${e instanceof Error ? e.message : "恢复失败"}）`,
+          t("library.collection.restoreFailedItem", {
+            title: row.title,
+            error:
+              e instanceof Error
+                ? e.message
+                : t("library.collection.restoreFailedFallback"),
+          }),
         );
       }
     }
@@ -751,13 +782,17 @@ export function ObjectCollection({
       setUndo(null);
     }
     if (failed.length) {
-      setError(`部分资料未能恢复：${failed.join("；")}`);
+      setError(
+        t("library.collection.restorePartialFailed", {
+          details: failed.join(t("library.common.semicolon")),
+        }),
+      );
     } else if (restored > 0) {
       setFeedbackBanner({
         message:
           restored === 1
-            ? `已恢复「${rows[0]!.title}」到活跃资料`
-            : `已恢复 ${restored} 项资料到活跃列表`,
+            ? t("library.collection.restoredOne", { title: rows[0]!.title })
+            : t("library.collection.restoredMany", { count: restored }),
       });
     }
   }
@@ -766,7 +801,9 @@ export function ObjectCollection({
     const files = Array.from(rawFiles);
     if (!files.length || !client.online) return;
     if (files.length > MAX_IMPORT_BATCH) {
-      setError(`单次最多导入 ${MAX_IMPORT_BATCH} 个文件，请分批拖入或选择。`);
+      setError(
+        t("library.collection.importLimitError", { max: MAX_IMPORT_BATCH }),
+      );
       return;
     }
 
@@ -801,7 +838,9 @@ export function ObjectCollection({
           const receipt = await client.execute({
             type: "create-artifact",
             projectId: targetImportProjectId,
-            title: stripExtension(file.name).slice(0, 180) || "导入的图片",
+            title:
+              stripExtension(file.name).slice(0, 180) ||
+              t("library.collection.importedImageTitle"),
             content: { kind: "image", assetId, alt: "" },
           });
           lastCreatedId = receipt.entityId;
@@ -815,7 +854,13 @@ export function ObjectCollection({
         }
       } catch (e) {
         failed.push(
-          `${file.name}（${e instanceof Error ? e.message : "导入失败"}）`,
+          t("library.collection.restoreFailedItem", {
+            title: file.name,
+            error:
+              e instanceof Error
+                ? e.message
+                : t("library.collection.importFailedFallback"),
+          }),
         );
       }
     }
@@ -826,11 +871,17 @@ export function ObjectCollection({
     const errors: string[] = [];
     if (unsupported.length) {
       errors.push(
-        `暂不支持的文件格式：${unsupported.join("、")}（支持 Markdown/TXT、图片及 PDF/EPUB/DOCX/HTML）`,
+        t("library.collection.importUnsupported", {
+          files: unsupported.join(t("library.common.listSep")),
+        }),
       );
     }
     if (failed.length) {
-      errors.push(`导入失败：${failed.join("；")}`);
+      errors.push(
+        t("library.collection.importFailedList", {
+          details: failed.join(t("library.common.semicolon")),
+        }),
+      );
     }
     if (errors.length) setError(errors.join(" "));
 
@@ -838,8 +889,17 @@ export function ObjectCollection({
       setFeedbackBanner({
         message:
           successCount === 1
-            ? `已导入「${files.length === 1 ? files[0]!.name : "1 个文件"}」到${targetImportProjectTitle}`
-            : `已导入 ${successCount} 份资料到${targetImportProjectTitle}`,
+            ? t("library.collection.importedOne", {
+                name:
+                  files.length === 1
+                    ? files[0]!.name
+                    : t("library.collection.importOneFile"),
+                project: targetImportProjectTitle,
+              })
+            : t("library.collection.importedMany", {
+                count: successCount,
+                project: targetImportProjectTitle,
+              }),
         openId: successCount === 1 ? lastCreatedId : undefined,
       });
       if (isArchivedMode) switchViewMode("all");
@@ -918,10 +978,10 @@ export function ObjectCollection({
           : entry.value.content.kind;
     const itemKindLabel =
       k === "script"
-        ? "剧本"
+        ? t("library.common.script")
         : k in kindLabel
           ? kindLabel[k as keyof typeof kindLabel]
-          : "内容";
+          : t("library.common.content");
     selectableBatchItems.set(row.id, {
       contentId: row.id,
       title: row.title,
@@ -963,8 +1023,15 @@ export function ObjectCollection({
       setFeedbackBanner({
         message:
           outcome.skippedIds.length > 0
-            ? `已将 ${outcome.succeededIds.length} 项资料移至「${outcome.targetProjectTitle}」（跳过 ${outcome.skippedIds.length} 项已在目标项目中的资料）`
-            : `已将 ${outcome.succeededIds.length} 项资料移至「${outcome.targetProjectTitle}」`,
+            ? t("library.collection.movedWithSkipped", {
+                moved: outcome.succeededIds.length,
+                project: outcome.targetProjectTitle,
+                skipped: outcome.skippedIds.length,
+              })
+            : t("library.collection.movedCount", {
+                moved: outcome.succeededIds.length,
+                project: outcome.targetProjectTitle,
+              }),
       });
       return;
     }
@@ -986,7 +1053,13 @@ export function ObjectCollection({
     }
     if (outcome.failed.length) {
       setError(
-        `已清理 ${outcome.purgedCount} 项，另有 ${outcome.failed.length} 项失败：${outcome.failed.map((f) => f.title).join("、")}`,
+        t("library.collection.purgePartial", {
+          purged: outcome.purgedCount,
+          failed: outcome.failed.length,
+          titles: outcome.failed
+            .map((f) => f.title)
+            .join(t("library.common.listSep")),
+        }),
       );
       return;
     }
@@ -994,8 +1067,21 @@ export function ObjectCollection({
     setFeedbackBanner({
       message:
         outcome.purgedCount === 1
-          ? `已彻底删除${freed ? `，释放 ${freed}` : ""}${outcome.tombstoneCount > 0 ? "（历史事项保留占位记录）" : ""}`
-          : `已彻底清理 ${outcome.purgedCount} 项资料${freed ? `，释放 ${freed}` : ""}`,
+          ? t("library.collection.purgedOne", {
+              freed: freed
+                ? t("library.collection.freedSpace", { size: freed })
+                : "",
+              tombstone:
+                outcome.tombstoneCount > 0
+                  ? t("library.collection.tombstoneHint")
+                  : "",
+            })
+          : t("library.collection.purgedMany", {
+              count: outcome.purgedCount,
+              freed: freed
+                ? t("library.collection.freedSpace", { size: freed })
+                : "",
+            }),
     });
   }
 
@@ -1034,10 +1120,13 @@ export function ObjectCollection({
   const hasCurrentStagedDraft =
     readStagedDocumentDraft(storage, project.id) !== null;
   const currentScopeLabel =
-    scope === "all" ? "全部项目" : (ownerTitles.get(scope) ?? "全部项目");
+    scope === "all"
+      ? t("library.common.allProjects")
+      : (ownerTitles.get(scope) ?? t("library.common.allProjects"));
   const isScopeFiltered = scope !== "all";
   const currentSortLabel =
-    (activeSortMap as Record<string, string>)[effectiveSort] ?? "最近修改";
+    (activeSortMap as Record<string, string>)[effectiveSort] ??
+    t("library.sort.updated");
   const isSortCustomized =
     effectiveSort !== (isArchivedMode ? "archived" : "updated");
 
@@ -1045,14 +1134,16 @@ export function ObjectCollection({
     <div
       className="content-actions library-header-actions"
       role="group"
-      aria-label="创建内容"
+      aria-label={t("library.collection.createContentAria")}
     >
       <Button
         variant="ghost"
         size="icon-sm"
         className="library-header-icon-btn hover:bg-hover hover:text-ink"
-        aria-label="导入文件"
-        title={`导入本地文件到${targetImportProjectTitle}`}
+        aria-label={t("library.collection.importFiles")}
+        title={t("library.collection.importFilesTitle", {
+          project: targetImportProjectTitle,
+        })}
         disabled={!client.online || !!importingState}
         onClick={() => importInputRef.current?.click()}
       >
@@ -1062,8 +1153,10 @@ export function ObjectCollection({
         variant="ghost"
         size="icon-sm"
         className="library-header-icon-btn library-header-ai-btn hover:bg-hover hover:text-brand"
-        aria-label="让 Morphz 起草"
-        title={`AI 起草文档 · ${project.title}`}
+        aria-label={t("library.collection.draftWithMorphz")}
+        title={t("library.collection.draftWithMorphzTitle", {
+          project: project.title,
+        })}
         onClick={() => onCreate("document")}
       >
         <Sparkles className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
@@ -1072,12 +1165,13 @@ export function ObjectCollection({
         variant="ghost"
         size="icon-sm"
         className="library-header-icon-btn library-header-draft-btn text-brand hover:bg-hover hover:text-brand"
-        aria-label="直接写文档"
-        title={
+        aria-label={t("library.collection.writeDirectly")}
+        title={t(
           hasCurrentStagedDraft
-            ? `继续未发布草稿 · ${targetImportProjectTitle}`
-            : `新建文档 · ${targetImportProjectTitle}`
-        }
+            ? "library.collection.resumeDraftTitle"
+            : "library.collection.newDocTitle",
+          { project: targetImportProjectTitle },
+        )}
         onClick={onWrite}
       >
         <SquarePen className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
@@ -1093,7 +1187,13 @@ export function ObjectCollection({
       className={`collection library-collection${dragOver ? " is-drag-over" : ""}`}
       data-surface-mode={surfaceMode}
       data-library-dropzone={!isArchivedMode && surfaceMode === "list" && client.online ? "true" : undefined}
-      aria-label={catalog ? "全部内容" : `${project.title}的资料`}
+      aria-label={
+        catalog
+          ? t("library.common.allContent")
+          : t("library.collection.projectLibraryAria", {
+              project: project.title,
+            })
+      }
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -1105,7 +1205,7 @@ export function ObjectCollection({
         multiple
         accept={ACCEPT_IMPORT_TYPES}
         className="hidden-file"
-        aria-label="选择要导入的文件"
+        aria-label={t("library.collection.selectImportFilesAria")}
         onChange={(e) => {
           if (e.target.files?.length) void importFiles(e.target.files);
         }}
@@ -1119,10 +1219,12 @@ export function ObjectCollection({
           <div className="library-drop-card">
             <Upload className="w-5 h-5" />
             <p className="library-drop-title">
-              松开以导入到「{targetImportProjectTitle}」
+              {t("library.collection.dropToImport", {
+                project: targetImportProjectTitle,
+              })}
             </p>
             <p className="library-drop-hint">
-              支持 Markdown / TXT、图片、PDF、EPUB、DOCX 与 HTML（单批最多 10 个）
+              {t("library.collection.dropFormats")}
             </p>
           </div>
         </div>
@@ -1149,7 +1251,7 @@ export function ObjectCollection({
             <div
               className="filter-tabs"
               role="group"
-              aria-label="内容类型"
+              aria-label={t("library.collection.contentTypeAria")}
             >
               {libraryKinds.map((kind) => (
                 <Button
@@ -1159,9 +1261,9 @@ export function ObjectCollection({
                   onClick={() => setFilter(kind)}
                 >
                   {kind === "all"
-                    ? "全部"
+                    ? t("library.common.all")
                     : kind === "script"
-                      ? "剧本"
+                      ? t("library.common.script")
                       : kindLabel[kind]}
                 </Button>
               ))}
@@ -1169,14 +1271,18 @@ export function ObjectCollection({
             <div
               className="library-view-toggles"
               role="group"
-              aria-label="资料视角"
+              aria-label={t("library.collection.viewToggleAria")}
             >
               <Button
                 unstyled
                 className={`library-view-toggle is-star${isStarredMode ? " is-active" : ""}`}
                 aria-pressed={isStarredMode}
-                aria-label="收藏"
-                title={isStarredMode ? "点击返回全部资料" : "只看收藏资料"}
+                aria-label={t("library.common.star")}
+                title={
+                  isStarredMode
+                    ? t("library.collection.starToggleActiveTitle")
+                    : t("library.collection.starToggleTitle")
+                }
                 onClick={() =>
                   switchViewMode(isStarredMode ? "all" : "starred")
                 }
@@ -1186,19 +1292,23 @@ export function ObjectCollection({
                   fill={isStarredMode ? "currentColor" : "none"}
                   aria-hidden="true"
                 />
-                <span>收藏</span>
+                <span>{t("library.common.star")}</span>
               </Button>
               <Button
                 unstyled
                 className={`library-view-toggle${isArchivedMode ? " is-active" : ""}`}
                 aria-pressed={isArchivedMode}
-                aria-label="已归档"
-                title={isArchivedMode ? "点击返回全部资料" : "查看已归档资料"}
+                aria-label={t("library.common.archived")}
+                title={
+                  isArchivedMode
+                    ? t("library.collection.starToggleActiveTitle")
+                    : t("library.collection.archiveToggleTitle")
+                }
                 onClick={() =>
                   switchViewMode(isArchivedMode ? "all" : "archived")
                 }
               >
-                <span>已归档</span>
+                <span>{t("library.common.archived")}</span>
               </Button>
             </div>
           </div>
@@ -1207,7 +1317,9 @@ export function ObjectCollection({
             {catalog && (
               <span
                 className={`library-select-pill${isScopeFiltered ? " is-active" : ""}`}
-                title={`范围：${currentScopeLabel}（同时作为默认导入归属）`}
+                title={t("library.collection.scopeTitle", {
+                  scope: currentScopeLabel,
+                })}
               >
                 <Folder className="library-select-icon" aria-hidden="true" />
                 <span className="library-select-value" aria-hidden="true">
@@ -1220,11 +1332,11 @@ export function ObjectCollection({
                 <Select
                   unstyled
                   className="library-scope library-select-native"
-                  aria-label="内容范围"
+                  aria-label={t("library.collection.scopeAria")}
                   value={scope}
                   onChange={(e) => onScopeChange?.(e.target.value)}
                 >
-                  <option value="all">全部项目</option>
+                  <option value="all">{t("library.common.allProjects")}</option>
                   {scopedProjects.map((p) => (
                     <option key={p.id} value={p.id}>
                       {ownerTitles.get(p.id) ?? contentOwnershipTitle(p)}
@@ -1244,9 +1356,9 @@ export function ObjectCollection({
             >
               <CollectionSearch
                 className="library-search-field"
-                label="搜索内容"
-                placeholder="搜索…"
-                title="搜索标题、文档正文、表格或读物章节"
+                label={t("library.collection.searchContentLabel")}
+                placeholder={t("library.common.searchPlaceholder")}
+                title={t("library.collection.searchContentTitle")}
                 maxLength={200}
                 value={query}
                 onChange={setQuery}
@@ -1258,16 +1370,18 @@ export function ObjectCollection({
                     type="button"
                     className={`library-search-archived-btn${searchArchived ? " is-active" : ""}`}
                     aria-pressed={searchArchived}
-                    title="搜索结果包含已归档资料"
+                    title={t("library.collection.includeArchivedTitle")}
                     onClick={() => setSearchArchived((v) => !v)}
                   >
-                    含已归档
+                    {t("library.dialogs.includeArchived")}
                   </Button>
                 )}
             </div>
             <span
               className={`library-select-pill${isSortCustomized ? " is-active" : ""}`}
-              title={`排序：${currentSortLabel}`}
+              title={t("library.collection.sortTitle", {
+                sort: currentSortLabel,
+              })}
             >
               <ArrowUpDown className="library-select-icon" aria-hidden="true" />
               <span className="library-select-value" aria-hidden="true">
@@ -1280,7 +1394,7 @@ export function ObjectCollection({
               <Select
                 unstyled
                 className="library-sort library-select-native"
-                aria-label="内容排序"
+                aria-label={t("library.collection.sortAria")}
                 value={effectiveSort}
                 onChange={(e) => setSort(e.target.value as ContentSort)}
               >
@@ -1291,11 +1405,15 @@ export function ObjectCollection({
                 ))}
               </Select>
             </span>
-            <div className="layout-switch" role="group" aria-label="内容布局">
+            <div
+              className="layout-switch"
+              role="group"
+              aria-label={t("library.common.contentLayout")}
+            >
               <Button
                 unstyled
-                aria-label="列表视图"
-                title="列表视图"
+                aria-label={t("library.common.listView")}
+                title={t("library.common.listView")}
                 aria-pressed={layout === "list"}
                 onClick={() => setLayout("list")}
               >
@@ -1303,8 +1421,8 @@ export function ObjectCollection({
               </Button>
               <Button
                 unstyled
-                aria-label="卡片视图"
-                title="卡片视图"
+                aria-label={t("library.common.cardView")}
+                title={t("library.common.cardView")}
                 aria-pressed={layout === "grid"}
                 onClick={() => setLayout("grid")}
               >
@@ -1314,8 +1432,8 @@ export function ObjectCollection({
                 variant="ghost"
                 size="icon-xs"
                 className="library-layout-graph-btn"
-                aria-label="图谱视图"
-                title="图谱视图"
+                aria-label={t("library.common.graphView")}
+                title={t("library.common.graphView")}
                 aria-pressed={false}
                 onClick={() => setSurfaceMode("graph")}
               >
@@ -1330,14 +1448,14 @@ export function ObjectCollection({
         className="library-results"
         tabIndex={0}
         role="region"
-        aria-label="内容列表"
+        aria-label={t("library.collection.listAria")}
       >
         <div className="library-caption">
           <div className="library-caption-meta">
             {isArchivedMode && visibleCatalogRows.length > 0 && (
               <label className="library-select-all">
                 <Checkbox
-                  aria-label="全选当前已归档资料"
+                  aria-label={t("library.collection.selectAllArchivedAria")}
                   checked={allVisibleSelected}
                   onChange={(e) => {
                     if (e.target.checked) {
@@ -1349,13 +1467,13 @@ export function ObjectCollection({
                     }
                   }}
                 />
-                <span>全选</span>
+                <span>{t("library.collection.selectAll")}</span>
               </label>
             )}
             {!isArchivedMode && bulkSelectMode && selectableActiveRows.length > 0 && (
               <label className="library-select-all">
                 <Checkbox
-                  aria-label="全选当前已加载资料"
+                  aria-label={t("library.collection.selectAllLoadedAria")}
                   checked={allActiveVisibleSelected}
                   onChange={(e) => {
                     if (e.target.checked) {
@@ -1367,24 +1485,26 @@ export function ObjectCollection({
                     }
                   }}
                 />
-                <span>全选当前已加载</span>
+                <span>{t("library.collection.selectAllLoaded")}</span>
               </label>
             )}
             <span>
               {directory.busy && directory.count === null
                 ? visible.length > 0
-                  ? "正在更新…"
+                  ? t("library.collection.updating")
                   : "\u00a0"
-                : `${directory.count ?? visible.length} 项资料`}
+                : t("library.collection.itemCount", {
+                    count: directory.count ?? visible.length,
+                  })}
             </span>
             {isStarredMode && (
               <Badge variant="outline" className="text-[11px] py-0 px-1.5">
-                仅收藏
+                {t("library.collection.starredOnlyHint")}
               </Badge>
             )}
             {isArchivedMode && (
               <span className="library-archive-hint">
-                已归档内容不参与日常视图，可随时恢复或彻底删除
+                {t("library.collection.archivedHint")}
               </span>
             )}
           </div>
@@ -1402,18 +1522,28 @@ export function ObjectCollection({
                   });
                 }}
               >
-                {bulkSelectMode ? "退出批量" : "批量管理"}
+                {bulkSelectMode
+                  ? t("library.collection.exitBulk")
+                  : t("library.collection.bulkManage")}
               </Button>
             </div>
           )}
         </div>
 
         {isArchivedMode && selectedIds.size > 0 && (
-          <div className="library-batch-bar" role="region" aria-label="批量清理操作">
+          <div
+            className="library-batch-bar"
+            role="region"
+            aria-label={t("library.collection.batchCleanupAria")}
+          >
             <span className="library-batch-summary">
-              已选 {selectedRows.length} 项
+              {t("library.collection.selectedCount", {
+                count: selectedRows.length,
+              })}
               {formatContentBytes(selectedTotalBytes)
-                ? ` · 约 ${formatContentBytes(selectedTotalBytes)}`
+                ? t("library.collection.selectedSize", {
+                    size: formatContentBytes(selectedTotalBytes),
+                  })
                 : ""}
             </span>
             <div className="library-batch-actions">
@@ -1424,7 +1554,7 @@ export function ObjectCollection({
                 onClick={() => void restoreItems(selectedRows)}
               >
                 <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                <span>批量恢复</span>
+                <span>{t("library.collection.batchRestore")}</span>
               </Button>
               <Button
                 variant="destructive-ghost"
@@ -1433,25 +1563,31 @@ export function ObjectCollection({
                 onClick={() => setPurgeTargets(selectedRows)}
               >
                 <Trash2 className="w-3 h-3" aria-hidden="true" />
-                <span>批量彻底删除</span>
+                <span>{t("library.collection.batchPurge")}</span>
               </Button>
               <Button
                 variant="ghost"
                 size="xs"
                 onClick={() => setSelectedIds(new Set())}
               >
-                取消选择
+                {t("library.collection.deselect")}
               </Button>
             </div>
           </div>
         )}
 
         {!isArchivedMode && bulkSelectMode && (
-          <div className="library-batch-bar" role="region" aria-label="批量整理操作">
+          <div
+            className="library-batch-bar"
+            role="region"
+            aria-label={t("library.collection.batchOrganizeAria")}
+          >
             <span className="library-batch-summary">
               {selectedBatchMoveItems.length > 0
-                ? `已选 ${selectedBatchMoveItems.length} 项`
-                : "请勾选需要移动的资料（仅限当前已加载）"}
+                ? t("library.collection.selectedCount", {
+                    count: selectedBatchMoveItems.length,
+                  })
+                : t("library.collection.batchMovePrompt")}
             </span>
             <div className="library-batch-actions">
               <Button
@@ -1463,7 +1599,7 @@ export function ObjectCollection({
                 onClick={() => setBatchMoveTargets(selectedBatchMoveItems)}
               >
                 <FolderOpen className="w-3 h-3" aria-hidden="true" />
-                <span>批量设置项目</span>
+                <span>{t("library.collection.batchSetProject")}</span>
               </Button>
               {selectedIds.size > 0 && (
                 <Button
@@ -1471,7 +1607,7 @@ export function ObjectCollection({
                   size="xs"
                   onClick={() => setSelectedIds(new Set())}
                 >
-                  取消选择
+                  {t("library.collection.deselect")}
                 </Button>
               )}
               <Button
@@ -1482,7 +1618,7 @@ export function ObjectCollection({
                   setSelectedIds(new Set());
                 }}
               >
-                退出批量
+                {t("library.collection.exitBulk")}
               </Button>
             </div>
           </div>
@@ -1502,7 +1638,10 @@ export function ObjectCollection({
           <div className="library-status-banner" role="status" aria-live="polite">
             <Upload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>
-              正在导入 ({importingState.current}/{importingState.total})：
+              {t("library.collection.importingProgress", {
+                current: importingState.current,
+                total: importingState.total,
+              })}
               {importingState.name}
             </span>
           </div>
@@ -1517,7 +1656,7 @@ export function ObjectCollection({
           <p className="content-search-note" role="alert">
             {directory.error}{" "}
             <Button variant="secondary" size="xs" onClick={directory.retry}>
-              重试
+              {t("library.common.retry")}
             </Button>
           </p>
         )}
@@ -1525,7 +1664,7 @@ export function ObjectCollection({
           <p className="content-search-note" role="alert">
             {directory.searchError}{" "}
             <Button variant="secondary" size="xs" onClick={directory.retry}>
-              重试
+              {t("library.common.retry")}
             </Button>
           </p>
         )}
@@ -1536,19 +1675,23 @@ export function ObjectCollection({
             <section
               className="library-staged-drafts"
               role="region"
-              aria-label="暂存草稿"
+              aria-label={t("library.common.stagedDraft")}
             >
               <div className="library-staged-drafts-head">
                 <span className="library-staged-drafts-label">
-                  暂存草稿 ({visibleStagedDrafts.length})
+                  {t("library.collection.stagedDraftsCount", {
+                    count: visibleStagedDrafts.length,
+                  })}
                 </span>
                 <span className="library-staged-drafts-hint">
-                  未点“创建”，仅保存在本机
+                  {t("library.collection.stagedDraftsHint")}
                 </span>
               </div>
               <div className="library-staged-drafts-list">
                 {visibleStagedDrafts.map((item) => {
-                  const draftTitle = item.title.trim() || "未命名文档草稿";
+                  const draftTitle =
+                    item.title.trim() ||
+                    t("library.common.unnamedDocumentDraft");
                   const targetName = scopedProjects.some(
                     (p) => p.id === item.targetProjectId,
                   )
@@ -1562,7 +1705,9 @@ export function ObjectCollection({
                       <Button
                         unstyled
                         className="library-staged-draft-open"
-                        aria-label={`继续编辑草稿：${draftTitle}`}
+                        aria-label={t("library.collection.resumeDraftAria", {
+                          title: draftTitle,
+                        })}
                         onClick={() =>
                           onResumeDraft
                             ? onResumeDraft(item.scopeProjectId)
@@ -1578,7 +1723,7 @@ export function ObjectCollection({
                             {draftTitle}
                           </span>
                           <span className="library-staged-draft-badge">
-                            未发布草稿
+                            {t("library.collection.unpublishedDraft")}
                           </span>
                           {targetName && (
                             <span className="library-staged-draft-project">
@@ -1596,8 +1741,10 @@ export function ObjectCollection({
                         variant="ghost"
                         size="icon-xs"
                         className="library-staged-draft-discard"
-                        aria-label={`丢弃草稿：${draftTitle}`}
-                        title="丢弃暂存草稿"
+                        aria-label={t("library.collection.discardDraftAria", {
+                          title: draftTitle,
+                        })}
+                        title={t("library.collection.discardDraftTitle")}
                         onClick={() => {
                           discardStagedDocumentDraft(
                             storage,
@@ -1648,7 +1795,9 @@ export function ObjectCollection({
                   {showSelectionChecks && (
                     <div className="library-row-check">
                       <Checkbox
-                        aria-label={`选择资料：${script.title}`}
+                        aria-label={t("library.collection.selectItemAria", {
+                          title: script.title,
+                        })}
                         checked={selectedIds.has(script.id)}
                         onChange={(e) =>
                           toggleSelected(script.id, e.target.checked)
@@ -1659,7 +1808,9 @@ export function ObjectCollection({
                   <Button
                     unstyled
                     className="artifact-card-open"
-                    aria-label={`打开内容：${script.title}`}
+                    aria-label={t("library.collection.openItemAria", {
+                      title: script.title,
+                    })}
                     onClick={() => onOpen(script.id)}
                   >
                     <div className="artifact-card-heading">
@@ -1690,8 +1841,10 @@ export function ObjectCollection({
                     <div className="artifact-caption">
                       <span>
                         {showProjectName
-                          ? `${ownerTitles.get(script.projectId)} · 剧本`
-                          : "剧本"}
+                          ? t("library.collection.scriptWithOwner", {
+                              owner: ownerTitles.get(script.projectId) ?? "",
+                            })
+                          : t("library.common.script")}
                       </span>
                       {catalogAuthorLabel(row) && (
                         <span className="content-origin">
@@ -1712,20 +1865,24 @@ export function ObjectCollection({
                         <Button
                           variant="secondary"
                           size="xs"
-                          aria-label={`恢复：${script.title}`}
+                          aria-label={t("library.collection.restoreFor", {
+                            title: script.title,
+                          })}
                           disabled={!client.online || busy}
                           onClick={() => void restoreItems([row])}
                         >
-                          恢复
+                          {t("library.common.restore")}
                         </Button>
                         <Button
                           variant="destructive-ghost"
                           size="xs"
-                          aria-label={`彻底删除：${script.title}`}
+                          aria-label={t("library.collection.purgeFor", {
+                            title: script.title,
+                          })}
                           disabled={!client.online || busy}
                           onClick={() => setPurgeTargets([row])}
                         >
-                          彻底删除
+                          {t("library.common.purge")}
                         </Button>
                       </>
                     ) : (
@@ -1734,37 +1891,41 @@ export function ObjectCollection({
                         <Button
                           variant="ghost"
                           size="icon-xs"
-                          aria-label={`归档：${script.title}`}
-                          title="归档"
+                          aria-label={t("library.collection.archiveFor", {
+                            title: script.title,
+                          })}
+                          title={t("library.common.archive")}
                           disabled={!client.online || busy}
                           onClick={() => void archiveItem(row)}
                         >
                           <Archive className="w-3.5 h-3.5" aria-hidden="true" />
                         </Button>
                         <ComposerOptions
-                          label={`内容操作：${script.title}`}
-                          menuLabel="内容操作"
+                          label={t("library.common.contentActionsFor", {
+                            title: script.title,
+                          })}
+                          menuLabel={t("library.common.contentActions")}
                           below
                           options={[
                             ...referenceOptions(row.id),
                             starMenuOption(row),
                             pinMenuOption(row),
                             {
-                              label: "重命名",
+                              label: t("library.common.rename"),
                               icon: <PencilLine />,
                               disabled: !client.online,
                               onSelect: () =>
                                 setEditing({ entry, mode: "rename" }),
                             },
                             {
-                              label: "设置项目",
+                              label: t("library.common.setProject"),
                               icon: <FolderOpen />,
                               disabled: !client.online,
                               onSelect: () =>
                                 setEditing({ entry, mode: "move" }),
                             },
                             {
-                              label: "基于此新建事项",
+                              label: t("library.common.createTaskFromContent"),
                               icon: <CalendarPlus />,
                               disabled: !client.online,
                               onSelect: () =>
@@ -1776,7 +1937,7 @@ export function ObjectCollection({
                                 }),
                             },
                             {
-                              label: "归档",
+                              label: t("library.common.archive"),
                               icon: <Archive />,
                               disabled: !client.online || busy,
                               onSelect: () => void archiveItem(row),
@@ -1832,7 +1993,9 @@ export function ObjectCollection({
                   {showSelectionChecks && (
                     <div className="library-row-check">
                       <Checkbox
-                        aria-label={`选择资料：${a.title}`}
+                        aria-label={t("library.collection.selectItemAria", {
+                          title: a.title,
+                        })}
                         checked={selectedIds.has(a.id)}
                         onChange={(e) => toggleSelected(a.id, e.target.checked)}
                       />
@@ -1845,7 +2008,9 @@ export function ObjectCollection({
                       onOpeningHint?.({ id: a.id, title: a.title, kind });
                       onOpen(a.id);
                     }}
-                    aria-label={`打开内容：${a.title}`}
+                    aria-label={t("library.collection.openItemAria", {
+                      title: a.title,
+                    })}
                     title={`${a.title} · v${listingRevision(entry)}`}
                   >
                     <div className="artifact-card-heading">
@@ -1888,13 +2053,13 @@ export function ObjectCollection({
                     <div className="artifact-caption">
                       <span>
                         {showOwner
-                          ? `${ownerName ?? "所属空间不可用"} · `
+                          ? `${ownerName ?? t("library.common.projectUnavailable")} · `
                           : ""}
                         {kind === "script"
-                          ? "剧本"
+                          ? t("library.common.script")
                           : knownKind
                             ? kindLabel[kind as keyof typeof kindLabel]
-                            : "内容"}
+                            : t("library.common.content")}
                       </span>
                       {authorLabel && (
                         <span className="content-origin">{authorLabel}</span>
@@ -1915,9 +2080,9 @@ export function ObjectCollection({
                       <Button
                         unstyled
                         onClick={() => onOpen(row.sourceTaskId!)}
-                        title="查看生成此资料的事项"
+                        title={t("library.collection.viewSourceTaskTitle")}
                       >
-                        <span>来自事项</span>
+                        <span>{t("library.collection.fromTask")}</span>
                         <ArrowRight />
                       </Button>
                     </div>
@@ -1928,20 +2093,24 @@ export function ObjectCollection({
                         <Button
                           variant="secondary"
                           size="xs"
-                          aria-label={`恢复：${a.title}`}
+                          aria-label={t("library.collection.restoreFor", {
+                            title: a.title,
+                          })}
                           disabled={!client.online || busy}
                           onClick={() => void restoreItems([row])}
                         >
-                          恢复
+                          {t("library.common.restore")}
                         </Button>
                         <Button
                           variant="destructive-ghost"
                           size="xs"
-                          aria-label={`彻底删除：${a.title}`}
+                          aria-label={t("library.collection.purgeFor", {
+                            title: a.title,
+                          })}
                           disabled={!client.online || busy}
                           onClick={() => setPurgeTargets([row])}
                         >
-                          彻底删除
+                          {t("library.common.purge")}
                         </Button>
                       </>
                     ) : (
@@ -1950,8 +2119,10 @@ export function ObjectCollection({
                           key="compose"
                           variant="ghost"
                           size="icon-xs"
-                          aria-label={`让智能体处理：${a.title}`}
-                          title="带入对话引用"
+                          aria-label={t("library.collection.askAgentFor", {
+                            title: a.title,
+                          })}
+                          title={t("library.collection.quoteInChatTitle")}
                           onClick={() => onCompose(a.id)}
                         >
                           <MessageSquareText
@@ -1964,8 +2135,10 @@ export function ObjectCollection({
                           key="archive"
                           variant="ghost"
                           size="icon-xs"
-                          aria-label={`归档：${a.title}`}
-                          title="归档"
+                          aria-label={t("library.collection.archiveFor", {
+                            title: a.title,
+                          })}
+                          title={t("library.common.archive")}
                           disabled={!client.online || busy}
                           onClick={() => void archiveItem(row)}
                         >
@@ -1973,14 +2146,16 @@ export function ObjectCollection({
                         </Button>
                         <ComposerOptions
                           key="menu"
-                          label={`内容操作：${a.title}`}
-                          menuLabel="内容操作"
+                          label={t("library.common.contentActionsFor", {
+                            title: a.title,
+                          })}
+                          menuLabel={t("library.common.contentActions")}
                           below
                           options={[
                             ...(onOpenWriting && kind === "document"
                               ? [
                                   {
-                                    label: "在写作中打开",
+                                    label: t("library.common.openInWriting"),
                                     icon: <PenLine />,
                                     onSelect: () => onOpenWriting(a.id),
                                   },
@@ -1990,21 +2165,21 @@ export function ObjectCollection({
                             starMenuOption(row),
                             pinMenuOption(row),
                             {
-                              label: "重命名",
+                              label: t("library.common.rename"),
                               icon: <PencilLine />,
                               onSelect: () =>
                                 setEditing({ entry, mode: "rename" }),
                               disabled: !client.online,
                             },
                             {
-                              label: "设置项目",
+                              label: t("library.common.setProject"),
                               icon: <FolderOpen />,
                               onSelect: () =>
                                 setEditing({ entry, mode: "move" }),
                               disabled: !client.online,
                             },
                             {
-                              label: "基于此新建事项",
+                              label: t("library.common.createTaskFromContent"),
                               icon: <CalendarPlus />,
                               disabled: !client.online,
                               onSelect: () =>
@@ -2016,7 +2191,7 @@ export function ObjectCollection({
                                 }),
                             },
                             {
-                              label: "归档",
+                              label: t("library.common.archive"),
                               icon: <Archive />,
                               disabled: !client.online || busy,
                               onSelect: () => void archiveItem(row),
@@ -2055,7 +2230,9 @@ export function ObjectCollection({
                   {showSelectionChecks && row && (
                     <div className="library-row-check">
                       <Checkbox
-                        aria-label={`选择资料：${p.title}`}
+                        aria-label={t("library.collection.selectItemAria", {
+                          title: p.title,
+                        })}
                         checked={selectedIds.has(contentId)}
                         onChange={(e) =>
                           toggleSelected(contentId, e.target.checked)
@@ -2066,7 +2243,9 @@ export function ObjectCollection({
                   <Button
                     unstyled
                     className="artifact-card-open"
-                    aria-label={`打开内容：${p.title}`}
+                    aria-label={t("library.collection.openItemAria", {
+                      title: p.title,
+                    })}
                     onClick={() => onOpen(p.id)}
                   >
                     <div className="artifact-card-heading">
@@ -2087,17 +2266,23 @@ export function ObjectCollection({
                     ) : (
                       layout === "grid" && (
                         <p className="content-match">
-                          {p.items.filter((i) => i.kind === "episode").length}{" "}
-                          集 ·{" "}
-                          {p.items.filter((i) => i.kind === "scene").length} 场
+                          {t("library.collection.scriptProgress", {
+                            episodes: p.items.filter(
+                              (i) => i.kind === "episode",
+                            ).length,
+                            scenes: p.items.filter((i) => i.kind === "scene")
+                              .length,
+                          })}
                         </p>
                       )
                     )}
                     <div className="artifact-caption">
                       <span>
                         {showOwner
-                          ? `${ownerTitles.get(p.projectId)} · 剧本`
-                          : "剧本"}
+                          ? t("library.collection.scriptWithOwner", {
+                              owner: ownerTitles.get(p.projectId) ?? "",
+                            })
+                          : t("library.common.script")}
                       </span>
                       <span className="content-origin">
                         {contentOrigin(p, state.actants)}
@@ -2116,20 +2301,24 @@ export function ObjectCollection({
                         <Button
                           variant="secondary"
                           size="xs"
-                          aria-label={`恢复：${p.title}`}
+                          aria-label={t("library.collection.restoreFor", {
+                            title: p.title,
+                          })}
                           disabled={!client.online || busy}
                           onClick={() => void restoreItems([row])}
                         >
-                          恢复
+                          {t("library.common.restore")}
                         </Button>
                         <Button
                           variant="destructive-ghost"
                           size="xs"
-                          aria-label={`彻底删除：${p.title}`}
+                          aria-label={t("library.collection.purgeFor", {
+                            title: p.title,
+                          })}
                           disabled={!client.online || busy}
                           onClick={() => setPurgeTargets([row])}
                         >
-                          彻底删除
+                          {t("library.common.purge")}
                         </Button>
                       </>
                     ) : (
@@ -2140,8 +2329,10 @@ export function ObjectCollection({
                             key="archive"
                             variant="ghost"
                             size="icon-xs"
-                            aria-label={`归档：${p.title}`}
-                            title="归档"
+                            aria-label={t("library.collection.archiveFor", {
+                              title: p.title,
+                            })}
+                            title={t("library.common.archive")}
                             disabled={!client.online || busy}
                             onClick={() => void archiveItem(row)}
                           >
@@ -2153,8 +2344,10 @@ export function ObjectCollection({
                         )}
                         <ComposerOptions
                           key="menu"
-                          label={`内容操作：${p.title}`}
-                          menuLabel="内容操作"
+                          label={t("library.common.contentActionsFor", {
+                            title: p.title,
+                          })}
+                          menuLabel={t("library.common.contentActions")}
                           below
                           options={[
                             ...referenceOptions(contentId),
@@ -2162,21 +2355,21 @@ export function ObjectCollection({
                               ? [starMenuOption(row), pinMenuOption(row)]
                               : []),
                             {
-                              label: "重命名",
+                              label: t("library.common.rename"),
                               icon: <PencilLine />,
                               disabled: !client.online,
                               onSelect: () =>
                                 setEditing({ entry, mode: "rename" }),
                             },
                             {
-                              label: "设置项目",
+                              label: t("library.common.setProject"),
                               icon: <FolderOpen />,
                               disabled: !client.online,
                               onSelect: () =>
                                 setEditing({ entry, mode: "move" }),
                             },
                             {
-                              label: "基于此新建事项",
+                              label: t("library.common.createTaskFromContent"),
                               icon: <CalendarPlus />,
                               disabled: !client.online,
                               onSelect: () =>
@@ -2190,7 +2383,7 @@ export function ObjectCollection({
                             ...(row
                               ? [
                                   {
-                                    label: "归档",
+                                    label: t("library.common.archive"),
                                     icon: <Archive />,
                                     disabled: !client.online || busy,
                                     onSelect: () => void archiveItem(row),
@@ -2241,7 +2434,9 @@ export function ObjectCollection({
                 {(isArchivedMode || (bulkSelectMode && !isUnderstanding)) && row && (
                   <div className="library-row-check">
                     <Checkbox
-                      aria-label={`选择资料：${a.title}`}
+                      aria-label={t("library.collection.selectItemAria", {
+                        title: a.title,
+                      })}
                       checked={selectedIds.has(a.id)}
                       onChange={(e) => toggleSelected(a.id, e.target.checked)}
                     />
@@ -2251,7 +2446,9 @@ export function ObjectCollection({
                   unstyled
                   className="artifact-card-open"
                   onClick={() => onOpen(a.id)}
-                  aria-label={`打开内容：${a.title}`}
+                  aria-label={t("library.collection.openItemAria", {
+                    title: a.title,
+                  })}
                   title={`${a.title} · v${a.revision}`}
                 >
                   <div className="artifact-card-heading">
@@ -2272,7 +2469,9 @@ export function ObjectCollection({
                   )}
                   <div className="artifact-caption">
                     <span>
-                      {showOwner ? `${ownerName ?? "所属空间不可用"} · ` : ""}
+                      {showOwner
+                        ? `${ownerName ?? t("library.common.projectUnavailable")} · `
+                        : ""}
                       {kindLabel[a.content.kind]}
                     </span>
                     <span className="content-origin">
@@ -2288,7 +2487,9 @@ export function ObjectCollection({
                     )}
                     <time
                       dateTime={timeValue}
-                      title={`修改于 ${new Date(a.updatedAt).toLocaleString("zh-CN")}`}
+                      title={t("library.collection.updatedAtTitle", {
+                        time: new Date(a.updatedAt).toLocaleString(intlLocale()),
+                      })}
                     >
                       {formatLibraryTime(timeValue)}
                     </time>
@@ -2296,7 +2497,7 @@ export function ObjectCollection({
                 </Button>
                 {(tasks.length > 0 || row?.sourceTaskId) && (
                   <div className="content-related">
-                    <span>来自事项</span>
+                    <span>{t("library.collection.fromTask")}</span>
                     {tasks.length > 0 ? (
                       <>
                         {tasks.slice(0, 1).map((task) => (
@@ -2311,7 +2512,11 @@ export function ObjectCollection({
                           </Button>
                         ))}
                         {tasks.length > 1 && (
-                          <span>等 {tasks.length} 项</span>
+                          <span>
+                            {t("library.collection.moreTasks", {
+                              count: tasks.length,
+                            })}
+                          </span>
                         )}
                       </>
                     ) : (
@@ -2319,9 +2524,9 @@ export function ObjectCollection({
                         <Button
                           unstyled
                           onClick={() => onOpen(row.sourceTaskId!)}
-                          title="查看来源事项"
+                          title={t("library.collection.viewSourceTasksTitle")}
                         >
-                          <span>查看事项</span>
+                          <span>{t("library.collection.viewTask")}</span>
                           <ArrowRight />
                         </Button>
                       )
@@ -2334,20 +2539,24 @@ export function ObjectCollection({
                       <Button
                         variant="secondary"
                         size="xs"
-                        aria-label={`恢复：${a.title}`}
+                        aria-label={t("library.collection.restoreFor", {
+                          title: a.title,
+                        })}
                         disabled={!client.online || busy}
                         onClick={() => void restoreItems([row])}
                       >
-                        恢复
+                        {t("library.common.restore")}
                       </Button>
                       <Button
                         variant="destructive-ghost"
                         size="xs"
-                        aria-label={`彻底删除：${a.title}`}
+                        aria-label={t("library.collection.purgeFor", {
+                          title: a.title,
+                        })}
                         disabled={!client.online || busy}
                         onClick={() => setPurgeTargets([row])}
                       >
-                        彻底删除
+                        {t("library.common.purge")}
                       </Button>
                     </>
                   ) : (
@@ -2356,8 +2565,10 @@ export function ObjectCollection({
                         key="compose"
                         variant="ghost"
                         size="icon-xs"
-                        aria-label={`让智能体处理：${a.title}`}
-                        title="带入对话引用"
+                        aria-label={t("library.collection.askAgentFor", {
+                          title: a.title,
+                        })}
+                        title={t("library.collection.quoteInChatTitle")}
                         onClick={() => onCompose(a.id)}
                       >
                         <MessageSquareText
@@ -2371,8 +2582,10 @@ export function ObjectCollection({
                           key="archive"
                           variant="ghost"
                           size="icon-xs"
-                          aria-label={`归档：${a.title}`}
-                          title="归档"
+                          aria-label={t("library.collection.archiveFor", {
+                            title: a.title,
+                          })}
+                          title={t("library.common.archive")}
                           disabled={
                             !client.online || busy || isUnderstanding
                           }
@@ -2386,14 +2599,16 @@ export function ObjectCollection({
                       )}
                       <ComposerOptions
                         key="menu"
-                        label={`内容操作：${a.title}`}
-                        menuLabel="内容操作"
+                        label={t("library.common.contentActionsFor", {
+                          title: a.title,
+                        })}
+                        menuLabel={t("library.common.contentActions")}
                         below
                         options={[
                           ...(onOpenWriting && a.content.kind === "document" && !isUnderstanding
                             ? [
                                 {
-                                  label: "在写作中打开",
+                                  label: t("library.common.openInWriting"),
                                   icon: <PenLine />,
                                   onSelect: () => onOpenWriting(a.id),
                                 },
@@ -2404,14 +2619,14 @@ export function ObjectCollection({
                             ? [starMenuOption(row), pinMenuOption(row)]
                             : []),
                           {
-                            label: "重命名",
+                            label: t("library.common.rename"),
                             icon: <PencilLine />,
                             onSelect: () =>
                               setEditing({ entry, mode: "rename" }),
                             disabled: !client.online || isUnderstanding,
                           },
                           {
-                            label: "设置项目",
+                            label: t("library.common.setProject"),
                             icon: <FolderOpen />,
                             onSelect: () =>
                               setEditing({ entry, mode: "move" }),
@@ -2420,7 +2635,9 @@ export function ObjectCollection({
                           ...(!isUnderstanding
                             ? [
                                 {
-                                  label: "基于此新建事项",
+                                  label: t(
+                                    "library.common.createTaskFromContent",
+                                  ),
                                   icon: <CalendarPlus />,
                                   disabled: !client.online,
                                   onSelect: () =>
@@ -2436,7 +2653,7 @@ export function ObjectCollection({
                           ...(row
                             ? [
                                 {
-                                  label: "归档",
+                                  label: t("library.common.archive"),
                                   icon: <Archive />,
                                   disabled:
                                     !client.online || busy || isUnderstanding,
@@ -2467,7 +2684,9 @@ export function ObjectCollection({
               role="status"
               aria-live="polite"
             >
-              <span className="sr-only">正在加载资料…</span>
+              <span className="sr-only">
+                {t("library.collection.loadingLibrary")}
+              </span>
               {Array.from({ length: 6 }, (_, idx) => (
                 <div className="library-skeleton-card" key={idx}>
                   <div className="skeleton-line skeleton-line-mid" />
@@ -2494,19 +2713,19 @@ export function ObjectCollection({
               title={
                 isArchivedMode
                   ? query || filter !== "all" || (catalog && scope !== "all")
-                    ? "没有匹配的已归档资料"
-                    : "归档箱是空的"
+                    ? t("library.collection.emptyArchivedFiltered")
+                    : t("library.collection.emptyArchived")
                   : isStarredMode
-                    ? "还没有收藏的资料"
+                    ? t("library.collection.emptyStarred")
                     : query || filter !== "all"
-                      ? "没有找到匹配的资料"
-                      : "还没有资料"
+                      ? t("library.collection.emptyFiltered")
+                      : t("library.collection.emptyAll")
               }
               description={
                 isArchivedMode
-                  ? "日常无需保留的资料可随时归档到这里，支持按占用空间排序并彻底清理。"
+                  ? t("library.collection.emptyArchivedDesc")
                   : viewMode === "all" && !query && filter === "all"
-                    ? "支持新建文档，或直接拖入本地 Markdown、图片、PDF、EPUB 与 Word 文件。"
+                    ? t("library.collection.emptyAllDesc")
                     : undefined
               }
               action={
@@ -2522,7 +2741,7 @@ export function ObjectCollection({
                       if (catalog && scope !== "all") onScopeChange?.("all");
                     }}
                   >
-                    显示全部资料
+                    {t("library.common.showAllLibrary")}
                   </Button>
                 ) : isStarredMode || isArchivedMode ? (
                   <Button
@@ -2530,12 +2749,12 @@ export function ObjectCollection({
                     size="sm"
                     onClick={() => switchViewMode("all")}
                   >
-                    返回全部资料
+                    {t("library.common.backToAllLibrary")}
                   </Button>
                 ) : (
                   <div className="flex items-center justify-center gap-2">
                     <Button variant="primary" size="sm" onClick={onWrite}>
-                      新建文档
+                      {t("library.collection.newDocument")}
                     </Button>
                     <Button
                       variant="secondary"
@@ -2543,7 +2762,7 @@ export function ObjectCollection({
                       disabled={!client.online}
                       onClick={() => importInputRef.current?.click()}
                     >
-                      导入文件
+                      {t("library.collection.importFiles")}
                     </Button>
                   </div>
                 )
@@ -2559,7 +2778,7 @@ export function ObjectCollection({
             disabled={directory.busy}
             onClick={() => void directory.loadMore()}
           >
-            继续加载
+            {t("library.common.loadMore")}
           </Button>
         )}
           </div>
@@ -2592,7 +2811,7 @@ export function ObjectCollection({
           action={
             feedbackBanner.openId
               ? {
-                  label: "立即打开",
+                  label: t("library.collection.openNow"),
                   onClick: () => {
                     const id = feedbackBanner.openId!;
                     setFeedbackBanner(null);
@@ -2654,7 +2873,7 @@ export function ObjectCollection({
         >
           <DialogHeader>
             <DialogTitle id="collection-protected-archive-title">
-              确认归档受引用资料？
+              {t("library.common.confirmArchiveReferencedTitle")}
             </DialogTitle>
             <DialogClose
               disabled={busy}
@@ -2671,7 +2890,7 @@ export function ObjectCollection({
               disabled={busy}
               onClick={() => setProtectedArchive(null)}
             >
-              取消
+              {t("library.common.cancel")}
             </Button>
             <Button
               variant="primary"
@@ -2679,7 +2898,9 @@ export function ObjectCollection({
               disabled={busy}
               onClick={() => void archiveItem(protectedArchive.row, true)}
             >
-              {busy ? "归档中…" : "仍要归档"}
+              {busy
+                ? t("library.common.archiving")
+                : t("library.common.archiveAnyway")}
             </Button>
           </DialogFooter>
         </Dialog>
@@ -2700,15 +2921,19 @@ function ScriptCatalogProgress({
   client: WorkspaceClient;
   entry: import("./platform-client.js").ScriptLibraryEntry;
 }) {
+  useLocale();
   const { element, overview, error } =
     useVisibleScriptOverview<HTMLSpanElement>(client, entry);
   return (
     <span ref={element}>
       {overview
-        ? `${overview.progress.episodes} 集 · ${overview.progress.scenes} 场`
+        ? t("library.collection.scriptProgress", {
+            episodes: overview.progress.episodes,
+            scenes: overview.progress.scenes,
+          })
         : error
-          ? "进度暂不可用"
-          : "读取进度中…"}
+          ? t("library.collection.progressUnavailable")
+          : t("library.collection.loadingProgress")}
     </span>
   );
 }

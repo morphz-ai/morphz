@@ -32,6 +32,7 @@ import {
   FieldError,
   Input,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function BrowserBookmarks({
   client,
@@ -46,6 +47,7 @@ export function BrowserBookmarks({
   readCurrentTitle?: () => Promise<string>;
   onOpen: (url: string) => Promise<void>;
 }) {
+  useLocale();
   const bookmarks = client.boot?.workspace.bookmarks ?? [];
   const managed = !!client.boot?.capabilities.browserBookmarks;
   const identityGeneration = client.boot?.csrfToken;
@@ -107,7 +109,7 @@ export function BrowserBookmarks({
             identityGeneration,
             url: currentURL,
             revision: savedRevision,
-            error: "收藏状态读取失败，点击重试。",
+            error: t("common.bookmarks.statusLoadFailed"),
           });
       });
     return () => {
@@ -147,7 +149,9 @@ export function BrowserBookmarks({
       });
       setSavedRevision((value) => value + 1);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "收藏失败，请重试。");
+      setError(
+        e instanceof Error ? e.message : t("common.bookmarks.saveFailed"),
+      );
     } finally {
       pending.current = false;
       setBusy(false);
@@ -159,19 +163,19 @@ export function BrowserBookmarks({
         unstyled
         aria-label={
           currentSaved?.error
-            ? "重试读取收藏状态"
+            ? t("common.bookmarks.retryStatus")
             : saved
-              ? "编辑当前收藏"
-              : "收藏此页"
+              ? t("common.bookmarks.editCurrent")
+              : t("common.bookmarks.bookmarkPage")
         }
         title={
           currentSaved?.error
             ? currentSaved.error
             : checkingSaved
-              ? "读取收藏状态…"
+              ? t("common.bookmarks.checkingStatus")
               : saved
-                ? "已收藏 · 编辑"
-                : "收藏此页"
+                ? t("common.bookmarks.savedEditTitle")
+                : t("common.bookmarks.bookmarkPage")
         }
         aria-pressed={!!saved}
         aria-busy={checkingSaved}
@@ -186,8 +190,8 @@ export function BrowserBookmarks({
       </Button>
       <Button
         unstyled
-        aria-label="浏览器收藏"
-        title="收藏"
+        aria-label={t("common.bookmarks.browserBookmarks")}
+        title={t("common.bookmarks.title")}
         onClick={() => {
           setError("");
           setPanel({});
@@ -213,7 +217,7 @@ export function BrowserBookmarks({
           {error && !currentSaved?.error && (
             <Button
               unstyled
-              aria-label="关闭收藏提示"
+              aria-label={t("common.bookmarks.dismissNotice")}
               onClick={() => setError("")}
             >
               <X className="w-3 h-3" />
@@ -257,6 +261,7 @@ function BookmarkDialog({
   onClose: () => void;
   onOpen: (url: string) => Promise<void>;
 }) {
+  useLocale();
   const [editing, setEditing] = useState<Bookmark | "new" | undefined>(selected);
   const [name, setName] = useState(selected?.title ?? "");
   const [url, setURL] = useState(selected?.url ?? "");
@@ -329,7 +334,9 @@ function BookmarkDialog({
           }
           setLoading(false);
           setListError(
-            cause instanceof Error ? cause.message : "读取收藏失败。",
+            cause instanceof Error
+              ? cause.message
+              : t("common.bookmarks.loadFailed"),
           );
         });
     }, delay);
@@ -354,7 +361,11 @@ function BookmarkDialog({
       }
     } catch (cause) {
       if (key === listKey.current)
-        setListError(cause instanceof Error ? cause.message : "读取收藏失败。");
+        setListError(
+          cause instanceof Error
+            ? cause.message
+            : t("common.bookmarks.loadFailed"),
+        );
     } finally {
       if (key === listKey.current) setLoading(false);
     }
@@ -400,7 +411,9 @@ function BookmarkDialog({
       done();
     } catch (e) {
       setRows(previousRows);
-      setActionError(e instanceof Error ? e.message : "操作失败，请重试。");
+      setActionError(
+        e instanceof Error ? e.message : t("common.bookmarks.actionFailed"),
+      );
     } finally {
       pending.current = false;
       setBusy(false);
@@ -428,7 +441,9 @@ function BookmarkDialog({
       await onOpen(b.url);
       onClose();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "打开失败，请重试。");
+      setActionError(
+        e instanceof Error ? e.message : t("common.bookmarks.openFailed"),
+      );
     } finally {
       pending.current = false;
       setBusy(false);
@@ -437,7 +452,7 @@ function BookmarkDialog({
   return createPortal(
     <Dialog
       className="browser-bookmarks-dialog"
-      aria-label="浏览器收藏"
+      aria-label={t("common.bookmarks.browserBookmarks")}
       lightDismiss={!editing && !busy}
       busy={busy}
       onClose={onClose}
@@ -448,7 +463,7 @@ function BookmarkDialog({
           <Button
             variant="ghost"
             size="icon"
-            aria-label="返回收藏列表"
+            aria-label={t("common.bookmarks.backToList")}
             disabled={busy}
             onClick={() => {
               setEditing(undefined);
@@ -459,9 +474,17 @@ function BookmarkDialog({
           </Button>
         )}
         <DialogTitle className="mr-auto">
-          {editing === "new" ? "添加收藏" : editing ? "编辑收藏" : "收藏"}
+          {editing === "new"
+            ? t("common.bookmarks.addBookmark")
+            : editing
+              ? t("common.bookmarks.editBookmark")
+              : t("common.bookmarks.title")}
         </DialogTitle>
-        <DialogClose aria-label="关闭收藏" disabled={busy} onClick={onClose} />
+        <DialogClose
+          aria-label={t("common.bookmarks.closeBookmarks")}
+          disabled={busy}
+          onClick={onClose}
+        />
       </DialogHeader>
       {editing ? (
         <form
@@ -493,9 +516,9 @@ function BookmarkDialog({
           }}
         >
           <Field>
-            名称
+            {t("common.bookmarks.nameField")}
             <Input
-              aria-label="收藏名称"
+              aria-label={t("common.bookmarks.nameAriaLabel")}
               required
               maxLength={180}
               value={name}
@@ -503,9 +526,9 @@ function BookmarkDialog({
             />
           </Field>
           <Field>
-            网址
+            {t("common.bookmarks.urlField")}
             <Input
-              aria-label="收藏网址"
+              aria-label={t("common.bookmarks.urlAriaLabel")}
               required
               placeholder="https://example.com"
               value={url}
@@ -521,7 +544,7 @@ function BookmarkDialog({
                 disabled={busy}
                 onClick={() => remove(editing)}
               >
-                移除收藏
+                {t("common.bookmarks.removeBookmark")}
               </Button>
             )}
             <Button
@@ -532,7 +555,7 @@ function BookmarkDialog({
                 setActionError("");
               }}
             >
-              取消
+              {t("common.bookmarks.cancel")}
             </Button>
             <Button
               type="submit"
@@ -540,7 +563,11 @@ function BookmarkDialog({
               className="primary"
               disabled={busy || !name.trim() || !url.trim()}
             >
-              {busy ? "保存中…" : editing === "new" ? "添加" : "保存"}
+              {busy
+                ? t("common.bookmarks.saving")
+                : editing === "new"
+                  ? t("common.bookmarks.add")
+                  : t("common.bookmarks.save")}
             </Button>
           </DialogFooter>
         </form>
@@ -552,9 +579,9 @@ function BookmarkDialog({
           <div className="bookmark-toolbar-row flex items-center gap-2">
             <CollectionSearch
               type="search"
-              label="搜索收藏"
-              placeholder="搜索名称或网址"
-              clearLabel="清除收藏搜索"
+              label={t("common.bookmarks.searchLabel")}
+              placeholder={t("common.bookmarks.searchPlaceholder")}
+              clearLabel={t("common.bookmarks.clearSearch")}
               value={query}
               onChange={setQuery}
             />
@@ -571,7 +598,7 @@ function BookmarkDialog({
               }}
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-              添加收藏
+              {t("common.bookmarks.addBookmark")}
             </Button>
           </div>
           <div className="bookmark-list">
@@ -581,7 +608,9 @@ function BookmarkDialog({
                   <Button
                     unstyled
                     className="bookmark-open"
-                    aria-label={`打开收藏：${b.title}`}
+                    aria-label={t("common.bookmarks.openAriaLabel", {
+                      title: b.title,
+                    })}
                     title={b.url}
                     disabled={busy}
                     onClick={() => void open(b)}
@@ -592,7 +621,9 @@ function BookmarkDialog({
                   <Button
                     variant="ghost"
                     size="icon"
-                    aria-label={`编辑收藏：${b.title}`}
+                    aria-label={t("common.bookmarks.editAriaLabel", {
+                      title: b.title,
+                    })}
                     disabled={busy}
                     onClick={() => edit(b)}
                   >
@@ -601,7 +632,9 @@ function BookmarkDialog({
                   <Button
                     variant="destructive-ghost"
                     size="icon"
-                    aria-label={`移除收藏：${b.title}`}
+                    aria-label={t("common.bookmarks.removeAriaLabel", {
+                      title: b.title,
+                    })}
                     disabled={busy}
                     onClick={() => remove(b)}
                   >
@@ -610,7 +643,7 @@ function BookmarkDialog({
                 </div>
               ))
             ) : loading ? (
-              <p className="muted">正在读取收藏…</p>
+              <p className="muted">{t("common.bookmarks.loading")}</p>
             ) : listError ? (
               <div className="bookmark-error-recovery">
                 <Button
@@ -623,11 +656,15 @@ function BookmarkDialog({
                     setListRevision((value) => value + 1);
                   }}
                 >
-                  重试读取
+                  {t("common.bookmarks.retryLoad")}
                 </Button>
               </div>
             ) : (
-              <p className="muted">{query ? "没有匹配的收藏" : "暂无收藏"}</p>
+              <p className="muted">
+                {query
+                  ? t("common.bookmarks.noMatches")
+                  : t("common.bookmarks.empty")}
+              </p>
             )}
             {hasMore && (
               <Button
@@ -636,13 +673,15 @@ function BookmarkDialog({
                 disabled={loading || busy}
                 onClick={() => void loadMore()}
               >
-                {loading ? "读取中…" : "加载更多"}
+                {loading
+                  ? t("common.bookmarks.loadingMore")
+                  : t("common.bookmarks.loadMore")}
               </Button>
             )}
           </div>
           {removed && (
             <div className="bookmark-undo" role="status">
-              已移除收藏
+              {t("common.bookmarks.removedNotice")}
               <Button
                 variant="link"
                 disabled={busy}
@@ -657,7 +696,7 @@ function BookmarkDialog({
                   )
                 }
               >
-                撤销
+                {t("common.bookmarks.undo")}
               </Button>
             </div>
           )}

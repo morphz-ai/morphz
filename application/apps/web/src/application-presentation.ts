@@ -25,6 +25,7 @@ import {
 import type { Workspace } from "../../../packages/core/src/model.js";
 import { projectStatus } from "../../../packages/core/src/projects.js";
 import { authorizedApplications } from "./application-dock-model.js";
+import { t } from "./i18n/index.js";
 
 export type CognitiveApplicationMetadata =
   CognitiveAppCatalogDto["versions"][number];
@@ -131,13 +132,13 @@ export function cognitiveAvailabilityReason(entry: CognitiveApplicationEntry) {
     case "selectable":
       return "";
     case "project-unavailable":
-      return "当前项目不可用于新输入。";
+      return t("common_a.appPresentation.projectUnavailable");
     case "installation-inactive":
-      return "应用安装已停用或不可用，可在应用管理中设置。";
+      return t("common_a.appPresentation.installationInactive");
     case "not-granted":
-      return "尚未允许数据访问，可在应用管理中设置。";
+      return t("common_a.appPresentation.notGranted");
     case "no-active-connection":
-      return "没有已启用的数据连接，可在应用管理中设置。";
+      return t("common_a.appPresentation.noActiveConnection");
   }
 }
 

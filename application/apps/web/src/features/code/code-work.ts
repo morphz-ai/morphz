@@ -6,6 +6,7 @@ import {
 import type { ConversationRuntime } from "../../../../../packages/core/src/conversation.js";
 import type { LiveMessage } from "../../../../../packages/core/src/live-conversation.js";
 import { inputExecutionRecordStatus } from "../../message-execution-record.js";
+import { t } from "../../i18n/index.js";
 import {
   codeTimeline,
   isFileOperation,
@@ -110,6 +111,20 @@ export function operation(name: string) {
   if (["exec", "exec/background", "exec_command", "terminal"].includes(name))
     return "命令";
   return "其他";
+}
+export function operationLabel(kind: string): string {
+  switch (kind) {
+    case "写入":
+      return t("code.op.write");
+    case "查阅":
+      return t("code.op.read");
+    case "命令":
+      return t("code.op.command");
+    case "其他":
+      return t("code.op.other");
+    default:
+      return kind;
+  }
 }
 export function operationCounts(names: string[]) {
   const counts = new Map<string, number>();

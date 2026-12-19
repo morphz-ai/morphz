@@ -26,8 +26,7 @@ import {
   listingKind,
   type CatalogContentEntry,
 } from "./catalog-content-entries.js";
-import { contentVisitTime } from "./recent-content.js";
-import { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
+import { ObjectIcon } from "./ui/ObjectIcon.js";
 import { UnderstandingBody } from "./UnderstandingPanel.js";
 import {
   projectOverviewCache,
@@ -55,14 +54,58 @@ import {
   TabsTrigger,
   Textarea,
 } from "./components/ui/index.js";
+import { t, useLocale, type AppLocale } from "./i18n/index.js";
+import { formatDateTime } from "./i18n/format.js";
 
 export type ProjectHubTab = "overview" | "tasks" | "library";
 
-const hubTabs: Array<{ id: ProjectHubTab; label: string }> = [
-  { id: "overview", label: "概览" },
-  { id: "tasks", label: "事项" },
-  { id: "library", label: "资料" },
-];
+function getHubTabs(): Array<{ id: ProjectHubTab; label: string }> {
+  return [
+    { id: "overview", label: t("projects.hub.tabOverview") },
+    { id: "tasks", label: t("projects.hub.tabTasks") },
+    { id: "library", label: t("projects.hub.tabLibrary") },
+  ];
+}
+
+function getContentKindLabel(kind: string): string {
+  switch (kind) {
+    case "script":
+      return t("projects.contentKind.script");
+    case "document":
+      return t("projects.contentKind.document");
+    case "image":
+      return t("projects.contentKind.image");
+    case "task":
+      return t("projects.contentKind.task");
+    case "pdf":
+      return t("projects.contentKind.pdf");
+    case "publication":
+      return t("projects.contentKind.publication");
+    case "website":
+      return t("projects.contentKind.website");
+    case "interactive":
+      return t("projects.contentKind.interactive");
+    default:
+      return t("projects.contentKind.content");
+  }
+}
+
+function formatVisitTime(openedAt: number, locale: AppLocale): string {
+  return formatDateTime(
+    openedAt,
+    {
+      year:
+        new Date(openedAt).getFullYear() === new Date().getFullYear()
+          ? undefined
+          : "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    },
+    locale,
+  );
+}
 
 export function ProjectHub({
   client,
@@ -111,6 +154,8 @@ export function ProjectHub({
   openingItemId?: string | null;
   onOpeningHint?: (hint: { id: string; title: string; kind?: string }) => void;
 }) {
+  const locale = useLocale();
+  const hubTabs = getHubTabs();
   const [tab, setTab] = useState<ProjectHubTab>("overview");
   const [overview, setOverview] = useState<PlatformProjectOverview | null>(null);
   const [overviewError, setOverviewError] = useState("");
@@ -206,7 +251,9 @@ export function ProjectHub({
       })
       .catch((error) => {
         if (controller.signal.aborted) return;
-        setOverviewError((error as Error).message || "暂时无法加载项目概览");
+        setOverviewError(
+          (error as Error).message || t("projects.hub.overviewLoadError"),
+        );
       });
     return () => controller.abort();
   }, [project.id, project.revision, identityKey, platformRevision, overviewRetry]);
@@ -278,7 +325,7 @@ export function ProjectHub({
       setEditingDesc(false);
       setOverviewRetry((v) => v + 1);
     } catch (error) {
-      onNotice((error as Error).message || "保存失败，请重试。");
+      onNotice((error as Error).message || t("projects.hub.saveDescError"));
     } finally {
       setSavingDesc(false);
     }
@@ -295,7 +342,7 @@ export function ProjectHub({
       });
       setOverviewRetry((v) => v + 1);
     } catch (error) {
-      onNotice((error as Error).message || "解除关联失败。");
+      onNotice((error as Error).message || t("projects.hub.unlinkError"));
     } finally {
       setRemovingLinkId(null);
     }
@@ -304,7 +351,10 @@ export function ProjectHub({
   async function handleCreateConversation(event: React.FormEvent) {
     event.preventDefault();
     const title =
-      newConvTitle.trim() || `新对话 ${projectConversations.length + 1}`;
+      newConvTitle.trim() ||
+      t("projects.hub.defaultNewConvTitle", {
+        ordinal: projectConversations.length + 1,
+      });
     if (creatingConv || readOnly) return;
     setCreatingConv(true);
     try {
@@ -312,7 +362,7 @@ export function ProjectHub({
       await onCreateConversation(project.id, title);
       setCreatingConvOpen(false);
     } catch (error) {
-      onNotice((error as Error).message || "新建对话失败。");
+      onNotice((error as Error).message || t("projects.hub.createConvError"));
     } finally {
       setCreatingConv(false);
     }
@@ -332,12 +382,15 @@ export function ProjectHub({
   const hasLead = editingDesc || !readOnly || Boolean(activeProject.description?.trim());
 
   return (
-    <div className="project-hub" aria-label={`${project.title}项目主页`}>
+    <div
+      className="project-hub"
+      aria-label={t("projects.hub.ariaLabel", { title: project.title })}
+    >
       <Tabs className="project-hub-tabs">
         <div className="project-hub-nav">
           <TabsList
             unstyled
-            aria-label="项目功能分区"
+            aria-label={t("projects.hub.tablistAriaLabel")}
             className="project-hub-tablist"
           >
             {hubTabs.map((item) => {
@@ -364,12 +417,14 @@ export function ProjectHub({
             <div className="project-hub-nav-actions">
               {isIsolated && (
                 <Badge variant="outline" className="project-hub-context-badge">
-                  独立上下文
+                  {t("projects.context.isolated")}
                 </Badge>
               )}
               {status !== "active" && (
                 <Badge variant="outline">
-                  {status === "deleted" ? "已删除" : "已归档"}
+                  {status === "deleted"
+                    ? t("projects.status.deleted")
+                    : t("projects.status.archived")}
                 </Badge>
               )}
             </div>
@@ -384,7 +439,7 @@ export function ProjectHub({
               variant="secondary"
               onClick={() => setOverviewRetry((v) => v + 1)}
             >
-              重新读取
+              {t("projects.hub.retryOverview")}
             </Button>
           </div>
         )}
@@ -398,12 +453,12 @@ export function ProjectHub({
                   {editingDesc ? (
                     <div className="project-hub-inline-editor">
                       <Textarea
-                        aria-label="编辑项目简述"
+                        aria-label={t("projects.hub.editDescAriaLabel")}
                         rows={2}
                         maxLength={4000}
                         value={descDraft}
                         disabled={savingDesc}
-                        placeholder="用一两句话概括项目目标和范围…"
+                        placeholder={t("projects.hub.descPlaceholder")}
                         onChange={(event) => setDescDraft(event.target.value)}
                       />
                       <div className="project-hub-inline-actions">
@@ -415,7 +470,11 @@ export function ProjectHub({
                           onClick={() => void saveDescription()}
                         >
                           <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{savingDesc ? "保存中…" : "保存"}</span>
+                          <span>
+                            {savingDesc
+                              ? t("projects.saving")
+                              : t("projects.save")}
+                          </span>
                         </Button>
                         <Button
                           size="xs"
@@ -427,7 +486,7 @@ export function ProjectHub({
                           }}
                         >
                           <X className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>取消</span>
+                          <span>{t("projects.cancel")}</span>
                         </Button>
                       </div>
                     </div>
@@ -436,14 +495,15 @@ export function ProjectHub({
                       variant="ghost"
                       className="project-hub-desc-trigger"
                       data-empty={!activeProject.description?.trim() || undefined}
-                      aria-label="编辑项目简述"
+                      aria-label={t("projects.hub.editDescAriaLabel")}
                       onClick={() => {
                         setDescDraft(activeProject.description ?? "");
                         setEditingDesc(true);
                       }}
                     >
                       <span className="project-hub-desc-text">
-                        {activeProject.description?.trim() || "添加项目简述…"}
+                        {activeProject.description?.trim() ||
+                          t("projects.hub.addDescPlaceholder")}
                       </span>
                       <Pencil
                         className="project-hub-desc-pencil w-3.5 h-3.5"
@@ -459,32 +519,38 @@ export function ProjectHub({
               )}
               <section className="project-hub-section">
                 <div className="project-hub-section-head">
-                  <h3 className="project-hub-section-title">焦点事项</h3>
+                  <h3 className="project-hub-section-title">
+                    {t("projects.hub.focusTasksTitle")}
+                  </h3>
                   <Button
                     size="xs"
                     variant="ghost"
                     onClick={() => setTab("tasks")}
                   >
-                    全部事项
+                    {t("projects.hub.allTasks")}
                   </Button>
                 </div>
                 {focusTasks.length > 0 ? (
                   <ul
                     className="project-hub-focus-list"
-                    aria-label="项目焦点事项"
+                    aria-label={t("projects.hub.focusTasksAriaLabel")}
                   >
                     {focusTasks.map((taskArtifact) => {
-                      const t = taskArtifact.content;
-                      const actor = actors.get(t.assigneeId ?? "");
+                      const task = taskArtifact.content;
+                      const actor = actors.get(task.assigneeId ?? "");
                       const own =
                         actor?.kind === "human" &&
-                        t.assigneeId === client.boot!.actantId;
+                        task.assigneeId === client.boot!.actantId;
                       const needsDecision = isTaskNeedsDecision(
                         taskArtifact,
                         client.boot!.principalId,
                         actors,
                       );
-                      const presentation = taskPresentation(t, own, undefined);
+                      const presentation = taskPresentation(
+                        task,
+                        own,
+                        undefined,
+                      );
                       const isOpening = openingItemId === taskArtifact.id;
                       return (
                         <li key={taskArtifact.id}>
@@ -501,7 +567,9 @@ export function ProjectHub({
                                   ? "decision"
                                   : own
                                     ? "mine"
-                                    : !t.assigneeId ? "unassigned" : "agent"
+                                    : !task.assigneeId
+                                      ? "unassigned"
+                                      : "agent"
                               }
                               aria-hidden="true"
                             />
@@ -519,10 +587,12 @@ export function ProjectHub({
                               data-tone={needsDecision ? "decision" : undefined}
                             >
                               {needsDecision
-                                ? "待确认"
+                                ? t("projects.hub.taskNeedsDecision")
                                 : own
-                                  ? "我的"
-                                  : !t.assigneeId ? "未指派" : presentation.label}
+                                  ? t("projects.hub.taskMine")
+                                  : !task.assigneeId
+                                    ? t("projects.hub.taskUnassigned")
+                                    : presentation.label}
                             </span>
                           </Button>
                         </li>
@@ -531,13 +601,15 @@ export function ProjectHub({
                   </ul>
                 ) : !client.tasksLoaded ? (
                   <div className="project-hub-skeleton-list" role="status">
-                    <span className="sr-only">正在读取焦点事项…</span>
+                    <span className="sr-only">
+                      {t("projects.hub.loadingFocusTasks")}
+                    </span>
                     <div className="skeleton-line skeleton-line-long" />
                     <div className="skeleton-line skeleton-line-mid" />
                   </div>
                 ) : (
                   <div className="project-hub-empty-inline">
-                    <span>暂无待办事项</span>
+                    <span>{t("projects.hub.emptyTasks")}</span>
                     {!readOnly && (
                       <Button
                         size="xs"
@@ -545,7 +617,7 @@ export function ProjectHub({
                         onClick={() => setTab("tasks")}
                       >
                         <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>添加事项</span>
+                        <span>{t("projects.hub.addTask")}</span>
                       </Button>
                     )}
                   </div>
@@ -554,7 +626,9 @@ export function ProjectHub({
 
               <section className="project-hub-section">
                 <div className="project-hub-section-head">
-                  <h3 className="project-hub-section-title">项目理解</h3>
+                  <h3 className="project-hub-section-title">
+                    {t("projects.hub.understandingTitle")}
+                  </h3>
                 </div>
                 <UnderstandingBody
                   client={client}
@@ -573,7 +647,10 @@ export function ProjectHub({
                     retry: () => setOverviewRetry((v) => v + 1),
                   }}
                   onOpen={(id, revision) => {
-                    onOpeningHint?.({ id, title: "参考内容" });
+                    onOpeningHint?.({
+                      id,
+                      title: t("projects.hub.referenceContent"),
+                    });
                     onOpenObject(project.id, id, revision);
                   }}
                   onCompose={(text) => onCompose(text)}
@@ -583,19 +660,22 @@ export function ProjectHub({
               <section className="project-hub-section">
                 <div className="project-hub-section-head">
                   <h3 className="project-hub-section-title">
-                    最近内容与关联应用
+                    {t("projects.hub.recentAndAppsTitle")}
                   </h3>
                   <Button
                     size="xs"
                     variant="ghost"
                     onClick={() => setTab("library")}
                   >
-                    查看资料
+                    {t("projects.hub.viewLibrary")}
                   </Button>
                 </div>
 
                 {recent.length > 0 && (
-                  <ul className="project-hub-list" aria-label="最近打开的内容">
+                  <ul
+                    className="project-hub-list"
+                    aria-label={t("projects.hub.recentAriaLabel")}
+                  >
                     {recent.map(({ entry, openedAt }) => (
                       <li key={entry.value.id}>
                         <Button
@@ -614,8 +694,14 @@ export function ProjectHub({
                             });
                             onOpenRecent(entry);
                           }}
-                          aria-label={`继续打开：${entry.value.title}`}
-                          title={`${entry.value.title} · ${listingKind(entry) === "script" ? "剧本" : (kindLabel[listingKind(entry) as keyof typeof kindLabel] ?? "内容")} · ${contentVisitTime(openedAt)} 打开`}
+                          aria-label={t("projects.hub.reopenAriaLabel", {
+                            title: entry.value.title,
+                          })}
+                          title={t("projects.hub.reopenTitle", {
+                            title: entry.value.title,
+                            kind: getContentKindLabel(listingKind(entry)),
+                            time: formatVisitTime(openedAt, locale),
+                          })}
                         >
                           <span
                             className="project-hub-row-icon"
@@ -644,15 +730,11 @@ export function ProjectHub({
                           )}
                           <span className="project-hub-row-meta">
                             <span>
-                              {listingKind(entry) === "script"
-                                ? "剧本"
-                                : (kindLabel[
-                                    listingKind(entry) as keyof typeof kindLabel
-                                  ] ?? "内容")}
+                              {getContentKindLabel(listingKind(entry))}
                             </span>
                             <span aria-hidden="true">·</span>
                             <time dateTime={new Date(openedAt).toISOString()}>
-                              {contentVisitTime(openedAt)}
+                              {formatVisitTime(openedAt, locale)}
                             </time>
                           </span>
                         </Button>
@@ -664,7 +746,9 @@ export function ProjectHub({
                 {appLinks.length > 0 && (
                   <div className="project-hub-applinks">
                     {recent.length > 0 && (
-                      <div className="project-hub-sublabel">已关联应用对象</div>
+                      <div className="project-hub-sublabel">
+                        {t("projects.hub.linkedAppsSublabel")}
+                      </div>
                     )}
                     <ul className="project-hub-applinks-list">
                       {appLinks.map((link) => (
@@ -683,9 +767,9 @@ export function ProjectHub({
                             </span>
                             <span className="project-hub-row-meta">
                               {link.appId === "morphz.script-studio"
-                                ? "剧本工作室"
+                                ? t("projects.hub.appScriptStudio")
                                 : link.appId === "morphz.writing"
-                                  ? "写作"
+                                  ? t("projects.hub.appWriting")
                                   : link.appId}
                             </span>
                           </Button>
@@ -694,7 +778,9 @@ export function ProjectHub({
                               variant="ghost"
                               size="icon-xs"
                               className="project-hub-applink-remove"
-                              aria-label={`移除关联 ${link.title}`}
+                              aria-label={t("projects.hub.removeLinkAriaLabel", {
+                                title: link.title,
+                              })}
                               disabled={removingLinkId === link.id}
                               onClick={() => void removeAppLink(link.id)}
                             >
@@ -709,26 +795,34 @@ export function ProjectHub({
 
                 {recent.length === 0 && appLinks.length === 0 && (
                   <p className="project-hub-quiet-copy">
-                    暂无最近打开的文档或关联应用。
+                    {t("projects.hub.emptyRecentAndApps")}
                   </p>
                 )}
               </section>
             </div>
 
-            <aside className="project-hub-side-col" aria-label="项目属性与指引">
-              <section className="project-hub-rail-section" aria-label="项目对话">
+            <aside
+              className="project-hub-side-col"
+              aria-label={t("projects.hub.asideAriaLabel")}
+            >
+              <section
+                className="project-hub-rail-section"
+                aria-label={t("projects.hub.conversationsTitle")}
+              >
                 <div className="project-hub-section-head">
-                  <h3 className="project-hub-rail-title">项目对话</h3>
+                  <h3 className="project-hub-rail-title">
+                    {t("projects.hub.conversationsTitle")}
+                  </h3>
                   {!readOnly && (
                     <Button
                       size="xs"
                       variant="ghost"
-                      aria-label="新建项目对话"
+                      aria-label={t("projects.hub.newConvAriaLabel")}
                       aria-expanded={creatingConvOpen}
                       onClick={() => setCreatingConvOpen((open) => !open)}
                     >
                       <Plus className="w-3 h-3" aria-hidden="true" />
-                      <span>新对话</span>
+                      <span>{t("projects.hub.newConvButton")}</span>
                     </Button>
                   )}
                 </div>
@@ -740,8 +834,10 @@ export function ProjectHub({
                   >
                     <Input
                       autoFocus
-                      aria-label="新命名对话标题"
-                      placeholder={`新对话 ${projectConversations.length + 1}`}
+                      aria-label={t("projects.hub.newConvTitleAriaLabel")}
+                      placeholder={t("projects.hub.defaultNewConvTitle", {
+                        ordinal: projectConversations.length + 1,
+                      })}
                       value={newConvTitle}
                       disabled={creatingConv}
                       onChange={(event) => setNewConvTitle(event.target.value)}
@@ -755,7 +851,11 @@ export function ProjectHub({
                         disabled={creatingConv}
                       >
                         <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{creatingConv ? "开启中…" : "创建"}</span>
+                        <span>
+                          {creatingConv
+                            ? t("projects.hub.creatingConv")
+                            : t("projects.create.submit")}
+                        </span>
                       </Button>
                       <Button
                         type="button"
@@ -768,7 +868,7 @@ export function ProjectHub({
                         }}
                       >
                         <X className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>取消</span>
+                        <span>{t("projects.cancel")}</span>
                       </Button>
                     </div>
                   </form>
@@ -791,7 +891,7 @@ export function ProjectHub({
                               aria-hidden="true"
                             />
                             <span className="project-hub-row-title">
-                              项目主对话
+                              {t("projects.hub.mainConversation")}
                             </span>
                           </Button>
                         </li>
@@ -799,7 +899,7 @@ export function ProjectHub({
                       {visibleConversations.map((conv) => {
                         const updatedMs = Date.parse(conv.updatedAt);
                         const updatedLabel = Number.isFinite(updatedMs)
-                          ? contentVisitTime(updatedMs)
+                          ? formatVisitTime(updatedMs, locale)
                           : "";
                         return (
                           <li key={conv.id}>
@@ -838,21 +938,25 @@ export function ProjectHub({
                         onClick={() => setShowAllConvs((open) => !open)}
                       >
                         {showAllConvs
-                          ? "收起对话"
-                          : `查看全部 ${projectConversations.length} 条`}
+                          ? t("projects.hub.collapseConvs")
+                          : t("projects.hub.showAllConvs", {
+                              count: projectConversations.length,
+                            })}
                       </Button>
                     )}
                   </>
                 ) : !overview && !overviewError ? (
                   <div className="project-hub-skeleton-list" role="status">
-                    <span className="sr-only">正在读取项目对话…</span>
+                    <span className="sr-only">
+                      {t("projects.hub.loadingConvs")}
+                    </span>
                     <div className="skeleton-line skeleton-line-mid" />
                     <div className="skeleton-line skeleton-line-short" />
                   </div>
                 ) : (
                   !creatingConvOpen && (
                     <p className="project-hub-quiet-copy">
-                      暂无专项对话，默认沿用主对话。
+                      {t("projects.hub.emptyConvs")}
                     </p>
                   )
                 )}
@@ -860,10 +964,12 @@ export function ProjectHub({
 
               <section className="project-hub-rail-section">
                 <div className="project-hub-section-head">
-                  <h3 className="project-hub-rail-title">本机工作目录</h3>
+                  <h3 className="project-hub-rail-title">
+                    {t("projects.hub.localDirectoriesTitle")}
+                  </h3>
                 </div>
                 <p className="project-hub-quiet-copy">
-                  项目内对话自动继承此处目录权限。
+                  {t("projects.hub.localDirectoriesHint")}
                 </p>
                 {hasDesktopDirectories ? (
                   <AgentDirectories
@@ -878,34 +984,48 @@ export function ProjectHub({
                   />
                 ) : (
                   <p className="project-hub-desktop-hint">
-                    在桌面端打开可直接管理本机读写文件夹。
+                    {t("projects.hub.desktopOnlyHint")}
                   </p>
                 )}
               </section>
 
               <section className="project-hub-rail-section">
                 <div className="project-hub-section-head">
-                  <h3 className="project-hub-rail-title">项目信息</h3>
+                  <h3 className="project-hub-rail-title">
+                    {t("projects.hub.infoTitle")}
+                  </h3>
                 </div>
                 <dl className="project-hub-props">
                   {isIsolated && (
                     <div className="project-hub-prop-row">
-                      <dt>上下文</dt>
-                      <dd>独立上下文</dd>
+                      <dt>{t("projects.hub.infoContext")}</dt>
+                      <dd>{t("projects.context.isolated")}</dd>
                     </div>
                   )}
                   <div className="project-hub-prop-row">
-                    <dt>待办事项</dt>
-                    <dd>{openTaskCount} 项</dd>
+                    <dt>{t("projects.hub.infoOpenTasks")}</dt>
+                    <dd>
+                      {t("projects.hub.infoTaskCount", {
+                        count: openTaskCount,
+                      })}
+                    </dd>
                   </div>
                   <div className="project-hub-prop-row">
-                    <dt>项目资料</dt>
-                    <dd>{contentCount} 份</dd>
+                    <dt>{t("projects.hub.infoLibrary")}</dt>
+                    <dd>
+                      {t("projects.hub.infoLibraryCount", {
+                        count: contentCount,
+                      })}
+                    </dd>
                   </div>
                   {appLinks.length > 0 && (
                     <div className="project-hub-prop-row">
-                      <dt>关联应用</dt>
-                      <dd>{appLinks.length} 个</dd>
+                      <dt>{t("projects.hub.infoLinkedApps")}</dt>
+                      <dd>
+                        {t("projects.hub.infoLinkedAppCount", {
+                          count: appLinks.length,
+                        })}
+                      </dd>
                     </div>
                   )}
                 </dl>
@@ -940,7 +1060,9 @@ export function ProjectHub({
           <div className="project-hub-tab-surface">
             {appLinks.length > 0 && (
               <div className="project-hub-library-links">
-                <span className="project-hub-sublabel">已关联应用对象</span>
+                <span className="project-hub-sublabel">
+                  {t("projects.hub.linkedAppsSublabel")}
+                </span>
                 {appLinks.map((link) => (
                   <span key={link.id} className="project-hub-library-chip">
                     <Button
@@ -955,7 +1077,9 @@ export function ProjectHub({
                       <Button
                         variant="ghost"
                         size="icon-xs"
-                        aria-label={`移除关联 ${link.title}`}
+                        aria-label={t("projects.hub.removeLinkAriaLabel", {
+                          title: link.title,
+                        })}
                         onClick={() => void removeAppLink(link.id)}
                       >
                         <X className="w-3 h-3" aria-hidden="true" />

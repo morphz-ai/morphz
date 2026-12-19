@@ -19,6 +19,7 @@ import {
   FieldError,
   Radio,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 type NotificationReadScope = {
   isCurrent: () => boolean;
@@ -171,10 +172,12 @@ const schema = z.object({
     }),
   ),
 });
-const notificationModes = [
-  { value: "all", label: "全部提醒" },
-  { value: "off", label: "不提示" },
-] as const;
+function getNotificationModes() {
+  return [
+    { value: "all", label: t("shell.notifications.modeAll") },
+    { value: "off", label: t("shell.notifications.modeOff") },
+  ] as const;
+}
 const pendingReadSchema = z.object({
   action: z.literal("read"),
   ids: z
@@ -202,6 +205,7 @@ function ScopedNotificationPreferences({
   client,
   onBusy,
 }: NotificationPreferencesProps) {
+  useLocale();
   const [view, setView] = useState<z.infer<typeof schema> | null>(() =>
     readSharedNotifications(client),
   );
@@ -227,7 +231,9 @@ function ScopedNotificationPreferences({
         setLoadError("");
       }
     } catch {
-      if (scope.isCurrent()) setLoadError("暂时无法读取通知设置，请重试。");
+      if (scope.isCurrent()) {
+        setLoadError(t("shell.notifications.settingsLoadFailed"));
+      }
     }
     return false;
   }
@@ -279,9 +285,9 @@ function ScopedNotificationPreferences({
       writeSharedNotifications(current.current, previousView);
       if (reason instanceof RequestError && reason.status === 409) {
         pendingChoice.current = null;
-        setError("通知设置已变化，请重新选择。");
+        setError(t("shell.notifications.settingsChanged"));
       } else {
-        setError("通知设置未确认保存，请重试。");
+        setError(t("shell.notifications.settingsSaveUnconfirmed"));
       }
     } finally {
       pending.current = false;
@@ -295,23 +301,26 @@ function ScopedNotificationPreferences({
     if (alive.current && reconcile) refresh();
   }
   return (
-    <section className="notification-settings" aria-label="通知偏好">
+    <section
+      className="notification-settings"
+      aria-label={t("shell.notifications.prefsAria")}
+    >
       <header>
-        <h2>通知</h2>
+        <h2>{t("shell.notifications.title")}</h2>
       </header>
       {(error || loadError) && <FieldError>{error || loadError}</FieldError>}
       {view && loadError && (
         <Button variant="secondary" size="sm" onClick={refresh}>
-          重试
+          {t("shell.notifications.retry")}
         </Button>
       )}
       {!view &&
         (error || loadError ? (
           <Button variant="secondary" size="sm" onClick={refresh}>
-            重试
+            {t("shell.notifications.retry")}
           </Button>
         ) : (
-          <p role="status">正在读取通知设置…</p>
+          <p role="status">{t("shell.notifications.loadingSettings")}</p>
         ))}
       {view && (
         <fieldset
@@ -319,9 +328,9 @@ function ScopedNotificationPreferences({
           aria-busy={busy}
           aria-describedby="notification-mode-hint"
         >
-          <legend>提醒范围</legend>
+          <legend>{t("shell.notifications.scopeLegend")}</legend>
           <div className="notification-modes">
-            {notificationModes.map((mode) => (
+            {getNotificationModes().map((mode) => (
               <label key={mode.value}>
                 <Radio
                   unstyled
@@ -341,7 +350,7 @@ function ScopedNotificationPreferences({
             ))}
           </div>
           <p className="muted" id="notification-mode-hint">
-            仅影响未读提示，不改变事项或通知记录。
+            {t("shell.notifications.scopeHint")}
           </p>
         </fieldset>
       )}
@@ -373,6 +382,7 @@ function ScopedNotifications({
   hideTrigger = false,
   onUnreadChange,
 }: NotificationsProps) {
+  useLocale();
   const [view, setView] = useState<z.infer<typeof schema>>(
     () =>
       readSharedNotifications(client) ?? {
@@ -492,12 +502,14 @@ function ScopedNotifications({
         writeSharedNotifications(current.current, viewValue);
         setView(viewValue);
         setLoaded(true);
-        setLoadError(retryReceipt ? "通知已打开，已读状态尚未确认。" : "");
+        setLoadError(
+          retryReceipt ? t("shell.notifications.readUnconfirmed") : "",
+        );
       }
     } catch {
       if (scope.isCurrent()) {
         setLoaded(true);
-        setLoadError("暂时无法同步通知。");
+        setLoadError(t("shell.notifications.syncFailed"));
       }
     }
     return retryReceipt;
@@ -581,8 +593,12 @@ function ScopedNotifications({
           variant="ghost"
           size="icon"
           className="icon-button notification-trigger relative"
-          aria-label={`通知${view.unread ? `，${view.unread} 项未读` : ""}`}
-          title="通知"
+          aria-label={
+            view.unread
+              ? t("shell.notifications.triggerUnread", { count: view.unread })
+              : t("shell.notifications.title")
+          }
+          title={t("shell.notifications.title")}
           onClick={() => setOpen(true)}
         >
           <Bell size={16} aria-hidden="true" />
@@ -605,7 +621,7 @@ function ScopedNotifications({
         >
           <DialogHeader>
             <DialogTitle id={titleId} ref={heading} tabIndex={-1}>
-              通知
+              {t("shell.notifications.title")}
             </DialogTitle>
             <div className="flex items-center gap-1">
               {view.items.some((item) => !item.read) && (
@@ -615,24 +631,27 @@ function ScopedNotifications({
                   className="px-2 text-xs"
                   onClick={markAllRead}
                 >
-                  全部标为已读
+                  {t("shell.notifications.markAllRead")}
                 </Button>
               )}
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="通知设置"
+                aria-label={t("shell.notifications.settingsAria")}
                 onClick={settings}
               >
                 <Settings2 className="w-4 h-4" aria-hidden="true" />
               </Button>
-              <DialogClose aria-label="关闭通知" onClick={() => setOpen(false)} />
+              <DialogClose
+                aria-label={t("shell.notifications.closeAria")}
+                onClick={() => setOpen(false)}
+              />
             </div>
           </DialogHeader>
           {(error || loadError) && <FieldError>{error || loadError}</FieldError>}
           {loadError && (
             <Button variant="secondary" size="sm" className="self-start" onClick={refresh}>
-              重试同步
+              {t("shell.notifications.retrySync")}
             </Button>
           )}
           <div className="notification-list">
@@ -641,7 +660,17 @@ function ScopedNotifications({
                 unstyled
                 key={i.id}
                 data-unread={!i.read}
-                aria-label={`${i.read ? "" : "未读，"}${i.title}，${i.reason}`}
+                aria-label={
+                  i.read
+                    ? t("shell.notifications.itemReadAria", {
+                        title: i.title,
+                        reason: i.reason,
+                      })
+                    : t("shell.notifications.itemUnreadAria", {
+                        title: i.title,
+                        reason: i.reason,
+                      })
+                }
                 onClick={async () => {
                   setError("");
                   try {
@@ -661,8 +690,8 @@ function ScopedNotifications({
                     setError(
                       e instanceof RequestError &&
                         [401, 403, 404].includes(e.status)
-                        ? "请重新登录或检查事项权限。"
-                        : "暂时无法确认事项权限，请重试。",
+                        ? t("shell.notifications.permissionDenied")
+                        : t("shell.notifications.permissionVerifyFailed"),
                     );
                   }
                 }}
@@ -673,11 +702,11 @@ function ScopedNotifications({
             ))}
             {!view.items.length && !loaded && !error && !loadError && (
               <p className="notification-empty" role="status" aria-live="polite">
-                正在加载通知…
+                {t("shell.notifications.loading")}
               </p>
             )}
             {!view.items.length && loaded && !error && !loadError && (
-              <p className="notification-empty">暂无通知</p>
+              <p className="notification-empty">{t("shell.notifications.empty")}</p>
             )}
           </div>
         </Dialog>

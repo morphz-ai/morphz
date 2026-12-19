@@ -10,6 +10,7 @@ import { applicationCall } from "./application-transport.js";
 import { directoriesListCache } from "./cache/workspace-caches.js";
 import { restoreInputToolFocus } from "./input-tool-focus.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export type DirectoryState = {
   scope: string;
@@ -39,6 +40,7 @@ export function AgentDirectories({
   onError(message: string): void;
   variant?: "tool" | "settings";
 }) {
+  useLocale();
   const projectMode = !conversationId;
   const scope = conversationId
     ? `${projectId}:${conversationId}`
@@ -117,7 +119,7 @@ export function AgentDirectories({
     });
     try {
       if (!window.morphzDesktop?.directories)
-        throw new Error("当前桌面尚未加载目录授权，请重开应用。");
+        throw new Error(t("common.agentDirectories.desktopUnavailable"));
       await window.morphzDesktop.directories.choose(
         projectId,
         conversationId ?? null,
@@ -181,10 +183,16 @@ export function AgentDirectories({
   const grantList = grants.length > 0 && (
     <div
       className="agent-directories"
-      aria-label={projectMode ? "此项目的默认目录读写权限" : "此对话的目录读写权限"}
+      aria-label={
+        projectMode
+          ? t("common.agentDirectories.projectAriaLabel")
+          : t("common.agentDirectories.conversationAriaLabel")
+      }
     >
       <span className="directory-scope">
-        {projectMode ? "项目默认可读写" : "Agent 可读写"}
+        {projectMode
+          ? t("common.agentDirectories.projectScopeLabel")
+          : t("common.agentDirectories.conversationScopeLabel")}
       </span>
       {grants.map((grant) => {
         const inheritedInConversation =
@@ -194,20 +202,32 @@ export function AgentDirectories({
             <span
               title={
                 projectMode
-                  ? `${grant.path}\n此项目在本机执行时默认可读写，移除后立即收回全部对话的访问权限。`
+                  ? t("common.agentDirectories.projectGrantTitle", {
+                      path: grant.path,
+                    })
                   : inheritedInConversation
-                    ? `${grant.path}\n继承自项目默认读写目录；如需移除，请前往「项目概览」。`
-                    : `${grant.path}\n仅此对话在本机执行时可用，可随时撤销。`
+                    ? t("common.agentDirectories.inheritedGrantTitle", {
+                        path: grant.path,
+                      })
+                    : t("common.agentDirectories.conversationGrantTitle", {
+                        path: grant.path,
+                      })
               }
             >
               {variant === "settings" ? (
                 <>
                   <strong>{grant.name}</strong>
-                  {inheritedInConversation && <small>项目默认</small>}
+                  {inheritedInConversation && (
+                    <small>
+                      {t("common.agentDirectories.projectDefaultTag")}
+                    </small>
+                  )}
                   <small>{grant.path}</small>
                 </>
               ) : inheritedInConversation ? (
-                `${grant.name} · 项目`
+                t("common.agentDirectories.inheritedShort", {
+                  name: grant.name,
+                })
               ) : (
                 grant.name
               )}
@@ -218,8 +238,10 @@ export function AgentDirectories({
                 variant="ghost"
                 size="icon-sm"
                 disabled={disabled || busy}
-                aria-label={`撤销 ${grant.name} 的读写权限`}
-                title="撤销权限，包括进行中工作的后续文件访问"
+                aria-label={t("common.agentDirectories.revokeAriaLabel", {
+                  name: grant.name,
+                })}
+                title={t("common.agentDirectories.revokeTitle")}
                 onClick={() => void revoke(grant)}
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
@@ -242,25 +264,35 @@ export function AgentDirectories({
             : "icon-button"
         }
         type="button"
-        aria-label={projectMode ? "添加项目读写目录" : "授权 Agent 读写目录"}
+        aria-label={
+          projectMode
+            ? t("common.agentDirectories.addProjectAriaLabel")
+            : t("common.agentDirectories.addConversationAriaLabel")
+        }
         title={
           projectMode
-            ? "项目内的对话在本机执行时，可读写所选目录"
-            : "仅此对话在本机执行时，可读写所选目录"
+            ? t("common.agentDirectories.addProjectTitle")
+            : t("common.agentDirectories.addConversationTitle")
         }
         disabled={disabled || busy || grants.length >= 8}
         onClick={() => void choose()}
       >
         <FolderKey className="w-4 h-4" aria-hidden="true" />
         {variant === "settings" && (
-          <span>{projectMode ? "添加项目目录" : "添加读写目录"}</span>
+          <span>
+            {projectMode
+              ? t("common.agentDirectories.addProjectButton")
+              : t("common.agentDirectories.addConversationButton")}
+          </span>
         )}
       </Button>
       {variant === "settings" && (
         <>
           {!ready && (
             <p role="status" className="text-xs text-muted-foreground">
-              {projectMode ? "正在读取项目默认目录…" : "正在读取此对话的目录权限…"}
+              {projectMode
+                ? t("common.agentDirectories.loadingProject")
+                : t("common.agentDirectories.loadingConversation")}
             </p>
           )}
           {grantList}

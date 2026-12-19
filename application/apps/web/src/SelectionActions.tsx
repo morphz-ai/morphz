@@ -23,13 +23,16 @@ import { scopedStorage } from "./client.js";
 import { Button, PopoverSurface } from "./components/ui/index.js";
 import { useTextQuotes } from "./TextQuotes.js";
 import { captureTextQuote, type QuoteSelection } from "./text-quote-dom.js";
+import { t, useLocale } from "./i18n/index.js";
 
-const QUICK_HIGHLIGHT_COLORS: Array<{ value: MarkColor; label: string }> = [
-  { value: "yellow", label: "琥珀黄" },
-  { value: "green", label: "薄荷绿" },
-  { value: "blue", label: "晴空蓝" },
-  { value: "pink", label: "珊瑚粉" },
-];
+function getQuickHighlightColors(): Array<{ value: MarkColor; label: string }> {
+  return [
+    { value: "yellow", label: t("common_a.selection.colorYellow") },
+    { value: "green", label: t("common_a.selection.colorGreen") },
+    { value: "blue", label: t("common_a.selection.colorBlue") },
+    { value: "pink", label: t("common_a.selection.colorPink") },
+  ];
+}
 
 export function SelectionActions({
   root,
@@ -55,6 +58,8 @@ export function SelectionActions({
   ) => void;
 }) {
   const quotes = useTextQuotes();
+  useLocale();
+  const quickHighlightColors = getQuickHighlightColors();
   const panel = useRef<HTMLDivElement>(null);
   const [defaultColor, setDefaultColor] = useState<MarkColor>(() => {
     const saved = scopedStorage().readLocal<string>(
@@ -182,45 +187,45 @@ export function SelectionActions({
         ref={panel}
         className="selection-actions"
         role="toolbar"
-        aria-label="选中文本操作"
+        aria-label={t("common_a.selection.toolbarLabel")}
         onPointerDown={(e) => e.preventDefault()}
       >
         {onRewrite && (
           <Button
             unstyled
             type="button"
-            aria-label="局部改写"
-            title="局部改写"
+            aria-label={t("common_a.selection.rewrite")}
+            title={t("common_a.selection.rewrite")}
             onClick={() => {
               onRewrite(selection.text);
               setSelection(null);
             }}
           >
             <Sparkles size={13} aria-hidden="true" />
-            局部改写
+            {t("common_a.selection.rewrite")}
           </Button>
         )}
         {onQuickHighlight ? (
           <div
             className="selection-highlight-group"
             role="group"
-            aria-label="快捷高亮"
+            aria-label={t("common_a.selection.quickHighlightGroup")}
           >
             <Button
               unstyled
               type="button"
               className="selection-highlight-trigger"
-              aria-label="高亮选文"
-              title="高亮"
+              aria-label={t("common_a.selection.highlightAria")}
+              title={t("common_a.selection.highlight")}
               onClick={() => {
                 onQuickHighlight(selection.text, defaultColor, selection.quote);
                 setSelection(null);
               }}
             >
               <Highlighter size={13} aria-hidden="true" />
-              高亮
+              {t("common_a.selection.highlight")}
             </Button>
-            {QUICK_HIGHLIGHT_COLORS.map((c) => (
+            {quickHighlightColors.map((c) => (
               <Button
                 unstyled
                 key={c.value}
@@ -228,8 +233,8 @@ export function SelectionActions({
                 className="selection-color-dot-btn"
                 aria-pressed={defaultColor === c.value}
                 data-color={c.value}
-                aria-label={`${c.label}高亮`}
-                title={`${c.label}高亮`}
+                aria-label={t("common_a.selection.colorHighlight", { color: c.label })}
+                title={t("common_a.selection.colorHighlight", { color: c.label })}
                 onClick={() => {
                   setHighlightColor(c.value);
                   onQuickHighlight(selection.text, c.value, selection.quote);
@@ -245,15 +250,15 @@ export function SelectionActions({
             <Button
               unstyled
               type="button"
-              aria-label="高亮笔记"
-              title="高亮笔记"
+              aria-label={t("common_a.selection.highlightNote")}
+              title={t("common_a.selection.highlightNote")}
               onClick={() => {
                 onHighlight(selection.text);
                 setSelection(null);
               }}
             >
               <Highlighter size={13} aria-hidden="true" />
-              高亮笔记
+              {t("common_a.selection.highlightNote")}
             </Button>
           )
         )}
@@ -261,8 +266,8 @@ export function SelectionActions({
           <Button
             unstyled
             type="button"
-            aria-label="添加笔记"
-            title="添加批注"
+            aria-label={t("common_a.selection.addNoteAria")}
+            title={t("common_a.selection.addAnnotationTitle")}
             onClick={() => {
               const rect = selection.quote?.range?.getBoundingClientRect();
               onAddNote(
@@ -278,29 +283,46 @@ export function SelectionActions({
             }}
           >
             <StickyNote size={13} aria-hidden="true" />
-            批注
+            {t("common_a.selection.annotate")}
           </Button>
         )}
         {quotes?.discuss && (
           <Button
             unstyled
-            aria-label="讨论选中文字"
+            aria-label={t("common_a.selection.discussAria")}
             onClick={() => {
               quotes.discuss?.(selection.quote);
               setSelection(null);
             }}
           >
             <MessageCircle size={13} aria-hidden="true" />
-            讨论
+            {t("common_a.selection.discuss")}
           </Button>
         )}
         {(
           [
-            ["ask", "加入对话", "将选文加入对话", MessageSquarePlus],
+            [
+              "ask",
+              t("common_a.selection.ask"),
+              t("common_a.selection.askAria"),
+              MessageSquarePlus,
+            ],
             ...(!onQuickHighlight && !onAddNote
-              ? ([["annotate", "批注", "批注", Highlighter]] as const)
+              ? ([
+                  [
+                    "annotate",
+                    t("common_a.selection.annotate"),
+                    t("common_a.selection.annotate"),
+                    Highlighter,
+                  ],
+                ] as const)
               : []),
-            ["read", "朗读", "朗读", Volume2],
+            [
+              "read",
+              t("common_a.selection.read"),
+              t("common_a.selection.read"),
+              Volume2,
+            ],
           ] as const
         ).map(([action, label, name, Icon]) => (
           <Button

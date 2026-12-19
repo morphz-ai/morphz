@@ -1,4 +1,5 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { t } from "../i18n/index.js";
 import type { Workspace } from "../../../../packages/core/src/model.js";
 import type { InputIntent } from "../../../../packages/core/src/input-intent.js";
 import type { ReadingReference } from "../../../../packages/core/src/reader.js";
@@ -189,7 +190,7 @@ export function createExchangeReferenceCommands({
       setQuoteReveal({ quote, token: crypto.randomUUID() });
     } else if (source.applicationInstanceId) {
       activateApplication(source.applicationInstanceId);
-    } else setNotice("已保留所选原文；这个界面没有固定的内容位置。");
+    } else setNotice(t("conversation.reference.keptWithoutPosition"));
   }
   async function composeContent(id: string) {
     if (!origin.isActive()) return;
@@ -241,7 +242,7 @@ export function createExchangeReferenceCommands({
     )
       return {
         ok: false,
-        error: "输入框中有未发送内容，请先处理原草稿；这次选文仍保留。",
+        error: t("conversation.reference.existingDraft"),
       };
     setDraft(key, {
       ...old,
@@ -266,9 +267,7 @@ export function createExchangeReferenceCommands({
         draft.taskResult ||
         draft.scriptGeneration)
     ) {
-      setNotice(
-        "输入中已有另一份请求，请先完成或明确移除原请求，再构思新剧。原草稿保留。",
-      );
+      setNotice(t("conversation.reference.scriptConflict"));
       showInput();
       return;
     }

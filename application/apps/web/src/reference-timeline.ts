@@ -5,6 +5,7 @@ import {
   type ReferencePage,
 } from "../../../packages/core/src/object-reference.js";
 import type { ArtifactOutput } from "../../../packages/core/src/conversation.js";
+import { t } from "./i18n/index.js";
 
 export type ResultGroup = ReferencePage & {
   inputId: string;
@@ -72,7 +73,9 @@ export function groupReferences(
       id: item.artifactId,
       revision: item.revision,
       latestRevision: latest(item.artifactId),
-      title: titleFor(item.artifactId, item.revision) ?? "交付内容",
+      title:
+        titleFor(item.artifactId, item.revision) ??
+        t("conversation.timeline.deliveredContentFallback"),
     });
   }
   for (const row of schedules) {

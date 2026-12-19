@@ -10,6 +10,7 @@ import {
   DialogTitle,
   Input,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function ExecutionNodeRenameDialog({
   defaultName,
@@ -22,6 +23,7 @@ export function ExecutionNodeRenameDialog({
   save(value: string): Promise<void>;
   close(): void;
 }) {
+  useLocale();
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const [value, setValue] = useState(initialName);
@@ -50,7 +52,7 @@ export function ExecutionNodeRenameDialog({
             setError(
               error instanceof Error
                 ? error.message
-                : "未能保存浏览器名称，请重试。",
+                : t("execution.nodeRename.saveError"),
             );
           } finally {
             setSaving(false);
@@ -58,15 +60,17 @@ export function ExecutionNodeRenameDialog({
         }}
       >
         <DialogHeader>
-          <DialogTitle id={`${id}-title`}>重命名执行节点</DialogTitle>
+          <DialogTitle id={`${id}-title`}>
+            {t("execution.nodeRename.title")}
+          </DialogTitle>
         </DialogHeader>
         <DialogBody>
           <DialogDescription id={`${id}-help`}>
-            清空可恢复默认名称。
+            {t("execution.nodeRename.help")}
           </DialogDescription>
           <Input
             ref={input}
-            aria-label="节点名称"
+            aria-label={t("execution.nodeRename.inputLabel")}
             aria-describedby={`${id}-help`}
             maxLength={browserNicknameLimit}
             placeholder={defaultName}
@@ -88,7 +92,7 @@ export function ExecutionNodeRenameDialog({
             disabled={saving}
             onClick={close}
           >
-            取消
+            {t("execution.nodeRename.cancel")}
           </Button>
           <Button
             type="submit"
@@ -96,7 +100,9 @@ export function ExecutionNodeRenameDialog({
             className="primary"
             disabled={saving}
           >
-            {saving ? "保存中…" : "保存"}
+            {saving
+              ? t("execution.nodeRename.saving")
+              : t("execution.nodeRename.save")}
           </Button>
         </DialogFooter>
       </form>

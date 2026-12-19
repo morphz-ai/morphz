@@ -17,6 +17,7 @@ import {
   createCognitiveViewInvalidation,
   type CognitiveViewInvalidation,
 } from "./cognitive-view-invalidation.js";
+import { t, useLocale, type MessageKey } from "../i18n/index.js";
 
 const READ_DEADLINE_MS = 30_000;
 type Status = "idle" | "loading" | "error" | CognitiveViewRead["status"];
@@ -27,7 +28,7 @@ type Result = {
   generation: number;
   isCurrent(): boolean;
   retire?(value: CognitiveViewInvalidation): void;
-} & ({ read: CognitiveViewRead } | { error: string });
+} & ({ read: CognitiveViewRead } | { error: string; errorKey?: MessageKey });
 export type CognitiveViewLease = Readonly<{
   source: CognitiveAppViewUi;
   surface: Extract<CognitiveWorkSurface, { kind: "view" }>;
@@ -55,6 +56,7 @@ export function useCognitiveView({
   /** Controlled acceptance seam or the actual current-Human transport. */
   call?: CognitiveViewOwnerPorts["call"];
 }) {
+  useLocale();
   const request = useMemo(() => {
     try {
       const parsed = cognitiveNavigationLocation(location);
@@ -173,14 +175,16 @@ export function useCognitiveView({
         setResult({
           ...premise,
           isCurrent: ownerCurrent,
-          error: "应用界面读取超时，请重试。",
+          error: t("common_host.cognitive.viewReadTimeout"),
+          errorKey: "common_host.cognitive.viewReadTimeout",
         });
       abort.abort();
     };
     const timer = setTimeout(timeout, READ_DEADLINE_MS);
     let cancelled!: () => void;
     const cancellation = new Promise<never>((_, reject) => {
-      cancelled = () => reject(new Error("应用界面读取已取消。"));
+      cancelled = () =>
+        reject(new Error(t("common_host.cognitive.viewReadCancelled")));
       abort.signal.addEventListener("abort", cancelled, { once: true });
     });
     if (readCurrent()) {
@@ -223,7 +227,13 @@ export function useCognitiveView({
                 error:
                   error instanceof Error
                     ? error.message
-                    : "应用界面暂时无法读取。",
+                    : t("common_host.cognitive.viewReadUnavailable"),
+                ...(error instanceof Error
+                  ? {}
+                  : {
+                      errorKey:
+                        "common_host.cognitive.viewReadUnavailable" as const,
+                    }),
               });
           },
         )
@@ -280,7 +290,7 @@ export function useCognitiveView({
     } catch {
       retire({
         status: "error",
-        message: "应用窗口状态无法核验，请重新打开。",
+        message: t("common_host.cognitive.viewVerificationFailed"),
       });
       return;
     }
@@ -304,15 +314,17 @@ export function useCognitiveView({
       ? "error"
       : (read?.status ?? "loading");
   const message = request.invalid
-    ? "应用窗口位置无效，请重新打开。"
+    ? t("common_host.cognitive.invalidViewLocation")
     : selected && "error" in selected
-      ? selected.error
+      ? selected.errorKey
+        ? t(selected.errorKey)
+        : selected.error
       : read?.status === "absent"
-        ? "此应用尚未打开界面。"
+        ? t("common_host.cognitive.viewNotOpen")
         : read?.status === "closed"
-          ? "此应用窗口已关闭。"
+          ? t("common_host.cognitive.viewClosed")
           : read?.status === "unbound"
-            ? "此应用窗口尚未绑定数据连接。"
+            ? t("common_host.cognitive.viewUnbound")
             : "";
   return {
     requested,

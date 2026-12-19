@@ -90,6 +90,16 @@ import {
   syncWorkspaceCacheScope,
   workspaceCacheScope,
 } from "./cache/workspace-caches.js";
+import { t, useLocale } from "./i18n/index.js";
+
+function getHighlightColors() {
+  return [
+    ["yellow", t("reader.color.yellow")],
+    ["green", t("reader.color.green")],
+    ["blue", t("reader.color.blue")],
+    ["pink", t("reader.color.pink")],
+  ] as const;
+}
 const ReaderPdf = lazy(() => import("./ReaderPdf.js"));
 
 // Workspace updates must not replace the book's DOM and destroy a live
@@ -126,6 +136,7 @@ type ReaderProps = {
 };
 
 export function Reader(props: ReaderProps) {
+  useLocale();
   const {
     client,
     projectId,
@@ -172,7 +183,7 @@ export function Reader(props: ReaderProps) {
               version.revision === (props.revision ?? opened.revision),
           )
         )
-          throw new Error("这份读物的指定版本暂时无法读取，请重新打开。");
+          throw new Error(t("reader.error.versionUnavailable"));
       })
       .catch((error) => {
         if (current) setOpenError(error.message);
@@ -216,18 +227,18 @@ export function Reader(props: ReaderProps) {
             size="sm"
             onClick={() => setOpenRetry((n) => n + 1)}
           >
-            重试
+            {t("reader.library.retry")}
           </Button>
           {props.onLibrary && (
             <Button variant="ghost" size="sm" onClick={props.onLibrary}>
-              返回资料
+              {t("reader.library.backToLibrary")}
             </Button>
           )}
         </div>
       </div>
     ) : (
       <p className="reader-loading" role="status">
-        正在打开读物…
+        {t("reader.library.opening")}
       </p>
     );
   if (artifact && readable(artifact.content))
@@ -250,28 +261,28 @@ export function Reader(props: ReaderProps) {
       {!mergedTarget && (
         <h2>
           <BookOpen />
-          阅读
+          {t("reader.library.heading")}
         </h2>
       )}
       <CollectionSearch
         type="search"
         size="compact"
         className="reader-library-search"
-        label="查找读物"
-        placeholder="按书名查找"
+        label={t("reader.library.searchLabel")}
+        placeholder={t("reader.library.searchPlaceholder")}
         value={query}
-        clearLabel="清除搜索"
+        clearLabel={t("reader.library.clearSearch")}
         onChange={setQuery}
         maxLength={200}
       />
       {globalLibrary && filterProjects.length > 0 && (
         <Select
           className="reader-project-select"
-          aria-label="按项目筛选读物"
+          aria-label={t("reader.library.filterByProjectAria")}
           value={activeProjectFilter}
           onChange={(event) => setProjectFilter(event.target.value)}
         >
-          <option value="all">全部项目</option>
+          <option value="all">{t("reader.library.allProjects")}</option>
           {filterProjects.map((p) => (
             <option key={p.id} value={p.id}>
               {projectDisplayLabel(p) ?? p.title}
@@ -280,14 +291,26 @@ export function Reader(props: ReaderProps) {
         </Select>
       )}
       <span className="reader-library-count" role="status">
-        {directory.busy && !books.length ? "正在读取…" : `${directory.count ?? books.length} 份读物`}
+        {directory.busy && !books.length
+          ? t("reader.library.loading")
+          : t("reader.library.count", {
+              count: directory.count ?? books.length,
+            })}
       </span>
       <Button
         variant="ghost"
         size="icon-sm"
         className="library-header-icon-btn reader-import-btn hover:bg-hover hover:text-ink"
-        aria-label={importing ? "正在导入读物" : "导入读物"}
-        title={importing ? "正在导入读物…" : "导入读物"}
+        aria-label={
+          importing
+            ? t("reader.library.importingAria")
+            : t("reader.library.importAria")
+        }
+        title={
+          importing
+            ? t("reader.library.importingTitle")
+            : t("reader.library.importAria")
+        }
         disabled={importing}
         onClick={() => {
           onNativeDialog?.(true);
@@ -299,13 +322,13 @@ export function Reader(props: ReaderProps) {
     </header>
   );
   return (
-    <section className="reader-library" aria-label="阅读书库">
+    <section className="reader-library" aria-label={t("reader.library.sectionAria")}>
       {mergedTarget ? createPortal(libraryHeader, mergedTarget) : libraryHeader}
       {directory.error && (
         <p className="reader-empty" role="alert">
           {directory.error}{" "}
           <Button variant="secondary" size="sm" onClick={directory.retry}>
-            重试
+            {t("reader.library.retry")}
           </Button>
         </p>
       )}
@@ -316,7 +339,7 @@ export function Reader(props: ReaderProps) {
         activeProjectFilter === "all" && (
           <div className="reader-empty">
             <BookOpen />
-            <h3>暂无读物</h3>
+            <h3>{t("reader.library.emptyTitle")}</h3>
             <p>EPUB · PDF · Markdown · Word · TXT · HTML · RTF</p>
             <Button
               variant="primary"
@@ -328,7 +351,9 @@ export function Reader(props: ReaderProps) {
               }}
             >
               <Upload size={14} aria-hidden="true" />
-              {importing ? "正在导入…" : "导入第一份读物"}
+              {importing
+                ? t("reader.library.importing")
+                : t("reader.library.importFirst")}
             </Button>
           </div>
         )}
@@ -337,7 +362,11 @@ export function Reader(props: ReaderProps) {
         !directory.error &&
         (Boolean(query.trim()) || activeProjectFilter !== "all") && (
           <div className="reader-empty">
-            <p>{activeProjectFilter !== "all" && !query.trim() ? "该项目下暂无读物。" : "没有找到相关读物。"}</p>
+            <p>
+              {activeProjectFilter !== "all" && !query.trim()
+                ? t("reader.library.emptyInProject")
+                : t("reader.library.noMatches")}
+            </p>
             <Button
               variant="outline"
               size="sm"
@@ -346,7 +375,9 @@ export function Reader(props: ReaderProps) {
                 setProjectFilter("all");
               }}
             >
-              {activeProjectFilter !== "all" && !query.trim() ? "显示全部项目" : "清空搜索"}
+              {activeProjectFilter !== "all" && !query.trim()
+                ? t("reader.library.showAllProjects")
+                : t("reader.library.resetSearch")}
             </Button>
           </div>
         )}
@@ -360,14 +391,14 @@ export function Reader(props: ReaderProps) {
                 : "content" in a
                   ? "Markdown"
                   : a.kind === "publication"
-                    ? "读物"
+                    ? t("reader.library.kindPublication")
                     : "Markdown";
           return (
             <li key={a.id}>
               <Button
                 unstyled
                 onClick={() => onOpen(a.id)}
-                aria-label={`阅读：${a.title}`}
+                aria-label={t("reader.library.openBookAria", { title: a.title })}
                 title={a.title}
                 data-format={label}
               >
@@ -388,7 +419,7 @@ export function Reader(props: ReaderProps) {
                     <small>
                       {projectDisplayLabel(
                         state.projects.find((p) => p.id === a.projectId),
-                      ) ?? "无项目"}
+                      ) ?? t("reader.library.noProject")}
                     </small>
                   )}
                 </span>
@@ -406,13 +437,13 @@ export function Reader(props: ReaderProps) {
           disabled={directory.busy}
           onClick={() => void directory.loadMore()}
         >
-          继续加载
+          {t("reader.library.loadMore")}
         </Button>
       )}
       <details className="reader-privacy">
-        <summary>文件与阅读数据</summary>
-        <p>文件保存到当前工作中心；连接远程中心时，文件会上传至该中心。</p>
-        <p>选文会随提问提供给模型，其余原文由 Morphz 按需读取。</p>
+        <summary>{t("reader.library.privacySummary")}</summary>
+        <p>{t("reader.library.privacyStorage")}</p>
+        <p>{t("reader.library.privacyModel")}</p>
       </details>
       <input
         ref={file}
@@ -468,6 +499,7 @@ function ReadingBook({
   toolbarTarget = null,
   hideTitleInToolbar = false,
 }: ReaderProps & { artifact: Artifact }) {
+  useLocale();
   const textQuotes = useTextQuotes();
   const version = artifact.versions.find(
     (v) => v.revision === (revision ?? artifact.revision),
@@ -1282,7 +1314,11 @@ function ReadingBook({
             // Preserve the original write error if verification is unavailable.
           }
         }
-        onNotice(`阅读进度未保存：${(error as Error).message}`);
+        onNotice(
+          t("reader.error.progressSaveFailed", {
+            message: (error as Error).message,
+          }),
+        );
       });
   }
   function flushPosition() {
@@ -1861,10 +1897,10 @@ function ReadingBook({
     setRemoved(null);
     setFeedback(
       kind === "bookmark"
-        ? "书签已保存"
+        ? t("reader.feedback.bookmarkSaved")
         : kind === "note"
-          ? "批注已保存"
-          : "已高亮",
+          ? t("reader.feedback.noteSaved")
+          : t("reader.feedback.highlighted"),
     );
     markQueue.current = markQueue.current
       .catch(() => {})
@@ -2023,10 +2059,10 @@ function ReadingBook({
       action === "mark-remove"
         ? ""
         : action === "mark-restore"
-          ? "标注已恢复"
+          ? t("reader.feedback.markRestored")
           : color !== mark.color
-            ? "颜色已更新"
-            : "批注已更新",
+            ? t("reader.feedback.colorUpdated")
+            : t("reader.feedback.noteUpdated"),
     );
     markQueue.current = markQueue.current
       .catch(() => {})
@@ -2100,10 +2136,10 @@ function ReadingBook({
             setRemoved(confirmed ?? { ...previousMark, id: targetId, revision: receipt.revision });
             setFeedback(
               mark.kind === "bookmark"
-                ? "书签已删除"
+                ? t("reader.feedback.bookmarkDeleted")
                 : mark.kind === "note"
-                  ? "批注已删除"
-                  : "高亮已取消",
+                  ? t("reader.feedback.noteDeleted")
+                  : t("reader.feedback.highlightRemoved"),
             );
           }
         } catch (e) {
@@ -2168,8 +2204,8 @@ function ReadingBook({
           variant="ghost"
           size="icon-sm"
           className="icon-button"
-          title="全部读物"
-          aria-label="全部读物"
+          title={t("reader.book.allPublications")}
+          aria-label={t("reader.book.allPublications")}
           onClick={onLibrary}
         >
           <BookOpen size={15} />
@@ -2180,8 +2216,8 @@ function ReadingBook({
           variant="ghost"
           size="icon-sm"
           className="icon-button"
-          title="目录"
-          aria-label="目录"
+          title={t("reader.book.contents")}
+          aria-label={t("reader.book.contents")}
           aria-expanded={panel === "contents"}
           onClick={() => setPanel(panel === "contents" ? null : "contents")}
         >
@@ -2203,7 +2239,12 @@ function ReadingBook({
       <div className="reader-toolbar-actions">
         <span className="reader-page-count">
           {index >= 0
-            ? `${paginated ? "章节 " : ""}${index + 1} / ${sections.length}`
+            ? paginated
+              ? t("reader.book.chapterProgress", {
+                  current: index + 1,
+                  total: sections.length,
+                })
+              : `${index + 1} / ${sections.length}`
             : ""}
         </span>
         {mergedBookTarget && (
@@ -2214,8 +2255,8 @@ function ReadingBook({
             variant="ghost"
             size="icon-sm"
             className="icon-button"
-            title="全部读物"
-            aria-label="全部读物"
+            title={t("reader.book.allPublications")}
+            aria-label={t("reader.book.allPublications")}
             onClick={onLibrary}
           >
             <BookOpen size={15} />
@@ -2226,8 +2267,8 @@ function ReadingBook({
             variant="ghost"
             size="icon-sm"
             className="icon-button"
-            title="目录"
-            aria-label="目录"
+            title={t("reader.book.contents")}
+            aria-label={t("reader.book.contents")}
             aria-expanded={panel === "contents"}
             onClick={() => setPanel(panel === "contents" ? null : "contents")}
           >
@@ -2238,8 +2279,8 @@ function ReadingBook({
           variant="ghost"
           size="icon-sm"
           className="icon-button"
-          title="章内查找 · ⌘F / Ctrl+F"
-          aria-label="章内查找"
+          title={t("reader.book.findInChapterTitle")}
+          aria-label={t("reader.book.findInChapterAria")}
           aria-pressed={findOpen}
           onClick={() => {
             const next = !findOpen;
@@ -2254,8 +2295,8 @@ function ReadingBook({
           variant="ghost"
           size="icon-sm"
           className="icon-button"
-          title="书签与批注"
-          aria-label="书签与批注"
+          title={t("reader.book.marksPanel")}
+          aria-label={t("reader.book.marksPanel")}
           aria-expanded={panel === "marks"}
           onClick={() => setPanel(panel === "marks" ? null : "marks")}
         >
@@ -2265,8 +2306,8 @@ function ReadingBook({
           variant="ghost"
           size="icon-sm"
           className="icon-button"
-          title="阅读设置"
-          aria-label="阅读设置"
+          title={t("reader.book.settingsPanel")}
+          aria-label={t("reader.book.settingsPanel")}
           aria-expanded={panel === "settings"}
           onClick={() => setPanel(panel === "settings" ? null : "settings")}
         >
@@ -2280,7 +2321,7 @@ function ReadingBook({
       className="reading-app"
       data-paginated={paginated || undefined}
       data-theme={preferences.theme}
-      aria-label={`阅读 ${version.title}`}
+      aria-label={t("reader.book.ariaLabel", { title: version.title })}
     >
       {feedback && (
         <div className="reader-status" role="status">
@@ -2292,12 +2333,12 @@ function ReadingBook({
                 disabled={busy}
                 onClick={() => void changeMark(removed, "mark-restore")}
               >
-                撤销
+                {t("reader.book.undo")}
               </Button>
               <Button
                 unstyled
                 className="icon-button"
-                aria-label="关闭标注提示"
+                aria-label={t("reader.book.dismissNotice")}
                 onClick={() => {
                   setRemoved(null);
                   setFeedback("");
@@ -2329,7 +2370,7 @@ function ReadingBook({
         <div
           className="reader-find-bar"
           role="search"
-          aria-label="章内查找"
+          aria-label={t("reader.book.findInChapterAria")}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               e.preventDefault();
@@ -2341,8 +2382,8 @@ function ReadingBook({
           <Input
             unstyled
             ref={findInputRef}
-            aria-label="章内查找输入框"
-            placeholder="查找本章内容…"
+            aria-label={t("reader.book.findInputAria")}
+            placeholder={t("reader.book.findPlaceholder")}
             value={findQuery}
             onChange={(e) => setFindQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -2365,7 +2406,7 @@ function ReadingBook({
           <Button
             unstyled
             className="icon-button"
-            aria-label="上一处匹配"
+            aria-label={t("reader.book.findPrev")}
             disabled={!findMatches.length}
             onClick={() => stepFindMatch(-1)}
           >
@@ -2374,7 +2415,7 @@ function ReadingBook({
           <Button
             unstyled
             className="icon-button"
-            aria-label="下一处匹配"
+            aria-label={t("reader.book.findNext")}
             disabled={!findMatches.length}
             onClick={() => stepFindMatch(1)}
           >
@@ -2383,7 +2424,7 @@ function ReadingBook({
           <Button
             unstyled
             className="icon-button"
-            aria-label="关闭查找"
+            aria-label={t("reader.book.findClose")}
             onClick={() => setFindOpen(false)}
           >
             <X />
@@ -2393,7 +2434,7 @@ function ReadingBook({
       {version.content.kind === "publication" &&
         ["doc", "rtf"].includes(version.content.format) && (
           <p className="reader-format-note">
-            此文件以文字形式阅读，不保留原排版与图片；原文件仍保留。
+            {t("reader.book.plainTextFormatNote")}
           </p>
         )}
       <div className="reader-layout">
@@ -2411,24 +2452,24 @@ function ReadingBook({
             }}
             aria-label={
               panel === "contents"
-                ? "阅读目录"
+                ? t("reader.book.panelContentsAria")
                 : panel === "marks"
-                  ? "阅读标注"
-                  : "阅读设置"
+                  ? t("reader.book.panelMarksAria")
+                  : t("reader.book.settingsPanel")
             }
           >
             <div className="reader-panel-heading">
               <strong>
                 {panel === "contents"
-                  ? "目录"
+                  ? t("reader.book.contents")
                   : panel === "marks"
-                    ? "书签与批注"
-                    : "阅读设置"}
+                    ? t("reader.book.marksPanel")
+                    : t("reader.book.settingsPanel")}
               </strong>
               <Button
                 unstyled
                 className="icon-button"
-                aria-label="关闭阅读侧栏"
+                aria-label={t("reader.book.closePanel")}
                 onClick={() => setPanel(null)}
               >
                 <X />
@@ -2438,10 +2479,10 @@ function ReadingBook({
               <>
                 {sections.length > 1 && (
                   <CollectionSearch
-                    label="查找章节"
+                    label={t("reader.book.searchChapters")}
                     value={contentsQuery}
                     onChange={setContentsQuery}
-                    clearLabel="清除章节搜索"
+                    clearLabel={t("reader.book.clearChapterSearch")}
                   />
                 )}
                 <nav>
@@ -2461,7 +2502,7 @@ function ReadingBook({
                   ))}
                   {chapterTerm && !chapters.length && (
                     <p className="reader-no-section" role="status">
-                      没有匹配的章节
+                      {t("reader.book.noMatchingChapters")}
                     </p>
                   )}
                 </nav>
@@ -2482,7 +2523,7 @@ function ReadingBook({
                         viewport.current,
                       );
                       if (!p) {
-                        onNotice("暂时无法定位，请稍后重试。");
+                        onNotice(t("reader.feedback.locateFailed"));
                         return;
                       }
                       void addMark(
@@ -2501,10 +2542,10 @@ function ReadingBook({
                   }}
                 >
                   <Bookmark />
-                  保存当前位置
+                  {t("reader.book.saveCurrentPosition")}
                 </Button>
                 {!marks.length && !marksLoading && !marksError && (
-                  <p>暂无书签或标注</p>
+                  <p>{t("reader.book.noMarks")}</p>
                 )}
                 {marksError && (
                   <p role="alert">
@@ -2514,7 +2555,7 @@ function ReadingBook({
                       size="xs"
                       onClick={refreshMarks}
                     >
-                      重试读取
+                      {t("reader.book.retryRead")}
                     </Button>
                   </p>
                 )}
@@ -2535,15 +2576,15 @@ function ReadingBook({
                     >
                       <small>
                         {m.kind === "bookmark"
-                          ? "书签"
+                          ? t("reader.book.markBookmark")
                           : m.kind === "highlight"
-                            ? "高亮"
-                            : "批注"}{" "}
+                            ? t("reader.book.markHighlight")
+                            : t("reader.book.markNote")}{" "}
                         ·{" "}
                         {sections.find(
                           (s) =>
                             s.id === readingBaseSection(m.location.sectionId),
-                        )?.title ?? "原文位置"}
+                        )?.title ?? t("reader.book.sourcePositionFallback")}
                         {m.location.sectionId !==
                         readingBaseSection(m.location.sectionId)
                           ? " · OCR"
@@ -2552,7 +2593,9 @@ function ReadingBook({
                           ? ` · v${m.artifactRevision}`
                           : ""}
                       </small>
-                      <blockquote>{m.quote || "从这里继续"}</blockquote>
+                      <blockquote>
+                        {m.quote || t("reader.book.continueHere")}
+                      </blockquote>
                       {m.note && <p>{m.note}</p>}
                     </Button>
                     <div className="reader-mark-tools">
@@ -2561,8 +2604,10 @@ function ReadingBook({
                           unstyled
                           className="icon-button"
                           disabled={busy}
-                          title="编辑批注"
-                          aria-label={`编辑批注：${m.quote.slice(0, 20)}`}
+                          title={t("reader.book.editNote")}
+                          aria-label={t("reader.book.editNoteAria", {
+                            quote: m.quote.slice(0, 20),
+                          })}
                           onClick={() => setEditing(m)}
                         >
                           <Pencil />
@@ -2572,8 +2617,8 @@ function ReadingBook({
                         unstyled
                         className="icon-button"
                         disabled={busy}
-                        title="移除标注"
-                        aria-label="移除此标注"
+                        title={t("reader.book.removeMarkTitle")}
+                        aria-label={t("reader.book.removeMarkAria")}
                         onClick={() => void changeMark(m, "mark-remove")}
                       >
                         <Trash2 />
@@ -2581,7 +2626,9 @@ function ReadingBook({
                     </div>
                   </div>
                 ))}
-                {marksLoading && <p role="status">正在读取标注…</p>}
+                {marksLoading && (
+                  <p role="status">{t("reader.book.loadingMarks")}</p>
+                )}
               </div>
             )}
             {panel === "settings" && (
@@ -2589,10 +2636,11 @@ function ReadingBook({
                 {(!isPdf || section?.ocr) && (
                   <>
                     <label>
-                      字号 <span>{preferences.fontSize}</span>
+                      {t("reader.book.fontSize")}{" "}
+                      <span>{preferences.fontSize}</span>
                       <Slider
                         unstyled
-                        aria-label="阅读字号"
+                        aria-label={t("reader.book.fontSizeAria")}
                         min="14"
                         max="32"
                         value={preferences.fontSize}
@@ -2605,9 +2653,9 @@ function ReadingBook({
                       />
                     </label>
                     <label>
-                      字体
+                      {t("reader.book.font")}
                       <Select
-                        aria-label="阅读字体"
+                        aria-label={t("reader.book.fontAria")}
                         value={preferences.font}
                         onChange={(e) =>
                           setPrefs({
@@ -2616,16 +2664,18 @@ function ReadingBook({
                           })
                         }
                       >
-                        <option value="serif">书刊衬线</option>
-                        <option value="sans">简洁无衬线</option>
+                        <option value="serif">{t("reader.book.fontSerif")}</option>
+                        <option value="sans">{t("reader.book.fontSans")}</option>
                       </Select>
                     </label>
                   </>
                 )}
                 <label>
-                  {isPdf && !section?.ocr ? "背景" : "主题"}
+                  {isPdf && !section?.ocr
+                    ? t("reader.book.background")
+                    : t("reader.book.theme")}
                   <Select
-                    aria-label="阅读主题"
+                    aria-label={t("reader.book.themeAria")}
                     value={preferences.theme}
                     onChange={(e) =>
                       setPrefs({
@@ -2634,23 +2684,23 @@ function ReadingBook({
                       })
                     }
                   >
-                    <option value="system">跟随应用</option>
-                    <option value="paper">暖纸</option>
-                    <option value="night">夜读</option>
+                    <option value="system">{t("reader.book.themeSystem")}</option>
+                    <option value="paper">{t("reader.book.themePaper")}</option>
+                    <option value="night">{t("reader.book.themeNight")}</option>
                   </Select>
                 </label>
                 {isPdf && (
                   <div
                     className="reader-pdf-zoom"
                     role="group"
-                    aria-label="页面缩放"
+                    aria-label={t("reader.book.pageZoom")}
                   >
-                    <span>页面缩放</span>
+                    <span>{t("reader.book.pageZoom")}</span>
                     <div className="reader-pdf-zoom-actions">
                       <Button
                         variant="secondary"
                         size="icon-sm"
-                        aria-label="缩小页面"
+                        aria-label={t("reader.book.zoomOutPage")}
                         disabled={
                           READER_PDF_ZOOM_LEVELS.indexOf(
                             pdfZoom as (typeof READER_PDF_ZOOM_LEVELS)[number],
@@ -2669,7 +2719,7 @@ function ReadingBook({
                       <Button
                         variant="secondary"
                         size="xs"
-                        aria-label="重置页面缩放"
+                        aria-label={t("reader.book.resetPageZoom")}
                         onClick={() => updatePdfZoom(1)}
                       >
                         {Math.round(pdfZoom * 100)}%
@@ -2677,7 +2727,7 @@ function ReadingBook({
                       <Button
                         variant="secondary"
                         size="icon-sm"
-                        aria-label="放大页面"
+                        aria-label={t("reader.book.zoomInPage")}
                         disabled={
                           READER_PDF_ZOOM_LEVELS.indexOf(
                             pdfZoom as (typeof READER_PDF_ZOOM_LEVELS)[number],
@@ -2707,7 +2757,7 @@ function ReadingBook({
             data-layout={paginated ? "pages" : "scroll"}
             ref={viewport}
             tabIndex={0}
-            aria-label="阅读正文"
+            aria-label={t("reader.book.contentAria")}
             onKeyDown={(e) => {
               if (
                 e.target !== e.currentTarget ||
@@ -2814,12 +2864,12 @@ function ReadingBook({
                   size="sm"
                   onClick={() => setRetry((n) => n + 1)}
                 >
-                  重试读取
+                  {t("reader.book.retryRead")}
                 </Button>
               </div>
             ) : !section ? (
               <div className="reader-loading reader-skeleton" role="status" aria-live="polite">
-                <span className="sr-only">正在读取原文…</span>
+                <span className="sr-only">{t("reader.book.loadingSource")}</span>
                 <div className="skeleton-line reader-skeleton-heading" />
                 <div className="skeleton-line skeleton-line-long" />
                 <div className="skeleton-line skeleton-line-long" />
@@ -2854,9 +2904,9 @@ function ReadingBook({
                   {active && section.ocr && isPdf && (
                     <aside
                       className="reader-ocr-original"
-                      aria-label="OCR 原页对照"
+                      aria-label={t("reader.book.ocrCompareAria")}
                     >
-                      <Suspense fallback={<p>正在打开原页…</p>}>
+                      <Suspense fallback={<p>{t("reader.book.openingOriginalPage")}</p>}>
                         <ReaderPdf
                           bookKey={bookCacheKey}
                           assetId={pdfAssetId}
@@ -2938,7 +2988,11 @@ function ReadingBook({
                   >
                     {isPdf && !section.ocr ? (
                       active && (
-                        <Suspense fallback={<p role="status">正在打开 PDF…</p>}>
+                        <Suspense
+                          fallback={
+                            <p role="status">{t("reader.pdf.opening")}</p>
+                          }
+                        >
                           <ReaderPdf
                             bookKey={bookCacheKey}
                             assetId={pdfAssetId}
@@ -2955,7 +3009,7 @@ function ReadingBook({
                 </div>
                 {isPdf && !section.text.trim() && (
                   <p className="reader-scan-notice">
-                    这一页没有可选文字；可展开“扫描文字识别”，在本机识别后选择文字提问或标注。
+                    {t("reader.book.scanNoTextNotice")}
                   </p>
                 )}
                 {!paginated && (
@@ -2967,7 +3021,9 @@ function ReadingBook({
                       onClick={() => changeSection(sections[index - 1]!.id)}
                     >
                       <ChevronLeft />
-                      上一{isPdf ? "页" : "章"}
+                      {isPdf
+                        ? t("reader.book.prevPage")
+                        : t("reader.book.prevChapter")}
                     </Button>
                     <span>{section.title}</span>
                     <Button
@@ -2976,7 +3032,9 @@ function ReadingBook({
                       disabled={index < 0 || index >= sections.length - 1}
                       onClick={() => changeSection(sections[index + 1]!.id)}
                     >
-                      下一{isPdf ? "页" : "章"}
+                      {isPdf
+                        ? t("reader.book.nextPage")
+                        : t("reader.book.nextChapter")}
                       <ChevronRight />
                     </Button>
                   </footer>
@@ -2989,8 +3047,8 @@ function ReadingBook({
               <Button
                 unstyled
                 className="icon-button reader-page-turn reader-page-previous"
-                aria-label="上一页"
-                title="上一页 · ← / Page Up / Shift+空格"
+                aria-label={t("reader.book.prevPage")}
+                title={t("reader.book.prevPageTitle")}
                 aria-keyshortcuts="ArrowLeft PageUp Shift+Space"
                 disabled={index <= 0 && pages.page === 0}
                 onClick={() => turnPage(-1)}
@@ -3000,8 +3058,8 @@ function ReadingBook({
               <Button
                 unstyled
                 className="icon-button reader-page-turn reader-page-next"
-                aria-label="下一页"
-                title="下一页 · → / Page Down / 空格"
+                aria-label={t("reader.book.nextPage")}
+                title={t("reader.book.nextPageTitle")}
                 aria-keyshortcuts="ArrowRight PageDown Space"
                 disabled={
                   index >= sections.length - 1 && pages.page >= pages.count - 1
@@ -3017,7 +3075,10 @@ function ReadingBook({
               >
                 <span title={section.title}>{section.title}</span>
                 <span>
-                  本章 {pages.page + 1} / {pages.count} 页
+                  {t("reader.book.chapterPagePosition", {
+                    page: pages.page + 1,
+                    total: pages.count,
+                  })}
                 </span>
               </div>
             </>
@@ -3043,16 +3104,9 @@ function ReadingBook({
                   <span
                     className="reader-mark-colors"
                     role="group"
-                    aria-label="标注颜色"
+                    aria-label={t("reader.selection.markColorsAria")}
                   >
-                    {(
-                      [
-                        ["yellow", "黄色"],
-                        ["green", "绿色"],
-                        ["blue", "蓝色"],
-                        ["pink", "粉色"],
-                      ] as const
-                    ).map(([color, label]) => (
+                    {getHighlightColors().map(([color, label]) => (
                       <Button
                         unstyled
                         key={color}
@@ -3089,7 +3143,7 @@ function ReadingBook({
                       }
                     >
                       <Pencil />
-                      编辑批注
+                      {t("reader.book.editNote")}
                     </Button>
                   )}
                   {mark.kind === "highlight" && mark.note && (
@@ -3100,7 +3154,7 @@ function ReadingBook({
                       onClick={() => void changeMark(mark, "mark-update", "")}
                     >
                       <X />
-                      删除批注
+                      {t("reader.selection.deleteNote")}
                     </Button>
                   )}
                   <Button
@@ -3111,10 +3165,10 @@ function ReadingBook({
                   >
                     <Trash2 />
                     {mark.kind === "note"
-                      ? "删除批注"
+                      ? t("reader.selection.deleteNote")
                       : mark.note
-                        ? "删除高亮及批注"
-                        : "取消高亮"}
+                        ? t("reader.selection.deleteHighlightAndNote")
+                        : t("reader.selection.removeHighlight")}
                   </Button>
                 </div>
               </div>
@@ -3124,13 +3178,13 @@ function ReadingBook({
                 <div
                   className="selection-highlight-group"
                   role="group"
-                  aria-label="快捷高亮"
+                  aria-label={t("reader.selection.quickHighlightAria")}
                 >
                   <Button
                     unstyled
                     disabled={busy}
-                    title="高亮"
-                    aria-label="高亮选文"
+                    title={t("reader.selection.highlightTitle")}
+                    aria-label={t("reader.selection.highlightSelectionAria")}
                     onClick={() => {
                       const { sourceId, sectionId, start, end } = selected;
                       void addMark(
@@ -3142,27 +3196,24 @@ function ReadingBook({
                     }}
                   >
                     <Highlighter />
-                    高亮
+                    {t("reader.selection.highlightTitle")}
                   </Button>
                   {selectedMarks.length === 0 && (
                     <span
                       className="reader-mark-colors reader-quick-colors"
                       role="group"
-                      aria-label="快速选色高亮"
+                      aria-label={t("reader.selection.quickColorsAria")}
                     >
-                      {(
-                        [
-                          ["yellow", "黄色"],
-                          ["green", "绿色"],
-                          ["blue", "蓝色"],
-                          ["pink", "粉色"],
-                        ] as const
-                      ).map(([color, label]) => (
+                      {getHighlightColors().map(([color, label]) => (
                         <Button
                           unstyled
                           key={color}
-                          aria-label={`以${label}高亮`}
-                          title={`以${label}高亮`}
+                          aria-label={t("reader.selection.highlightWithColor", {
+                            color: label,
+                          })}
+                          title={t("reader.selection.highlightWithColor", {
+                            color: label,
+                          })}
                           aria-pressed={defaultColor === color}
                           data-color={color}
                           disabled={busy}
@@ -3189,8 +3240,8 @@ function ReadingBook({
                 <Button
                   unstyled
                   disabled={busy}
-                  title="添加批注"
-                  aria-label="批注选文"
+                  title={t("reader.selection.addNoteTitle")}
+                  aria-label={t("reader.selection.annotateSelectionAria")}
                   onClick={() => {
                     const { sourceId, sectionId, start, end } = selected;
                     setNote({
@@ -3207,43 +3258,43 @@ function ReadingBook({
                   }}
                 >
                   <StickyNote />
-                  批注
+                  {t("reader.selection.noteLabel")}
                 </Button>
               )}
               <Button
                 unstyled
-                aria-label="讨论选中文字"
+                aria-label={t("reader.selection.discussAria")}
                 onClick={discussSelection}
               >
                 <MessageCircle />
-                讨论
+                {t("reader.selection.discuss")}
               </Button>
               <Button
                 unstyled
-                aria-label="将选文加入对话"
-                title="将选文加入对话"
+                aria-label={t("reader.selection.addToChatAria")}
+                title={t("reader.selection.addToChatAria")}
                 onClick={() => ask("")}
               >
                 <MessageSquarePlus />
-                加入对话
+                {t("reader.selection.addToChat")}
               </Button>
               {section && (
                 <Button
                   unstyled
-                  title="复制选中原文"
+                  title={t("reader.selection.copyTitle")}
                   onClick={() => {
                     const snippet = section.text.slice(
                       selected.start,
                       selected.end,
                     );
                     void copyText(snippet)
-                      .then(() => onNotice("已复制选中原文"))
-                      .catch(() => onNotice("无法复制到剪贴板"));
+                      .then(() => onNotice(t("reader.feedback.copied")))
+                      .catch(() => onNotice(t("reader.feedback.copyFailed")));
                     setSelectionMenuOpen(false);
                   }}
                 >
                   <Copy />
-                  复制
+                  {t("reader.selection.copy")}
                 </Button>
               )}
             </div>
@@ -3254,24 +3305,22 @@ function ReadingBook({
               />
               <Button
                 unstyled
-                title="解释选文"
-                onClick={() =>
-                  ask("简短解释这段原文，优先解答字词、主语和指代。")
-                }
+                title={t("reader.selection.aiExplainTitle")}
+                onClick={() => ask(t("reader.selection.aiExplainPrompt"))}
               >
-                解释这段
+                {t("reader.selection.aiExplain")}
               </Button>
               <Button
                 unstyled
-                onClick={() => ask("解释选文中的关键字词和句法，简短说明。")}
+                onClick={() => ask(t("reader.selection.aiTermsPrompt"))}
               >
-                字词
+                {t("reader.selection.aiTerms")}
               </Button>
               <Button
                 unstyled
-                onClick={() => ask("这段涉及哪些人物和背景？区分原文与推测。")}
+                onClick={() => ask(t("reader.selection.aiContextPrompt"))}
               >
-                背景
+                {t("reader.selection.aiContext")}
               </Button>
             </div>
           </ReadingSelection>,
@@ -3329,6 +3378,7 @@ function ReadingSelection({
   children: ReactNode;
   onClose: () => void;
 }) {
+  useLocale();
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
@@ -3372,7 +3422,7 @@ function ReadingSelection({
       ref={ref}
       className="reader-selection"
       role="toolbar"
-      aria-label="阅读选文操作"
+      aria-label={t("reader.selection.toolbarAria")}
       onMouseDown={(event) => event.preventDefault()}
     >
       {children}
@@ -3397,6 +3447,7 @@ function NoteDialog({
   onClose: () => void;
   onSave: (body: string, color?: ReadingMark["color"]) => void;
 }) {
+  useLocale();
   const panelRef = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const closeRef = useRef(onClose);
@@ -3459,7 +3510,9 @@ function NoteDialog({
       >
         <div className="doc-mark-popover-header">
           <span id="reader-note-title" className="doc-mark-popover-title">
-            {initial ? "编辑批注" : "添加批注"}
+            {initial
+              ? t("reader.noteDialog.editTitle")
+              : t("reader.noteDialog.addTitle")}
           </span>
           <div className="doc-mark-popover-header-tools">
             {!initial && (
@@ -3467,23 +3520,18 @@ function NoteDialog({
                 <div
                   className="doc-mark-color-row"
                   role="group"
-                  aria-label="批注颜色"
+                  aria-label={t("reader.noteDialog.colorGroupAria")}
                 >
-                  {(
-                    [
-                      ["yellow", "黄色"],
-                      ["green", "绿色"],
-                      ["blue", "蓝色"],
-                      ["pink", "粉色"],
-                    ] as const
-                  ).map(([c, label]) => (
+                  {getHighlightColors().map(([c, label]) => (
                     <Button
                       key={c}
                       type="button"
                       variant="ghost"
                       size="icon-xs"
                       className="doc-mark-color-dot-btn rounded-full p-0"
-                      aria-label={`批注颜色：${label}`}
+                      aria-label={t("reader.noteDialog.colorOptionAria", {
+                        color: label,
+                      })}
                       title={label}
                       aria-pressed={color === c}
                       data-color={c}
@@ -3506,7 +3554,7 @@ function NoteDialog({
               variant="ghost"
               size="icon-xs"
               className="doc-mark-close-btn"
-              aria-label="关闭"
+              aria-label={t("reader.noteDialog.closeAria")}
               disabled={busy}
               onClick={onClose}
             >
@@ -3522,8 +3570,8 @@ function NoteDialog({
             ref={input}
             unstyled
             className="doc-mark-note-input"
-            aria-label="批注内容"
-            placeholder="记下你的理解或疑问（回车保存）…"
+            aria-label={t("reader.noteDialog.inputAria")}
+            placeholder={t("reader.noteDialog.placeholder")}
             maxLength={8000}
             value={body}
             disabled={busy}
@@ -3551,7 +3599,7 @@ function NoteDialog({
               disabled={busy}
               onClick={onClose}
             >
-              取消
+              {t("reader.noteDialog.cancel")}
             </Button>
             <Button
               type="submit"
@@ -3560,7 +3608,9 @@ function NoteDialog({
               className="doc-mark-save-btn"
               disabled={busy || !body.trim()}
             >
-              {busy ? "保存中…" : "保存批注"}
+              {busy
+                ? t("reader.noteDialog.saving")
+                : t("reader.noteDialog.save")}
             </Button>
           </div>
         </div>

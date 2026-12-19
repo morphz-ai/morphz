@@ -10,6 +10,7 @@ import {
   syncWorkspaceCacheScope,
   workspaceCacheScope,
 } from "../../cache/workspace-caches.js";
+import { t } from "../../i18n/index.js";
 
 export type MarkColor = ReadingMark["color"];
 
@@ -407,7 +408,7 @@ export function useDocumentMarks({
       .catch((e) => {
         if (!abort.signal.aborted) {
           if (!cached) setMarks([]);
-          setError(e instanceof Error ? e.message : "读取高亮笔记失败。");
+          setError(e instanceof Error ? e.message : t("library.marks.loadFailed"));
         }
       })
       .finally(() => {
@@ -608,7 +609,7 @@ export function useDocumentMarks({
         }
       }
       if (!matched) {
-        throw new Error("未在当前文档版本中找到对应文本片段，可切换至阅读模式后再标注。");
+        throw new Error(t("library.marks.quoteNotFound"));
       }
       const cleanNote = note.trim();
       const receipt = await client.readerCommand(artifactId, revision, {
@@ -631,7 +632,7 @@ export function useDocumentMarks({
       const created = page.marks.find((m) => m.id === receipt.id) ?? null;
       return created;
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "保存高亮笔记失败。";
+      const msg = e instanceof Error ? e.message : t("library.marks.saveFailed");
       setError(msg);
       throw new Error(msg);
     } finally {
@@ -653,7 +654,7 @@ export function useDocumentMarks({
       await refreshMarks();
       onChanged?.();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "更新高亮笔记失败。");
+      setError(e instanceof Error ? e.message : t("library.marks.updateFailed"));
     } finally {
       setBusy(false);
     }
@@ -676,7 +677,7 @@ export function useDocumentMarks({
       await refreshMarks();
       onChanged?.();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "删除高亮笔记失败。");
+      setError(e instanceof Error ? e.message : t("library.marks.removeFailed"));
     } finally {
       setBusy(false);
     }
@@ -696,7 +697,7 @@ export function useDocumentMarks({
       await refreshMarks();
       onChanged?.();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "撤销删除高亮失败。");
+      setError(e instanceof Error ? e.message : t("library.marks.restoreFailed"));
     } finally {
       setBusy(false);
     }

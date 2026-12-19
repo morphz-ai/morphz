@@ -5,6 +5,7 @@ import type {
   ChannelLiveEvent,
 } from "../../../../packages/core/src/channels.js";
 import { subscribeChannelEvents } from "../application-transport.js";
+import { t } from "../i18n/index.js";
 import { useObservedRead } from "../useObservedRead.js";
 import {
   getChannelAccount,
@@ -149,7 +150,7 @@ export function useChannelAccounts({
     },
     failed: (err) => {
       setLoading(false);
-      setError(messageFromError(err, "加载消息通道列表失败。"));
+      setError(messageFromError(err, t("channels.error.loadList")));
     },
   });
 
@@ -208,7 +209,7 @@ export function useChannelAccounts({
       setAccounts((prev) => mergeAccounts(prev));
     } catch (err) {
       if (!controller.signal.aborted) {
-        setError(messageFromError(err, "加载更多通道失败。"));
+        setError(messageFromError(err, t("channels.error.loadMore")));
       }
     } finally {
       if (loadMoreController.current === controller) {
@@ -310,7 +311,7 @@ export function useActiveChannelAccount({
       });
     },
     failed: (err) => {
-      setError(messageFromError(err, "读取通道状态失败。"));
+      setError(messageFromError(err, t("channels.error.readStatus")));
     },
   });
 

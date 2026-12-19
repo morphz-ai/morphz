@@ -6,6 +6,7 @@ import {
   parseCognitiveAppViewRequest,
   type CognitiveAppViewRequestMap,
 } from "../../../../packages/core/src/cognitive-app-view-api.js";
+import { t } from "../i18n/index.js";
 
 /** A local reading position, not an application grant or a business snapshot.
  * Restore always crosses the appropriate current-Human read owner. */
@@ -21,17 +22,17 @@ export function cognitiveNavigationLocation(
 ): CognitiveNavigationLocation | null {
   if (raw == null) return null;
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
-    throw new Error("原件阅读位置无效。");
+    throw new Error(t("common_host.cognitive.invalidReadingLocation"));
   const keys = Reflect.ownKeys(raw);
   const kind = Object.getOwnPropertyDescriptor(raw, "kind");
   if (keys.length !== 2 || !kind?.enumerable || !("value" in kind))
-    throw new Error("原件阅读位置无效。");
+    throw new Error(t("common_host.cognitive.invalidReadingLocation"));
   const value = Object.getOwnPropertyDescriptor(
     raw,
     kind.value === "original" ? "locator" : "slot",
   );
   if (!value?.enumerable || !("value" in value))
-    throw new Error("原件阅读位置无效。");
+    throw new Error(t("common_host.cognitive.invalidReadingLocation"));
   if (kind.value === "original")
     return Object.freeze({
       kind: "original",
@@ -42,5 +43,5 @@ export function cognitiveNavigationLocation(
       kind: "view",
       slot: Object.freeze(parseCognitiveAppViewRequest("locate", value.value)),
     });
-  throw new Error("原件阅读位置无效。");
+  throw new Error(t("common_host.cognitive.invalidReadingLocation"));
 }

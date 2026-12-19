@@ -17,6 +17,7 @@ import {
 } from "../../../packages/browser-edge/src/program-result.js";
 import type { SessionTargetFileResult } from "../../../packages/core/src/session-target-files.js";
 import { maxHtmlPreviewLength } from "../../../packages/core/src/resource-policy.js";
+import { t } from "./i18n/index.js";
 
 export const inlineFileTextLimit = 2 * 1024 * 1024;
 const previewFileLimit = 64 * 1024 * 1024;
@@ -71,18 +72,18 @@ export async function browserFilePreview(
   ref: { targetId: string; path: string; name?: string; mime?: string },
 ): Promise<BrowserFilePreview> {
   if (!supportsBrowserEdgeStorage())
-    throw new Error("请在保存文件的原浏览器打开。");
+    throw new Error(t("common_a.browserPreview.openInOriginalBrowser"));
   const scope = browserWorkspaceScope(conversation);
   const binding = await browserSessionBinding(scope);
   if (binding?.target_id !== ref.targetId)
-    throw new Error("请在保存文件的原浏览器打开。");
+    throw new Error(t("common_a.browserPreview.openInOriginalBrowser"));
   const workspace = await openBrowserWorkspace(scope);
   let file: File;
   try {
     file = await workspace.file(ref.path);
   } catch (error) {
     if (error instanceof DOMException && error.name === "NotFoundError")
-      throw new Error("文件已不在当前浏览器的工作区。");
+      throw new Error(t("common_a.browserPreview.fileMissing"));
     throw error;
   }
   const name = ref.name ?? file.name;
@@ -127,7 +128,7 @@ export async function browserFilePreview(
     mediaType,
     sizeBytes: file.size,
     targetId: binding.target_id,
-    targetName: "当前浏览器",
+    targetName: t("common_a.browserPreview.currentBrowser"),
     blob: file,
     inlineBytes,
     html,

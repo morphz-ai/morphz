@@ -3,6 +3,7 @@ import {
   type ComputerReceipt,
   type ComputerCommand,
 } from "../../../../../packages/core/src/computer-use.js";
+import { t } from "../../i18n/index.js";
 type Signal = (command: ComputerCommand) => Promise<ComputerReceipt>;
 type Pending = {
   id: number;
@@ -11,7 +12,7 @@ type Pending = {
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 };
-const lost = () => new Error("实时连接已断开，请重新连接并核对画面。");
+const lost = () => new Error(t("execution.computer.errorRealtimeLost"));
 
 // One ordered stream per direction of work. A large window must not put
 // pointer input behind its remaining chunks. Neither lane replays a write.

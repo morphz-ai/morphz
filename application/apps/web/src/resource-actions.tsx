@@ -14,12 +14,21 @@ import {
 } from "../../../packages/core/src/resource-address.js";
 import { copyText } from "./clipboard-text.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export const resourceNames = {
-  content: "资料",
-  task: "事项",
-  project: "项目",
-  conversation: "对话",
+  get content() {
+    return t("common_b.resource.content");
+  },
+  get task() {
+    return t("common_b.resource.task");
+  },
+  get project() {
+    return t("common_b.resource.project");
+  },
+  get conversation() {
+    return t("common_b.resource.conversation");
+  },
 };
 
 type ResourceActions = {
@@ -54,41 +63,43 @@ export function useResourceActions() {
 }
 
 export function useSourceOption() {
+  useLocale();
   const actions = useResourceActions();
   return (ref: SourceRequest) => ({
     id: "reference-source",
-    label: "回到原消息",
-    title: "定位到最初提出需求的消息",
+    label: t("common_b.resource.backToSource"),
+    title: t("common_b.resource.backToSourceTitle"),
     icon: <MessageSquareReply size={15} aria-hidden />,
     onSelect: () => actions?.source(ref),
   });
 }
 
 export function useCopyReference() {
+  useLocale();
   const actions = useResourceActions();
   return function copyOption(ref: ResourceAddress, rawId = false) {
     const pinned = ref.kind === "content" && ref.revision !== undefined;
     const label = rawId
-      ? "复制资料 ID"
+      ? t("common_b.resource.copyContentId")
       : pinned
-        ? "复制此版本链接"
-        : "复制链接";
+        ? t("common_b.resource.copyVersionLink")
+        : t("common_b.resource.copyLink");
     const name = rawId
-      ? "资料 ID"
+      ? t("common_b.resource.contentId")
       : pinned
-        ? "此版本链接"
-        : resourceNames[ref.kind] + "链接";
+        ? t("common_b.resource.versionLink")
+        : t("common_b.resource.linkName", { name: resourceNames[ref.kind] });
     return {
       id: rawId ? "copy-id" : pinned ? "copy-version-link" : "copy-link",
       label,
-      title: rawId ? label : label + " · 仅有权限的人可打开",
+      title: rawId ? label : t("common_b.resource.copyLinkTitle", { label }),
       icon: rawId ? <Copy size={15} /> : <Link2 size={15} />,
       async onSelect() {
         try {
           await copyText(rawId ? ref.id : resourceAddress(ref));
-          actions?.notify("已复制" + name);
+          actions?.notify(t("common_b.resource.copied", { name }));
         } catch {
-          actions?.notify(name + "复制失败，请重试。");
+          actions?.notify(t("common_b.resource.copyFailed", { name }));
         }
       },
     };

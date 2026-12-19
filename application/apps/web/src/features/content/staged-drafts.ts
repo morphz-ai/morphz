@@ -1,4 +1,5 @@
 import { draftKey, scopedStorage } from "../../local-preferences.js";
+import { t } from "../../i18n/index.js";
 
 type StoragePort = ReturnType<typeof scopedStorage>;
 
@@ -112,12 +113,12 @@ export function stagedDraftFilename(title: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 48);
-  return `${clean || "新建文档草稿"}.md`;
+  return `${clean || t("library.common.defaultDraftTitle")}.md`;
 }
 
 export function stagedDraftDisplayTitle(fileName: string): string {
   const stripped = fileName.replace(/\.md$/i, "").trim();
-  return stripped || "新建文档草稿";
+  return stripped || t("library.common.defaultDraftTitle");
 }
 
 export function isStagedDraftExecutionFile(

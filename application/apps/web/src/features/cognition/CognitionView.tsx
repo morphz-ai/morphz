@@ -36,6 +36,8 @@ import {
   subscribeMonitorEvents,
 } from "../../application-transport.js";
 import { Button, Input, Select, TabsList, TabsTrigger } from "../../components/ui/index.js";
+import { formatNumber } from "../../i18n/format.js";
+import { t, useLocale } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import {
   buildForceGraphData,
@@ -51,7 +53,7 @@ type LimitPreset = 120 | 240 | 480;
 
 function formatCount(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  return value.toLocaleString("en-US");
+  return formatNumber(value);
 }
 
 function nodeCategoryLabel(node: {
@@ -61,12 +63,14 @@ function nodeCategoryLabel(node: {
   protected?: boolean;
   recalled?: boolean;
 }): string {
-  if (node.recalled) return "退役召回";
-  if (node.nodeKind === "message") return "对话消息";
-  if (node.nodeKind === "observation") return "环境观测";
-  if (node.protected) return "核心保护";
-  if (node.status === "retiring" || node.activity === "retiring") return "待退役";
-  return "活跃认知";
+  if (node.recalled) return t("cognition.category.recalled");
+  if (node.nodeKind === "message") return t("cognition.category.message");
+  if (node.nodeKind === "observation") return t("cognition.category.observation");
+  if (node.protected) return t("cognition.category.protected");
+  if (node.status === "retiring" || node.activity === "retiring") {
+    return t("cognition.category.retiring");
+  }
+  return t("cognition.category.active");
 }
 
 type RgbColor = { r: number; g: number; b: number };
@@ -270,6 +274,7 @@ export function CognitionView({
   onNotice: (message: string) => void;
   toolbarTarget?: HTMLElement | null;
 }) {
+  useLocale();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fgRef = useRef<ForceGraph<CogForceNode, CogForceLink> | null>(null);
@@ -357,7 +362,7 @@ export function CognitionView({
         const message =
           error instanceof Error && error.message
             ? error.message
-            : "暂时无法读取认知图谱。";
+            : t("cognition.error.loadGraph");
         setErrorText(message);
       } finally {
         if (!ac.signal.aborted) {
@@ -391,7 +396,7 @@ export function CognitionView({
         const message =
           error instanceof Error && error.message
             ? error.message
-            : "读取认知节点详情失败。";
+            : t("cognition.error.loadFrame");
         onNotice(message);
       } finally {
         if (!ac.signal.aborted) setFrameLoading(false);
@@ -609,7 +614,7 @@ export function CognitionView({
           setEngineError(
             error instanceof Error && error.message
               ? error.message
-              : "暂时无法读取认知图谱。",
+              : t("cognition.error.loadGraph"),
           );
       },
     );
@@ -1052,7 +1057,7 @@ export function CognitionView({
         const msg =
           error instanceof Error && error.message
             ? error.message
-            : "检索认知历史失败。";
+            : t("cognition.error.search");
         setSearchError(msg);
       } finally {
         if (!ac.signal.aborted) {
@@ -1094,10 +1099,10 @@ export function CognitionView({
       });
       const label =
         action === "protect"
-          ? "已锚定为核心认知"
+          ? t("cognition.notice.protected")
           : action === "unprotect"
-            ? "已解除核心锚定"
-            : "已重新激活至当前认知图谱";
+            ? t("cognition.notice.unprotected")
+            : t("cognition.notice.restored");
       onNotice(label);
       await Promise.all([
         loadGraph({ silent: true }),
@@ -1105,7 +1110,9 @@ export function CognitionView({
       ]);
     } catch (error) {
       const msg =
-        error instanceof Error && error.message ? error.message : "操作失败。";
+        error instanceof Error && error.message
+          ? error.message
+          : t("cognition.error.mutate");
       onNotice(msg);
       await loadGraph({ silent: true });
       await loadFrameDetail(frameDetail.frame.id);
@@ -1147,7 +1154,7 @@ export function CognitionView({
       {!toolbarTarget ? (
         <div className="cognition-hud-brand">
           <div className="cognition-title-group">
-            <h1 className="cognition-title">认知</h1>
+            <h1 className="cognition-title">{t("cognition.title")}</h1>
           </div>
         </div>
       ) : null}
@@ -1160,8 +1167,8 @@ export function CognitionView({
             maxLength={200}
             type="search"
             className="cognition-search-input"
-            placeholder="搜索认知或退役…"
-            aria-label="搜索认知"
+            placeholder={t("cognition.search.placeholder")}
+            aria-label={t("cognition.search.ariaLabel")}
             value={searchText}
             onChange={(e) => {
               dismissSearch();
@@ -1193,7 +1200,7 @@ export function CognitionView({
               disabled={searching}
               onClick={() => void runRecallSearch()}
             >
-              {searching ? "检索中…" : "召回检索"}
+              {searching ? t("cognition.search.searching") : t("cognition.search.trigger")}
             </Button>
           ) : null}
         </div>
@@ -1203,8 +1210,8 @@ export function CognitionView({
           size="icon-sm"
           variant="ghost"
           className="cognition-refresh-btn"
-          aria-label="刷新认知图谱"
-          title="刷新认知图谱"
+          aria-label={t("cognition.refresh")}
+          title={t("cognition.refresh")}
           disabled={loading || refreshing}
           onClick={() => void loadGraph({ silent: true })}
         >
@@ -1242,21 +1249,21 @@ export function CognitionView({
       <div
         ref={stageRef}
         className={`cognition-stage${hoveredNode ? " is-hovering" : ""}`}
-        aria-label="认知图谱画布"
+        aria-label={t("cognition.canvas.ariaLabel")}
       />
 
       {toolbarTarget ? createPortal(hudTop, toolbarTarget) : hudTop}
 
       {/* 退役召回检索浮层 */}
       {searchOpen ? (
-        <section className="cognition-search-popover" aria-label="认知召回检索结果">
+        <section className="cognition-search-popover" aria-label={t("cognition.search.resultsAriaLabel")}>
           <div className="cognition-search-popover-head">
-            <div className="cognition-search-scopes" role="group" aria-label="检索范围">
+            <div className="cognition-search-scopes" role="group" aria-label={t("cognition.search.scopeAriaLabel")}>
               {(
                 [
-                  { id: "all", label: "全部" },
-                  { id: "active", label: "活跃" },
-                  { id: "retired", label: "已退役" },
+                  { id: "all", label: t("cognition.search.scope.all") },
+                  { id: "active", label: t("cognition.search.scope.active") },
+                  { id: "retired", label: t("cognition.search.scope.retired") },
                 ] as const
               ).map((scopeItem) => (
                 <Button size="xs"
@@ -1280,7 +1287,7 @@ export function CognitionView({
             <Button size="xs"
               type="button"
               className="cognition-close-icon"
-              aria-label="关闭检索结果"
+              aria-label={t("cognition.search.close")}
               onClick={() => {
                 dismissSearch();
                 searchInput.current?.focus();
@@ -1292,9 +1299,9 @@ export function CognitionView({
           <div className="cognition-search-results" aria-busy={searching || loadingMoreSearch}>
             {searchError && <p role="alert" className="cognition-search-empty">{searchError}</p>}
             {searching ? (
-              <div className="cognition-search-empty">正在检索认知索引…</div>
+              <div className="cognition-search-empty">{t("cognition.search.loading")}</div>
             ) : searchError && !searchPage ? null : !searchPage || searchPage.hits.length === 0 ? (
-              <div className="cognition-search-empty">未找到匹配的认知记录</div>
+              <div className="cognition-search-empty">{t("cognition.search.empty")}</div>
             ) : (
               <>
                 {searchPage.hits.map((hit) => (
@@ -1309,7 +1316,9 @@ export function CognitionView({
                       <span
                         className={`cognition-state-badge ${hit.retired ? "is-retired" : "is-active"}`}
                       >
-                        {hit.retired ? "已退役" : "活跃"}
+                        {hit.retired
+                          ? t("cognition.search.scope.retired")
+                          : t("cognition.search.scope.active")}
                       </span>
                     </div>
                     {hit.snippet ? (
@@ -1331,7 +1340,9 @@ export function CognitionView({
                         })
                       }
                     >
-                      {loadingMoreSearch ? "加载中…" : "加载更多"}
+                      {loadingMoreSearch
+                        ? t("cognition.search.loadingMore")
+                        : t("cognition.search.loadMore")}
                     </Button>
                   </div>
                 ) : null}
@@ -1354,7 +1365,7 @@ export function CognitionView({
           <div className="cognition-hover-meta">
             <span>{nodeCategoryLabel(hoveredNode)}</span>
             <span>·</span>
-            <span>{hoveredNode.degree} 条脉络</span>
+            <span>{t("cognition.hover.connections", { count: hoveredNode.degree })}</span>
             {hoveredNode.formedSessionTitle ? (
               <>
                 <span>·</span>
@@ -1370,7 +1381,7 @@ export function CognitionView({
         <div className="cognition-overlay-center">
           <div className="cognition-empty-card">
             <RefreshCw size={18} className="animate-spin" aria-hidden="true" />
-            <p>正在加载认知图谱…</p>
+            <p>{t("cognition.loading")}</p>
           </div>
         </div>
       ) : engineError || (errorText && !snapshot) ? (
@@ -1382,7 +1393,7 @@ export function CognitionView({
               size="sm"
               onClick={() => engineError ? setEngineError(null) : void loadGraph()}
             >
-              重试加载
+              {t("cognition.retry")}
             </Button>
           </div>
         </div>
@@ -1392,8 +1403,8 @@ export function CognitionView({
             <Compass size={22} />
             <p>
               {snapshot.stats.activeFrames === 0
-                ? "当前暂无活跃认知，对话中生成的认知节点会显示在这里。"
-                : "当前筛选条件下没有匹配的认知节点。"}
+                ? t("cognition.empty.noActive")
+                : t("cognition.empty.noFiltered")}
             </p>
             {filterMode !== "all" || sessionFilter !== "all" ? (
               <Button
@@ -1405,7 +1416,7 @@ export function CognitionView({
                   setSessionFilter("all");
                 }}
               >
-                显示全部认知
+                {t("cognition.empty.showAll")}
               </Button>
             ) : null}
           </div>
@@ -1415,13 +1426,13 @@ export function CognitionView({
       {/* 画布顶部毛玻璃 HUD（左上筛选 + 右上视图/缩放；画布底部留给全局悬浮输入框） */}
       <div className="cognition-hud-canvas-top">
         <div className="cognition-hud-bar">
-          <div className="cognition-hud-filter" role="region" aria-label="图谱筛选控制">
-            <TabsList unstyled className="cognition-segmented" aria-label="图谱视角筛选">
+          <div className="cognition-hud-filter" role="region" aria-label={t("cognition.filter.regionAriaLabel")}>
+            <TabsList unstyled className="cognition-segmented" aria-label={t("cognition.filter.tabsAriaLabel")}>
               {([
-                { id: "all", label: "全部" },
-                { id: "protected", label: "核心" },
-                { id: "frames", label: "认知" },
-                { id: "connected", label: "脉络" },
+                { id: "all", label: t("cognition.filter.all") },
+                { id: "protected", label: t("cognition.filter.protected") },
+                { id: "frames", label: t("cognition.filter.frames") },
+                { id: "connected", label: t("cognition.filter.connected") },
               ] as const).map((item) => (
                 <TabsTrigger
                   key={item.id}
@@ -1443,11 +1454,11 @@ export function CognitionView({
                   <Select
                     unstyled
                     className="cognition-session-select"
-                    aria-label="按来源会话筛选"
+                    aria-label={t("cognition.filter.sessionAriaLabel")}
                     value={sessionFilter}
                     onChange={(e) => setSessionFilter(e.target.value)}
                   >
-                    <option value="all">全部来源</option>
+                    <option value="all">{t("cognition.filter.sessionAll")}</option>
                     {snapshot.sessions.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.title} ({s.nodeCount})
@@ -1467,8 +1478,8 @@ export function CognitionView({
           <div className="cognition-hud-view">
             {snapshot?.stats.truncated ? (
               <>
-                <div className="cognition-limit-switcher" role="group" aria-label="视图节点上限">
-                  <span className="cognition-truncated-note" title="当前显示节点 / 活跃总数">
+                <div className="cognition-limit-switcher" role="group" aria-label={t("cognition.limit.ariaLabel")}>
+                  <span className="cognition-truncated-note" title={t("cognition.limit.title")}>
                     {snapshot.stats.displayedNodes}/{snapshot.stats.activeFrames}
                   </span>
                   {([120, 240, 480] as const).map((preset) => (
@@ -1497,13 +1508,13 @@ export function CognitionView({
               </>
             ) : null}
 
-            <div className="cognition-zoom-controls" role="group" aria-label="画布缩放控制">
+            <div className="cognition-zoom-controls" role="group" aria-label={t("cognition.zoom.ariaLabel")}>
               <Button
                 size="icon-xs"
                 variant="ghost"
                 type="button"
-                aria-label="缩小"
-                title="缩小"
+                aria-label={t("cognition.zoom.out")}
+                title={t("cognition.zoom.out")}
                 onClick={() => zoomAt(0.78)}
               >
                 <Minus size={12} />
@@ -1512,8 +1523,8 @@ export function CognitionView({
                 size="icon-xs"
                 variant="ghost"
                 type="button"
-                aria-label="适应画面"
-                title="适应画面"
+                aria-label={t("cognition.zoom.fit")}
+                title={t("cognition.zoom.fit")}
                 onClick={handleFitView}
               >
                 <Maximize2 size={11} />
@@ -1522,8 +1533,8 @@ export function CognitionView({
                 size="icon-xs"
                 variant="ghost"
                 type="button"
-                aria-label="放大"
-                title="放大"
+                aria-label={t("cognition.zoom.in")}
+                title={t("cognition.zoom.in")}
                 onClick={() => zoomAt(1.28)}
               >
                 <Plus size={12} />
@@ -1532,35 +1543,35 @@ export function CognitionView({
           </div>
         </div>
         <div className="cognition-hud-meta-row">
-          <div className="cognition-legend" aria-label="图例说明">
+          <div className="cognition-legend" aria-label={t("cognition.legend.ariaLabel")}>
             <span className="cognition-legend-item">
-              <i className="is-protected" /> 核心保护
+              <i className="is-protected" /> {t("cognition.legend.protected")}
             </span>
             <span className="cognition-legend-item">
-              <i className="is-active" /> 活跃认知
+              <i className="is-active" /> {t("cognition.legend.active")}
             </span>
             <span className="cognition-legend-item">
-              <i className="is-retiring" /> 待退役
+              <i className="is-retiring" /> {t("cognition.legend.retiring")}
             </span>
             <span className="cognition-legend-item">
-              <i className="is-message" /> 消息
+              <i className="is-message" /> {t("cognition.legend.message")}
             </span>
             <span className="cognition-legend-item">
-              <i className="is-observation" /> 观测
+              <i className="is-observation" /> {t("cognition.legend.observation")}
             </span>
           </div>
           {snapshot ? (
-            <div className="cognition-stats-inline" aria-label="认知概览指标">
+            <div className="cognition-stats-inline" aria-label={t("cognition.stats.ariaLabel")}>
               <span className="cognition-version-tag">v{snapshot.mindVersion}</span>
               <span className="cognition-stat-item">
-                活跃 <strong>{formatCount(snapshot.stats.activeFrames)}</strong>
+                {t("cognition.stats.active")} <strong>{formatCount(snapshot.stats.activeFrames)}</strong>
               </span>
               <span className="cognition-stat-item is-gold">
-                核心 <strong>{formatCount(snapshot.stats.protectedFrames)}</strong>
+                {t("cognition.stats.protected")} <strong>{formatCount(snapshot.stats.protectedFrames)}</strong>
               </span>
               {snapshot.stats.messageObservations + snapshot.stats.otherObservations > 0 ? (
                 <span className="cognition-stat-item is-wide-only">
-                  消息/观测{" "}
+                  {t("cognition.stats.observations")}{" "}
                   <strong>
                     {formatCount(
                       snapshot.stats.messageObservations + snapshot.stats.otherObservations,
@@ -1569,11 +1580,11 @@ export function CognitionView({
                 </span>
               ) : (
                 <span className="cognition-stat-item is-wide-only">
-                  脉络 <strong>{formatCount(snapshot.stats.totalRelations)}</strong>
+                  {t("cognition.stats.relations")} <strong>{formatCount(snapshot.stats.totalRelations)}</strong>
                 </span>
               )}
               <span className="cognition-stat-item">
-                已退役 <strong>{formatCount(snapshot.stats.retiredFrames)}</strong>
+                {t("cognition.stats.retired")} <strong>{formatCount(snapshot.stats.retiredFrames)}</strong>
               </span>
             </div>
           ) : null}
@@ -1582,7 +1593,7 @@ export function CognitionView({
 
       {/* 右侧滑出：认知解剖抽屉 */}
       {selectedId ? (
-        <aside className="cognition-inspector" aria-label="认知节点详情">
+        <aside className="cognition-inspector" aria-label={t("cognition.inspector.ariaLabel")}>
           <div className="cognition-inspector-header">
             <div className="cognition-inspector-badges">
               {selectedObsNode ? (
@@ -1594,7 +1605,9 @@ export function CognitionView({
                         : "is-observation"
                     }`}
                   >
-                    {selectedObsNode.nodeKind === "message" ? "对话消息" : "环境观测"}
+                    {selectedObsNode.nodeKind === "message"
+                      ? t("cognition.category.message")
+                      : t("cognition.category.observation")}
                   </span>
                   {selectedObsNode.reference ? (
                     <span className="cognition-rev-meta">
@@ -1616,12 +1629,12 @@ export function CognitionView({
                     }`}
                   >
                     {frameDetail.frame.protected
-                      ? "核心锚定"
+                      ? t("cognition.inspector.badge.protected")
                       : frameDetail.frame.status === "retired"
-                        ? "已退役"
+                        ? t("cognition.inspector.badge.retired")
                         : frameDetail.frame.status === "retiring"
-                          ? "待退役"
-                          : "活跃"}
+                          ? t("cognition.inspector.badge.retiring")
+                          : t("cognition.inspector.badge.active")}
                   </span>
                   <span className="cognition-rev-meta">
                     v{frameDetail.mindVersion}
@@ -1631,13 +1644,13 @@ export function CognitionView({
                   </span>
                 </>
               ) : (
-                <span className="cognition-rev-meta">节点详情</span>
+                <span className="cognition-rev-meta">{t("cognition.inspector.defaultBadge")}</span>
               )}
             </div>
             <Button size="xs"
               type="button"
               className="cognition-close-icon"
-              aria-label="关闭详情面板"
+              aria-label={t("cognition.inspector.close")}
               onClick={dismissInspector}
             >
               <X size={15} />
@@ -1651,29 +1664,29 @@ export function CognitionView({
               </h2>
 
               <div className="cognition-section">
-                <div className="cognition-section-label">观测信息</div>
+                <div className="cognition-section-label">{t("cognition.inspector.obsSection")}</div>
                 <dl className="cognition-fields">
                   {selectedObsNode.topic ? (
                     <div className="cognition-field-row">
-                      <dt>事件话题</dt>
+                      <dt>{t("cognition.inspector.obsTopic")}</dt>
                       <dd>{selectedObsNode.topic}</dd>
                     </div>
                   ) : null}
                   {selectedObsNode.actor ? (
                     <div className="cognition-field-row">
-                      <dt>发起者</dt>
+                      <dt>{t("cognition.inspector.obsActor")}</dt>
                       <dd>{selectedObsNode.actor}</dd>
                     </div>
                   ) : null}
                   {selectedObsNode.toolName ? (
                     <div className="cognition-field-row">
-                      <dt>工具名称</dt>
+                      <dt>{t("cognition.inspector.obsTool")}</dt>
                       <dd>{selectedObsNode.toolName}</dd>
                     </div>
                   ) : null}
                   {selectedObsNode.formedSessionTitle ? (
                     <div className="cognition-field-row">
-                      <dt>所属会话</dt>
+                      <dt>{t("cognition.inspector.obsSession")}</dt>
                       <dd>{selectedObsNode.formedSessionTitle}</dd>
                     </div>
                   ) : null}
@@ -1687,11 +1700,11 @@ export function CognitionView({
 
               <div className="cognition-section">
                 <div className="cognition-section-label">
-                  形成认知与因果关联 ({obsNeighbors.length})
+                  {t("cognition.inspector.obsNeighbors", { count: obsNeighbors.length })}
                 </div>
                 {obsNeighbors.length === 0 ? (
                   <p className="cognition-empty-neighbors">
-                    当前暂无关联的活跃认知节点。
+                    {t("cognition.inspector.obsNeighborsEmpty")}
                   </p>
                 ) : (
                   <div className="cognition-neighbor-group">
@@ -1740,7 +1753,7 @@ export function CognitionView({
               </div>
             </div>
           ) : frameLoading && (!frameDetail || frameDetail.frame.id !== selectedId) ? (
-            <div className="cognition-inspector-loading">正在加载节点详情…</div>
+            <div className="cognition-inspector-loading">{t("cognition.inspector.loading")}</div>
           ) : frameDetail ? (
             <div className="cognition-inspector-body">
               <h2 className="cognition-inspector-title">
@@ -1749,7 +1762,7 @@ export function CognitionView({
 
               {frameDetail.frame.retiringReason ? (
                 <p className="cognition-retiring-note">
-                  退役原因：{frameDetail.frame.retiringReason}
+                  {t("cognition.inspector.retiringReason", { reason: frameDetail.frame.retiringReason })}
                 </p>
               ) : null}
 
@@ -1763,7 +1776,9 @@ export function CognitionView({
                   >
                     <RotateCcw size={13} />
                     <span>
-                      {mutatingAction === "restore" ? "激活中…" : "重新激活"}
+                      {mutatingAction === "restore"
+                        ? t("cognition.inspector.action.restoring")
+                        : t("cognition.inspector.action.restore")}
                     </span>
                   </Button>
                 ) : frameDetail.frame.protected ? (
@@ -1776,7 +1791,9 @@ export function CognitionView({
                   >
                     <Anchor size={13} />
                     <span>
-                      {mutatingAction === "unprotect" ? "处理中…" : "取消锚定"}
+                      {mutatingAction === "unprotect"
+                        ? t("cognition.inspector.action.unprotecting")
+                        : t("cognition.inspector.action.unprotect")}
                     </span>
                   </Button>
                 ) : (
@@ -1788,14 +1805,16 @@ export function CognitionView({
                   >
                     <Anchor size={13} />
                     <span>
-                      {mutatingAction === "protect" ? "锚定中…" : "锚定保护"}
+                      {mutatingAction === "protect"
+                        ? t("cognition.inspector.action.protecting")
+                        : t("cognition.inspector.action.protect")}
                     </span>
                   </Button>
                 )}
               </div>
 
               <div className="cognition-section">
-                <div className="cognition-section-label">认知内容</div>
+                <div className="cognition-section-label">{t("cognition.inspector.contentSection")}</div>
                 {frameDetail.frame.fields.length > 0 ? (
                   <dl className="cognition-fields">
                     {frameDetail.frame.fields.map((field, idx) => (
@@ -1817,7 +1836,7 @@ export function CognitionView({
                   onClick={() => setRawExpanded((v) => !v)}
                 >
                   {rawExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                  <span>查看原始结构</span>
+                  <span>{t("cognition.inspector.rawToggle")}</span>
                 </Button>
                 {rawExpanded ? (
                   <pre className="cognition-raw-sexpr">{frameDetail.frame.body}</pre>
@@ -1827,18 +1846,18 @@ export function CognitionView({
               {frameDetail.frame.formedSessionTitle ||
               frameDetail.frame.sourceSessionTitles.length > 0 ? (
                 <div className="cognition-section">
-                  <div className="cognition-section-label">形成语境</div>
+                  <div className="cognition-section-label">{t("cognition.inspector.provenanceSection")}</div>
                   <div className="cognition-provenance-list">
                     {frameDetail.frame.formedSessionTitle ? (
                       <span className="cognition-provenance-tag">
-                        产生于：{frameDetail.frame.formedSessionTitle}
+                        {t("cognition.inspector.formedIn", { title: frameDetail.frame.formedSessionTitle })}
                       </span>
                     ) : null}
                     {frameDetail.frame.sourceSessionTitles
                       .filter((s) => s !== frameDetail.frame.formedSessionTitle)
                       .map((s) => (
                         <span key={s} className="cognition-provenance-tag">
-                          关联对话：{s}
+                          {t("cognition.inspector.relatedChat", { title: s })}
                         </span>
                       ))}
                   </div>
@@ -1847,12 +1866,12 @@ export function CognitionView({
 
               <div className="cognition-section">
                 <div className="cognition-section-label">
-                  关联与演化脉络 ({frameDetail.neighbors.length})
+                  {t("cognition.inspector.neighborsSection", { count: frameDetail.neighbors.length })}
                 </div>
 
                 {frameDetail.neighbors.length === 0 ? (
                   <p className="cognition-empty-neighbors">
-                    当前暂无已建立的上下游演化关系。
+                    {t("cognition.inspector.neighborsEmpty")}
                   </p>
                 ) : (
                   <div className="cognition-neighbor-groups">
@@ -1860,7 +1879,7 @@ export function CognitionView({
                       <div className="cognition-neighbor-group">
                         <div className="cognition-neighbor-group-title">
                           <ArrowDownLeft size={12} />
-                          <span>前序来源</span>
+                          <span>{t("cognition.inspector.incoming")}</span>
                         </div>
                         {groupedNeighbors.incoming.map((nb) => {
                           const rmeta = relationMeta(nb.relation);
@@ -1879,11 +1898,11 @@ export function CognitionView({
                               </span>
                               {nb.status === "retired" ? (
                                 <span className="cognition-state-badge is-retired">
-                                  已退役
+                                  {t("cognition.inspector.badge.retired")}
                                 </span>
                               ) : nb.protected ? (
                                 <span className="cognition-state-badge is-protected">
-                                  核心
+                                  {t("cognition.inspector.badge.coreShort")}
                                 </span>
                               ) : null}
                             </Button>
@@ -1896,7 +1915,7 @@ export function CognitionView({
                       <div className="cognition-neighbor-group">
                         <div className="cognition-neighbor-group-title">
                           <ArrowUpRight size={12} />
-                          <span>后续演化</span>
+                          <span>{t("cognition.inspector.outgoing")}</span>
                         </div>
                         {groupedNeighbors.outgoing.map((nb) => {
                           const rmeta = relationMeta(nb.relation);
@@ -1915,11 +1934,11 @@ export function CognitionView({
                               </span>
                               {nb.status === "retired" ? (
                                 <span className="cognition-state-badge is-retired">
-                                  已退役
+                                  {t("cognition.inspector.badge.retired")}
                                 </span>
                               ) : nb.protected ? (
                                 <span className="cognition-state-badge is-protected">
-                                  核心
+                                  {t("cognition.inspector.badge.coreShort")}
                                 </span>
                               ) : null}
                             </Button>

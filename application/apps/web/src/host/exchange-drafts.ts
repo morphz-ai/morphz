@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { t } from "../i18n/index.js";
 import type {
   Discussion,
   InputAttachment,
@@ -118,7 +119,7 @@ export function createExchangeDraftCommands({
       try {
         storage.writeLocal(draftKey("inputs"), next);
       } catch {
-        onNotice("本地草稿保存失败，请不要刷新页面。");
+        onNotice(t("conversation.draft.saveFailed"));
       }
       return next;
     });
@@ -198,7 +199,7 @@ export function createExchangeDraftCommands({
       conversations.ref.current = remaining;
       onDiscarded(conversation);
     } catch {
-      onNotice("草稿整理未完成，原文仍保留，请重试。");
+      onNotice(t("conversation.draft.discardFailed"));
     }
   }
   function restoreConversation(
@@ -210,7 +211,7 @@ export function createExchangeDraftCommands({
     if (!saved) return;
     const pending = conversations.value[saved.conversation.projectId];
     if (pending && pending.id !== id && hasConversationDraft(pending.id)) {
-      onNotice("请先发送或丢弃当前项目的新草稿，再恢复这份草稿。");
+      onNotice(t("conversation.draft.restoreConflict"));
       return;
     }
     const nextInputs = { ...inputs.value, ...saved.drafts },
@@ -230,7 +231,7 @@ export function createExchangeDraftCommands({
       discarded.set(trash);
       onRestored(saved.conversation);
     } catch {
-      onNotice("草稿恢复失败，保存的原文仍在，请重试。");
+      onNotice(t("conversation.draft.restoreFailed"));
     }
   }
   return {

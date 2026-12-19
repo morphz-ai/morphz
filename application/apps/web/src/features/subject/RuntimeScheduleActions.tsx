@@ -24,13 +24,14 @@ import {
   Input,
   Select,
 } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 const intervalUnits = [
-  { value: "1", label: "秒", seconds: 1 },
-  { value: "60", label: "分钟", seconds: 60 },
-  { value: "3600", label: "小时", seconds: 3600 },
-  { value: "86400", label: "天", seconds: 86400 },
-  { value: "604800", label: "周", seconds: 604800 },
+  { value: "1", labelKey: "execution.schedule.unitSecond", seconds: 1 },
+  { value: "60", labelKey: "execution.schedule.unitMinute", seconds: 60 },
+  { value: "3600", labelKey: "execution.schedule.unitHour", seconds: 3600 },
+  { value: "86400", labelKey: "execution.schedule.unitDay", seconds: 86400 },
+  { value: "604800", labelKey: "execution.schedule.unitWeek", seconds: 604800 },
 ] as const;
 
 function splitScheduleInterval(seconds: number | null | undefined) {
@@ -74,6 +75,7 @@ export function RuntimeScheduleActions({
   client: WorkspaceClient;
   disabled: boolean;
 }) {
+  useLocale();
   const [editing, setEditing] = useState<{
     row: Schedule;
     cancel: boolean;
@@ -123,7 +125,7 @@ export function RuntimeScheduleActions({
         setError(
           cause instanceof Error
             ? cause.message
-            : "操作未确认，请核对定时任务状态。",
+            : t("execution.schedule.unconfirmed"),
         );
     } finally {
       pending.current = false;
@@ -133,23 +135,26 @@ export function RuntimeScheduleActions({
   return (
     <span className="runtime-schedule-actions">
       <ComposerOptions
-        label="调整定时任务"
-        menuLabel="定时任务操作"
+        label={t("execution.schedule.adjust")}
+        menuLabel={t("execution.schedule.menuLabel")}
         triggerDisabled={unavailable}
         options={[
           {
-            label: row.status === "paused" ? "继续定时任务" : "暂停定时任务",
+            label:
+              row.status === "paused"
+                ? t("execution.schedule.resume")
+                : t("execution.schedule.pause"),
             icon: row.status === "paused" ? <Play /> : <Pause />,
             onSelect: () =>
               void control(row, row.status === "paused" ? "resume" : "pause"),
           },
           {
-            label: "调整时间…",
+            label: t("execution.schedule.rescheduleOption"),
             icon: <CalendarClock />,
             onSelect: () => setEditing({ row: { ...row }, cancel: false }),
           },
           {
-            label: "取消安排…",
+            label: t("execution.schedule.cancelOption"),
             icon: <Square />,
             destructive: true,
             onSelect: () => setEditing({ row: { ...row }, cancel: true }),
@@ -204,6 +209,7 @@ function ScheduleEditor({
     intervalSeconds: number | null;
   }): Promise<void>;
 }) {
+  useLocale();
   const date = new Date(row.notBefore ?? Date.now());
   const [time, setTime] = useState(
     new Date(date.getTime() - date.getTimezoneOffset() * 60000)
@@ -230,14 +236,26 @@ function ScheduleEditor({
   return (
     <Dialog
       className="execution-control-dialog"
-      aria-label={cancel ? "取消安排" : "调整定时任务"}
+      aria-label={
+        cancel
+          ? t("execution.schedule.cancelTitle")
+          : t("execution.schedule.adjust")
+      }
       busy={busy}
       onClose={onClose}
       size={cancel ? "sm" : "md"}
     >
       <DialogHeader>
-        <DialogTitle>{cancel ? "取消安排" : "调整时间"}</DialogTitle>
-        <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
+        <DialogTitle>
+          {cancel
+            ? t("execution.schedule.cancelTitle")
+            : t("execution.schedule.rescheduleTitle")}
+        </DialogTitle>
+        <DialogClose
+          aria-label={t("execution.schedule.close")}
+          disabled={busy}
+          onClick={onClose}
+        />
       </DialogHeader>
       <details className="execution-control-intent">
         <summary>
@@ -248,7 +266,7 @@ function ScheduleEditor({
       </details>
       {cancel ? (
         <p className="text-xs text-muted-foreground">
-          取消这条安排。已执行的操作会保留。
+          {t("execution.schedule.cancelDesc")}
         </p>
       ) : (
         <form
@@ -260,38 +278,40 @@ function ScheduleEditor({
           }}
         >
           <Field>
-            执行时间
+            {t("execution.schedule.runTime")}
             <Input
               type="datetime-local"
               step="1"
-              aria-label="执行时间"
+              aria-label={t("execution.schedule.runTime")}
               value={time}
               onChange={(event) => setTime(event.target.value)}
               disabled={busy}
             />
           </Field>
           <FieldGroup aria-labelledby={intervalLabelId}>
-            <span id={intervalLabelId}>重复间隔（留空为单次）</span>
+            <span id={intervalLabelId}>
+              {t("execution.schedule.repeatInterval")}
+            </span>
             <div className="schedule-interval-row flex items-center gap-2">
               <Input
                 type="number"
                 min="1"
                 step="1"
-                aria-label="重复间隔数值"
-                placeholder="单次"
+                aria-label={t("execution.schedule.repeatCountLabel")}
+                placeholder={t("execution.schedule.oncePlaceholder")}
                 value={intervalCount}
                 onChange={(event) => setIntervalCount(event.target.value)}
                 disabled={busy}
               />
               <Select
-                aria-label="重复间隔单位"
+                aria-label={t("execution.schedule.repeatUnitLabel")}
                 value={intervalUnit}
                 onChange={(event) => setIntervalUnit(event.target.value)}
                 disabled={busy}
               >
                 {intervalUnits.map((item) => (
                   <option key={item.value} value={item.value}>
-                    {item.label}
+                    {t(item.labelKey)}
                   </option>
                 ))}
               </Select>
@@ -302,7 +322,7 @@ function ScheduleEditor({
       {error && <FieldError>{error}</FieldError>}
       <DialogFooter>
         <Button variant="secondary" disabled={busy} onClick={onClose}>
-          返回
+          {t("execution.schedule.back")}
         </Button>
         <Button
           type={cancel ? "button" : "submit"}
@@ -311,7 +331,11 @@ function ScheduleEditor({
           disabled={disabled || (!cancel && !valid)}
           onClick={cancel ? submitSchedule : undefined}
         >
-          {busy ? "正在提交…" : cancel ? "取消安排" : "保存"}
+          {busy
+            ? t("execution.schedule.submitting")
+            : cancel
+              ? t("execution.schedule.cancelTitle")
+              : t("execution.schedule.save")}
         </Button>
       </DialogFooter>
     </Dialog>

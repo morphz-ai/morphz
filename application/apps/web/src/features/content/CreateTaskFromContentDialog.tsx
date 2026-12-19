@@ -21,6 +21,7 @@ import {
   Select,
   Textarea,
 } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 /** Create a task anchored in the content item's project and link it via work_relations ('uses'). */
 export function CreateTaskFromContentDialog({
@@ -40,9 +41,13 @@ export function CreateTaskFromContentDialog({
   onCreated(taskId: string): void;
   onNotice(text: string): void;
 }) {
-  const defaultTitle = `跟进：${content.title}`.slice(0, 180);
+  useLocale();
+  const defaultTitle = t("library.taskDialog.defaultTitle", {
+    title: content.title,
+  }).slice(0, 180);
   const project = state.projects.find((p) => p.id === content.projectId);
-  const projectTitle = projectDisplayLabel(project) ?? "当前空间";
+  const projectTitle =
+    projectDisplayLabel(project) ?? t("library.taskDialog.currentSpace");
   const currentActantId =
     client.boot?.actantId ??
     state.actants.find((a) => a.kind === "human")?.id ??
@@ -72,7 +77,12 @@ export function CreateTaskFromContentDialog({
 
   useEffect(() => {
     if (!open) return;
-    setTitle(`跟进：${content.title}`.slice(0, 180));
+    setTitle(
+      t("library.taskDialog.defaultTitle", { title: content.title }).slice(
+        0,
+        180,
+      ),
+    );
     setDescription("");
     setAssigneeId(agentActant?.id || currentActantId);
     setDueDate("");
@@ -123,13 +133,15 @@ export function CreateTaskFromContentDialog({
         toId: content.id,
         relation: "uses",
       });
-      onNotice(`已创建关联事项：${cleanTitle}`);
+      onNotice(t("library.taskDialog.createdNotice", { title: cleanTitle }));
       onClose();
       if (openAfter) {
         onCreated(taskId);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "创建关联事项失败。");
+      setError(
+        e instanceof Error ? e.message : t("library.taskDialog.createFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -140,24 +152,30 @@ export function CreateTaskFromContentDialog({
       open={open}
       size="sm"
       initialFocus={titleRef}
-      aria-label="基于此资料新建事项"
+      aria-label={t("library.taskDialog.title")}
       onClose={() => {
         if (!busy) onClose();
       }}
     >
       <DialogHeader>
-        <DialogTitle>基于此资料新建事项</DialogTitle>
-        <DialogClose aria-label="关闭新建事项弹窗" onClick={onClose} />
+        <DialogTitle>{t("library.taskDialog.title")}</DialogTitle>
+        <DialogClose
+          aria-label={t("library.taskDialog.closeAria")}
+          onClick={onClose}
+        />
       </DialogHeader>
       <DialogBody className="flex flex-col gap-3">
         <DialogDescription className="m-0 text-xs text-muted-foreground">
-          将在「{projectTitle}」中创建事项并自动关联资料「{content.title}」。
+          {t("library.taskDialog.description", {
+            project: projectTitle,
+            title: content.title,
+          })}
         </DialogDescription>
         <label className="field">
-          <span>事项标题</span>
+          <span>{t("library.taskDialog.fieldTitle")}</span>
           <Input
             ref={titleRef}
-            aria-label="关联事项标题"
+            aria-label={t("library.taskDialog.fieldTitleAria")}
             maxLength={180}
             disabled={busy || Boolean(createdTaskIdRef.current)}
             value={title}
@@ -175,33 +193,33 @@ export function CreateTaskFromContentDialog({
           />
         </label>
         <label className="field">
-          <span>事项说明</span>
+          <span>{t("library.taskDialog.fieldDesc")}</span>
           <Textarea
-            aria-label="关联事项说明"
+            aria-label={t("library.taskDialog.fieldDescAria")}
             rows={3}
             disabled={busy || Boolean(createdTaskIdRef.current)}
-            placeholder="补充目标、交付要求或要核对的问题…"
+            placeholder={t("library.taskDialog.fieldDescPlaceholder")}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
           />
         </label>
         <div className="grid grid-cols-2 gap-3">
           <label className="field">
-            <span>负责人</span>
+            <span>{t("library.taskDialog.fieldAssignee")}</span>
             <Select
-              aria-label="关联事项负责人"
+              aria-label={t("library.taskDialog.fieldAssigneeAria")}
               disabled={busy || Boolean(createdTaskIdRef.current)}
               value={assigneeId}
               onChange={(e) => setAssigneeId(e.target.value)}
             >
-              <option value="">未指派</option>
+              <option value="">{t("library.common.unassigned")}</option>
               {assigneeOptions.members.map((a) => (
                 <option key={a.id} value={a.id}>
                   {actorName(state, a.id)}
                 </option>
               ))}
               {assigneeOptions.collaborators.length > 0 && (
-                <optgroup label="协作伙伴">
+                <optgroup label={t("library.common.collaborators")}>
                   {assigneeOptions.collaborators.map((a) => (
                     <option key={a.id} value={a.id} disabled={a.disabled}>
                       {a.name}
@@ -212,10 +230,10 @@ export function CreateTaskFromContentDialog({
             </Select>
           </label>
           <label className="field">
-            <span>截止日期</span>
+            <span>{t("library.taskDialog.fieldDueDate")}</span>
             <Input
               type="date"
-              aria-label="关联事项截止日期"
+              aria-label={t("library.taskDialog.fieldDueDateAria")}
               disabled={busy || Boolean(createdTaskIdRef.current)}
               value={dueDate}
               onChange={(e) => setDueDate(e.target.value)}
@@ -232,7 +250,7 @@ export function CreateTaskFromContentDialog({
           disabled={busy}
           onClick={onClose}
         >
-          取消
+          {t("library.common.cancel")}
         </Button>
         <Button
           type="button"
@@ -241,7 +259,7 @@ export function CreateTaskFromContentDialog({
           disabled={busy || !title.trim() || !client.online}
           onClick={() => void submit(false)}
         >
-          仅创建
+          {t("library.taskDialog.createOnly")}
         </Button>
         <Button
           type="button"
@@ -250,7 +268,9 @@ export function CreateTaskFromContentDialog({
           disabled={busy || !title.trim() || !client.online}
           onClick={() => void submit(true)}
         >
-          {busy ? "创建中…" : "创建并打开"}
+          {busy
+            ? t("library.taskDialog.creating")
+            : t("library.taskDialog.createAndOpen")}
         </Button>
       </DialogFooter>
     </Dialog>

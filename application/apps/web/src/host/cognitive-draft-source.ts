@@ -15,6 +15,7 @@ import {
   cognitiveWorkSurfaceKey,
   type CognitiveWorkSurface,
 } from "./work-surface.js";
+import { t } from "../i18n/index.js";
 
 export type CognitiveDraftSourceResult =
   { ok: true; draft: InputDraft } | { ok: false; error: string };
@@ -90,7 +91,7 @@ export function pinCognitiveDraftOriginal(
     )
       return {
         ok: false,
-        error: "应用目标与原件工作范围不一致，原草稿已保留。",
+        error: t("common_host.cognitive.targetScopeMismatch"),
       };
     if (!slot?.value && !draft.body.trim() && !draft.attachments?.length)
       return { ok: true, draft };
@@ -108,7 +109,7 @@ export function pinCognitiveDraftOriginal(
     )
       return {
         ok: false,
-        error: "应用目标与原件工作范围不一致，原草稿已保留。",
+        error: t("common_host.cognitive.targetScopeMismatch"),
       };
     if (
       (original &&
@@ -120,9 +121,15 @@ export function pinCognitiveDraftOriginal(
           JSON.stringify(parseDomainAuthority(source.authority)) !==
             JSON.stringify(pinned.authority)))
     )
-      return { ok: false, error: "原件工作范围已有变化，原草稿已保留。" };
+      return {
+        ok: false,
+        error: t("common_host.cognitive.originalScopeChanged"),
+      };
     return { ok: true, draft: { ...draft, cognitiveObject: pinned } };
   } catch {
-    return { ok: false, error: "原件引用无效，原草稿已保留。" };
+    return {
+      ok: false,
+      error: t("common_host.cognitive.invalidOriginalReference"),
+    };
   }
 }

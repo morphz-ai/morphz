@@ -7,6 +7,8 @@ import {
 import { spaceKind, type Workspace } from "../../../packages/core/src/model.js";
 import type { BrowserResultMap } from "../../../packages/cognitive-app-sdk/src/browser-wire.js";
 import type { WorkspaceClient } from "./client.js";
+import { t, useLocale } from "./i18n/index.js";
+import { compareLocaleStrings } from "./i18n/format.js";
 import {
   Badge,
   Button,
@@ -45,6 +47,7 @@ export function ProjectAssociationDialog({
   request: ProjectAssociationRequest;
   onDone: (outcome: ProjectAssociationOutcome) => void;
 }) {
+  const locale = useLocale();
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -66,8 +69,8 @@ export function ProjectAssociationDialog({
         .filter((p) =>
           p.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
         )
-        .sort((a, b) => a.title.localeCompare(b.title, "zh-CN")),
-    [state.projects, query],
+        .sort((a, b) => compareLocaleStrings(a.title, b.title, locale)),
+    [state.projects, query, locale],
   );
 
   async function bindToProject(target: Project) {
@@ -94,7 +97,7 @@ export function ProjectAssociationDialog({
       });
     } catch (err) {
       if (alive.current) {
-        setError((err as Error).message || "关联项目失败，请重试。");
+        setError((err as Error).message || t("projects.associate.bindError"));
       }
     } finally {
       if (alive.current) setBusy(false);
@@ -131,7 +134,9 @@ export function ProjectAssociationDialog({
       });
     } catch (err) {
       if (alive.current) {
-        setError((err as Error).message || "创建并关联项目失败。");
+        setError(
+          (err as Error).message || t("projects.associate.createAndBindError"),
+        );
       }
     } finally {
       if (alive.current) setBusy(false);
@@ -159,7 +164,7 @@ export function ProjectAssociationDialog({
       onDone({ status: "unbound" });
     } catch (err) {
       if (alive.current) {
-        setError((err as Error).message || "取消关联失败。");
+        setError((err as Error).message || t("projects.associate.unbindError"));
       }
     } finally {
       if (alive.current) setBusy(false);
@@ -171,28 +176,28 @@ export function ProjectAssociationDialog({
       className="project-association-dialog"
       busy={busy}
       onClose={() => onDone({ status: "cancelled" })}
-      aria-label="关联到项目"
+      aria-label={t("projects.associate.title")}
       size="md"
     >
       <DialogHeader>
-        <DialogTitle>关联到项目</DialogTitle>
+        <DialogTitle>{t("projects.associate.title")}</DialogTitle>
         <DialogClose
-          aria-label="关闭"
+          aria-label={t("projects.close")}
           disabled={busy}
           onClick={() => onDone({ status: "cancelled" })}
         />
       </DialogHeader>
       <DialogBody className="gap-3">
         <p className="text-sm text-muted-foreground">
-          将「{request.title}」关联到一个项目后，在项目主页的「概览」和「资料」中即可随时打开它。
+          {t("projects.associate.description", { title: request.title })}
         </p>
 
         <Field>
-          查找已有项目
+          {t("projects.associate.searchLabel")}
           <Input
             autoFocus
-            aria-label="搜索目标项目"
-            placeholder="输入项目名称筛选…"
+            aria-label={t("projects.associate.searchAriaLabel")}
+            placeholder={t("projects.associate.searchPlaceholder")}
             value={query}
             disabled={busy}
             onChange={(event) => setQuery(event.target.value)}
@@ -203,7 +208,7 @@ export function ProjectAssociationDialog({
           <div
             className="project-association-list"
             role="list"
-            aria-label="可选项目列表"
+            aria-label={t("projects.associate.listAriaLabel")}
           >
             {activeProjects.map((project) => {
               const isCurrent = request.currentProjectId === project.id;
@@ -223,7 +228,7 @@ export function ProjectAssociationDialog({
                   {isCurrent ? (
                     <Badge variant="default" className="gap-1">
                       <Check className="w-3 h-3" aria-hidden="true" />
-                      当前已关联
+                      {t("projects.associate.currentlyLinked")}
                     </Badge>
                   ) : null}
                 </Button>
@@ -232,16 +237,20 @@ export function ProjectAssociationDialog({
           </div>
         ) : (
           <EmptyState
-            title={query.trim() ? "没有找到匹配的项目" : "还没有可用项目"}
-            description="你可以在下方直接创建一个新项目并完成关联。"
+            title={
+              query.trim()
+                ? t("projects.associate.noMatch")
+                : t("projects.associate.empty")
+            }
+            description={t("projects.associate.emptyHint")}
           />
         )}
 
         <form className="flex items-center gap-2 pt-1" onSubmit={createAndBind}>
           <Input
             className="flex-1 min-w-0"
-            aria-label="新项目名称"
-            placeholder="或直接新建一个项目并关联…"
+            aria-label={t("projects.associate.newNameAriaLabel")}
+            placeholder={t("projects.associate.newNamePlaceholder")}
             maxLength={180}
             value={creatingTitle}
             disabled={busy}
@@ -255,7 +264,7 @@ export function ProjectAssociationDialog({
             disabled={busy || !creatingTitle.trim()}
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>新建并关联</span>
+            <span>{t("projects.associate.createAndBind")}</span>
           </Button>
         </form>
 
@@ -270,7 +279,7 @@ export function ProjectAssociationDialog({
             onClick={() => void unbindCurrent()}
           >
             <Unlink className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>取消关联</span>
+            <span>{t("projects.associate.unbind")}</span>
           </Button>
         )}
         <Button
@@ -279,7 +288,7 @@ export function ProjectAssociationDialog({
           disabled={busy}
           onClick={() => onDone({ status: "cancelled" })}
         >
-          关闭
+          {t("projects.close")}
         </Button>
       </DialogFooter>
     </Dialog>

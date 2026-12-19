@@ -45,6 +45,7 @@ import {
   type CoreSurfaceView,
 } from "./core-surface-applications.js";
 import { isExperimentalPresentationEntry } from "./experimental-applications.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function ApplicationDock({
   applications,
@@ -101,6 +102,7 @@ export function ApplicationDock({
   onActivateRunning?: (entry: ApplicationPresentationEntry) => void;
   onCloseRunning?: (key: string) => void;
 }) {
+  useLocale();
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const launching = useRef(false);
@@ -264,7 +266,9 @@ export function ApplicationDock({
       const inSidebar = Boolean(sidebarPinned?.includes(key));
       items.push({
         id: "toggle-sidebar",
-        label: inSidebar ? "从左侧栏移除" : "固定到左侧栏",
+        label: inSidebar
+          ? t("applications.common.removeFromSidebar")
+          : t("applications.common.pinToSidebar"),
         icon: inSidebar ? <PanelLeftClose /> : <PanelLeft />,
         onSelect: () => onPinSidebar(key),
       });
@@ -272,7 +276,9 @@ export function ApplicationDock({
     const inDock = keys.includes(key);
     items.push({
       id: "toggle-dock",
-      label: inDock ? "从 Dock 移除" : "固定到 Dock",
+      label: inDock
+        ? t("applications.common.removeFromDock")
+        : t("applications.common.pinToDock"),
       icon: inDock ? <PinOff /> : <Pin />,
       onSelect: () => {
         if (inDock && returnFocusTo?.dataset.dockSource === "dock") {
@@ -284,7 +290,7 @@ export function ApplicationDock({
     if (runningSet.has(key) && onCloseRunning) {
       items.push({
         id: "close-running",
-        label: "关闭应用",
+        label: t("applications.dock.closeApp"),
         icon: <X />,
         onSelect: () => onCloseRunning(key),
       });
@@ -293,7 +299,7 @@ export function ApplicationDock({
       x,
       y,
       returnFocusTo,
-      label: `${title}快捷操作`,
+      label: t("applications.common.shortcutActionsAria", { title }),
       items,
     });
   }
@@ -369,7 +375,7 @@ export function ApplicationDock({
               ),
             label: presentationTitle(draggedEntry),
             intent,
-            hint: isRemove ? "移除快捷入口（保留应用）" : undefined,
+            hint: isRemove ? t("applications.dock.dragRemoveHint") : undefined,
             hintPlacement: isRemove ? "above" : "below",
             hintClassName: isRemove ? "application-dock-drag-hint" : undefined,
           };
@@ -393,7 +399,9 @@ export function ApplicationDock({
       await onLaunch(app.application);
       if (mobileDrawer) collapseMobile(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "应用暂时无法打开。");
+      setError(
+        e instanceof Error ? e.message : t("applications.dock.launchError"),
+      );
     } finally {
       launching.current = false;
       setBusy(false);
@@ -403,7 +411,7 @@ export function ApplicationDock({
     <div
       ref={dockRef}
       className="application-dock"
-      aria-label="应用 Dock"
+      aria-label={t("applications.dock.ariaLabel")}
       data-compact={compact || undefined}
       data-mobile-drawer={mobileDrawer || undefined}
       data-mobile-expanded={(mobileDrawer && mobileExpanded) || undefined}
@@ -416,8 +424,8 @@ export function ApplicationDock({
           unstyled
           hidden={!mobileDrawer || mobileExpanded}
           className="application-dock-toggle"
-          aria-label="展开应用 Dock"
-          title="展开应用 Dock"
+          aria-label={t("applications.dock.expand")}
+          title={t("applications.dock.expand")}
           aria-expanded={false}
           onClick={expandMobile}
         >
@@ -449,12 +457,28 @@ export function ApplicationDock({
               key={presentationKey(app)}
               aria-label={
                 app.kind === "cognitive"
-                  ? `${app.gui === "available" && cognitiveChoice?.onOpen ? "打开界面" : "用于本次输入"}：${presentationTitle(app)} ${presentationVersion(app)}`
-                  : `打开${presentationTitle(app)}`
+                  ? t("applications.dock.cognitiveAria", {
+                      action:
+                        app.gui === "available" && cognitiveChoice?.onOpen
+                          ? t("applications.common.openInterface")
+                          : t("applications.common.useForThisInput"),
+                      title: presentationTitle(app),
+                      version: presentationVersion(app),
+                    })
+                  : t("applications.dock.openNamed", {
+                      title: presentationTitle(app),
+                    })
               }
               title={
                 app.kind === "cognitive"
-                  ? `${presentationTitle(app)} ${presentationVersion(app)} · ${app.gui === "available" && cognitiveChoice?.onOpen ? "打开独立界面" : "用于本次输入"}`
+                  ? t("applications.dock.cognitiveTitle", {
+                      title: presentationTitle(app),
+                      version: presentationVersion(app),
+                      action:
+                        app.gui === "available" && cognitiveChoice?.onOpen
+                          ? t("applications.common.openStandaloneInterface")
+                          : t("applications.common.useForThisInput"),
+                    })
                   : presentationTitle(app)
               }
               disabled={
@@ -468,7 +492,7 @@ export function ApplicationDock({
                   ? cognitiveChoice?.selectedKey === app.key
                   : activeKey === presentationKey(app)
               }
-              aria-description="拖动调整顺序，拖出仅移除快捷入口；也可按 Alt 加左右方向键排序，Delete 取消固定"
+              aria-description={t("applications.dock.shortcutDragDescription")}
               aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Delete"
               data-dock-key={presentationKey(app)}
               data-dock-source="dock"
@@ -532,7 +556,7 @@ export function ApplicationDock({
             <div
               className="application-dock-running"
               role="group"
-              aria-label="运行中的应用"
+              aria-label={t("applications.dock.runningAppsAria")}
             >
               {runningUnpinned.map((app) => {
                 const key = presentationKey(app);
@@ -543,8 +567,10 @@ export function ApplicationDock({
                       unstyled
                       className="application-dock-shortcut"
                       data-running="true"
-                      aria-label={`切换到运行中的${title}`}
-                      title={`${title} · 运行中`}
+                      aria-label={t("applications.dock.switchToRunningAria", {
+                        title,
+                      })}
+                      title={t("applications.dock.runningTitle", { title })}
                       disabled={busy}
                       aria-pressed={activeKey === key}
                       onContextMenu={(event) => {
@@ -583,8 +609,10 @@ export function ApplicationDock({
                       <Button
                         unstyled
                         className="application-dock-close"
-                        aria-label={`关闭应用 ${title}`}
-                        title={`关闭 ${title}`}
+                        aria-label={t("applications.dock.closeAppNamed", {
+                          title,
+                        })}
+                        title={t("applications.dock.closeNamed", { title })}
                         disabled={closingKeys?.has(key)}
                         onPointerDown={(event) => event.stopPropagation()}
                         onClick={(event) => {
@@ -606,8 +634,8 @@ export function ApplicationDock({
         )}
         <ComposerOptions
           triggerRef={launcher}
-          label="全部应用"
-          menuLabel="选择应用"
+          label={t("applications.dock.allApps")}
+          menuLabel={t("applications.dock.chooseApp")}
           triggerIcon={<ApplicationLauncherIcon />}
           triggerClassName="application-dock-shortcut"
           menuClassName={`application-dock-menu application-dock-menu-${Math.min(4, Math.max(1, entries.length))}`}
@@ -629,7 +657,7 @@ export function ApplicationDock({
               <div
                 className="application-dock-catalog"
                 role="list"
-                aria-label="已授权应用"
+                aria-label={t("applications.dock.authorizedAppsAria")}
               >
                 {entries.map((app) => {
                   const key = presentationKey(app);
@@ -644,14 +672,30 @@ export function ApplicationDock({
                         className="application-dock-launch"
                         aria-label={
                           app.kind === "cognitive"
-                            ? app.gui === "available" && cognitiveChoice?.onOpen
-                              ? `打开界面：${presentationTitle(app)} ${presentationVersion(app)}`
-                              : `用于本次输入：${presentationTitle(app)} ${presentationVersion(app)}`
-                            : `打开${presentationTitle(app)}`
+                            ? t("applications.dock.cognitiveAria", {
+                                action:
+                                  app.gui === "available" &&
+                                  cognitiveChoice?.onOpen
+                                    ? t("applications.common.openInterface")
+                                    : t("applications.common.useForThisInput"),
+                                title: presentationTitle(app),
+                                version: presentationVersion(app),
+                              })
+                            : t("applications.dock.openNamed", {
+                                title: presentationTitle(app),
+                              })
                         }
                         title={
                           app.kind === "cognitive"
-                            ? `${presentationTitle(app)} ${presentationVersion(app)} · ${app.gui === "available" && cognitiveChoice?.onOpen ? "打开界面" : "用于本次输入"}`
+                            ? t("applications.dock.cognitiveTitle", {
+                                title: presentationTitle(app),
+                                version: presentationVersion(app),
+                                action:
+                                  app.gui === "available" &&
+                                  cognitiveChoice?.onOpen
+                                    ? t("applications.common.openInterface")
+                                    : t("applications.common.useForThisInput"),
+                              })
                             : presentationTitle(app)
                         }
                         disabled={
@@ -664,7 +708,9 @@ export function ApplicationDock({
                         data-drag-source={
                           interaction.preview?.key === key || undefined
                         }
-                        aria-description="拖到 Dock 或左侧栏固定；右键或长按打开快捷菜单"
+                        aria-description={t(
+                          "applications.dock.launcherDragDescription",
+                        )}
                         onKeyDown={(event) => {
                           if (!triggerContextKey(event, app)) {
                             interaction.keyboard(event, key);
@@ -718,7 +764,9 @@ export function ApplicationDock({
                             ? ` ${presentationVersion(app)}`
                             : ""}
                           {isExperimentalPresentationEntry(app) && (
-                            <span className="app-experimental-badge">实验版</span>
+                            <span className="app-experimental-badge">
+                              {t("applications.common.experimentalBadge")}
+                            </span>
                           )}
                         </span>
                       </Button>
@@ -735,7 +783,7 @@ export function ApplicationDock({
                   onManage();
                 }}
               >
-                管理应用
+                {t("applications.dock.manageApps")}
               </Button>
             </>
           )}
@@ -745,8 +793,8 @@ export function ApplicationDock({
           unstyled
           hidden={!(mobileDrawer && mobileExpanded)}
           className="application-dock-collapse"
-          aria-label="收起应用 Dock"
-          title="收起应用 Dock"
+          aria-label={t("applications.dock.collapse")}
+          title={t("applications.dock.collapse")}
           aria-expanded={true}
           onClick={() => collapseMobile(true)}
         >

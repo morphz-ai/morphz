@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { t } from "./i18n/index.js";
 import { applicationStoragePrefix } from "../../../packages/core/src/application-names.js";
 import { isDirectedContinuation } from "../../../packages/core/src/continuation.js";
 import {
@@ -47,7 +48,7 @@ export function matchSavedInputOperation(
       : candidate,
   );
   if (JSON.stringify(saved) !== JSON.stringify(parsed))
-    throw new Error("这条消息已保存，请从原消息重试；新草稿未发送。");
+    throw new Error(t("conversation.savedInput.alreadySaved"));
   return saved;
 }
 export const inputSubmissionSchema = z.object({
@@ -110,12 +111,12 @@ export function saveInputLocally(
 ) {
   const parsed = savedInputSchema.parse(input);
   if (parsed.operation.type !== "record-input")
-    throw new Error("只能保存未发送的消息。");
+    throw new Error(t("conversation.savedInput.unsentOnly"));
   const key = prefix(scope) + parsed.commandId;
   try {
     storage.setItem(key, JSON.stringify(parsed));
   } catch {
-    throw new Error("本机暂时无法保存这条消息；编辑框中的内容仍在。");
+    throw new Error(t("conversation.savedInput.saveFailed"));
   }
 }
 
@@ -152,7 +153,10 @@ export function withSavedInputs(
     if (entry.submission) {
       submissions[entry.commandId] =
         entry.submission.state === "sending" && !sendingIds.has(entry.commandId)
-          ? { state: "failed", error: "发送结果待确认，点击重试。" }
+          ? {
+              state: "failed",
+              error: t("conversation.savedInput.uncertainDelivery"),
+            }
           : entry.submission;
     }
     const {

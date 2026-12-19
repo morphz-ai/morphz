@@ -36,9 +36,10 @@ import {
   FieldError,
   Input,
 } from "../components/ui/index.js";
+import { t, useLocale } from "../i18n/index.js";
 import {
-  CHANNEL_UI_META,
   ChannelBrandIcon,
+  getChannelUiMeta,
 } from "./ChannelBrandIcon.js";
 import {
   cancelChannelLogin,
@@ -83,6 +84,7 @@ export function ChannelOnboardingDialog({
   onAccountCreated?: (account: ChannelAccountView) => void;
   onCompleted: (account: ChannelAccountView) => void;
 }) {
+  useLocale();
   const titleId = useId();
   const manualFormId = useId();
   const claimFormId = useId();
@@ -168,7 +170,7 @@ export function ChannelOnboardingDialog({
         const account = await getChannelAccount({ accountId: snap.accountId });
         if (!account) {
           confirmedHandledRef.current = null;
-          setError("账号已完成登录，但暂未读取到账号记录，请稍后刷新查看。");
+          setError(t("channels.onboarding.errorAccountMissing"));
           return;
         }
         if (account.ownerPeerId && !account.ownerClaimPending) {
@@ -184,7 +186,7 @@ export function ChannelOnboardingDialog({
         setStep("claim");
       } catch (err) {
         confirmedHandledRef.current = null;
-        setError(errorText(err, "获取已接入通道详情失败。"));
+        setError(errorText(err, t("channels.onboarding.errorGetDetails")));
       }
     },
     [finishWithAccount],
@@ -209,10 +211,10 @@ export function ChannelOnboardingDialog({
         if (snap.status === "confirmed") {
           await handleConfirmedLogin(snap);
         } else if (snap.status === "failed" || snap.status === "expired") {
-          setError(snap.message || "生成登录二维码失败，请重试。");
+          setError(snap.message || t("channels.onboarding.errorGenerateQr"));
         }
       } catch (err) {
-        setError(errorText(err, "启动扫码登录失败。"));
+        setError(errorText(err, t("channels.onboarding.errorStartQr")));
       } finally {
         setLoginBusy(false);
       }
@@ -243,7 +245,7 @@ export function ChannelOnboardingDialog({
     }
 
     if (initialAccount) {
-      const meta = CHANNEL_UI_META[initialAccount.channel];
+      const meta = getChannelUiMeta(initialAccount.channel);
       setSelectedChannel(initialAccount.channel);
       if (meta.defaultLoginMode === "qr") {
         void beginQrFlow(initialAccount.channel);
@@ -254,7 +256,7 @@ export function ChannelOnboardingDialog({
     }
 
     if (initialChannel) {
-      const meta = CHANNEL_UI_META[initialChannel];
+      const meta = getChannelUiMeta(initialChannel);
       setSelectedChannel(initialChannel);
       if (meta.defaultLoginMode === "qr") {
         void beginQrFlow(initialChannel);
@@ -321,8 +323,8 @@ export function ChannelOnboardingDialog({
           setError(
             snap.message ||
               (stepRef.current === "credentials"
-                ? "凭据校验失败，请检查后重试。"
-                : "登录已失效，请刷新二维码重试。"),
+                ? t("channels.onboarding.errorVerifyCredentials")
+                : t("channels.onboarding.errorLoginExpired")),
           );
         }
       },
@@ -342,8 +344,8 @@ export function ChannelOnboardingDialog({
                 setError(
                   snap.message ||
                     (stepRef.current === "credentials"
-                      ? "凭据校验失败，请检查后重试。"
-                      : "登录已失效，请刷新二维码重试。"),
+                      ? t("channels.onboarding.errorVerifyCredentials")
+                      : t("channels.onboarding.errorLoginExpired")),
                 );
               }
             })
@@ -388,7 +390,7 @@ export function ChannelOnboardingDialog({
     if (!loginSnap || verifyBusy) return;
     const code = verifyCode.trim();
     if (!code) {
-      setError("请输入手机上显示的验证码。");
+      setError(t("channels.onboarding.errorVerifyCodeRequired"));
       return;
     }
     setVerifyBusy(true);
@@ -407,7 +409,7 @@ export function ChannelOnboardingDialog({
         await handleConfirmedLogin(next);
       }
     } catch (err) {
-      setError(errorText(err, "提交验证码失败，请重试。"));
+      setError(errorText(err, t("channels.onboarding.errorSubmitVerifyCode")));
     } finally {
       setVerifyBusy(false);
     }
@@ -420,12 +422,14 @@ export function ChannelOnboardingDialog({
   async function handleCredentialsSubmit(event: FormEvent) {
     event.preventDefault();
     if (credentialsVerifying) return;
-    const meta = CHANNEL_UI_META[selectedChannel];
+    const meta = getChannelUiMeta(selectedChannel);
     const cleanCreds: Record<string, string> = {};
     for (const field of meta.credentialFields) {
       const val = (credentials[field.key] ?? "").trim();
       if (!val) {
-        setError(`请填写 ${field.label}。`);
+        setError(
+          t("channels.onboarding.errorFieldRequired", { label: field.label }),
+        );
         return;
       }
       cleanCreds[field.key] = val;
@@ -448,10 +452,12 @@ export function ChannelOnboardingDialog({
       if (snap.status === "confirmed") {
         await handleConfirmedLogin(snap);
       } else if (snap.status === "failed" || snap.status === "expired") {
-        setError(snap.message || "凭据校验失败，请检查后重试。");
+        setError(
+          snap.message || t("channels.onboarding.errorVerifyCredentials"),
+        );
       }
     } catch (err) {
-      setError(errorText(err, "接入凭据校验失败，请检查后重试。"));
+      setError(errorText(err, t("channels.onboarding.errorConnectCredentials")));
     } finally {
       setLoginBusy(false);
     }
@@ -470,7 +476,7 @@ export function ChannelOnboardingDialog({
       setClaimAccount(updated);
       setClaimCode(updated.claimCode ?? null);
     } catch (err) {
-      setError(errorText(err, "刷新绑定码失败。"));
+      setError(errorText(err, t("channels.onboarding.errorRefreshClaimCode")));
     } finally {
       setClaimBusy(false);
     }
@@ -481,7 +487,7 @@ export function ChannelOnboardingDialog({
     if (!claimAccount || claimBusy) return;
     const cleanPeer = manualPeerId.trim();
     if (!cleanPeer) {
-      setError("请输入本人账号的 Peer ID。");
+      setError(t("channels.onboarding.errorPeerIdRequired"));
       return;
     }
     setClaimBusy(true);
@@ -495,7 +501,7 @@ export function ChannelOnboardingDialog({
       });
       finishWithAccount(updated);
     } catch (err) {
-      setError(errorText(err, "手动绑定失败，请核对修订或重试。"));
+      setError(errorText(err, t("channels.onboarding.errorManualClaim")));
     } finally {
       setClaimBusy(false);
     }
@@ -515,22 +521,22 @@ export function ChannelOnboardingDialog({
         setCopiedCode(false);
       }, 1800);
     } catch {
-      setError("复制失败，请手动选中验证码复制。");
+      setError(t("channels.onboarding.errorCopyCode"));
     }
   }
 
-  const meta = CHANNEL_UI_META[selectedChannel];
+  const meta = getChannelUiMeta(selectedChannel);
   const entries = catalog?.channels ?? [...STATIC_CHANNEL_CATALOG];
   const unavailable = catalog?.available === false;
 
   const dialogTitle =
     step === "choose"
-      ? "接入消息通道"
+      ? t("channels.onboarding.titleChoose")
       : step === "qr"
-        ? `扫码接入${meta.name}`
+        ? t("channels.onboarding.titleQr", { name: meta.name })
         : step === "credentials"
-          ? `配置${meta.name}凭据`
-          : `验证${meta.name}本人身份`;
+          ? t("channels.onboarding.titleCredentials", { name: meta.name })
+          : t("channels.onboarding.titleClaim", { name: meta.name });
 
   return (
     <Dialog
@@ -543,7 +549,7 @@ export function ChannelOnboardingDialog({
       <DialogHeader>
         <DialogTitle id={titleId}>{dialogTitle}</DialogTitle>
         <DialogClose
-          aria-label="关闭接入向导"
+          aria-label={t("channels.onboarding.closeAriaLabel")}
           disabled={loginBusy || verifyBusy || claimBusy}
           onClick={handleClose}
         />
@@ -553,22 +559,22 @@ export function ChannelOnboardingDialog({
         {step === "choose" && (
           <div className="channel-onboarding-section">
             <DialogDescription>
-              将常用聊天工具接入「对话」。每个通道独立记录消息，同时共享你的全部上下文与记忆。
+              {t("channels.onboarding.chooseDescription")}
             </DialogDescription>
             {unavailable && (
               <div className="channel-unavailable-notice" role="status">
                 {catalog?.unavailableReason ||
-                  "当前环境暂未找到可用的通道网关程序，完成配置后即可直接启用。"}
+                  t("channels.onboarding.unavailableFallback")}
               </div>
             )}
             <div
               className="channel-onboarding-grid"
               role="list"
-              aria-label="支持的外部消息通道"
+              aria-label={t("channels.onboarding.supportedListLabel")}
             >
               {entries.map((entry) => {
                 const channelKind = entry.name as ChannelKind;
-                const channelMeta = CHANNEL_UI_META[channelKind];
+                const channelMeta = getChannelUiMeta(channelKind);
                 if (!channelMeta) return null;
                 const disabled =
                   unavailable || entry.availability === "planned";
@@ -605,8 +611,8 @@ export function ChannelOnboardingDialog({
                         }
                       >
                         {channelMeta.defaultLoginMode === "qr"
-                          ? "扫码登录"
-                          : "令牌接入"}
+                          ? t("channels.onboarding.modeQr")
+                          : t("channels.onboarding.modeCredentials")}
                       </Badge>
                     </span>
                     <span className="channel-onboarding-card-tier w-full">
@@ -629,43 +635,52 @@ export function ChannelOnboardingDialog({
             <div className="channel-qr-box">
               {loginBusy && !loginSnap ? (
                 <p className="channel-qr-placeholder" role="status">
-                  正在生成{meta.name}二维码…
+                  {t("channels.onboarding.qrGenerating", { name: meta.name })}
                 </p>
               ) : loginSnap?.qrUrl ? (
                 <QrCodeSvg
                   value={loginSnap.qrUrl}
-                  label={`${meta.name}登录二维码`}
+                  label={t("channels.onboarding.qrImageLabel", {
+                    name: meta.name,
+                  })}
                 />
               ) : (
                 <p className="channel-qr-placeholder" role="status">
                   {loginSnap?.status === "expired" || loginSnap?.status === "failed"
-                    ? "二维码已失效"
-                    : "正在获取二维码…"}
+                    ? t("channels.onboarding.qrExpiredShort")
+                    : t("channels.onboarding.qrFetching")}
                 </p>
               )}
 
               <div className="channel-qr-status" role="status" aria-live="polite">
                 {loginSnap?.status === "qr_ready" && (
-                  <span>请使用手机{meta.name}扫描上方二维码</span>
+                  <span>
+                    {t("channels.onboarding.qrReady", { name: meta.name })}
+                  </span>
                 )}
                 {loginSnap?.status === "scanned" && (
                   <span>
-                    已扫码，请在手机上确认授权
-                    {loginSnap.hint ? `（${loginSnap.hint}）` : ""}
+                    {loginSnap.hint
+                      ? t("channels.onboarding.qrScannedWithHint", {
+                          hint: loginSnap.hint,
+                        })
+                      : t("channels.onboarding.qrScanned")}
                   </span>
                 )}
                 {loginSnap?.status === "verify_code_required" && (
                   <span>
                     {loginSnap.retry
-                      ? "验证码校验未通过，请重新输入手机上显示的 6 位数字验证码"
-                      : "微信安全验证：请输入手机确认页显示的验证码"}
+                      ? t("channels.onboarding.qrVerifyRetry")
+                      : t("channels.onboarding.qrVerifyPrompt")}
                   </span>
                 )}
                 {loginSnap?.status === "expired" && (
-                  <span>二维码已过期，请刷新重试</span>
+                  <span>{t("channels.onboarding.qrExpired")}</span>
                 )}
                 {loginSnap?.status === "failed" && (
-                  <span>{loginSnap.message || "登录失败，请刷新二维码重试"}</span>
+                  <span>
+                    {loginSnap.message || t("channels.onboarding.qrFailed")}
+                  </span>
                 )}
               </div>
 
@@ -676,7 +691,7 @@ export function ChannelOnboardingDialog({
                   rel="noopener noreferrer"
                   className="channel-qr-link"
                 >
-                  在浏览器中打开授权页
+                  {t("channels.onboarding.openAuthPage")}
                   <ExternalLink size={13} aria-hidden="true" />
                 </a>
               )}
@@ -684,8 +699,7 @@ export function ChannelOnboardingDialog({
 
             {selectedChannel === "wechat" && (
               <div className="channel-qr-protocol-note" role="note">
-                Morphz 使用 OpenClaw
-                协议本地直连微信，扫码后手机端确认页会显示「OpenClaw」名称，这是正常现象，点击确认即可。你的聊天内容仅保存在本地工作区。
+                {t("channels.onboarding.wechatProtocolNote")}
               </div>
             )}
 
@@ -695,7 +709,7 @@ export function ChannelOnboardingDialog({
                 className="channel-verify-form"
               >
                 <Field>
-                  <span>手机确认验证码</span>
+                  <span>{t("channels.onboarding.verifyCodeLabel")}</span>
                   <div className="channel-verify-row">
                     <Input
                       type="text"
@@ -704,13 +718,15 @@ export function ChannelOnboardingDialog({
                       autoCorrect="off"
                       autoCapitalize="none"
                       spellCheck={false}
-                      placeholder="输入数字验证码"
+                      placeholder={t("channels.onboarding.verifyCodePlaceholder")}
                       value={verifyCode}
                       onChange={(e) => setVerifyCode(e.target.value)}
                       required
                     />
                     <Button type="submit" variant="primary" disabled={verifyBusy}>
-                      {verifyBusy ? "提交中…" : "确认提交"}
+                      {verifyBusy
+                        ? t("channels.onboarding.verifySubmitting")
+                        : t("channels.onboarding.verifySubmit")}
                     </Button>
                   </div>
                 </Field>
@@ -728,7 +744,7 @@ export function ChannelOnboardingDialog({
                   onClick={() => void beginQrFlow(selectedChannel)}
                 >
                   <RefreshCw size={14} aria-hidden="true" />
-                  刷新二维码
+                  {t("channels.onboarding.refreshQr")}
                 </Button>
               </div>
             )}
@@ -748,7 +764,7 @@ export function ChannelOnboardingDialog({
                     setStep("credentials");
                   }}
                 >
-                  改用自有开发者凭据手动接入
+                  {t("channels.onboarding.switchToManualCredentials")}
                 </Button>
               </div>
             )}
@@ -797,7 +813,15 @@ export function ChannelOnboardingDialog({
                         variant="ghost"
                         size="icon-sm"
                         aria-pressed={revealed}
-                        aria-label={revealed ? `隐藏 ${field.label}` : `显示 ${field.label}`}
+                        aria-label={
+                          revealed
+                            ? t("channels.onboarding.hideField", {
+                                label: field.label,
+                              })
+                            : t("channels.onboarding.showField", {
+                                label: field.label,
+                              })
+                        }
                         onClick={() =>
                           setRevealedKeys((prev) => ({
                             ...prev,
@@ -827,16 +851,18 @@ export function ChannelOnboardingDialog({
         {step === "claim" && claimAccount && (
           <div className="channel-onboarding-section">
             <DialogDescription>
-              账号 <strong>{claimAccount.displayName}</strong> 已连接。在完成本人验证前，来自陌生人的消息不会进入你的对话或记忆。
+              {t("channels.onboarding.claimDescriptionPrefix")}{" "}
+              <strong>{claimAccount.displayName}</strong>{" "}
+              {t("channels.onboarding.claimDescriptionSuffix")}
             </DialogDescription>
 
             <div className="channel-claim-box">
               <p className="channel-claim-guide">
-                {CHANNEL_UI_META[claimAccount.channel].ownerClaimGuide}
+                {getChannelUiMeta(claimAccount.channel).ownerClaimGuide}
               </p>
               <div className="channel-claim-code-row">
                 <code className="channel-claim-code" data-testid="channel-claim-code">
-                  {claimCode ?? "已失效（请重新生成）"}
+                  {claimCode ?? t("channels.onboarding.claimCodeExpired")}
                 </code>
                 {claimCode && (
                   <Button
@@ -850,7 +876,9 @@ export function ChannelOnboardingDialog({
                     ) : (
                       <Copy size={14} aria-hidden="true" />
                     )}
-                    {copiedCode ? "已复制" : "复制"}
+                    {copiedCode
+                      ? t("channels.action.copied")
+                      : t("channels.action.copy")}
                   </Button>
                 )}
                 <Button
@@ -861,12 +889,13 @@ export function ChannelOnboardingDialog({
                   onClick={() => void handleRegenerateClaim()}
                 >
                   <RefreshCw size={14} aria-hidden="true" />
-                  刷新验证码
+                  {t("channels.onboarding.refreshClaimCode")}
                 </Button>
               </div>
               <p className="channel-claim-wait" role="status" aria-live="polite">
-                正在等待你发送验证码（支持直接发送 6 位数字或{" "}
-                <code>/bind 验证码</code>）…
+                {t("channels.onboarding.claimWaitingPrefix")}{" "}
+                <code>{t("channels.onboarding.claimWaitingCode")}</code>
+                {t("channels.onboarding.claimWaitingSuffix")}
               </p>
             </div>
 
@@ -879,7 +908,7 @@ export function ChannelOnboardingDialog({
                 aria-controls={claimFormId}
                 onClick={() => setManualClaimOpen((prev) => !prev)}
               >
-                已知本人 Peer ID / OpenID？手动绑定
+                {t("channels.onboarding.manualClaimToggle")}
               </Button>
             </div>
 
@@ -890,20 +919,22 @@ export function ChannelOnboardingDialog({
                 onSubmit={(e) => void handleManualClaimSubmit(e)}
               >
                 <Field>
-                  <span>本人平台 Peer ID（如 open_id / user_id）</span>
+                  <span>{t("channels.onboarding.manualPeerIdLabel")}</span>
                   <div className="channel-verify-row">
                     <Input
                       type="text"
                       autoCorrect="off"
                       autoCapitalize="none"
                       spellCheck={false}
-                      placeholder="例如 ou_xxx 或 123456789"
+                      placeholder={t("channels.onboarding.manualPeerIdPlaceholder")}
                       value={manualPeerId}
                       onChange={(e) => setManualPeerId(e.target.value)}
                       required
                     />
                     <Button type="submit" variant="secondary" disabled={claimBusy}>
-                      {claimBusy ? "绑定中…" : "确认绑定"}
+                      {claimBusy
+                        ? t("channels.onboarding.binding")
+                        : t("channels.onboarding.confirmBind")}
                     </Button>
                   </div>
                 </Field>
@@ -927,7 +958,7 @@ export function ChannelOnboardingDialog({
               setStep("choose");
             }}
           >
-            返回上一步
+            {t("channels.action.backPrev")}
           </Button>
         )}
         {step === "credentials" ? (
@@ -949,7 +980,9 @@ export function ChannelOnboardingDialog({
                   }
                 }}
               >
-                {meta.defaultLoginMode === "qr" ? "返回扫码" : "返回"}
+                {meta.defaultLoginMode === "qr"
+                  ? t("channels.action.backToQr")
+                  : t("channels.action.back")}
               </Button>
             )}
             <Button
@@ -957,7 +990,7 @@ export function ChannelOnboardingDialog({
               variant="secondary"
               onClick={handleClose}
             >
-              关闭
+              {t("channels.action.close")}
             </Button>
             <Button
               type="submit"
@@ -965,12 +998,16 @@ export function ChannelOnboardingDialog({
               variant="primary"
               disabled={credentialsVerifying}
             >
-              {credentialsVerifying ? "验证并连接中…" : "验证并接入"}
+              {credentialsVerifying
+                ? t("channels.onboarding.verifyingAndConnecting")
+                : t("channels.onboarding.verifyAndConnect")}
             </Button>
           </>
         ) : (
           <Button type="button" variant="secondary" onClick={handleClose}>
-            {step === "claim" ? "稍后验证并关闭" : "关闭"}
+            {step === "claim"
+              ? t("channels.onboarding.verifyLaterAndClose")
+              : t("channels.action.close")}
           </Button>
         )}
       </DialogFooter>

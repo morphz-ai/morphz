@@ -5,6 +5,7 @@ import {
   type ModelCatalog,
   type ReasoningEffort,
 } from "../../../packages/core/src/inference.js";
+import { t } from "./i18n/index.js";
 
 /** A display projection only: never invent capabilities or change routing. */
 export function composerSettingsSummary({
@@ -39,7 +40,7 @@ export function composerSettingsSummary({
     : undefined;
   const modelName = configured
     ? option?.physical_models?.join(" / ") || option?.label || id
-    : "未配置模型";
+    : t("common_a.composerSettings.unconfiguredModel");
   const resolvedReasoning = !configured
     ? undefined
     : catalog

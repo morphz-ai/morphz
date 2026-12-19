@@ -18,11 +18,12 @@ import {
   FieldError,
   Input,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 function friendlyError(cause: unknown, fallback: string): string {
   if (cause instanceof Error && cause.message) {
     if (cause.message.includes("No handler registered for 'cloud:")) {
-      return "桌面端主进程尚未更新，请完全退出 Morphz（⌘Q）并重新打开后再试。";
+      return t("common.cloudLogin.desktopMainOutdated");
     }
     return cause.message;
   }
@@ -38,6 +39,7 @@ export function CloudLoginDialog({
   state: DesktopCloudState | null;
   onClose: () => void;
 }) {
+  useLocale();
   const cloudBridge =
     typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
   const primaryButtonRef = useRef<HTMLButtonElement>(null);
@@ -85,7 +87,7 @@ export function CloudLoginDialog({
       await copyText(url);
       setCopiedUrl(true);
     } catch {
-      setActionError("无法复制授权链接，请使用「重新打开浏览器」。");
+      setActionError(t("common.cloudLogin.copyFailed"));
     }
   }
 
@@ -93,7 +95,7 @@ export function CloudLoginDialog({
     <Dialog
       open={open}
       size="sm"
-      aria-label="登录 Morphz"
+      aria-label={t("common.cloudLogin.dialogAriaLabel")}
       className="cloud-login-dialog"
       lightDismiss={!busy}
       busy={busy}
@@ -101,10 +103,10 @@ export function CloudLoginDialog({
       onClose={onClose}
     >
       <DialogHeader className="justify-between">
-        <DialogTitle>登录</DialogTitle>
+        <DialogTitle>{t("common.cloudLogin.title")}</DialogTitle>
         <DialogClose
           ref={closeButtonRef}
-          aria-label="关闭登录弹窗"
+          aria-label={t("common.cloudLogin.closeDialog")}
           disabled={busy}
           onClick={onClose}
         />
@@ -118,17 +120,19 @@ export function CloudLoginDialog({
             </div>
             <div>
               <h3 className="text-[15px] font-semibold leading-6 text-ink m-0">
-                等待浏览器完成授权
+                {t("common.cloudLogin.waitingBrowserTitle")}
               </h3>
               <p className="text-[12px] leading-5 text-muted-foreground m-0 mt-0.5">
-                请在已打开的浏览器窗口中登录 GitHub 并确认授权。
+                {t("common.cloudLogin.waitingBrowserDesc")}
               </p>
             </div>
           </div>
 
           {loginFlow.userCode && (
             <div className="cloud-login-code-box">
-              <span className="text-[12px] text-muted-foreground">确认码</span>
+              <span className="text-[12px] text-muted-foreground">
+                {t("common.cloudLogin.confirmationCode")}
+              </span>
               <code className="cloud-login-code">{loginFlow.userCode}</code>
             </div>
           )}
@@ -146,14 +150,16 @@ export function CloudLoginDialog({
                 void runAction(async () => {
                   const openExternal = window.morphzDesktop?.openExternal;
                   if (!openExternal) {
-                    throw new Error("当前环境不支持打开外部浏览器。");
+                    throw new Error(
+                      t("common.cloudLogin.openExternalUnsupported"),
+                    );
                   }
                   await openExternal(loginFlow.authorizeUrl);
-                }, "无法打开授权链接。")
+                }, t("common.cloudLogin.openUrlFailed"))
               }
             >
               <ExternalLink size={14} aria-hidden="true" />
-              重新打开浏览器
+              {t("common.cloudLogin.reopenBrowser")}
             </Button>
             <Button
               type="button"
@@ -167,7 +173,9 @@ export function CloudLoginDialog({
               ) : (
                 <Copy size={14} aria-hidden="true" />
               )}
-              {copiedUrl ? "已复制" : "复制链接"}
+              {copiedUrl
+                ? t("common.cloudLogin.copied")
+                : t("common.cloudLogin.copyLink")}
             </Button>
           </div>
           <DialogFooter className="mt-1 pt-2 border-t border-border justify-end">
@@ -179,11 +187,11 @@ export function CloudLoginDialog({
               onClick={() =>
                 void runAction(
                   () => cloudBridge!.cancelLogin(),
-                  "取消登录失败。",
+                  t("common.cloudLogin.cancelLoginFailed"),
                 )
               }
             >
-              取消登录
+              {t("common.cloudLogin.cancelLogin")}
             </Button>
           </DialogFooter>
         </DialogBody>
@@ -193,10 +201,12 @@ export function CloudLoginDialog({
             <span className="text-[13px] font-medium text-ink">
               @{state?.account?.githubLogin}
             </span>
-            <Badge variant="outline">待激活</Badge>
+            <Badge variant="outline">
+              {t("common.cloudLogin.pendingActivation")}
+            </Badge>
           </div>
           <p className="text-[12px] leading-5 text-muted-foreground m-0">
-            请输入内测邀请码以激活当前云端账号，激活后将自动切换进入云端工作空间。
+            {t("common.cloudLogin.inviteDesc")}
           </p>
           <form
             className="flex flex-col gap-3"
@@ -210,13 +220,13 @@ export function CloudLoginDialog({
                   inviteCode.trim(),
                   state?.activeAccountId ?? undefined,
                 );
-              }, "邀请码激活失败。");
+              }, t("common.cloudLogin.inviteFailed"));
             }}
           >
             <Field>
-              内测邀请码
+              {t("common.cloudLogin.inviteCode")}
               <Input
-                aria-label="内测邀请码"
+                aria-label={t("common.cloudLogin.inviteCode")}
                 value={inviteCode}
                 onChange={(event) => setInviteCode(event.target.value)}
                 placeholder="MZ-XXXX-XXXX"
@@ -234,7 +244,7 @@ export function CloudLoginDialog({
                 disabled={busy}
                 onClick={onClose}
               >
-                稍后再说
+                {t("common.cloudLogin.later")}
               </Button>
               <Button
                 type="submit"
@@ -242,7 +252,9 @@ export function CloudLoginDialog({
                 size="sm"
                 disabled={busy || !inviteCode.trim() || !cloudBridge}
               >
-                {busy ? "激活中…" : "激活并进入云端"}
+                {busy
+                  ? t("common.cloudLogin.activating")
+                  : t("common.cloudLogin.activateAndEnter")}
               </Button>
             </DialogFooter>
           </form>
@@ -255,10 +267,10 @@ export function CloudLoginDialog({
             </div>
             <div>
               <h3 className="text-[15px] font-semibold leading-6 text-ink m-0">
-                登录 Morphz 云端
+                {t("common.cloudLogin.cloudTitle")}
               </h3>
               <p className="text-[12px] leading-5 text-muted-foreground m-0 mt-0.5">
-                多端同步你的对话与项目，本地数据与已配模型始终保留。
+                {t("common.cloudLogin.cloudDesc")}
               </p>
             </div>
           </div>
@@ -273,7 +285,7 @@ export function CloudLoginDialog({
               disabled={busy}
               onClick={onClose}
             >
-              取消
+              {t("common.cloudLogin.cancel")}
             </Button>
             <Button
               ref={primaryButtonRef}
@@ -286,11 +298,11 @@ export function CloudLoginDialog({
                   clearStartupScopeHint();
                   writeDesktopCloudModeHint("cloud");
                   await cloudBridge!.startLogin();
-                }, "未能发起云端登录。")
+                }, t("common.cloudLogin.startLoginFailed"))
               }
             >
               <Cloud size={14} aria-hidden="true" />
-              使用 GitHub 登录
+              {t("common.cloudLogin.signInWithGithub")}
             </Button>
           </DialogFooter>
         </DialogBody>

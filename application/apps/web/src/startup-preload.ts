@@ -4,6 +4,7 @@ import type {
   StartupScopeHint,
 } from "./startup-preload-hint.js";
 import { readWorkspaceAgentMeta } from "./cloud-workspace-agent.js";
+import { t } from "./i18n/index.js";
 
 const STARTUP_SCOPE_HINT_KEY = "morphz:startup-scope-hint";
 const SCOPE_ID_PATTERN = /^[0-9a-zA-Z_-]{8,64}$/;
@@ -68,7 +69,9 @@ async function parseErrorResponse(response: Response): Promise<{
   code?: string;
 }> {
   let message =
-    response.status === 401 ? "登录状态已失效，请重新登录。" : "请求失败。";
+    response.status === 401
+      ? t("common_b.startup.sessionExpired")
+      : t("common_b.startup.requestFailed");
   let code: string | undefined;
   try {
     const failure = (await response.json()) as {
@@ -99,7 +102,7 @@ async function parseErrorResponse(response: Response): Promise<{
     code = "workspace_unavailable";
   }
   if (isColdStartErrorCode(code)) {
-    message = "云端工作空间正在唤醒中，请稍候…";
+    message = t("common_b.startup.waking");
   }
   return { message, code };
 }

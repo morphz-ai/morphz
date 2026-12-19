@@ -12,6 +12,7 @@ import { X } from "lucide-react";
 import { cn } from "../../lib/utils.js";
 import { useModal } from "../../useModal.js";
 import { Button } from "./button.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 export type DialogProps = Omit<ComponentPropsWithRef<"dialog">, "onClose"> & {
   open?: boolean;
@@ -252,14 +253,15 @@ export function DialogFooter({
 
 export function DialogClose({
   className,
-  "aria-label": ariaLabel = "关闭",
+  "aria-label": ariaLabel,
   ...props
 }: ComponentPropsWithRef<typeof Button>) {
+  useLocale();
   return (
     <Button
       variant="ghost"
       size="icon"
-      aria-label={ariaLabel}
+      aria-label={ariaLabel ?? t("common_a.dialog.close")}
       className={cn("shrink-0 text-muted-foreground hover:text-ink", className)}
       {...props}
     >

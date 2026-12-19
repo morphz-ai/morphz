@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { Button } from "./components/ui/index.js";
 import { CollectionSearch } from "./CollectionSearch.js";
+import { t, useLocale } from "./i18n/index.js";
 
 /** A presented creation intent, never a domain invocation or a grant. The
  * owning Host rechecks its original scope when onSelect is called. */
@@ -27,6 +28,7 @@ export function ComposerCreationMenu({
   attachments: ReactNode;
   onClose(): void;
 }) {
+  useLocale();
   const [more, setMore] = useState(false);
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
@@ -49,7 +51,10 @@ export function ComposerCreationMenu({
       unstyled
       key={action.key}
       className="composer-creation-action"
-      aria-label={`${action.label}，${action.application}`}
+      aria-label={t("conversation.creation.rowLabel", {
+        label: action.label,
+        application: action.application,
+      })}
       title={action.title}
       disabled={action.disabled}
       onClick={() => {
@@ -70,19 +75,19 @@ export function ComposerCreationMenu({
             <Button
               unstyled
               className="icon-button"
-              aria-label="返回新建与添加"
+              aria-label={t("conversation.creation.back")}
               onClick={() => setMore(false)}
             >
               <ArrowLeft />
             </Button>
-            <strong>更多应用</strong>
+            <strong>{t("conversation.creation.moreApps")}</strong>
           </div>
           <CollectionSearch
             className="composer-creation-search"
             inputRef={search}
-            label="搜索应用的新建能力"
-            clearLabel="清除搜索"
-            placeholder="搜索应用或新建能力"
+            label={t("conversation.creation.searchLabel")}
+            clearLabel={t("conversation.creation.clearSearch")}
+            placeholder={t("conversation.creation.searchPlaceholder")}
             value={query}
             onChange={setQuery}
             onKeyDown={(event) => {
@@ -106,8 +111,8 @@ export function ComposerCreationMenu({
             {matches.length === 0 && (
               <p role="status">
                 {additional.length
-                  ? "没有匹配的新建能力。"
-                  : "暂无其他已接入的新建能力。"}
+                  ? t("conversation.creation.noMatches")
+                  : t("conversation.creation.noAdditional")}
               </p>
             )}
           </div>
@@ -115,13 +120,13 @@ export function ComposerCreationMenu({
       ) : (
         <>
           {primary.length > 0 && (
-            <section aria-label="新建">
-              <h3>新建</h3>
+            <section aria-label={t("conversation.creation.createSection")}>
+              <h3>{t("conversation.creation.createSection")}</h3>
               {primary.map(row)}
             </section>
           )}
-          <section aria-label="添加资料">
-            <h3>添加资料</h3>
+          <section aria-label={t("conversation.creation.addResourcesSection")}>
+            <h3>{t("conversation.creation.addResourcesSection")}</h3>
             {attachments}
           </section>
           {additional.length > 0 && (
@@ -129,10 +134,10 @@ export function ComposerCreationMenu({
               unstyled
               ref={moreButton}
               className="composer-creation-more"
-              aria-label="更多应用新建能力"
+              aria-label={t("conversation.creation.moreAppsAriaLabel")}
               onClick={() => setMore(true)}
             >
-              <span>更多应用</span>
+              <span>{t("conversation.creation.moreApps")}</span>
               <ChevronRight />
             </Button>
           )}

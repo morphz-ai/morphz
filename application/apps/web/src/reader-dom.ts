@@ -1,3 +1,5 @@
+import { t } from "./i18n/index.js";
+
 /** Exact whole-section alignment, not indexOf(quote): repeated sentences stay distinct. */
 export function readerOffsets(domText: string, sourceText: string) {
   const domToSource = new Uint32Array(domText.length + 1),
@@ -77,13 +79,11 @@ export function readerSelection(root: HTMLElement, source: string) {
   prefix.setEnd(range.startContainer, range.startOffset);
   const offsets = readerOffsets(root.textContent ?? "", source);
   if (!offsets)
-    throw new Error(
-      "页面文字与存储原文不一致，选文尚未提交；请重新打开这份读物。",
-    );
+    throw new Error(t("common_b.readerDom.mismatch"));
   const start = offsets.domToSource[prefix.toString().length]!,
     end =
       offsets.domToSource[prefix.toString().length + range.toString().length]!;
-  if (end - start > 8000) throw new Error("请一次选择不超过 8000 字。");
+  if (end - start > 8000) throw new Error(t("common_b.readerDom.selectionTooLong"));
   return { start, end, rect: range.getBoundingClientRect() };
 }
 

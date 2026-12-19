@@ -2,6 +2,7 @@ import { memo, useMemo } from "react";
 import { z } from "zod";
 import { ArrowUpRight, Blocks } from "lucide-react";
 import { Badge, Button } from "./ui/index.js";
+import { t, useLocale } from "../i18n/index.js";
 
 const MAX_INLINE_BLOCKS = 8;
 const MAX_BLOCK_BYTES = 16 * 1024;
@@ -84,6 +85,7 @@ export const AppInlineBlocks = memo(function AppInlineBlocks({
   streaming?: boolean;
   onOpenObject?: (id: string) => void;
 }) {
+  useLocale();
   const blocks = useMemo(
     () => (streaming ? [] : parseAppInlineBlocks(text)),
     [streaming, text],
@@ -91,7 +93,7 @@ export const AppInlineBlocks = memo(function AppInlineBlocks({
   if (blocks.length === 0) return null;
 
   return (
-    <div className="app-inline-blocks" aria-label="应用卡片">
+    <div className="app-inline-blocks" aria-label={t("common_a.appInlineBlocks.label")}>
       {blocks.map((block, index) => (
         <section
           key={`${block.appId}-${index}`}

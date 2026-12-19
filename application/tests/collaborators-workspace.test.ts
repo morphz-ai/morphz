@@ -6,7 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CollaboratorsWorkspace } from "../apps/web/src/features/collaborators/CollaboratorsWorkspace.js";
 import {
-  COLLABORATOR_PRESETS,
+  getCollaboratorPresets,
   buildAgentOnboardingPrompt,
   buildAntigravityBridgeEnablePrompt,
   buildTaskAssigneeOptions,
@@ -48,12 +48,13 @@ test("dialogs.css field width rule excludes checkbox, radio, and range inputs", 
 });
 
 test("human-language boundary presets detect focused, project-partner, readonly-advisor and custom accurately", () => {
-  for (const preset of COLLABORATOR_PRESETS) {
+  const presets = getCollaboratorPresets();
+  for (const preset of presets) {
     assert.equal(detectCollaboratorPreset(preset.boundary), preset.id);
   }
   assert.equal(
     detectCollaboratorPreset({
-      ...COLLABORATOR_PRESETS[0]!.boundary,
+      ...presets[0]!.boundary,
       contextSharing: "isolated",
     }),
     "custom",
@@ -941,7 +942,7 @@ test("CollaboratorsWorkspace isolates tasks, drafts, and conversation views per 
   );
 
   // Full-collab preset matches default quick-connect boundary and is detectable.
-  const fullCollab = COLLABORATOR_PRESETS.find((p) => p.id === "full-collab");
+  const fullCollab = getCollaboratorPresets().find((p) => p.id === "full-collab");
   assert.ok(fullCollab);
   assert.equal(fullCollab.boundary.projectAccess, "all");
   assert.equal(fullCollab.boundary.unfiledTaskAccess, "all");

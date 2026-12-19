@@ -1,4 +1,5 @@
 import type { ApplicationInstance } from "../../../../../packages/core/src/applications.js";
+import { t } from "../../i18n/index.js";
 
 export type TerminalContext = {
   instanceId: string;
@@ -30,9 +31,11 @@ export function composerTerminalContext(
       ? observed.title
       : undefined;
   return {
-    label: title || (id ? "终端 · 当前会话" : "终端 · 未选择会话"),
+    label:
+      title ||
+      (id ? t("code.terminal.contextActive") : t("code.terminal.contextEmpty")),
     description: id
-      ? `关联终端：${id}`
-      : "新建或选择终端后，消息将关联同一会话。",
+      ? t("code.terminal.contextBoundDesc", { id })
+      : t("code.terminal.contextEmptyDesc"),
   };
 }

@@ -21,6 +21,7 @@ import { RunningActivityIcon } from "./RunningActivityIcon.js";
 import type { TaskArtifact } from "./task-list.js";
 import { useObservedRead } from "./useObservedRead.js";
 import { Badge, Button, Select } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 function formatTraceTime(iso: string) {
   if (!iso) return "";
@@ -39,31 +40,35 @@ function runStatusBadge(run: {
   label: string;
   variant: "default" | "accent" | "success" | "warning" | "destructive";
 } {
-  if (run.threadStatus === "open") return { label: "执行中", variant: "accent" };
+  if (run.threadStatus === "open")
+    return { label: t("tasks.trace.status.open"), variant: "accent" };
   if (run.threadStatus === "completed")
-    return { label: "已结束", variant: "success" };
+    return { label: t("tasks.trace.status.completed"), variant: "success" };
   if (run.threadStatus === "failed")
-    return { label: "失败", variant: "destructive" };
+    return { label: t("tasks.trace.status.failed"), variant: "destructive" };
   if (run.threadStatus === "cancelled")
-    return { label: "已停止", variant: "default" };
+    return { label: t("tasks.trace.status.cancelled"), variant: "default" };
   if (run.scheduleStatus === "paused")
-    return { label: "已暂停", variant: "warning" };
+    return { label: t("tasks.trace.status.paused"), variant: "warning" };
   if (run.scheduleStatus === "queued")
-    return { label: "排队中", variant: "default" };
-  return { label: "已记录", variant: "default" };
+    return { label: t("tasks.trace.status.queued"), variant: "default" };
+  return { label: t("tasks.trace.status.recorded"), variant: "default" };
 }
 
 function runTabShortStatus(run: {
   threadStatus: "open" | "completed" | "failed" | "cancelled" | null;
   scheduleStatus: string;
 }): { text: string; tone: "live" | "error" | "muted" } | null {
-  if (run.threadStatus === "open") return { text: "执行中", tone: "live" };
-  if (run.threadStatus === "failed") return { text: "失败", tone: "error" };
-  if (run.threadStatus === "cancelled") return { text: "已停止", tone: "muted" };
+  if (run.threadStatus === "open")
+    return { text: t("tasks.trace.status.open"), tone: "live" };
+  if (run.threadStatus === "failed")
+    return { text: t("tasks.trace.status.failed"), tone: "error" };
+  if (run.threadStatus === "cancelled")
+    return { text: t("tasks.trace.status.cancelled"), tone: "muted" };
   if (run.threadStatus === null && run.scheduleStatus === "paused")
-    return { text: "已暂停", tone: "muted" };
+    return { text: t("tasks.trace.status.paused"), tone: "muted" };
   if (run.threadStatus === null && run.scheduleStatus === "queued")
-    return { text: "排队中", tone: "muted" };
+    return { text: t("tasks.trace.status.queued"), tone: "muted" };
   return null;
 }
 
@@ -82,6 +87,7 @@ export function TaskRunTraceView({
   onOpenArtifact: (id: string) => void;
   onBack: () => void;
 }) {
+  useLocale();
   const [selectedRunNumber, setSelectedRunNumber] = useState<
     number | undefined
   >(undefined);
@@ -133,7 +139,7 @@ export function TaskRunTraceView({
     },
     failed: (cause) =>
       setTraceError(
-        cause instanceof Error ? cause.message : "无法读取执行过程。",
+        cause instanceof Error ? cause.message : t("tasks.trace.readError"),
       ),
   });
 
@@ -247,7 +253,9 @@ export function TaskRunTraceView({
       });
     } catch (cause) {
       setTraceError(
-        cause instanceof Error ? cause.message : "无法载入更早的执行过程。",
+        cause instanceof Error
+          ? cause.message
+          : t("tasks.trace.loadOlderError"),
       );
     } finally {
       setLoadingOlder(false);
@@ -255,13 +263,16 @@ export function TaskRunTraceView({
   }
 
   return (
-    <section className="task-trace-view" aria-label="事项执行过程">
+    <section
+      className="task-trace-view"
+      aria-label={t("tasks.trace.sectionAria")}
+    >
       <div className="task-trace-head">
         <div className="task-trace-head-main">
           <strong>
             {trace && trace.runNumber > 0
-              ? `第 ${trace.runNumber} 轮执行`
-              : "执行过程"}
+              ? t("tasks.trace.roundHeading", { run: trace.runNumber })
+              : t("tasks.trace.heading")}
           </strong>
           {trace?.title && (
             <span className="task-trace-title">{trace.title}</span>
@@ -279,7 +290,9 @@ export function TaskRunTraceView({
                   isCurrentRunLive ? "task-live-shimmer-text" : undefined
                 }
               >
-                {isCurrentRunLive ? "执行中" : statusInfo?.label}
+                {isCurrentRunLive
+                  ? t("tasks.trace.status.open")
+                  : statusInfo?.label}
               </span>
             </Badge>
           )}
@@ -290,8 +303,8 @@ export function TaskRunTraceView({
         <Button
           variant="ghost"
           size="icon-xs"
-          aria-label="刷新执行过程"
-          title="刷新执行过程"
+          aria-label={t("tasks.trace.refreshAria")}
+          title={t("tasks.trace.refreshAria")}
           disabled={!client.online || traceLoading}
           onClick={() => setRefreshSeq((n) => n + 1)}
         >
@@ -305,8 +318,8 @@ export function TaskRunTraceView({
             <Button
               variant="ghost"
               size="icon-xs"
-              aria-label="向左滚动执行轮次"
-              title="查看更新轮次"
+              aria-label={t("tasks.trace.scrollLeftAria")}
+              title={t("tasks.trace.scrollLeftTitle")}
               onClick={() => scrollRunsBy(-180)}
             >
               <ChevronLeft aria-hidden="true" />
@@ -316,7 +329,7 @@ export function TaskRunTraceView({
             ref={runsRailRef}
             className="task-trace-runs"
             role="tablist"
-            aria-label="执行轮次切换"
+            aria-label={t("tasks.trace.runsTablistAria")}
             data-fade-left={runsOverflow.canLeft ? "true" : undefined}
             data-fade-right={runsOverflow.canRight ? "true" : undefined}
             onScroll={updateRunsOverflow}
@@ -325,7 +338,10 @@ export function TaskRunTraceView({
               const active = run.runNumber === trace.runNumber;
               const info = runStatusBadge(run);
               const shortStatus = runTabShortStatus(run);
-              const tooltipParts = [`第 ${run.runNumber} 轮执行`, info.label];
+              const tooltipParts = [
+                t("tasks.trace.roundHeading", { run: run.runNumber }),
+                info.label,
+              ];
               if (run.intentPreview) tooltipParts.push(run.intentPreview);
               return (
                 <Button
@@ -338,7 +354,9 @@ export function TaskRunTraceView({
                   title={tooltipParts.join(" · ")}
                   onClick={() => selectRun(run.runNumber)}
                 >
-                  <span>第 {run.runNumber} 轮</span>
+                  <span>
+                    {t("tasks.trace.roundTab", { run: run.runNumber })}
+                  </span>
                   {run.threadStatus === "open" && <RunningActivityIcon />}
                   {shortStatus && (
                     <span
@@ -361,8 +379,8 @@ export function TaskRunTraceView({
             <Button
               variant="ghost"
               size="icon-xs"
-              aria-label="向右滚动执行轮次"
-              title="查看更早轮次"
+              aria-label={t("tasks.trace.scrollRightAria")}
+              title={t("tasks.trace.scrollRightTitle")}
               onClick={() => scrollRunsBy(180)}
             >
               <ChevronRight aria-hidden="true" />
@@ -371,7 +389,7 @@ export function TaskRunTraceView({
           {trace.runs.length > 5 && (
             <Select
               className="task-trace-run-select"
-              aria-label="快速跳转执行轮次"
+              aria-label={t("tasks.trace.jumpRunAria")}
               value={String(trace.runNumber)}
               onChange={(event) => {
                 const next = Number(event.target.value);
@@ -382,7 +400,10 @@ export function TaskRunTraceView({
                 const info = runStatusBadge(run);
                 return (
                   <option key={run.runNumber} value={String(run.runNumber)}>
-                    第 {run.runNumber} 轮 · {info.label}
+                    {t("tasks.trace.roundOption", {
+                      run: run.runNumber,
+                      status: info.label,
+                    })}
                   </option>
                 );
               })}
@@ -393,7 +414,7 @@ export function TaskRunTraceView({
 
       {traceLoading && (
         <p className="task-detail-muted" role="status">
-          正在读取执行过程…
+          {t("tasks.trace.loading")}
         </p>
       )}
       {traceError && !activeThreadId && (
@@ -410,7 +431,9 @@ export function TaskRunTraceView({
             disabled={loadingOlder || !client.online}
             onClick={() => void loadOlderSteps()}
           >
-            {loadingOlder ? "正在载入…" : "加载更早过程"}
+            {loadingOlder
+              ? t("tasks.trace.loadingOlder")
+              : t("tasks.trace.loadOlder")}
           </Button>
         </div>
       )}
@@ -461,7 +484,7 @@ export function TaskRunTraceView({
                           className="task-trace-chevron"
                           aria-hidden="true"
                         />
-                        <span>推理摘要</span>
+                        <span>{t("tasks.trace.reasoningSummary")}</span>
                         <time className="task-trace-time tabular-nums">
                           {formatTraceTime(step.createdAt)}
                         </time>
@@ -502,11 +525,13 @@ export function TaskRunTraceView({
                 <div className="task-trace-step-body">
                   <div className="task-trace-step-head">
                     {step.kind === "observation" && (
-                      <span className="task-trace-tag">观察</span>
+                      <span className="task-trace-tag">
+                        {t("tasks.trace.observationTag")}
+                      </span>
                     )}
                     {step.kind === "result" && (
                       <span className="task-trace-tag">
-                        {step.title ?? "结果"}
+                        {step.title ?? t("tasks.trace.resultTag")}
                       </span>
                     )}
                     {step.kind === "action" && step.meta && (
@@ -545,8 +570,8 @@ export function TaskRunTraceView({
               <div className="task-trace-step-body">
                 <p className="task-trace-text task-live-shimmer-text">
                   {dedupedSteps.length > 0
-                    ? "智能体正在推进当前步骤…"
-                    : "正在接入执行线程并分析要求…"}
+                    ? t("tasks.trace.liveAdvancing")
+                    : t("tasks.trace.liveConnecting")}
                 </p>
               </div>
             </li>
@@ -559,7 +584,7 @@ export function TaskRunTraceView({
         dedupedSteps.length === 0 &&
         !isCurrentRunLive &&
         !activeThreadId && (
-          <p className="task-detail-muted">本次执行暂无可读的过程记录。</p>
+          <p className="task-detail-muted">{t("tasks.trace.empty")}</p>
         )}
 
       {activeThreadId && (

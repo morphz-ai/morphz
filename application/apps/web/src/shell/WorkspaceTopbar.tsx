@@ -8,6 +8,7 @@ import {
 import { SidebarToggle } from "../SidebarToggle.js";
 import { Button } from "../components/ui/index.js";
 import type { WorkSurfaceView } from "../host/work-surface.js";
+import { t, useLocale } from "../i18n/index.js";
 
 /** Read-only chrome facts, not a workspace, preference writer or navigation owner. */
 export type WorkspaceTopbarView = Readonly<{
@@ -79,10 +80,15 @@ export function WorkspaceTopbar({
   onOpenProject: () => void;
   onToggleCollaboration?: () => void;
 }) {
+  useLocale();
   return (
     <header
       className="topbar"
-      aria-label={`${view.applicationWorkspaceOpen ? view.projectTitle : view.viewLabel}工具栏`}
+      aria-label={t("shell.topbar.ariaLabel", {
+        label: view.applicationWorkspaceOpen
+          ? view.projectTitle
+          : view.viewLabel,
+      })}
     >
       {showSidebarToggle && (
         <SidebarToggle
@@ -92,7 +98,9 @@ export function WorkspaceTopbar({
           controls="workspace-sidebar"
           title={
             onSidebarToggleContextMenu
-              ? `${sidebarExpanded ? "隐藏侧边栏" : "显示侧边栏"}（右键切换显示模式）`
+              ? sidebarExpanded
+                ? t("shell.topbar.hideSidebarHint")
+                : t("shell.topbar.showSidebarHint")
               : undefined
           }
           onClick={onToggleSidebar}
@@ -133,7 +141,11 @@ export function WorkspaceTopbar({
           variant="ghost"
           size="icon"
           className="mobile-nav-trigger"
-          aria-label={mobileMenuOpen ? "关闭导航菜单" : "打开导航菜单"}
+          aria-label={
+            mobileMenuOpen
+              ? t("shell.topbar.closeNavMenu")
+              : t("shell.topbar.openNavMenu")
+          }
           aria-expanded={Boolean(mobileMenuOpen)}
           aria-controls="workspace-sidebar"
           onClick={onToggleMobileMenu}
@@ -147,12 +159,16 @@ export function WorkspaceTopbar({
       {leadingChrome && (
         <div className="topbar-empty-leading">{leadingChrome}</div>
       )}
-      <div className="navigation-history" role="group" aria-label="浏览位置">
+      <div
+        className="navigation-history"
+        role="group"
+        aria-label={t("shell.topbar.historyGroup")}
+      >
         <Button
           unstyled
           className="icon-button"
-          aria-label="返回上一位置"
-          title="后退 · ⌘[ / Alt+←"
+          aria-label={t("shell.topbar.backAria")}
+          title={t("shell.topbar.backTitle")}
           disabled={history.index <= 0}
           onClick={() => onTravel(-1)}
         >
@@ -161,8 +177,8 @@ export function WorkspaceTopbar({
         <Button
           unstyled
           className="icon-button"
-          aria-label="前往下一位置"
-          title="前进 · ⌘] / Alt+→"
+          aria-label={t("shell.topbar.forwardAria")}
+          title={t("shell.topbar.forwardTitle")}
           disabled={history.index >= history.length - 1}
           onClick={() => onTravel(1)}
         >
@@ -228,7 +244,7 @@ export function WorkspaceTopbar({
             {view.creating === "document" && (
               <>
                 <ChevronRight />
-                <strong id="create-title">新建文档</strong>
+                <strong id="create-title">{t("shell.topbar.newDocument")}</strong>
               </>
             )}
           </div>
@@ -263,7 +279,7 @@ export function WorkspaceTopbar({
         <div
           className="topbar-progress"
           role="progressbar"
-          aria-label="正在加载内容"
+          aria-label={t("shell.topbar.loadingContent")}
           aria-busy="true"
         />
       )}

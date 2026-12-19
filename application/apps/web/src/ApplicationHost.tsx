@@ -87,6 +87,7 @@ import {
   resolveSidebarDropTarget,
   type SidebarDropIndicator,
 } from "./use-application-dock.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export type ApplicationComposeResult =
   { ok: true } | { ok: false; error: string };
@@ -197,6 +198,7 @@ export function ApplicationHost({
   onUninstallApplication?(entry: ApplicationPresentationEntry): Promise<void>;
   onReinstallApplication?(entry: ApplicationPresentationEntry): void;
 }) {
+  useLocale();
   const state = client.boot!.workspace;
   const space = state.projects.find((p) => p.id === workspaceId)!;
   const instances = state.applicationInstances.filter(
@@ -390,7 +392,7 @@ export function ApplicationHost({
     <div
       ref={strip}
       className="application-strip"
-      aria-label={`${space.title}的应用`}
+      aria-label={t("applications.host.stripAria", { title: space.title })}
     >
       {isProject ? (
         !active ? (
@@ -400,7 +402,9 @@ export function ApplicationHost({
             <Button
               unstyled
               className="toolbar-project-title"
-              title={`返回 ${space.title} 概览`}
+              title={t("applications.host.backToSpaceOverview", {
+                title: space.title,
+              })}
               onClick={() => onActivate(null)}
             >
               {space.title}
@@ -421,7 +425,9 @@ export function ApplicationHost({
             variant="ghost"
             type="button"
             className="toolbar-app-back-title h-auto px-1.5 py-0.5 text-base font-semibold leading-[1.3] tracking-[-0.02em] text-ink"
-            title={`返回${activeApp.title}总览`}
+            title={t("applications.host.backToAppOverview", {
+              title: activeApp.title,
+            })}
             onClick={() => onActiveAppTitleClick(activeApp.id)}
           >
             {activeApp.title}
@@ -429,7 +435,7 @@ export function ApplicationHost({
         </h1>
       ) : (
         <h1 className="toolbar-title">
-          {activeApp ? activeApp.title : "应用管理"}
+          {activeApp ? activeApp.title : t("applications.host.manageTitle")}
         </h1>
       )}
       {projectControls}
@@ -437,25 +443,27 @@ export function ApplicationHost({
         <Button
           unstyled
           className="workspace-content"
-          aria-label="查看项目内容"
-          title={`查看${space.title}的内容列表`}
+          aria-label={t("applications.host.viewProjectContentAria")}
+          title={t("applications.host.viewSpaceContentTitle", {
+            title: space.title,
+          })}
           disabled={busy}
           onClick={() => void launch(objectsApplication, true)}
         >
           <NavigationIcon kind="content" />
-          <span>项目内容</span>
+          <span>{t("applications.host.projectContent")}</span>
         </Button>
       )}
       {!active && !isProject && (
         <Button
           unstyled
           className="toolbar-install"
-          aria-label="安装应用"
-          title="安装应用"
+          aria-label={t("applications.host.installApp")}
+          title={t("applications.host.installApp")}
           onClick={() => upload.current?.click()}
         >
           <Upload />
-          <span>安装应用</span>
+          <span>{t("applications.host.installApp")}</span>
         </Button>
       )}
       {active && (
@@ -471,7 +479,7 @@ export function ApplicationHost({
       {!enabled && children}
       <section
         className="application-host"
-        aria-label="认知应用工作空间"
+        aria-label={t("applications.host.workspaceAria")}
         hidden={!enabled}
       >
         {enabled && toolbarTarget && createPortal(toolbar, toolbarTarget)}
@@ -480,20 +488,25 @@ export function ApplicationHost({
             renderProjectHub({ recent })
           ) : !active ? (
             <div className="application-launcher">
-          <section className="workspace-section" aria-label="应用">
+          <section
+            className="workspace-section"
+            aria-label={t("applications.host.sectionAria")}
+          >
             <div className="workspace-section-heading">
               <div className="workspace-section-title-group">
-                <h2>已安装</h2>
+                <h2>{t("applications.host.installedHeading")}</h2>
                 <span className="workspace-section-count">
                   {term
                     ? `${matches.length} / ${applications.length}`
-                    : `${applications.length} 个应用`}
+                    : t("applications.common.countApps", {
+                        count: applications.length,
+                      })}
                 </span>
               </div>
               <div className="workspace-section-actions">
                 <CollectionSearch
-                  label="查找应用"
-                  clearLabel="清除应用搜索"
+                  label={t("applications.host.searchLabel")}
+                  clearLabel={t("applications.host.searchClearLabel")}
                   inputRef={searchInputRef}
                   value={appQuery}
                   onChange={setAppQuery}
@@ -504,7 +517,7 @@ export function ApplicationHost({
                     size="sm"
                     onClick={() => setManaging(true)}
                   >
-                    接入应用
+                    {t("applications.host.connectApp")}
                   </Button>
                 )}
               </div>
@@ -512,7 +525,7 @@ export function ApplicationHost({
             <div
               className="application-grid"
               role="list"
-              aria-label="应用列表"
+              aria-label={t("applications.host.listAria")}
               aria-busy={busy}
             >
               {matches.map((app) => {
@@ -560,7 +573,7 @@ export function ApplicationHost({
                           <span
                             className="application-tile-pin-badge"
                             data-pin-kind="sidebar"
-                            title="已固定到左侧栏"
+                            title={t("applications.host.pinnedToSidebar")}
                           >
                             <PanelLeft size={11} />
                           </span>
@@ -569,7 +582,7 @@ export function ApplicationHost({
                           <span
                             className="application-tile-pin-badge"
                             data-pin-kind="dock"
-                            title="已固定到 Dock"
+                            title={t("applications.host.pinnedToDock")}
                           >
                             <Pin size={11} />
                           </span>
@@ -583,20 +596,27 @@ export function ApplicationHost({
                       data-draggable={tileDraggable ? "true" : undefined}
                       aria-description={
                         tileDraggable
-                          ? "拖到左侧栏固定；或通过右上角菜单管理快捷入口"
+                          ? t("applications.host.tileDragDescription")
                           : undefined
                       }
                       aria-label={
                         app.kind === "cognitive"
-                          ? `${app.gui === "available" ? "打开界面" : "用于本次输入"}：${title} ${presentationVersion(app)}`
+                          ? t("applications.host.cognitiveTileAria", {
+                              action:
+                                app.gui === "available"
+                                  ? t("applications.common.openInterface")
+                                  : t("applications.common.useForThisInput"),
+                              title,
+                              version: presentationVersion(app),
+                            })
                           : `${title} ${presentationVersion(app)}`
                       }
                       title={
                         app.kind === "cognitive"
                           ? cognitiveAvailabilityReason(app) ||
                             (app.gui === "available"
-                              ? "明确选择数据连接后打开界面，不开始工作"
-                              : "用于本次输入，不打开界面或开始工作")
+                              ? t("applications.host.cognitiveTitleView")
+                              : t("applications.host.cognitiveTitleInput"))
                           : presentationEnglishTitle(app)
                       }
                       disabled={tileDisabled}
@@ -676,7 +696,9 @@ export function ApplicationHost({
                         cancelTileDrag();
                         if (nextSidebar?.over && onDropSidebar) {
                           onDropSidebar(current.key, nextSidebar.index);
-                          setDragAnnouncement("已固定到左侧栏");
+                          setDragAnnouncement(
+                            t("applications.host.tilePinnedAnnouncement"),
+                          );
                         }
                       }}
                       onPointerCancel={(event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -727,25 +749,36 @@ export function ApplicationHost({
                         {app.kind === "cognitive"
                           ? ` ${presentationVersion(app)}`
                           : ""}
-                        {coreView && <span className="app-core-badge">内置</span>}
+                        {coreView && (
+                          <span className="app-core-badge">
+                            {t("applications.common.builtinBadge")}
+                          </span>
+                        )}
                         {isExperimentalPresentationEntry(app) && (
-                          <span className="app-experimental-badge">实验版</span>
+                          <span className="app-experimental-badge">
+                            {t("applications.common.experimentalBadge")}
+                          </span>
                         )}
                       </strong>
                       <small>
                         {app.kind === "cognitive"
                           ? cognitiveAvailabilityReason(app) ||
                             (app.gui === "available"
-                              ? "打开独立界面"
-                              : "用于本次输入")
+                              ? t("applications.common.openStandaloneInterface")
+                              : t("applications.common.useForThisInput"))
                           : applicationDescription(app.application)}
                       </small>
                     </Button>
                     {hasMenu && (
                       <div className="application-tile-menu">
                         <ComposerOptions
-                          label={`管理${title}快捷入口`}
-                          menuLabel={`${title}快捷操作`}
+                          label={t("applications.host.manageShortcutAria", {
+                            title,
+                          })}
+                          menuLabel={t(
+                            "applications.common.shortcutActionsAria",
+                            { title },
+                          )}
                           triggerIcon={<MoreHorizontal />}
                           triggerClassName="icon-button application-tile-menu-trigger"
                           below
@@ -756,8 +789,10 @@ export function ApplicationHost({
                                   {
                                     id: "sidebar",
                                     label: inSidebar
-                                      ? "从左侧栏移除"
-                                      : "固定到左侧栏",
+                                      ? t(
+                                          "applications.common.removeFromSidebar",
+                                        )
+                                      : t("applications.common.pinToSidebar"),
                                     icon: inSidebar ? (
                                       <PanelLeftClose />
                                     ) : (
@@ -771,7 +806,9 @@ export function ApplicationHost({
                               ? [
                                   {
                                     id: "dock",
-                                    label: inDock ? "从 Dock 移除" : "固定到 Dock",
+                                    label: inDock
+                                      ? t("applications.common.removeFromDock")
+                                      : t("applications.common.pinToDock"),
                                     icon: inDock ? <PinOff /> : <Pin />,
                                     onSelect: () => onToggleDockPin!(app),
                                   },
@@ -781,7 +818,9 @@ export function ApplicationHost({
                               ? [
                                   {
                                     id: "uninstall",
-                                    label: "卸载应用",
+                                    label: t(
+                                      "applications.common.uninstallApp",
+                                    ),
                                     icon: <Trash2 />,
                                     destructive: true,
                                     onSelect: () => {
@@ -802,7 +841,7 @@ export function ApplicationHost({
             {term && !matches.length && !reinstallMatches.length && (
               <div className="workspace-search-empty">
                 <p className="workspace-recent-empty" role="status">
-                  未找到匹配的应用
+                  {t("applications.host.noMatches")}
                 </p>
                 <Button
                   type="button"
@@ -813,27 +852,32 @@ export function ApplicationHost({
                     searchInputRef.current?.focus();
                   }}
                 >
-                  清除搜索
+                  {t("applications.host.clearSearch")}
                 </Button>
               </div>
             )}
           </section>
           {reinstallMatches.length > 0 && (
-            <section className="workspace-section" aria-label="可重新安装">
+            <section
+              className="workspace-section"
+              aria-label={t("applications.host.reinstallHeading")}
+            >
               <div className="workspace-section-heading">
                 <div className="workspace-section-title-group">
-                  <h2>可重新安装</h2>
+                  <h2>{t("applications.host.reinstallHeading")}</h2>
                   <span className="workspace-section-count">
                     {term
                       ? `${reinstallMatches.length} / ${reinstallableApplications.length}`
-                      : `${reinstallMatches.length} 个应用`}
+                      : t("applications.common.countApps", {
+                          count: reinstallMatches.length,
+                        })}
                   </span>
                 </div>
               </div>
               <div
                 className="application-grid application-grid-available"
                 role="list"
-                aria-label="可重新安装的应用"
+                aria-label={t("applications.host.reinstallListAria")}
               >
                 {reinstallMatches.map((app) => {
                   const key = presentationKey(app);
@@ -863,7 +907,7 @@ export function ApplicationHost({
                             {title}
                             {isExperimentalPresentationEntry(app) && (
                               <span className="app-experimental-badge">
-                                实验版
+                                {t("applications.common.experimentalBadge")}
                               </span>
                             )}
                           </strong>
@@ -876,10 +920,12 @@ export function ApplicationHost({
                         <Button
                           variant="secondary"
                           size="sm"
-                          aria-label={`安装 ${title}`}
+                          aria-label={t("applications.host.installNamedAria", {
+                            title,
+                          })}
                           onClick={() => onReinstallApplication?.(app)}
                         >
-                          安装
+                          {t("applications.common.install")}
                         </Button>
                       </div>
                     </div>
@@ -920,8 +966,8 @@ export function ApplicationHost({
                       ? "pin-sidebar"
                       : "travel",
                     hint: tileDragPreview.sidebarOver
-                      ? "松开固定到左侧栏"
-                      : "拖到左侧栏固定",
+                      ? t("applications.host.dragDropToPin")
+                      : t("applications.host.dragToPin"),
                     hintPlacement: "below",
                   }
                 : null
@@ -961,15 +1007,17 @@ export function ApplicationHost({
               <section className="workspace-launcher">
                 <p role="status">
                   {cognitive.ui === null
-                    ? "此应用没有独立界面，原应用现场和草稿已保留。"
-                    : "应用界面尚未开放，原应用现场和草稿已保留。"}
+                    ? t("applications.host.cognitiveUiAbsent")
+                    : t("applications.host.cognitiveUiUnavailable")}
                 </p>
                 <Button
                   variant="link"
                   className="text-button"
                   onClick={() => onActivate(null)}
                 >
-                  {spaceKind(instanceSpace) === "desk" ? "返回应用管理" : "返回项目"}
+                  {spaceKind(instanceSpace) === "desk"
+                    ? t("applications.host.backToAppManager")
+                    : t("applications.host.backToProject")}
                 </Button>
               </section>
             ) : app.ui.type === "builtin" ? (
@@ -983,7 +1031,9 @@ export function ApplicationHost({
                 onReturnDialogue,
                 onClose: () => void close(instance),
                 returnLabel:
-                  spaceKind(instanceSpace) === "desk" ? "应用管理" : "项目",
+                  spaceKind(instanceSpace) === "desk"
+                    ? t("applications.host.manageTitle")
+                    : t("applications.host.returnLabelProject"),
                 fallback: isCurrent ? children : null,
                 toolbarTarget:
                   foreground && isCurrent ? appToolbarTarget : null,
@@ -994,8 +1044,8 @@ export function ApplicationHost({
                   <Button
                     unstyled
                     className="immersive-return"
-                    aria-label="返回工作空间"
-                    title="返回工作空间"
+                    aria-label={t("applications.host.returnToWorkspace")}
+                    title={t("applications.host.returnToWorkspace")}
                     onClick={() => onActivate(null)}
                   >
                     <PanelLeftClose />
@@ -1022,22 +1072,26 @@ export function ApplicationHost({
         className="hidden-file"
         type="file"
         accept="application/json,.json"
-        aria-label="应用包文件"
+        aria-label={t("applications.common.packageFileLabel")}
         onChange={async (event) => {
           const file = event.target.files?.[0];
           event.target.value = "";
           if (!file) return;
           try {
             if (file.size > 1500000)
-              throw new Error("应用包超过 1.5 MB，请将大文件保存为工作对象。");
+              throw new Error(t("applications.host.packageTooLarge"));
             const app = applicationManifestSchema.parse(
               JSON.parse(await file.text()),
             );
             if (app.ui.type !== "sandbox")
-              throw new Error("不能导入内置应用。");
+              throw new Error(t("applications.host.cannotImportBuiltin"));
             setInstalling(app);
           } catch (error) {
-            onNotice(error instanceof Error ? error.message : "应用包无效。");
+            onNotice(
+              error instanceof Error
+                ? error.message
+                : t("applications.host.invalidPackage"),
+            );
           }
         }}
       />
@@ -1058,13 +1112,17 @@ export function ApplicationHost({
           onClose={() => {
             if (!uninstallBusy) setUninstalling(null);
           }}
-          aria-label="确认卸载应用"
+          aria-label={t("applications.host.uninstallDialogAria")}
           size="sm"
         >
           <DialogHeader>
-            <DialogTitle>卸载 {presentationTitle(uninstalling)}</DialogTitle>
+            <DialogTitle>
+              {t("applications.host.uninstallDialogTitle", {
+                title: presentationTitle(uninstalling),
+              })}
+            </DialogTitle>
             <DialogClose
-              aria-label="取消卸载"
+              aria-label={t("applications.host.cancelUninstallAria")}
               disabled={uninstallBusy}
               onClick={() => setUninstalling(null)}
             />
@@ -1072,10 +1130,10 @@ export function ApplicationHost({
           <DialogBody className="gap-2.5">
             <p className="text-[13px] text-foreground">
               {uninstalling.kind === "builtin"
-                ? "卸载后将关闭当前打开的窗口，并从左侧栏和 Dock 移除。随时可以在下方「可重新安装」中恢复。"
+                ? t("applications.host.uninstallBuiltinImpact")
                 : uninstalling.kind === "ui-only"
-                  ? "卸载后将关闭相关窗口并删除此应用包。"
-                  : "卸载后将停用数据访问权限并从已安装列表移除，已有历史记录会保留。"}
+                  ? t("applications.host.uninstallUiOnlyImpact")
+                  : t("applications.common.uninstallDataImpact")}
             </p>
             {uninstallError && (
               <p role="alert" className="form-error">
@@ -1089,7 +1147,7 @@ export function ApplicationHost({
               disabled={uninstallBusy}
               onClick={() => setUninstalling(null)}
             >
-              取消
+              {t("applications.common.cancel")}
             </Button>
             <Button
               variant="destructive"
@@ -1103,14 +1161,18 @@ export function ApplicationHost({
                   setUninstalling(null);
                 } catch (e) {
                   setUninstallError(
-                    e instanceof Error ? e.message : "卸载应用失败。",
+                    e instanceof Error
+                      ? e.message
+                      : t("applications.host.uninstallFailed"),
                   );
                 } finally {
                   setUninstallBusy(false);
                 }
               }}
             >
-              {uninstallBusy ? "卸载中…" : "确认卸载"}
+              {uninstallBusy
+                ? t("applications.common.uninstalling")
+                : t("applications.common.confirmUninstall")}
             </Button>
           </DialogFooter>
         </Dialog>
@@ -1147,6 +1209,7 @@ function InstallApplication({
   onClose: () => void;
   onInstalled: () => void;
 }) {
+  useLocale();
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   return (
@@ -1154,34 +1217,42 @@ function InstallApplication({
       className="application-install"
       busy={busy}
       onClose={onClose}
-      aria-label="确认安装应用"
+      aria-label={t("applications.host.installDialogAria")}
       size="md"
     >
       <DialogHeader>
-        <DialogTitle>安装 {app.title}</DialogTitle>
-        <DialogClose aria-label="取消安装" disabled={busy} onClick={onClose} />
+        <DialogTitle>
+          {t("applications.host.installDialogTitle", { title: app.title })}
+        </DialogTitle>
+        <DialogClose
+          aria-label={t("applications.host.cancelInstallAria")}
+          disabled={busy}
+          onClick={onClose}
+        />
       </DialogHeader>
       <DialogBody className="gap-2.5">
         <p className="text-[13px] text-foreground">{applicationDescription(app)}</p>
         <p className="text-xs text-muted-foreground font-mono">
           {app.id} · {app.version}
         </p>
-        <p className="text-xs font-medium text-foreground">包含可执行界面代码</p>
+        <p className="text-xs font-medium text-foreground">
+          {t("applications.host.containsExecutableUi")}
+        </p>
         <ul className="list-disc pl-5 text-xs text-ink-secondary space-y-1">
           {app.permissions.map((p) => (
             <li key={p}>
               {
                 {
-                  "artifacts.read": "读取所在工作空间的对象",
-                  "artifacts.write": "创建、修订和关联所在工作空间的对象",
-                  "input.compose": "填入输入草稿",
+                  "artifacts.read": t("applications.host.perm.artifactsRead"),
+                  "artifacts.write": t("applications.host.perm.artifactsWrite"),
+                  "input.compose": t("applications.host.perm.inputCompose"),
                 }[p]
               }
             </li>
           ))}
         </ul>
         <p className="text-xs text-muted-foreground">
-          不能直接访问文件系统、账号、网络、相机或麦克风。
+          {t("applications.host.sandboxRestrictions")}
         </p>
         {error && (
           <p role="alert" className="form-error">
@@ -1191,7 +1262,7 @@ function InstallApplication({
       </DialogBody>
       <DialogFooter>
         <Button variant="secondary" disabled={busy} onClick={onClose}>
-          取消
+          {t("applications.common.cancel")}
         </Button>
         <Button
           variant="primary"
@@ -1211,7 +1282,9 @@ function InstallApplication({
             }
           }}
         >
-          {busy ? "安装中…" : "允许并安装"}
+          {busy
+            ? t("applications.host.installing")
+            : t("applications.host.allowAndInstall")}
         </Button>
       </DialogFooter>
     </Dialog>
@@ -1237,6 +1310,7 @@ function SandboxApplication({
   onCompose: (text: string, artifactId?: string) => ApplicationComposeResult;
   onNotice: (text: string) => void;
 }) {
+  useLocale();
   const textQuotes = useTextQuotes();
   const latestTextQuotes = useRef(textQuotes);
   latestTextQuotes.current = textQuotes;
@@ -1384,27 +1458,32 @@ function SandboxApplication({
             (i) => i.id === instance.id && i.status === "open",
           )
         )
-          throw new Error("应用当前未激活。");
+          throw new Error(t("applications.host.sandbox.notActive"));
         const request = applicationMessageSchema.parse(event.data.request);
         const artifact = async (artifactId: string, revision?: number) => {
           if (!manifest.permissions.includes("artifacts.read"))
-            throw new Error("应用没有读取权限。");
+            throw new Error(t("applications.host.sandbox.noReadPermission"));
           const value = await client.resolveArtifact(artifactId, revision);
           if (!value || value.projectId !== instance.workspaceId)
-            throw new Error("对象不在这个工作空间中。");
+            throw new Error(
+              t("applications.host.sandbox.objectNotInWorkspace"),
+            );
           return value;
         };
         let result: unknown = null;
         switch (request.method) {
           case "commentText": {
             if (!manifest.permissions.includes("input.compose"))
-              throw new Error("应用没有输入权限。");
+              throw new Error(t("applications.host.sandbox.noInputPermission"));
             const a = request.artifactId
               ? await artifact(request.artifactId, request.revision)
               : undefined;
             const revision = request.revision ?? a?.revision;
             const version = a?.versions.find((v) => v.revision === revision);
-            if (a && !version) throw new Error("引用的版本不存在。");
+            if (a && !version)
+              throw new Error(
+                t("applications.host.sandbox.referencedVersionMissing"),
+              );
             const bounds = frame.current!.getBoundingClientRect();
             const quoteId = latestTextQuotes.current?.comment({
               point: {
@@ -1449,7 +1528,10 @@ function SandboxApplication({
                       },
               },
             });
-            if (!quoteId) throw new Error("暂时无法添加评论，请稍后重试。");
+            if (!quoteId)
+              throw new Error(
+                t("applications.host.sandbox.commentUnavailable"),
+              );
             result = { prepared: true, quoteId };
             break;
           }
@@ -1474,7 +1556,10 @@ function SandboxApplication({
               version = a.versions.find(
                 (v) => v.revision === (request.revision ?? a.revision),
               );
-            if (!version) throw new Error("对象版本不存在。");
+            if (!version)
+              throw new Error(
+                t("applications.host.sandbox.objectVersionMissing"),
+              );
             result = { id: a.id, ...version };
             break;
           }
@@ -1484,7 +1569,7 @@ function SandboxApplication({
             break;
           case "compose": {
             if (!manifest.permissions.includes("input.compose"))
-              throw new Error("应用没有输入权限。");
+              throw new Error(t("applications.host.sandbox.noInputPermission"));
             if (request.artifactId) await artifact(request.artifactId);
             const current = latest.current;
             const boot = current.client.boot;
@@ -1513,15 +1598,15 @@ function SandboxApplication({
               liveInstance.applicationVersion !==
                 composeScope.applicationVersion
             )
-              throw new Error(
-                "应用或输入范围已切换，请重新准备输入；原草稿已保留。",
-              );
+              throw new Error(t("applications.host.sandbox.scopeChanged"));
             if (
               !current.manifest.permissions.includes("input.compose") ||
               (request.artifactId &&
                 !current.manifest.permissions.includes("artifacts.read"))
             )
-              throw new Error("应用当前没有准备该输入的权限。");
+              throw new Error(
+                t("applications.host.sandbox.noPrepareInputPermission"),
+              );
             const composed = current.onCompose(
               request.text,
               request.artifactId,
@@ -1531,7 +1616,7 @@ function SandboxApplication({
           }
           case "command":
             if (!manifest.permissions.includes("artifacts.write"))
-              throw new Error("应用没有写入权限。");
+              throw new Error(t("applications.host.sandbox.noWritePermission"));
             {
               const operation = operationSchema.parse(request.operation);
               if (
@@ -1542,21 +1627,29 @@ function SandboxApplication({
                   "link-artifacts",
                 ].includes(operation.type)
               )
-                throw new Error("应用没有执行此操作的权限。");
+                throw new Error(
+                  t("applications.host.sandbox.noOperationPermission"),
+                );
               const inWorkspace = async (artifactId: string) => {
                 const value = await client.resolveArtifact(artifactId);
                 if (!value || value.projectId !== instance.workspaceId)
-                  throw new Error("应用不能操作其他工作空间。");
+                  throw new Error(
+                    t("applications.host.sandbox.crossWorkspaceForbidden"),
+                  );
                 return value;
               };
               if (operation.type === "create-artifact") {
                 if (operation.projectId !== instance.workspaceId)
-                  throw new Error("应用不能操作其他工作空间。");
+                  throw new Error(
+                    t("applications.host.sandbox.crossWorkspaceForbidden"),
+                  );
                 if (
                   operation.content.kind === "task" &&
                   operation.content.runRequested > 0
                 )
-                  throw new Error("应用不能直接启动事项执行。");
+                  throw new Error(
+                    t("applications.host.sandbox.cannotStartTaskExecution"),
+                  );
               } else if (operation.type === "revise-artifact") {
                 const existing = await inWorkspace(operation.artifactId);
                 if (
@@ -1565,7 +1658,9 @@ function SandboxApplication({
                     (existing.content.kind === "task" &&
                       existing.content.runRequested > 0))
                 )
-                  throw new Error("应用不能直接更改事项执行。");
+                  throw new Error(
+                    t("applications.host.sandbox.cannotChangeTaskExecution"),
+                  );
               } else if (operation.type === "annotate") {
                 await inWorkspace(operation.artifactId);
               } else if (operation.type === "link-artifacts") {
@@ -1603,7 +1698,10 @@ function SandboxApplication({
                 "response",
               channel: channel.current,
               requestId,
-              error: error instanceof Error ? error.message : "请求失败。",
+              error:
+                error instanceof Error
+                  ? error.message
+                  : t("applications.host.sandbox.requestFailed"),
             },
             "*",
           );
@@ -1636,12 +1734,14 @@ function SandboxApplication({
     <iframe
       ref={frame}
       className="cognitive-application-frame"
-      title={`${manifest.title}应用界面`}
+      title={t("applications.host.sandbox.iframeTitle", {
+        title: manifest.title,
+      })}
       sandbox="allow-scripts"
       allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"
       src={scopeCloudApiUrl(`/api/application-view/${encodeURIComponent(`${manifest.id}@${manifest.version}`)}`)}
       onLoad={surfaceLoaded}
-      onError={() => onNotice("应用界面未能加载，已保存的内容仍保留。")}
+      onError={() => onNotice(t("applications.host.sandbox.loadError"))}
     />
   );
 }

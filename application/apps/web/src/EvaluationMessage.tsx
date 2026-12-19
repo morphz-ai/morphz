@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { LiveMessage } from "../../../packages/core/src/live-conversation.js";
 import { evaluationDisplayValue } from "../../../packages/core/src/evaluation-result.js";
 import { ThinkingButterfly } from "./ThinkingButterfly.js";
+import { t, useLocale } from "./i18n/index.js";
 
 /** A result is readable evidence of a computation, not a claim that the
  * caller, its task, or an Objective has finished. Never execute returned code. */
@@ -14,6 +15,7 @@ export function EvaluationMessage({
   renderText: (text: string) => ReactNode;
   streaming?: boolean;
 }) {
+  useLocale();
   const display = evaluationDisplayValue(message);
   if (message.evaluation?.consumed || display === undefined || display === "")
     return null;
@@ -47,7 +49,12 @@ export function EvaluationMessage({
     ) : (
       <details>
         <summary>
-          {Array.isArray(fields) ? "列表" : "记录"} · {entries.length} 项
+          {t("execution.evaluation.entrySummary", {
+            kind: Array.isArray(fields)
+              ? t("execution.evaluation.list")
+              : t("execution.evaluation.record"),
+            count: entries.length,
+          })}
         </summary>
         {body}
       </details>
@@ -61,7 +68,7 @@ export function EvaluationMessage({
           className="response-dots"
           size="md"
           animated
-          ariaLabel="正在回复"
+          ariaLabel={t("execution.evaluation.responding")}
         />
       )}
     </div>

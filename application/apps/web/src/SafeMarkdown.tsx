@@ -18,6 +18,7 @@ import Markdown from "react-markdown";
 import { MarkdownTable } from "./MarkdownTable.js";
 import { MarkdownTextBlock } from "./MarkdownTextBlock.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 import { RemoteFilePreviewModal } from "./RemoteFilePreviewModal.js";
 import {
   browserFilePreview,
@@ -86,8 +87,7 @@ function sessionLink(
     ...(scope.rootTurnId ? { rootTurnId: scope.rootTurnId } : {}),
   };
 }
-const revealNotice =
-  "此类型可能启动程序，已在文件管理器中定位，请自行确认后打开。";
+const getRevealNotice = () => t("conversation.markdown.revealNotice");
 const noPreviewTargets: readonly SessionExecutionTarget[] = [];
 const SAFE_INLINE_IMAGE_EXTS = new Set([
   ".png",
@@ -371,6 +371,7 @@ function Link({
   resourceScope?: MarkdownResourceScope;
   openRemoteFile?: OpenLinkedFile;
 }) {
+  useLocale();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const actions = useResourceActions();
@@ -404,7 +405,8 @@ function Link({
     try {
       if (target?.kind === "content") await onOpen(target.id, target.revision);
       else if (target) {
-        if (!actions) throw new Error("请在 Morphz 工作区中打开这个链接。");
+        if (!actions)
+          throw new Error(t("conversation.markdown.openInWorkspace"));
         await actions.open(target);
       }
       else {
@@ -435,7 +437,8 @@ function Link({
             (contextMenu ||
               (path && window.morphzDesktop?.application?.openSessionFile)))
         ) {
-          if (!openRemoteFile) throw new Error("无法验证原始线程的执行节点。");
+          if (!openRemoteFile)
+            throw new Error(t("conversation.markdown.verifyNodeFailed"));
           // An explicit link can name the source, not override it.
           // Runtime accepts the target only if it agrees with the thread.
           const action = await openRemoteFile({
@@ -443,7 +446,7 @@ function Link({
             intent: choice,
             targetId: explicitTargetId,
           });
-          if (!reveal && action === "revealed") setError(revealNotice);
+          if (!reveal && action === "revealed") setError(getRevealNotice());
           return;
         }
         const targetRelative = targetFile
@@ -506,7 +509,9 @@ function Link({
                     effectiveRoot,
                   );
                   if (!localPath) {
-                    throw new Error("相对文件地址无效，文件未打开。");
+                    throw new Error(
+                      t("conversation.markdown.invalidRelativePath"),
+                    );
                   }
                 } else if (
                   localPath &&
@@ -522,8 +527,8 @@ function Link({
             if (!resourceScope) {
               throw new Error(
                 inCloudMode
-                  ? "云端模式下缺少原会话执行来源，不能打开本机路径。"
-                  : "此相对文件链接缺少原会话的执行来源，无法安全定位。",
+                  ? t("conversation.markdown.cloudMissingSource")
+                  : t("conversation.markdown.relativeMissingSource"),
               );
             }
             if (inCloudMode && !hasLocalCloudEdge && openRemoteFile) {
@@ -558,7 +563,9 @@ function Link({
                     permissions.workspace.workspaceRoot,
                   );
                   if (!localPath) {
-                    throw new Error("相对文件地址无效，文件未打开。");
+                    throw new Error(
+                      t("conversation.markdown.invalidRelativePath"),
+                    );
                   }
                 } else if (
                   localPath &&
@@ -579,7 +586,8 @@ function Link({
               localPath,
               reveal,
             );
-            if (!reveal && result.action === "revealed") setError(revealNotice);
+            if (!reveal && result.action === "revealed")
+              setError(getRevealNotice());
             return;
           }
           if (resourceScope && openRemoteFile) {
@@ -588,12 +596,10 @@ function Link({
               intent: choice,
               targetId: explicitTargetId,
             });
-            if (!reveal && action === "revealed") setError(revealNotice);
+            if (!reveal && action === "revealed") setError(getRevealNotice());
             return;
           }
-          throw new Error(
-            "原会话未连接可确认的本机执行节点，且缺少远程代理来源，无法打开该文件。",
-          );
+          throw new Error(t("conversation.markdown.noNodeOrProxy"));
         }
         if (resourceScope && openRemoteFile) {
           await openRemoteFile({
@@ -604,8 +610,8 @@ function Link({
           return;
         }
         if (!window.morphzDesktop)
-          throw new Error("缺少原会话来源，无法打开该文件。");
-        throw new Error("桌面组件需要重新启动后才能打开本地文件。");
+          throw new Error(t("conversation.markdown.missingSource"));
+        throw new Error(t("conversation.markdown.desktopRestartFile"));
       }
     } catch (cause) {
       setError(resourceLinkError(cause));
@@ -624,19 +630,31 @@ function Link({
           title={
             target
               ? target.kind === "content"
-                ? `打开内容${target.revision ? ` · v${target.revision}` : ""}`
-                : "打开" + resourceNames[target.kind]
+                ? t("conversation.markdown.openContent", {
+                    revision: target.revision ? ` · v${target.revision}` : "",
+                  })
+                : t("conversation.markdown.openResource", {
+                    kind: resourceNames[target.kind],
+                  })
               : targetFile
                 ? resourceScope &&
                   (typeof window === "undefined" || !window.morphzDesktop)
-                  ? `点击预览或下载：${targetFile.path}`
-                  : `打开文件：${targetFile.path}`
+                  ? t("conversation.markdown.previewOrDownload", {
+                      path: targetFile.path,
+                    })
+                  : t("conversation.markdown.openFile", {
+                      path: targetFile.path,
+                    })
                 : resourceScope &&
                     (typeof window === "undefined" || !window.morphzDesktop)
-                  ? `点击预览或下载：${relative ?? path}`
+                  ? t("conversation.markdown.previewOrDownload", {
+                      path: relative ?? path ?? "",
+                    })
                   : relative
-                    ? `打开工作目录文件：${relative}`
-                    : `打开文件：${path}`
+                    ? t("conversation.markdown.openWorkspaceFile", {
+                        path: relative,
+                      })
+                    : t("conversation.markdown.openFile", { path: path ?? "" })
           }
           onClick={activateLink}
           onContextMenu={activateLink}
@@ -651,7 +669,12 @@ function Link({
       </>
     );
   const url = webURL(href);
-  if (!url) return <span title="不支持的链接地址">{children}</span>;
+  if (!url)
+    return (
+      <span title={t("conversation.markdown.unsupportedLink")}>
+        {children}
+      </span>
+    );
   return (
     <>
       <a
@@ -659,13 +682,13 @@ function Link({
         href={url}
         target="_blank"
         rel="noopener noreferrer"
-        title="在系统浏览器打开"
+        title={t("conversation.markdown.openInBrowser")}
         onClick={async (e) => {
           if (!window.morphzDesktop) return;
           e.preventDefault();
           try {
             if (!window.morphzDesktop.openExternal)
-              throw new Error("桌面组件需要重新启动后才能打开链接。");
+              throw new Error(t("conversation.markdown.desktopRestartLink"));
             await window.morphzDesktop.openExternal(url);
             setError("");
           } catch (cause) {
@@ -685,7 +708,7 @@ function Link({
 }
 
 function SessionImage({
-  alt = "图片",
+  alt: altProp,
   requestedPath,
   targetId,
   resourceScope,
@@ -699,6 +722,8 @@ function SessionImage({
   openRemoteFile?: OpenLinkedFile;
   streaming: boolean;
 }) {
+  useLocale();
+  const alt = altProp ?? t("conversation.markdown.imageAltDefault");
   const hostRef = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
@@ -794,7 +819,7 @@ function SessionImage({
     void (async () => {
       try {
         if (browserTarget && (!browserCenterId || !browserPrincipalId)) {
-          throw new Error("请在保存图片的原浏览器查看。");
+          throw new Error(t("conversation.markdown.viewImageOriginBrowser"));
         }
         const file: SessionTargetFileResult | BrowserFilePreview = browserTarget
           ? await browserFilePreview(
@@ -820,14 +845,14 @@ function SessionImage({
         }
         const mime = baseImageMime(file.mediaType);
         if (!SAFE_INLINE_IMAGE_MEDIA_TYPES.has(mime)) {
-          throw new Error("仅支持常见位图图片格式预览。");
+          throw new Error(t("conversation.markdown.bitmapOnly"));
         }
         const blob =
           "blob" in file
             ? file.blob.slice(0, file.blob.size, mime)
             : new Blob([new Uint8Array(file.bytes)], { type: mime });
         if (blob.size <= 0) {
-          throw new Error("图片内容为空。");
+          throw new Error(t("conversation.markdown.emptyImage"));
         }
         writeCachedSessionImage(cacheKey, {
           identity,
@@ -876,7 +901,7 @@ function SessionImage({
         loading="lazy"
         onError={() => {
           setBlobUrl(null);
-          setError("图片无法显示");
+          setError(t("conversation.markdown.imageDisplayFailed"));
         }}
       />
     );
@@ -886,8 +911,10 @@ function SessionImage({
         type="button"
         variant="ghost"
         className="markdown-session-image-button h-auto p-0 bg-transparent hover:bg-transparent"
-        aria-label={`查看图片：${alt}`}
-        title={`点击预览或打开：${requestedPath}`}
+        aria-label={t("conversation.markdown.viewImageAria", { alt })}
+        title={t("conversation.markdown.previewOrOpenTitle", {
+          path: requestedPath,
+        })}
         onClick={() =>
           void openRemoteFile({
             path: requestedPath,
@@ -904,7 +931,7 @@ function SessionImage({
   if (error) {
     return (
       <span className="markdown-session-image-error muted" title={error}>
-        <span>{alt}（图片不可用）</span>
+        <span>{t("conversation.markdown.imageUnavailable", { alt })}</span>
         {openRemoteFile && (
           <Button
             type="button"
@@ -915,7 +942,7 @@ function SessionImage({
               setReloadToken((n) => n + 1);
             }}
           >
-            重试
+            {t("conversation.markdown.retry")}
           </Button>
         )}
       </span>
@@ -935,7 +962,7 @@ function SessionImage({
 
 function Picture({
   src = "",
-  alt = "图片",
+  alt: altProp,
   state,
   catalog = [],
   onOpen,
@@ -952,13 +979,15 @@ function Picture({
   openRemoteFile?: OpenLinkedFile;
   streaming?: boolean;
 }) {
+  useLocale();
+  const alt = altProp ?? t("conversation.markdown.imageAltDefault");
   const [failed, setFailed] = useState(false);
   const target = contentLink(src);
   const id = target?.id;
   if (target?.revision !== undefined)
     return (
       <Link href={src} state={state} catalog={catalog} onOpen={onOpen}>
-        查看图片：{alt}
+        {t("conversation.markdown.viewImageText", { alt })}
       </Link>
     );
   const artifact = state.artifacts.find((a) => a.id === id);
@@ -982,13 +1011,13 @@ function Picture({
   if (webURL(src))
     return (
       <Link href={src} state={state} catalog={catalog} onOpen={onOpen}>
-        查看外部图片：{alt}
+        {t("conversation.markdown.viewExternalImage", { alt })}
       </Link>
     );
   if (id)
     return (
       <Button unstyled className="inline-object-link" onClick={() => onOpen(id!)}>
-        查看图片：{alt}
+        {t("conversation.markdown.viewImageText", { alt })}
       </Button>
     );
   if (resourceScope) {
@@ -1018,12 +1047,16 @@ function Picture({
           resourceScope={resourceScope}
           openRemoteFile={openRemoteFile}
         >
-          查看图片：{alt}
+          {t("conversation.markdown.viewImageText", { alt })}
         </Link>
       );
     }
   }
-  return <span className="muted">{alt}（图片不可用）</span>;
+  return (
+    <span className="muted">
+      {t("conversation.markdown.imageUnavailable", { alt })}
+    </span>
+  );
 }
 
 /** Content cannot execute code or load remote media just by being rendered. */
@@ -1102,7 +1135,7 @@ export function SafeMarkdown({
   const openRemoteFile = useCallback<OpenLinkedFile>(
     async ({ path, targetId, intent = "open" }) => {
       if (!resourceScope) {
-        throw new Error("缺少原会话来源，无法打开该文件。");
+        throw new Error(t("conversation.markdown.missingSource"));
       }
       if (
         previewOwner.current !== previewScope ||
@@ -1151,7 +1184,7 @@ export function SafeMarkdown({
               parsed.scope.projectId !== resourceScope.projectId ||
               parsed.scope.conversationId !== resourceScope.conversationId
             )
-              throw new Error("执行节点列表不属于原会话。");
+              throw new Error(t("conversation.markdown.nodeListMismatch"));
             setAvailableTargets(
               parsed.targets.filter((item) => item.status !== "disabled"),
             );
@@ -1164,7 +1197,7 @@ export function SafeMarkdown({
       }
       try {
         if (browserTarget && !resourceScope.browserWorkspace)
-          throw new Error("请在保存文件的原浏览器打开。");
+          throw new Error(t("conversation.markdown.openFileOriginBrowser"));
         const result = browserTarget
           ? {
               action: "preview" as const,

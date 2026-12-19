@@ -7,6 +7,7 @@ import {
   type CognitiveDocumentPresentation,
 } from "../../host/cognitive-document-consumer.js";
 import { Button } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 export interface CognitiveDocumentViewProps {
   source: CognitiveAppViewUi | null;
@@ -36,12 +37,12 @@ type Mount = {
   live: boolean;
   consumer?: Consumer;
 };
-const unavailable = "应用界面已失效或未能加载，已保存的现场与草稿仍保留。";
 
 /** React lifetime/presentation leaf only. The parent supplies an authenticated
  * immutable read and a captured real-owner lease; neither props nor ready are
  * authority. This component never launches, binds, grants, closes or sends. */
 export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
+  useLocale();
   const container = useRef<HTMLDivElement>(null);
   const mounted = useRef<Mount | null>(null);
   const [failedPlan, setFailedPlan] = useState<Plan | null>(null);
@@ -158,9 +159,9 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
   const handshaking = showDocument && readyPlan !== plan;
   const loadingState = props.status === "loading" || handshaking;
   const message = failedCurrent
-    ? unavailable
+    ? t("applications.document.unavailable")
     : props.message ||
-      (loadingState ? "正在加载应用界面…" : "");
+      (loadingState ? t("applications.document.loading") : "");
   return (
     <section className="application-host">
       {props.toolbarTarget &&
@@ -172,7 +173,7 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
               className="secondary-action"
               onClick={props.onRetry}
             >
-              刷新界面
+              {t("applications.document.refresh")}
             </Button>
             <Button
               variant="secondary"
@@ -180,7 +181,7 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
               className="secondary-action"
               onClick={props.onClose}
             >
-              关闭界面
+              {t("applications.document.close")}
             </Button>
           </div>,
           props.toolbarTarget,
@@ -214,7 +215,7 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
                   className="secondary-action"
                   onClick={props.onRetry}
                 >
-                  重试
+                  {t("applications.common.retry")}
                 </Button>
               )}
               <Button
@@ -223,7 +224,7 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
                 className="secondary-action"
                 onClick={props.onClose}
               >
-                返回
+                {t("applications.common.back")}
               </Button>
             </div>
           )}

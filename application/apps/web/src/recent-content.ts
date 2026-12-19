@@ -1,4 +1,5 @@
 import type { CatalogContentEntry } from "./catalog-content-entries.js";
+import { intlLocale } from "./i18n/format.js";
 
 export type ContentVisit = { artifactId: string; openedAt: number };
 const historyLimit = 100;
@@ -60,7 +61,7 @@ export function recentContent(
 }
 
 export function contentVisitTime(openedAt: number) {
-  return new Intl.DateTimeFormat("zh-CN", {
+  return new Intl.DateTimeFormat(intlLocale(), {
     year:
       new Date(openedAt).getFullYear() === new Date().getFullYear()
         ? undefined

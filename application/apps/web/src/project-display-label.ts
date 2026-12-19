@@ -1,3 +1,5 @@
+import { t } from "./i18n/index.js";
+
 /** Presentation only: never rename persisted spaces or infer kind from a title. */
 export function projectDisplayLabel(
   project:
@@ -8,5 +10,5 @@ export function projectDisplayLabel(
     | undefined,
 ): string | undefined {
   if (!project) return undefined;
-  return project.kind === "desk" ? "无项目" : project.title;
+  return project.kind === "desk" ? t("common_b.noProject") : project.title;
 }

@@ -1,4 +1,5 @@
 import type { InspectorPanelContribution } from "../../host/inspector-contributions.js";
+import { t } from "../../i18n/index.js";
 import { CodeInspectorPanel } from "./CodeInspectorPanel.js";
 import type { CodeWorkspaceController } from "./useCodeWorkspaceController.js";
 
@@ -11,8 +12,8 @@ export function createCodeInspectorContribution(options: {
   return {
     id: CODE_INSPECTOR_PANEL_ID,
     appId: "morphz.code",
-    label: "工作区",
-    tooltip: "查看当前工作区变更与文件树",
+    label: t("code.inspectorContribution.label"),
+    tooltip: t("code.inspectorContribution.tooltip"),
     icon: "layers",
     order: 25,
     ...(dirtyCount > 0 ? { badgeCount: dirtyCount } : {}),

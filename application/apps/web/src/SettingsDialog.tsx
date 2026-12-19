@@ -51,6 +51,7 @@ import {
   Separator,
   Switch,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export type SettingsSection =
   | "profile"
@@ -101,6 +102,7 @@ export function SettingsDialog({
   }) => void;
   onPurgedIds?: (purgedIds: string[]) => void;
 }) {
+  useLocale();
   const canManageLocalExecutionNodes = Boolean(
     !client.boot?.capabilities.cloudWorkspaceProjection &&
       typeof window !== "undefined" &&
@@ -109,24 +111,74 @@ export function SettingsDialog({
   );
   const sections = [
     ...(profile
-      ? [{ id: "profile" as const, label: "个人资料", icon: UserRound }]
+      ? [
+          {
+            id: "profile" as const,
+            label: t("settings.dialog.nav.profile"),
+            icon: UserRound,
+          },
+        ]
       : []),
     ...(client.boot!.capabilities.modelSettings
-      ? [{ id: "models" as const, label: "模型与账号", icon: Settings2 }]
+      ? [
+          {
+            id: "models" as const,
+            label: t("settings.dialog.nav.models"),
+            icon: Settings2,
+          },
+        ]
       : []),
-    { id: "appearance" as const, label: "外观", icon: Palette },
-    { id: "input" as const, label: "输入", icon: Keyboard },
-    { id: "notifications" as const, label: "通知", icon: Bell },
-    { id: "channels" as const, label: "消息通道", icon: MessageSquare },
+    {
+      id: "appearance" as const,
+      label: t("settings.dialog.nav.appearance"),
+      icon: Palette,
+    },
+    {
+      id: "input" as const,
+      label: t("settings.dialog.nav.input"),
+      icon: Keyboard,
+    },
+    {
+      id: "notifications" as const,
+      label: t("settings.dialog.nav.notifications"),
+      icon: Bell,
+    },
+    {
+      id: "channels" as const,
+      label: t("settings.dialog.nav.channels"),
+      icon: MessageSquare,
+    },
     ...(typeof window !== "undefined" && window.morphzDesktop?.browser?.agentAccess
-      ? [{ id: "browser" as const, label: "浏览器", icon: Compass }]
+      ? [
+          {
+            id: "browser" as const,
+            label: t("settings.dialog.nav.browser"),
+            icon: Compass,
+          },
+        ]
       : []),
     ...(client.boot!.capabilities.webSearchSettings
-      ? [{ id: "web-search" as const, label: "网页搜索", icon: Globe }]
+      ? [
+          {
+            id: "web-search" as const,
+            label: t("settings.dialog.nav.webSearch"),
+            icon: Globe,
+          },
+        ]
       : []),
-    { id: "connection" as const, label: "智能体连接", icon: Plug },
+    {
+      id: "connection" as const,
+      label: t("settings.dialog.nav.connection"),
+      icon: Plug,
+    },
     ...(canManageLocalExecutionNodes
-      ? [{ id: "execution-nodes" as const, label: "执行节点", icon: Laptop }]
+      ? [
+          {
+            id: "execution-nodes" as const,
+            label: t("settings.dialog.nav.executionNodes"),
+            icon: Laptop,
+          },
+        ]
       : []),
     ...(typeof window !== "undefined" &&
     (window.morphzDesktop?.cloud ||
@@ -134,13 +186,23 @@ export function SettingsDialog({
       ? [
           {
             id: "cloud" as const,
-            label: window.morphzDesktop?.cloud ? "云端账号" : "云端工作空间",
+            label: window.morphzDesktop?.cloud
+              ? t("settings.dialog.nav.cloudAccount")
+              : t("settings.dialog.nav.cloudWorkspace"),
             icon: Cloud,
           },
         ]
       : []),
-    { id: "labs" as const, label: "实验室", icon: FlaskConical },
-    { id: "storage" as const, label: "存储与清理", icon: HardDrive },
+    {
+      id: "labs" as const,
+      label: t("settings.dialog.nav.labs"),
+      icon: FlaskConical,
+    },
+    {
+      id: "storage" as const,
+      label: t("settings.dialog.nav.storage"),
+      icon: HardDrive,
+    },
   ];
   const first =
     sections.find((s) => s.id === initialSection)?.id ?? sections[0]!.id;
@@ -198,10 +260,10 @@ export function SettingsDialog({
       size="xl"
     >
       <DialogHeader>
-        <DialogTitle id={titleId}>设置</DialogTitle>
+        <DialogTitle id={titleId}>{t("settings.dialog.title")}</DialogTitle>
         <DialogClose
           ref={closeButton}
-          aria-label="关闭设置"
+          aria-label={t("settings.dialog.closeAria")}
           disabled={busy}
           onClick={onClose}
         />
@@ -209,7 +271,7 @@ export function SettingsDialog({
       <div className="settings-layout">
         <nav
           className="settings-navigation"
-          aria-label="设置分类"
+          aria-label={t("settings.dialog.navAria")}
           onKeyDown={(event) => {
             if (
               ![
@@ -262,7 +324,7 @@ export function SettingsDialog({
           {profile && visited.includes("profile") && (
             <section
               hidden={active !== "profile"}
-              aria-label="个人资料设置面板"
+              aria-label={t("settings.dialog.panelAria.profile")}
             >
               <ProfileEditor
                 key={profile.scope}
@@ -274,7 +336,10 @@ export function SettingsDialog({
             </section>
           )}
           {visited.includes("models") && (
-            <section hidden={active !== "models"} aria-label="模型与账号">
+            <section
+              hidden={active !== "models"}
+              aria-label={t("settings.dialog.nav.models")}
+            >
               <ModelSettings
                 embedded
                 isCloudWorkspace={Boolean(
@@ -292,10 +357,10 @@ export function SettingsDialog({
             <section
               hidden={active !== "appearance"}
               className="appearance-settings"
-              aria-label="外观设置面板"
+              aria-label={t("settings.dialog.panelAria.appearance")}
             >
               <header>
-                <h2>外观</h2>
+                <h2>{t("settings.dialog.nav.appearance")}</h2>
               </header>
               <AppearanceChoices
                 prefs={prefs}
@@ -305,10 +370,11 @@ export function SettingsDialog({
               <Separator className="my-3" />
               <label className="settings-row">
                 <span>
-                  阅读字号<small>消息与文档正文，不改变 PDF 或网页。</small>
+                  {t("settings.dialog.appearance.textSize")}
+                  <small>{t("settings.dialog.appearance.textSizeDesc")}</small>
                 </span>
                 <Select
-                  aria-label="阅读字号"
+                  aria-label={t("settings.dialog.appearance.textSize")}
                   value={prefs.textSize}
                   onChange={(event) =>
                     onPreference({
@@ -317,20 +383,27 @@ export function SettingsDialog({
                     })
                   }
                 >
-                  <option value="standard">标准</option>
-                  <option value="large">较大</option>
-                  <option value="larger">更大</option>
+                  <option value="standard">
+                    {t("settings.dialog.appearance.textSize.standard")}
+                  </option>
+                  <option value="large">
+                    {t("settings.dialog.appearance.textSize.large")}
+                  </option>
+                  <option value="larger">
+                    {t("settings.dialog.appearance.textSize.larger")}
+                  </option>
                 </Select>
               </label>
               <p className="reading-size-preview" data-size={prefs.textSize}>
-                让内容更容易阅读。Aa 123
+                {t("settings.dialog.appearance.textSizePreview")}
               </p>
               <label className="settings-row">
                 <span>
-                  动画效果<small>减少界面动效和回复文字的渐入。</small>
+                  {t("settings.dialog.appearance.motion")}
+                  <small>{t("settings.dialog.appearance.motionDesc")}</small>
                 </span>
                 <Select
-                  aria-label="动画效果"
+                  aria-label={t("settings.dialog.appearance.motion")}
                   value={prefs.motion}
                   onChange={(event) =>
                     onPreference({
@@ -339,8 +412,12 @@ export function SettingsDialog({
                     })
                   }
                 >
-                  <option value="system">跟随系统</option>
-                  <option value="reduce">减少动画</option>
+                  <option value="system">
+                    {t("settings.dialog.appearance.motion.system")}
+                  </option>
+                  <option value="reduce">
+                    {t("settings.dialog.appearance.motion.reduce")}
+                  </option>
                 </Select>
               </label>
               {(onPreviewWelcome || onStartTour) && (
@@ -348,8 +425,10 @@ export function SettingsDialog({
                   <Separator className="my-3" />
                   <div className="settings-row">
                     <span>
-                      新手引导
-                      <small>重新查看首次欢迎页，或再次体验功能引导。</small>
+                      {t("settings.dialog.appearance.onboarding")}
+                      <small>
+                        {t("settings.dialog.appearance.onboardingDesc")}
+                      </small>
                     </span>
                     <div className="flex items-center gap-2">
                       {onPreviewWelcome && (
@@ -361,7 +440,7 @@ export function SettingsDialog({
                             onPreviewWelcome();
                           }}
                         >
-                          欢迎页
+                          {t("settings.dialog.appearance.welcome")}
                         </Button>
                       )}
                       {onStartTour && (
@@ -373,7 +452,7 @@ export function SettingsDialog({
                             onStartTour();
                           }}
                         >
-                          功能引导
+                          {t("settings.dialog.appearance.tour")}
                         </Button>
                       )}
                     </div>
@@ -383,21 +462,24 @@ export function SettingsDialog({
             </section>
           )}
           {visited.includes("input") && (
-            <section hidden={active !== "input"} aria-label="输入设置面板">
+            <section
+              hidden={active !== "input"}
+              aria-label={t("settings.dialog.panelAria.input")}
+            >
               <header>
-                <h2>输入</h2>
+                <h2>{t("settings.dialog.nav.input")}</h2>
               </header>
               <label className="settings-row">
                 <span>
-                  发送快捷键
+                  {t("settings.dialog.input.sendShortcut")}
                   <small>
                     {prefs.sendShortcut === "enter"
-                      ? "Shift + Enter 换行。"
-                      : "Enter 换行，避免长文本误发送。"}
+                      ? t("settings.dialog.input.sendShortcutEnterDesc")
+                      : t("settings.dialog.input.sendShortcutModDesc")}
                   </small>
                 </span>
                 <Select
-                  aria-label="发送快捷键"
+                  aria-label={t("settings.dialog.input.sendShortcut")}
                   className="w-full sm:w-44"
                   value={prefs.sendShortcut}
                   onChange={(event) =>
@@ -407,18 +489,36 @@ export function SettingsDialog({
                     })
                   }
                 >
-                  <option value="enter">Enter 发送</option>
-                  <option value="mod-enter">{modifier} + Enter 发送</option>
+                  <option value="enter">
+                    {t("settings.dialog.input.sendOptionEnter")}
+                  </option>
+                  <option value="mod-enter">
+                    {t("settings.dialog.input.sendOptionMod", { modifier })}
+                  </option>
                 </Select>
               </label>
-              <h3 className="settings-subheading">发送方式</h3>
+              <h3 className="settings-subheading">
+                {t("settings.dialog.input.sendModesHeading")}
+              </h3>
               <p className="settings-description">
-                也可以按住 {option} 点击发送。更改快捷键时，两项会自动对调。
+                {t("settings.dialog.input.sendModesDesc", { option })}
               </p>
               {([
-                ["interrupt", "打断", "打断本机上一条回复，接着聊。"],
-                ["parallel", "并发", "立即开始，当前任务继续进行。"],
-                ["follow_up", "跟进", "等上一轮回复结束后再处理。"],
+                [
+                  "interrupt",
+                  t("settings.dialog.input.mode.interrupt.name"),
+                  t("settings.dialog.input.mode.interrupt.detail"),
+                ],
+                [
+                  "parallel",
+                  t("settings.dialog.input.mode.parallel.name"),
+                  t("settings.dialog.input.mode.parallel.detail"),
+                ],
+                [
+                  "follow_up",
+                  t("settings.dialog.input.mode.followUp.name"),
+                  t("settings.dialog.input.mode.followUp.detail"),
+                ],
               ] as const).map(([mode, name, detail]) => (
                 <label className="settings-row" key={mode}>
                   <span>
@@ -429,7 +529,9 @@ export function SettingsDialog({
                     <small>{detail}</small>
                   </span>
                   <Select
-                    aria-label={`${name}快捷键`}
+                    aria-label={t("settings.dialog.input.modeShortcutAria", {
+                      name,
+                    })}
                     className="w-full sm:w-44"
                     value={sendGestures.find((gesture) => bindings[gesture] === mode)}
                     onChange={(event) =>
@@ -450,14 +552,16 @@ export function SettingsDialog({
               ))}
               {composerPreferences && (
                 <>
-                  <h3 className="settings-subheading">跨端同步输入偏好</h3>
+                  <h3 className="settings-subheading">
+                    {t("settings.dialog.input.syncHeading")}
+                  </h3>
                   <p className="settings-description">
-                    选择要在同一账号下同步的输入设置。
+                    {t("settings.dialog.input.syncDesc")}
                   </p>
                   {([
-                    ["inference", "模型与思考档位"],
-                    ["target", "执行节点"],
-                    ["approval", "默认审批方式"],
+                    ["inference", t("settings.dialog.input.sync.inference")],
+                    ["target", t("settings.dialog.input.sync.target")],
+                    ["approval", t("settings.dialog.input.sync.approval")],
                   ] as const).map(([key, label]) => (
                     <label className="settings-row" key={key}>
                       <span>{label}</span>
@@ -474,47 +578,49 @@ export function SettingsDialog({
                   )}
                 </>
               )}
-              <h3 className="settings-subheading">常用快捷键</h3>
+              <h3 className="settings-subheading">
+                {t("settings.dialog.input.shortcutsHeading")}
+              </h3>
               <dl className="settings-shortcuts">
                 <div>
-                  <dt>搜索资料</dt>
+                  <dt>{t("settings.dialog.input.shortcut.search")}</dt>
                   <dd>
                     <kbd>{modifier} K</kbd>
                   </dd>
                 </div>
                 <div>
-                  <dt>显示／隐藏输入框</dt>
+                  <dt>{t("settings.dialog.input.shortcut.toggleComposer")}</dt>
                   <dd>
                     <kbd>{modifier} J</kbd>
                   </dd>
                 </div>
                 <div>
-                  <dt>对话内查找</dt>
+                  <dt>{t("settings.dialog.input.shortcut.find")}</dt>
                   <dd>
                     <kbd>{modifier} F</kbd>
                   </dd>
                 </div>
                 <div>
-                  <dt>显示／隐藏侧边栏</dt>
+                  <dt>{t("settings.dialog.input.shortcut.toggleSidebar")}</dt>
                   <dd>
                     <kbd>{modifier} B</kbd>
                   </dd>
                 </div>
                 <div>
-                  <dt>打开设置</dt>
+                  <dt>{t("settings.dialog.input.shortcut.openSettings")}</dt>
                   <dd>
                     <kbd>{modifier} ,</kbd>
                   </dd>
                 </div>
                 <div>
-                  <dt>关闭弹窗或菜单</dt>
+                  <dt>{t("settings.dialog.input.shortcut.dismiss")}</dt>
                   <dd>
                     <kbd>Esc</kbd>
                   </dd>
                 </div>
               </dl>
               <p className="settings-note">
-                对话页使用 {modifier} J 聚焦输入框。
+                {t("settings.dialog.input.shortcutsNote", { modifier })}
               </p>
             </section>
           )}
@@ -605,14 +711,17 @@ export function SettingsDialog({
               </div>
             )}
           {active === "labs" && (
-            <section className="settings-labs-section" aria-label="实验室功能">
+            <section
+              className="settings-labs-section"
+              aria-label={t("settings.dialog.labs.aria")}
+            >
               <header>
-                <h2>实验室</h2>
+                <h2>{t("settings.dialog.nav.labs")}</h2>
               </header>
               <label className="settings-row">
-                <span>显示实验性应用</span>
+                <span>{t("settings.dialog.labs.showExperimental")}</span>
                 <Switch
-                  aria-label="显示实验性应用"
+                  aria-label={t("settings.dialog.labs.showExperimental")}
                   checked={prefs.experimentalApps}
                   onChange={(event) =>
                     onPreference({ experimentalApps: event.target.checked })
@@ -620,14 +729,19 @@ export function SettingsDialog({
                 />
               </label>
               <p className="settings-description">
-                以下内置应用仍在密集打磨交互与功能，默认对外隐藏；开启后会在启动台和快捷入口中带「实验版」标记展示，既有资料仍可直接在资料库中打开查看。
+                {t("settings.dialog.labs.desc")}
               </p>
-              <ul className="settings-labs-list" aria-label="实验性应用清单">
+              <ul
+                className="settings-labs-list"
+                aria-label={t("settings.dialog.labs.listAria")}
+              >
                 {EXPERIMENTAL_APPS_INFO.map((item) => (
                   <li key={item.id} className="settings-labs-item">
                     <div className="settings-labs-item-head">
                       <strong>{item.title}</strong>
-                      <span className="app-experimental-badge">实验版</span>
+                      <span className="app-experimental-badge">
+                        {t("settings.dialog.labs.badge")}
+                      </span>
                     </div>
                     <p>{item.summary}</p>
                   </li>
@@ -649,6 +763,7 @@ export function SettingsDialog({
 }
 
 function BrowserAccessSettings({ generation }: { generation: string }) {
+  useLocale();
   const [enabled, setEnabled] = useState<boolean>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -657,7 +772,7 @@ function BrowserAccessSettings({ generation }: { generation: string }) {
     let active = true;
     access?.(generation).then(
       (value) => { if (active) setEnabled(value); },
-      () => { if (active) setError("无法读取浏览器设置，请重新打开设置。"); },
+      () => { if (active) setError(t("settings.dialog.browser.errorLoad")); },
     );
     return () => { active = false; };
   }, [generation, access]);
@@ -668,7 +783,7 @@ function BrowserAccessSettings({ generation }: { generation: string }) {
     try {
       setEnabled(await access(generation, value));
     } catch {
-      setError("未能更改浏览器设置，请重试。");
+      setError(t("settings.dialog.browser.errorSave"));
     } finally {
       setSaving(false);
     }
@@ -676,10 +791,10 @@ function BrowserAccessSettings({ generation }: { generation: string }) {
   return (
     <>
       <header>
-        <h2>内置浏览器</h2>
+        <h2>{t("settings.dialog.browser.heading")}</h2>
       </header>
       <label className="settings-row">
-        <span>允许 Agent 使用内置浏览器</span>
+        <span>{t("settings.dialog.browser.allowAgent")}</span>
         <Switch
           checked={enabled === true}
           disabled={saving || enabled === undefined}
@@ -687,7 +802,7 @@ function BrowserAccessSettings({ generation }: { generation: string }) {
         />
       </label>
       <p className="settings-description">
-        Agent 可以按你选择的审批方式操作当前网页和后台任务页。关闭后，你仍可自行浏览。
+        {t("settings.dialog.browser.desc")}
       </p>
       {error && <small role="status">{error}</small>}
     </>

@@ -5,6 +5,7 @@ import {
   parseCognitiveAppApplicationTarget,
   type CognitiveAppApplicationTarget,
 } from "../../../packages/core/src/cognitive-app-application-target.js";
+import { t } from "./i18n/index.js";
 
 type QuotedDraft = { textQuotes?: TextQuote[] };
 type ComposerExecutionChoice = {
@@ -52,13 +53,13 @@ export function composeArtifactDrafts<T extends ArtifactComposeDraft>(
   )
     return {
       ok: false,
-      error: "目标输入中已有专用请求，请先处理原请求；原输入已保留。",
+      error: t("common_a.composerDrafts.conflictDedicated"),
     };
   const body = [current.body, text].filter(Boolean).join("\n");
   if (body.length > 30000)
     return {
       ok: false,
-      error: "追加后正文超过 30000 字，请缩短文字；原输入已保留。",
+      error: t("common_a.composerDrafts.tooLong"),
     };
   return {
     ok: true,

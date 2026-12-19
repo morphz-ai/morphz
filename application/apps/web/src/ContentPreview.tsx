@@ -2,8 +2,10 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { Artifact } from "../../../packages/core/src/model.js";
 import { catalogExcerpt, publicationLabels } from "./content-catalog.js";
 import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
+import { t, useLocale } from "./i18n/index.js";
 const PdfPreview = lazy(() => import("./PdfPreview.js"));
 export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
+  useLocale();
   const root = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -32,7 +34,9 @@ export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
         (c.kind === "publication" && c.format === "pdf") ? (
         <>
           {visible && (
-            <Suspense fallback={<span>正在载入预览…</span>}>
+            <Suspense
+              fallback={<span>{t("common.contentPreview.loading")}</span>}
+            >
               <PdfPreview
                 assetId={c.assetId}
                 url={
@@ -46,13 +50,18 @@ export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
             </Suspense>
           )}
           <small>
-            {c.kind === "pdf" ? c.pages.length : c.sections.length} 页
+            {t("common.contentPreview.pageCount", {
+              count: c.kind === "pdf" ? c.pages.length : c.sections.length,
+            })}
           </small>
         </>
       ) : c.kind === "publication" ? (
         <div className="publication-preview">
           <strong>
-            {publicationLabels[c.format]} · {c.sections.length} 节
+            {publicationLabels[c.format]} ·{" "}
+            {t("common.contentPreview.sectionCount", {
+              count: c.sections.length,
+            })}
           </strong>
           {c.author && <span>{c.author}</span>}
           <p>
@@ -66,7 +75,11 @@ export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
       ) : c.kind === "interactive" ? (
         <div className="content-table-preview">
           {c.description && <p>{c.description}</p>}
-          <table aria-label={`${a.title}预览`}>
+          <table
+            aria-label={t("common.contentPreview.tableAriaLabel", {
+              title: a.title,
+            })}
+          >
             <thead>
               <tr>
                 {c.columns.slice(0, 3).map((col) => (
@@ -81,8 +94,8 @@ export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
                     <td key={col.id}>
                       {typeof row.cells[col.id] === "boolean"
                         ? row.cells[col.id]
-                          ? "是"
-                          : "否"
+                          ? t("common.contentPreview.yes")
+                          : t("common.contentPreview.no")
                         : String(row.cells[col.id] ?? "—")}
                     </td>
                   ))}
@@ -91,8 +104,12 @@ export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
             </tbody>
           </table>
           <small>
-            {c.rows.length} 条记录
-            {c.columns.length > 3 ? ` · ${c.columns.length} 个字段` : ""}
+            {t("common.contentPreview.recordCount", { count: c.rows.length })}
+            {c.columns.length > 3
+              ? t("common.contentPreview.fieldCountSuffix", {
+                  count: c.columns.length,
+                })
+              : ""}
           </small>
         </div>
       ) : c.kind === "website" ? (
@@ -104,8 +121,8 @@ export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
         <p>
           {catalogExcerpt(a) ||
             (c.kind === "document" && !c.markdown.trim()
-              ? "空白文档"
-              : "暂无文字预览")}
+              ? t("common.contentPreview.emptyDocument")
+              : t("common.contentPreview.noTextPreview"))}
         </p>
       )}
     </div>

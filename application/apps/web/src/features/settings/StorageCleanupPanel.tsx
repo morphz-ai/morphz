@@ -21,6 +21,7 @@ import {
   Checkbox,
   EmptyState,
 } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 type CleanupFilter = "all" | "large" | "empty";
 
@@ -35,6 +36,7 @@ export function StorageCleanupPanel({
   onBusy?: (busy: boolean) => void;
   onPurgedIds?: (purgedIds: string[]) => void;
 }) {
+  useLocale();
   const [filter, setFilter] = useState<CleanupFilter>("all");
   const [items, setItems] = useState<PlatformContent[]>([]);
   const [totalBytes, setTotalBytes] = useState(0);
@@ -93,7 +95,9 @@ export function StorageCleanupPanel({
         if (abort.signal.aborted) return;
         setItems([]);
         setNextCursor(null);
-        setError(e instanceof Error ? e.message : "读取待清理资料失败。");
+        setError(
+          e instanceof Error ? e.message : t("settings.storage.error.load"),
+        );
       })
       .finally(() => {
         if (!abort.signal.aborted) setLoading(false);
@@ -131,7 +135,9 @@ export function StorageCleanupPanel({
           : null,
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : "加载更多待清理资料失败。");
+      setError(
+        e instanceof Error ? e.message : t("settings.storage.error.loadMore"),
+      );
     } finally {
       setLoadingMore(false);
     }
@@ -149,12 +155,28 @@ export function StorageCleanupPanel({
     }
     if (outcome.purgedCount > 0) {
       const freed = formatContentBytes(outcome.freedBytes);
-      const note = freed ? `，预计释放 ${freed}` : "";
-      setFeedback(`已彻底删除 ${outcome.purgedCount} 项已归档资料${note}。`);
+      const note = freed
+        ? t("settings.storage.purgeFreedNote", { size: freed })
+        : "";
+      setFeedback(
+        t("settings.storage.purgeSuccess", {
+          count: outcome.purgedCount,
+          note,
+        }),
+      );
     }
     if (outcome.failed.length > 0) {
       setError(
-        `部分资料未能清理：${outcome.failed.map((f) => `${f.title}（${f.message}）`).join("；")}`,
+        t("settings.storage.purgePartialError", {
+          details: outcome.failed
+            .map((f) =>
+              t("settings.storage.purgeErrorItem", {
+                title: f.title,
+                message: f.message,
+              }),
+            )
+            .join(t("settings.semicolonSeparator")),
+        }),
       );
     }
     setReloadNonce((n) => n + 1);
@@ -163,22 +185,22 @@ export function StorageCleanupPanel({
   return (
     <section
       className="settings-storage-cleanup flex flex-col gap-3"
-      aria-label="存储与清理"
+      aria-label={t("settings.storage.aria")}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-[14px] font-semibold leading-5 text-ink m-0">
-            存储与清理
+            {t("settings.storage.title")}
           </h2>
           <p className="settings-description m-0">
-            仅盘点已归档资料以释放存储空间；历史事项曾引用的条目会在彻底删除后保留占位说明。
+            {t("settings.storage.desc")}
           </p>
         </div>
         <div
           className="rounded-control border border-border bg-surface-subtle px-3 py-1.5 text-xs text-ink-secondary"
           role="status"
         >
-          已归档总占用：
+          {t("settings.storage.totalUsage")}
           <strong className="ml-1 text-ink tabular-nums">
             {formatContentBytes(totalBytes) || "0 B"}
           </strong>
@@ -189,13 +211,13 @@ export function StorageCleanupPanel({
         <div
           className="inline-flex flex-wrap items-center gap-1 rounded-[8px] border border-border bg-surface-subtle p-0.5"
           role="group"
-          aria-label="待清理筛选"
+          aria-label={t("settings.storage.filterAria")}
         >
           {(
             [
-              ["all", "全部已归档"],
-              ["large", "大文件（≥ 1 MB）"],
-              ["empty", "空白或极短草稿（≤ 20 字）"],
+              ["all", t("settings.storage.filter.all")],
+              ["large", t("settings.storage.filter.large")],
+              ["empty", t("settings.storage.filter.empty")],
             ] as const
           ).map(([key, label]) => (
             <Button
@@ -222,7 +244,9 @@ export function StorageCleanupPanel({
             onClick={() => setPurgeTargets(selectedItems)}
           >
             <Trash2 size={13} aria-hidden="true" />
-            彻底删除已选（{selectedItems.length}）
+            {t("settings.storage.deleteSelected", {
+              count: selectedItems.length,
+            })}
           </Button>
         )}
       </div>
@@ -244,20 +268,20 @@ export function StorageCleanupPanel({
 
       {loading ? (
         <p className="py-6 text-center text-xs text-ink-tertiary" role="status">
-          正在盘点已归档资料…
+          {t("settings.storage.loading")}
         </p>
       ) : items.length === 0 ? (
         <EmptyState
           icon={<HardDrive size={20} aria-hidden="true" />}
-          title="当前筛选下暂无待清理资料"
-          description="只有在「资料」中已归档的条目才会出现在此处，方便统一检查体积并按需彻底清理。"
+          title={t("settings.storage.emptyTitle")}
+          description={t("settings.storage.emptyDesc")}
         />
       ) : (
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between px-1 text-xs text-ink-secondary">
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <Checkbox
-                aria-label="全选当前列表"
+                aria-label={t("settings.storage.selectAllAria")}
                 checked={allSelected}
                 onChange={(e) => {
                   if (e.target.checked) {
@@ -267,9 +291,11 @@ export function StorageCleanupPanel({
                   }
                 }}
               />
-              <span>全选当前 {items.length} 项</span>
+              <span>
+                {t("settings.storage.selectAllLabel", { count: items.length })}
+              </span>
             </label>
-            <span>按体积从大到小排列</span>
+            <span>{t("settings.storage.sortHint")}</span>
           </div>
 
           <ul className="flex flex-col divide-y divide-border rounded-control border border-border bg-surface-subtle">
@@ -278,8 +304,9 @@ export function StorageCleanupPanel({
               const sizeText = formatContentBytes(item.byteLength) || "0 B";
               const typeText =
                 item.kind === "script"
-                  ? "剧本"
-                  : kindLabel[item.kind as keyof typeof kindLabel] ?? "资料";
+                  ? t("settings.storage.kind.script")
+                  : kindLabel[item.kind as keyof typeof kindLabel] ??
+                    t("settings.storage.kind.fallback");
               const knownKind = Object.hasOwn(kindLabel, item.kind);
               return (
                 <li
@@ -288,7 +315,9 @@ export function StorageCleanupPanel({
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     <Checkbox
-                      aria-label={`选择清理：${item.title}`}
+                      aria-label={t("settings.storage.selectItemAria", {
+                        title: item.title,
+                      })}
                       checked={checked}
                       onChange={(e) => {
                         const next = new Set(selectedIds);
@@ -316,7 +345,11 @@ export function StorageCleanupPanel({
                         <span>{typeText}</span>
                         <span className="tabular-nums">{sizeText}</span>
                         {item.archivedAt && (
-                          <span>归档于 {formatLibraryTime(item.archivedAt)}</span>
+                          <span>
+                            {t("settings.storage.archivedAt", {
+                              time: formatLibraryTime(item.archivedAt),
+                            })}
+                          </span>
                         )}
                       </div>
                     </div>
@@ -328,7 +361,7 @@ export function StorageCleanupPanel({
                     disabled={!client.online}
                     onClick={() => setPurgeTargets([item])}
                   >
-                    彻底删除
+                    {t("settings.storage.deleteOne")}
                   </Button>
                 </li>
               );
@@ -344,7 +377,9 @@ export function StorageCleanupPanel({
                 disabled={loadingMore}
                 onClick={() => void loadMore()}
               >
-                {loadingMore ? "正在加载…" : "加载更多"}
+                {loadingMore
+                  ? t("settings.storage.loadingMore")
+                  : t("settings.storage.loadMore")}
               </Button>
             </div>
           )}

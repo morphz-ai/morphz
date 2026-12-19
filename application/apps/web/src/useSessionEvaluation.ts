@@ -14,6 +14,7 @@ import {
   SessionEvaluationEditor,
   sessionEvaluationEditorKey,
 } from "./session-evaluation-editor.js";
+import { t } from "./i18n/index.js";
 
 export function useSessionEvaluation({
   enabled,
@@ -61,11 +62,11 @@ export function useSessionEvaluation({
         applicationIdentity() !== identity
       )
         throw new DOMException(
-          "工作范围已切换，旧模型设置操作已取消。",
+          t("common_b.useSessionEval.scopeChanged"),
           "AbortError",
         );
       if (!current.current.online)
-        throw new Error("运行服务未连接，模型设置尚未确认。");
+        throw new Error(t("common_b.useSessionEval.runtimeDisconnected"));
     };
     const read = scope
       ? async () => {
@@ -83,7 +84,7 @@ export function useSessionEvaluation({
               prefilled.scope.projectId !== scope.projectId ||
               prefilled.scope.conversationId !== scope.conversationId
             )
-              throw new Error("会话模型设置范围不匹配。");
+              throw new Error(t("common_b.useSessionEval.scopeMismatch"));
             return prefilled;
           }
           const actual = sessionEvaluationSnapshotSchema.parse(
@@ -97,7 +98,7 @@ export function useSessionEvaluation({
             actual.scope.projectId !== scope.projectId ||
             actual.scope.conversationId !== scope.conversationId
           )
-            throw new Error("会话模型设置范围不匹配。");
+            throw new Error(t("common_b.useSessionEval.scopeMismatch"));
           return actual;
         }
       : undefined;
@@ -108,7 +109,7 @@ export function useSessionEvaluation({
         read,
         async save(defaults, snapshot) {
           assertScope();
-          if (!scope) throw new Error("首次发送前的模型选择仅属于草稿。");
+          if (!scope) throw new Error(t("common_b.useSessionEval.draftOnly"));
           return sessionEvaluationSnapshotSchema.parse(
             await applicationCall(
               "session-evaluation.update",

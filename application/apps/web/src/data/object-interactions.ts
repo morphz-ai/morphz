@@ -5,6 +5,7 @@ import {
   type Receipt,
   type Workspace,
 } from "../../../../packages/core/src/model.js";
+import { t } from "../i18n/index.js";
 import type { PlatformClient } from "../platform-client.js";
 
 export type ObjectInteractionPorts = {
@@ -29,7 +30,7 @@ export function createObjectInteractions(options: ObjectInteractionPorts) {
     const identity = current.current;
     const source = platform.current;
     if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-      throw new Error("身份已变化，批注未读取。");
+      throw new Error(t("common_data.object.annotationsIdentityChanged"));
     const annotations: Workspace["annotations"] = [];
     let afterOrdinal: number | undefined;
     for (let page = 0; page < 100; page++) {
@@ -54,16 +55,16 @@ export function createObjectInteractions(options: ObjectInteractionPorts) {
       if (rows.length < 100) return annotations;
       const last = rows.at(-1)!.ordinal;
       if (afterOrdinal !== undefined && last <= afterOrdinal)
-        throw new Error("批注分页游标未推进。");
+        throw new Error(t("common_data.object.annotationsCursorStalled"));
       afterOrdinal = last;
     }
-    throw new Error("批注数量超过当前可读取范围。");
+    throw new Error(t("common_data.object.annotationsLimitExceeded"));
   }
   async function workRelationsFor(objectId: string, signal?: AbortSignal) {
     const identity = current.current;
     const source = platform.current;
     if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-      throw new Error("身份已变化，关联未读取。");
+      throw new Error(t("common_data.object.relationsIdentityChanged"));
     return source.allWorkRelations(objectId, signal);
   }
   return { listObjectAnnotations, workRelationsFor };
@@ -81,7 +82,9 @@ export async function annotateObjectOperation(
 ): Promise<Receipt> {
   const entry = await source.getContent(op.artifactId);
   if (entry.appId !== "morphz.objects" || entry.availability !== "available")
-    throw new UnsentOperationError("所选内容不是可批注的原件，未保存批注。");
+    throw new UnsentOperationError(
+      t("common_data.object.notAnnotatableOriginal"),
+    );
   await source.annotateObject({
     commandId,
     contentId: entry.id,

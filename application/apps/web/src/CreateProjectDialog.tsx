@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { FolderPlus } from "lucide-react";
 import type { WorkspaceClient } from "./client.js";
+import { t, useLocale } from "./i18n/index.js";
 import {
   Button,
   Checkbox,
@@ -29,6 +30,7 @@ export function CreateProjectDialog({
   prepareCreated?: () => (id: string, kind: string) => void;
   onNotice?: (message: string) => void;
 }) {
+  useLocale();
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -65,7 +67,9 @@ export function CreateProjectDialog({
           await window.morphzDesktop.directories.choose(result.entityId, null);
         } catch (dirError) {
           onNotice?.(
-            `项目已创建，但工作目录未完成授权：${(dirError as Error).message}`,
+            t("projects.create.directoryAuthFailed", {
+              message: (dirError as Error).message,
+            }),
           );
         }
       }
@@ -73,7 +77,7 @@ export function CreateProjectDialog({
       if (alive.current) onCreated(result.entityId, contextMode);
     } catch (err) {
       if (alive.current) {
-        setError((err as Error).message || "创建项目失败，请稍后重试。");
+        setError((err as Error).message || t("projects.create.error"));
       }
     } finally {
       if (alive.current) setBusy(false);
@@ -85,21 +89,25 @@ export function CreateProjectDialog({
       className="project-dialog create-project-dialog"
       busy={busy}
       onClose={onClose}
-      aria-label="新建项目"
+      aria-label={t("projects.create.title")}
       size="sm"
     >
       <form className="flex flex-col gap-2 flex-1 min-h-0" onSubmit={submit}>
         <DialogHeader>
-          <DialogTitle>新建项目</DialogTitle>
-          <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
+          <DialogTitle>{t("projects.create.title")}</DialogTitle>
+          <DialogClose
+            aria-label={t("projects.close")}
+            disabled={busy}
+            onClick={onClose}
+          />
         </DialogHeader>
         <DialogBody className="gap-2">
           <Field>
-            项目名称
+            {t("projects.nameLabel")}
             <Input
               autoFocus
-              aria-label="项目名称"
-              placeholder="输入项目名称，如「产品改版」或「论文研究」"
+              aria-label={t("projects.nameLabel")}
+              placeholder={t("projects.create.namePlaceholder")}
               maxLength={180}
               value={title}
               disabled={busy}
@@ -110,15 +118,15 @@ export function CreateProjectDialog({
           <details className="project-advanced-options">
             <summary>
               {canPickDirectory
-                ? "更多选项（简述、目录与独立上下文）"
-                : "更多选项（简述与独立上下文）"}
+                ? t("projects.create.moreOptionsWithDir")
+                : t("projects.create.moreOptions")}
             </summary>
             <div className="project-advanced-body">
               <Field>
-                项目简述
+                {t("projects.create.descriptionLabel")}
                 <Textarea
-                  aria-label="项目简述"
-                  placeholder="可选：用一两句话概括这个项目要完成什么…"
+                  aria-label={t("projects.create.descriptionLabel")}
+                  placeholder={t("projects.create.descriptionPlaceholder")}
                   rows={3}
                   maxLength={4000}
                   value={description}
@@ -126,7 +134,7 @@ export function CreateProjectDialog({
                   onChange={(event) => setDescription(event.target.value)}
                 />
                 <span className="text-xs text-muted-foreground">
-                  可选：简要说明项目目标、背景或预期交付物，方便随时回顾与协作。
+                  {t("projects.create.descriptionHint")}
                 </span>
               </Field>
               {canPickDirectory && (
@@ -139,26 +147,22 @@ export function CreateProjectDialog({
                   <span className="project-option-copy">
                     <strong className="inline-flex items-center gap-1.5">
                       <FolderPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                      创建后选择本机工作目录
+                      {t("projects.create.attachDirectoryLabel")}
                     </strong>
-                    <small>
-                      授权后，该项目下的所有对话都能直接读写选定文件夹里的内容，之后也能在项目概览调整。
-                    </small>
+                    <small>{t("projects.create.attachDirectoryHint")}</small>
                   </span>
                 </label>
               )}
               <label className="project-option-row">
                 <Checkbox
-                  aria-label="使用独立上下文"
+                  aria-label={t("projects.create.isolatedLabel")}
                   checked={isolated}
                   disabled={busy}
                   onChange={(event) => setIsolated(event.target.checked)}
                 />
                 <span className="project-option-copy">
-                  <strong>使用独立上下文</strong>
-                  <small>
-                    开启后，此项目拥有独立的对话与上下文记忆，不再与日常主对话互相混入。适合保密、长期隔离或专项研发。
-                  </small>
+                  <strong>{t("projects.create.isolatedLabel")}</strong>
+                  <small>{t("projects.create.isolatedHint")}</small>
                 </span>
               </label>
             </div>
@@ -172,7 +176,7 @@ export function CreateProjectDialog({
             disabled={busy}
             onClick={onClose}
           >
-            取消
+            {t("projects.cancel")}
           </Button>
           <Button
             type="submit"
@@ -180,7 +184,7 @@ export function CreateProjectDialog({
             className="primary"
             disabled={busy || !title.trim()}
           >
-            {busy ? "创建中…" : "创建"}
+            {busy ? t("projects.create.creating") : t("projects.create.submit")}
           </Button>
         </DialogFooter>
       </form>

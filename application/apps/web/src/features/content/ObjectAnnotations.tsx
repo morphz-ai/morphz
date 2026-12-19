@@ -8,6 +8,7 @@ import type { WorkspaceClient } from "../../client.js";
 import type { ComposerOption } from "../../ComposerOptions.js";
 import { InspectorPanel } from "../../InspectorPanel.js";
 import type { InspectorLayout } from "../../inspector-layout.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 export type ObjectAnnotationResult = {
   artifactId: string;
@@ -54,7 +55,9 @@ export function useObjectAnnotations({
             artifactId,
             items: [],
             error:
-              error instanceof Error ? error.message : "批注暂时无法读取。",
+              error instanceof Error
+                ? error.message
+                : t("library.annotations.loadFailed"),
             loading: false,
           });
       });
@@ -103,14 +106,15 @@ export function ObjectAnnotationsPanel({
   onResize: (width: number) => void;
   onClose: () => void;
 }) {
+  useLocale();
   return (
     <InspectorPanel
       className="collaboration"
-      label="对象批注"
-      title="批注"
+      label={t("library.annotations.objectPanelLabel")}
+      title={t("library.annotations.tabLabel")}
       viewOptions={inspectorViewOptions}
       context={contextTitle}
-      resizeLabel="调整批注栏宽度"
+      resizeLabel={t("library.annotations.resizeLabel")}
       // Showing a saved annotation must not steal focus from continued input.
       focusOnMount={focusOnMount}
       layout={rightInspector}
@@ -120,14 +124,18 @@ export function ObjectAnnotationsPanel({
       <div className="collaboration-scroll">
         {annotationResult?.artifactId === artifact?.id &&
         annotationResult.error ? (
-          <p role="alert">批注读取失败：{annotationResult.error}</p>
+          <p role="alert">
+            {t("library.annotations.readError", {
+              error: annotationResult.error,
+            })}
+          </p>
         ) : annotationResult?.artifactId !== artifact?.id ||
           annotationResult.loading ? (
-          <p>正在读取批注…</p>
+          <p>{t("library.annotations.loading")}</p>
         ) : !annotations.length ? (
           <div className="discussion-empty">
             <MessageSquarePlus />
-            <p>暂无批注</p>
+            <p>{t("library.annotations.empty")}</p>
           </div>
         ) : (
           <>
@@ -137,8 +145,12 @@ export function ObjectAnnotationsPanel({
                   <MessageSquarePlus />
                   {authorName(a.author.actantId)}
                   <small>
-                    批注 · v{a.artifactRevision}
-                    {a.page ? ` · 第 ${a.page} 页` : ""}
+                    {t("library.annotations.metaRevision", {
+                      revision: a.artifactRevision,
+                    })}
+                    {a.page
+                      ? t("library.annotations.metaPage", { page: a.page })
+                      : ""}
                   </small>
                 </div>
                 <blockquote>{a.quote}</blockquote>

@@ -40,6 +40,7 @@ import {
   FieldError,
   Textarea,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 type Goal = NonNullable<ExecutionActivity["objectives"]>[number];
 type Thread = ExecutionActivity["threads"][number];
@@ -68,6 +69,7 @@ export function SubjectObjectiveDialog({
   onReply?: (thread: Thread) => void;
   onReplyObjective?: (goal: QuestionObjective, threads: Thread[]) => void;
 }) {
+  useLocale();
   const dialog = useRef<HTMLDialogElement>(null),
     body = useRef<HTMLDivElement>(null),
     editor = useRef<HTMLTextAreaElement>(null),
@@ -138,7 +140,9 @@ export function SubjectObjectiveDialog({
       .catch((cause) => {
         if (current)
           setBodyError(
-            cause instanceof Error ? cause.message : "无法读取完整目标。",
+            cause instanceof Error
+              ? cause.message
+              : t("common_a.objectiveDialog.loadError"),
           );
       });
     return () => {
@@ -262,9 +266,9 @@ export function SubjectObjectiveDialog({
       (!target || !onSupplement));
   const unavailable =
     !fresh || !client.online
-      ? "连接恢复后可操作"
+      ? t("common_a.objectiveDialog.unavailableReconnect")
       : !goal.controlAllowed
-        ? "此目标仅可查看"
+        ? t("common_a.objectiveDialog.unavailableReadOnly")
         : "";
   function changeView(next: View) {
     controlReadVersion.current++;
@@ -320,7 +324,7 @@ export function SubjectObjectiveDialog({
         setError(
           cause instanceof Error
             ? cause.message
-            : "操作结果未确认，请核对最新状态。",
+            : t("common_a.objectiveDialog.actionUnconfirmed"),
         );
       }
     } finally {
@@ -332,7 +336,9 @@ export function SubjectObjectiveDialog({
         if (accepted && action === "delete") onClose();
         else if (accepted) {
           setView("reading");
-          setFeedback(action === "edit" ? "已保存" : "");
+          setFeedback(
+            action === "edit" ? t("common_a.objectiveDialog.saved") : "",
+          );
         }
       }
       void client
@@ -346,7 +352,7 @@ export function SubjectObjectiveDialog({
             alive.current &&
             controlReadVersion.current === readVersion
           )
-            setError("最新状态暂时无法读取，请核对后再操作。");
+            setError(t("common_a.objectiveDialog.refreshFailed"));
         });
     }
   }
@@ -368,7 +374,7 @@ export function SubjectObjectiveDialog({
         setError(
           cause instanceof Error
             ? cause.message
-            : "暂时无法关联目标，请稍后再试。",
+            : t("common_a.objectiveDialog.supplementError"),
         );
     } finally {
       pending.current = false;
@@ -378,16 +384,16 @@ export function SubjectObjectiveDialog({
   async function copy() {
     try {
       await copyText(goal.title);
-      if (alive.current) setFeedback("已复制完整目标");
+      if (alive.current) setFeedback(t("common_a.objectiveDialog.copied"));
     } catch {
-      if (alive.current) setError("复制失败，请选中目标文字后复制。");
+      if (alive.current) setError(t("common_a.objectiveDialog.copyFailed"));
     }
   }
   const title = {
-    reading: "目标",
-    edit: "编辑目标",
-    records: "执行记录",
-    delete: "删除这个目标？",
+    reading: t("common_a.objectiveDialog.titleReading"),
+    edit: t("common_a.objectiveDialog.titleEdit"),
+    records: t("common_a.objectiveDialog.titleRecords"),
+    delete: t("common_a.objectiveDialog.titleDelete"),
   }[view];
   return (
     <Dialog
@@ -427,14 +433,14 @@ export function SubjectObjectiveDialog({
                       goal.readiness,
                       goal.waitKinds,
                     )
-                  : "目标状态暂时无法读取")}
+                  : t("common_a.objectiveDialog.statusUnavailable"))}
             </p>
           )}
         </div>
         <div
           className="subject-objective-toolbar flex items-center gap-1 shrink-0"
           role="group"
-          aria-label="目标操作"
+          aria-label={t("common_a.objectiveDialog.actionsLabel")}
         >
           {view === "reading" ? (
             <>
@@ -442,10 +448,10 @@ export function SubjectObjectiveDialog({
                 label={
                   unavailable ||
                   (goal.status !== "active"
-                    ? "恢复目标后可补充"
+                    ? t("common_a.objectiveDialog.supplementAfterResume")
                     : !target || !onSupplement
-                      ? "当前没有可接收补充的执行"
-                      : "补充目标")
+                      ? t("common_a.objectiveDialog.supplementNoTarget")
+                      : t("common_a.objectiveDialog.supplement"))
                 }
               >
                 <Button
@@ -457,7 +463,7 @@ export function SubjectObjectiveDialog({
                       ? observeSupplementAttention
                       : undefined
                   }
-                  aria-label="补充目标"
+                  aria-label={t("common_a.objectiveDialog.supplement")}
                   disabled={supplementDisabled}
                   onClick={() => void supplement()}
                 >
@@ -468,22 +474,33 @@ export function SubjectObjectiveDialog({
                   )}
                 </Button>
               </Tooltip>
-              <Tooltip label="复制完整目标">
+              <Tooltip label={t("common_a.objectiveDialog.copyFull")}>
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label="复制完整目标"
+                  aria-label={t("common_a.objectiveDialog.copyFull")}
                   disabled={!bodyReady}
                   onClick={() => void copy()}
                 >
                   <Copy aria-hidden="true" />
                 </Button>
               </Tooltip>
-              <Tooltip label={unavailable || (resumable ? "恢复" : "暂停")}>
+              <Tooltip
+                label={
+                  unavailable ||
+                  (resumable
+                    ? t("common_a.objectiveDialog.resume")
+                    : t("common_a.objectiveDialog.pause"))
+                }
+              >
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label={resumable ? "恢复" : "暂停"}
+                  aria-label={
+                    resumable
+                      ? t("common_a.objectiveDialog.resume")
+                      : t("common_a.objectiveDialog.pause")
+                  }
                   disabled={disabled || !editable}
                   onClick={() => void control(resumable ? "resume" : "pause")}
                 >
@@ -497,8 +514,8 @@ export function SubjectObjectiveDialog({
                 </Button>
               </Tooltip>
               <ComposerOptions
-                label="更多目标操作"
-                menuLabel="目标选项"
+                label={t("common_a.objectiveDialog.moreActions")}
+                menuLabel={t("common_a.objectiveDialog.optionsMenu")}
                 below
                 triggerRef={more}
                 triggerClassName="icon-button"
@@ -506,18 +523,18 @@ export function SubjectObjectiveDialog({
                 menuClassName="subject-objective-menu"
                 options={[
                   {
-                    label: "编辑目标",
+                    label: t("common_a.objectiveDialog.titleEdit"),
                     icon: <Pencil />,
                     disabled: disabled || !editable || !bodyReady,
                     onSelect: () => changeView("edit"),
                   },
                   {
-                    label: "执行记录",
+                    label: t("common_a.objectiveDialog.titleRecords"),
                     icon: <History />,
                     onSelect: () => changeView("records"),
                   },
                   {
-                    label: "删除目标",
+                    label: t("common_a.objectiveDialog.delete"),
                     icon: <Trash2 />,
                     destructive: true,
                     disabled: disabled || goal.status === "cancelled",
@@ -528,11 +545,11 @@ export function SubjectObjectiveDialog({
             </>
           ) : (
             view !== "delete" && (
-              <Tooltip label="返回目标">
+              <Tooltip label={t("common_a.objectiveDialog.back")}>
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label="返回目标"
+                  aria-label={t("common_a.objectiveDialog.back")}
                   disabled={!!busy}
                   onClick={() => changeView("reading")}
                 >
@@ -541,9 +558,9 @@ export function SubjectObjectiveDialog({
               </Tooltip>
             )
           )}
-          <Tooltip label="关闭目标">
+          <Tooltip label={t("common_a.objectiveDialog.close")}>
             <DialogClose
-              aria-label="关闭目标"
+              aria-label={t("common_a.objectiveDialog.close")}
               disabled={!!busy}
               onClick={onClose}
             />
@@ -555,13 +572,13 @@ export function SubjectObjectiveDialog({
           ref={body}
           className="subject-objective-dialog-text"
           role="region"
-          aria-label="完整目标"
+          aria-label={t("common_a.objectiveDialog.fullRegionLabel")}
           tabIndex={0}
         >
           {bodyError && <FieldError>{bodyError}</FieldError>}
           {!bodyReady && !bodyError && (
             <p role="status" className="muted">
-              正在读取完整目标…
+              {t("common_a.objectiveDialog.loadingFull")}
             </p>
           )}
           {goal.title
@@ -578,12 +595,12 @@ export function SubjectObjectiveDialog({
       {view === "edit" && (
         <>
           <p id={descriptionId} className="subject-objective-hint">
-            修改目标内容，不改变已有执行记录或自动恢复已暂停的目标。
+            {t("common_a.objectiveDialog.editHint")}
           </p>
           <Textarea
             ref={editor}
             className="subject-objective-editor text-[length:var(--ui-detail-body-font-size)] leading-[var(--ui-detail-body-line-height)]"
-            aria-label="目标内容"
+            aria-label={t("common_a.objectiveDialog.contentLabel")}
             value={text}
             disabled={!!busy}
             maxLength={32000}
@@ -591,7 +608,7 @@ export function SubjectObjectiveDialog({
           />
           {selected.revision !== goal.revision && (
             <p className="subject-objective-hint">
-              目标已更新。你的修改仍保留；请返回核对最新目标后再编辑。
+              {t("common_a.objectiveDialog.staleRevision")}
             </p>
           )}
         </>
@@ -601,7 +618,7 @@ export function SubjectObjectiveDialog({
           ref={body}
           className="subject-objective-records"
           role="region"
-          aria-label="目标执行记录"
+          aria-label={t("common_a.objectiveDialog.recordsRegionLabel")}
           tabIndex={0}
         >
           {threads.length ? (
@@ -636,18 +653,18 @@ export function SubjectObjectiveDialog({
               );
             })
           ) : (
-            <p className="muted">当前概览中暂无关联执行记录。</p>
+            <p className="muted">{t("common_a.objectiveDialog.noRecords")}</p>
           )}
           {client.boot!.runtime.activity?.truncated && (
             <p className="subject-objective-hint">
-              这里只列出当前已读取的关联执行，不代表完整历史。
+              {t("common_a.objectiveDialog.recordsTruncated")}
             </p>
           )}
         </div>
       )}
       {view === "delete" && (
         <p id={descriptionId} className="subject-objective-delete-warning">
-          删除会停止目标的自动推进。已有内容和执行记录会保留，已发生的操作不会撤回。
+          {t("common_a.objectiveDialog.deleteWarning")}
         </p>
       )}
       {error && (
@@ -658,7 +675,11 @@ export function SubjectObjectiveDialog({
       {(view === "delete" || view === "edit") && (
         <DialogFooter
           role="group"
-          aria-label={view === "delete" ? "删除目标确认" : "编辑目标操作"}
+          aria-label={
+            view === "delete"
+              ? t("common_a.objectiveDialog.deleteConfirmActions")
+              : t("common_a.objectiveDialog.editActions")
+          }
         >
           <Button
             ref={cancel}
@@ -666,7 +687,9 @@ export function SubjectObjectiveDialog({
             disabled={!!busy}
             onClick={() => changeView("reading")}
           >
-            {view === "delete" ? "保留目标" : "取消"}
+            {view === "delete"
+              ? t("common_a.objectiveDialog.keepObjective")
+              : t("common_a.objectiveDialog.cancel")}
           </Button>
           <Button
             variant={view === "delete" ? "destructive" : "primary"}
@@ -681,11 +704,11 @@ export function SubjectObjectiveDialog({
           >
             {busy
               ? busy === "delete"
-                ? "删除中…"
-                : "保存中…"
+                ? t("common_a.objectiveDialog.deleting")
+                : t("common_a.objectiveDialog.saving")
               : view === "delete"
-                ? "确认删除"
-                : "保存修改"}
+                ? t("common_a.objectiveDialog.confirmDelete")
+                : t("common_a.objectiveDialog.saveChanges")}
           </Button>
         </DialogFooter>
       )}

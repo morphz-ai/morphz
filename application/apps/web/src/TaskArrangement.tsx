@@ -21,6 +21,7 @@ import { WorkspaceToast } from "./WorkspaceNotice.js";
 import {
   buildTaskAssigneeOptions,
 } from "./collaborators/collaborator-helpers.js";
+import { t, useLocale } from "./i18n/index.js";
 
 type Changes = Extract<Operation, { type: "arrange-task" }>["changes"];
 
@@ -35,15 +36,18 @@ export function TaskStatusSelect({
   busy: boolean;
   onChange(a: TaskArtifact, changes: Changes): Promise<void>;
 }) {
+  useLocale();
   if (artifact.content.assigneeId !== client.boot!.actantId) return null;
   return (
     <label
       className="task-property task-human-state"
-      title={`修改状态：${artifact.title}`}
+      title={t("tasks.arrangement.changeStatusTitle", {
+        title: artifact.title,
+      })}
     >
       <Select
         unstyled
-        aria-label="事项状态"
+        aria-label={t("tasks.arrangement.statusAria")}
         value={artifact.content.execution}
         disabled={busy || !client.online}
         onChange={(e) =>
@@ -52,11 +56,11 @@ export function TaskStatusSelect({
           })
         }
       >
-        <option value="planned">待处理</option>
-        <option value="active">进行中</option>
-        <option value="waiting">等待</option>
-        <option value="completed">已完成</option>
-        <option value="cancelled">已取消</option>
+        <option value="planned">{t("tasks.status.planned")}</option>
+        <option value="active">{t("tasks.status.active")}</option>
+        <option value="waiting">{t("tasks.status.waiting")}</option>
+        <option value="completed">{t("tasks.status.completed")}</option>
+        <option value="cancelled">{t("tasks.status.cancelled")}</option>
       </Select>
     </label>
   );
@@ -66,6 +70,7 @@ export function useTaskArrangement(
   client: WorkspaceClient,
   onOptimistic?: (taskId: string, changes: Changes | null) => void,
 ) {
+  useLocale();
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -100,7 +105,11 @@ export function useTaskArrangement(
         title: a.title,
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "修改未确认，请重试。");
+      setError(
+        e instanceof Error
+          ? e.message
+          : t("tasks.common.actionUnconfirmedRetry"),
+      );
     } finally {
       onOptimistic?.(a.id, null);
       pending.current = false;
@@ -122,7 +131,11 @@ export function useTaskArrangement(
       });
       setUndo(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "撤销未确认。");
+      setError(
+        e instanceof Error
+          ? e.message
+          : t("tasks.arrangement.undoUnconfirmed"),
+      );
     } finally {
       onOptimistic?.(undo.taskId, null);
       pending.current = false;
@@ -139,12 +152,12 @@ export function useTaskArrangement(
       {undo && (
         <WorkspaceToast
           position="fixed"
-          message={`已修改：${undo.title}`}
+          message={t("tasks.arrangement.modifiedToast", { title: undo.title })}
           busy={busy}
           action={{
-            label: "撤销",
+            label: t("tasks.common.undo"),
             disabled: busy || !client.online,
-            title: "撤销本次安排；不会自动启动执行或撤回已有结果",
+            title: t("tasks.arrangement.undoTitle"),
             onClick: () => void revert(),
           }}
           onDismiss={() => setUndo(null)}
@@ -170,6 +183,7 @@ export function TaskProperties({
   onChange(a: TaskArtifact, changes: Changes): Promise<void>;
   showStatus?: boolean;
 }) {
+  useLocale();
   const task = a.content;
   const locked = busy || !client.online;
   const running = taskRunBusy(task, client.boot?.taskRuns[a.id]);
@@ -202,22 +216,29 @@ export function TaskProperties({
   });
   const change = (changes: Changes) => void onChange(a, changes);
   return (
-    <div className="task-inline-properties" aria-label={`安排：${a.title}`}>
+    <div
+      className="task-inline-properties"
+      aria-label={t("tasks.arrangement.groupAria", { title: a.title })}
+    >
       <label
         className="task-property"
-        title={running ? "先停止执行，再修改项目" : "项目"}
+        title={
+          running
+            ? t("tasks.arrangement.stopBeforeChangeProject")
+            : t("tasks.arrangement.project")
+        }
       >
         <Folder />
         <Select
           unstyled
-          aria-label="项目"
+          aria-label={t("tasks.arrangement.project")}
           disabled={locked || running}
           value={a.projectId}
           onChange={(e) => change({ projectId: e.target.value })}
         >
           {projects.map((p) => (
             <option value={p.id} key={p.id}>
-              {p.kind === "inbox" ? "无项目" : p.title}
+              {p.kind === "inbox" ? t("tasks.common.noProject") : p.title}
             </option>
           ))}
         </Select>
@@ -225,25 +246,27 @@ export function TaskProperties({
       <label
         className="task-property"
         title={
-          running ? "先停止执行，再修改负责人" : "负责人；指派不会自动开始执行"
+          running
+            ? t("tasks.arrangement.stopBeforeChangeAssignee")
+            : t("tasks.arrangement.assigneeTitle")
         }
       >
         <UserRound />
         <Select
           unstyled
-          aria-label="负责人"
+          aria-label={t("tasks.arrangement.assignee")}
           disabled={locked || running}
           value={task.assigneeId ?? ""}
           onChange={(e) => change({ assigneeId: e.target.value || null })}
         >
-          <option value="">未指派</option>
+          <option value="">{t("tasks.common.unassigned")}</option>
           {assigneeOptions.members.map((p) => (
             <option value={p.id} key={p.id}>
-              {p.id === client.boot!.actantId ? "我" : p.name}
+              {p.id === client.boot!.actantId ? t("tasks.common.me") : p.name}
             </option>
           ))}
           {assigneeOptions.collaborators.length > 0 && (
-            <optgroup label="协作伙伴">
+            <optgroup label={t("tasks.common.collaborators")}>
               {assigneeOptions.collaborators.map((p) => (
                 <option value={p.id} key={p.id} disabled={p.disabled}>
                   {p.name}
@@ -262,22 +285,25 @@ export function TaskProperties({
       >
         <ComposerOptions
           below
-          label="修改截止日期"
-          menuLabel="设置截止日期"
+          label={t("tasks.arrangement.changeDueDate")}
+          menuLabel={t("tasks.arrangement.setDueDate")}
           options={[]}
           triggerIcon={
             <>
               <CalendarDays />
               <span>
                 {!task.dueDate
-                  ? "截止日期"
+                  ? t("tasks.arrangement.dueDate")
                   : formatDueLabel(task.dueDate, localDay())}
               </span>
             </>
           }
           content={() => (
             <div className="task-date-panel">
-              <div className="task-date-shortcuts" aria-label="快捷日期">
+              <div
+                className="task-date-shortcuts"
+                aria-label={t("tasks.arrangement.quickDatesAria")}
+              >
                 {[0, 1].map((offset) => (
                   <Button
                     variant="secondary"
@@ -294,14 +320,16 @@ export function TaskProperties({
                       if (nextVal !== task.dueDate) change({ dueDate: nextVal });
                     }}
                   >
-                    {offset === 0 ? "今天" : "明天"}
+                    {offset === 0
+                      ? t("tasks.date.today")
+                      : t("tasks.date.tomorrow")}
                   </Button>
                 ))}
               </div>
               <label>
-                截止日期
+                {t("tasks.arrangement.dueDate")}
                 <Input
-                  aria-label="截止日期"
+                  aria-label={t("tasks.arrangement.dueDate")}
                   type="date"
                   value={task.dueDate ? dueDateDay(task.dueDate) : ""}
                   disabled={locked}
@@ -318,9 +346,9 @@ export function TaskProperties({
                 />
               </label>
               <label>
-                截止时间
+                {t("tasks.arrangement.dueTime")}
                 <Input
-                  aria-label="截止时间"
+                  aria-label={t("tasks.arrangement.dueTime")}
                   type="time"
                   value={task.dueDate ? dueDateTimePart(task.dueDate) : ""}
                   disabled={locked}
@@ -340,7 +368,7 @@ export function TaskProperties({
                 disabled={locked || !task.dueDate}
                 onClick={() => change({ dueDate: null })}
               >
-                清除日期
+                {t("tasks.arrangement.clearDate")}
               </Button>
             </div>
           )}

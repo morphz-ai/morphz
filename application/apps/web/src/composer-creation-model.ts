@@ -15,15 +15,40 @@ import {
   type CognitiveApplicationChoiceScope,
 } from "./host/cognitive-application-choice.js";
 import type { InputDraft } from "./host/exchange-drafts.js";
+import { t } from "./i18n/index.js";
 
 export const builtinCreationIntents: readonly Readonly<{
   intent: InputIntent;
   label: string;
   application: string;
 }>[] = Object.freeze([
-  { intent: "script", label: "构思剧本", application: "剧本工作室" },
-  { intent: "task", label: "新建事项", application: "事项" },
-  { intent: "document", label: "起草文档", application: "资料" },
+  {
+    intent: "script",
+    get label() {
+      return t("common_a.creation.scriptLabel");
+    },
+    get application() {
+      return t("common_a.creation.scriptApp");
+    },
+  },
+  {
+    intent: "task",
+    get label() {
+      return t("common_a.creation.taskLabel");
+    },
+    get application() {
+      return t("common_a.creation.taskApp");
+    },
+  },
+  {
+    intent: "document",
+    get label() {
+      return t("common_a.creation.documentLabel");
+    },
+    get application() {
+      return t("common_a.creation.documentApp");
+    },
+  },
 ]);
 
 /** The selected shortcut keeps its name in the composer. Historical intents
@@ -80,14 +105,12 @@ export function prepareCognitiveCreation(
   if (cognitiveCreationConflicts(draft, choice, scope))
     return {
       ok: false as const,
-      error:
-        "当前输入已关联应用或原件，请先处理原草稿，再准备新建。原草稿已保留。",
+      error: t("common_a.creation.conflictBoundApp"),
     };
   if (draft.body.length || draft.intent)
     return {
       ok: false as const,
-      error:
-        "输入框中有未发送内容或意图，请先处理原草稿，再准备新建。原草稿已保留。",
+      error: t("common_a.creation.conflictPendingContent"),
     };
   const selected = chooseCognitiveApplication(draft, choice.target, scope);
   if (!selected.ok) return selected;
@@ -97,7 +120,10 @@ export function prepareCognitiveCreation(
       ...selected.draft,
       body:
         choice.intent.prompt ??
-        `请使用「${choice.application}」的「${choice.intent.label}」能力，帮我准备新的内容。`,
+        t("common_a.creation.defaultPrompt", {
+          application: choice.application,
+          intent: choice.intent.label,
+        }),
     },
   };
 }
@@ -132,7 +158,7 @@ export function cognitiveCreationConflicts(
  * explicitly chosen third-party Harness into a different creation workflow. */
 export function prepareBuiltinCreation(draft: InputDraft, intent: InputIntent) {
   if (!builtinCreationIntents.some((entry) => entry.intent === intent))
-    return { ok: false as const, error: "新建意图无效，原草稿已保留。" };
+    return { ok: false as const, error: t("common_a.creation.invalidIntent") };
   if (
     draft.pendingSupplement ||
     draft.continuation ||
@@ -146,8 +172,7 @@ export function prepareBuiltinCreation(draft: InputDraft, intent: InputIntent) {
   )
     return {
       ok: false as const,
-      error:
-        "当前输入已关联专用工作，请先处理原草稿，再选择新建。原草稿已保留。",
+      error: t("common_a.creation.conflictDedicatedWork"),
     };
   return { ok: true as const, draft: { ...draft, intent } };
 }

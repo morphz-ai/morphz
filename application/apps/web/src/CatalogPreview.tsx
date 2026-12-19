@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { WorkspaceClient } from "./client.js";
+import { t, useLocale } from "./i18n/index.js";
 
 const MAX_PREVIEW_CONCURRENCY = 3;
 let activePreviews = 0;
@@ -36,6 +37,7 @@ export function CatalogPreview({
   id: string;
   client: WorkspaceClient;
 }) {
+  useLocale();
   const root = useRef<HTMLDivElement>(null);
   const resolve = useRef(client.resolveArtifact);
   resolve.current = client.resolveArtifact;
@@ -69,7 +71,11 @@ export function CatalogPreview({
   }, [id, alreadyLoaded]);
   return (
     <div className="artifact-preview" ref={root} aria-live="polite">
-      <span>{failed ? "预览暂不可用，仍可打开内容" : "正在载入预览…"}</span>
+      <span>
+        {failed
+          ? t("common.catalogPreview.unavailable")
+          : t("common.catalogPreview.loading")}
+      </span>
     </div>
   );
 }

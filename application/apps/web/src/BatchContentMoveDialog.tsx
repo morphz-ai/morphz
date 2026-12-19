@@ -14,6 +14,7 @@ import {
   DialogTitle,
   Select,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export type BatchMoveItem = {
   contentId: string;
@@ -52,6 +53,7 @@ export function BatchContentMoveDialog({
   onClose: () => void;
   onCompleted: (outcome: BatchMoveOutcome) => void;
 }) {
+  useLocale();
   // Snapshot the selected list when opening so background updates cannot mutate user confirmation.
   const [snapshotItems] = useState<BatchMoveItem[]>(items);
   const [targetProjectId, setTargetProjectId] = useState("");
@@ -82,7 +84,8 @@ export function BatchContentMoveDialog({
   if (!snapshotItems.length) return null;
 
   const targetTitle = targetProjectId
-    ? (projectLabels.get(targetProjectId) ?? "目标项目")
+    ? (projectLabels.get(targetProjectId) ??
+      t("common.batchMove.targetProjectFallback"))
     : "";
   const skippedItems = targetProjectId
     ? snapshotItems.filter((item) => item.sourceProjectId === targetProjectId)
@@ -128,8 +131,10 @@ export function BatchContentMoveDialog({
           contentId: item.contentId,
           title: item.title,
           sourceProjectTitle:
-            projectLabels.get(item.sourceProjectId) ?? "未知项目",
-          message: e instanceof Error ? e.message : "移动失败。",
+            projectLabels.get(item.sourceProjectId) ??
+            t("common.batchMove.unknownProject"),
+          message:
+            e instanceof Error ? e.message : t("common.batchMove.moveFailed"),
         });
       }
     }
@@ -159,7 +164,7 @@ export function BatchContentMoveDialog({
     <Dialog
       className="library-dialog library-batch-move-dialog"
       size="md"
-      aria-label="批量设置项目"
+      aria-label={t("common.batchMove.dialogTitle")}
       initialFocus={phase === "confirm" ? targetSelectRef : undefined}
       busy={busy}
       onClose={onClose}
@@ -170,28 +175,34 @@ export function BatchContentMoveDialog({
             className="w-4 h-4 shrink-0 text-muted-foreground"
             aria-hidden="true"
           />
-          <DialogTitle>批量设置项目</DialogTitle>
+          <DialogTitle>{t("common.batchMove.dialogTitle")}</DialogTitle>
         </div>
-        <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
+        <DialogClose
+          aria-label={t("common.batchMove.close")}
+          disabled={busy}
+          onClick={onClose}
+        />
       </DialogHeader>
 
       <DialogBody className="gap-3 pt-1">
         {phase !== "result" ? (
           <>
             <DialogDescription className="text-[12px] text-muted-foreground">
-              请选择目标项目并核对待移动清单；将逐项校验访问成员权限、归档状态及认知应用关联，未通过校验的资料将保持原项目不变并在结果中逐项说明。
+              {t("common.batchMove.description")}
             </DialogDescription>
 
             <label className="field">
-              目标项目
+              {t("common.batchMove.targetProjectLabel")}
               <Select
                 ref={targetSelectRef}
-                aria-label="目标项目"
+                aria-label={t("common.batchMove.targetProjectLabel")}
                 value={targetProjectId}
                 disabled={busy}
                 onChange={(e) => setTargetProjectId(e.target.value)}
               >
-                <option value="">请选择目标项目…</option>
+                <option value="">
+                  {t("common.batchMove.selectPlaceholder")}
+                </option>
                 {targetProjects.map((project) => (
                   <option value={project.id} key={project.id}>
                     {projectLabels.get(project.id) ?? project.title}
@@ -206,14 +217,19 @@ export function BatchContentMoveDialog({
                 data-empty={movableItems.length === 0 ? "true" : undefined}
               >
                 <span>
-                  目标项目：<strong>{targetTitle}</strong>
+                  {t("common.batchMove.targetProjectSummaryPrefix")}
+                  <strong>{targetTitle}</strong>
                 </span>
                 <span className="library-batch-move-summary-counts">
                   {movableItems.length > 0
-                    ? `本次将移动 ${movableItems.length} 项`
-                    : "所选资料均已在目标项目中"}
+                    ? t("common.batchMove.willMoveCount", {
+                        count: movableItems.length,
+                      })
+                    : t("common.batchMove.allAlreadyInTarget")}
                   {skippedItems.length > 0
-                    ? `（跳过 ${skippedItems.length} 项已在目标项目）`
+                    ? t("common.batchMove.skippedInTarget", {
+                        count: skippedItems.length,
+                      })
                     : ""}
                 </span>
               </div>
@@ -221,12 +237,20 @@ export function BatchContentMoveDialog({
 
             <div className="library-batch-move-section">
               <div className="library-batch-move-section-head">
-                <span>待移动清单（共 {snapshotItems.length} 项）</span>
+                <span>
+                  {t("common.batchMove.pendingListHeading", {
+                    count: snapshotItems.length,
+                  })}
+                </span>
               </div>
-              <ul className="library-batch-move-list" aria-label="待移动资料清单">
+              <ul
+                className="library-batch-move-list"
+                aria-label={t("common.batchMove.pendingListAriaLabel")}
+              >
                 {snapshotItems.map((item) => {
                   const sourceLabel =
-                    projectLabels.get(item.sourceProjectId) ?? "未知项目";
+                    projectLabels.get(item.sourceProjectId) ??
+                    t("common.batchMove.unknownProject");
                   const alreadyInTarget =
                     Boolean(targetProjectId) &&
                     item.sourceProjectId === targetProjectId;
@@ -241,18 +265,21 @@ export function BatchContentMoveDialog({
                           {item.title}
                         </span>
                         <span className="library-batch-move-item-meta">
-                          {item.kindLabel} · 当前：{sourceLabel}
+                          {t("common.batchMove.itemMeta", {
+                            kind: item.kindLabel,
+                            source: sourceLabel,
+                          })}
                         </span>
                       </div>
                       <div className="library-batch-move-item-badges">
                         {item.archived && (
                           <span className="library-batch-move-badge is-warn">
-                            已归档（校验将拦截）
+                            {t("common.batchMove.archivedBadge")}
                           </span>
                         )}
                         {alreadyInTarget && (
                           <span className="library-batch-move-badge is-skip">
-                            已在目标项目 · 将跳过
+                            {t("common.batchMove.skipBadge")}
                           </span>
                         )}
                       </div>
@@ -265,8 +292,11 @@ export function BatchContentMoveDialog({
             {progress && (
               <div className="library-status-banner m-0" role="status" aria-live="polite">
                 <span>
-                  正在移动 ({progress.done + 1}/{progress.total})：
-                  {progress.currentTitle}
+                  {t("common.batchMove.movingProgress", {
+                    current: progress.done + 1,
+                    total: progress.total,
+                    title: progress.currentTitle,
+                  })}
                 </span>
               </div>
             )}
@@ -276,13 +306,18 @@ export function BatchContentMoveDialog({
             <>
               <div className="library-batch-move-summary">
                 <span>
-                  批量移动完成 · 目标项目：<strong>{outcome.targetProjectTitle}</strong>
+                  {t("common.batchMove.resultSummaryPrefix")}
+                  <strong>{outcome.targetProjectTitle}</strong>
                 </span>
                 <span className="library-batch-move-summary-counts">
-                  成功 {outcome.succeededIds.length} 项 · 失败{" "}
-                  {outcome.failed.length} 项
+                  {t("common.batchMove.resultCounts", {
+                    succeeded: outcome.succeededIds.length,
+                    failed: outcome.failed.length,
+                  })}
                   {outcome.skippedIds.length > 0
-                    ? ` · 跳过 ${outcome.skippedIds.length} 项`
+                    ? t("common.batchMove.resultSkippedSuffix", {
+                        skipped: outcome.skippedIds.length,
+                      })
                     : ""}
                 </span>
               </div>
@@ -293,7 +328,11 @@ export function BatchContentMoveDialog({
                     className="w-3.5 h-3.5 shrink-0"
                     aria-hidden="true"
                   />
-                  <span>以下 {outcome.failed.length} 项未移动（已保持原项目）：</span>
+                  <span>
+                    {t("common.batchMove.failuresHeading", {
+                      count: outcome.failed.length,
+                    })}
+                  </span>
                 </div>
                 <ul className="library-batch-move-failure-list">
                   {outcome.failed.map((failure) => (
@@ -304,7 +343,9 @@ export function BatchContentMoveDialog({
                       <div className="library-batch-move-failure-title">
                         <span>{failure.title}</span>
                         <span className="library-batch-move-failure-source">
-                          原项目：{failure.sourceProjectTitle}
+                          {t("common.batchMove.sourceProjectPrefix", {
+                            source: failure.sourceProjectTitle,
+                          })}
                         </span>
                       </div>
                       <p className="library-batch-move-failure-reason">
@@ -322,8 +363,10 @@ export function BatchContentMoveDialog({
                     aria-hidden="true"
                   />
                   <span>
-                    另有 {outcome.succeededIds.length} 项资料已成功移至「
-                    {outcome.targetProjectTitle}」。
+                    {t("common.batchMove.movedOthersNote", {
+                      count: outcome.succeededIds.length,
+                      target: outcome.targetProjectTitle,
+                    })}
                   </span>
                 </div>
               )}
@@ -335,12 +378,12 @@ export function BatchContentMoveDialog({
       <DialogFooter className="pt-2">
         {phase === "result" ? (
           <Button variant="primary" onClick={onClose}>
-            完成
+            {t("common.batchMove.done")}
           </Button>
         ) : (
           <>
             <Button variant="secondary" disabled={busy} onClick={onClose}>
-              取消
+              {t("common.batchMove.cancel")}
             </Button>
             <Button
               variant="primary"
@@ -348,10 +391,12 @@ export function BatchContentMoveDialog({
               onClick={() => void confirmBatchMove()}
             >
               {busy
-                ? "正在移动…"
+                ? t("common.batchMove.moving")
                 : movableItems.length > 0 && targetProjectId
-                  ? `确认移动 ${movableItems.length} 项`
-                  : "确认移动"}
+                  ? t("common.batchMove.confirmMoveCount", {
+                      count: movableItems.length,
+                    })
+                  : t("common.batchMove.confirmMove")}
             </Button>
           </>
         )}

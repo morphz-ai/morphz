@@ -21,6 +21,7 @@ import {
   type ScriptDraft,
 } from "../../../packages/core/src/script-studio.js";
 import type { PlatformClient, PlatformContent } from "./platform-client.js";
+import { t } from "./i18n/index.js";
 
 /** The editor's explicit navigation model; never an incomplete production. */
 export type ScriptEditorHeader = ScriptEditorHead & {
@@ -102,7 +103,7 @@ export async function editorDraftForClient(
             !Number.isSafeInteger(revision) ||
             revision < 1
           )
-            throw new Error("剧本引用来源已变化，请重新核对原件。");
+            throw new Error(t("common_b.scriptEditor.sourceChanged"));
           return { artifactId: entry.id, revision, quote: ref.quote };
         }),
       )),
@@ -122,7 +123,7 @@ export function parseEditorHead(
     head.title !== entry.title ||
     String(head.activityRevision) !== entry.observedVersionRef
   )
-    throw new Error("剧本目录与原件已变化，请重新打开。");
+    throw new Error(t("common_b.scriptEditor.catalogChanged"));
   return {
     ...head,
     contentId: entry.id,
@@ -174,23 +175,23 @@ export async function collectEditorPage<
       page.activityRevision !== production.activityRevision ||
       ("itemId" in page && page.itemId !== (itemId ?? null))
     )
-      throw new Error("剧本已变化，请重新读取这个面板。");
+      throw new Error(t("common_b.scriptEditor.panelChanged"));
     const rows = (page as unknown as Record<string, unknown>)[
       field
     ] as unknown[];
     collected += rows.length;
     if (combined) {
       if (combined.total !== page.total)
-        throw new Error("剧本分页计数已变化，请重试。");
+        throw new Error(t("common_b.scriptEditor.pageCountChanged"));
       (combined[field] as unknown[]).push(...rows);
     } else combined = { ...page, [field]: [...rows] };
     after = page.nextCursor ?? undefined;
     if (after && (!rows.length || cursors.has(after)))
-      throw new Error("剧本分页未向前推进，请重试。");
+      throw new Error(t("common_b.scriptEditor.pageStalled"));
     if (after) cursors.add(after);
   } while (after);
   if (collected !== combined!.total)
-    throw new Error("剧本面板尚未完整读取，请重试。");
+    throw new Error(t("common_b.scriptEditor.panelIncomplete"));
   const { nextCursor: _cursor, ...complete } = combined!;
   return complete as ScriptPanel<K>;
 }

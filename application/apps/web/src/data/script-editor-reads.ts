@@ -1,4 +1,5 @@
 import type { applicationCall } from "../application-transport.js";
+import { t } from "../i18n/index.js";
 import type { PlatformClient, PlatformContent } from "../platform-client.js";
 import {
   collectEditorPage,
@@ -134,7 +135,7 @@ export function createScriptEditorReads(options: ScriptEditorReadPorts) {
       confirmed.providerRevision !== catalog.providerRevision ||
       confirmed.observedVersionRef !== catalog.observedVersionRef
     )
-      throw new Error("剧本目录已变化，请重试打开。");
+      throw new Error(t("common_data.scriptEditor.directoryChanged"));
     const model: ScriptEditorProduction = { ...head, items: directory.items };
     scriptEditorModels.current.set(productionId, {
       identity: identity.csrfToken,
@@ -176,7 +177,7 @@ export function createScriptEditorReads(options: ScriptEditorReadPorts) {
       version.itemId !== itemId ||
       (revision !== undefined && version.revision !== revision)
     )
-      throw new Error("剧本条目版本不一致，请重试。");
+      throw new Error(t("common_data.scriptEditor.itemVersionMismatch"));
     rememberTitle(
       `${identity.csrfToken}:${production.id}:${itemId}:${version.revision}`,
       version.draft.title,
@@ -200,7 +201,7 @@ export function createScriptEditorReads(options: ScriptEditorReadPorts) {
     const candidate = await parseEditorCandidate(source, value);
     check();
     if (candidate.id !== candidateId)
-      throw new Error("候选稿身份不一致，请重试。");
+      throw new Error(t("common_data.scriptEditor.candidateMismatch"));
     return candidate;
   }
   async function readScriptVersionTitle(
@@ -230,7 +231,7 @@ export function createScriptEditorReads(options: ScriptEditorReadPorts) {
       value.itemId !== itemId ||
       value.revision !== revision
     )
-      throw new Error("剧本条目版本不一致，请重试。");
+      throw new Error(t("common_data.scriptEditor.itemVersionMismatch"));
     rememberTitle(key, value.title);
     return value.title;
   }
@@ -251,7 +252,8 @@ export function createScriptEditorReads(options: ScriptEditorReadPorts) {
       ),
     );
     check();
-    if (value.id !== reviewId) throw new Error("审阅意见身份不一致，请重试。");
+    if (value.id !== reviewId)
+      throw new Error(t("common_data.scriptEditor.reviewMismatch"));
     return value;
   }
   async function readScriptExport(
@@ -271,7 +273,8 @@ export function createScriptEditorReads(options: ScriptEditorReadPorts) {
       ),
     );
     check();
-    if (value.id !== exportId) throw new Error("导出记录身份不一致，请重试。");
+    if (value.id !== exportId)
+      throw new Error(t("common_data.scriptEditor.exportMismatch"));
     return value;
   }
   async function readScriptContext(
@@ -292,7 +295,7 @@ export function createScriptEditorReads(options: ScriptEditorReadPorts) {
     );
     check();
     if (value.revision !== revision)
-      throw new Error("剧本规范版本不一致，请重试。");
+      throw new Error(t("common_data.scriptEditor.contextVersionMismatch"));
     return value;
   }
   async function readScriptExportManifest(
@@ -322,12 +325,12 @@ export function createScriptEditorReads(options: ScriptEditorReadPorts) {
       sourceCharacters +=
         JSON.stringify(version).length + (versions.length ? 1 : 0);
       if (sourceCharacters > scriptDocxLimits.sourceCharacters)
-        throw new Error("原文过大，请拆分为较少集数导出。");
+        throw new Error(t("common_data.scriptEditor.sourceTooLarge"));
       versions.push(version);
       loaded.add(key);
     };
     if (record.items.length > scriptDocxLimits.items)
-      throw new Error("导出条目数量过多。");
+      throw new Error(t("common_data.scriptEditor.tooManyExportItems"));
     for (const ref of record.items) await read(ref.itemId, ref.revision);
     const selected = [...versions];
     for (const version of selected)

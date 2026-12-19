@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { CheckCircle2, RotateCw, X } from "lucide-react";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export const WORKSPACE_TOAST_DURATION_MS = 2000;
 export const WORKSPACE_ACTION_TOAST_DURATION_MS = 3000;
@@ -49,6 +50,7 @@ export function WorkspaceToast({
   busy?: boolean;
   onDismiss: () => void;
 }) {
+  useLocale();
   const effectiveDurationMs =
     durationMs ??
     (action
@@ -141,8 +143,8 @@ export function WorkspaceToast({
         unstyled
         type="button"
         className="workspace-toast-dismiss"
-        aria-label="关闭提示"
-        title="关闭"
+        aria-label={t("common_a.notice.closeToast")}
+        title={t("common_a.notice.close")}
         disabled={busy}
         onPointerDown={(event) => event.preventDefault()}
         onClick={onDismiss}
@@ -184,6 +186,7 @@ export function WorkspaceNotice({
   onRetry?: () => void;
   scrollable?: boolean;
 }) {
+  useLocale();
   const notice = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = notice.current;
@@ -248,7 +251,7 @@ export function WorkspaceNotice({
         <Button
           unstyled
           className="icon-button"
-          aria-label="重试读取对话历史"
+          aria-label={t("common_a.notice.retryHistory")}
           onClick={onRetry}
         >
           <RotateCw />
@@ -258,7 +261,7 @@ export function WorkspaceNotice({
         <Button
           unstyled
           className="icon-button"
-          aria-label="关闭提示"
+          aria-label={t("common_a.notice.closeToast")}
           onClick={onDismiss}
         >
           <X />

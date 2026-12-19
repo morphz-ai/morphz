@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Terminal as Emulator, ITheme } from "@xterm/xterm";
 import type { TerminalScreen } from "../../../../../packages/core/src/terminal.js";
+import { t, useLocale } from "../../i18n/index.js";
 import { terminalScreenFrame } from "./terminal-screen.js";
 import { terminalColor } from "./terminal-appearance.js";
 
@@ -62,6 +63,7 @@ export function TerminalCanvas({
   onFocusChange?: (focused: boolean) => void;
   onWheelScroll?: (deltaLines: number) => void;
 }) {
+  const locale = useLocale();
   const host = useRef<HTMLDivElement>(null),
     mount = useRef<HTMLDivElement>(null),
     term = useRef<Emulator | null>(null);
@@ -165,7 +167,7 @@ export function TerminalCanvas({
       });
       term.current = renderer;
       renderer.open(container);
-      renderer.textarea?.setAttribute("aria-label", "终端输入");
+      renderer.textarea?.setAttribute("aria-label", t("code.terminal.inputAria"));
       const data = renderer.onData((data) => {
         if (latest.current.canInput) latest.current.onData?.(data);
       });
@@ -251,12 +253,18 @@ export function TerminalCanvas({
     };
   }, []);
   useEffect(() => write.current(), [screen, connected, canInput]);
+  useEffect(() => {
+    term.current?.textarea?.setAttribute(
+      "aria-label",
+      t("code.terminal.inputAria"),
+    );
+  }, [locale, ready]);
   return (
     <div
       ref={host}
       className="terminal-screen"
       role="region"
-      aria-label="真实终端屏幕"
+      aria-label={t("code.terminal.screenAria")}
       data-input={canInput ? "enabled" : "readonly"}
       onPointerDown={(event) => {
         if (canInput && event.button === 0) term.current?.focus();

@@ -9,6 +9,7 @@ import {
 } from "./execution-json.js";
 import { copyText } from "../../clipboard-text.js";
 import { Button } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 function LazyDetails({
   label,
@@ -21,6 +22,7 @@ function LazyDetails({
   initialOpen?: boolean;
   children: ReactNode;
 }) {
+  useLocale();
   const [open, setOpen] = useState(initialOpen);
   return (
     <details
@@ -30,7 +32,9 @@ function LazyDetails({
     >
       <summary>
         {label}
-        {count !== undefined && <small>{count} 项</small>}
+        {count !== undefined && (
+          <small>{t("execution.data.count", { count })}</small>
+        )}
       </summary>
       {open && children}
     </details>
@@ -42,16 +46,19 @@ function Scalar({
 }: {
   node: Extract<ExecutionJSON, { kind: "string" | "literal" }>;
 }) {
+  useLocale();
   return node.kind === "string" ? (
-    <pre className="execution-value-text">{node.value || "（空文本）"}</pre>
+    <pre className="execution-value-text">
+      {node.value || t("execution.data.emptyString")}
+    </pre>
   ) : (
     <span className="execution-value-scalar">
       {node.value === "true"
-        ? "是"
+        ? t("execution.data.true")
         : node.value === "false"
-          ? "否"
+          ? t("execution.data.false")
           : node.value === "null"
-            ? "（空值）"
+            ? t("execution.data.null")
             : node.value}
     </span>
   );
@@ -63,6 +70,7 @@ function Fields({
   entries: { key: string; value: ExecutionJSON }[];
   depth: number;
 }) {
+  useLocale();
   return (
     <dl className="execution-data-fields">
       {entries.slice(0, 16).map(({ key, value }, at) => {
@@ -92,7 +100,10 @@ function Fields({
       {entries.length > 16 && (
         <div className="execution-data-field" data-block="true">
           <dd>
-            <LazyDetails label="其余字段" count={entries.length - 16}>
+            <LazyDetails
+              label={t("execution.data.moreFields")}
+              count={entries.length - 16}
+            >
               <Fields entries={entries.slice(16)} depth={depth} />
             </LazyDetails>
           </dd>
@@ -102,14 +113,19 @@ function Fields({
   );
 }
 function Value({ node, depth = 0 }: { node: ExecutionJSON; depth?: number }) {
+  useLocale();
   if (node.kind === "string" || node.kind === "literal")
     return <Scalar node={node} />;
   if (node.kind === "object") {
     if (!node.entries.length)
-      return <span className="execution-value-empty">（空对象）</span>;
+      return (
+        <span className="execution-value-empty">
+          {t("execution.data.emptyObject")}
+        </span>
+      );
     return (
       <LazyDetails
-        label="字段"
+        label={t("execution.data.fields")}
         count={node.entries.length}
         initialOpen={depth === 0 && node.entries.length <= 6}
       >
@@ -118,9 +134,13 @@ function Value({ node, depth = 0 }: { node: ExecutionJSON; depth?: number }) {
     );
   }
   if (!node.items.length)
-    return <span className="execution-value-empty">（空列表）</span>;
+    return (
+      <span className="execution-value-empty">
+        {t("execution.data.emptyArray")}
+      </span>
+    );
   return (
-    <LazyDetails label="列表" count={node.items.length}>
+    <LazyDetails label={t("execution.data.array")} count={node.items.length}>
       <ArrayItems items={node.items} depth={depth + 1} />
     </LazyDetails>
   );
@@ -134,6 +154,7 @@ function ArrayItems({
   depth: number;
   start?: number;
 }) {
+  useLocale();
   return (
     <>
       <ol className="execution-data-list" start={start}>
@@ -144,7 +165,10 @@ function ArrayItems({
         ))}
       </ol>
       {items.length > 16 && (
-        <LazyDetails label="其余条目" count={items.length - 16}>
+        <LazyDetails
+          label={t("execution.data.moreItems")}
+          count={items.length - 16}
+        >
           <ArrayItems
             items={items.slice(16)}
             depth={depth}
@@ -162,13 +186,15 @@ export function ExecutionDataView({
   text,
   label,
   truncated = false,
-  emptyText = "执行返回了空内容。",
+  emptyText,
 }: {
   text: string;
-  label: "结果" | "参数";
+  label: string;
   truncated?: boolean;
   emptyText?: string;
 }) {
+  useLocale();
+  const resolvedEmptyText = emptyText ?? t("execution.dialog.emptyResult");
   const parsed = useMemo(
     () => executionJSON(text, truncated),
     [text, truncated],
@@ -194,7 +220,11 @@ export function ExecutionDataView({
       ) : (
         <Copy size={12} aria-hidden="true" />
       )}
-      <span>{copiedRaw ? "已复制" : "复制"}</span>
+      <span>
+        {copiedRaw
+          ? t("execution.sidebar.copied")
+          : t("execution.sidebar.copy")}
+      </span>
     </Button>
   ) : null;
   const entries = parsed?.kind === "object" ? parsed.entries : undefined;
@@ -219,7 +249,7 @@ export function ExecutionDataView({
         <div
           className="execution-data-modes"
           role="group"
-          aria-label={`${label}视图`}
+          aria-label={t("execution.data.viewAriaLabel", { label })}
         >
           <Button
             unstyled
@@ -235,30 +265,34 @@ export function ExecutionDataView({
             aria-pressed={raw}
             onClick={() => setRaw(true)}
           >
-            Raw
+            {t("execution.data.raw")}
           </Button>
           {copyRawButton}
         </div>
       ) : (
         <div className="execution-data-modes">
-          <small className="execution-data-format">原始文本</small>
+          <small className="execution-data-format">
+            {t("execution.data.rawText")}
+          </small>
           {copyRawButton}
         </div>
       )}
       {raw || !parsed ? (
-        <pre className="execution-data-raw">{text || emptyText}</pre>
+        <pre className="execution-data-raw">{text || resolvedEmptyText}</pre>
       ) : (
         <div className="execution-data-readable">
           {entries ? (
             <>
               {visible!.length > 0 && <Fields entries={visible!} depth={0} />}
               {references!.length > 0 && (
-                <LazyDetails label="引用与分页">
+                <LazyDetails label={t("execution.data.references")}>
                   <Fields entries={references!} depth={0} />
                 </LazyDetails>
               )}
               {!entries.length && (
-                <span className="execution-value-empty">（空对象）</span>
+                <span className="execution-value-empty">
+                  {t("execution.data.emptyObject")}
+                </span>
               )}
             </>
           ) : (
@@ -275,24 +309,29 @@ export function ExecutionRequestDetails({
 }: {
   job: ExecutionSnapshot["jobs"][number];
 }) {
+  useLocale();
   const text = useMemo(
     () => JSON.stringify(job.request, null, 2) ?? "",
     [job.request],
   );
   return (
     <>
-      <ExecutionDataView text={text} label="参数" emptyText="未提供参数。" />
-      <LazyDetails label="执行信息">
+      <ExecutionDataView
+        text={text}
+        label={t("execution.sidebar.args")}
+        emptyText={t("execution.data.noArgs")}
+      />
+      <LazyDetails label={t("execution.data.executionInfo")}>
         <dl className="execution-data-fields execution-data-identity">
           {[
-            ["工具", job.tool_name],
-            ["执行节点", job.target_id],
-            ["执行 ID", job.id],
-            ["线程 ID", job.thread_id],
-            ["Session ID", job.session_id],
-            ["Context ID", job.context_id],
-            ["结果事件 ID", job.result_event_id],
-            ["退出码", job.exit_code],
+            [t("execution.data.infoTool"), job.tool_name],
+            [t("execution.data.infoTarget"), job.target_id],
+            [t("execution.data.infoJobId"), job.id],
+            [t("execution.data.infoThreadId"), job.thread_id],
+            [t("execution.data.infoSessionId"), job.session_id],
+            [t("execution.data.infoContextId"), job.context_id],
+            [t("execution.data.infoResultEventId"), job.result_event_id],
+            [t("execution.data.infoExitCode"), job.exit_code],
           ]
             .filter(([, value]) => value !== null && value !== undefined)
             .map(([label, value]) => (

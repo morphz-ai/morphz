@@ -2,14 +2,22 @@ import type {
   TerminalRecord,
   TerminalView,
 } from "../../../../../packages/core/src/terminal.js";
+import { t } from "../../i18n/index.js";
 
-const states: Record<TerminalRecord["status"], string> = {
-  starting: "正在连接",
-  open: "会话已连接",
-  exited: "进程已退出",
-  closed: "会话已结束",
-  lost: "终端连接已丢失",
-};
+function getStateLabel(status: TerminalRecord["status"]): string {
+  switch (status) {
+    case "starting":
+      return t("code.terminal.state.starting");
+    case "open":
+      return t("code.terminal.state.open");
+    case "exited":
+      return t("code.terminal.state.exited");
+    case "closed":
+      return t("code.terminal.state.closed");
+    case "lost":
+      return t("code.terminal.state.lost");
+  }
+}
 
 /** Low-frequency metadata belongs to the actual session, not a persistent
  * status row. Initial cwd is never represented as the shell's current cwd. */
@@ -17,15 +25,26 @@ export function terminalSessionDescription(
   record: TerminalRecord,
   online: boolean,
 ) {
+  const sandbox =
+    record.sandbox_status === "enforced"
+      ? t("code.terminal.meta.sandboxEnforced")
+      : record.sandbox_status === "disabled"
+        ? t("code.terminal.meta.sandboxDisabled")
+        : t("code.terminal.meta.sandboxUnknown");
+  const network = record.network_enabled
+    ? t("code.terminal.meta.networkAllowed")
+    : t("code.terminal.meta.networkRestricted");
   return [
     record.title,
-    online ? states[record.status] : "连接状态待核对",
-    `起始目录：${record.cwd}`,
-    `Shell：${record.shell}`,
-    `执行节点：${record.target_id}`,
-    `${record.sandbox_status === "enforced" ? "工作区沙盒" : record.sandbox_status === "disabled" ? "完全访问（无工作区沙盒限制）" : "沙盒状态待核对"} · 网络${record.network_enabled ? "允许" : "受限"}`,
+    online ? getStateLabel(record.status) : t("code.terminal.state.unknown"),
+    t("code.terminal.meta.cwd", { cwd: record.cwd }),
+    t("code.terminal.meta.shell", { shell: record.shell }),
+    t("code.terminal.meta.target", { target: record.target_id }),
+    t("code.terminal.meta.accessAndNetwork", { sandbox, network }),
     `${record.cols}×${record.rows}`,
-    ...(record.exit_code !== null ? [`退出码：${record.exit_code}`] : []),
+    ...(record.exit_code !== null
+      ? [t("code.terminal.meta.exitCode", { code: record.exit_code })]
+      : []),
   ].join("\n");
 }
 
@@ -37,15 +56,25 @@ export function terminalConnectionNotice(
   terminal: TerminalRecord | undefined,
   view: TerminalView | null,
 ) {
-  if (!online) return "应用连接中断，终端暂时只读；未确认的命令不会重发。";
-  if (error) return `${error} 现有会话不会被重新执行。`;
+  if (!online) return t("code.terminal.notice.offline");
+  if (error) return t("code.terminal.notice.error", { error });
   if (!terminal) return null;
-  if (["lost", "exited", "closed"].includes(terminal.status))
-    return `${states[terminal.status]}${terminal.exit_code !== null ? `（退出码 ${terminal.exit_code}）` : ""}。${view?.screen ? "显示最后屏幕；" : ""}旧命令不会自动重发。`;
+  if (["lost", "exited", "closed"].includes(terminal.status)) {
+    const exit =
+      terminal.exit_code !== null
+        ? t("code.terminal.notice.exitCode", { code: terminal.exit_code })
+        : "";
+    const lastScreen = view?.screen ? t("code.terminal.notice.lastScreen") : "";
+    return t("code.terminal.notice.ended", {
+      state: getStateLabel(terminal.status),
+      exit,
+      lastScreen,
+    });
+  }
   if (!view) return null;
   if (view.checkpoint || !view.connected)
-    return "终端未连接，当前只读；旧命令不会自动重发。";
+    return t("code.terminal.notice.disconnected");
   if (!view.input_supported)
-    return "当前终端只读：Runtime 尚未提供键盘输入能力。";
+    return t("code.terminal.notice.inputUnsupported");
   return null;
 }

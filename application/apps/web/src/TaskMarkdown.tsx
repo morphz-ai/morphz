@@ -6,9 +6,11 @@ import {
 } from "./markdown-parsing.js";
 import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
 import { markdownMathRehypePlugins } from "./markdown-math-rehype.js";
+import { t, useLocale } from "./i18n/index.js";
 
 /** Shared safe Markdown renderer for task descriptions and activity entries. */
 export function TaskMarkdown({ source }: { source: string }) {
+  useLocale();
   return (
     <Markdown
       skipHtml
@@ -20,7 +22,9 @@ export function TaskMarkdown({ source }: { source: string }) {
       components={{
         table: MarkdownTable,
         a: ({ children }) => <span>{children}</span>,
-        img: ({ alt }) => <span>[图片：{alt}]</span>,
+        img: ({ alt }) => (
+          <span>{t("tasks.markdown.imageAlt", { alt: alt ?? "" })}</span>
+        ),
       }}
     >
       {normalizeMathDelimiters(source)}

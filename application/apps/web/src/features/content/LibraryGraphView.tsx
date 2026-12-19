@@ -71,6 +71,8 @@ import {
   KNOWLEDGE_RELATION_KINDS,
   relationMeta,
 } from "./relation-meta.js";
+import { t, useLocale } from "../../i18n/index.js";
+import { intlLocale } from "../../i18n/format.js";
 
 type GraphKindFilter = "all" | WorkRelationKind;
 type GraphLimitPreset = 120 | 240 | 300;
@@ -88,14 +90,16 @@ type LibraryGraphPalette = {
   clusterPalette: RgbColor[];
 };
 
-const FILTER_KINDS: ReadonlyArray<{ id: GraphKindFilter; label: string }> = [
-  { id: "all", label: "全部" },
-  { id: "references", label: "引用" },
-  { id: "supports", label: "支撑" },
-  { id: "contradicts", label: "冲突" },
-  { id: "extends", label: "延续" },
-  { id: "derives_from", label: "派生" },
-];
+function getFilterKinds(): ReadonlyArray<{ id: GraphKindFilter; label: string }> {
+  return [
+    { id: "all", label: t("library.common.all") },
+    { id: "references", label: t("library.relation.references.label") },
+    { id: "supports", label: t("library.relation.supports.label") },
+    { id: "contradicts", label: t("library.relation.contradicts.label") },
+    { id: "extends", label: t("library.relation.extends.label") },
+    { id: "derives_from", label: t("library.relation.derives_from.label") },
+  ];
+}
 
 const LIMIT_PRESETS: readonly GraphLimitPreset[] = [120, 240, 300];
 const CURVATURE = 0.12;
@@ -285,7 +289,7 @@ function resolveLinkEndpoints(link: LibraryForceLink): {
 function formatEdgeTimestamp(iso: string): string {
   const parsed = Date.parse(iso);
   if (!Number.isFinite(parsed)) return "";
-  return new Date(parsed).toLocaleDateString("zh-CN", {
+  return new Date(parsed).toLocaleDateString(intlLocale(), {
     month: "numeric",
     day: "numeric",
   });
@@ -294,24 +298,24 @@ function formatEdgeTimestamp(iso: string): string {
 function contentKindBadge(kind: string): string {
   switch (kind) {
     case "document":
-      return "文档";
+      return t("library.common.document");
     case "script":
-      return "剧本";
+      return t("library.common.script");
     case "publication":
     case "book":
-      return "读物";
+      return t("library.common.publication");
     case "pdf":
       return "PDF";
     case "table":
-      return "表格";
+      return t("library.common.table");
     case "website":
-      return "网页";
+      return t("library.common.website");
     case "image":
-      return "图片";
+      return t("library.common.image");
     case "interactive":
-      return "互动";
+      return t("library.common.interactive");
     default:
-      return "资料";
+      return t("library.common.libraryItem");
   }
 }
 
@@ -323,11 +327,11 @@ function formatGraphLoadError(err: unknown): string {
       trimmed.startsWith("[") ||
       trimmed.length > 220
     ) {
-      return "资料图谱数据格式异常，请刷新重试。";
+      return t("library.graph.dataMalformed");
     }
     if (trimmed) return trimmed;
   }
-  return "暂时无法读取资料关联图谱。";
+  return t("library.graph.loadFailed");
 }
 
 export function LibraryGraphView({
@@ -347,6 +351,8 @@ export function LibraryGraphView({
   onOpen: (id: string) => void;
   onSwitchLayout?: (layout: "list" | "grid") => void;
 }) {
+  useLocale();
+  const filterKinds = getFilterKinds();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fgRef = useRef<ForceGraph<LibraryForceNode, LibraryForceLink> | null>(
@@ -453,7 +459,7 @@ export function LibraryGraphView({
       if (typeof currentClient.readContentGraph !== "function") {
         setLoading(false);
         setRefreshing(false);
-        setErrorText("当前环境不支持资料关联图谱读取。");
+        setErrorText(t("library.graph.envUnsupported"));
         return;
       }
       const targetLimit = opts?.nextLimit ?? limit;
@@ -733,7 +739,7 @@ export function LibraryGraphView({
           setEngineError(
             err instanceof Error && err.message
               ? err.message
-              : "暂时无法加载资料关联图谱引擎。",
+              : t("library.graph.engineLoadFailed"),
           );
         }
       },
@@ -1274,7 +1280,7 @@ export function LibraryGraphView({
       await loadGraph({ silent: true, force: true });
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "更新关联失败，请重试。",
+        err instanceof Error ? err.message : t("library.relations.updateFailed"),
       );
     } finally {
       setMutatingId(null);
@@ -1293,7 +1299,7 @@ export function LibraryGraphView({
       await loadGraph({ silent: true, force: true });
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "移除关联失败，请重试。",
+        err instanceof Error ? err.message : t("library.relations.removeFailed"),
       );
     } finally {
       setMutatingId(null);
@@ -1323,7 +1329,7 @@ export function LibraryGraphView({
       await loadGraph({ silent: true, force: true });
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "补充关联原因失败，请重试。",
+        err instanceof Error ? err.message : t("library.graph.addReasonFailed"),
       );
     } finally {
       setAppending(false);
@@ -1363,7 +1369,9 @@ export function LibraryGraphView({
     } catch (err) {
       if (!mountedRef.current) return;
       setCreateError(
-        err instanceof Error ? err.message : "加载候选资料失败，请重试。",
+        err instanceof Error
+          ? err.message
+          : t("library.graph.loadCandidatesFailed"),
       );
     } finally {
       if (mountedRef.current) setCreateLoading(false);
@@ -1392,7 +1400,7 @@ export function LibraryGraphView({
       await loadGraph({ silent: true, force: true, selectPairKey: pairKey });
     } catch (err) {
       setCreateError(
-        err instanceof Error ? err.message : "创建关联失败，请重试。",
+        err instanceof Error ? err.message : t("library.graph.createLinkFailed"),
       );
     } finally {
       setCreateBusy(false);
@@ -1421,7 +1429,8 @@ export function LibraryGraphView({
   }, [createCandidates, graphData.nodes]);
 
   const focusedNodeTitle = focusContentId
-    ? (nodesById.get(focusContentId)?.title ?? "指定资料")
+    ? (nodesById.get(focusContentId)?.title ??
+      t("library.common.specifiedLibraryItem"))
     : null;
 
   const isEmpty = !loading && !errorText && !engineError && graphData.nodes.length === 0;
@@ -1435,7 +1444,7 @@ export function LibraryGraphView({
       <div
         ref={stageRef}
         className={`library-graph-stage${hoveredNode || hoveredLink ? " is-hovering" : ""}`}
-        aria-label="资料关联图谱画布"
+        aria-label={t("library.graph.canvasAria")}
       />
 
       {/* 顶部双行轻盈 HUD */}
@@ -1444,7 +1453,7 @@ export function LibraryGraphView({
           <div
             className="library-graph-hud-filter"
             role="region"
-            aria-label="图谱筛选与搜索"
+            aria-label={t("library.graph.filtersAria")}
           >
             {catalog && (
               <>
@@ -1452,7 +1461,7 @@ export function LibraryGraphView({
                   <Select
                     unstyled
                     className="library-graph-scope-select"
-                    aria-label="图谱项目范围"
+                    aria-label={t("library.graph.scopeAria")}
                     value={scope}
                     onChange={(e) => {
                       didInitialFitRef.current = false;
@@ -1461,7 +1470,7 @@ export function LibraryGraphView({
                       onScopeChange?.(e.target.value);
                     }}
                   >
-                    <option value="all">全部项目</option>
+                    <option value="all">{t("library.common.allProjects")}</option>
                     {scopedProjects.map((p) => (
                       <option key={p.id} value={p.id}>
                         {contentOwnershipTitle(p)}
@@ -1481,9 +1490,9 @@ export function LibraryGraphView({
             <TabsList
               unstyled
               className="library-graph-segmented"
-              aria-label="按关联类型筛选"
+              aria-label={t("library.graph.filterTypeAria")}
             >
-              {FILTER_KINDS.map((item) => (
+              {filterKinds.map((item) => (
                 <TabsTrigger
                   key={item.id}
                   unstyled
@@ -1503,14 +1512,14 @@ export function LibraryGraphView({
               size="xs"
               variant="ghost"
               aria-pressed={includeIsolated}
-              title="显示暂无关联的资料"
+              title={t("library.graph.unlinkedTitle")}
               className={cn(
                 "library-graph-toggle-btn",
                 includeIsolated && "is-active",
               )}
               onClick={() => setIncludeIsolated((v) => !v)}
             >
-              未关联
+              {t("library.graph.unlinked")}
             </Button>
 
             <span className="library-graph-hud-divider" aria-hidden="true" />
@@ -1534,8 +1543,8 @@ export function LibraryGraphView({
                 type="search"
                 maxLength={120}
                 className="library-graph-search-input"
-                aria-label="搜索图谱节点或原因"
-                placeholder="搜索…"
+                aria-label={t("library.graph.searchAria")}
+                placeholder={t("library.common.searchPlaceholder")}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -1551,7 +1560,7 @@ export function LibraryGraphView({
                   type="button"
                   size="icon-xs"
                   variant="ghost"
-                  aria-label="清空图谱搜索"
+                  aria-label={t("library.graph.clearSearchAria")}
                   onClick={() => setSearchQuery("")}
                 >
                   <X size={11} aria-hidden="true" />
@@ -1562,25 +1571,27 @@ export function LibraryGraphView({
                 <PopoverSurface
                   className="library-graph-search-popover"
                   role="region"
-                  aria-label="图谱搜索结果"
+                  aria-label={t("library.graph.searchResultsAria")}
                 >
                   {searchResultItems.nodes.length === 0 &&
                   searchResultItems.links.length === 0 ? (
                     <div className="library-graph-search-empty">
-                      无匹配结果
+                      {t("library.graph.noMatches")}
                     </div>
                   ) : (
                     <>
                       {searchResultItems.links.length > 0 && (
                         <div className="library-graph-search-group">
                           <div className="library-graph-search-group-title">
-                            关联
+                            {t("library.graph.linkTag")}
                           </div>
                           {searchResultItems.links.map((link) => {
                             const fromTitle =
-                              nodesById.get(link.fromId)?.title ?? "未知资料";
+                              nodesById.get(link.fromId)?.title ??
+                              t("library.common.unknownLibraryItem");
                             const toTitle =
-                              nodesById.get(link.toId)?.title ?? "未知资料";
+                              nodesById.get(link.toId)?.title ??
+                              t("library.common.unknownLibraryItem");
                             const meta = relationMeta(link.dominantKind);
                             return (
                               <Button
@@ -1621,7 +1632,7 @@ export function LibraryGraphView({
                       {searchResultItems.nodes.length > 0 && (
                         <div className="library-graph-search-group">
                           <div className="library-graph-search-group-title">
-                            资料
+                            {t("library.common.libraryItem")}
                           </div>
                           {searchResultItems.nodes.map((node) => (
                             <Button
@@ -1641,7 +1652,8 @@ export function LibraryGraphView({
                                   {node.title}
                                 </span>
                                 <span className="library-graph-search-hit-badge">
-                                  {projectTitleMap.get(node.projectId) ?? "无项目"}
+                                  {projectTitleMap.get(node.projectId) ??
+                                    t("library.common.noProject")}
                                 </span>
                               </div>
                             </Button>
@@ -1664,7 +1676,7 @@ export function LibraryGraphView({
                     size="xs"
                     variant="ghost"
                     className="library-graph-focus-chip"
-                    title="退出邻域聚焦"
+                    title={t("library.graph.exitFocusTitle")}
                     onClick={() => {
                       didInitialFitRef.current = false;
                       setFocusContentId(null);
@@ -1685,7 +1697,7 @@ export function LibraryGraphView({
                   <div
                     className="library-graph-limit-switcher"
                     role="group"
-                    aria-label="图谱节点上限"
+                    aria-label={t("library.graph.nodeLimitAria")}
                   >
                     {LIMIT_PRESETS.map((preset) => (
                       <Button
@@ -1715,14 +1727,14 @@ export function LibraryGraphView({
               <div
                 className="library-graph-zoom-controls"
                 role="group"
-                aria-label="图谱缩放控制"
+                aria-label={t("library.graph.zoomControlsAria")}
               >
                 <Button
                   type="button"
                   size="icon-xs"
                   variant="ghost"
-                  aria-label="缩小图谱"
-                  title="缩小"
+                  aria-label={t("library.graph.zoomOutAria")}
+                  title={t("library.graph.zoomOutTitle")}
                   onClick={() => zoomAt(0.78)}
                 >
                   <Minus size={12} aria-hidden="true" />
@@ -1731,8 +1743,8 @@ export function LibraryGraphView({
                   type="button"
                   size="icon-xs"
                   variant="ghost"
-                  aria-label="适应画面"
-                  title="适应画面"
+                  aria-label={t("library.graph.fitAria")}
+                  title={t("library.graph.fitAria")}
                   onClick={handleFitView}
                 >
                   <Maximize2 size={11} aria-hidden="true" />
@@ -1741,8 +1753,8 @@ export function LibraryGraphView({
                   type="button"
                   size="icon-xs"
                   variant="ghost"
-                  aria-label="放大图谱"
-                  title="放大"
+                  aria-label={t("library.graph.zoomInAria")}
+                  title={t("library.graph.zoomInTitle")}
                   onClick={() => zoomAt(1.28)}
                 >
                   <Plus size={12} aria-hidden="true" />
@@ -1755,8 +1767,8 @@ export function LibraryGraphView({
                 type="button"
                 size="icon-xs"
                 variant="ghost"
-                aria-label="刷新图谱"
-                title="刷新图谱"
+                aria-label={t("library.graph.refreshAria")}
+                title={t("library.graph.refreshAria")}
                 disabled={loading || refreshing}
                 onClick={() => void loadGraph({ silent: true, force: true })}
               >
@@ -1773,11 +1785,11 @@ export function LibraryGraphView({
                 variant="ghost"
                 className="library-graph-add-btn"
                 disabled={!client.online}
-                aria-label="新建资料关联"
+                aria-label={t("library.graph.newLinkAria")}
                 onClick={() => void openCreateDialog()}
               >
                 <Plus size={12} aria-hidden="true" />
-                <span>新建关联</span>
+                <span>{t("library.graph.newLink")}</span>
               </Button>
             </div>
 
@@ -1785,15 +1797,15 @@ export function LibraryGraphView({
               <div
                 className="layout-switch library-graph-layout-switch"
                 role="group"
-                aria-label="内容布局"
+                aria-label={t("library.common.contentLayout")}
               >
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-xs"
                   className="library-layout-switch-btn"
-                  aria-label="列表视图"
-                  title="列表视图"
+                  aria-label={t("library.common.listView")}
+                  title={t("library.common.listView")}
                   aria-pressed={false}
                   onClick={() => onSwitchLayout("list")}
                 >
@@ -1804,8 +1816,8 @@ export function LibraryGraphView({
                   variant="ghost"
                   size="icon-xs"
                   className="library-layout-switch-btn"
-                  aria-label="卡片视图"
-                  title="卡片视图"
+                  aria-label={t("library.common.cardView")}
+                  title={t("library.common.cardView")}
                   aria-pressed={false}
                   onClick={() => onSwitchLayout("grid")}
                 >
@@ -1816,8 +1828,8 @@ export function LibraryGraphView({
                   variant="ghost"
                   size="icon-xs"
                   className="library-layout-switch-btn"
-                  aria-label="图谱视图"
-                  title="图谱视图"
+                  aria-label={t("library.common.graphView")}
+                  title={t("library.common.graphView")}
                   aria-pressed={true}
                   onClick={handleFitView}
                 >
@@ -1830,7 +1842,10 @@ export function LibraryGraphView({
 
         {/* 透明单行元信息：左侧语义图例，右侧精确统计 */}
         <div className="library-graph-hud-meta-row">
-          <div className="library-graph-legend" aria-label="关系语义图例">
+          <div
+            className="library-graph-legend"
+            aria-label={t("library.graph.legendAria")}
+          >
             {KNOWLEDGE_RELATION_KINDS.map((kind) => {
               const meta = relationMeta(kind);
               const isSelected = kindFilter === kind;
@@ -1856,16 +1871,23 @@ export function LibraryGraphView({
             })}
           </div>
           {graph && (
-            <div className="library-graph-stats" aria-label="图谱统计指标">
+            <div
+              className="library-graph-stats"
+              aria-label={t("library.graph.statsAria")}
+            >
               <span>
-                <strong>{graph.stats.displayedNodes}</strong> 资料
+                <strong>{graph.stats.displayedNodes}</strong>{" "}
+                {t("library.common.libraryItem")}
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                <strong>{graph.stats.displayedEdges}</strong> 关联
+                <strong>{graph.stats.displayedEdges}</strong>{" "}
+                {t("library.graph.linkTag")}
               </span>
               {graph.stats.truncated && (
-                <span className="library-graph-truncated-badge">部分显示</span>
+                <span className="library-graph-truncated-badge">
+                  {t("library.graph.partialDisplay")}
+                </span>
               )}
             </div>
           )}
@@ -1907,13 +1929,15 @@ export function LibraryGraphView({
                 </div>
                 <div className="library-graph-hover-pair">
                   <span className="library-graph-hover-endpoint">
-                    {nodesById.get(hoveredLink.fromId)?.title ?? "未知资料"}
+                    {nodesById.get(hoveredLink.fromId)?.title ??
+                      t("library.common.unknownLibraryItem")}
                   </span>
                   <span className="library-graph-hover-arrow" aria-hidden="true">
                     ↔
                   </span>
                   <span className="library-graph-hover-endpoint">
-                    {nodesById.get(hoveredLink.toId)?.title ?? "未知资料"}
+                    {nodesById.get(hoveredLink.toId)?.title ??
+                      t("library.common.unknownLibraryItem")}
                   </span>
                 </div>
                 {hoveredLink.primaryReason && (
@@ -1927,7 +1951,8 @@ export function LibraryGraphView({
                 <div className="library-graph-hover-title">{hoveredNode.title}</div>
                 <div className="library-graph-hover-meta">
                   <span className="library-graph-hover-project">
-                    {projectTitleMap.get(hoveredNode.projectId) ?? "无项目"}
+                    {projectTitleMap.get(hoveredNode.projectId) ??
+                      t("library.common.noProject")}
                   </span>
                   <span className="library-graph-hover-sep" aria-hidden="true">·</span>
                   <span className="library-graph-hover-tag">
@@ -1954,7 +1979,7 @@ export function LibraryGraphView({
         <div className="library-graph-overlay-center">
           <div className="library-graph-empty-card">
             <RefreshCw size={18} className="animate-spin" aria-hidden="true" />
-            <p>正在加载资料关联图谱…</p>
+            <p>{t("library.graph.loading")}</p>
           </div>
         </div>
       ) : engineError || (errorText && !graph) ? (
@@ -1968,7 +1993,7 @@ export function LibraryGraphView({
                 engineError ? setEngineError(null) : void loadGraph({ force: true })
               }
             >
-              重试加载
+              {t("library.graph.retryLoad")}
             </Button>
           </div>
         </div>
@@ -1979,13 +2004,13 @@ export function LibraryGraphView({
             icon={<Compass className="w-5 h-5" aria-hidden="true" />}
             title={
               kindFilter !== "all" || !includeIsolated || focusContentId
-                ? "暂无匹配关联"
-                : "暂无资料关联"
+                ? t("library.graph.emptyFiltered")
+                : t("library.graph.emptyAll")
             }
             description={
               kindFilter !== "all" || !includeIsolated || focusContentId
-                ? "调整筛选条件，或直接新建关联。"
-                : "可让智能体自动整理，或手动建立关联。"
+                ? t("library.graph.emptyFilteredDesc")
+                : t("library.graph.emptyAllDesc")
             }
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
@@ -2000,7 +2025,7 @@ export function LibraryGraphView({
                       setFocusContentId(null);
                     }}
                   >
-                    显示全部资料
+                    {t("library.common.showAllLibrary")}
                   </Button>
                 )}
                 <Button
@@ -2010,7 +2035,7 @@ export function LibraryGraphView({
                   disabled={!client.online}
                   onClick={() => void openCreateDialog()}
                 >
-                  新建关联
+                  {t("library.graph.newLink")}
                 </Button>
               </div>
             }
@@ -2020,7 +2045,10 @@ export function LibraryGraphView({
 
       {/* 右侧详情抽屉：聚合连线模式 & 资料节点模式 */}
       {(selectedLink || selectedNode) && (
-        <aside className="library-graph-inspector" aria-label="关联图谱详情">
+        <aside
+          className="library-graph-inspector"
+          aria-label={t("library.graph.inspectorAria")}
+        >
           <div className="library-graph-inspector-header">
             <div className="library-graph-inspector-badges">
               {selectedLink ? (
@@ -2037,7 +2065,9 @@ export function LibraryGraphView({
                     </span>
                   )}
                   {selectedLink.isCrossProject && (
-                    <span className="library-graph-bridge-badge">跨项目</span>
+                    <span className="library-graph-bridge-badge">
+                      {t("library.graph.crossProject")}
+                    </span>
                   )}
                 </>
               ) : selectedNode ? (
@@ -2046,7 +2076,8 @@ export function LibraryGraphView({
                     {contentKindBadge(selectedNode.kind)}
                   </span>
                   <span className="library-graph-bridge-badge">
-                    {projectTitleMap.get(selectedNode.projectId) ?? "无项目"}
+                    {projectTitleMap.get(selectedNode.projectId) ??
+                      t("library.common.noProject")}
                   </span>
                 </>
               ) : null}
@@ -2055,8 +2086,8 @@ export function LibraryGraphView({
               type="button"
               size="icon-xs"
               variant="ghost"
-              aria-label="关闭详情"
-              title="关闭"
+              aria-label={t("library.graph.closeInspectorAria")}
+              title={t("library.common.close")}
               onClick={() => {
                 setSelectedLinkIdSafe();
               }}
@@ -2133,13 +2164,13 @@ export function LibraryGraphView({
           if (!createBusy) setCreateOpen(false);
         }}
         size="sm"
-        aria-label="新建资料关联"
+        aria-label={t("library.graph.newLinkAria")}
         busy={createBusy}
       >
         <DialogHeader>
-          <DialogTitle>新建资料关联</DialogTitle>
+          <DialogTitle>{t("library.graph.newLinkAria")}</DialogTitle>
           <DialogDescription>
-            建立两份资料之间的关联。
+            {t("library.graph.createDialogDesc")}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={(e) => void handleCreateSubmit(e)}>
@@ -2150,49 +2181,53 @@ export function LibraryGraphView({
               </p>
             )}
             <label className="library-graph-form-field">
-              <span>源资料</span>
+              <span>{t("library.graph.sourceLabel")}</span>
               <Select
-                aria-label="选择源资料"
+                aria-label={t("library.graph.sourceAria")}
                 value={createFromId}
                 disabled={createLoading || createBusy}
                 onChange={(e) => setCreateFromId(e.target.value)}
               >
-                <option value="">请选择源资料…</option>
+                <option value="">{t("library.graph.sourcePlaceholder")}</option>
                 {allDialogCandidates.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.title}
                     {projectTitleMap.get(item.projectId)
-                      ? `（${projectTitleMap.get(item.projectId)}）`
+                      ? t("library.common.projectParens", {
+                          project: projectTitleMap.get(item.projectId)!,
+                        })
                       : ""}
                   </option>
                 ))}
               </Select>
             </label>
             <label className="library-graph-form-field">
-              <span>目标资料</span>
+              <span>{t("library.graph.targetLabel")}</span>
               <Select
-                aria-label="选择目标资料"
+                aria-label={t("library.graph.targetAria")}
                 value={createToId}
                 disabled={createLoading || createBusy}
                 onChange={(e) => setCreateToId(e.target.value)}
               >
-                <option value="">请选择目标资料…</option>
+                <option value="">{t("library.graph.targetPlaceholder")}</option>
                 {allDialogCandidates
                   .filter((item) => item.id !== createFromId)
                   .map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.title}
                       {projectTitleMap.get(item.projectId)
-                        ? `（${projectTitleMap.get(item.projectId)}）`
+                        ? t("library.common.projectParens", {
+                            project: projectTitleMap.get(item.projectId)!,
+                          })
                         : ""}
                     </option>
                   ))}
               </Select>
             </label>
             <label className="library-graph-form-field">
-              <span>关联类型</span>
+              <span>{t("library.graph.typeLabel")}</span>
               <Select
-                aria-label="选择关联类型"
+                aria-label={t("library.graph.typeAria")}
                 value={createKind}
                 disabled={createBusy}
                 onChange={(e) =>
@@ -2207,10 +2242,10 @@ export function LibraryGraphView({
               </Select>
             </label>
             <label className="library-graph-form-field">
-              <span>说明</span>
+              <span>{t("library.artifact.descriptionLabel")}</span>
               <Input
-                aria-label="填写关联原因"
-                placeholder="简述关联依据（可选）…"
+                aria-label={t("library.graph.reasonAria")}
+                placeholder={t("library.graph.reasonPlaceholder")}
                 maxLength={500}
                 value={createReason}
                 disabled={createBusy}
@@ -2226,7 +2261,7 @@ export function LibraryGraphView({
               disabled={createBusy}
               onClick={() => setCreateOpen(false)}
             >
-              取消
+              {t("library.common.cancel")}
             </Button>
             <Button
               type="submit"
@@ -2239,7 +2274,9 @@ export function LibraryGraphView({
                 createBusy
               }
             >
-              {createBusy ? "正在建立…" : "建立关联"}
+              {createBusy
+                ? t("library.graph.creating")
+                : t("library.graph.createConfirm")}
             </Button>
           </DialogFooter>
         </form>
@@ -2306,6 +2343,7 @@ function LinkInspectorBody({
   onChangeAppendReason: (reason: string) => void;
   onSubmitAppend: (e: React.FormEvent) => void;
 }) {
+  useLocale();
   const nodeA = nodesById.get(link.fromId);
   const nodeB = nodesById.get(link.toId);
   const titleA = nodeA?.title ?? link.fromId;
@@ -2333,15 +2371,18 @@ function LinkInspectorBody({
             <div className="library-graph-endpoint-meta">
               <span>
                 {item.node
-                  ? (projectTitleMap.get(item.node.projectId) ?? "无项目")
-                  : "未知项目"}
+                  ? (projectTitleMap.get(item.node.projectId) ??
+                    t("library.common.noProject"))
+                  : t("library.common.unknownProject")}
               </span>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                aria-label={`查看节点详情：${item.title}`}
-                title="查看节点邻域"
+                aria-label={t("library.graph.viewNodeAria", {
+                  title: item.title,
+                })}
+                title={t("library.graph.viewNeighborhoodTitle")}
                 onClick={() => onFocusNode(item.id)}
               >
                 <Focus size={11} aria-hidden="true" />
@@ -2351,7 +2392,10 @@ function LinkInspectorBody({
         ))}
       </div>
 
-      <div className="library-graph-reason-list" aria-label="关联原因列表">
+      <div
+        className="library-graph-reason-list"
+        aria-label={t("library.graph.reasonListAria")}
+      >
         {link.relations.map((edge) => {
           const fromTitle = nodesById.get(edge.fromId)?.title ?? edge.fromId;
           const toTitle = nodesById.get(edge.toId)?.title ?? edge.toId;
@@ -2379,8 +2423,10 @@ function LinkInspectorBody({
                       variant="ghost"
                       size="icon-xs"
                       disabled={Boolean(mutatingId)}
-                      aria-label={`编辑原因：${edge.reason || meta.label}`}
-                      title="编辑"
+                      aria-label={t("library.graph.editReasonAria", {
+                        label: edge.reason || meta.label,
+                      })}
+                      title={t("library.common.edit")}
                       onClick={() => onBeginEdit(edge)}
                     >
                       <Pencil size={12} aria-hidden="true" />
@@ -2390,8 +2436,10 @@ function LinkInspectorBody({
                       variant="ghost"
                       size="icon-xs"
                       disabled={Boolean(mutatingId)}
-                      aria-label={`移除原因：${edge.reason || meta.label}`}
-                      title="移除"
+                      aria-label={t("library.graph.removeReasonAria", {
+                        label: edge.reason || meta.label,
+                      })}
+                      title={t("library.common.remove")}
                       onClick={() => onDeleteEdge(edge)}
                     >
                       <Trash2 size={12} aria-hidden="true" />
@@ -2403,7 +2451,7 @@ function LinkInspectorBody({
               {isEditing ? (
                 <div className="relation-inline-editor">
                   <Select
-                    aria-label="修改关联类型"
+                    aria-label={t("library.graph.editTypeAria")}
                     value={editKind}
                     disabled={busyThis}
                     onChange={(e) =>
@@ -2417,8 +2465,8 @@ function LinkInspectorBody({
                     ))}
                   </Select>
                   <Input
-                    aria-label="修改关联原因"
-                    placeholder="说明（可选）…"
+                    aria-label={t("library.graph.editReasonInputAria")}
+                    placeholder={t("library.common.optionalNotePlaceholder")}
                     maxLength={500}
                     value={editReason}
                     disabled={busyThis}
@@ -2431,7 +2479,9 @@ function LinkInspectorBody({
                     disabled={busyThis}
                     onClick={() => onSaveEdit(edge)}
                   >
-                    {busyThis ? "保存中…" : "保存"}
+                    {busyThis
+                      ? t("library.common.saving")
+                      : t("library.common.save")}
                   </Button>
                   <Button
                     type="button"
@@ -2440,7 +2490,7 @@ function LinkInspectorBody({
                     disabled={busyThis}
                     onClick={onCancelEdit}
                   >
-                    取消
+                    {t("library.common.cancel")}
                   </Button>
                 </div>
               ) : edge.reason ? (
@@ -2453,8 +2503,10 @@ function LinkInspectorBody({
                         variant="ghost"
                         size="icon-xs"
                         disabled={Boolean(mutatingId)}
-                        aria-label={`编辑原因：${edge.reason || meta.label}`}
-                        title="编辑"
+                        aria-label={t("library.graph.editReasonAria", {
+                          label: edge.reason || meta.label,
+                        })}
+                        title={t("library.common.edit")}
                         onClick={() => onBeginEdit(edge)}
                       >
                         <Pencil size={12} aria-hidden="true" />
@@ -2464,8 +2516,10 @@ function LinkInspectorBody({
                         variant="ghost"
                         size="icon-xs"
                         disabled={Boolean(mutatingId)}
-                        aria-label={`移除原因：${edge.reason || meta.label}`}
-                        title="移除"
+                        aria-label={t("library.graph.removeReasonAria", {
+                          label: edge.reason || meta.label,
+                        })}
+                        title={t("library.common.remove")}
                         onClick={() => onDeleteEdge(edge)}
                       >
                         <Trash2 size={12} aria-hidden="true" />
@@ -2483,16 +2537,18 @@ function LinkInspectorBody({
         <form
           className="library-graph-append-form"
           onSubmit={onSubmitAppend}
-          aria-label="补充一条关联原因"
+          aria-label={t("library.graph.appendFormAria")}
         >
           <div className="library-graph-append-head">
-            <span className="font-medium">补充关联</span>
+            <span className="font-medium">
+              {t("library.graph.appendTitle")}
+            </span>
             <Button
               type="button"
               variant="ghost"
               size="xs"
               disabled={appending || atLimit}
-              aria-label="切换关联方向"
+              aria-label={t("library.graph.flipDirectionAria")}
               onClick={onToggleAppendDirection}
             >
               <ArrowLeftRight size={11} aria-hidden="true" />
@@ -2503,7 +2559,7 @@ function LinkInspectorBody({
           </div>
           <div className="library-graph-append-fields">
             <Select
-              aria-label="补充关联类型"
+              aria-label={t("library.graph.appendTypeAria")}
               value={appendKind}
               disabled={appending || atLimit}
               onChange={(e) =>
@@ -2517,11 +2573,13 @@ function LinkInspectorBody({
               ))}
             </Select>
             <Input
-              aria-label="补充关联原因"
+              aria-label={t("library.graph.appendReasonAria")}
               placeholder={
                 atLimit
-                  ? `已达上限（${WORK_RELATION_PAIR_MAX_REASONS}）`
-                  : "说明（可选）…"
+                  ? t("library.graph.limitReached", {
+                      max: WORK_RELATION_PAIR_MAX_REASONS,
+                    })
+                  : t("library.common.optionalNotePlaceholder")
               }
               maxLength={500}
               value={appendReason}
@@ -2535,7 +2593,7 @@ function LinkInspectorBody({
             size="xs"
             disabled={appending || atLimit}
           >
-            {appending ? "添加中…" : "添加"}
+            {appending ? t("library.graph.adding") : t("library.graph.add")}
           </Button>
         </form>
       )}
@@ -2564,6 +2622,7 @@ function NodeInspectorBody({
   onAddRelation: () => void;
   onSelectLink: (link: LibraryForceLink) => void;
 }) {
+  useLocale();
   return (
     <>
       <h2 className="library-graph-node-title">{node.title}</h2>
@@ -2573,7 +2632,7 @@ function NodeInspectorBody({
       <div className="library-graph-node-actions">
         <Button type="button" size="xs" variant="primary" onClick={onOpen}>
           <ExternalLink size={12} aria-hidden="true" />
-          <span>打开资料</span>
+          <span>{t("library.graph.openItem")}</span>
         </Button>
         <Button
           type="button"
@@ -2583,7 +2642,11 @@ function NodeInspectorBody({
           onClick={onFocusNeighborhood}
         >
           <Focus size={12} aria-hidden="true" />
-          <span>{isFocused ? "显示全部" : "只看相关"}</span>
+          <span>
+            {isFocused
+              ? t("library.graph.showAll")
+              : t("library.graph.focusRelated")}
+          </span>
         </Button>
         {online && (
           <Button
@@ -2593,7 +2656,7 @@ function NodeInspectorBody({
             onClick={onAddRelation}
           >
             <Plus size={12} aria-hidden="true" />
-            <span>添加关联</span>
+            <span>{t("library.relations.addLink")}</span>
           </Button>
         )}
       </div>
@@ -2601,19 +2664,23 @@ function NodeInspectorBody({
       <div className="library-graph-neighbors">
         <div className="library-graph-neighbors-title">
           <Network size={12} aria-hidden="true" />
-          <span>关联（{connectedLinks.length}）</span>
+          <span>
+            {t("library.graph.linksCount", { count: connectedLinks.length })}
+          </span>
         </div>
         {connectedLinks.length === 0 ? (
           <p className="library-graph-neighbors-empty">
-            暂无关联资料
+            {t("library.graph.noLinkedItems")}
           </p>
         ) : (
           <div className="library-graph-neighbors-list">
             {connectedLinks.map(({ link, peer }) => {
               const meta = relationMeta(link.dominantKind);
-              const peerTitle = peer?.title ?? "未知资料";
+              const peerTitle =
+                peer?.title ?? t("library.common.unknownLibraryItem");
               const peerProject = peer
-                ? (projectTitleMap.get(peer.projectId) ?? "无项目")
+                ? (projectTitleMap.get(peer.projectId) ??
+                  t("library.common.noProject"))
                 : "";
               return (
                 <Button

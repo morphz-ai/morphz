@@ -46,21 +46,32 @@ import {
   Separator,
   Switch,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { intlLocale } from "./i18n/format.js";
 
-const edgeStatusLabel: Record<DesktopEdgeStateKind, string> = {
-  off: "未开启",
-  paired_stopped: "未运行",
-  managed_online: "运行中",
-  attached_external: "运行中（后台服务）",
-  pairing: "连接中…",
-  downloading: "正在下载执行组件…",
-  error: "连接异常",
-};
+function getEdgeStatusLabel(state: DesktopEdgeStateKind): string {
+  switch (state) {
+    case "off":
+      return t("settings.cloud.edgeStatus.off");
+    case "paired_stopped":
+      return t("settings.cloud.edgeStatus.pairedStopped");
+    case "managed_online":
+      return t("settings.cloud.edgeStatus.managedOnline");
+    case "attached_external":
+      return t("settings.cloud.edgeStatus.attachedExternal");
+    case "pairing":
+      return t("settings.cloud.edgeStatus.pairing");
+    case "downloading":
+      return t("settings.cloud.edgeStatus.downloading");
+    case "error":
+      return t("settings.cloud.edgeStatus.error");
+  }
+}
 
 function errorMessage(cause: unknown, fallback: string) {
   if (cause instanceof Error && cause.message) {
     if (cause.message.includes("No handler registered for 'cloud:")) {
-      return "桌面端主进程尚未更新，请完全退出 Morphz（⌘Q）并重新打开后再试。";
+      return t("settings.cloud.error.desktopOutdated");
     }
     return cause.message;
   }
@@ -71,7 +82,7 @@ function formatNodeTimestamp(value?: string | null): string {
   if (!value) return "";
   const time = Date.parse(value);
   if (!Number.isFinite(time)) return "";
-  return new Date(time).toLocaleString();
+  return new Date(time).toLocaleString(intlLocale());
 }
 
 export function CloudWorkspaceSettings({
@@ -85,6 +96,7 @@ export function CloudWorkspaceSettings({
   onAddExecutionNode?: () => void;
   onOpenLocalUpload?: () => void;
 }) {
+  useLocale();
   const cloudBridge = window.morphzDesktop?.cloud;
   const isWebCloudWorkspace =
     !cloudBridge && Boolean(client?.boot?.capabilities.cloudWorkspaceProjection);
@@ -174,7 +186,9 @@ export function CloudWorkspaceSettings({
       })
       .catch((cause) => {
         if (active) {
-          setActionError(errorMessage(cause, "未能读取云端状态。"));
+          setActionError(
+            errorMessage(cause, t("settings.cloud.error.readState")),
+          );
         }
       });
     const unsubscribe = cloudBridge.onState((next) => {
@@ -309,7 +323,7 @@ export function CloudWorkspaceSettings({
             throw new Error(
               payload?.error?.message ||
                 payload?.message ||
-                `读取云端执行节点列表失败（HTTP ${res.status}）`,
+                t("settings.cloud.error.listNodesHttp", { status: res.status }),
             );
           }
           pageData = (await res.json()) as {
@@ -336,7 +350,7 @@ export function CloudWorkspaceSettings({
           return;
         }
         setNodesError(
-          errorMessage(cause, "未能读取云端已绑定执行节点列表。"),
+          errorMessage(cause, t("settings.cloud.error.listNodes")),
         );
       } finally {
         if (!cloudBridge || effectiveSelectedIdRef.current === requestAccountId) {
@@ -400,7 +414,9 @@ export function CloudWorkspaceSettings({
           throw new Error(
             payload?.error?.message ||
               payload?.message ||
-              `移除执行节点失败（HTTP ${res.status}）`,
+              t("settings.cloud.error.removeNodeHttp", {
+                status: res.status,
+              }),
           );
         }
       }
@@ -417,7 +433,7 @@ export function CloudWorkspaceSettings({
       }
       invalidateExecutionTargetsCache();
     } catch (cause) {
-      setNodesError(errorMessage(cause, "移除云端执行节点失败。"));
+      setNodesError(errorMessage(cause, t("settings.cloud.error.removeNode")));
     } finally {
       setRemovingNodeId(null);
     }
@@ -457,7 +473,9 @@ export function CloudWorkspaceSettings({
           throw new Error(
             payload?.error?.message ||
               payload?.message ||
-              `重命名执行节点失败（HTTP ${res.status}）`,
+              t("settings.cloud.error.renameNodeHttp", {
+                status: res.status,
+              }),
           );
         }
         updated = { nodeId: payload.nodeId || node.id, name: payload.name ?? null };
@@ -478,7 +496,7 @@ export function CloudWorkspaceSettings({
       setEditingNodeName("");
       invalidateExecutionTargetsCache();
     } catch (cause) {
-      setNodesError(errorMessage(cause, "重命名云端执行节点失败。"));
+      setNodesError(errorMessage(cause, t("settings.cloud.error.renameNode")));
     } finally {
       setRenamingNodeId(null);
     }
@@ -510,7 +528,9 @@ export function CloudWorkspaceSettings({
           throw new Error(
             payload?.error?.message ||
               payload?.message ||
-              `获取云端 Agent 列表失败（HTTP ${res.status}）`,
+              t("settings.cloud.error.listAgentsHttp", {
+                status: res.status,
+              }),
           );
         }
         data = (await res.json()) as CloudAgentListResponse;
@@ -528,7 +548,7 @@ export function CloudWorkspaceSettings({
       if (cloudBridge && effectiveSelectedIdRef.current !== requestAccountId) {
         return;
       }
-      setAgentsError(errorMessage(cause, "获取云端 Agent 列表失败。"));
+      setAgentsError(errorMessage(cause, t("settings.cloud.error.listAgents")));
     } finally {
       setAgentsLoading(false);
     }
@@ -566,7 +586,9 @@ export function CloudWorkspaceSettings({
           throw new Error(
             payload?.error?.message ||
               payload?.message ||
-              `创建云端 Agent 失败（HTTP ${res.status}）`,
+              t("settings.cloud.error.createAgentHttp", {
+                status: res.status,
+              }),
           );
         }
       }
@@ -574,7 +596,9 @@ export function CloudWorkspaceSettings({
       setNewAgentTitle("");
       await fetchAgents();
     } catch (cause) {
-      setAgentsError(errorMessage(cause, "创建云端 Agent 失败。"));
+      setAgentsError(
+        errorMessage(cause, t("settings.cloud.error.createAgent")),
+      );
     } finally {
       setAgentActingId(null);
     }
@@ -611,7 +635,9 @@ export function CloudWorkspaceSettings({
           throw new Error(
             payload?.error?.message ||
               payload?.message ||
-              `重命名 Agent 失败（HTTP ${res.status}）`,
+              t("settings.cloud.error.renameAgentHttp", {
+                status: res.status,
+              }),
           );
         }
       }
@@ -619,7 +645,9 @@ export function CloudWorkspaceSettings({
       setEditingAgentTitle("");
       await fetchAgents();
     } catch (cause) {
-      setAgentsError(errorMessage(cause, "重命名云端 Agent 失败。"));
+      setAgentsError(
+        errorMessage(cause, t("settings.cloud.error.renameAgent")),
+      );
     } finally {
       setAgentActingId(null);
     }
@@ -654,13 +682,17 @@ export function CloudWorkspaceSettings({
           throw new Error(
             payload?.error?.message ||
               payload?.message ||
-              `设置默认 Agent 失败（HTTP ${res.status}）`,
+              t("settings.cloud.error.setDefaultAgentHttp", {
+                status: res.status,
+              }),
           );
         }
       }
       await fetchAgents();
     } catch (cause) {
-      setAgentsError(errorMessage(cause, "设置默认云端 Agent 失败。"));
+      setAgentsError(
+        errorMessage(cause, t("settings.cloud.error.setDefaultAgent")),
+      );
     } finally {
       setAgentActingId(null);
     }
@@ -692,14 +724,18 @@ export function CloudWorkspaceSettings({
           throw new Error(
             payload?.error?.message ||
               payload?.message ||
-              `删除云端 Agent 失败（HTTP ${res.status}）`,
+              t("settings.cloud.error.deleteAgentHttp", {
+                status: res.status,
+              }),
           );
         }
       }
       setConfirmDeleteAgentId(null);
       await fetchAgents();
     } catch (cause) {
-      setAgentsError(errorMessage(cause, "删除云端 Agent 失败。"));
+      setAgentsError(
+        errorMessage(cause, t("settings.cloud.error.deleteAgent")),
+      );
     } finally {
       setAgentActingId(null);
     }
@@ -723,7 +759,9 @@ export function CloudWorkspaceSettings({
         enterCloud: true,
       });
     } catch (cause) {
-      setAgentsError(errorMessage(cause, "切换云端 Agent 失败。"));
+      setAgentsError(
+        errorMessage(cause, t("settings.cloud.error.switchAgent")),
+      );
     } finally {
       setAgentActingId(null);
     }
@@ -761,7 +799,9 @@ export function CloudWorkspaceSettings({
       <>
         <Separator className="my-3" />
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="settings-subheading m-0">我的 Agents</h3>
+          <h3 className="settings-subheading m-0">
+            {t("settings.cloud.agents.heading")}
+          </h3>
           <div className="flex flex-wrap items-center gap-1.5">
             {cloudBridge && onOpenLocalUpload && !hasFreeImportSlot && (
               <Button
@@ -771,7 +811,7 @@ export function CloudWorkspaceSettings({
                 onClick={onOpenLocalUpload}
               >
                 <Upload size={13} className="mr-1" aria-hidden="true" />
-                更新本机 Agent
+                {t("settings.cloud.agents.updateLocal")}
               </Button>
             )}
             {canCreateBlankAgent && (
@@ -779,14 +819,14 @@ export function CloudWorkspaceSettings({
                 size="sm"
                 variant="outline"
                 disabled={busy || Boolean(agentActingId)}
-                title="新建空白云端 Agent"
+                title={t("settings.cloud.agents.createBlankTitle")}
                 onClick={() => {
                   setAgentsError("");
                   setCreatingAgentOpen((prev) => !prev);
                 }}
               >
                 <Plus size={13} className="mr-1" aria-hidden="true" />
-                新建空白 Agent
+                {t("settings.cloud.agents.createBlank")}
               </Button>
             )}
             <Button
@@ -800,7 +840,7 @@ export function CloudWorkspaceSettings({
                 className={agentsLoading ? "mr-1 animate-spin" : "mr-1"}
                 aria-hidden="true"
               />
-              刷新
+              {t("settings.cloud.agents.refresh")}
             </Button>
           </div>
         </div>
@@ -814,10 +854,10 @@ export function CloudWorkspaceSettings({
             }}
           >
             <Input
-              aria-label="新建云端 Agent 名称"
+              aria-label={t("settings.cloud.agents.newNameAria")}
               value={newAgentTitle}
               onChange={(event) => setNewAgentTitle(event.target.value)}
-              placeholder="输入新 Agent 名称…"
+              placeholder={t("settings.cloud.agents.newNamePlaceholder")}
               disabled={agentActingId === "create"}
               className="h-8 max-w-[240px]"
             />
@@ -827,7 +867,9 @@ export function CloudWorkspaceSettings({
               variant="primary"
               disabled={!newAgentTitle.trim() || agentActingId === "create"}
             >
-              {agentActingId === "create" ? "创建中…" : "确认创建"}
+              {agentActingId === "create"
+                ? t("settings.cloud.agents.creating")
+                : t("settings.cloud.agents.confirmCreate")}
             </Button>
             <Button
               type="button"
@@ -839,7 +881,7 @@ export function CloudWorkspaceSettings({
                 setNewAgentTitle("");
               }}
             >
-              取消
+              {t("settings.cloud.agents.cancel")}
             </Button>
           </form>
         )}
@@ -847,11 +889,14 @@ export function CloudWorkspaceSettings({
         {agentsError && <FieldError className="mt-2">{agentsError}</FieldError>}
 
         {agentsLoading && !agentsData ? (
-          <p className="settings-note">正在读取云端 Agent 列表…</p>
+          <p className="settings-note">{t("settings.cloud.agents.loading")}</p>
         ) : agents.length === 0 ? (
-          <p className="settings-note">暂无云端 Agent。</p>
+          <p className="settings-note">{t("settings.cloud.agents.empty")}</p>
         ) : (
-          <ul className="mt-2 space-y-2" aria-label="我的云端 Agents">
+          <ul
+            className="mt-2 space-y-2"
+            aria-label={t("settings.cloud.agents.listAria")}
+          >
             {agents.map((agent) => {
               const isCurrent = agent.agentId === activeAgentId;
               const isDefault = Boolean(
@@ -877,7 +922,9 @@ export function CloudWorkspaceSettings({
                         }}
                       >
                         <Input
-                          aria-label={`重命名 ${agent.title || agent.agentId}`}
+                          aria-label={t("settings.cloud.agents.renameAria", {
+                            name: agent.title || agent.agentId,
+                          })}
                           value={editingAgentTitle}
                           onChange={(event) =>
                             setEditingAgentTitle(event.target.value)
@@ -891,7 +938,7 @@ export function CloudWorkspaceSettings({
                           variant="primary"
                           disabled={acting || !editingAgentTitle.trim()}
                         >
-                          保存
+                          {t("settings.cloud.agents.save")}
                         </Button>
                         <Button
                           type="button"
@@ -916,12 +963,20 @@ export function CloudWorkspaceSettings({
                         <strong className="text-sm text-foreground">
                           {agent.title || agent.agentId}
                         </strong>
-                        {isCurrent && <Badge variant="accent">当前使用</Badge>}
-                        {isDefault && <Badge variant="outline">默认</Badge>}
+                        {isCurrent && (
+                          <Badge variant="accent">
+                            {t("settings.cloud.agents.badgeCurrent")}
+                          </Badge>
+                        )}
+                        {isDefault && (
+                          <Badge variant="outline">
+                            {t("settings.cloud.agents.badgeDefault")}
+                          </Badge>
+                        )}
                         <Badge variant="outline">
                           {agent.sourceKind === "local_imported"
-                            ? "本机迁入"
-                            : "云端"}
+                            ? t("settings.cloud.agents.badgeImported")
+                            : t("settings.cloud.agents.badgeCloud")}
                         </Badge>
                       </div>
                     )}
@@ -941,14 +996,14 @@ export function CloudWorkspaceSettings({
                           disabled={busy || Boolean(agentActingId)}
                           onClick={() => void handleSwitchAgent(agent)}
                         >
-                          切换使用
+                          {t("settings.cloud.agents.switchUse")}
                         </Button>
                       )}
                       {isWebCloudWorkspace && (
                         <Button
                           size="sm"
                           variant="ghost"
-                          title="在新标签页打开"
+                          title={t("settings.cloud.agents.openInNewTabTitle")}
                           onClick={() => {
                             window.open(
                               webHref,
@@ -962,7 +1017,7 @@ export function CloudWorkspaceSettings({
                             className="mr-1"
                             aria-hidden="true"
                           />
-                          新标签页
+                          {t("settings.cloud.agents.openInNewTab")}
                         </Button>
                       )}
                       {!isDefault && (
@@ -977,7 +1032,7 @@ export function CloudWorkspaceSettings({
                             className="mr-1"
                             aria-hidden="true"
                           />
-                          设为默认
+                          {t("settings.cloud.agents.setDefault")}
                         </Button>
                       )}
                       {!isEditing && (
@@ -995,7 +1050,7 @@ export function CloudWorkspaceSettings({
                             className="mr-1"
                             aria-hidden="true"
                           />
-                          重命名
+                          {t("settings.cloud.agents.rename")}
                         </Button>
                       )}
                       <Button
@@ -1004,8 +1059,8 @@ export function CloudWorkspaceSettings({
                         disabled={busy || Boolean(agentActingId) || !canDelete}
                         title={
                           canDelete
-                            ? "删除此云端 Agent"
-                            : "至少保留一个云端 Agent"
+                            ? t("settings.cloud.agents.deleteTitle")
+                            : t("settings.cloud.agents.deleteDisabledTitle")
                         }
                         onClick={() => setConfirmDeleteAgentId(agent.agentId)}
                       >
@@ -1014,7 +1069,7 @@ export function CloudWorkspaceSettings({
                           className="mr-1"
                           aria-hidden="true"
                         />
-                        删除
+                        {t("settings.cloud.agents.delete")}
                       </Button>
                     </div>
                   ) : (
@@ -1025,7 +1080,7 @@ export function CloudWorkspaceSettings({
                         disabled={acting}
                         onClick={() => setConfirmDeleteAgentId(null)}
                       >
-                        取消
+                        {t("settings.cloud.agents.cancel")}
                       </Button>
                       <Button
                         size="sm"
@@ -1033,7 +1088,9 @@ export function CloudWorkspaceSettings({
                         disabled={acting}
                         onClick={() => void handleDeleteAgent(agent)}
                       >
-                        {acting ? "删除中…" : "确认删除"}
+                        {acting
+                          ? t("settings.cloud.agents.deleting")
+                          : t("settings.cloud.agents.confirmDelete")}
                       </Button>
                     </div>
                   )}
@@ -1053,10 +1110,10 @@ export function CloudWorkspaceSettings({
               />
               <div className="min-w-0 space-y-0.5 text-xs">
                 <div className="font-medium text-foreground">
-                  把本机 Agent 也带上云
+                  {t("settings.cloud.agents.uploadBannerTitle")}
                 </div>
                 <p className="text-muted-foreground">
-                  免费保留 1 个独立席位，与当前云端并存、互不覆盖。
+                  {t("settings.cloud.agents.uploadBannerDesc")}
                 </p>
               </div>
             </div>
@@ -1067,7 +1124,7 @@ export function CloudWorkspaceSettings({
               onClick={onOpenLocalUpload}
             >
               <Upload size={13} className="mr-1" aria-hidden="true" />
-              上传本机 Agent
+              {t("settings.cloud.agents.uploadLocal")}
             </Button>
           </div>
         )}
@@ -1090,13 +1147,17 @@ export function CloudWorkspaceSettings({
         ) : (
           selectedAccount && (
             <p className="settings-note">
-              切换到 @{selectedAccount.githubLogin} 并开启云端模式后，可管理其云端沙盒与添加新设备。
+              {t("settings.cloud.nodes.switchToManageSandbox", {
+                login: selectedAccount.githubLogin,
+              })}
             </p>
           )
         )}
         <Separator className="my-3" />
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="settings-subheading m-0">执行节点</h3>
+          <h3 className="settings-subheading m-0">
+            {t("settings.cloud.nodes.heading")}
+          </h3>
           <div className="flex flex-wrap items-center gap-1.5">
             {onAddExecutionNode && canManageLiveSandbox && (
               <Button
@@ -1106,7 +1167,7 @@ export function CloudWorkspaceSettings({
                 onClick={onAddExecutionNode}
               >
                 <Plus size={14} className="mr-1" aria-hidden="true" />
-                添加节点
+                {t("settings.cloud.nodes.add")}
               </Button>
             )}
             <Button
@@ -1120,18 +1181,16 @@ export function CloudWorkspaceSettings({
                 className={`mr-1 ${nodesLoading ? "animate-spin" : ""}`}
                 aria-hidden="true"
               />
-              刷新
+              {t("settings.cloud.agents.refresh")}
             </Button>
           </div>
         </div>
-        <p className="settings-note">
-          管理已接入的电脑与云端沙盒，可重命名或移除不再使用的设备。
-        </p>
+        <p className="settings-note">{t("settings.cloud.nodes.desc")}</p>
         {nodesError && <FieldError className="mt-2">{nodesError}</FieldError>}
         {nodesLoading && !cloudNodes ? (
-          <p className="settings-note">正在加载执行节点…</p>
+          <p className="settings-note">{t("settings.cloud.nodes.loading")}</p>
         ) : !cloudNodes?.length ? (
-          <p className="settings-note">暂无已接入的执行节点。</p>
+          <p className="settings-note">{t("settings.cloud.nodes.empty")}</p>
         ) : (
           <ul className="mt-2 space-y-2">
             {cloudNodes.map((node) => {
@@ -1166,7 +1225,7 @@ export function CloudWorkspaceSettings({
                         }}
                       >
                         <Input
-                          aria-label="节点名称"
+                          aria-label={t("settings.cloud.nodes.nameAria")}
                           value={editingNodeName}
                           maxLength={64}
                           disabled={renaming}
@@ -1181,7 +1240,7 @@ export function CloudWorkspaceSettings({
                           disabled={renaming}
                         >
                           <Check size={13} className="mr-1" aria-hidden="true" />
-                          保存
+                          {t("settings.cloud.agents.save")}
                         </Button>
                         <Button
                           type="button"
@@ -1202,17 +1261,33 @@ export function CloudWorkspaceSettings({
                           {node.name || node.id}
                         </span>
                         <Badge variant={isOnline ? "accent" : "outline"}>
-                          {isOnline ? "在线" : "离线"}
+                          {isOnline
+                            ? t("settings.cloud.nodes.online")
+                            : t("settings.cloud.nodes.offline")}
                         </Badge>
-                        {isCurrentLocal && <Badge variant="default">当前电脑</Badge>}
-                        {isManagedSandbox && <Badge variant="outline">云端沙盒</Badge>}
-                        {isLegacySandbox && <Badge variant="outline">旧云端沙盒</Badge>}
+                        {isCurrentLocal && (
+                          <Badge variant="default">
+                            {t("settings.cloud.nodes.thisComputer")}
+                          </Badge>
+                        )}
+                        {isManagedSandbox && (
+                          <Badge variant="outline">
+                            {t("settings.cloud.nodes.cloudSandbox")}
+                          </Badge>
+                        )}
+                        {isLegacySandbox && (
+                          <Badge variant="outline">
+                            {t("settings.cloud.nodes.legacyCloudSandbox")}
+                          </Badge>
+                        )}
                       </div>
                     )}
                     <div className="font-mono text-[11px] text-muted-foreground break-all">
                       {node.id}
                       {node.platform ? ` · ${node.platform}` : ""}
-                      {lastSeen ? ` · 最后活跃：${lastSeen}` : ""}
+                      {lastSeen
+                        ? t("settings.cloud.nodes.lastSeen", { time: lastSeen })
+                        : ""}
                     </div>
                   </div>
                   {isManagedSandbox ? null : !confirming ? (
@@ -1228,7 +1303,7 @@ export function CloudWorkspaceSettings({
                           }}
                         >
                           <Pencil size={13} className="mr-1" aria-hidden="true" />
-                          重命名
+                          {t("settings.cloud.agents.rename")}
                         </Button>
                       )}
                       <Button
@@ -1238,7 +1313,7 @@ export function CloudWorkspaceSettings({
                         onClick={() => setConfirmRemoveNodeId(node.id)}
                       >
                         <Trash2 size={14} className="mr-1" aria-hidden="true" />
-                        移除
+                        {t("settings.cloud.nodes.remove")}
                       </Button>
                     </div>
                   ) : (
@@ -1249,7 +1324,7 @@ export function CloudWorkspaceSettings({
                         disabled={removing}
                         onClick={() => setConfirmRemoveNodeId(null)}
                       >
-                        取消
+                        {t("settings.cloud.agents.cancel")}
                       </Button>
                       <Button
                         size="sm"
@@ -1257,7 +1332,9 @@ export function CloudWorkspaceSettings({
                         disabled={removing}
                         onClick={() => void removeCloudNode(node)}
                       >
-                        {removing ? "移除中…" : "确认移除"}
+                        {removing
+                          ? t("settings.cloud.nodes.removing")
+                          : t("settings.cloud.nodes.confirmRemove")}
                       </Button>
                     </div>
                   )}
@@ -1274,7 +1351,7 @@ export function CloudWorkspaceSettings({
               disabled={busy || nodesLoading || Boolean(removingNodeId)}
               onClick={() => void fetchCloudNodes(nextCursor)}
             >
-              加载更多节点
+              {t("settings.cloud.nodes.loadMore")}
             </Button>
           </div>
         )}
@@ -1285,12 +1362,14 @@ export function CloudWorkspaceSettings({
   if (!cloudBridge) {
     if (isWebCloudWorkspace) {
       return (
-        <section aria-label="执行节点设置面板">
+        <section aria-label={t("settings.cloud.nodes.panelAria")}>
           <header className="flex items-center justify-between gap-2">
-            <h2>执行节点</h2>
+            <h2>{t("settings.cloud.nodes.heading")}</h2>
             <Badge variant="accent">
               <Cloud size={12} className="mr-1" aria-hidden="true" />
-              {webAccount ? `@${webAccount.githubLogin}` : "云端"}
+              {webAccount
+                ? `@${webAccount.githubLogin}`
+                : t("settings.cloud.agents.badgeCloud")}
             </Badge>
           </header>
           {webAccount && (
@@ -1299,26 +1378,26 @@ export function CloudWorkspaceSettings({
                 <strong>@{webAccount.githubLogin}</strong>
                 {webAccount.workspaceAgentId && (
                   <small className="text-xs text-muted-foreground">
-                    工作空间 ID：{webAccount.workspaceAgentId}
+                    {t("settings.cloud.nodes.workspaceId", {
+                      id: webAccount.workspaceAgentId,
+                    })}
                   </small>
                 )}
               </div>
             </div>
           )}
-          <p className="settings-note">
-            查看和管理当前账号下的多个云端 Agent 与已接入执行设备。
-          </p>
+          <p className="settings-note">{t("settings.cloud.nodes.webDesc")}</p>
           {renderAgentsSection()}
           {renderCloudNodesSection()}
         </section>
       );
     }
     return (
-      <section aria-label="云端账号设置面板">
+      <section aria-label={t("settings.cloud.panelAria")}>
         <header>
-          <h2>云端账号</h2>
+          <h2>{t("settings.cloud.title")}</h2>
         </header>
-        <p className="settings-note">当前仅支持在桌面端应用中配置云端账号。</p>
+        <p className="settings-note">{t("settings.cloud.desktopOnly")}</p>
       </section>
     );
   }
@@ -1341,7 +1420,7 @@ export function CloudWorkspaceSettings({
       await copyText(url);
       setCopiedUrl(true);
     } catch {
-      setActionError("无法复制授权链接，请手动点击「重新打开浏览器」。");
+      setActionError(t("settings.cloud.error.copyAuthorizeUrl"));
     }
   }
 
@@ -1351,7 +1430,7 @@ export function CloudWorkspaceSettings({
       const next = await cloudBridge.listEdgeLocalLeases();
       setLeases(next);
       setLeasesLoaded(true);
-    }, "未能读取本机临时能力授权列表。");
+    }, t("settings.cloud.error.readLeases"));
   }
 
   async function switchToCloudAccount(accountId: string) {
@@ -1364,7 +1443,7 @@ export function CloudWorkspaceSettings({
       } else {
         await cloudBridge.switchMode("cloud", accountId);
       }
-    }, "切换云端账号失败。");
+    }, t("settings.cloud.error.switchAccount"));
   }
 
   async function switchToLocalMode() {
@@ -1373,7 +1452,7 @@ export function CloudWorkspaceSettings({
       clearStartupScopeHint();
       writeDesktopCloudModeHint("local");
       await cloudBridge.switchMode("local");
-    }, "切换到本地模式失败。");
+    }, t("settings.cloud.error.switchLocal"));
   }
 
   const displayError = actionError || state?.error || "";
@@ -1389,29 +1468,29 @@ export function CloudWorkspaceSettings({
       : selectedEntry?.edge ?? null;
 
   return (
-    <section aria-label="云端账号设置面板">
+    <section aria-label={t("settings.cloud.panelAria")}>
       <header className="flex items-center justify-between gap-2">
-        <h2>云端账号</h2>
+        <h2>{t("settings.cloud.title")}</h2>
         {state && (
           <Badge variant={isCloudMode ? "accent" : "outline"}>
             {isCloudMode ? (
               <>
                 <Cloud size={12} className="mr-1" aria-hidden="true" />
-                {state.account ? `@${state.account.githubLogin}` : "云端"}
+                {state.account
+                  ? `@${state.account.githubLogin}`
+                  : t("settings.cloud.agents.badgeCloud")}
               </>
             ) : (
               <>
                 <Laptop size={12} className="mr-1" aria-hidden="true" />
-                本地
+                {t("settings.cloud.badgeLocal")}
               </>
             )}
           </Badge>
         )}
       </header>
 
-      <p className="settings-note">
-        桌面端保留截屏、语音、内置浏览器和打开本机文件等能力。支持登录多个云端账号并按账号分别配置本机执行节点。
-      </p>
+      <p className="settings-note">{t("settings.cloud.desc")}</p>
 
       {displayError && (
         <FieldError className="mt-2">{displayError}</FieldError>
@@ -1420,7 +1499,9 @@ export function CloudWorkspaceSettings({
       <Separator className="my-3" />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="settings-subheading m-0">已登录账号</h3>
+        <h3 className="settings-subheading m-0">
+          {t("settings.cloud.accountsHeading")}
+        </h3>
         {accounts.length > 0 && !state?.loginFlow && (
           <Button
             size="sm"
@@ -1429,12 +1510,12 @@ export function CloudWorkspaceSettings({
             onClick={() =>
               void runAction(
                 () => cloudBridge.startLogin({ prompt: "select_account" }),
-                "未能发起云端登录。",
+                t("settings.cloud.error.startLogin"),
               )
             }
           >
             <Plus size={14} className="mr-1" aria-hidden="true" />
-            添加账号
+            {t("settings.cloud.addAccount")}
           </Button>
         )}
       </div>
@@ -1443,12 +1524,12 @@ export function CloudWorkspaceSettings({
         <div className="mt-2 rounded-lg border border-border bg-muted/40 p-3 text-xs space-y-2">
           <div className="font-medium text-foreground">
             {accounts.length > 0
-              ? "正在添加新的云端账号，请在浏览器中选择或登录要添加的 GitHub 账号"
-              : "请在浏览器中完成 GitHub 授权登录"}
+              ? t("settings.cloud.loginFlowAdding")
+              : t("settings.cloud.loginFlowInitial")}
           </div>
           {state.loginFlow.userCode && (
             <div className="text-muted-foreground">
-              授权确认码：
+              {t("settings.cloud.userCodeLabel")}
               <code className="ml-1 rounded bg-background px-1.5 py-0.5 font-mono text-foreground">
                 {state.loginFlow.userCode}
               </code>
@@ -1462,12 +1543,12 @@ export function CloudWorkspaceSettings({
               onClick={() =>
                 void runAction(
                   () => window.morphzDesktop!.openExternal!(state.loginFlow!.authorizeUrl),
-                  "无法打开授权链接。",
+                  t("settings.cloud.error.openAuthorizeUrl"),
                 )
               }
             >
               <ExternalLink size={14} className="mr-1.5" aria-hidden="true" />
-              重新打开浏览器
+              {t("settings.cloud.reopenBrowser")}
             </Button>
             <Button
               size="sm"
@@ -1480,7 +1561,9 @@ export function CloudWorkspaceSettings({
               ) : (
                 <Copy size={14} className="mr-1" aria-hidden="true" />
               )}
-              {copiedUrl ? "已复制链接" : "复制链接"}
+              {copiedUrl
+                ? t("settings.cloud.copiedLink")
+                : t("settings.cloud.copyLink")}
             </Button>
             <Button
               size="sm"
@@ -1489,11 +1572,11 @@ export function CloudWorkspaceSettings({
               onClick={() =>
                 void runAction(
                   () => cloudBridge.cancelLogin(),
-                  "取消登录失败。",
+                  t("settings.cloud.error.cancelLogin"),
                 )
               }
             >
-              取消登录
+              {t("settings.cloud.cancelLogin")}
             </Button>
           </div>
         </div>
@@ -1503,8 +1586,8 @@ export function CloudWorkspaceSettings({
         !state?.loginFlow && (
           <div className="mt-2 settings-row">
             <span>
-              个人云端账号
-              <small>登录后可随时在「本地」与「云端」之间切换。</small>
+              {t("settings.cloud.personalAccount")}
+              <small>{t("settings.cloud.personalAccountDesc")}</small>
             </span>
             <Button
               variant="default"
@@ -1513,17 +1596,20 @@ export function CloudWorkspaceSettings({
               onClick={() =>
                 void runAction(
                   () => cloudBridge.startLogin(),
-                  "未能发起云端登录。",
+                  t("settings.cloud.error.startLogin"),
                 )
               }
             >
               <Cloud size={14} className="mr-1.5" aria-hidden="true" />
-              使用 GitHub 登录云端
+              {t("settings.cloud.signInGithub")}
             </Button>
           </div>
         )
       ) : (
-        <ul className="cloud-account-list" aria-label="已登录云端账号">
+        <ul
+          className="cloud-account-list"
+          aria-label={t("settings.cloud.accountsListAria")}
+        >
           {accounts.map((item) => {
             const isViewing = item.id === effectiveSelectedId;
             const isActive = item.id === activeAccountId;
@@ -1551,11 +1637,21 @@ export function CloudWorkspaceSettings({
                     <strong>@{item.account.githubLogin}</strong>
                     <small>{item.account.workspaceAgentId}</small>
                   </span>
-                  {isActiveCloudItem && <Badge variant="accent">当前使用</Badge>}
-                  {!isActiveCloudItem && isActive && !isCloudMode && (
-                    <Badge variant="outline">已备选</Badge>
+                  {isActiveCloudItem && (
+                    <Badge variant="accent">
+                      {t("settings.cloud.agents.badgeCurrent")}
+                    </Badge>
                   )}
-                  {needsInvite && <Badge variant="outline">待激活</Badge>}
+                  {!isActiveCloudItem && isActive && !isCloudMode && (
+                    <Badge variant="outline">
+                      {t("settings.cloud.badgePrepared")}
+                    </Badge>
+                  )}
+                  {needsInvite && (
+                    <Badge variant="outline">
+                      {t("settings.cloud.badgePendingInvite")}
+                    </Badge>
+                  )}
                 </Button>
                 <div className="cloud-account-actions">
                   {isActiveCloudItem ? (
@@ -1565,7 +1661,7 @@ export function CloudWorkspaceSettings({
                       disabled={busy || state?.lockedToArgs}
                       onClick={() => void switchToLocalMode()}
                     >
-                      切回本地
+                      {t("settings.cloud.switchToLocal")}
                     </Button>
                   ) : (
                     !needsInvite && (
@@ -1575,24 +1671,26 @@ export function CloudWorkspaceSettings({
                         disabled={busy || state?.lockedToArgs}
                         onClick={() => void switchToCloudAccount(item.id)}
                       >
-                        使用此账号
+                        {t("settings.cloud.useAccount")}
                       </Button>
                     )
                   )}
                   <Button
                     size="sm"
                     variant="ghost"
-                    aria-label={`退出 @${item.account.githubLogin}`}
+                    aria-label={t("settings.cloud.logoutAria", {
+                      login: item.account.githubLogin,
+                    })}
                     disabled={busy}
                     onClick={() =>
                       void runAction(
                         () => cloudBridge.logout(item.id),
-                        "退出云端账号失败。",
+                        t("settings.cloud.error.logout"),
                       )
                     }
                   >
                     <LogOut size={14} className="mr-1" aria-hidden="true" />
-                    退出
+                    {t("settings.cloud.logout")}
                   </Button>
                 </div>
               </li>
@@ -1604,13 +1702,11 @@ export function CloudWorkspaceSettings({
       {!state?.lockedToArgs && (
         <div className="settings-row mt-2">
           <span>
-            在侧边栏顶部显示云端入口
-            <small>
-              关闭后隐藏左上角的云端登录与切换按钮，随时可在此重新开启。
-            </small>
+            {t("settings.cloud.showSidebarEntry")}
+            <small>{t("settings.cloud.showSidebarEntryDesc")}</small>
           </span>
           <Switch
-            aria-label="在侧边栏顶部显示云端入口"
+            aria-label={t("settings.cloud.showSidebarEntry")}
             checked={showSidebarCloudEntry}
             onChange={(event) =>
               setShowSidebarCloudEntry(event.target.checked)
@@ -1624,7 +1720,9 @@ export function CloudWorkspaceSettings({
           <Separator className="my-3" />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="settings-subheading m-0">
-              账号配置 · @{selectedAccount.githubLogin}
+              {t("settings.cloud.accountConfigHeading", {
+                login: selectedAccount.githubLogin,
+              })}
             </h3>
             <Button
               size="sm"
@@ -1633,20 +1731,23 @@ export function CloudWorkspaceSettings({
               onClick={() =>
                 void runAction(
                   () => cloudBridge.refreshState(selectedEntry.id),
-                  "刷新云端状态失败。",
+                  t("settings.cloud.error.refreshState"),
                 )
               }
             >
               <RefreshCw size={14} className="mr-1" aria-hidden="true" />
-              刷新
+              {t("settings.cloud.agents.refresh")}
             </Button>
           </div>
 
           {selectedAccount.inviteRequired ? (
             <div className="mt-2 space-y-3 rounded-lg border border-border bg-muted/30 p-3">
               <div className="text-xs text-muted-foreground">
-                账号 <strong className="text-foreground">@{selectedAccount.githubLogin}</strong>
-                输入邀请码即可启用云端。
+                {t("settings.cloud.invitePrefix")}
+                <strong className="text-foreground">
+                  @{selectedAccount.githubLogin}
+                </strong>
+                {t("settings.cloud.inviteSuffix")}
               </div>
               <form
                 className="flex flex-wrap items-center gap-2"
@@ -1655,11 +1756,11 @@ export function CloudWorkspaceSettings({
                   void runAction(async () => {
                     await cloudBridge.redeemInvite(inviteCode, selectedEntry.id);
                     setInviteCode("");
-                  }, "邀请码激活失败，请检查后重试。");
+                  }, t("settings.cloud.error.redeemInvite"));
                 }}
               >
                 <Input
-                  aria-label="内测邀请码"
+                  aria-label={t("settings.cloud.inviteCodeAria")}
                   value={inviteCode}
                   onChange={(event) => setInviteCode(event.target.value)}
                   placeholder="AI-XXXX-XXXX"
@@ -1672,26 +1773,35 @@ export function CloudWorkspaceSettings({
                   size="sm"
                   disabled={busy || !inviteCode.trim()}
                 >
-                  启用云端
+                  {t("settings.cloud.enableCloud")}
                 </Button>
               </form>
             </div>
           ) : (
             selectedEdgeConfig && (
               <>
-                <h4 className="settings-subheading mt-3">当前电脑节点</h4>
+                <h4 className="settings-subheading mt-3">
+                  {t("settings.cloud.currentComputerNode")}
+                </h4>
 
                 <div className="settings-row">
                   <span>
-                    自动连接当前电脑
+                    {t("settings.cloud.autoConnectTitle")}
                     <small>
                       {isSelectedActiveCloud && edge
-                        ? `状态：${edgeStatusLabel[edge.state]}${edge.nodeId ? ` · 节点 ${edge.nodeId}` : ""}`
-                        : "切换至此账号并开启云端模式后生效"}
+                        ? t("settings.cloud.autoConnectStatus", {
+                            status: getEdgeStatusLabel(edge.state),
+                            nodeSuffix: edge.nodeId
+                              ? t("settings.cloud.autoConnectNodeSuffix", {
+                                  nodeId: edge.nodeId,
+                                })
+                              : "",
+                          })
+                        : t("settings.cloud.autoConnectInactive")}
                     </small>
                   </span>
                   <Switch
-                    aria-label="自动连接当前电脑"
+                    aria-label={t("settings.cloud.autoConnectTitle")}
                     checked={selectedEdgeConfig.enabled}
                     disabled={busy}
                     onChange={(event) =>
@@ -1701,7 +1811,7 @@ export function CloudWorkspaceSettings({
                             event.target.checked,
                             selectedEntry.id,
                           ),
-                        "更新本机执行节点开关失败。",
+                        t("settings.cloud.error.setEdgeEnabled"),
                       )
                     }
                   />
@@ -1710,13 +1820,19 @@ export function CloudWorkspaceSettings({
                 {isSelectedActiveCloud && edge?.state === "attached_external" && (
                   <div className="mt-2 rounded-lg border border-border bg-muted/40 p-3 text-xs space-y-2">
                     <div className="text-foreground">
-                      当前电脑已有后台服务在运行
-                      {edge.holderPid ? `（PID ${edge.holderPid}）` : ""}
-                      ，桌面端已直接复用该连接。
+                      {t("settings.cloud.externalPrefix")}
+                      {edge.holderPid
+                        ? t("settings.cloud.externalPid", {
+                            pid: edge.holderPid,
+                          })
+                        : ""}
+                      {t("settings.cloud.externalSuffix")}
                     </div>
                     {edge.holderWorkspace && (
                       <div className="text-muted-foreground break-all">
-                        后台服务工作目录：{edge.holderWorkspace}
+                        {t("settings.cloud.externalWorkspace", {
+                          dir: edge.holderWorkspace,
+                        })}
                       </div>
                     )}
                     <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1727,14 +1843,14 @@ export function CloudWorkspaceSettings({
                         onClick={() =>
                           void runAction(
                             () => cloudBridge.takeOverEdge(),
-                            "接管本机执行节点失败。",
+                            t("settings.cloud.error.takeOverEdge"),
                           )
                         }
                       >
-                        改由桌面端接管
+                        {t("settings.cloud.takeOver")}
                       </Button>
                       <span className="text-muted-foreground">
-                        停止当前后台服务，改由桌面端直接管理连接。
+                        {t("settings.cloud.takeOverDesc")}
                       </span>
                     </div>
                   </div>
@@ -1746,7 +1862,7 @@ export function CloudWorkspaceSettings({
 
                 <div className="settings-row">
                   <span>
-                    默认工作目录
+                    {t("settings.cloud.defaultWorkspaceDir")}
                     <small className="break-all">
                       {selectedEdgeConfig.workspaceDir}
                     </small>
@@ -1758,24 +1874,22 @@ export function CloudWorkspaceSettings({
                     onClick={() =>
                       void runAction(
                         () => cloudBridge.chooseEdgeWorkspace(selectedEntry.id),
-                        "更改本机工作目录失败。",
+                        t("settings.cloud.error.chooseEdgeWorkspace"),
                       )
                     }
                   >
                     <FolderOpen size={14} className="mr-1.5" aria-hidden="true" />
-                    更改目录
+                    {t("settings.cloud.changeDir")}
                   </Button>
                 </div>
 
                 <div className="settings-row">
                   <span>
-                    限制在工作目录内
-                    <small>
-                      开启后，任务只能读写指定工作目录内的文件，无法访问目录外的内容。
-                    </small>
+                    {t("settings.cloud.lockWorkspace")}
+                    <small>{t("settings.cloud.lockWorkspaceDesc")}</small>
                   </span>
                   <Switch
-                    aria-label="限制在工作目录内"
+                    aria-label={t("settings.cloud.lockWorkspace")}
                     checked={selectedEdgeConfig.lockWorkspace}
                     disabled={busy}
                     onChange={(event) =>
@@ -1785,7 +1899,7 @@ export function CloudWorkspaceSettings({
                             event.target.checked,
                             selectedEntry.id,
                           ),
-                        "更新工作目录锁定设置失败。",
+                        t("settings.cloud.error.setEdgeLockWorkspace"),
                       )
                     }
                   />
@@ -1794,9 +1908,9 @@ export function CloudWorkspaceSettings({
                 {isSelectedActiveCloud && edge?.nodeId && (
                   <div className="settings-row">
                     <span>
-                      移除当前电脑
+                      {t("settings.cloud.removeCurrentComputer")}
                       <small>
-                        移除后将断开当前电脑的连接，后续可随时再次开启。
+                        {t("settings.cloud.removeCurrentComputerDesc")}
                       </small>
                     </span>
                     {!confirmRevoke ? (
@@ -1807,7 +1921,7 @@ export function CloudWorkspaceSettings({
                         onClick={() => setConfirmRevoke(true)}
                       >
                         <Trash2 size={14} className="mr-1" aria-hidden="true" />
-                        移除此设备
+                        {t("settings.cloud.removeThisDevice")}
                       </Button>
                     ) : (
                       <div className="flex items-center gap-2">
@@ -1817,7 +1931,7 @@ export function CloudWorkspaceSettings({
                           disabled={busy}
                           onClick={() => setConfirmRevoke(false)}
                         >
-                          取消
+                          {t("settings.cloud.agents.cancel")}
                         </Button>
                         <Button
                           size="sm"
@@ -1845,10 +1959,10 @@ export function CloudWorkspaceSettings({
                                 );
                               }
                               invalidateExecutionTargetsCache();
-                            }, "移除当前设备失败。")
+                            }, t("settings.cloud.error.revokeCurrentDevice"))
                           }
                         >
-                          确认移除
+                          {t("settings.cloud.nodes.confirmRemove")}
                         </Button>
                       </div>
                     )}
@@ -1859,7 +1973,9 @@ export function CloudWorkspaceSettings({
                   <>
                     <Separator className="my-3" />
                     <div className="flex items-center justify-between gap-2">
-                      <h3 className="settings-subheading m-0">本机临时授权</h3>
+                      <h3 className="settings-subheading m-0">
+                        {t("settings.cloud.leasesHeading")}
+                      </h3>
                       <Button
                         size="sm"
                         variant="ghost"
@@ -1867,15 +1983,19 @@ export function CloudWorkspaceSettings({
                         onClick={() => void loadLeases()}
                       >
                         <ShieldCheck size={14} className="mr-1" aria-hidden="true" />
-                        {leasesLoaded ? "刷新" : "查看授权记录"}
+                        {leasesLoaded
+                          ? t("settings.cloud.agents.refresh")
+                          : t("settings.cloud.viewLeases")}
                       </Button>
                     </div>
                     {!leasesLoaded ? (
                       <p className="settings-note">
-                        查看和管理已授予当前电脑的临时目录及操作权限。
+                        {t("settings.cloud.leasesDesc")}
                       </p>
                     ) : !leases?.length ? (
-                      <p className="settings-note">暂无本机临时授权。</p>
+                      <p className="settings-note">
+                        {t("settings.cloud.leasesEmpty")}
+                      </p>
                     ) : (
                       <ul className="mt-2 space-y-2">
                         {leases.map((lease) => (
@@ -1889,8 +2009,14 @@ export function CloudWorkspaceSettings({
                                 {lease.scope_id}
                               </div>
                               <div className="text-muted-foreground">
-                                到期：{new Date(lease.expires_at).toLocaleString()}
-                                {lease.revoked_at ? "（已撤销）" : ""}
+                                {t("settings.cloud.leaseExpires", {
+                                  time: new Date(
+                                    lease.expires_at,
+                                  ).toLocaleString(intlLocale()),
+                                })}
+                                {lease.revoked_at
+                                  ? t("settings.cloud.leaseRevoked")
+                                  : ""}
                               </div>
                             </div>
                             {!lease.revoked_at && (
@@ -1905,10 +2031,10 @@ export function CloudWorkspaceSettings({
                                         lease.id,
                                       );
                                     setLeases(updated);
-                                  }, "撤销本机临时授权失败。")
+                                  }, t("settings.cloud.error.revokeLease"))
                                 }
                               >
-                                撤销
+                                {t("settings.cloud.revoke")}
                               </Button>
                             )}
                           </li>

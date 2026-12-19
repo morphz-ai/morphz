@@ -35,6 +35,7 @@ import { scopedStorage } from "../../local-preferences.js";
 import { scriptFocusReturn } from "../../script-studio-focus.js";
 import { useScriptEditorRead } from "../../useScriptEditorRead.js";
 import { createScriptLocationWriter } from "./script-location-writer.js";
+import { t } from "../../i18n/index.js";
 
 type ScriptStudioClient = Pick<
   WorkspaceClient,
@@ -149,7 +150,7 @@ export function useScriptStudioWorkspace({
         view: nextView,
       });
     } catch {
-      onNotice("定位暂时无法保存；文稿未受影响。");
+      onNotice(t("script.workspace.locationSaveError"));
     }
   }, [externalKey, externalProductionReady]);
   const [query, setQuery] = useState("");
@@ -215,7 +216,7 @@ export function useScriptStudioWorkspace({
       try {
         storage.writeLocal(directoryPreference, false);
       } catch {
-        onNotice("目录显示状态暂时无法保存；文稿未受影响。");
+        onNotice(t("script.workspace.directoryVisibilitySaveError"));
       }
     }
     if (restoreFocus) directoryTrigger.current?.focus({ preventScroll: true });
@@ -425,7 +426,7 @@ export function useScriptStudioWorkspace({
         view: nextView,
       });
     } catch {
-      onNotice("定位暂时无法保存；文稿未受影响。");
+      onNotice(t("script.workspace.locationSaveError"));
     }
     // Only view location enters application state, never text or a generation request.
     void locationWriter.current!({
@@ -433,7 +434,11 @@ export function useScriptStudioWorkspace({
         itemId: nextItem,
         view: nextView,
       })
-      .catch((e) => onNotice(`定位同步失败：${e.message}；本机定位已保留。`));
+      .catch((e) =>
+        onNotice(
+          t("script.workspace.locationSyncError", { message: e.message }),
+        ),
+      );
   };
   const showLibrary = () => {
     if (globalLibrary && spaceKind(space) === "project") {
@@ -449,7 +454,9 @@ export function useScriptStudioWorkspace({
     ).find((element) => element.dataset.productionId === production?.id);
     (
       card ??
-      studio.current?.querySelector<HTMLElement>('[aria-label="查找剧本"]')
+      studio.current?.querySelector<HTMLElement>(
+        `[aria-label="${t("script.library.searchLabel")}"]`,
+      )
     )?.focus({ preventScroll: true });
     if (!card && production)
       libraryFocus.current = {
@@ -459,7 +466,7 @@ export function useScriptStudioWorkspace({
   };
   const run: ScriptRun = async (command, options) => {
     if (!activeView || !client.online || working.current)
-      throw new Error("请在已连接的剧本工作区操作。");
+      throw new Error(t("script.workspace.notConnected"));
     working.current = true;
     // A rejected modal command stays open. Its temporarily disabled submit
     // button needs its own return path; the workspace path must not escape it.
@@ -506,7 +513,7 @@ export function useScriptStudioWorkspace({
       return null;
     return (
       studio.current?.querySelector<HTMLElement>(
-        '.script-editor [aria-label="文稿标题"]',
+        `.script-editor [aria-label="${t("script.editor.itemTitleAria")}"]`,
       ) ??
       studio.current?.querySelector<HTMLElement>("[data-script-focus-anchor]")
     );
@@ -537,7 +544,8 @@ export function useScriptStudioWorkspace({
     try {
       let exportId = existingExportId;
       if (!exportId) {
-        if (!selection?.length) throw new Error("请选择需要导出的分集或分场。");
+        if (!selection?.length)
+          throw new Error(t("script.workspace.exportNoSelection"));
         const receipt = await run({
           action: "record-export",
           productionId: p.id,
@@ -552,15 +560,16 @@ export function useScriptStudioWorkspace({
           snapshot.centerId !== identity.centerId ||
           snapshot.principalId !== identity.principalId
         )
-          throw new Error("身份已变化，未保存文件。");
+          throw new Error(t("script.workspace.identityChanged"));
         exportId = receipt.entityId;
       }
       if (!sameView())
-        throw new Error("工作现场已变化，请从原剧本导出历史重试。");
+        throw new Error(t("script.workspace.contextChanged"));
       if (window.morphzDesktop?.application) {
         if (!window.morphzDesktop.scriptExports)
-          throw new Error("当前桌面尚未提供剧本保存接口；请更新桌面后重试。");
-        if (!p.contentId) throw new Error("剧本目录尚未就绪，请刷新后重试。");
+          throw new Error(t("script.workspace.noDesktopExportApi"));
+        if (!p.contentId)
+          throw new Error(t("script.workspace.directoryNotReady"));
         nativeDialog = true;
         // Suspend composer auto-collapse before the native dialog can blur the app.
         flushSync(() => onNativeDialog?.(true));
@@ -571,18 +580,21 @@ export function useScriptStudioWorkspace({
           exportId,
         });
         if (receipt.exportId !== exportId)
-          throw new Error("保存回执与导出记录不一致。");
+          throw new Error(t("script.workspace.exportReceiptMismatch"));
         if (sameView())
           setExportStatus({
             productionId: p.id,
             message:
               receipt.status === "saved"
-                ? `Word 已保存：${receipt.filename}（${receipt.bytes} 字节）${
-                    receipt.warning === "temporary-file-cleanup-failed"
-                      ? "；临时文件清理失败，请检查保存目录中的 .morphz-script-*.tmp，无需重复导出。"
-                      : ""
-                  }`
-                : "已取消保存；可到概览的导出历史重新下载。",
+                ? t("script.workspace.exportSaved", {
+                    filename: receipt.filename ?? "",
+                    bytes: receipt.bytes ?? 0,
+                    warning:
+                      receipt.warning === "temporary-file-cleanup-failed"
+                        ? t("script.workspace.exportCleanupWarning")
+                        : "",
+                  })
+                : t("script.workspace.exportCancelled"),
           });
         return;
       }
@@ -604,12 +616,14 @@ export function useScriptStudioWorkspace({
       if (sameView())
         setExportStatus({
           productionId: p.id,
-          message: "Word 文件已生成并发起下载；保存位置以浏览器下载结果为准。",
+          message: t("script.workspace.exportDownloaded"),
         });
     } catch (e) {
       if (sameView())
         setError(
-          `文件生成或保存失败：${(e as Error).message}。导出版本记录保留，可重试。`,
+          t("script.workspace.exportFailed", {
+            message: (e as Error).message,
+          }),
         );
     } finally {
       savingRef.current = false;
@@ -639,7 +653,7 @@ export function useScriptStudioWorkspace({
       try {
         storage.writeLocal(directoryPreference, true);
       } catch {
-        onNotice("目录显示状态暂时无法保存；文稿未受影响。");
+        onNotice(t("script.workspace.directoryVisibilitySaveError"));
       }
     }
   };

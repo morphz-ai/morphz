@@ -1,6 +1,7 @@
 import { useRef, type KeyboardEventHandler, type ReactNode, type RefObject } from "react";
 import { Search, X } from "lucide-react";
 import { Button, Input } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 /** Local to collection toolbars. Clearing keeps the user's current scope. */
 export function CollectionSearch({
@@ -9,7 +10,7 @@ export function CollectionSearch({
   onChange,
   inputRef,
   className = "",
-  clearLabel = "清除搜索",
+  clearLabel,
   type = "text",
   size = "default",
   placeholder = label,
@@ -36,6 +37,8 @@ export function CollectionSearch({
   onKeyDown?: KeyboardEventHandler<HTMLInputElement>;
   trailing?: ReactNode;
 }) {
+  useLocale();
+  const resolvedClearLabel = clearLabel ?? t("library.common.clearSearch");
   const local = useRef<HTMLInputElement>(null);
   const ref = inputRef ?? local;
   const clear = () => {
@@ -77,8 +80,8 @@ export function CollectionSearch({
       {value && !disabled && (
         <Button
           size="icon-xs"
-          aria-label={clearLabel}
-          title={clearLabel}
+          aria-label={resolvedClearLabel}
+          title={resolvedClearLabel}
           onClick={clear}
         >
           <X aria-hidden="true" />

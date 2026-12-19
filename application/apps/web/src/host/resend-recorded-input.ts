@@ -2,6 +2,7 @@ import type {
   Operation,
   RecordedInput,
 } from "../../../../packages/core/src/model.js";
+import { t } from "../i18n/index.js";
 
 /** An explicit new Human request, not a retry of transport or an old Thread.
  * Use only the recorded scope; the current reader/composer never replaces it.
@@ -10,7 +11,8 @@ import type {
 export function resendRecordedInput(
   input: RecordedInput,
 ): Extract<Operation, { type: "record-input" }> {
-  if (input.continuation) throw new Error("定向补充不能作为原请求重新发送。");
+  if (input.continuation)
+    throw new Error(t("conversation.resend.noContinuation"));
   return {
     type: "record-input",
     projectId: input.projectId,

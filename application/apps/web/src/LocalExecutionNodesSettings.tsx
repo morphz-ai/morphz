@@ -14,11 +14,13 @@ import {
   Separator,
   Switch,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { intlLocale } from "./i18n/format.js";
 
 function localEdgeErrorMessage(cause: unknown, fallback: string) {
   if (cause instanceof Error && cause.message) {
     if (cause.message.includes("No handler registered for 'local-edge:")) {
-      return "桌面端主进程尚未更新，请完全退出 Morphz（⌘Q）并重新打开后再试。";
+      return t("settings.localNodes.error.desktopOutdated");
     }
     return cause.message;
   }
@@ -29,7 +31,7 @@ function formatNodeTimestamp(value?: string | null): string {
   if (!value) return "";
   const time = Date.parse(value);
   if (!Number.isFinite(time)) return "";
-  return new Date(time).toLocaleString();
+  return new Date(time).toLocaleString(intlLocale());
 }
 
 export function LocalExecutionNodesSettings({
@@ -41,6 +43,7 @@ export function LocalExecutionNodesSettings({
   onBusy?: (busy: boolean) => void;
   onAddExecutionNode?: () => void;
 }) {
+  useLocale();
   const localEdge = window.morphzDesktop?.localEdge;
   const [relayState, setRelayState] = useState<DesktopLocalEdgeState | null>(
     null,
@@ -99,7 +102,7 @@ export function LocalExecutionNodesSettings({
       } catch (cause) {
         if (!mountedRef.current) return;
         setNodesError(
-          localEdgeErrorMessage(cause, "读取已接入执行节点失败，请稍后重试。"),
+          localEdgeErrorMessage(cause, t("settings.localNodes.error.listNodes")),
         );
       } finally {
         if (mountedRef.current) {
@@ -125,7 +128,7 @@ export function LocalExecutionNodesSettings({
       .catch((cause) => {
         if (!alive) return;
         setRelayError(
-          localEdgeErrorMessage(cause, "未能读取本机执行节点接入状态。"),
+          localEdgeErrorMessage(cause, t("settings.localNodes.error.readState")),
         );
       });
     const unsubscribe = localEdge.onState((next) => {
@@ -152,11 +155,11 @@ export function LocalExecutionNodesSettings({
 
   if (!localEdge) {
     return (
-      <section aria-label="执行节点设置面板">
+      <section aria-label={t("settings.localNodes.panelAria")}>
         <header>
-          <h2>执行节点</h2>
+          <h2>{t("settings.localNodes.title")}</h2>
         </header>
-        <p className="settings-note">当前环境不支持在本机管理远程执行节点。</p>
+        <p className="settings-note">{t("settings.localNodes.unsupported")}</p>
       </section>
     );
   }
@@ -173,7 +176,9 @@ export function LocalExecutionNodesSettings({
         setRelayError(
           localEdgeErrorMessage(
             cause,
-            enabled ? "开启本机接入服务失败。" : "关闭本机接入服务失败。",
+            enabled
+              ? t("settings.localNodes.error.enable")
+              : t("settings.localNodes.error.disable"),
           ),
         );
       }
@@ -187,7 +192,7 @@ export function LocalExecutionNodesSettings({
     const trimmed = value.trim();
     const port = relayState?.listeningPort ?? relayState?.port ?? 48220;
     if (trimmed && !buildLocalServerUrlPreview(trimmed, port)) {
-      setHostError("请输入有效的局域网 IP、域名或完整 http(s):// 地址");
+      setHostError(t("settings.localNodes.error.invalidHost"));
       return;
     }
     setHostError("");
@@ -202,7 +207,9 @@ export function LocalExecutionNodesSettings({
       }
     } catch (cause) {
       if (mountedRef.current) {
-        setRelayError(localEdgeErrorMessage(cause, "保存本机接入地址失败。"));
+        setRelayError(
+          localEdgeErrorMessage(cause, t("settings.localNodes.error.saveHost")),
+        );
       }
     } finally {
       if (mountedRef.current) setRelayBusy(false);
@@ -223,7 +230,12 @@ export function LocalExecutionNodesSettings({
       }
     } catch (cause) {
       if (mountedRef.current) {
-        setRelayError(localEdgeErrorMessage(cause, "刷新网卡地址失败。"));
+        setRelayError(
+          localEdgeErrorMessage(
+            cause,
+            t("settings.localNodes.error.refreshHosts"),
+          ),
+        );
       }
     } finally {
       if (mountedRef.current) setRelayBusy(false);
@@ -233,7 +245,7 @@ export function LocalExecutionNodesSettings({
   async function removeNode(node: LocalEdgeNodeSummary) {
     if (!localEdge) return;
     if (typeof node.revision !== "number") {
-      setNodesError("缺少节点版本信息，请刷新节点列表后重试。");
+      setNodesError(t("settings.localNodes.error.missingRevision"));
       return;
     }
     setRemovingId(node.id);
@@ -249,7 +261,7 @@ export function LocalExecutionNodesSettings({
     } catch (cause) {
       if (mountedRef.current) {
         setNodesError(
-          localEdgeErrorMessage(cause, "移除执行节点失败，请稍后重试。"),
+          localEdgeErrorMessage(cause, t("settings.localNodes.error.remove")),
         );
       }
     } finally {
@@ -259,26 +271,32 @@ export function LocalExecutionNodesSettings({
 
   const runningBadge = relayState?.running && relayState.listeningPort
     ? {
-        label: `已开启 · 端口 ${relayState.listeningPort}`,
+        label: t("settings.localNodes.badgeRunning", {
+          port: relayState.listeningPort,
+        }),
         variant: "accent" as const,
       }
     : relayState?.enabled
-      ? { label: "待机中", variant: "outline" as const }
-      : { label: "未开启", variant: "outline" as const };
+      ? {
+          label: t("settings.localNodes.badgeStandby"),
+          variant: "outline" as const,
+        }
+      : {
+          label: t("settings.localNodes.badgeOff"),
+          variant: "outline" as const,
+        };
 
   return (
-    <section aria-label="执行节点设置面板">
+    <section aria-label={t("settings.localNodes.panelAria")}>
       <header className="flex items-center justify-between gap-2">
-        <h2>执行节点</h2>
+        <h2>{t("settings.localNodes.title")}</h2>
         <Badge variant={runningBadge.variant}>
           <Laptop size={12} className="mr-1" aria-hidden="true" />
           {runningBadge.label}
         </Badge>
       </header>
 
-      <p className="settings-note">
-        即使未登录云端账号，也可以让局域网、Tailscale 或 VPN 中网络互通的其他电脑直接连接到当前电脑并作为执行节点。
-      </p>
+      <p className="settings-note">{t("settings.localNodes.desc")}</p>
 
       {relayError && <FieldError className="mt-2">{relayError}</FieldError>}
       {relayState?.error && !relayError && (
@@ -290,15 +308,13 @@ export function LocalExecutionNodesSettings({
       <div className="space-y-3">
         <div className="settings-row">
           <span>
-            允许远程节点连接本机
-            <small>
-              仅在本机监听执行节点接入协议，不会对外开放其他管理接口。
-            </small>
+            {t("settings.localNodes.allowRemote")}
+            <small>{t("settings.localNodes.allowRemoteDesc")}</small>
           </span>
           <Switch
             checked={Boolean(relayState?.enabled)}
             disabled={relayBusy || !relayState?.available}
-            aria-label="允许远程节点连接本机"
+            aria-label={t("settings.localNodes.allowRemote")}
             onChange={(e) => void toggleRelay(e.target.checked)}
           />
         </div>
@@ -306,7 +322,7 @@ export function LocalExecutionNodesSettings({
         <div className="space-y-2 rounded-md border border-border bg-muted/20 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-foreground">
-              本机可达地址
+              {t("settings.localNodes.reachableAddresses")}
             </span>
             <Button
               size="xs"
@@ -319,7 +335,7 @@ export function LocalExecutionNodesSettings({
                 className={relayBusy ? "animate-spin mr-1" : "mr-1"}
                 aria-hidden="true"
               />
-              刷新地址
+              {t("settings.localNodes.refreshAddresses")}
             </Button>
           </div>
 
@@ -349,12 +365,12 @@ export function LocalExecutionNodesSettings({
 
           <div className="flex flex-wrap items-center gap-2">
             <Input
-              aria-label="自定义本机接入地址"
+              aria-label={t("settings.localNodes.customHostAria")}
               className="flex-1 min-w-[200px]"
               value={hostInput}
               maxLength={256}
               disabled={relayBusy}
-              placeholder="输入局域网 IP、Tailscale IP 或完整 http(s):// 地址"
+              placeholder={t("settings.localNodes.customHostPlaceholder")}
               onChange={(e) => {
                 setHostInput(e.target.value);
                 setHostDirty(true);
@@ -374,14 +390,16 @@ export function LocalExecutionNodesSettings({
                 disabled={relayBusy}
                 onClick={() => void applyPreferredHost(hostInput)}
               >
-                应用地址
+                {t("settings.localNodes.applyAddress")}
               </Button>
             )}
           </div>
           {hostError && <FieldError>{hostError}</FieldError>}
           {relayState?.serverUrl && !hostError && (
             <div className="font-mono text-[11px] text-muted-foreground break-all">
-              当前配对目标：{relayState.serverUrl}
+              {t("settings.localNodes.pairingTarget", {
+                url: relayState.serverUrl,
+              })}
             </div>
           )}
         </div>
@@ -390,7 +408,9 @@ export function LocalExecutionNodesSettings({
       <Separator className="my-3" />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="settings-subheading m-0">已接入的执行节点</h3>
+        <h3 className="settings-subheading m-0">
+          {t("settings.localNodes.listHeading")}
+        </h3>
         <div className="flex flex-wrap items-center gap-1.5">
           {onAddExecutionNode && (
             <Button
@@ -400,7 +420,7 @@ export function LocalExecutionNodesSettings({
               onClick={onAddExecutionNode}
             >
               <Plus size={14} className="mr-1" aria-hidden="true" />
-              添加节点
+              {t("settings.localNodes.addNode")}
             </Button>
           )}
           <Button
@@ -414,20 +434,18 @@ export function LocalExecutionNodesSettings({
               className={`mr-1 ${nodesLoading ? "animate-spin" : ""}`}
               aria-hidden="true"
             />
-            刷新
+            {t("settings.localNodes.refresh")}
           </Button>
         </div>
       </div>
 
-      <p className="settings-note">
-        管理直接连接到本机的其他电脑，可查看在线状态或移除不再使用的节点。
-      </p>
+      <p className="settings-note">{t("settings.localNodes.listDesc")}</p>
 
       {nodesError && <FieldError className="mt-2">{nodesError}</FieldError>}
       {nodesLoading && !nodes ? (
-        <p className="settings-note">正在加载执行节点…</p>
+        <p className="settings-note">{t("settings.localNodes.loading")}</p>
       ) : !nodes?.length ? (
-        <p className="settings-note">暂无已接入的远程执行节点。</p>
+        <p className="settings-note">{t("settings.localNodes.empty")}</p>
       ) : (
         <ul className="mt-2 space-y-2">
           {nodes.map((node) => {
@@ -446,13 +464,17 @@ export function LocalExecutionNodesSettings({
                       {node.name || node.id}
                     </span>
                     <Badge variant={isOnline ? "accent" : "outline"}>
-                      {isOnline ? "在线" : "离线"}
+                      {isOnline
+                        ? t("settings.localNodes.online")
+                        : t("settings.localNodes.offline")}
                     </Badge>
                   </div>
                   <div className="font-mono text-[11px] text-muted-foreground break-all">
                     {node.id}
                     {node.platform ? ` · ${node.platform}` : ""}
-                    {lastSeen ? ` · 最后活跃：${lastSeen}` : ""}
+                    {lastSeen
+                      ? t("settings.localNodes.lastSeen", { time: lastSeen })
+                      : ""}
                   </div>
                 </div>
                 {!confirming ? (
@@ -463,7 +485,7 @@ export function LocalExecutionNodesSettings({
                     onClick={() => setConfirmRemoveId(node.id)}
                   >
                     <Trash2 size={14} className="mr-1" aria-hidden="true" />
-                    移除
+                    {t("settings.localNodes.remove")}
                   </Button>
                 ) : (
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -473,7 +495,7 @@ export function LocalExecutionNodesSettings({
                       disabled={removing}
                       onClick={() => setConfirmRemoveId(null)}
                     >
-                      取消
+                      {t("settings.localNodes.cancel")}
                     </Button>
                     <Button
                       size="sm"
@@ -481,7 +503,9 @@ export function LocalExecutionNodesSettings({
                       disabled={removing}
                       onClick={() => void removeNode(node)}
                     >
-                      {removing ? "移除中…" : "确认移除"}
+                      {removing
+                        ? t("settings.localNodes.removing")
+                        : t("settings.localNodes.confirmRemove")}
                     </Button>
                   </div>
                 )}
@@ -498,7 +522,7 @@ export function LocalExecutionNodesSettings({
             disabled={relayBusy || nodesLoading || Boolean(removingId)}
             onClick={() => void fetchNodes(nextCursor)}
           >
-            加载更多节点
+            {t("settings.localNodes.loadMore")}
           </Button>
         </div>
       )}

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { PlatformClient } from "../platform-client.js";
 import type { ContentReadProjection } from "./content-reads.js";
+import { t } from "../i18n/index.js";
 
 const versionMetadataSchema = z.object({
   revision: z.number().int().positive(),
@@ -35,25 +36,25 @@ export async function readArtifactVersionPage(
   const identity = ports.current.current?.csrfToken;
   const generation = ports.protectedReadGeneration.current;
   if (!source || !identity || source.boot.csrfToken !== identity)
-    throw new Error("身份已变化，版本目录未读取。");
+    throw new Error(t("library.data.versionIdentityChanged"));
   if (
     beforeRevision !== undefined &&
     (!Number.isSafeInteger(beforeRevision) || beforeRevision < 1)
   )
-    throw new Error("版本目录游标无效。");
+    throw new Error(t("library.data.versionCursorInvalid"));
   const checkRead = () => {
     if (
       signal?.aborted ||
       ports.current.current?.csrfToken !== identity ||
       ports.protectedReadGeneration.current !== generation
     )
-      throw new Error("身份或访问范围已变化，版本目录未读取。");
+      throw new Error(t("library.data.versionScopeChanged"));
   };
   try {
     const entry = await source.getContent(contentId, signal);
     checkRead();
     if (entry.appId !== "morphz.objects" || entry.availability !== "available")
-      throw new Error("内容原件当前不可用，版本目录未读取。");
+      throw new Error(t("library.data.versionOriginalUnavailable"));
     const page = versionPageSchema.parse(
       await source.objectVersions(
         contentId,
@@ -75,7 +76,7 @@ export async function readArtifactVersionPage(
       (page.nextCursor !== null &&
         page.nextCursor !== page.versions.at(-1)?.revision)
     )
-      throw new Error("版本目录已变化，请重新打开。");
+      throw new Error(t("library.data.versionDirectoryChanged"));
     return page;
   } catch (error) {
     checkRead();

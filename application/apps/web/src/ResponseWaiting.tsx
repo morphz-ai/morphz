@@ -4,6 +4,7 @@ import {
   ThinkingButterfly,
   prefersReducedMotionNow,
 } from "./ThinkingButterfly.js";
+import { t, useLocale } from "./i18n/index.js";
 
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -290,6 +291,7 @@ export function ResponseWaiting({
   animated?: boolean;
   showElapsed?: boolean;
 }) {
+  useLocale();
   const [now, setNow] = useState(Date.now);
   const waitingRef = useRef<HTMLSpanElement>(null);
   const prevLayoutLeftRef = useRef<number | null>(null);
@@ -426,7 +428,7 @@ export function ResponseWaiting({
         <span
           className="response-elapsed"
           aria-live="off"
-          title="自这条消息发送起的耗时"
+          title={t("common.responseWaiting.elapsedTitle")}
         >
           {elapsed}
         </span>

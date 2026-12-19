@@ -5,6 +5,7 @@ import {
   type CognitiveAppRequestMap,
   type CognitiveAppResponseMap,
 } from "../../../../packages/core/src/cognitive-app-api.js";
+import { t } from "../i18n/index.js";
 import type { PlatformClient } from "../platform-client.js";
 
 export type CognitiveAppManagementIdentity = {
@@ -60,14 +61,14 @@ const fingerprint = (value: CognitiveAppManagementIdentity) =>
 const cancelled = (commandId?: string) =>
   new ApplicationRequestError(
     408,
-    "请求已取消；已提交的操作不会回滚，请核对原操作。",
+    t("common_data.cognitiveApp.cancelled"),
     "cancelled",
     commandId,
   );
 const unavailable = (commandId?: string) =>
   new ApplicationRequestError(
     503,
-    "当前身份尚未就绪，请重新读取应用目录。",
+    t("common_data.cognitiveApp.identityNotReady"),
     "unavailable",
     commandId,
   );
@@ -184,7 +185,11 @@ export function createCognitiveAppManagement(
       if (method === "describe" && !("mode" in request))
         throw new Error("Not a registered-management preview.");
     } catch {
-      throw new ApplicationRequestError(400, "请求格式无效。", "invalid");
+      throw new ApplicationRequestError(
+        400,
+        t("common_data.cognitiveApp.invalidRequest"),
+        "invalid",
+      );
     }
     const commandId = "commandId" in request ? request.commandId : undefined;
     if (signal?.aborted || performance.now() >= deadline)
@@ -214,7 +219,7 @@ export function createCognitiveAppManagement(
     )
       throw new ApplicationRequestError(
         409,
-        "应用管理操作尚未完成，请先核对原操作。",
+        t("common_data.cognitiveApp.operationPending"),
         "conflict",
         commandId,
       );
@@ -245,7 +250,7 @@ export function createCognitiveAppManagement(
         if (!("mode" in value))
           throw new ApplicationRequestError(
             503,
-            "应用响应格式无效。",
+            t("common_data.cognitiveApp.invalidResponse"),
             "contract",
           );
         return value;
@@ -253,7 +258,7 @@ export function createCognitiveAppManagement(
       if ("definition" in value)
         throw new ApplicationRequestError(
           503,
-          "应用响应格式无效。",
+          t("common_data.cognitiveApp.invalidResponse"),
           "contract",
           commandId,
         );

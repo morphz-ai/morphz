@@ -9,6 +9,7 @@ import {
   type ReaderOcrStatus,
 } from "../../../packages/core/src/reader-ocr.js";
 import { Button, Select, Textarea } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function ReaderOcrControls({
   client,
@@ -27,6 +28,7 @@ export function ReaderOcrControls({
   onOpen: (id: string) => void;
   onFocusLine: (line: number) => void;
 }) {
+  useLocale();
   const binding = { artifactId, revision, page: readingPage(section.id) };
   const scope = JSON.stringify([
     client.boot?.centerId,
@@ -91,7 +93,9 @@ export function ReaderOcrControls({
       }
     },
     failed: (cause) =>
-      setError(cause instanceof Error ? cause.message : "无法读取识别状态。"),
+      setError(
+        cause instanceof Error ? cause.message : t("reader.ocr.statusReadFailed"),
+      ),
   });
   useEffect(() => {
     mounted.current = true;
@@ -176,32 +180,32 @@ export function ReaderOcrControls({
       <summary>
         <ScanText />
         {section.ocr
-          ? "OCR 识别文本 · 校对与版式"
+          ? t("reader.ocr.summaryDone")
           : !section.text.trim()
-            ? "扫描页没有文字层 · 可在本机识别"
-            : "扫描文字识别"}
+            ? t("reader.ocr.summaryScanNoText")
+            : t("reader.ocr.summaryDefault")}
       </summary>
       <div className="reader-ocr-actions">
         <label>
-          版式{" "}
+          {t("reader.ocr.layoutLabel")}{" "}
           <Select
-            aria-label="OCR 阅读顺序"
+            aria-label={t("reader.ocr.layoutAria")}
             className="w-auto"
             value={layout}
             disabled={running || busy}
             onChange={(e) => setLayout(e.target.value as OcrLayout)}
           >
-            <option value="horizontal">横排</option>
-            <option value="columns">左右双栏</option>
-            <option value="vertical">古籍竖排 · 右起</option>
+            <option value="horizontal">{t("reader.ocr.layoutHorizontal")}</option>
+            <option value="columns">{t("reader.ocr.layoutColumns")}</option>
+            <option value="vertical">{t("reader.ocr.layoutVertical")}</option>
           </Select>
         </label>
         {running ? (
           <>
             <span role="status">
               {status?.state === "loading"
-                ? "准备本地模型…"
-                : "正在识别这一页…"}
+                ? t("reader.ocr.preparingModel")
+                : t("reader.ocr.recognizingPage")}
             </span>
             <Button
               variant="secondary"
@@ -220,7 +224,7 @@ export function ReaderOcrControls({
               }}
             >
               <Square />
-              取消识别
+              {t("reader.ocr.cancel")}
             </Button>
           </>
         ) : (
@@ -232,9 +236,9 @@ export function ReaderOcrControls({
           >
             {status?.installed
               ? section.ocr
-                ? "重新识别这一页"
-                : "识别这一页"
-              : "下载模型并识别（31 MB）"}
+                ? t("reader.ocr.rerun")
+                : t("reader.ocr.run")
+              : t("reader.ocr.downloadAndRun")}
           </Button>
         )}
         {status?.sectionId && status.sectionId !== section.id && (
@@ -243,7 +247,7 @@ export function ReaderOcrControls({
             size="sm"
             onClick={() => onOpen(status.sectionId!)}
           >
-            查看已保存的识别文本
+            {t("reader.ocr.viewSaved")}
           </Button>
         )}
         {section.ocr && (
@@ -252,31 +256,26 @@ export function ReaderOcrControls({
             size="sm"
             onClick={() => onOpen(`page-${binding.page}`)}
           >
-            只看原页
+            {t("reader.ocr.viewOriginal")}
           </Button>
         )}
       </div>
-      <p>
-        本地处理，不上传书籍。模型由 PaddlePaddle
-        官方提供；复杂表格、竖排和模糊字可能出错。识别分数不是正确率，引用前请核对。
-      </p>
+      <p>{t("reader.ocr.disclaimer")}</p>
       {status?.state === "cancelled" && (
-        <p role="status">已取消识别，原页和已保存的识别结果未改变。</p>
+        <p role="status">{t("reader.ocr.cancelled")}</p>
       )}
       {error && <p role="alert">{error}</p>}
-      {status && !status.available && (
-        <p>当前连接没有本地 OCR 引擎，请使用本机 Desktop。</p>
-      )}
+      {status && !status.available && <p>{t("reader.ocr.unavailable")}</p>}
       {section.ocr && section.ocr.items.length > 0 && (
         <details className="reader-ocr-correction">
           <summary>
             <Pencil />
-            校对识别文字
+            {t("reader.ocr.proofreadSummary")}
           </summary>
           <label>
-            校对行{" "}
+            {t("reader.ocr.proofreadLineLabel")}{" "}
             <Select
-              aria-label="选择校对行"
+              aria-label={t("reader.ocr.proofreadLineAria")}
               value={line}
               onChange={(e) => {
                 setLine(Number(e.target.value));
@@ -286,13 +285,13 @@ export function ReaderOcrControls({
               {section.ocr.items.map((item, i) => (
                 <option key={i} value={i}>
                   {i + 1} · {(item.correction ?? item.text).slice(0, 38)}
-                  {item.score < 0.9 ? "（建议核对）" : ""}
+                  {item.score < 0.9 ? t("reader.ocr.reviewSuggested") : ""}
                 </option>
               ))}
             </Select>
           </label>
           <Textarea
-            aria-label="校对后的文字"
+            aria-label={t("reader.ocr.proofreadInputAria")}
             value={correction}
             rows={2}
             maxLength={4000}
@@ -304,9 +303,9 @@ export function ReaderOcrControls({
             disabled={busy}
             onClick={() => void saveCorrection()}
           >
-            保存校对版本
+            {t("reader.ocr.saveCorrection")}
           </Button>
-          <small>保留原识别结果；已有批注和聊天引用仍指向原版本。</small>
+          <small>{t("reader.ocr.correctionHint")}</small>
         </details>
       )}
     </details>

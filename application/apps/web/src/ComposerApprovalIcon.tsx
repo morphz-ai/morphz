@@ -1,5 +1,6 @@
 import { createLucideIcon, LockOpen, Shield } from "lucide-react";
 import type { SessionPermissionsSnapshot } from "../../../packages/core/src/session-permissions.js";
+import { t } from "./i18n/index.js";
 
 // A compact upright palm, reviewed at the composer's actual 16px size. Keep
 // the common Lucide grid and stroke, but do not reuse its wide splayed hand.
@@ -42,12 +43,19 @@ export function ComposerApprovalIcon({
   );
 }
 
-const labels: Record<string, string> = {
-  request_approval: "询问批准",
-  auto_review: "自动审批",
-  full_access: "完全访问",
-  custom: "自定义策略",
-};
 export const approvalLabel = (
   mode?: SessionPermissionsSnapshot["permissionMode"],
-) => labels[mode ?? ""] ?? "审批方式尚未读取";
+) => {
+  switch (mode) {
+    case "request_approval":
+      return t("conversation.approval.requestApproval");
+    case "auto_review":
+      return t("conversation.approval.autoReview");
+    case "full_access":
+      return t("conversation.approval.fullAccess");
+    case "custom":
+      return t("conversation.approval.custom");
+    default:
+      return t("conversation.approval.unread");
+  }
+};

@@ -9,6 +9,7 @@ import {
   type ProfileSubject,
   type ProfileUpdate,
 } from "../../../packages/core/src/profile.js";
+import { t } from "./i18n/index.js";
 
 type ProfileData = AgentProfileData | HumanProfileData;
 export type ProfileAutosaveState<T> = {
@@ -52,8 +53,8 @@ const message = (error: unknown) => {
     error instanceof TypeError &&
     /failed to fetch|fetch failed|networkerror|load failed/i.test(error.message)
   )
-    return "保存结果未确认，请重试。";
-  return error instanceof Error ? error.message : "设定暂时无法保存，请重试。";
+    return t("common_b.profileAutosave.unconfirmed");
+  return error instanceof Error ? error.message : t("common_b.profileAutosave.saveFailed");
 };
 const canonical = (subject: ProfileSubject, data: ProfileData): ProfileData =>
   subject === "human"
@@ -174,7 +175,7 @@ export class ProfileAutosave {
     this.assertActive();
     const queue = this.queues[subject];
     if (queue.pending || queue.saving)
-      throw new Error("上次保存尚未确认，请先重试；不能丢弃未确认的操作。");
+      throw new Error(t("common_b.profileAutosave.cannotDiscardPending"));
     this.clearTimer(subject);
     queue.intent = undefined;
     queue.error = "";
@@ -193,7 +194,7 @@ export class ProfileAutosave {
       this.assertActive();
       const actual = await this.ports.read();
       this.assertActive();
-      if (!actual) throw new Error("请先重新读取设定，再处理冲突。");
+      if (!actual) throw new Error(t("common_b.profileAutosave.reloadBeforeResolve"));
       this.acceptSnapshot(actual, subject);
       queue.pending = undefined;
       queue.conflict = false;
@@ -215,7 +216,7 @@ export class ProfileAutosave {
 
   private assertActive() {
     if (this.disposed)
-      throw new DOMException("身份已切换，旧设定操作已取消。", "AbortError");
+      throw new DOMException(t("common_b.profileAutosave.identityChanged"), "AbortError");
     this.ports.assertScope();
   }
 
@@ -302,7 +303,7 @@ export class ProfileAutosave {
       this.assertActive();
       if (queue.conflict)
         throw new ProfileAutosaveConflictError(
-          "设定已在别处更改，请重新读取或确认覆盖。",
+          t("common_b.profileAutosave.conflict"),
         );
       if (queue.pending && queue.error && !retryPending)
         throw new Error(queue.error);
@@ -318,8 +319,8 @@ export class ProfileAutosave {
         if (!queue.pending) {
           const baseline = this.snapshot?.[subject];
           if (!baseline?.available)
-            throw new Error("设定尚未读取，请重新连接后重试。");
-          if (!baseline.editable) throw new Error("当前身份不能修改这份设定。");
+            throw new Error(t("common_b.profileAutosave.notLoaded"));
+          if (!baseline.editable) throw new Error(t("common_b.profileAutosave.readOnly"));
           const target = this.target(subject)!;
           const command = profileUpdateSchema.parse({
             subject,

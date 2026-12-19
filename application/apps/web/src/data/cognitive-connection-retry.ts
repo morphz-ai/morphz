@@ -4,6 +4,7 @@ import {
 } from "../../../../packages/core/src/cognitive-app-api.js";
 import { canonicalJsonBytes } from "../../../../packages/cognitive-app-sdk/src/domain-wire.js";
 import { parseWireJson } from "../../../../packages/cognitive-app-sdk/src/protocol.js";
+import { t } from "../i18n/index.js";
 import {
   draftKey,
   requirePersistentDraftOwner,
@@ -45,10 +46,10 @@ function pendingConnection(
     typeof detached.requestSha !== "string" ||
     !/^[a-f0-9]{64}$/.test(detached.requestSha)
   )
-    throw new Error("连接重试记录已损坏，未准备连接请求。");
+    throw new Error(t("common_data.cognitiveConnection.retryCorrupted"));
   const request = parseCognitiveAppRequest("connect", detached.request);
   if (intent(request) !== expectedIntent)
-    throw new Error("连接重试记录与原目标不一致，未准备连接请求。");
+    throw new Error(t("common_data.cognitiveConnection.retryTargetMismatch"));
   return { requestSha: detached.requestSha, request };
 }
 
@@ -77,12 +78,14 @@ async function connectionRetry(
   signal.throwIfAborted();
   const owner = requirePersistentDraftOwner();
   if (typeof scope !== "string" || !scope)
-    throw new Error("连接身份尚未就绪，未准备连接请求。");
+    throw new Error(t("common_data.cognitiveConnection.identityNotReady"));
   const storage = scopedStorage(scope);
   const check = () => {
     signal.throwIfAborted();
     if (requirePersistentDraftOwner() !== owner)
-      throw new Error("连接窗口身份已变化，未准备连接请求。");
+      throw new Error(
+        t("common_data.cognitiveConnection.windowIdentityChanged"),
+      );
   };
   const intentSha = await sha(JSON.parse(expectedIntent));
   check();
@@ -92,7 +95,7 @@ async function connectionRetry(
     const digest = await sha(pending.request);
     check();
     if (digest !== pending.requestSha)
-      throw new Error("连接重试记录的完整摘要不一致，未准备连接请求。");
+      throw new Error(t("common_data.cognitiveConnection.retryDigestMismatch"));
     return pending;
   };
   let prior = storage.readLocalStrict(key);
@@ -124,14 +127,17 @@ async function connectionRetry(
   const originalRequest = canonical(pending.request);
   const saved = storage.readLocalStrict(key);
   check();
-  if (!saved.found) throw new Error("无法保存连接重试标识，未准备连接请求。");
+  if (!saved.found)
+    throw new Error(t("common_data.cognitiveConnection.retrySaveFailed"));
   const confirmed = await verify(saved.value);
   if (
     confirmed.requestSha !== originalSha ||
     confirmed.request.connectionId !== originalId ||
     canonical(confirmed.request) !== originalRequest
   )
-    throw new Error("连接重试记录在准备期间变化，未准备连接请求。");
+    throw new Error(
+      t("common_data.cognitiveConnection.retryChangedDuringPrepare"),
+    );
   // Hash verification is asynchronous; final strict read catches a replacement
   // that arrived during that await. Compare all original public fields, not ID.
   const final = storage.readLocalStrict(key);
@@ -141,7 +147,9 @@ async function connectionRetry(
     canonical(pendingConnection(final.value, expectedIntent)) !==
       canonical(confirmed)
   )
-    throw new Error("连接重试记录在核验期间变化，未准备连接请求。");
+    throw new Error(
+      t("common_data.cognitiveConnection.retryChangedDuringVerify"),
+    );
 
   const clearOriginal = () => {
     storage.removeLocalStrict(key, (value) => {
@@ -151,7 +159,7 @@ async function connectionRetry(
         kept.request.connectionId !== originalId ||
         canonical(kept.request) !== originalRequest
       )
-        throw new Error("连接重试记录已被另一尝试替换，原记录未清理。");
+        throw new Error(t("common_data.cognitiveConnection.retryReplaced"));
       return true;
     });
   };
@@ -175,7 +183,8 @@ export async function prepareCognitiveConnection(
   signal: AbortSignal,
 ): Promise<PreparedConnection> {
   const prepared = await connectionRetry(input, scope, signal, true);
-  if (!prepared) throw new Error("未准备连接请求。");
+  if (!prepared)
+    throw new Error(t("common_data.cognitiveConnection.notPrepared"));
   return prepared;
 }
 

@@ -7,15 +7,28 @@ import {
   Table2,
 } from "lucide-react";
 import type { Content } from "../../../../packages/core/src/model.js";
+import { t } from "../i18n/index.js";
 
 export const kindLabel = {
-  document: "文档",
-  image: "图片",
-  task: "事项",
+  get document() {
+    return t("common_b.objectKind.document");
+  },
+  get image() {
+    return t("common_b.objectKind.image");
+  },
+  get task() {
+    return t("common_b.objectKind.task");
+  },
   pdf: "PDF",
-  publication: "读物",
-  website: "网页链接",
-  interactive: "表格",
+  get publication() {
+    return t("common_b.objectKind.publication");
+  },
+  get website() {
+    return t("common_b.objectKind.website");
+  },
+  get interactive() {
+    return t("common_b.objectKind.interactive");
+  },
 };
 export function ObjectIcon({ kind }: { kind: Content["kind"] }) {
   const Icon = {

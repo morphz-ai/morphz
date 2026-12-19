@@ -40,11 +40,40 @@ import {
 } from "../content/RichMarkdownEditor.js";
 import { platformWritingStore } from "./writer-store.js";
 import { WritingLibraryDialog, WritingSettingsDialog } from "./WritingDialogs.js";
+import {
+  t,
+  translate,
+  useLocale,
+  type MessageKey,
+  type TranslationParams,
+} from "../../i18n/index.js";
+import { formatNumber } from "../../i18n/format.js";
 
-const COUNT_FORMAT = new Intl.NumberFormat("zh-CN");
 const MANUSCRIPT_IMPORT_LIMIT = 512 * 1024;
 const LIBRARY_PAGE_SIZE = 20;
 const SAVE_DELAY_MS = 650;
+
+type UiMessage =
+  | { key: MessageKey; params?: TranslationParams }
+  | { raw: string }
+  | null;
+
+type StatusMessage = {
+  value: UiMessage;
+  warning: boolean;
+};
+
+function resolveMessage(value: UiMessage): string {
+  if (!value) return "";
+  return "key" in value ? t(value.key, value.params) : value.raw;
+}
+
+function isUntitledTitle(title: string): boolean {
+  return (
+    title === translate("zh-CN", "script.writing.untitled") ||
+    title === translate("en", "script.writing.untitled")
+  );
+}
 
 type ActiveManuscript = {
   id: string;
@@ -165,6 +194,7 @@ export function WritingWorkspace({
   toolbarTarget?: HTMLElement | null;
   sdkContext?: InProcessAppHostContext;
 }) {
+  useLocale();
   const editorRef = useRef<RichMarkdownEditorHandle>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const visibleRef = useRef(active);
@@ -274,17 +304,17 @@ export function WritingWorkspace({
   const [docKey, setDocKey] = useState("init");
   const [titleValue, setTitleValue] = useState("");
   const [markdown, setMarkdown] = useState("");
-  const [charCountText, setCharCountText] = useState("");
-  const [savedStatus, setSavedStatus] = useState<{
-    text: string;
-    warning: boolean;
-  }>({ text: "打开文稿中", warning: false });
+  const [charCount, setCharCount] = useState(0);
+  const [savedStatus, setSavedStatus] = useState<StatusMessage>({
+    value: { key: "script.writing.opening" },
+    warning: false,
+  });
   const [keepDraftVisible, setKeepDraftVisible] = useState(false);
 
-  const [writingStatus, setWritingStatus] = useState<{
-    text: string;
-    warning: boolean;
-  }>({ text: "", warning: false });
+  const [writingStatus, setWritingStatus] = useState<StatusMessage>({
+    value: null,
+    warning: false,
+  });
   const [aiLoading, setAiLoading] = useState(false);
   const [suggestDisabled, setSuggestDisabled] = useState(true);
   const [acceptVisible, setAcceptVisible] = useState(false);
@@ -293,12 +323,14 @@ export function WritingWorkspace({
   const [panel, setPanelState] = useState<CompanionPanel>(null);
   const [proofDotVisible, setProofDotVisible] = useState(false);
   const [ideasDotVisible, setIdeasDotVisible] = useState(false);
-  const [reviewScopeText, setReviewScopeText] = useState("光标所在段落");
+  const [reviewScopeKey, setReviewScopeKey] = useState<
+    "script.writing.scopeParagraph" | "script.writing.scopeSelection"
+  >("script.writing.scopeParagraph");
   const [reviewBusy, setReviewBusy] = useState(false);
-  const [reviewStatus, setReviewStatus] = useState<{
-    text: string;
-    warning: boolean;
-  }>({ text: "", warning: false });
+  const [reviewStatus, setReviewStatus] = useState<StatusMessage>({
+    value: null,
+    warning: false,
+  });
   const [reviewData, setReviewData] = useState<{
     anchor: ReviewAnchor;
     result: WritingReviewResult;
@@ -308,17 +340,17 @@ export function WritingWorkspace({
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryTitleSearch, setLibraryTitleSearch] = useState(true);
   const [libraryQuery, setLibraryQuery] = useState("");
-  const [libraryStatus, setLibraryStatus] = useState<{
-    text: string;
-    warning: boolean;
-  }>({ text: "", warning: false });
+  const [libraryStatus, setLibraryStatus] = useState<StatusMessage>({
+    value: null,
+    warning: false,
+  });
   const [libraryEntries, setLibraryEntries] = useState<WritingRecord[]>([]);
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [libraryHasMore, setLibraryHasMore] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [configState, setConfigState] = useState<WritingModels | null>(null);
-  const [settingsStatus, setSettingsStatus] = useState("");
+  const [settingsStatus, setSettingsStatus] = useState<UiMessage>(null);
   const [preferencesState, setPreferencesState] = useState<WritingPreferences>(
     preferencesRef.current,
   );
@@ -352,7 +384,10 @@ export function WritingWorkspace({
         ? {
             id: doc.id,
             revision: doc.revision,
-            title: doc.title || titleRef.current.trim() || "未命名文稿",
+            title:
+              doc.title ||
+              titleRef.current.trim() ||
+              t("script.writing.untitled"),
             ...(doc.projectId ? { projectId: doc.projectId } : {}),
           }
         : null;
@@ -366,8 +401,8 @@ export function WritingWorkspace({
     callbacksRef.current.onActiveDocumentChange?.(summary);
   }
 
-  function showSaved(message: string, warning = false) {
-    setSavedStatus({ text: message, warning });
+  function showSaved(value: UiMessage, warning = false) {
+    setSavedStatus({ value, warning });
     setKeepDraftVisible(Boolean(blockedRef.current || recoveryRef.current));
   }
 
@@ -390,7 +425,7 @@ export function WritingWorkspace({
   function updateMetricsCount(plainOrMarkdown?: string) {
     const raw = plainOrMarkdown ?? getEditorSnapshot().plainText;
     const chars = raw.replace(/\s/gu, "").length;
-    setCharCountText(chars ? `${COUNT_FORMAT.format(chars)} 字符` : "");
+    setCharCount(chars);
   }
 
   function currentModel() {
@@ -462,7 +497,7 @@ export function WritingWorkspace({
     const previous = completionRef.current;
     completionRef.current = null;
     previous?.controller.abort();
-    setWritingStatus({ text: "", warning: false });
+    setWritingStatus({ value: null, warning: false });
     if (redraw) {
       renderCompletionPreview({ showCompletion: false });
     } else {
@@ -490,8 +525,10 @@ export function WritingWorkspace({
     setIdeasDotVisible(unseenRef.current.ideas);
 
     if (!activePanel) return;
-    setReviewScopeText(
-      snap.selectionStart === snap.selectionEnd ? "光标所在段落" : "选中的文字",
+    setReviewScopeKey(
+      snap.selectionStart === snap.selectionEnd
+        ? "script.writing.scopeParagraph"
+        : "script.writing.scopeSelection",
     );
     const hasText = Boolean(snap.plainText.trim());
     const busy = Boolean(inspectionRef.current);
@@ -500,23 +537,28 @@ export function WritingWorkspace({
     if (busy) {
       setReviewData(null);
       setReviewStatus({
-        text: proof ? "正在查看这段文字…" : "正在构思…",
+        value: {
+          key: proof ? "script.writing.reviewing" : "script.writing.ideating",
+        },
         warning: false,
       });
       return;
     }
     if (reviewErrorRef.current) {
       setReviewData(null);
-      setReviewStatus({ text: reviewErrorRef.current, warning: true });
+      setReviewStatus({
+        value: { raw: reviewErrorRef.current },
+        warning: true,
+      });
       return;
     }
     const currentResult = reviewResultRef.current;
     if (!currentResult) {
       setReviewData(null);
       setReviewStatus({
-        text: proof
-          ? "检查用词、逻辑和时间线，把需要核实的地方标出来。"
-          : "从这段文字出发，看看接下来可以怎么写。",
+        value: {
+          key: proof ? "script.writing.proofHint" : "script.writing.ideasHint",
+        },
         warning: false,
       });
       return;
@@ -526,13 +568,16 @@ export function WritingWorkspace({
     const items = proof ? result.findings : result.ideas;
     setReviewData({ anchor, result, stale });
     setReviewStatus({
-      text: stale
-        ? "文稿已修改，以下是此前的建议。"
+      value: stale
+        ? { key: "script.writing.reviewStale" }
         : proof && result.unmatched
-          ? `有 ${result.unmatched} 条建议的引文与原稿不符，未列入。`
+          ? {
+              key: "script.writing.reviewUnmatched",
+              params: { count: result.unmatched },
+            }
           : proof && !items.length
-            ? "这段暂未发现需要提醒的地方。"
-            : "",
+            ? { key: "script.writing.reviewClean" }
+            : null,
       warning: false,
     });
   }
@@ -560,7 +605,7 @@ export function WritingWorkspace({
     if (!db) return null;
 
     savePromiseRef.current = (async () => {
-      showSaved("保存中");
+      showSaved({ key: "script.writing.saving" });
       while (unsavedRef.current && currentRef.current) {
         unsavedRef.current = false;
         const draft = snapshotDraft();
@@ -571,7 +616,7 @@ export function WritingWorkspace({
           }
           if (result.status === "conflict") {
             blockedRef.current = draft;
-            showSaved("有其他版本", true);
+            showSaved({ key: "script.writing.conflict" }, true);
           } else {
             const firstSave = currentRef.current.revision === 0;
             currentRef.current.id = result.record.id;
@@ -584,15 +629,22 @@ export function WritingWorkspace({
               await db.preference("active-document", currentRef.current.id);
             }
             blockedRef.current = null;
-            showSaved(recoveryRef.current ? "有待恢复草稿" : "已保存");
+            showSaved({
+              key: recoveryRef.current
+                ? "script.writing.hasRecovery"
+                : "script.writing.saved",
+            });
             syncActiveDocument(currentRef.current);
           }
         } catch (error) {
           unsavedRef.current = true;
           showSaved(
-            error instanceof Error && error.name === "QuotaExceededError"
-              ? "存储空间不足"
-              : "未保存，请导出",
+            {
+              key:
+                error instanceof Error && error.name === "QuotaExceededError"
+                  ? "script.writing.quotaExceeded"
+                  : "script.writing.saveFailedExport",
+            },
             true,
           );
           break;
@@ -611,7 +663,7 @@ export function WritingWorkspace({
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       try {
         db.stage?.(snapshotDraft());
-        showSaved("保存中");
+        showSaved({ key: "script.writing.saving" });
         saveTimerRef.current = setTimeout(() => {
           saveTimerRef.current = null;
           void flushSave();
@@ -650,7 +702,7 @@ export function WritingWorkspace({
       unseenRef.current = { proof: false, ideas: false };
       recoveryRef.current = await db.recovery(record.id);
 
-      const cleanTitle = record.title === "未命名文稿" ? "" : record.title;
+      const cleanTitle = isUntitledTitle(record.title) ? "" : record.title;
       const bodyText = record.text ?? "";
       currentRef.current = {
         id: record.id,
@@ -669,7 +721,11 @@ export function WritingWorkspace({
       setMarkdown(bodyText);
       setLibraryOpen(false);
       showSaved(
-        recoveryRef.current ? "有待恢复草稿" : record.revision ? "已保存" : "",
+        recoveryRef.current
+          ? { key: "script.writing.hasRecovery" }
+          : record.revision
+            ? { key: "script.writing.saved" }
+            : null,
       );
       syncActiveDocument(currentRef.current);
       requestAnimationFrame(() => {
@@ -690,7 +746,7 @@ export function WritingWorkspace({
 
   async function makeDocument(name = "", text = "") {
     const db = dbRef.current;
-    if (!db) throw new Error("文稿存储暂未就绪。");
+    if (!db) throw new Error(t("script.writing.storeNotReady"));
     const id = crypto.randomUUID();
     const saved = await db.save({
       id,
@@ -701,7 +757,7 @@ export function WritingWorkspace({
       text,
     });
     if (saved.status !== "saved") {
-      throw new Error("暂时无法新建文稿，请稍后重试。");
+      throw new Error(t("script.writing.createFailed"));
     }
     return { ...saved.record, text };
   }
@@ -735,7 +791,8 @@ export function WritingWorkspace({
     }) => void,
   ) {
     const bridge = window.morphzDesktop?.writing;
-    const disconnected = () => new Error("写作助手尚未连接。");
+    const disconnected = () =>
+      new Error(t("script.writing.assistantDisconnected"));
     if (!bridge) throw disconnected();
     signal.throwIfAborted();
     if (!generation) throw disconnected();
@@ -745,7 +802,7 @@ export function WritingWorkspace({
     const off = bridge.onFrame((frame) => {
       if (signal.aborted || frame.id !== input.id) return;
       if (frame.type === "error") {
-        failure = new Error(frame.error ?? "写作暂不可用。");
+        failure = new Error(frame.error ?? t("script.writing.unavailable"));
       } else {
         terminal ||= frame.type !== "preview" && frame.type !== "metrics";
         onFrame(frame);
@@ -759,7 +816,8 @@ export function WritingWorkspace({
       if (failure) throw failure;
       if (!terminal) throw disconnected();
     } catch (error) {
-      if (error instanceof Error) throw unwrapBridgeError(error, "写作暂不可用。");
+      if (error instanceof Error)
+        throw unwrapBridgeError(error, t("script.writing.unavailable"));
       throw disconnected();
     } finally {
       signal.removeEventListener("abort", cancel);
@@ -782,7 +840,10 @@ export function WritingWorkspace({
       controller: new AbortController(),
     };
     completionRef.current = anchor;
-    setWritingStatus({ text: "正在补全", warning: false });
+    setWritingStatus({
+      value: { key: "script.writing.completing" },
+      warning: false,
+    });
     renderCompletionPreview({ showCompletion: true }, snap);
     try {
       const range = completionRange(anchor.body, anchor.caret);
@@ -797,14 +858,16 @@ export function WritingWorkspace({
           } else if (frame.type === "preview" || frame.type === "candidate") {
             anchor.text = frame.text ?? "";
             anchor.committed = frame.type === "candidate";
-            setWritingStatus({ text: "", warning: false });
+            setWritingStatus({ value: null, warning: false });
             renderCompletionPreview();
           } else {
             anchor.text = "";
             anchor.pending = false;
             setWritingStatus({
-              text:
-                frame.type === "empty" && manual ? "这次没有合适的候选" : "",
+              value:
+                frame.type === "empty" && manual
+                  ? { key: "script.writing.noCandidate" }
+                  : null,
               warning: false,
             });
             renderCompletionPreview();
@@ -815,7 +878,10 @@ export function WritingWorkspace({
       if (completionRef.current === anchor && !anchor.controller.signal.aborted) {
         anchor.text = "";
         setWritingStatus({
-          text: error instanceof Error ? error.message : "补全暂不可用。",
+          value:
+            error instanceof Error
+              ? { raw: error.message }
+              : { key: "script.writing.completionUnavailable" },
           warning: true,
         });
       }
@@ -826,7 +892,11 @@ export function WritingWorkspace({
           completionRef.current = null;
         }
         setWritingStatus((prev) =>
-          prev.text === "正在补全" ? { text: "", warning: false } : prev,
+          prev.value &&
+          "key" in prev.value &&
+          prev.value.key === "script.writing.completing"
+            ? { value: null, warning: false }
+            : prev,
         );
         renderCompletionPreview();
       }
@@ -885,7 +955,9 @@ export function WritingWorkspace({
     } catch (error) {
       if (manual) {
         reviewErrorRef.current =
-          error instanceof Error ? error.message : "暂无法查看这段文字。";
+          error instanceof Error
+            ? error.message
+            : t("script.writing.reviewRangeError");
       }
       renderReview(snap);
       return;
@@ -936,7 +1008,9 @@ export function WritingWorkspace({
         !anchor.controller.signal.aborted
       ) {
         reviewErrorRef.current =
-          error instanceof Error ? error.message : "校对暂不可用。";
+          error instanceof Error
+            ? error.message
+            : t("script.writing.reviewUnavailable");
       }
     } finally {
       if (inspectionRef.current === anchor) {
@@ -1045,10 +1119,10 @@ export function WritingWorkspace({
     updateMetricsCount(snap.plainText);
     renderCompletionPreview({ showCompletion: true }, snap);
     if (panelRef.current) {
-      setReviewScopeText(
+      setReviewScopeKey(
         snap.selectionStart === snap.selectionEnd
-          ? "光标所在段落"
-          : "选中的文字",
+          ? "script.writing.scopeParagraph"
+          : "script.writing.scopeSelection",
       );
     }
   }
@@ -1100,7 +1174,10 @@ export function WritingWorkspace({
       applyingRef.current = true;
       try {
         if (!editorRef.current?.insertTextAtSelection(insertable)) {
-          setWritingStatus({ text: "这次未能插入候选。", warning: true });
+          setWritingStatus({
+            value: { key: "script.writing.insertFailed" },
+            warning: true,
+          });
         }
       } finally {
         applyingRef.current = false;
@@ -1136,17 +1213,22 @@ export function WritingWorkspace({
       page.next = next;
       setLibraryEntries((prev) => [...prev, ...entries]);
       setLibraryStatus({
-        text: entries.length
-          ? ""
-          : page.query
-            ? "没有找到相关文稿。"
-            : "还没有文稿。",
+        value: entries.length
+          ? null
+          : {
+              key: page.query
+                ? "script.writing.emptySearchDocs"
+                : "script.writing.emptyDocs",
+            },
         warning: false,
       });
       setLibraryHasMore(Boolean(next));
     } catch {
       if (directoryRef.current === page && !unmountedRef.current) {
-        setLibraryStatus({ text: "现在无法读取文稿列表。", warning: true });
+        setLibraryStatus({
+          value: { key: "script.writing.listReadFailed" },
+          warning: true,
+        });
       }
     } finally {
       page.loading = false;
@@ -1170,7 +1252,10 @@ export function WritingWorkspace({
     setLibraryEntries([]);
     setLibraryLoading(true);
     setLibraryHasMore(false);
-    setLibraryStatus({ text: "正在读取文稿…", warning: false });
+    setLibraryStatus({
+      value: { key: "script.writing.readingDocs" },
+      warning: false,
+    });
     const db = dbRef.current;
     if (!db) return;
     try {
@@ -1179,17 +1264,22 @@ export function WritingWorkspace({
       page.next = next;
       setLibraryEntries(entries);
       setLibraryStatus({
-        text: entries.length
-          ? ""
-          : query
-            ? "没有找到相关文稿。"
-            : "还没有文稿。",
+        value: entries.length
+          ? null
+          : {
+              key: query
+                ? "script.writing.emptySearchDocs"
+                : "script.writing.emptyDocs",
+            },
         warning: false,
       });
       setLibraryHasMore(Boolean(next));
     } catch {
       if (directoryRef.current === page && !unmountedRef.current) {
-        setLibraryStatus({ text: "现在无法读取文稿列表。", warning: true });
+        setLibraryStatus({
+          value: { key: "script.writing.listReadFailed" },
+          warning: true,
+        });
       }
     } finally {
       page.loading = false;
@@ -1225,8 +1315,11 @@ export function WritingWorkspace({
       await openDocument(created, { focus: false });
       requestAnimationFrame(() => titleInputRef.current?.focus());
     } catch (error) {
-      const msg = error instanceof Error ? error.message : "暂时无法新建文稿。";
-      if (libraryOpen) setLibraryStatus({ text: msg, warning: true });
+      const msg =
+        error instanceof Error
+          ? error.message
+          : t("script.writing.createFailedShort");
+      if (libraryOpen) setLibraryStatus({ value: { raw: msg }, warning: true });
       else callbacksRef.current.onNotice?.(msg);
     }
   }
@@ -1234,7 +1327,7 @@ export function WritingWorkspace({
   async function handleImportTextFile(file: File) {
     try {
       if (file.size > MANUSCRIPT_IMPORT_LIMIT) {
-        throw new Error("这份文本超过 512 KB，请分篇导入。");
+        throw new Error(t("script.writing.importTooLarge"));
       }
       const text = new TextDecoder("utf-8", { fatal: true }).decode(
         await file.arrayBuffer(),
@@ -1243,7 +1336,10 @@ export function WritingWorkspace({
       await openDocument(await makeDocument(name, text.replace(/\r\n?/gu, "\n")));
     } catch (error) {
       setLibraryStatus({
-        text: error instanceof Error ? error.message : "无法读取该文本文件。",
+        value:
+          error instanceof Error
+            ? { raw: error.message }
+            : { key: "script.writing.importReadFailed" },
         warning: true,
       });
     }
@@ -1256,7 +1352,7 @@ export function WritingWorkspace({
     );
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${(titleRef.current || "未命名文稿").replace(/[\\/:*?"<>|]/gu, "_")}.md`;
+    link.download = `${(titleRef.current || t("script.writing.untitled")).replace(/[\\/:*?"<>|]/gu, "_")}.md`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -1269,13 +1365,13 @@ export function WritingWorkspace({
       const draft = blockedRef.current ?? recoveryRef.current;
       if (!draft) return;
       const record = await makeDocument(
-        `${draft.title.slice(0, 113) || "未命名文稿"}（草稿）`,
+        `${draft.title.slice(0, 113) || t("script.writing.untitled")}${t("script.writing.draftSuffix")}`,
         draft.text,
       );
       await openDocument(record);
       await db.removeRecovery(draft);
     } catch {
-      showSaved("草稿未另存，请导出", true);
+      showSaved({ key: "script.writing.draftSaveFailed" }, true);
     }
   }
 
@@ -1297,7 +1393,9 @@ export function WritingWorkspace({
   function loadBridgeSettings() {
     const bridge = window.morphzDesktop?.writing;
     if (!bridge || !generation) {
-      return Promise.reject(new Error("写作助手尚未连接。"));
+      return Promise.reject(
+        new Error(t("script.writing.assistantDisconnected")),
+      );
     }
     return bridge.settings(generation);
   }
@@ -1308,12 +1406,13 @@ export function WritingWorkspace({
       void loadBridgeSettings().then(
         (val) => {
           if (!unmountedRef.current) {
-            setSettingsStatus("");
+            setSettingsStatus(null);
             applyModelsConfig(val);
           }
         },
         () => {
-          if (!unmountedRef.current) setSettingsStatus("写作服务暂未连接。");
+          if (!unmountedRef.current)
+            setSettingsStatus({ key: "script.writing.serviceDisconnected" });
         },
       );
     }
@@ -1329,10 +1428,10 @@ export function WritingWorkspace({
     renderReview();
     try {
       await dbRef.current?.preference("settings", preferencesRef.current);
-      if (!unmountedRef.current) setSettingsStatus("");
+      if (!unmountedRef.current) setSettingsStatus(null);
     } catch {
       if (!unmountedRef.current) {
-        setSettingsStatus("本次设置可用，暂时无法保存。");
+        setSettingsStatus({ key: "script.writing.settingsSaveFailed" });
       }
     }
   }
@@ -1391,10 +1490,10 @@ export function WritingWorkspace({
         return;
       }
       if (!latest) {
-        showSaved("原资料已不可用，请导出或另存", true);
+        showSaved({ key: "script.writing.sourceUnavailable" }, true);
         return;
       }
-      const nextTitle = latest.title === "未命名文稿" ? "" : latest.title;
+      const nextTitle = isUntitledTitle(latest.title) ? "" : latest.title;
       const latestText = latest.text ?? "";
       if (
         latest.revision <= currentRef.current.revision &&
@@ -1417,7 +1516,7 @@ export function WritingWorkspace({
       markdownRef.current = latestText;
       setTitleValue(nextTitle);
       setMarkdown(latestText);
-      showSaved("已保存");
+      showSaved({ key: "script.writing.saved" });
       syncActiveDocument(currentRef.current);
       requestAnimationFrame(() => {
         if (!unmountedRef.current) {
@@ -1525,7 +1624,8 @@ export function WritingWorkspace({
           },
         );
       } catch {
-        if (!unmountedRef.current) showSaved("无法打开文稿存储", true);
+        if (!unmountedRef.current)
+          showSaved({ key: "script.writing.storeOpenFailed" }, true);
       }
     })();
   }, [active, generation, projectId, scope, viewId]);
@@ -1564,7 +1664,7 @@ export function WritingWorkspace({
       if (!opened) {
         if (next.requestId) {
           callbacksRef.current.onNotice?.(
-            "无法在写作中打开指定文稿，请检查权限或刷新。",
+            t("script.writing.openTargetFailed"),
           );
         } else {
           syncInstanceArtifactId(null);
@@ -1599,6 +1699,14 @@ export function WritingWorkspace({
   );
 
   const mergedTarget = active ? toolbarTarget : null;
+  const writingStatusText = resolveMessage(writingStatus.value);
+  const savedStatusText = resolveMessage(savedStatus.value);
+  const reviewStatusText = resolveMessage(reviewStatus.value);
+  const libraryStatusText = resolveMessage(libraryStatus.value);
+  const settingsStatusText = resolveMessage(settingsStatus);
+  const charCountText = charCount
+    ? t("script.writing.charCount", { count: formatNumber(charCount) })
+    : "";
   const proofItems = reviewData?.result.findings ?? [];
   const ideaItems = reviewData?.result.ideas ?? [];
   const reviewListItems = panel === "proof" ? proofItems : ideaItems;
@@ -1613,32 +1721,36 @@ export function WritingWorkspace({
               variant="ghost"
               size="sm"
               className="writing-topbar-btn"
-              title="打开文稿目录"
-              aria-label="文稿"
+              title={t("script.writing.openDocsTitle")}
+              aria-label={t("script.writing.docsTitle")}
               disabled={!ready}
               onClick={openLibraryDialog}
             >
               <PanelLeft size={14} aria-hidden="true" />
-              <span className="writing-topbar-label">文稿</span>
+              <span className="writing-topbar-label">
+                {t("script.writing.docsTitle")}
+              </span>
             </Button>
             <Button
               type="button"
               variant="ghost"
               size="sm"
               className="writing-topbar-btn"
-              title="新建文稿"
-              aria-label="新建文稿"
+              title={t("script.writing.newDocTitle")}
+              aria-label={t("script.writing.newDocTitle")}
               disabled={!ready}
               onClick={() => void handleCreateNewDocument()}
             >
               <Plus size={14} aria-hidden="true" />
-              <span className="writing-topbar-label">新建</span>
+              <span className="writing-topbar-label">
+                {t("script.writing.new")}
+              </span>
             </Button>
             <span className="writing-topbar-divider" aria-hidden="true" />
             <span
               className="writing-topbar-saved"
               data-tone={
-                writingStatus.text || aiLoading
+                writingStatusText || aiLoading
                   ? writingStatus.warning
                     ? "warning"
                     : undefined
@@ -1648,12 +1760,15 @@ export function WritingWorkspace({
               }
               role="status"
             >
-              {writingStatus.text || aiLoading
-                ? writingStatus.text || "正在补全…"
-                : savedStatus.text}
+              {writingStatusText || aiLoading
+                ? writingStatusText || t("script.writing.completingEllipsis")
+                : savedStatusText}
             </span>
-            {charCountText && !writingStatus.text && !aiLoading && (
-              <span className="writing-topbar-count" aria-label="正文字数">
+            {charCountText && !writingStatusText && !aiLoading && (
+              <span
+                className="writing-topbar-count"
+                aria-label={t("script.writing.charCountAria")}
+              >
                 <span className="writing-topbar-meta-sep" aria-hidden="true">
                   ·
                 </span>
@@ -1668,14 +1783,17 @@ export function WritingWorkspace({
                 className="writing-topbar-draft-btn"
                 onClick={() => void handleKeepDraft()}
               >
-                另存草稿
+                {t("script.writing.saveDraftCopy")}
               </Button>
             )}
             <div className="writing-topbar-right">
-              <nav className="writing-topbar-group" aria-label="写作辅助">
+              <nav
+                className="writing-topbar-group"
+                aria-label={t("script.writing.assistantAria")}
+              >
                 {acceptVisible && (
                   <span className="writing-topbar-hint">
-                    <kbd>Tab</kbd> 接受
+                    <kbd>Tab</kbd> {t("script.writing.acceptHint")}
                   </span>
                 )}
                 {dismissVisible && (
@@ -1684,12 +1802,12 @@ export function WritingWorkspace({
                     variant="ghost"
                     size="xs"
                     className="writing-topbar-btn"
-                    title="忽略本次补全"
-                    aria-label="忽略补全"
+                    title={t("script.writing.dismissCompletionTitle")}
+                    aria-label={t("script.writing.dismissCompletionAria")}
                     onPointerDown={(e) => e.preventDefault()}
                     onClick={() => stopCompletion()}
                   >
-                    忽略
+                    {t("script.writing.dismiss")}
                   </Button>
                 )}
                 <Button
@@ -1697,8 +1815,8 @@ export function WritingWorkspace({
                   variant="ghost"
                   size="sm"
                   className="writing-topbar-btn writing-topbar-tool"
-                  title="在光标处补全"
-                  aria-label="补全"
+                  title={t("script.writing.completeAtCursorTitle")}
+                  aria-label={t("script.writing.complete")}
                   disabled={suggestDisabled}
                   onPointerDown={(e) => e.preventDefault()}
                   onClick={() => {
@@ -1707,7 +1825,9 @@ export function WritingWorkspace({
                   }}
                 >
                   <Sparkles size={14} aria-hidden="true" />
-                  <span className="writing-topbar-label">补全</span>
+                  <span className="writing-topbar-label">
+                    {t("script.writing.complete")}
+                  </span>
                 </Button>
                 <Button
                   type="button"
@@ -1715,12 +1835,18 @@ export function WritingWorkspace({
                   size="sm"
                   className="writing-topbar-btn writing-topbar-tool"
                   aria-pressed={panel === "proof"}
-                  aria-label={proofDotVisible ? "校对，有新建议" : "校对"}
-                  title="校对"
+                  aria-label={
+                    proofDotVisible
+                      ? t("script.writing.proofNew")
+                      : t("script.writing.proof")
+                  }
+                  title={t("script.writing.proof")}
                   onClick={() => togglePanel("proof")}
                 >
                   <ListChecks size={14} aria-hidden="true" />
-                  <span className="writing-topbar-label">校对</span>
+                  <span className="writing-topbar-label">
+                    {t("script.writing.proof")}
+                  </span>
                   {proofDotVisible && (
                     <span className="writing-topbar-dot" aria-hidden="true" />
                   )}
@@ -1731,12 +1857,18 @@ export function WritingWorkspace({
                   size="sm"
                   className="writing-topbar-btn writing-topbar-tool"
                   aria-pressed={panel === "ideas"}
-                  aria-label={ideasDotVisible ? "灵感，有新建议" : "灵感"}
-                  title="灵感"
+                  aria-label={
+                    ideasDotVisible
+                      ? t("script.writing.ideasNew")
+                      : t("script.writing.ideas")
+                  }
+                  title={t("script.writing.ideas")}
                   onClick={() => togglePanel("ideas")}
                 >
                   <Lightbulb size={14} aria-hidden="true" />
-                  <span className="writing-topbar-label">灵感</span>
+                  <span className="writing-topbar-label">
+                    {t("script.writing.ideas")}
+                  </span>
                   {ideasDotVisible && (
                     <span className="writing-topbar-dot" aria-hidden="true" />
                   )}
@@ -1746,8 +1878,8 @@ export function WritingWorkspace({
                   variant="ghost"
                   size="icon-sm"
                   className="writing-topbar-btn"
-                  title="写作设置"
-                  aria-label="写作设置"
+                  title={t("script.writing.settingsTitle")}
+                  aria-label={t("script.writing.settingsTitle")}
                   disabled={!ready}
                   onClick={handleOpenSettings}
                 >
@@ -1764,14 +1896,17 @@ export function WritingWorkspace({
         data-companion={panel ?? undefined}
       >
         <div className="writing-main-layout">
-          <section className="writing-canvas" aria-label="写作">
+          <section
+            className="writing-canvas"
+            aria-label={t("script.writing.canvasAria")}
+          >
             <article className="writing-manuscript">
               <Input
                 unstyled
                 ref={titleInputRef}
                 className="writing-title-input"
-                aria-label="文稿标题"
-                placeholder="未命名文稿"
+                aria-label={t("script.writing.titleAria")}
+                placeholder={t("script.writing.untitled")}
                 maxLength={120}
                 autoComplete="off"
                 disabled={!ready}
@@ -1799,8 +1934,8 @@ export function WritingWorkspace({
                 documentKey={docKey}
                 value={markdown}
                 onChange={handleBodyChange}
-                ariaLabel="正文"
-                placeholder="从一句话开始写，输入 # 标题、- 列表或直接粘贴 Markdown…"
+                ariaLabel={t("script.writing.bodyAria")}
+                placeholder={t("script.writing.bodyPlaceholder")}
                 disabled={!ready}
                 onSelectionChange={handleSelectionChange}
                 onCompositionChange={handleCompositionChange}
@@ -1815,15 +1950,22 @@ export function WritingWorkspace({
           </section>
 
           {panel && (
-            <aside className="writing-companion" aria-label="写作辅助">
+            <aside
+              className="writing-companion"
+              aria-label={t("script.writing.assistantAria")}
+            >
               <header className="writing-companion-header">
-                <h2>{panel === "proof" ? "校对" : "灵感"}</h2>
+                <h2>
+                  {panel === "proof"
+                    ? t("script.writing.proof")
+                    : t("script.writing.ideas")}
+                </h2>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  title="关闭侧栏"
-                  aria-label="关闭侧栏"
+                  title={t("script.writing.closeSidebar")}
+                  aria-label={t("script.writing.closeSidebar")}
                   onClick={() => {
                     togglePanel(null);
                     editorRef.current?.focus("preserve");
@@ -1833,7 +1975,9 @@ export function WritingWorkspace({
                 </Button>
               </header>
               <div className="writing-companion-action">
-                <span className="writing-review-scope">{reviewScopeText}</span>
+                <span className="writing-review-scope">
+                  {t(reviewScopeKey)}
+                </span>
                 <Button
                   type="button"
                   variant="secondary"
@@ -1841,17 +1985,19 @@ export function WritingWorkspace({
                   disabled={reviewBusy}
                   onClick={() => void review(true)}
                 >
-                  {panel === "proof" ? "校对这段" : "获取灵感"}
+                  {panel === "proof"
+                    ? t("script.writing.proofAction")
+                    : t("script.writing.ideasAction")}
                 </Button>
               </div>
               <div className="writing-companion-content">
-                {reviewStatus.text && (
+                {reviewStatusText && (
                   <p
                     className="writing-review-status"
                     data-tone={reviewStatus.warning ? "warning" : undefined}
                     role="status"
                   >
-                    {reviewStatus.text}
+                    {reviewStatusText}
                   </p>
                 )}
                 {reviewListItems.length > 0 && (
@@ -1870,7 +2016,7 @@ export function WritingWorkspace({
                                   type="button"
                                   variant="ghost"
                                   className="writing-review-quote"
-                                  title="定位原文"
+                                  title={t("script.writing.locateQuote")}
                                   onClick={() => {
                                     if (
                                       !reviewData ||
@@ -1925,7 +2071,7 @@ export function WritingWorkspace({
         titleSearch={libraryTitleSearch}
         query={libraryQuery}
         onQueryChange={handleLibraryQueryChange}
-        statusText={libraryStatus.text}
+        statusText={libraryStatusText}
         statusWarning={libraryStatus.warning}
         entries={libraryEntries}
         currentId={currentRef.current?.id ?? null}
@@ -1944,7 +2090,10 @@ export function WritingWorkspace({
               const record = await db.read(entry.id);
               await openDocument(record);
             } catch {
-              setLibraryStatus({ text: "现在无法打开这份文稿。", warning: true });
+              setLibraryStatus({
+                value: { key: "script.writing.openDocFailed" },
+                warning: true,
+              });
             }
           })()
         }
@@ -1955,7 +2104,7 @@ export function WritingWorkspace({
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         config={configState}
-        statusText={settingsStatus}
+        statusText={settingsStatusText}
         preferences={preferencesState}
         metrics={metricsState}
         onChangePreferences={(patch) => void handleUpdatePreferences(patch)}

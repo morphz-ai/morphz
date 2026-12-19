@@ -1,6 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { X } from 'lucide-react';
 import { useRailPopover } from './useRailPopover.js';
+import { formatTime } from "../../i18n/format.js";
+import { t, useLocale } from "../../i18n/index.js";
 import { Tooltip } from "../../ui/Tooltip.js";
 import {
   monitorCacheRatio,
@@ -19,7 +21,6 @@ import { LayoutEditor, MetricCard, useMonitorLayout, type Metric } from './Monit
 import "./monitor-inspector.css";
 
 const count = new Intl.NumberFormat("en-US");
-const clock = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", hour12: false });
 type Props = { projectId: string; conversationId?: string; online: boolean };
 
 export function createMonitorInspectorContribution({ scopeKey, ...props }: Props & {
@@ -27,14 +28,14 @@ export function createMonitorInspectorContribution({ scopeKey, ...props }: Props
 }): InspectorPanelContribution {
   return {
     id: "monitor", appId: "morphz.monitor", icon: "activity",
-    label: "活动监视器", tooltip: "活动监视器 · 缓存命中率",
+    label: t("monitor.appTitle"), tooltip: t("monitor.inspectorTooltip"),
     render: () => <MonitorInspector key={scopeKey} {...props} />,
   };
 }
 
 function time(row: MonitorTokenAttempt) {
   const date = new Date(row.timestamp);
-  return Number.isNaN(date.getTime()) ? "—" : clock.format(date);
+  return Number.isNaN(date.getTime()) ? "—" : formatTime(date, { timeStyle: "medium", hour12: false });
 }
 
 function sample(row: MonitorTokenAttempt, rates: Parameters<typeof rateHint>[0]) {
@@ -45,7 +46,15 @@ function sample(row: MonitorTokenAttempt, rates: Parameters<typeof rateHint>[0])
   const [miss, hit, output] = rates;
   const cost = missed === null || cached === null ? null :
     (missed * miss + cached * hit + row.outputTokens * output) / 1_000_000;
-  const label = `${time(row)} · ${row.model} · ${ratio === null ? '未报告' : percent(ratio)} · 输入 ${count.format(row.inputTokens)} · 未命中 ${display(missed)} · 输出 ${display(row.outputTokens)} · 模拟费用 ${formatCost(cost)}`;
+  const label = t("monitor.sampleAriaLabel", {
+    time: time(row),
+    model: row.model,
+    ratio: ratio === null ? t("monitor.notReported") : percent(ratio),
+    input: count.format(row.inputTokens),
+    missed: display(missed),
+    output: display(row.outputTokens),
+    cost: formatCost(cost),
+  });
   return { ...row, ratio, cached, missed, cost, label, rates };
 }
 
@@ -127,25 +136,26 @@ function useRequestNote(projectId: string, contextId: string, row?: Sample) {
         if (signal.aborted) return;
         if (result.tab !== 'request-note' || result.contextId !== contextId ||
             result.sessionId !== sessionId || result.usageEventId !== usageEventId) {
-          setNote('注解与请求不匹配');
+          setNote(t('monitor.noteMismatch'));
           return;
         }
         setNote(result);
       } catch (error) {
         if (signal.aborted) return;
         const status = (error as { status?: number } | null)?.status;
-        setNote(status === 403 ? '无权读取请求注解' : '暂时无法读取请求注解');
+        setNote(status === 403 ? t('monitor.noteForbidden') : t('monitor.noteUnavailable'));
       }
     }, 180);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [available, contextId, projectId, sessionId, usageEventId, key]);
-  if (!available) return '该记录无可用注解';
+  if (!available) return t('monitor.noteNotAvailable');
   return note;
 }
 
 function RequestDetails({ projectId, contextId, row, anchor, dismiss }: {
   projectId: string; contextId: string; row: Sample; anchor: HTMLButtonElement; dismiss(): void;
 }) {
+  useLocale();
   const trigger = useRef(anchor);
   const surface = useRef<HTMLDivElement>(null);
   const note = useRequestNote(projectId, contextId, row);
@@ -162,9 +172,9 @@ function RequestDetails({ projectId, contextId, row, anchor, dismiss }: {
     dismiss();
   }
   const detail = typeof note === 'object' ? note : null;
-  const text = typeof note === 'string' ? note : !detail ? '读取请求注解…' :
-    detail.annotation || '本次暂无公开注解';
-  return <PopoverSurface ref={surface} className="monitor-mini-note" popover="auto" role="dialog" aria-label="调用详情"
+  const text = typeof note === 'string' ? note : !detail ? t('monitor.noteLoading') :
+    detail.annotation || t('monitor.noteEmpty');
+  return <PopoverSurface ref={surface} className="monitor-mini-note" popover="auto" role="dialog" aria-label={t('monitor.requestDetailAria')}
     onToggle={event => { if (!event.currentTarget.matches(':popover-open')) dismiss(); }}
     onKeyDown={event => {
       if (event.key !== 'Escape') return;
@@ -173,28 +183,30 @@ function RequestDetails({ projectId, contextId, row, anchor, dismiss }: {
       close();
     }}>
     <div className="monitor-mini-note-head"><time>{time(row)}</time><b>{row.model}</b>
-      <Button variant="ghost" size="xs" aria-label="关闭调用详情" onClick={close}><X size={14}/></Button>
+      <Button variant="ghost" size="xs" aria-label={t('monitor.closeRequestDetail')} onClick={close}><X size={14}/></Button>
     </div>
-    <div>命中率 {row.ratio === null ? '未报告' : percent(row.ratio)} · 命中 {display(row.cached)} · 未命中 {display(row.missed)}<br/>
-      输入 {display(row.inputTokens)} · 输出 {display(row.outputTokens)}</div>
+    <div>{t('monitor.requestDetailLine1', { ratio: row.ratio === null ? t('monitor.notReported') : percent(row.ratio), cached: display(row.cached), missed: display(row.missed) })}<br/>
+      {t('monitor.requestDetailLine2', { input: display(row.inputTokens), output: display(row.outputTokens) })}</div>
     <span data-muted={!detail?.annotation}>{text}</span>
-    {detail?.transport && <small>本地策略 · {detail.transport}</small>}
-    <span className="monitor-mini-quote">模拟费用 {formatCost(row.cost)}<br/>{rateHint(row.rates)}</span>
+    {detail?.transport && <small>{t('monitor.localPolicy', { transport: detail.transport })}</small>}
+    <span className="monitor-mini-quote">{t('monitor.costLine', { cost: formatCost(row.cost) })}<br/>{rateHint(row.rates)}</span>
   </PopoverSurface>;
 }
 
 function RateCard() {
+  useLocale();
   const { series, seriesPeak, sampledPeak, liveTotalTps, displayTps, hasActiveLiveThreads } = useTelemetry();
   return <>
-    <div className="monitor-rate-line"><span>{liveTotalTps > 0 ? '实时' : '最近'} <b>{displayTps?.toFixed(1) ?? '—'}</b> tok/s</span><span>60s 峰值 {sampledPeak?.toFixed(1) ?? '—'}</span></div>
+    <div className="monitor-rate-line"><span>{liveTotalTps > 0 ? t('monitor.live') : t('monitor.recent')} <b>{displayTps?.toFixed(1) ?? '—'}</b> tok/s</span><span>{t('monitor.peak60s')} {sampledPeak?.toFixed(1) ?? '—'}</span></div>
     <OscilloscopeChart compact series={series} peakTps={seriesPeak} hasActive={hasActiveLiveThreads}/>
   </>;
 }
 
 function MemoryCard({ conversationId }: { conversationId?: string }) {
+  useLocale();
   const { data, failed, retry } = useMonitorMemory(conversationId);
-  if (failed) return <p>暂时无法读取水位。<Button variant="ghost" size="xs" onClick={() => void retry()}>重试</Button></p>;
-  if (!data) return <p>正在读取上下文…</p>;
+  if (failed) return <p>{t('monitor.memoryReadFailed')}<Button variant="ghost" size="xs" onClick={() => void retry()}>{t('monitor.retry')}</Button></p>;
+  if (!data) return <p>{t('monitor.memoryLoading')}</p>;
   const { memRatio, memTone, hardLimit } = contextGauge(data);
   const used = data.pressure.estimatedTokens;
   const limit = hardLimit > 0 ? hardLimit : null;
@@ -203,12 +215,13 @@ function MemoryCard({ conversationId }: { conversationId?: string }) {
     <div><Tooltip label={`${used == null ? '—' : display(used)} / ${limit == null ? '—' : display(limit)} Token`}>
       <b>{formatCompact(used)} / {formatCompact(limit)}</b>
     </Tooltip>
-      <div>认知帧 {display(data.pressure.activeFrames)} · 观测 {display(data.pressure.activeObservations)}</div>
+      <div>{t('monitor.memoryMeta', { frames: display(data.pressure.activeFrames), observations: display(data.pressure.activeObservations) })}</div>
     </div>
   </div>;
 }
 
 function CacheWindow({ data, projectId, conversationId }: { data: MonitorTokensSnapshot; projectId: string; conversationId?: string }) {
+  useLocale();
   const { order, hidden } = useMonitorLayout();
   const visible = order.filter(id => !hidden.includes(id));
   const { attempts, totals } = data;
@@ -251,34 +264,34 @@ function CacheWindow({ data, projectId, conversationId }: { data: MonitorTokensS
     rate: <MetricCard key="rate" id="rate"><RateCard/></MetricCard>,
     cache: <MetricCard key="cache" id="cache">
     <div className="monitor-mini-headline">
-      <strong>{inspected ? inspected.ratio === null ? '未报告' : percent(inspected.ratio) : percent(totals.cacheHitRatio)}</strong>
-      <span>{inspected ? `${pin ? '已锁定' : '本次'} · ${time(inspected)}` : `最近 ${rows.length} 次调用`}</span>
+      <strong>{inspected ? inspected.ratio === null ? t('monitor.notReported') : percent(inspected.ratio) : percent(totals.cacheHitRatio)}</strong>
+      <span>{inspected ? `${pin ? t('monitor.statusLocked') : t('monitor.statusCurrent')} · ${time(inspected)}` : t('monitor.recentCalls', { count: rows.length })}</span>
     </div>
     {current && <>
-      <div className="monitor-mini-grid"><div className="monitor-mini-chart" style={track} role="group" aria-label="逐次命中率，从左到右由早到晚">
+      <div className="monitor-mini-grid"><div className="monitor-mini-chart" style={track} role="group" aria-label={t('monitor.ratioChartAria')}>
         <CacheRatioArea rows={rows} current={current} />
         {rows.map(a => <Button unstyled key={a.eventId} type="button" {...inspect(a)} data-unknown={a.ratio===null} />)}
       </div></div>
       <div className="monitor-mini-point">
-        <span>{inspected ? inspected.model : `最近 · ${time(current)}`}</span>
-        <b>{inspected ? `均值 ${percent(totals.cacheHitRatio)}` : current.ratio === null ? '未报告' : percent(current.ratio)}</b>
+        <span>{inspected ? inspected.model : t('monitor.recentAt', { time: time(current) })}</span>
+        <b>{inspected ? t('monitor.averageRate', { rate: percent(totals.cacheHitRatio) }) : current.ratio === null ? t('monitor.notReported') : percent(current.ratio)}</b>
       </div>
     </>}
     </MetricCard>,
-    usage: current && <MetricCard key="usage" id="usage" extra={<span>输入 {formatCompact(input)} · 输出 {formatCompact(output)}</span>}>
+    usage: current && <MetricCard key="usage" id="usage" extra={<span>{t('monitor.usageExtra', { input: formatCompact(input), output: formatCompact(output) })}</span>}>
       <div className="monitor-mini-grid"><div className="monitor-mini-stack" style={track}>
         {rows.map(a => <Button unstyled key={a.eventId} type="button" {...inspect(a)}>
           {a.cached===null ? <i className="unknown" style={scale(a.inputTokens)}/> : <><i className="cached" style={scale(a.cached)}/><i className="missed" style={scale(a.missed!)}/></>}
           <i className="output" style={scale(a.outputTokens)}/>
         </Button>)}
       </div></div>
-      <dl><div><dt><i className="cached"/>命中</dt><dd>{display(hits)}</dd></div>
-        <div><dt><i className="missed"/>未命中</dt><dd>{display(misses)}</dd></div>
-        <div><dt><i className="output"/>输出</dt><dd>{display(output)}</dd></div></dl>
+      <dl><div><dt><i className="cached"/>{t('monitor.cacheHit')}</dt><dd>{display(hits)}</dd></div>
+        <div><dt><i className="missed"/>{t('monitor.cacheMiss')}</dt><dd>{display(misses)}</dd></div>
+        <div><dt><i className="output"/>{t('monitor.output')}</dt><dd>{display(output)}</dd></div></dl>
     </MetricCard>,
     cost: current && <MetricCard key="cost" id="cost" extra={<>
       <PriceSettings models={models} current={current.model} pricing={pricing} />
-      <b>{inspected ? '' : '合计 '}{formatCost(inspected ? inspected.cost : subtotal)}</b>
+      <b>{inspected ? '' : t('monitor.costTotalPrefix')}{formatCost(inspected ? inspected.cost : subtotal)}</b>
     </>}>
       <div className="monitor-mini-grid"><div className="monitor-mini-cost" style={track}>
         <CostArea rows={rows} current={current}/>
@@ -287,7 +300,7 @@ function CacheWindow({ data, projectId, conversationId }: { data: MonitorTokensS
     </MetricCard>,
     recent: current && <MetricCard key="recent" id="recent">
       <div className="monitor-mini-list">
-        <div><h3>时间</h3><span>未命中</span><span>命中率</span></div>
+        <div><h3>{t('monitor.time')}</h3><span>{t('monitor.cacheMiss')}</span><span>{t('monitor.cacheHitRate')}</span></div>
         {rows.slice(-6).reverse().map(a => <Button unstyled key={a.eventId} type="button" {...inspect(a)}>
           <time>{time(a)}</time><span className="monitor-mini-meter" data-unknown={a.ratio===null}><i style={{width:`${100*(a.ratio??0)}%`}}/></span>
           <span>{display(a.missed)}</span><b>{percent(a.ratio)}</b></Button>)}
@@ -299,25 +312,26 @@ function CacheWindow({ data, projectId, conversationId }: { data: MonitorTokensS
     {visible.map(id => cards[id])}
     {pin && pinned && <RequestDetails key={pin.id} row={pinned} anchor={pin.anchor} projectId={projectId}
       contextId={data.contextId} dismiss={() => { setHover(undefined); setPin(undefined); }}/>}
-    {showWindow && !current && <p>当前上下文还没有模型调用记录。</p>}
-    {showWindow && unknown>0 && <p>{unknown} 次未报告缓存，斜纹项不计入命中率与模拟费用。</p>}
-    {showWindow && current && <details><summary>窗口合计 · {rows.length} 次</summary>
-        <div>模拟费用 {formatCost(subtotal)}{unknown > 0 && `（已计 ${priced.length} 次）`}</div>
-        <div>输入 {display(totals.inputTokens)} · 输出 {display(totals.outputTokens)}</div>
-        <div>命中 {display(totals.reportedAttempts ? totals.cachedInputTokens : null)} · 未命中 {display(totals.reportedAttempts ? totals.reportedInputTokens-totals.cachedInputTokens : null)}</div>
+    {showWindow && !current && <p>{t('monitor.noModelCalls')}</p>}
+    {showWindow && unknown>0 && <p>{t('monitor.unreportedCacheNote', { count: unknown })}</p>}
+    {showWindow && current && <details><summary>{t('monitor.windowSummary', { count: rows.length })}</summary>
+        <div>{t('monitor.costLine', { cost: formatCost(subtotal) })}{unknown > 0 && t('monitor.windowCostCounted', { count: priced.length })}</div>
+        <div>{t('monitor.requestDetailLine2', { input: display(totals.inputTokens), output: display(totals.outputTokens) })}</div>
+        <div>{t('monitor.cacheHit')} {display(totals.reportedAttempts ? totals.cachedInputTokens : null)} · {t('monitor.cacheMiss')} {display(totals.reportedAttempts ? totals.reportedInputTokens-totals.cachedInputTokens : null)}</div>
     </details>}
   </div>;
 }
 
 function MonitorInspector({ projectId, conversationId, online }: Props) {
+  useLocale();
   const { failed, drop, order, hidden } = useMonitorLayout();
   const enabled = hidden.length < order.length;
   const { tokens: snapshot, connected, error, refresh } = useMonitorSource(projectId, online && enabled);
-  return <section className="monitor-mini" aria-label="缓存监控" {...drop()}>
-    <header><h2>活动监视器</h2><span data-live={online && connected && !error}>
-      {!enabled ? '已暂停' : !online ? "离线" : error ? "读取失败" : !connected ? "等待连接" : snapshot ? "实时" : "读取中"}
+  return <section className="monitor-mini" aria-label={t('monitor.inspectorAria')} {...drop()}>
+    <header><h2>{t('monitor.appTitle')}</h2><span data-live={online && connected && !error}>
+      {!enabled ? t('monitor.statePaused') : !online ? t('monitor.offline') : error ? t('monitor.stateReadFailed') : !connected ? t('monitor.stateConnecting') : snapshot ? t('monitor.live') : t('monitor.stateLoading')}
     </span><LayoutEditor/></header>
-    {failed && <p role="alert">无法保存布局，本次调整仅在当前窗口生效。</p>}
-    {!enabled ? <p>点击「布局」添加监控指标。</p> : !online ? <p>连接恢复后自动更新。</p> : error ? <><p role="alert">{error}</p><Button onClick={() => void refresh()}>重试</Button></> : snapshot ? <CacheWindow data={snapshot} projectId={projectId} conversationId={conversationId} /> : <p>正在读取最近的模型调用…</p>}
+    {failed && <p role="alert">{t('monitor.layoutSaveFailed')}</p>}
+    {!enabled ? <p>{t('monitor.emptyLayoutHint')}</p> : !online ? <p>{t('monitor.offlineHint')}</p> : error ? <><p role="alert">{error}</p><Button onClick={() => void refresh()}>{t('monitor.retry')}</Button></> : snapshot ? <CacheWindow data={snapshot} projectId={projectId} conversationId={conversationId} /> : <p>{t('monitor.loadingRecentCalls')}</p>}
   </section>;
 }

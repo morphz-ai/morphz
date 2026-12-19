@@ -9,6 +9,7 @@ import {
   currentScriptDraft,
   scriptKindLabels,
 } from "../../../packages/core/src/script-studio.js";
+import { t, type MessageKey } from "./i18n/index.js";
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value)
@@ -158,21 +159,19 @@ function operationRequest(id: string, parameters: Record<string, unknown>) {
 
 function readerPresentation(args: Record<string, unknown>, state: Workspace) {
   const action = text(args.action);
-  const title =
-    (
-      {
-        catalog: "查找书籍",
-        entries: "读取书籍目录",
-        section: "读取书籍原文",
-        marks: "读取阅读标注",
-        "mark-add": "添加阅读标注",
-        "mark-update": "修改阅读标注",
-        "mark-remove": "移除阅读标注",
-        "mark-restore": "恢复阅读标注",
-        "save-position": "保存阅读进度",
-        ocr: "识别书页文字",
-      } as Record<string, string>
-    )[action] ?? `reader.${action}`;
+  const titleKeys: Record<string, MessageKey> = {
+    catalog: "execution.presentation.reader.catalog",
+    entries: "execution.presentation.reader.entries",
+    section: "execution.presentation.reader.section",
+    marks: "execution.presentation.reader.marks",
+    "mark-add": "execution.presentation.reader.markAdd",
+    "mark-update": "execution.presentation.reader.markUpdate",
+    "mark-remove": "execution.presentation.reader.markRemove",
+    "mark-restore": "execution.presentation.reader.markRestore",
+    "save-position": "execution.presentation.reader.savePosition",
+    ocr: "execution.presentation.reader.ocr",
+  };
+  const title = titleKeys[action] ? t(titleKeys[action]!) : `reader.${action}`;
   const artifact = state.artifacts.find((item) => item.id === args.artifactId);
   // Never label an old read using today's chapter list or renamed title.
   const version =
@@ -192,21 +191,29 @@ function readerPresentation(args: Record<string, unknown>, state: Workspace) {
     sectionId;
   const scope = [
     version
-      ? `《${short(version.title).slice(0, 48)}》`
+      ? t("execution.presentation.reader.bookTitle", {
+          title: short(version.title).slice(0, 48),
+        })
       : text(args.artifactId),
     typeof args.revision === "number" ? `v${args.revision}` : "",
     short(sectionLabel).slice(0, 48),
   ];
   if (action === "section" && args.cursor) {
-    scope.push("续读");
+    scope.push(t("execution.presentation.reader.continue"));
   } else if (action === "section") {
     const offset = typeof args.offset === "number" ? args.offset : 0;
     const limit = typeof args.limit === "number" ? args.limit : 3000;
     const end = Math.min(offset + limit, section?.characters ?? Infinity);
     scope.push(
       end > offset
-        ? `字符 ${(offset + 1).toLocaleString("en-US")}–${end.toLocaleString("en-US")}`
-        : `偏移 ${offset.toLocaleString("en-US")} · 最多 ${limit.toLocaleString("en-US")} 字符`,
+        ? t("execution.presentation.reader.charRange", {
+            start: (offset + 1).toLocaleString("en-US"),
+            end: end.toLocaleString("en-US"),
+          })
+        : t("execution.presentation.reader.offsetLimit", {
+            offset: offset.toLocaleString("en-US"),
+            limit: limit.toLocaleString("en-US"),
+          }),
     );
   }
   if (action === "catalog") scope.push(text(args.query));
@@ -273,67 +280,73 @@ export function executionJobPresentation(
 
 // These labels describe the requested action only. Paths, form values,
 // clipboard contents and page addresses stay out of the activity list.
-const tabActions = new Map(
+const tabActionKeys = new Map<string, MessageKey>(
   Object.entries({
-    open: "打开任务页",
-    pages: "查看任务页列表",
-    claim: "接手标签页",
-    navigate: "访问网页",
-    snapshot: "查看网页内容",
-    frames: "查看内嵌页面",
-    wait: "等待网页内容",
-    close: "关闭任务页",
-    fill: "填写表单",
-    click: "点击网页控件",
-    key: "在网页按键",
-    scroll: "滚动网页",
-    drag: "拖动网页元素",
-    file: "核对下载状态",
-    download: "下载文件",
-    upload: "上传文件",
-    collect: "读取网页文件",
+    open: "execution.presentation.tab.open",
+    pages: "execution.presentation.tab.pages",
+    claim: "execution.presentation.tab.claim",
+    navigate: "execution.presentation.tab.navigate",
+    snapshot: "execution.presentation.tab.snapshot",
+    frames: "execution.presentation.tab.frames",
+    wait: "execution.presentation.tab.wait",
+    close: "execution.presentation.tab.close",
+    fill: "execution.presentation.tab.fill",
+    click: "execution.presentation.tab.click",
+    key: "execution.presentation.tab.key",
+    scroll: "execution.presentation.tab.scroll",
+    drag: "execution.presentation.tab.drag",
+    file: "execution.presentation.tab.file",
+    download: "execution.presentation.tab.download",
+    upload: "execution.presentation.tab.upload",
+    collect: "execution.presentation.tab.collect",
   }),
 );
-const windowActions = new Map(
+const windowActionKeys = new Map<string, MessageKey>(
   Object.entries({
-    status: "检查电脑权限",
-    windows: "查看窗口列表",
-    displays: "查看显示器",
-    launch: "打开应用",
-    observe: "查看窗口内容",
-    press: "按下控件",
-    show_menu: "打开控件菜单",
-    set_value: "填写内容",
-    read_text: "读取文字",
-    replace_text: "修改文字",
-    set_scroll: "调整滚动位置",
-    click: "点击",
-    double_click: "双击",
-    right_click: "右键点击",
-    long_press: "长按",
-    hover: "移动指针",
-    drag: "拖动",
-    scroll: "滚动",
-    horizontal_scroll: "横向滚动",
-    type: "输入文字",
-    key: "按键",
-    shortcut: "使用快捷键",
-    focus: "切换到窗口",
-    move_window: "移动窗口",
-    resize_window: "调整窗口大小",
-    minimize: "最小化窗口",
-    zoom: "缩放窗口",
-    menu_pick: "选择应用菜单项",
-    menu_item: "选择菜单项",
-    clipboard_read: "读取剪贴板",
-    clipboard_write: "写入剪贴板",
-    release: "交还窗口",
+    status: "execution.presentation.win.status",
+    windows: "execution.presentation.win.windows",
+    displays: "execution.presentation.win.displays",
+    launch: "execution.presentation.win.launch",
+    observe: "execution.presentation.win.observe",
+    press: "execution.presentation.win.press",
+    show_menu: "execution.presentation.win.showMenu",
+    set_value: "execution.presentation.win.setValue",
+    read_text: "execution.presentation.win.readText",
+    replace_text: "execution.presentation.win.replaceText",
+    set_scroll: "execution.presentation.win.setScroll",
+    click: "execution.presentation.win.click",
+    double_click: "execution.presentation.win.doubleClick",
+    right_click: "execution.presentation.win.rightClick",
+    long_press: "execution.presentation.win.longPress",
+    hover: "execution.presentation.win.hover",
+    drag: "execution.presentation.win.drag",
+    scroll: "execution.presentation.win.scroll",
+    horizontal_scroll: "execution.presentation.win.horizontalScroll",
+    type: "execution.presentation.win.type",
+    key: "execution.presentation.win.key",
+    shortcut: "execution.presentation.win.shortcut",
+    focus: "execution.presentation.win.focus",
+    move_window: "execution.presentation.win.moveWindow",
+    resize_window: "execution.presentation.win.resizeWindow",
+    minimize: "execution.presentation.win.minimize",
+    zoom: "execution.presentation.win.zoom",
+    menu_pick: "execution.presentation.win.menuPick",
+    menu_item: "execution.presentation.win.menuItem",
+    clipboard_read: "execution.presentation.win.clipboardRead",
+    clipboard_write: "execution.presentation.win.clipboardWrite",
+    release: "execution.presentation.win.release",
   }),
 );
 export function interactionTitle(tool: string, action?: string) {
   if (!action) return;
-  if (tool === "browser_use") return tabActions.get(action);
-  if (tool === "computer_use") return windowActions.get(action);
+  if (tool === "browser_use") {
+    const key = tabActionKeys.get(action);
+    return key ? t(key) : undefined;
+  }
+  if (tool === "computer_use") {
+    const key = windowActionKeys.get(action);
+    return key ? t(key) : undefined;
+  }
 }
 
 /** Describe the observed request, not an invented outcome or a model summary.
@@ -351,22 +364,27 @@ export function executionPresentation(
         interactionTitle(
           tool,
           text(tab ? record(args.command).type : args.action),
-        ) || (tab ? "操作浏览器" : "操作电脑"),
+        ) ||
+        (tab
+          ? t("execution.presentation.operateBrowser")
+          : t("execution.presentation.operateComputer")),
       detail: "",
     };
   }
   if (tool === "terminal") {
     const action = text(args.action);
-    const title =
-      {
-        open: "新建终端会话",
-        list: "查看终端会话",
-        read: "读取终端屏幕",
-        write: "向终端输入命令",
-        interrupt: "中断终端前台进程",
-        resize: "调整终端尺寸",
-        close: "结束终端会话",
-      }[action] ?? "终端操作";
+    const terminalKeys: Record<string, MessageKey> = {
+      open: "execution.presentation.terminal.open",
+      list: "execution.presentation.terminal.list",
+      read: "execution.presentation.terminal.read",
+      write: "execution.presentation.terminal.write",
+      interrupt: "execution.presentation.terminal.interrupt",
+      resize: "execution.presentation.terminal.resize",
+      close: "execution.presentation.terminal.close",
+    };
+    const title = t(
+      terminalKeys[action] ?? "execution.presentation.terminal.default",
+    );
     return {
       title,
       detail: short(text(action === "open" ? args.cwd : args.terminal_id)),
@@ -376,10 +394,16 @@ export function executionPresentation(
     const ref = record(args.ref);
     const select = record(args.select);
     if (ref.source === "host:morphz-apps")
-      return { title: "读取应用原件", detail: args.cursor ? "续读" : "" };
+      return {
+        title: t("execution.presentation.read.appSource"),
+        detail: args.cursor ? t("execution.presentation.reader.continue") : "",
+      };
     if (ref.source === "host:morphz-files")
       return {
-        title: args.view === "entries" ? "浏览目录" : "读取文件",
+        title:
+          args.view === "entries"
+            ? t("execution.presentation.read.listDir")
+            : t("execution.presentation.read.file"),
         detail: short(text(select.entry)),
       };
     if (ref.source === "host:morphz-objects") {
@@ -404,7 +428,11 @@ export function executionPresentation(
             action: entries ? "entries" : "section",
             artifactId,
             revision,
-            sectionId: section ?? (page ? "第 " + page + " 节" : undefined),
+            sectionId:
+              section ??
+              (page
+                ? t("execution.presentation.reader.sectionNumber", { page })
+                : undefined),
             offset: select.offset,
             limit: select.limit,
             cursor: args.cursor,
@@ -414,13 +442,13 @@ export function executionPresentation(
       return {
         title:
           args.view === "rows" || version?.content.kind === "interactive"
-            ? "读取表格"
-            : "读取资料",
+            ? t("execution.presentation.read.table")
+            : t("execution.presentation.read.library"),
         detail: short(
           [
             version?.title,
-            page ? "第 " + page + " 页" : "",
-            args.cursor ? "续读" : "",
+            page ? t("execution.presentation.reader.pageNumber", { page }) : "",
+            args.cursor ? t("execution.presentation.reader.continue") : "",
           ]
             .filter(Boolean)
             .join(" · "),
@@ -429,24 +457,24 @@ export function executionPresentation(
     }
   }
   if (!isObjectToolName(tool)) {
-    const title =
-      {
-        read: "读取文件",
-        read_file: "读取文件",
-        write: "写入文件",
-        write_file: "写入文件",
-        edit: "修改文件",
-        grep: "搜索文件",
-        search: "搜索资料",
-        exec: "执行命令",
-        exec_command: "执行命令",
-        "exec/background": "后台执行命令",
-        kill_task: "终止后台任务",
-        wait_task: "等待后台任务",
-        list: "浏览目录",
-        ls: "浏览目录",
-        fetch: "读取网页",
-      }[tool] ?? tool;
+    const toolKeys: Record<string, MessageKey> = {
+      read: "execution.presentation.read.file",
+      read_file: "execution.presentation.read.file",
+      write: "execution.presentation.tool.writeFile",
+      write_file: "execution.presentation.tool.writeFile",
+      edit: "execution.presentation.tool.editFile",
+      grep: "execution.presentation.tool.grep",
+      search: "execution.presentation.tool.search",
+      exec: "execution.presentation.tool.exec",
+      exec_command: "execution.presentation.tool.exec",
+      "exec/background": "execution.presentation.tool.execBackground",
+      kill_task: "execution.presentation.tool.killTask",
+      wait_task: "execution.presentation.tool.waitTask",
+      list: "execution.presentation.read.listDir",
+      ls: "execution.presentation.read.listDir",
+      fetch: "execution.presentation.tool.fetch",
+    };
+    const title = toolKeys[tool] ? t(toolKeys[tool]!) : tool;
     // Shell command bodies can contain secrets. Keep them in explicit technical
     // details instead of copying them into a always-visible summary.
     const detail = /exec|shell|command/.test(tool)
@@ -460,7 +488,7 @@ export function executionPresentation(
     const id = text(operation.operationId);
     if (operation.action === "list")
       return {
-        title: "查找可用操作",
+        title: t("execution.presentation.ops.list"),
         detail: short(
           [text(operation.domain), text(operation.query)]
             .filter(Boolean)
@@ -468,21 +496,24 @@ export function executionPresentation(
         ),
       };
     if (operation.action === "describe")
-      return { title: "查看操作说明", detail: id };
+      return { title: t("execution.presentation.ops.describe"), detail: id };
     const command =
       operation.action === "invoke"
         ? operationRequest(id, record(operation.parameters))
         : null;
     return command
       ? executionPresentation(tool, command, state)
-      : { title: id || "未标明具体操作", detail: "" };
+      : {
+          title: id || t("execution.presentation.ops.unspecified"),
+          detail: "",
+        };
   }
   if (action === "reader")
     return readerPresentation(record(args.reader), state);
   if (action === "reader-import") {
     const source = record(record(args.readerImport).source);
     return {
-      title: "导入书籍",
+      title: t("execution.presentation.reader.import"),
       detail: short(text(source.path) || text(source.assetId)),
     };
   }
@@ -497,31 +528,38 @@ export function executionPresentation(
       (i) => i.id === (command.itemId ?? command.targetId ?? script.itemId),
     );
     const kind =
-      scriptKindLabels[command.kind as keyof typeof scriptKindLabels] ?? "条目";
+      scriptKindLabels[command.kind as keyof typeof scriptKindLabels] ??
+      t("execution.presentation.script.itemFallback");
     const verb = name === "command" ? text(command.action) : name;
+    const scriptTitleKeys: Record<string, MessageKey> = {
+      list: "execution.presentation.script.list",
+      "read-production": "execution.presentation.script.readProduction",
+      "read-item": "execution.presentation.script.readItem",
+      "read-source": "execution.presentation.script.readSource",
+      "read-generation": "execution.presentation.script.readGeneration",
+      "read-workflow": "execution.presentation.script.readWorkflow",
+      "prepare-workflow": "execution.presentation.script.prepareWorkflow",
+      "submit-workflow": "execution.presentation.script.submitWorkflow",
+      "list-candidates": "execution.presentation.script.listCandidates",
+      "read-candidate": "execution.presentation.script.readCandidate",
+      "read-results": "execution.presentation.script.readResults",
+      "read-result": "execution.presentation.script.readResult",
+      issues: "execution.presentation.script.issues",
+      impact: "execution.presentation.script.impact",
+      "create-production": "execution.presentation.script.createProduction",
+      "revise-item": "execution.presentation.script.reviseItem",
+      "restore-item": "execution.presentation.script.restoreItem",
+      "submit-candidate": "execution.presentation.script.submitCandidate",
+      "add-review": "execution.presentation.script.addReview",
+    };
     const title =
-      {
-        list: "查看剧本列表",
-        "read-production": "读取剧本",
-        "read-item": "读取剧本条目",
-        "read-source": "读取原文",
-        "read-generation": "读取创作要求",
-        "read-workflow": "读取编剧流程",
-        "prepare-workflow": "准备创作范围",
-        "submit-workflow": "提交创作结果",
-        "list-candidates": "查看历史候选稿",
-        "read-candidate": "读取历史候选稿",
-        "read-results": "查看创作结果",
-        "read-result": "读取创作结果",
-        issues: "检查剧本",
-        impact: "分析改动影响",
-        "create-production": "新建剧本",
-        "create-item": `新建${kind}`,
-        "revise-item": "修改剧本条目",
-        "restore-item": "恢复剧本历史版本",
-        "submit-candidate": "提交候选稿",
-        "add-review": "提交审查意见",
-      }[verb] ?? `剧本 · ${verb || "操作"}`;
+      verb === "create-item"
+        ? t("execution.presentation.script.createItem", { kind })
+        : scriptTitleKeys[verb]
+          ? t(scriptTitleKeys[verb]!)
+          : t("execution.presentation.script.fallback", {
+              verb: verb || t("execution.presentation.script.defaultVerb"),
+            });
     const target =
       text(command.title) ||
       text(record(command.draft).title) ||
@@ -537,89 +575,90 @@ export function executionPresentation(
           .filter(Boolean)
           .join(" / ")
       : name === "list"
-        ? "当前工作空间"
+        ? t("execution.presentation.script.currentWorkspace")
         : "";
     return { title, detail: short(detail) };
   }
-  const labels: Record<string, string> = {
-    "read-input": "读取用户输入",
-    "connection-status": "检查连接",
-    list: "浏览内容",
-    search: "搜索内容",
-    "create-document": "新建文档",
-    "revise-document": "修改文档",
-    "create-interactive": "新建表格",
-    "revise-interactive": "修改表格",
-    "create-task": "创建事项",
-    "revise-task": "修改事项",
-    "list-tasks": "查看事项",
-    "reorder-tasks": "调整事项顺序",
-    "arrange-task": "安排事项",
-    "start-task": "开始事项",
-    "cancel-task": "取消事项",
-    "task-status": "查看事项状态",
-    "control-task": "调整事项执行",
-    "finish-task": "提交事项结果",
-    "organize-content": "整理内容",
-    link: "关联内容",
-    annotate: "添加批注",
-    "publish-understanding": "更新工作理解",
-    "list-applications": "查看应用",
-    "launch-application": "打开应用",
-    "conversation-search": "搜索对话消息",
-    relations: "读取内容关联",
-    "patch-interactive": "修改表格记录",
+  const labelKeys: Record<string, MessageKey> = {
+    "read-input": "execution.presentation.action.readInput",
+    "connection-status": "execution.presentation.action.connectionStatus",
+    list: "execution.presentation.action.list",
+    search: "execution.presentation.action.search",
+    "create-document": "execution.presentation.action.createDocument",
+    "revise-document": "execution.presentation.action.reviseDocument",
+    "create-interactive": "execution.presentation.action.createInteractive",
+    "revise-interactive": "execution.presentation.action.reviseInteractive",
+    "create-task": "execution.presentation.action.createTask",
+    "revise-task": "execution.presentation.action.reviseTask",
+    "list-tasks": "execution.presentation.action.listTasks",
+    "reorder-tasks": "execution.presentation.action.reorderTasks",
+    "arrange-task": "execution.presentation.action.arrangeTask",
+    "start-task": "execution.presentation.action.startTask",
+    "cancel-task": "execution.presentation.action.cancelTask",
+    "task-status": "execution.presentation.action.taskStatus",
+    "control-task": "execution.presentation.action.controlTask",
+    "finish-task": "execution.presentation.action.finishTask",
+    "organize-content": "execution.presentation.action.organizeContent",
+    link: "execution.presentation.action.link",
+    annotate: "execution.presentation.action.annotate",
+    "publish-understanding":
+      "execution.presentation.action.publishUnderstanding",
+    "list-applications": "execution.presentation.action.listApplications",
+    "launch-application": "execution.presentation.action.launchApplication",
+    "conversation-search": "execution.presentation.action.conversationSearch",
+    relations: "execution.presentation.action.relations",
+    "patch-interactive": "execution.presentation.action.patchInteractive",
   };
-  const nouns: Record<string, string> = {
-    projects: "项目",
-    conversations: "会话",
-    bookmarks: "浏览器收藏",
-    browser: "浏览器",
-    applications: "应用",
-    profile: "智能体资料",
-    cognitive: "认知应用",
-    "work-task": "事项",
+  const nounKeys: Record<string, MessageKey> = {
+    projects: "execution.presentation.noun.projects",
+    conversations: "execution.presentation.noun.conversations",
+    bookmarks: "execution.presentation.noun.bookmarks",
+    browser: "execution.presentation.noun.browser",
+    applications: "execution.presentation.noun.applications",
+    profile: "execution.presentation.noun.profile",
+    cognitive: "execution.presentation.noun.cognitive",
+    "work-task": "execution.presentation.noun.workTask",
   };
-  const verbs: Record<string, string> = {
-    list: "查看",
-    overview: "查看概览 · ",
-    read: "读取",
-    create: "新建",
-    rename: "重命名",
-    archive: "归档",
-    restore: "恢复",
-    delete: "删除",
-    update: "更新",
-    write: "写入",
-    search: "搜索",
-    open: "打开",
-    navigate: "访问",
-    status: "查看",
-    inspect: "检查",
-    launch: "打开",
-    add: "添加",
-    remove: "移除",
-    propose: "提议修改",
-    describe: "查看操作说明 · ",
-    invoke: "调用",
-    recover: "核对回执 · ",
-    version: "读取版本 · ",
-    revise: "修改",
-    cancel: "取消",
-    comment: "留言 · ",
-    deliver: "提交交付 · ",
-    complete: "标记完成 · ",
-    review: "验收 · ",
-    order: "查看排序 · ",
-    reorder: "调整顺序 · ",
-    "reorder-batch": "批量排序 · ",
-    start: "请求执行",
-    runs: "查看执行记录 · ",
-    responses: "查看回复 · ",
-    "run-status": "查看执行状态 · ",
-    stop: "停止",
-    pause: "暂停定时 · ",
-    resume: "恢复定时 · ",
+  const verbKeys: Record<string, MessageKey> = {
+    list: "execution.presentation.verb.list",
+    overview: "execution.presentation.verb.overview",
+    read: "execution.presentation.verb.read",
+    create: "execution.presentation.verb.create",
+    rename: "execution.presentation.verb.rename",
+    archive: "execution.presentation.verb.archive",
+    restore: "execution.presentation.verb.restore",
+    delete: "execution.presentation.verb.delete",
+    update: "execution.presentation.verb.update",
+    write: "execution.presentation.verb.write",
+    search: "execution.presentation.verb.search",
+    open: "execution.presentation.verb.open",
+    navigate: "execution.presentation.verb.navigate",
+    status: "execution.presentation.verb.status",
+    inspect: "execution.presentation.verb.inspect",
+    launch: "execution.presentation.verb.launch",
+    add: "execution.presentation.verb.add",
+    remove: "execution.presentation.verb.remove",
+    propose: "execution.presentation.verb.propose",
+    describe: "execution.presentation.verb.describe",
+    invoke: "execution.presentation.verb.invoke",
+    recover: "execution.presentation.verb.recover",
+    version: "execution.presentation.verb.version",
+    revise: "execution.presentation.verb.revise",
+    cancel: "execution.presentation.verb.cancel",
+    comment: "execution.presentation.verb.comment",
+    deliver: "execution.presentation.verb.deliver",
+    complete: "execution.presentation.verb.complete",
+    review: "execution.presentation.verb.review",
+    order: "execution.presentation.verb.order",
+    reorder: "execution.presentation.verb.reorder",
+    "reorder-batch": "execution.presentation.verb.reorderBatch",
+    start: "execution.presentation.verb.start",
+    runs: "execution.presentation.verb.runs",
+    responses: "execution.presentation.verb.responses",
+    "run-status": "execution.presentation.verb.runStatus",
+    stop: "execution.presentation.verb.stop",
+    pause: "execution.presentation.verb.pause",
+    resume: "execution.presentation.verb.resume",
   };
   const nested = record(
     args.management ??
@@ -635,21 +674,28 @@ export function executionPresentation(
     text(nested.action) ||
     text(nested.operation) ||
     text(record(nested.action).type);
-  const browserTitle =
-    (
-      {
-        snapshot: "读取网页界面",
-        fill: "填写网页表单",
-        click: "点击网页元素",
-      } as Record<string, string>
-    )[nestedAction] ?? (nested.requestId ? "读取网页操作结果" : "查看授权网页");
-  const title =
-    labels[action] ??
-    (action === "browser"
+  const browserTitleKeys: Record<string, MessageKey> = {
+    snapshot: "execution.presentation.browser.snapshot",
+    fill: "execution.presentation.browser.fill",
+    click: "execution.presentation.browser.click",
+  };
+  const browserTitle = browserTitleKeys[nestedAction]
+    ? t(browserTitleKeys[nestedAction]!)
+    : nested.requestId
+      ? t("execution.presentation.browser.readResult")
+      : t("execution.presentation.browser.viewAuthorized");
+  const title = labelKeys[action]
+    ? t(labelKeys[action]!)
+    : action === "browser"
       ? browserTitle
-      : nouns[action]
-        ? `${verbs[nestedAction] ?? "操作"}${nouns[action]}`
-        : action || tool);
+      : nounKeys[action]
+        ? t("execution.presentation.verbNoun", {
+            verb: t(
+              verbKeys[nestedAction] ?? "execution.presentation.verb.default",
+            ),
+            noun: t(nounKeys[action]!),
+          })
+        : action || tool;
   const artifact = state.artifacts.find(
     (a) =>
       a.id ===
@@ -687,14 +733,24 @@ export function executionResultSummary(value: string): string | null {
   try {
     const result = record(JSON.parse(value));
     if (result.ok === false)
-      return text(result.error) || "操作未成功，请查看返回详情。";
+      return text(result.error) || t("execution.presentation.result.failed");
     if (result.ok !== true) return null;
     if (Array.isArray(result.productions))
-      return `找到 ${typeof result.total === "number" ? result.total : result.productions.length} 部剧本${result.hasMore ? "，当前结果未全部列出" : ""}。`;
+      return t("execution.presentation.result.productions", {
+        total:
+          typeof result.total === "number"
+            ? result.total
+            : result.productions.length,
+        more: result.hasMore
+          ? t("execution.presentation.result.productionsMore")
+          : "",
+      });
     if (result.receipt && text(record(result.receipt).entityId))
-      return "已保存，操作回执已确认。";
+      return t("execution.presentation.result.saved");
     if (Array.isArray(result.items))
-      return `返回 ${result.items.length} 项结果。`;
+      return t("execution.presentation.result.items", {
+        count: result.items.length,
+      });
     return null;
   } catch {
     return null;
@@ -721,25 +777,28 @@ export function liveToolPresentation(
   } catch {
     /* Streaming arguments may be incomplete. */
   }
-  const status =
-    (
-      {
-        generating: "正在生成参数",
-        pending: "参数已生成",
-        running: "执行中",
-        queued: "排队中",
-        waiting_approval: "等待审批",
-        approval_required: "等待审批",
-        success: "已完成",
-        succeeded: "已完成",
-        completed: "已完成",
-        failed: "失败",
-        error: "失败",
-        cancelled: "已取消",
-      } as Record<string, string>
-    )[tool.status] ?? tool.status;
+  const statusKeys: Record<string, MessageKey> = {
+    generating: "execution.presentation.live.generating",
+    pending: "execution.presentation.live.pending",
+    running: "execution.presentation.live.running",
+    queued: "execution.presentation.live.queued",
+    waiting_approval: "execution.presentation.live.waitingApproval",
+    approval_required: "execution.presentation.live.waitingApproval",
+    success: "execution.presentation.live.completed",
+    succeeded: "execution.presentation.live.completed",
+    completed: "execution.presentation.live.completed",
+    failed: "execution.presentation.live.failed",
+    error: "execution.presentation.live.failed",
+    cancelled: "execution.presentation.live.cancelled",
+  };
+  const status = statusKeys[tool.status]
+    ? t(statusKeys[tool.status]!)
+    : tool.status;
   return {
-    title: presentation?.title ?? tool.name ?? "工具调用",
+    title:
+      presentation?.title ??
+      tool.name ??
+      t("execution.presentation.live.toolFallback"),
     detail: presentation?.detail,
     statusLabel: status,
   };
@@ -762,7 +821,7 @@ export function executionSnapshotJobPresentation(
     statusLabel:
       job.cancel_requested_at &&
       ["queued", "waiting_approval", "running"].includes(job.status)
-        ? "正在停止"
+        ? t("execution.presentation.job.stopping")
         : jobStatusLabel[job.status],
   };
 }

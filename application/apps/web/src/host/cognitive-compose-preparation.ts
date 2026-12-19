@@ -30,6 +30,7 @@ import type {
   createExchangeDraftCommands,
   InputDraft,
 } from "./exchange-drafts.js";
+import { t } from "../i18n/index.js";
 
 export type CognitiveComposeScope = Readonly<{
   key: string;
@@ -55,7 +56,6 @@ const same = (a: unknown, b: unknown) => {
     right = canonicalJsonBytes(b);
   return left.length === right.length && left.every((n, i) => n === right[i]);
 };
-const changed = "应用工作范围已有变化，原草稿已保留。";
 
 function expectedSurface(
   source: CognitiveAppViewUi,
@@ -93,7 +93,7 @@ export function composeCognitiveViewDraft(
       !scopeMatches(scope, source) ||
       !source.manifest.permissions.includes("input.compose")
     )
-      return { ok: false, error: changed };
+      return { ok: false, error: t("common_host.cognitive.appScopeChanged") };
     guardCognitiveAppInputCommand({ operation: latest });
     const target = parseCognitiveAppApplicationTarget({
       connectionId: source.binding.connectionId,
@@ -107,9 +107,12 @@ export function composeCognitiveViewDraft(
       previousTarget?.value !== undefined &&
       !sameCognitiveAppApplicationTarget(previousTarget.value, target)
     )
-      return { ok: false, error: "原输入已选择另一应用，原草稿已保留。" };
+      return {
+        ok: false,
+        error: t("common_host.cognitive.differentAppSelected"),
+      };
     if (latest.intent !== undefined)
-      return { ok: false, error: "原输入中已有专用意图，原草稿已保留。" };
+      return { ok: false, error: t("common_host.cognitive.existingIntent") };
     const selected = chooseCognitiveApplication(latest, target, {
       projectId: source.binding.projectId,
       expectedContextKey: scope.key,
@@ -118,11 +121,14 @@ export function composeCognitiveViewDraft(
     });
     if (!selected.ok) return selected;
     if (typeof request.text !== "string" || typeof latest.body !== "string")
-      return { ok: false, error: "应用输入格式无效，原草稿已保留。" };
+      return {
+        ok: false,
+        error: t("common_host.cognitive.invalidAppInputFormat"),
+      };
     const safeText = sanitizeComposedText(request.text);
     const body = [latest.body, safeText].filter(Boolean).join("\n");
     if (body.length > 30000)
-      return { ok: false, error: "追加后正文超过 30000 字，原草稿已保留。" };
+      return { ok: false, error: t("common_host.cognitive.bodyExceedsLimit") };
     const previousSlot = Object.getOwnPropertyDescriptor(
       latest,
       "cognitiveObject",
@@ -142,7 +148,10 @@ export function composeCognitiveViewDraft(
         !same(locator.authority, source.authority) ||
         (old && !same(old, locator)))
     )
-      return { ok: false, error: "原输入已绑定不同原件或版本，原草稿已保留。" };
+      return {
+        ok: false,
+        error: t("common_host.cognitive.differentOriginalOrVersion"),
+      };
     return {
       ok: true,
       draft: {
@@ -153,7 +162,10 @@ export function composeCognitiveViewDraft(
       bodyChanged: body !== latest.body,
     };
   } catch {
-    return { ok: false, error: "应用来源或输入格式无效，原草稿已保留。" };
+    return {
+      ok: false,
+      error: t("common_host.cognitive.invalidSourceOrInput"),
+    };
   }
 }
 

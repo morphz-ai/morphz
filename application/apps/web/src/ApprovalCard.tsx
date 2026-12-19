@@ -21,30 +21,33 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./components/ui/index.js";
+import { t, useLocale, type MessageKey } from "./i18n/index.js";
 
-const TOOL_LABELS: Record<string, string> = {
-  read: "读取文件",
-  read_file: "读取文件",
-  write: "写入文件",
-  write_file: "写入文件",
-  edit: "编辑文件",
-  edit_file: "编辑文件",
-  list_files: "查看目录",
-  search: "搜索文件内容",
-  list_skills: "查看技能列表",
-  exec: "执行命令",
-  transfer_artifact: "跨节点传输文件",
-};
+function getToolLabels(): Record<string, string> {
+  return {
+    read: t("common.approval.tool.read"),
+    read_file: t("common.approval.tool.read"),
+    write: t("common.approval.tool.write"),
+    write_file: t("common.approval.tool.write"),
+    edit: t("common.approval.tool.edit"),
+    edit_file: t("common.approval.tool.edit"),
+    list_files: t("common.approval.tool.listFiles"),
+    search: t("common.approval.tool.search"),
+    list_skills: t("common.approval.tool.listSkills"),
+    exec: t("common.approval.tool.exec"),
+    transfer_artifact: t("common.approval.tool.transferArtifact"),
+  };
+}
 
 function approvalToolLabel(tool: string): string {
-  return TOOL_LABELS[tool] ?? tool;
+  return getToolLabels()[tool] ?? tool;
 }
 
 export function formatApprovalOperation(
   action: ExecutionSnapshot["approvals"][number]["request"]["action"],
 ): { label: string; text: string } {
   if (action.kind === "shell" && typeof action.command === "string") {
-    return { label: "执行命令", text: action.command };
+    return { label: t("common.approval.execCommand"), text: action.command };
   }
   if (action.kind === "tool_operation" && typeof action.tool === "string") {
     const operation = String(action.operation ?? "");
@@ -57,11 +60,11 @@ export function formatApprovalOperation(
         ? approvalToolLabel(action.tool)
         : `${approvalToolLabel(action.tool)} · ${operation}`;
     return {
-      label: "操作",
+      label: t("common.approval.operation"),
       text: target ? `${mapped} · ${target}` : mapped,
     };
   }
-  return { label: "操作", text: JSON.stringify(action) };
+  return { label: t("common.approval.operation"), text: JSON.stringify(action) };
 }
 
 export function formatApprovalJustification(justification: string): string {
@@ -72,7 +75,14 @@ export function formatApprovalJustification(justification: string): string {
     );
   if (localPathMatch) {
     const [, tool, access, targetPath] = localPathMatch;
-    return `工具 ${approvalToolLabel(tool!)} 需要${access!.toLowerCase() === "write" ? "写入" : "读取"}工作区外路径：${targetPath}`;
+    return t("common.approval.justificationLocalPath", {
+      tool: approvalToolLabel(tool!),
+      access:
+        access!.toLowerCase() === "write"
+          ? t("common.approval.accessWrite")
+          : t("common.approval.accessRead"),
+      path: targetPath!,
+    });
   }
   const legacyRemoteMatch =
     /^the current Thread is using physical capability '([^']+)' on non-local Execution Target '[^']+' \(([^)]+)\)/iu.exec(
@@ -80,7 +90,10 @@ export function formatApprovalJustification(justification: string): string {
     );
   if (legacyRemoteMatch) {
     const [, tool, targetName] = legacyRemoteMatch;
-    return `在执行节点「${targetName}」使用「${approvalToolLabel(tool!)}」能力，需要你的批准。`;
+    return t("common.approval.justificationLegacyRemote", {
+      targetName: targetName!,
+      tool: approvalToolLabel(tool!),
+    });
   }
   const conciseRemoteMatch =
     /^(?:Runtime|Provider Node)\s+'([^']+)'(?:\s+command\s+`([^`]*)`|\s+on\s+'([^']+)')?\s+on Execution Target\s+'[^']+'\s+\(([^)]+)\)\s+requires approval$/iu.exec(
@@ -88,8 +101,16 @@ export function formatApprovalJustification(justification: string): string {
     );
   if (conciseRemoteMatch) {
     const [, tool, cmd, path, targetName] = conciseRemoteMatch;
-    const detail = cmd ? `（${cmd}）` : path ? `（${path}）` : "";
-    return `在执行节点「${targetName}」请求${approvalToolLabel(tool!)}${detail}，需要你的批准。`;
+    const detail = cmd
+      ? t("common.approval.detailWrap", { detail: cmd })
+      : path
+        ? t("common.approval.detailWrap", { detail: path })
+        : "";
+    return t("common.approval.justificationConciseRemote", {
+      targetName: targetName!,
+      tool: approvalToolLabel(tool!),
+      detail,
+    });
   }
   return justification;
 }
@@ -105,6 +126,7 @@ export function ApprovalDetails({
   approval: ExecutionSnapshot["approvals"][number];
   extraRows?: ReactNode;
 }) {
+  useLocale();
   const action = approval.request.action;
   const requested = approval.request.requested;
   const interaction =
@@ -123,7 +145,7 @@ export function ApprovalDetails({
       {heading && (
         <h3>
           <Shield size={15} />
-          需要你的批准
+          {t("common.approval.needsApproval")}
         </h3>
       )}
       {operationSummary ? (
@@ -139,23 +161,25 @@ export function ApprovalDetails({
       )}
       {action.cwd != null && (
         <div className="approval-operation">
-          <span>工作目录</span>
+          <span>{t("common.approval.cwd")}</span>
           <code>{String(action.cwd)}</code>
         </div>
       )}
       {(!interaction || !emptyApprovalDelta(requested)) && (
         <div className="approval-operation">
-          <span>新增权限</span>
+          <span>{t("common.approval.newPermissions")}</span>
           {knownScope ? (
             <div className="approval-capabilities">
               <span>
-                {requested.network === true ? "允许联网" : "不额外授权联网"}
+                {requested.network === true
+                  ? t("common.approval.allowNetwork")
+                  : t("common.approval.noExtraNetwork")}
               </span>
               {(
                 [
-                  ["read_roots", "读取："],
-                  ["write_roots", "写入："],
-                  ["secret_env", "传入凭据变量："],
+                  ["read_roots", t("common.approval.readPrefix")],
+                  ["write_roots", t("common.approval.writePrefix")],
+                  ["secret_env", t("common.approval.secretEnvPrefix")],
                 ] as const
               ).map(
                 ([key, label]) =>
@@ -165,7 +189,7 @@ export function ApprovalDetails({
                       <span>{label}</span>
                       {(requested[key] as string[]).map((value, index) => (
                         <span key={index}>
-                          {index > 0 && "、"}
+                          {index > 0 && t("common.approval.listSeparator")}
                           <code>{value}</code>
                         </span>
                       ))}
@@ -180,7 +204,7 @@ export function ApprovalDetails({
       )}
       {extraRows}
       <details className="approval-raw">
-        <summary>查看完整请求</summary>
+        <summary>{t("common.approval.viewFullRequest")}</summary>
         <pre>
           {JSON.stringify(
             {
@@ -198,8 +222,8 @@ export function ApprovalDetails({
       {(!interaction || reusable) && (
         <small className="muted">
           {reusable
-            ? "授权仅覆盖本次确认的范围和执行节点。"
-            : "仅授权本次操作。"}
+            ? t("common.approval.scopeReusableHint")
+            : t("common.approval.scopeOnceHint")}
         </small>
       )}
     </>
@@ -222,7 +246,17 @@ export function ApprovalCard({
   onInspect?: () => void;
   onRecheckNotice?: (message: string) => void;
 }) {
-  const [notice, setNotice] = useState("");
+  useLocale();
+  const [noticeState, setNoticeState] = useState<
+    | { kind: "key"; key: MessageKey }
+    | { kind: "text"; text: string }
+    | null
+  >(null);
+  const notice = noticeState
+    ? noticeState.kind === "key"
+      ? t(noticeState.key)
+      : noticeState.text
+    : "";
   const [locked, setLocked] = useState(false);
   const [checking, setChecking] = useState(false);
   const [rechecked, setRechecked] = useState<
@@ -269,9 +303,9 @@ export function ApprovalCard({
       );
       if (controller.signal.aborted) return;
       if (result.status === "resolved") {
-        const message = "此请求当前无需你处理。";
+        const message = t("common.approval.resolvedNotice");
         setRechecked({ kind: "resolved" });
-        setNotice(message);
+        setNoticeState({ kind: "key", key: "common.approval.resolvedNotice" });
         onRecheckNotice?.(message);
         return;
       }
@@ -285,22 +319,25 @@ export function ApprovalCard({
             ? null
             : { kind: "updated", approval: result.approval },
         );
-        setNotice("审批仍在等待处理，状态未变更。");
+        setNoticeState({
+          kind: "key",
+          key: "common.approval.stillPendingNotice",
+        });
         onRecheckNotice?.("");
         return;
       }
-      const message = "审批状态已更新，请核对最新请求。";
+      const message = t("common.approval.updatedNotice");
       setRechecked({ kind: "updated", approval: result.approval });
       setLocked(false);
       submitted.current = false;
-      setNotice(message);
+      setNoticeState({ kind: "key", key: "common.approval.updatedNotice" });
       onRecheckNotice?.(message);
     } catch (error) {
       if (controller.signal.aborted) return;
-      setNotice(
+      setNoticeState(
         error instanceof Error
-          ? error.message
-          : "核对最新状态失败，请稍后重试。",
+          ? { kind: "text", text: error.message }
+          : { kind: "key", key: "common.approval.recheckFailed" },
       );
     } finally {
       if (recheckAbort.current === controller) {
@@ -313,18 +350,24 @@ export function ApprovalCard({
     if (submitted.current || !available) return;
     submitted.current = true;
     setLocked(true);
-    setNotice("正在确认…");
+    setNoticeState({ kind: "key", key: "common.approval.confirming" });
     try {
       await client.controlExecution({
         scope,
         action,
       });
-      setNotice(action.type === "deny" ? "已拒绝本次请求" : "已提交授权决定");
+      setNoticeState({
+        kind: "key",
+        key:
+          action.type === "deny"
+            ? "common.approval.deniedNotice"
+            : "common.approval.submittedNotice",
+      });
     } catch (error) {
-      setNotice(
+      setNoticeState(
         error instanceof Error
-          ? error.message
-          : "结果未确认，请查看最新执行状态；不要重复批准。",
+          ? { kind: "text", text: error.message }
+          : { kind: "key", key: "common.approval.decideFailed" },
       );
     }
     // Remain locked even if the cached poll still contains this approval. A new
@@ -334,7 +377,7 @@ export function ApprovalCard({
   return (
     <section
       className="execution-approval inline-approval"
-      aria-label="待审批操作"
+      aria-label={t("common.approval.pendingOperationLabel")}
       data-approval-id={approval.request.approval_id}
       data-approval-fingerprint={onInspect ? approval.fingerprint : undefined}
       tabIndex={onInspect ? -1 : undefined}
@@ -348,25 +391,26 @@ export function ApprovalCard({
           )}
           {onInspect && (
             <Button variant="secondary" size="sm" onClick={onInspect}>
-              查看执行
+              {t("common.approval.inspectExecution")}
             </Button>
           )}
         </div>
       )}
       {!reconciled && <ApprovalDetails approval={approval} />}
       {!reconciled && !available && (
-        <p role="status">审批状态待确认，暂不能操作。</p>
+        <p role="status">{t("common.approval.unavailableHint")}</p>
       )}
       {notice && <p role="status">{notice}</p>}
       {!reconciled &&
         previouslySubmitted &&
-        notice === "审批仍在等待处理，状态未变更。" && (
+        noticeState?.kind === "key" &&
+        noticeState.key === "common.approval.stillPendingNotice" && (
           <small className="muted">
-            当前页面不会重复提交同一授权；如需重新处理，请点击「查看执行」核对最新记录或刷新后操作。
+            {t("common.approval.duplicateHint")}
           </small>
         )}
       {!reconciled && !notice && previouslySubmitted && (
-        <p role="status">已提交本次决定，等待最新状态确认。</p>
+        <p role="status">{t("common.approval.awaitingLatestHint")}</p>
       )}
       {!reconciled && (
         <div className="execution-actions approval-actions">
@@ -382,7 +426,9 @@ export function ApprovalCard({
               disabled={checking}
               onClick={() => void recheck()}
             >
-              {checking ? "正在核对…" : "核对最新状态"}
+              {checking
+                ? t("common.approval.checking")
+                : t("common.approval.recheckStatus")}
             </Button>
           )}
         </div>
@@ -402,6 +448,7 @@ export function ApprovalActions({
   disabled: boolean;
   onDecide(action: ExecutionApprovalControl): Promise<unknown>;
 }) {
+  useLocale();
   const [confirmation, setConfirmation] = useState<{
     scope: "objective" | "session";
     approval: typeof approval;
@@ -417,17 +464,22 @@ export function ApprovalActions({
   if (access) {
     const interaction = access === "app_interaction";
     return (
-      <div className="approval-computer" role="group" aria-label="电脑操作权限">
+      <div
+        className="approval-computer"
+        role="group"
+        aria-label={t("common.approval.computerPermissionGroup")}
+      >
         <p>
-          本任务内有效，最长{" "}
+          {t("common.approval.validInTaskPrefix")}
           <span>
-            {approvalLifetime(approval.request.lease_offer!.duration_secs)}。
+            {approvalLifetime(approval.request.lease_offer!.duration_secs)}
+            {t("common.approval.sentenceEnd")}
           </span>
         </p>
         <p>
           {interaction
-            ? "可查看和聚焦此应用的所有窗口，单击、双击、右键、悬停、滚动、按下控件或显示菜单。输入文字、剪贴板和快捷键需另行授权。其他应用及重启后的应用不在范围内。"
-            : "只能查看这个窗口，不能操作窗口或查看其他窗口。"}
+            ? t("common.approval.computerInteractionDesc")
+            : t("common.approval.computerObserveDesc")}
         </p>
         <div className="execution-actions approval-actions">
           <Button
@@ -436,7 +488,7 @@ export function ApprovalActions({
             disabled={disabled}
             onClick={() => void onDecide(action("deny"))}
           >
-            拒绝
+            {t("common.approval.deny")}
           </Button>
           <Button
             size="sm"
@@ -451,16 +503,16 @@ export function ApprovalActions({
               });
             }}
           >
-            本任务内允许
+            {t("common.approval.allowInTask")}
           </Button>
           <Button
             size="sm"
             variant="primary"
-            aria-label="仅允许这一次"
+            aria-label={t("common.approval.allowOnceAriaLabel")}
             disabled={disabled}
             onClick={() => void onDecide(action("allow-once"))}
           >
-            允许一次
+            {t("common.approval.allowOnce")}
           </Button>
         </div>
       </div>
@@ -474,22 +526,26 @@ export function ApprovalActions({
         disabled={disabled}
         onClick={() => void onDecide(action("deny"))}
       >
-        拒绝
+        {t("common.approval.deny")}
       </Button>
-      <div className="approval-allow" role="group" aria-label="允许操作">
+      <div
+        className="approval-allow"
+        role="group"
+        aria-label={t("common.approval.allowActionGroup")}
+      >
         <Button
           variant="primary"
           size="sm"
-          aria-label="仅允许这一次"
+          aria-label={t("common.approval.allowOnceAriaLabel")}
           disabled={disabled}
           onClick={() => void onDecide(action("allow-once"))}
         >
-          允许一次
+          {t("common.approval.allowOnce")}
         </Button>
         {scopes.length > 0 && (
           <ComposerOptions
-            label="更多授权范围"
-            menuLabel="授权范围"
+            label={t("common.approval.moreScopes")}
+            menuLabel={t("common.approval.scopesMenu")}
             triggerDisabled={disabled}
             triggerIcon={<ChevronDown />}
             triggerClassName="icon-button approval-scope-trigger"
@@ -498,8 +554,13 @@ export function ApprovalActions({
               .filter((scope) => scope !== "thread")
               .map((scope) => ({
                 label:
-                  scope === "objective" ? "在此目标内允许…" : "在此会话内允许…",
-                text: scope === "objective" ? "此目标内允许" : "此会话内允许",
+                  scope === "objective"
+                    ? t("common.approval.allowInObjectiveEllipsis")
+                    : t("common.approval.allowInSessionEllipsis"),
+                text:
+                  scope === "objective"
+                    ? t("common.approval.allowInObjectiveShort")
+                    : t("common.approval.allowInSessionShort"),
                 icon: scope === "objective" ? <Target /> : <MessagesSquare />,
                 onSelect: () => setConfirmation({ scope, approval }),
               }))}
@@ -536,10 +597,10 @@ export function ApprovalActions({
 
 function approvalLifetime(duration: number) {
   return duration % 3600 === 0
-    ? `${duration / 3600} 小时`
+    ? t("common.approval.durationHours", { count: duration / 3600 })
     : duration % 60 === 0
-      ? `${duration / 60} 分钟`
-      : `${duration} 秒`;
+      ? t("common.approval.durationMinutes", { count: duration / 60 })
+      : t("common.approval.durationSeconds", { count: duration });
 }
 
 function ScopedApprovalConfirmation({
@@ -555,25 +616,31 @@ function ScopedApprovalConfirmation({
   onClose(): void;
   onConfirm(): Promise<void>;
 }) {
+  useLocale();
   const offer = approval.request.lease_offer!;
   const duration = offer.duration_secs;
   const lifetime = approvalLifetime(duration);
   return (
     <Dialog
       className="execution-control-dialog"
-      aria-label="确认授权范围"
+      aria-label={t("common.approval.confirmScopeAriaLabel")}
       onClose={onClose}
       size="md"
     >
       <DialogHeader>
         <DialogTitle>
-          {scope === "objective" ? "在此目标内允许" : "在此会话内允许"}
+          {scope === "objective"
+            ? t("common.approval.allowInObjective")
+            : t("common.approval.allowInSession")}
         </DialogTitle>
-        <DialogClose aria-label="关闭" onClick={onClose} />
+        <DialogClose
+          aria-label={t("common.approval.close")}
+          onClick={onClose}
+        />
       </DialogHeader>
       <DialogBody>
         <DialogDescription>
-          仅允许下列范围内的同类操作，批准后 {lifetime}内有效。
+          {t("common.approval.scopedConfirmDesc", { lifetime })}
         </DialogDescription>
         <ApprovalDetails
           reusable
@@ -584,11 +651,11 @@ function ScopedApprovalConfirmation({
           }}
           extraRows={
             <div className="approval-operation">
-              <span>执行节点</span>
+              <span>{t("common.approval.executionNode")}</span>
               {["computer_use", "browser_use"].includes(
                 String(approval.request.action.tool),
               ) ? (
-                <span>仅当前请求所在的节点</span>
+                <span>{t("common.approval.currentRequestNodeOnly")}</span>
               ) : (
                 <code>{offer.target_id}</code>
               )}
@@ -598,14 +665,14 @@ function ScopedApprovalConfirmation({
       </DialogBody>
       <DialogFooter>
         <Button variant="secondary" onClick={onClose}>
-          取消
+          {t("common.approval.cancel")}
         </Button>
         <Button
           variant="primary"
           disabled={disabled || !(duration > 0)}
           onClick={() => void onConfirm()}
         >
-          确认允许
+          {t("common.approval.confirmAllow")}
         </Button>
       </DialogFooter>
     </Dialog>

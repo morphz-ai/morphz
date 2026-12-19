@@ -44,8 +44,11 @@ import {
   nextLocalDay,
   snoozePresetIso,
   taskProjectLabel,
+  translateTaskPresentationLabel,
+  translateTaskPresentationReason,
   type TaskArtifact,
 } from "./task-list.js";
+import { t, useLocale } from "./i18n/index.js";
 import { useTaskArrangement } from "./TaskArrangement.js";
 import { RunningActivityIcon } from "./RunningActivityIcon.js";
 import { TaskRunTraceView } from "./TaskRunTraceView.js";
@@ -76,17 +79,17 @@ function responseMilestoneBadge(
     case "comment":
       return null;
     case "agent_update":
-      return { label: "交付", variant: "accent" };
+      return { label: t("tasks.inspector.milestone.agentUpdate"), variant: "accent" };
     case "result":
-      return { label: "提交结果", variant: "default" };
+      return { label: t("tasks.inspector.milestone.result"), variant: "default" };
     case "review_accept":
-      return { label: "已通过", variant: "success" };
+      return { label: t("tasks.inspector.milestone.reviewAccept"), variant: "success" };
     case "review_reject":
-      return { label: "退回修改", variant: "warning" };
+      return { label: t("tasks.inspector.milestone.reviewReject"), variant: "warning" };
     case "decline_redirect":
       return isDeclineContext
-        ? { label: "已驳回", variant: "warning" }
-        : { label: "已转交", variant: "accent" };
+        ? { label: t("tasks.inspector.milestone.declined"), variant: "warning" }
+        : { label: t("tasks.inspector.milestone.redirected"), variant: "accent" };
     default:
       return null;
   }
@@ -111,6 +114,7 @@ export function TaskResponseTimeline({
   state: Workspace;
   needsHumanResult: boolean;
 }) {
+  useLocale();
   const actors = new Map(state.actants.map((a) => [a.id, a]));
   return (
     <ul className="task-detail-timeline">
@@ -177,6 +181,7 @@ export function TaskInspectorPanel({
   onOpenConversation?: (projectId: string, conversationId: string) => void;
   onSelectTask?: (taskId: string) => void;
 }) {
+  useLocale();
   const sourceOption = useSourceOption();
   const [optimisticPatch, setOptimisticPatch] = useState<
     Record<string, unknown> | null
@@ -328,7 +333,9 @@ export function TaskInspectorPanel({
     },
     failed: (cause) =>
       setResponsesError(
-        cause instanceof Error ? cause.message : "无法读取事项协作记录。",
+        cause instanceof Error
+          ? cause.message
+          : t("tasks.inspector.collaborationReadError"),
       ),
   });
 
@@ -566,7 +573,7 @@ export function TaskInspectorPanel({
         entry.availability === "deleted";
       return {
         id,
-        title: entry?.title ?? "查看交付产物",
+        title: entry?.title ?? t("tasks.inspector.viewDeliverable"),
         deleted: isDeleted,
         unavailable: !entry,
       };
@@ -581,7 +588,11 @@ export function TaskInspectorPanel({
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "操作未确认，请重试。");
+      setError(
+        e instanceof Error
+          ? e.message
+          : t("tasks.common.operationUnconfirmedRetry"),
+      );
     } finally {
       setBusy(false);
     }
@@ -602,7 +613,7 @@ export function TaskInspectorPanel({
   async function saveCoreEdits() {
     const trimmedTitle = titleDraft.trim();
     if (!trimmedTitle) {
-      setError("事项标题不能为空。");
+      setError(t("tasks.inspector.titleRequired"));
       return;
     }
     if (!dirty) {
@@ -642,7 +653,7 @@ export function TaskInspectorPanel({
     const body = decisionBody.trim();
     if (decisionMode === "decline_redirect") {
       if (!body) {
-        setError("请说明调整意见或要求。");
+        setError(t("tasks.inspector.declineBodyRequired"));
         return;
       }
       await runAction(async () => {
@@ -662,8 +673,8 @@ export function TaskInspectorPanel({
       if (!body) {
         setError(
           content.delivery === "ready"
-            ? "请先写明修改意见。"
-            : "请先写明需要补充的要求。",
+            ? t("tasks.inspector.rejectBodyRequired")
+            : t("tasks.inspector.moreReqBodyRequired"),
         );
         return;
       }
@@ -682,7 +693,7 @@ export function TaskInspectorPanel({
     }
     if (decisionMode === "complete_result") {
       if (!body && needsHumanResult) {
-        setError("请先写下结果说明。");
+        setError(t("tasks.inspector.resultBodyRequired"));
         return;
       }
       await runAction(async () => {
@@ -722,18 +733,23 @@ export function TaskInspectorPanel({
     Date.parse(content.notBefore) > Date.now();
   const runActionLabel =
     presentation.label === "执行失败"
-      ? "重试"
+      ? t("tasks.inspector.retry")
       : presentation.label === "已运行 · 待确认" ||
           presentation.label === "已停止"
-        ? "重新执行"
+        ? t("tasks.inspector.rerun")
         : scheduledFuture
-          ? "安排定时执行"
-          : "开始执行";
+          ? t("tasks.inspector.scheduleRun")
+          : t("tasks.inspector.startRun");
+
+  const presentationLabel = translateTaskPresentationLabel(presentation.label);
+  const presentationReason = translateTaskPresentationReason(
+    presentation.reason,
+  );
 
   return (
     <aside
       className="task-inspector-panel task-detail-surface"
-      aria-label={`事项详情：${task.title}`}
+      aria-label={t("tasks.inspector.aria", { title: task.title })}
       data-task-inspector-id={task.id}
     >
       <header className="task-detail-header">
@@ -743,11 +759,11 @@ export function TaskInspectorPanel({
               variant="ghost"
               size="sm"
               className="task-detail-back"
-              aria-label="关闭事项详情"
+              aria-label={t("tasks.inspector.closeAria")}
               onClick={onClose}
             >
               <ArrowLeft aria-hidden="true" />
-              <span>返回</span>
+              <span>{t("tasks.common.back")}</span>
             </Button>
           </span>
           <Badge
@@ -765,14 +781,22 @@ export function TaskInspectorPanel({
             }
           >
             {isLiveRunning && <RunningActivityIcon />}
-            <span>{!content.assigneeId && !ended ? "未指派" : presentation.label}</span>
+            <span>
+              {!content.assigneeId && !ended
+                ? t("tasks.common.unassigned")
+                : presentationLabel}
+            </span>
           </Badge>
           {content.downstreamBlockingCount ? (
             <Badge
               variant="warning"
-              title={`有 ${content.downstreamBlockingCount} 个未完成事项依赖此事项先完成`}
+              title={t("tasks.inspector.blockingTooltip", {
+                count: content.downstreamBlockingCount,
+              })}
             >
-              阻塞 {content.downstreamBlockingCount} 项
+              {t("tasks.inspector.blockingCount", {
+                count: content.downstreamBlockingCount,
+              })}
             </Badge>
           ) : null}
         </div>
@@ -795,7 +819,7 @@ export function TaskInspectorPanel({
               }
             >
               <RotateCcw aria-hidden="true" />
-              <span>重新打开</span>
+              <span>{t("tasks.inspector.reopen")}</span>
             </Button>
           )}
           {(Boolean(threadId) || content.runRequested > 0 || isLiveRunning) &&
@@ -803,11 +827,11 @@ export function TaskInspectorPanel({
               <Button
                 variant="secondary"
                 size="xs"
-                aria-label="返回事项详情"
+                aria-label={t("tasks.inspector.backToDetailAria")}
                 onClick={() => setInspectorTab("detail")}
               >
                 <ArrowLeft aria-hidden="true" />
-                <span>返回详情</span>
+                <span>{t("tasks.inspector.backToDetail")}</span>
               </Button>
             ) : isLiveRunning ? (
               <Button
@@ -815,50 +839,52 @@ export function TaskInspectorPanel({
                 size="xs"
                 className="task-trace-live-btn"
                 data-live="true"
-                aria-label="查看执行记录"
-                title="查看当前正在执行的过程"
+                aria-label={t("tasks.inspector.viewTraceAria")}
+                title={t("tasks.inspector.viewLiveTraceTitle")}
                 onClick={() => setInspectorTab("trace")}
               >
                 <RunningActivityIcon />
-                <span className="task-live-shimmer-text">执行中</span>
+                <span className="task-live-shimmer-text">
+                  {t("tasks.inspector.running")}
+                </span>
               </Button>
             ) : (
               <Button
                 variant="ghost"
                 size="xs"
-                aria-label="查看执行记录"
+                aria-label={t("tasks.inspector.viewTraceAria")}
                 onClick={() => setInspectorTab("trace")}
               >
                 <Activity aria-hidden="true" />
-                <span>执行过程</span>
+                <span>{t("tasks.inspector.traceTab")}</span>
               </Button>
             ))}
           {inspectorTab === "detail" && !editingDoc && (
             <Button
               variant="ghost"
               size="xs"
-              aria-label="编辑事项"
+              aria-label={t("tasks.inspector.editTaskAria")}
               disabled={!client.online || busy}
               onClick={() => openDocEditor("desc")}
             >
               <Pencil aria-hidden="true" />
-              <span>编辑</span>
+              <span>{t("tasks.common.edit")}</span>
             </Button>
           )}
           <Button
             variant="ghost"
             size="xs"
-            aria-label={`版本与历史：${task.title}`}
+            aria-label={t("tasks.inspector.historyAria", { title: task.title })}
             onClick={() => onOpenHistory(task.id)}
           >
             <History aria-hidden="true" />
-            <span>历史</span>
+            <span>{t("tasks.inspector.history")}</span>
           </Button>
           {!ended && !runBusy && !decisionMode && (
             <Button
               variant="ghost"
               size="xs"
-              aria-label="取消事项"
+              aria-label={t("tasks.inspector.cancelTaskAria")}
               className="task-detail-cancel-btn"
               disabled={allBusy}
               onClick={() =>
@@ -871,7 +897,7 @@ export function TaskInspectorPanel({
                 )
               }
             >
-              取消
+              {t("tasks.common.cancel")}
             </Button>
           )}
         </div>
@@ -903,7 +929,7 @@ export function TaskInspectorPanel({
                   <Textarea
                     ref={titleEditRef}
                     unstyled
-                    aria-label="事项标题"
+                    aria-label={t("tasks.inspector.titleAria")}
                     className="task-detail-title-input resize-none"
                     rows={1}
                     maxLength={180}
@@ -923,9 +949,9 @@ export function TaskInspectorPanel({
                   <Textarea
                     ref={descEditRef}
                     unstyled
-                    aria-label="事项说明"
+                    aria-label={t("tasks.inspector.descAria")}
                     className="task-detail-desc-input"
-                    placeholder="添加说明（支持 Markdown 格式）…"
+                    placeholder={t("tasks.inspector.descEditPlaceholder")}
                     rows={7}
                     maxLength={30000}
                     value={descDraft}
@@ -948,7 +974,7 @@ export function TaskInspectorPanel({
                       disabled={allBusy || !titleDraft.trim() || !dirty}
                       onClick={() => void saveCoreEdits()}
                     >
-                      保存修改
+                      {t("tasks.inspector.saveChanges")}
                     </Button>
                     <Button
                       variant="ghost"
@@ -956,7 +982,7 @@ export function TaskInspectorPanel({
                       disabled={busy}
                       onClick={cancelCoreEdits}
                     >
-                      取消
+                      {t("tasks.common.cancel")}
                     </Button>
                   </div>
                 </>
@@ -964,7 +990,11 @@ export function TaskInspectorPanel({
                 <>
                   <h2
                     className="task-detail-title"
-                    title={client.online ? "点击编辑标题" : undefined}
+                    title={
+                      client.online
+                        ? t("tasks.inspector.clickToEditTitle")
+                        : undefined
+                    }
                     onClick={() => {
                       if (!client.online || busy) return;
                       if (window.getSelection()?.toString()) return;
@@ -976,7 +1006,7 @@ export function TaskInspectorPanel({
                   {content.description ? (
                     <div
                       className="task-detail-desc-markdown task-description"
-                      aria-label="事项说明"
+                      aria-label={t("tasks.inspector.descAria")}
                     >
                       <TaskMarkdown source={content.description} />
                     </div>
@@ -988,7 +1018,7 @@ export function TaskInspectorPanel({
                       disabled={allBusy}
                       onClick={() => openDocEditor("desc")}
                     >
-                      添加说明（支持 Markdown）…
+                      {t("tasks.inspector.addDescButton")}
                     </Button>
                   )}
                 </>
@@ -996,7 +1026,10 @@ export function TaskInspectorPanel({
             </section>
 
         {!!content.assigneeId && (!ended || decisionMode) && (
-          <section className="task-detail-actions-block" aria-label="事项决策操作">
+          <section
+            className="task-detail-actions-block"
+            aria-label={t("tasks.inspector.actionsAria")}
+          >
             {decisionMode && (
               <div className="task-detail-decision-form">
                 <Textarea
@@ -1004,24 +1037,24 @@ export function TaskInspectorPanel({
                   aria-label={
                     decisionMode === "decline_redirect"
                       ? needsHumanResult
-                        ? "驳回说明"
-                        : "转交说明"
+                        ? t("tasks.inspector.declineLabel")
+                        : t("tasks.inspector.redirectLabel")
                       : decisionMode === "request_changes"
                         ? content.delivery === "ready"
-                          ? "修改意见"
-                          : "补充要求"
-                        : "结果说明"
+                          ? t("tasks.inspector.rejectLabel")
+                          : t("tasks.inspector.moreReqLabel")
+                        : t("tasks.inspector.resultLabel")
                   }
                   placeholder={
                     decisionMode === "decline_redirect"
                       ? needsHumanResult
-                        ? "说明原因或希望智能体如何调整…"
-                        : "补充要求，智能体将接手处理…"
+                        ? t("tasks.inspector.declinePlaceholder")
+                        : t("tasks.inspector.redirectPlaceholder")
                       : decisionMode === "request_changes"
                         ? content.delivery === "ready"
-                          ? "说明需要修改的地方…"
-                          : "补充要求或调整说明，智能体将继续执行…"
-                        : "写下结果或结论…"
+                          ? t("tasks.inspector.rejectPlaceholder")
+                          : t("tasks.inspector.moreReqPlaceholder")
+                        : t("tasks.inspector.resultPlaceholder")
                   }
                   rows={3}
                   maxLength={30000}
@@ -1044,13 +1077,13 @@ export function TaskInspectorPanel({
                   >
                     {decisionMode === "decline_redirect"
                       ? needsHumanResult
-                        ? "确认驳回"
-                        : "确认转交"
+                        ? t("tasks.inspector.confirmDecline")
+                        : t("tasks.inspector.confirmRedirect")
                       : decisionMode === "request_changes"
                         ? content.delivery === "ready"
-                          ? "确认退回"
-                          : "发送并继续"
-                        : "确认提交"}
+                          ? t("tasks.inspector.confirmReject")
+                          : t("tasks.inspector.sendAndContinue")
+                        : t("tasks.inspector.confirmSubmit")}
                   </Button>
                   <Button
                     variant="ghost"
@@ -1062,7 +1095,7 @@ export function TaskInspectorPanel({
                       setError("");
                     }}
                   >
-                    取消
+                    {t("tasks.common.cancel")}
                   </Button>
                 </div>
               </div>
@@ -1086,7 +1119,7 @@ export function TaskInspectorPanel({
                   }
                 >
                   <CheckCircle2 aria-hidden="true" />
-                  <span>通过</span>
+                  <span>{t("tasks.inspector.accept")}</span>
                 </Button>
                 {isBuiltinAgentAssignee && (
                   <Button
@@ -1099,7 +1132,7 @@ export function TaskInspectorPanel({
                     }}
                   >
                     <RotateCcw aria-hidden="true" />
-                    <span>退回修改</span>
+                    <span>{t("tasks.inspector.requestChanges")}</span>
                   </Button>
                 )}
               </div>
@@ -1128,7 +1161,11 @@ export function TaskInspectorPanel({
                   }}
                 >
                   <CheckCircle2 aria-hidden="true" />
-                  <span>{needsHumanResult ? "提交结果" : "完成"}</span>
+                  <span>
+                    {needsHumanResult
+                      ? t("tasks.inspector.submitResult")
+                      : t("tasks.inspector.complete")}
+                  </span>
                 </Button>
                 {(needsHumanResult || Boolean(agentActor)) && (
                   <Button
@@ -1140,7 +1177,9 @@ export function TaskInspectorPanel({
                       setDecisionBody("");
                     }}
                   >
-                    {needsHumanResult ? "驳回" : "转交智能体"}
+                    {needsHumanResult
+                      ? t("tasks.inspector.decline")
+                      : t("tasks.inspector.redirectToAgent")}
                   </Button>
                 )}
               </div>
@@ -1151,7 +1190,7 @@ export function TaskInspectorPanel({
               isCollaboratorAssignee &&
               content.delivery !== "ready" && (
                 <p className="task-detail-collaborator-note">
-                  由协作伙伴推进并提交交付
+                  {t("tasks.inspector.collaboratorNote")}
                 </p>
               )}
 
@@ -1179,7 +1218,7 @@ export function TaskInspectorPanel({
                           }
                         >
                           <CheckCircle2 aria-hidden="true" />
-                          <span>确认完成</span>
+                          <span>{t("tasks.inspector.confirmComplete")}</span>
                         </Button>
                         <Button
                           variant="secondary"
@@ -1191,7 +1230,7 @@ export function TaskInspectorPanel({
                           }}
                         >
                           <RotateCcw aria-hidden="true" />
-                          <span>补充要求</span>
+                          <span>{t("tasks.inspector.addRequirements")}</span>
                         </Button>
                         <Button
                           variant="ghost"
@@ -1208,7 +1247,7 @@ export function TaskInspectorPanel({
                           }
                         >
                           <Play aria-hidden="true" />
-                          <span>重新执行</span>
+                          <span>{t("tasks.inspector.rerun")}</span>
                         </Button>
                       </>
                     ) : (
@@ -1241,7 +1280,7 @@ export function TaskInspectorPanel({
                             }}
                           >
                             <RotateCcw aria-hidden="true" />
-                            <span>补充要求</span>
+                            <span>{t("tasks.inspector.addRequirements")}</span>
                           </Button>
                         )}
                         <Button
@@ -1260,7 +1299,7 @@ export function TaskInspectorPanel({
                           }
                         >
                           <CheckCircle2 aria-hidden="true" />
-                          <span>标记完成</span>
+                          <span>{t("tasks.inspector.markComplete")}</span>
                         </Button>
                       </>
                     )
@@ -1280,7 +1319,11 @@ export function TaskInspectorPanel({
                       }
                     >
                       <Square aria-hidden="true" />
-                      <span>{run.stopRequested ? "停止待确认" : "停止执行"}</span>
+                      <span>
+                        {run.stopRequested
+                          ? t("tasks.inspector.stopPending")
+                          : t("tasks.inspector.stopRun")}
+                      </span>
                     </Button>
                   ) : null}
                 </div>
@@ -1288,20 +1331,27 @@ export function TaskInspectorPanel({
           </section>
         )}
 
-        <section className="task-detail-props" aria-label="事项安排属性">
+        <section
+          className="task-detail-props"
+          aria-label={t("tasks.inspector.propsAria")}
+        >
           <label
             className="task-prop-row"
-            title={runBusy ? "先停止执行，再修改负责人" : undefined}
+            title={
+              runBusy
+                ? t("tasks.arrangement.stopBeforeChangeAssignee")
+                : undefined
+            }
           >
             <span className="task-prop-label">
               <User aria-hidden="true" />
-              <span>负责人</span>
+              <span>{t("tasks.inspector.propAssignee")}</span>
             </span>
             <span className="task-prop-select-wrap">
               <Select
                 unstyled
                 className="task-prop-select"
-                aria-label="详情页负责人"
+                aria-label={t("tasks.inspector.propAssigneeAria")}
                 value={content.assigneeId ?? ""}
                 disabled={allBusy || runBusy}
                 onChange={(e) =>
@@ -1310,14 +1360,16 @@ export function TaskInspectorPanel({
                   })
                 }
               >
-                <option value="">未指派</option>
+                <option value="">{t("tasks.common.unassigned")}</option>
                 {assigneeOptions.members.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.id === client.boot?.actantId ? "我" : a.name}
+                    {a.id === client.boot?.actantId
+                      ? t("tasks.common.me")
+                      : a.name}
                   </option>
                 ))}
                 {assigneeOptions.collaborators.length > 0 && (
-                  <optgroup label="协作伙伴">
+                  <optgroup label={t("tasks.common.collaborators")}>
                     {assigneeOptions.collaborators.map((a) => (
                       <option key={a.id} value={a.id} disabled={a.disabled}>
                         {a.name}
@@ -1332,17 +1384,21 @@ export function TaskInspectorPanel({
 
           <label
             className="task-prop-row"
-            title={runBusy ? "先停止执行，再修改项目" : undefined}
+            title={
+              runBusy
+                ? t("tasks.arrangement.stopBeforeChangeProject")
+                : undefined
+            }
           >
             <span className="task-prop-label">
               <FolderOpen aria-hidden="true" />
-              <span>项目</span>
+              <span>{t("tasks.inspector.propProject")}</span>
             </span>
             <span className="task-prop-select-wrap">
               <Select
                 unstyled
                 className="task-prop-select"
-                aria-label="详情页所属项目"
+                aria-label={t("tasks.inspector.propProjectAria")}
                 value={task.projectId}
                 disabled={allBusy || runBusy}
                 onChange={(e) =>
@@ -1362,14 +1418,14 @@ export function TaskInspectorPanel({
           <label className="task-prop-row">
             <span className="task-prop-label">
               <Calendar aria-hidden="true" />
-              <span>计划</span>
+              <span>{t("tasks.inspector.propScheduled")}</span>
             </span>
             <Input
               unstyled
               type="date"
               className="task-prop-date"
               data-empty={content.scheduledFor ? undefined : "true"}
-              aria-label="详情页计划日期"
+              aria-label={t("tasks.inspector.propScheduledAria")}
               value={content.scheduledFor ?? ""}
               disabled={allBusy}
               onChange={(e) =>
@@ -1383,7 +1439,7 @@ export function TaskInspectorPanel({
           <div className="task-prop-row">
             <span className="task-prop-label">
               <Clock aria-hidden="true" />
-              <span>截止</span>
+              <span>{t("tasks.inspector.propDue")}</span>
             </span>
             <div className="task-prop-datetime-group">
               <Input
@@ -1391,7 +1447,7 @@ export function TaskInspectorPanel({
                 type="date"
                 className="task-prop-date"
                 data-empty={content.dueDate && dueDateDay(content.dueDate) ? undefined : "true"}
-                aria-label="详情页截止日期"
+                aria-label={t("tasks.inspector.propDueDateAria")}
                 value={content.dueDate ? dueDateDay(content.dueDate) : ""}
                 disabled={allBusy}
                 onChange={(e) => {
@@ -1409,10 +1465,10 @@ export function TaskInspectorPanel({
                 type="time"
                 className="task-prop-time"
                 data-empty={content.dueDate && dueDateTimePart(content.dueDate) ? undefined : "true"}
-                aria-label="详情页截止时间"
+                aria-label={t("tasks.inspector.propDueTimeAria")}
                 value={content.dueDate ? dueDateTimePart(content.dueDate) : ""}
                 disabled={allBusy}
-                title="可选精确时刻（留空为仅按日期截止）"
+                title={t("tasks.inspector.propDueTimeTitle")}
                 onChange={(e) => {
                   const day = content.dueDate
                     ? dueDateDay(content.dueDate)
@@ -1430,20 +1486,20 @@ export function TaskInspectorPanel({
               <label className="task-prop-row">
                 <span className="task-prop-label">
                   <Timer aria-hidden="true" />
-                  <span>定时</span>
+                  <span>{t("tasks.inspector.propSchedule")}</span>
                 </span>
                 <Input
                   unstyled
                   type="datetime-local"
                   className="task-prop-date"
                   data-empty={content.notBefore ? undefined : "true"}
-                  aria-label="详情页定时触发时间"
+                  aria-label={t("tasks.inspector.propScheduleAria")}
                   value={isoToLocalDateTimeInput(content.notBefore)}
                   disabled={allBusy || runBusy}
                   title={
                     runBusy
-                      ? "事项已有执行在途，请先停止执行再修改定时"
-                      : "留空为点击后立即执行；设为未来时间则由 Runtime 准时触发"
+                      ? t("tasks.inspector.propScheduleBusyTitle")
+                      : t("tasks.inspector.propScheduleTitle")
                   }
                   onChange={(e) =>
                     void arrangement.save(task, {
@@ -1456,13 +1512,13 @@ export function TaskInspectorPanel({
               <label className="task-prop-row">
                 <span className="task-prop-label">
                   <Repeat aria-hidden="true" />
-                  <span>重复</span>
+                  <span>{t("tasks.inspector.propRepeat")}</span>
                 </span>
                 <span className="task-prop-select-wrap">
                   <Select
                     unstyled
                     className="task-prop-select"
-                    aria-label="详情页重复周期"
+                    aria-label={t("tasks.inspector.propRepeatAria")}
                     value={
                       content.everySeconds === null
                         ? ""
@@ -1477,17 +1533,19 @@ export function TaskInspectorPanel({
                       })
                     }
                   >
-                    <option value="">单次</option>
-                    <option value="900">每 15 分钟</option>
-                    <option value="3600">每小时</option>
-                    <option value="86400">每天</option>
-                    <option value="604800">每周</option>
+                    <option value="">{t("tasks.inspector.repeatOnce")}</option>
+                    <option value="900">{t("tasks.every.15m")}</option>
+                    <option value="3600">{t("tasks.every.hourly")}</option>
+                    <option value="86400">{t("tasks.every.daily")}</option>
+                    <option value="604800">{t("tasks.every.weekly")}</option>
                     {content.everySeconds !== null &&
                       ![900, 3600, 86400, 604800].includes(
                         content.everySeconds,
                       ) && (
                         <option value={String(content.everySeconds)}>
-                          每 {Math.round(content.everySeconds / 60)} 分钟
+                          {t("tasks.inspector.repeatCustomMinutes", {
+                            count: Math.round(content.everySeconds / 60),
+                          })}
                         </option>
                       )}
                   </Select>
@@ -1504,9 +1562,11 @@ export function TaskInspectorPanel({
             <div
               className="task-prop-row task-prop-row-wide"
               role="group"
-              aria-label="延后安排"
+              aria-label={t("tasks.inspector.snoozeGroupAria")}
             >
-              <span className="task-prop-label">稍后</span>
+              <span className="task-prop-label">
+                {t("tasks.inspector.later")}
+              </span>
               <div className="task-prop-chips">
                 <Button
                   variant="ghost"
@@ -1519,7 +1579,7 @@ export function TaskInspectorPanel({
                     })
                   }
                 >
-                  明天再处理
+                  {t("tasks.inspector.tomorrowSnooze")}
                 </Button>
                 <Button
                   variant="ghost"
@@ -1531,7 +1591,7 @@ export function TaskInspectorPanel({
                     })
                   }
                 >
-                  下周一
+                  {t("tasks.inspector.nextMonday")}
                 </Button>
                 {isSnoozed && (
                   <Button
@@ -1542,7 +1602,7 @@ export function TaskInspectorPanel({
                       void arrangement.save(task, { snoozeUntil: null })
                     }
                   >
-                    恢复到今天
+                    {t("tasks.inspector.restoreToday")}
                   </Button>
                 )}
               </div>
@@ -1550,24 +1610,30 @@ export function TaskInspectorPanel({
           )}
         </section>
 
-        {presentation.reason && (
-          <p className="task-detail-reason">{presentation.reason}</p>
+        {presentationReason && (
+          <p className="task-detail-reason">{presentationReason}</p>
         )}
 
         {(createdByActor?.kind === 'agent' || content.originThreadId || content.originConversationId ||
           upstreamDeps.length > 0 ||
           downstreamDeps.length > 0 ||
           deliverables.length > 0) && (
-          <section className="task-detail-relations" aria-label="来源与关联">
+          <section
+            className="task-detail-relations"
+            aria-label={t("tasks.inspector.relationsAria")}
+          >
             {createdByActor?.kind === 'agent' || content.originThreadId ? (
               <div className="task-detail-relation-row">
-                <span className="task-detail-section-label"><ExternalLink aria-hidden="true"/>来源对话</span>
+                <span className="task-detail-section-label">
+                  <ExternalLink aria-hidden="true" />
+                  {t("tasks.inspector.sourceChat")}
+                </span>
                 <Button
                   variant="outline"
                   size="xs"
                   onClick={sourceOption({ kind: "task", id: task.id }).onSelect}
                 >
-                  回到原消息
+                  {t("tasks.inspector.backToMessage")}
                 </Button>
               </div>
             ) : content.originConversationId &&
@@ -1576,7 +1642,7 @@ export function TaskInspectorPanel({
                 <div className="task-detail-relation-row">
                   <span className="task-detail-section-label">
                     <ExternalLink aria-hidden="true" />
-                    <span>来源对话</span>
+                    <span>{t("tasks.inspector.sourceChat")}</span>
                   </span>
                   <Button
                     variant="outline"
@@ -1588,7 +1654,7 @@ export function TaskInspectorPanel({
                       )
                     }
                   >
-                    回到原对话
+                    {t("tasks.inspector.backToChat")}
                   </Button>
                 </div>
               )}
@@ -1596,7 +1662,7 @@ export function TaskInspectorPanel({
               <div className="task-detail-relation-row">
                 <span className="task-detail-section-label">
                   <GitBranch aria-hidden="true" />
-                  <span>前置事项</span>
+                  <span>{t("tasks.inspector.upstreamDeps")}</span>
                 </span>
                 <div className="task-detail-chip-row">
                   {upstreamDeps.map((dep) => (
@@ -1616,7 +1682,7 @@ export function TaskInspectorPanel({
               <div className="task-detail-relation-row">
                 <span className="task-detail-section-label">
                   <GitBranch aria-hidden="true" />
-                  <span>等待此事项</span>
+                  <span>{t("tasks.inspector.downstreamDeps")}</span>
                 </span>
                 <div className="task-detail-chip-row">
                   {downstreamDeps.map((dep) => (
@@ -1636,37 +1702,45 @@ export function TaskInspectorPanel({
               <div className="task-detail-relation-row">
                 <span className="task-detail-section-label">
                   <Calendar aria-hidden="true" />
-                  <span>交付产物</span>
+                  <span>{t("tasks.inspector.deliverables")}</span>
                 </span>
                 <div className="task-detail-chip-row">
-                  {deliverables.map((item) => (
-                    <Button
-                      key={item.id}
-                      variant="outline"
-                      size="xs"
-                      disabled={item.deleted || (item.unavailable && !client.online)}
-                      title={
-                        item.deleted
-                          ? `${item.title}（该资料已被彻底清理）`
-                          : item.title
-                      }
-                      onClick={() => onOpenArtifact(item.id)}
-                    >
-                      {item.deleted
-                        ? `${item.title}（该资料已被彻底清理）`
-                        : item.title}
-                    </Button>
-                  ))}
+                  {deliverables.map((item) => {
+                    const label = item.deleted
+                      ? t("tasks.common.deletedLibrarySuffix", {
+                          title: item.title,
+                        })
+                      : item.title;
+                    return (
+                      <Button
+                        key={item.id}
+                        variant="outline"
+                        size="xs"
+                        disabled={
+                          item.deleted || (item.unavailable && !client.online)
+                        }
+                        title={label}
+                        onClick={() => onOpenArtifact(item.id)}
+                      >
+                        {label}
+                      </Button>
+                    );
+                  })}
                 </div>
               </div>
             )}
           </section>
         )}
 
-        <section className="task-detail-stream" aria-label="事项动态">
+        <section
+          className="task-detail-stream"
+          aria-label={t("tasks.inspector.streamAria")}
+        >
           {responses.length > 0 && (
             <div className="task-detail-stream-head">
-              <span className="task-detail-section-label">动态</span>
+              <span className="task-detail-section-label">
+                {t("tasks.inspector.streamHeading")}
+              </span>
               <span className="tabular-nums text-xs opacity-60">
                 {responses.length}
               </span>
@@ -1675,7 +1749,7 @@ export function TaskInspectorPanel({
 
           {responsesLoading && (
             <p className="task-detail-muted" role="status">
-              正在读取记录…
+              {t("tasks.inspector.streamLoading")}
             </p>
           )}
           {responsesError && (
@@ -1696,13 +1770,13 @@ export function TaskInspectorPanel({
             <Input
               unstyled
               className="task-detail-comment-input"
-              aria-label="事项留言输入"
+              aria-label={t("tasks.inspector.commentInputAria")}
               placeholder={
                 isAgentAssignee && !ended && !runBusy
-                  ? "回复智能体，发送后自动继续执行…"
+                  ? t("tasks.inspector.commentPlaceholderResume")
                   : isAgentAssignee && !ended && runBusy
-                    ? "添加留言（智能体正在执行中）…"
-                    : "添加留言…"
+                    ? t("tasks.inspector.commentPlaceholderRunning")
+                    : t("tasks.inspector.commentPlaceholderDefault")
               }
               maxLength={30000}
               value={commentDraft}
@@ -1720,12 +1794,12 @@ export function TaskInspectorPanel({
               variant="ghost"
               size="xs"
               className="task-detail-comment-send"
-              aria-label="发送事项留言"
+              aria-label={t("tasks.inspector.sendCommentAria")}
               disabled={allBusy || !commentDraft.trim()}
               onClick={() => void sendComment()}
             >
               <Send aria-hidden="true" />
-              <span>发送</span>
+              <span>{t("tasks.common.send")}</span>
             </Button>
           </div>
         </section>

@@ -18,6 +18,7 @@ import {
   Radio,
   Textarea,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export type UserInputDialogProps = {
   title: string;
@@ -48,6 +49,7 @@ export function UserInputDialog({
   onSubmit,
   onClose,
 }: UserInputDialogProps) {
+  useLocale();
   const panel = useRef<HTMLElement>(null),
     body = useRef<HTMLDivElement>(null);
   const titleId = useId(),
@@ -79,8 +81,20 @@ export function UserInputDialog({
       type="submit"
       className={`question-send${frozen ? " is-recheck" : ""}`}
       disabled={!canSend}
-      aria-label={busy ? "发送中" : frozen ? "核对投递" : "发送"}
-      title={busy ? "发送中" : frozen ? "核对投递" : "发送"}
+      aria-label={
+        busy
+          ? t("shell.userInput.sending")
+          : frozen
+            ? t("shell.userInput.recheck")
+            : t("shell.userInput.send")
+      }
+      title={
+        busy
+          ? t("shell.userInput.sending")
+          : frozen
+            ? t("shell.userInput.recheck")
+            : t("shell.userInput.send")
+      }
       aria-describedby={error ? statusId : undefined}
     >
       {busy ? (
@@ -88,7 +102,7 @@ export function UserInputDialog({
       ) : (
         <ArrowUp size={18} aria-hidden="true" />
       )}
-      {frozen && <span>核对投递</span>}
+      {frozen && <span>{t("shell.userInput.recheck")}</span>}
     </Button>
   );
   function change(
@@ -112,7 +126,7 @@ export function UserInputDialog({
       ref={panel}
       className="composer-question user-input-composer"
       data-single-question={singleQuestion || undefined}
-      aria-label="补充问题"
+      aria-label={t("shell.userInput.ariaLabel")}
       aria-busy={busy}
       tabIndex={-1}
       onKeyDown={(event) => {
@@ -183,12 +197,12 @@ export function UserInputDialog({
           >
             {title}
           </span>
-          <Tooltip label="关闭，稍后回复">
+          <Tooltip label={t("shell.userInput.closeLater")}>
             <Button
               unstyled
               type="button"
               className="icon-button"
-              aria-label="关闭，稍后回复"
+              aria-label={t("shell.userInput.closeLater")}
               onClick={onClose}
             >
               <X size={18} aria-hidden="true" />
@@ -203,8 +217,8 @@ export function UserInputDialog({
             );
             const textId = `${titleId}-answer-${index}`;
             const inputLabel = options.length
-              ? "补充说明，或直接填写答案"
-              : "你的回复";
+              ? t("shell.userInput.inputLabelWithOptions")
+              : t("shell.userInput.inputLabelPlain");
             return (
               <fieldset
                 key={question.id}
@@ -305,7 +319,7 @@ export function UserInputDialog({
                         change(question.id, { selected_option_ids: [] })
                       }
                     >
-                      取消选择
+                      {t("shell.userInput.clearSelection")}
                     </Button>
                   )}
                 </div>
@@ -314,7 +328,11 @@ export function UserInputDialog({
                     unstyled
                     id={textId}
                     rows={1}
-                    placeholder={options.length ? "补充回答…" : "输入回答…"}
+                    placeholder={
+                      options.length
+                        ? t("shell.userInput.placeholderWithOptions")
+                        : t("shell.userInput.placeholderPlain")
+                    }
                     maxLength={8000}
                     value={answer?.text ?? ""}
                     disabled={frozen}
@@ -335,9 +353,9 @@ export function UserInputDialog({
             ) : status ? (
               <p>{status}</p>
             ) : !available && !frozen ? (
-              <p>问题已不再待答，或当前状态尚未确认。输入已保留。</p>
+              <p>{t("shell.userInput.noLongerPending")}</p>
             ) : answerText && answerText.length > 30000 ? (
-              <p>回复过长，请缩短后发送。</p>
+              <p>{t("shell.userInput.tooLong")}</p>
             ) : null}
           </div>
           {!singleQuestion && send}

@@ -2,6 +2,8 @@ import type {
   ExecutionActivity,
   RuntimeSchedule,
 } from "../../../packages/core/src/conversation.js";
+import { t } from "./i18n/index.js";
+import { formatDateTime } from "./i18n/format.js";
 
 /** A timer waiting to fire is not an executing Agent. Only Runtime's exact
  * schedule state determines whether it belongs in the future-work inventory. */
@@ -37,8 +39,8 @@ export function arrangementTime(value: string | null | undefined) {
   if (!value) return "";
   const date = new Date(value);
   return Number.isNaN(date.getTime())
-    ? "时间待核对"
-    : date.toLocaleString("zh-CN", {
+    ? t("common_b.schedule.timePendingCheck")
+    : formatDateTime(date, {
         year: "numeric",
         month: "numeric",
         day: "numeric",
@@ -51,10 +53,10 @@ export function arrangementTime(value: string | null | undefined) {
 export function arrangementInterval(seconds: number | null | undefined) {
   if (!seconds) return "";
   return seconds % 3600 === 0
-    ? `每 ${seconds / 3600} 小时`
+    ? t("common_b.schedule.everyHours", { count: seconds / 3600 })
     : seconds % 60 === 0
-      ? `每 ${seconds / 60} 分钟`
-      : `每 ${seconds} 秒`;
+      ? t("common_b.schedule.everyMinutes", { count: seconds / 60 })
+      : t("common_b.schedule.everySeconds", { count: seconds });
 }
 
 export function runtimeArrangementLabel(
@@ -63,16 +65,17 @@ export function runtimeArrangementLabel(
     "status" | "intervalSeconds" | "notBefore" | "dependencyThreadIds"
   >,
 ) {
-  if (row.status === "cancelled") return "已取消";
-  if (row.status === "completed") return "已完成";
-  if (row.status === "dispatched" && !row.intervalSeconds) return "已触发";
+  if (row.status === "cancelled") return t("common_b.schedule.cancelled");
+  if (row.status === "completed") return t("common_b.completed");
+  if (row.status === "dispatched" && !row.intervalSeconds)
+    return t("common_b.schedule.dispatched");
   const time = arrangementTime(row.notBefore);
   return [
     row.status === "paused"
-      ? "已暂停"
+      ? t("common_b.paused")
       : row.dependencyThreadIds.length
-        ? "等待前置工作"
-        : "等待触发",
+        ? t("common_b.schedule.waitingDependency")
+        : t("common_b.schedule.waitingTrigger"),
     time,
     arrangementInterval(row.intervalSeconds),
   ]

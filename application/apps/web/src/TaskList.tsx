@@ -39,20 +39,22 @@ import {
   formatDueLabel,
   formatEverySecondsLabel,
   formatScheduleTimeLabel,
+  getTaskFocusLabels,
+  getTaskStates,
   isDueOverdue,
   isTaskNeedsDecision,
   localDay,
   nextLocalDay,
   snoozePresetIso,
-  taskFocusLabels,
   taskGroups,
   taskProjectLabel,
-  taskStates,
   taskOverviewModel,
+  translateTaskPresentationLabel,
   type TaskArtifact,
   type TaskFocus,
   type TaskListOptions,
 } from "./task-list.js";
+import { t, useLocale } from "./i18n/index.js";
 import { useObservedRead } from "./useObservedRead.js";
 import {
   isBuiltinMorphzAgent,
@@ -121,6 +123,9 @@ export function TaskList({
   selectedTaskRequest?: { id: string; seq: number } | null;
   lockedProjectId?: string;
 }) {
+  useLocale();
+  const taskFocusLabels = getTaskFocusLabels();
+  const taskStates = getTaskStates();
   const [today, setToday] = useState(localDay);
   const [nowIso, setNowIso] = useState(() => new Date().toISOString());
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(
@@ -307,7 +312,9 @@ export function TaskList({
           } catch (cause) {
             if (signal.aborted) throw cause;
             errors[task.id] =
-              cause instanceof Error ? cause.message : "无法读取执行状态。";
+              cause instanceof Error
+                ? cause.message
+                : t("tasks.common.statusReadError");
           }
         }
       };
@@ -471,7 +478,9 @@ export function TaskList({
       setQuickSchedule("");
       requestAnimationFrame(() => quickInputRef.current?.focus());
     } catch (e) {
-      setError(e instanceof Error ? e.message : "快速创建事项失败。");
+      setError(
+        e instanceof Error ? e.message : t("tasks.list.quickCreateFailed"),
+      );
     } finally {
       setQuickBusy(false);
     }
@@ -499,7 +508,11 @@ export function TaskList({
       });
       setUndo({ id, revision: revision + 1, completed, title });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "操作未确认，请重试。");
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : t("tasks.common.operationUnconfirmedRetry"),
+      );
     } finally {
       setOptimisticTaskPatch(id, null);
       pending.current = false;
@@ -519,7 +532,9 @@ export function TaskList({
         expectedRevision: a.revision,
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "未能开始执行。");
+      setError(
+        e instanceof Error ? e.message : t("tasks.list.quickStartFailed"),
+      );
     } finally {
       pending.current = false;
       setBusy(false);
@@ -581,7 +596,7 @@ export function TaskList({
 
   const focusSelect = (
     <Select
-      aria-label="事项负责人筛选"
+      aria-label={t("tasks.list.ownerFilterAria")}
       value={focus}
       onChange={(e) => {
         const nextFocus = e.target.value as TaskFocus;
@@ -604,7 +619,7 @@ export function TaskList({
 
   const statusSelect = (
     <Select
-      aria-label="事项状态筛选"
+      aria-label={t("tasks.list.statusFilterAria")}
       value={options.status}
       onChange={(e) =>
         onOptions({
@@ -623,11 +638,11 @@ export function TaskList({
 
   const projectSelect = (
     <Select
-      aria-label="事项项目筛选"
+      aria-label={t("tasks.list.projectFilterAria")}
       value={currentProjectId}
       onChange={(e) => onOptions({ ...options, projectId: e.target.value })}
     >
-      <option value="">全部项目</option>
+      <option value="">{t("tasks.list.allProjects")}</option>
       {filterProjects.map((p) => (
         <option key={p.id} value={p.id}>
           {taskProjectLabel(p)}
@@ -640,8 +655,8 @@ export function TaskList({
     <CollectionSearch
       size="compact"
       className="task-search"
-      label="搜索事项"
-      clearLabel="清除事项搜索"
+      label={t("tasks.list.searchLabel")}
+      clearLabel={t("tasks.list.clearSearchLabel")}
       maxLength={200}
       value={options.query}
       onChange={(query) => onOptions({ ...options, query })}
@@ -700,7 +715,10 @@ export function TaskList({
         data-task-id={a.id}
       >
         {readyForReview ? (
-          <span className="task-status-icon task-review-icon" title="待验收">
+          <span
+            className="task-status-icon task-review-icon"
+            title={t("tasks.status.readyForReview")}
+          >
             <CircleDot aria-hidden="true" />
           </span>
         ) : canComplete && !humanDecision ? (
@@ -711,7 +729,9 @@ export function TaskList({
             role="checkbox"
             aria-checked={done}
             aria-label={
-              done ? `重新打开：${a.title}` : `标记完成：${a.title}`
+              done
+                ? t("tasks.list.reopenAria", { title: a.title })
+                : t("tasks.list.completeAria", { title: a.title })
             }
             disabled={busy || !client.online}
             onClick={() => void complete(a.id, a.revision, !done, a.title)}
@@ -722,7 +742,11 @@ export function TaskList({
           <span
             className="task-status-icon"
             data-live={isLiveRow ? "true" : undefined}
-            title={!task.assigneeId && !ended ? "未指派" : progress.label}
+            title={
+              !task.assigneeId && !ended
+                ? t("tasks.common.unassigned")
+                : translateTaskPresentationLabel(progress.label)
+            }
           >
             {progress.state === "completed" ? (
               <CircleCheck aria-hidden="true" />
@@ -744,7 +768,7 @@ export function TaskList({
           unstyled
           type="button"
           className="task-row-open"
-          aria-label={`打开事项：${a.title}`}
+          aria-label={t("tasks.list.openTaskAria", { title: a.title })}
           aria-pressed={isSelected}
           onClick={() => {
             setSelectedTaskId(a.id);
@@ -760,8 +784,12 @@ export function TaskList({
                   data-overdue={dateOverdue}
                   title={
                     task.dueDate
-                      ? `截止时间：${formatDueLabel(task.dueDate, today)}`
-                      : `计划日期：${task.scheduledFor}`
+                      ? t("tasks.list.dueTimeTitle", {
+                          value: formatDueLabel(task.dueDate, today),
+                        })
+                      : t("tasks.list.scheduledDateTitle", {
+                          value: task.scheduledFor ?? "",
+                        })
                   }
                 >
                   {formatDueLabel(dateLabel, today)}
@@ -778,9 +806,13 @@ export function TaskList({
               rowError) && (
               <div className="task-stream-meta">
                 {readyForReview ? (
-                  <Badge variant="warning">待验收</Badge>
+                  <Badge variant="warning">
+                    {t("tasks.status.readyForReview")}
+                  </Badge>
                 ) : humanDecision && own ? (
-                  <Badge variant="warning">待回复</Badge>
+                  <Badge variant="warning">
+                    {t("tasks.list.awaitingReply")}
+                  </Badge>
                 ) : showStatusBadge ? (
                   <Badge
                     className={isLiveRow ? "task-status-badge-live" : undefined}
@@ -793,18 +825,24 @@ export function TaskList({
                     }
                   >
                     {isLiveRow && <RunningActivityIcon />}
-                    <span>{progress.label}</span>
+                    <span>
+                      {translateTaskPresentationLabel(progress.label)}
+                    </span>
                   </Badge>
                 ) : null}
 
                 {!ended && (task.downstreamBlockingCount ?? 0) > 0 && (
                   <span className="task-blocking-meta tabular-nums">
-                    阻塞 {task.downstreamBlockingCount} 项
+                    {t("tasks.list.blockingCount", {
+                      count: task.downstreamBlockingCount ?? 0,
+                    })}
                   </span>
                 )}
 
                 {!task.assigneeId && ended && (
-                  <span className="task-meta-actor">未指派</span>
+                  <span className="task-meta-actor">
+                    {t("tasks.common.unassigned")}
+                  </span>
                 )}
                 {!own && (actor || taskCollaborator) && (
                   <span className="task-meta-actor">
@@ -815,7 +853,9 @@ export function TaskList({
                 {hasScheduleMeta && (
                   <span className="task-meta-schedule tabular-nums">
                     {task.notBefore
-                      ? `定时 ${formatScheduleTimeLabel(task.notBefore, today)}`
+                      ? t("tasks.list.scheduledAt", {
+                          time: formatScheduleTimeLabel(task.notBefore, today),
+                        })
                       : ""}
                     {task.notBefore && task.everySeconds ? " · " : ""}
                     {task.everySeconds
@@ -853,8 +893,8 @@ export function TaskList({
               <Button
                 variant="ghost"
                 size="icon-xs"
-                title="开始执行"
-                aria-label={`开始执行：${a.title}`}
+                title={t("tasks.list.startRunTitle")}
+                aria-label={t("tasks.list.startRunAria", { title: a.title })}
                 disabled={busy || !client.online}
                 onClick={() => void quickStartAgentTask(a)}
               >
@@ -872,7 +912,7 @@ export function TaskList({
                   })
                 }
               >
-                明天
+                {t("tasks.date.tomorrow")}
               </Button>
             ) : null}
           </div>
@@ -892,7 +932,7 @@ export function TaskList({
       <div
         className="task-owner-tabs"
         role="group"
-        aria-label="事项负责人"
+        aria-label={t("tasks.list.ownerTabsAria")}
       >
         {(Object.entries(taskFocusLabels) as Array<[TaskFocus, string]>).map(
           ([key, label]) => (
@@ -920,8 +960,11 @@ export function TaskList({
         <div className="task-topbar-search-desktop">{search}</div>
         <ComposerOptions
           below
-          label={`筛选事项：${taskFocusLabels[focus]} · ${taskStates[options.status]}`}
-          menuLabel="筛选事项"
+          label={t("tasks.list.filterLabel", {
+            focus: taskFocusLabels[focus],
+            status: taskStates[options.status],
+          })}
+          menuLabel={t("tasks.list.filterMenuLabel")}
           triggerIcon={
             <span
               className="task-filter-trigger-inner"
@@ -929,7 +972,9 @@ export function TaskList({
             >
               <SlidersHorizontal aria-hidden="true" />
               <span className="task-filter-trigger-label">
-                {hasSecondaryFilters ? taskStates[options.status] : "筛选"}
+                {hasSecondaryFilters
+                  ? taskStates[options.status]
+                  : t("tasks.list.filter")}
               </span>
             </span>
           }
@@ -937,16 +982,16 @@ export function TaskList({
           content={() => (
             <div className="task-filter-panel">
               <label className="task-filter-owner-row">
-                <span>负责人</span>
+                <span>{t("tasks.list.filterOwner")}</span>
                 {focusSelect}
               </label>
               <label>
-                <span>状态</span>
+                <span>{t("tasks.list.filterStatus")}</span>
                 {statusSelect}
               </label>
               {!lockedProjectId && (
                 <label>
-                  <span>项目</span>
+                  <span>{t("tasks.list.filterProject")}</span>
                   {projectSelect}
                 </label>
               )}
@@ -965,7 +1010,7 @@ export function TaskList({
                     })
                   }
                 >
-                  恢复默认视图
+                  {t("tasks.list.resetFilters")}
                 </Button>
               )}
             </div>
@@ -979,7 +1024,7 @@ export function TaskList({
     <section
       ref={listRoot}
       className="task-workbench"
-      aria-label="事项列表"
+      aria-label={t("tasks.list.aria")}
       tabIndex={-1}
       onKeyDown={handleContainerKeyDown}
     >
@@ -999,7 +1044,7 @@ export function TaskList({
                   variant="ghost"
                   size="icon-xs"
                   className="icon-button"
-                  aria-label="关闭错误提示"
+                  aria-label={t("tasks.list.dismissErrorAria")}
                   onClick={() => setError("")}
                 >
                   <X />
@@ -1011,12 +1056,16 @@ export function TaskList({
           {undo && (
             <WorkspaceToast
               position="fixed"
-              message={`${undo.completed ? "已完成" : "已重新打开"}：${undo.title}`}
+              message={
+                undo.completed
+                  ? t("tasks.list.completedToast", { title: undo.title })
+                  : t("tasks.list.reopenedToast", { title: undo.title })
+              }
               busy={busy}
               action={{
-                label: "撤销",
+                label: t("tasks.common.undo"),
                 disabled: busy || !client.online,
-                title: "撤销事项状态，不会撤回已产生的后续执行或结果",
+                title: t("tasks.list.undoStatusTitle"),
                 onClick: () =>
                   void complete(
                     undo.id,
@@ -1035,7 +1084,7 @@ export function TaskList({
               data-expanded={
                 quickFocused || quickTitle.trim().length > 0 ? "true" : "false"
               }
-              aria-label="快速新建事项"
+              aria-label={t("tasks.list.quickCreateAria")}
               onFocus={() => setQuickFocused(true)}
               onBlur={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
@@ -1053,13 +1102,13 @@ export function TaskList({
                   unstyled
                   ref={quickInputRef}
                   className="task-quick-compose-input"
-                  aria-label="快速新建事项标题"
+                  aria-label={t("tasks.list.quickCreateTitleAria")}
                   placeholder={
                     quickAssignee === ""
-                      ? "新建未指派事项…"
+                      ? t("tasks.list.quickPlaceholderUnassigned")
                       : isQuickAgentMode
-                        ? "新建事项，指派给智能体…"
-                        : "新建我的事项…"
+                        ? t("tasks.list.quickPlaceholderAgent")
+                        : t("tasks.list.quickPlaceholderMine")
                   }
                   maxLength={180}
                   value={quickTitle}
@@ -1077,7 +1126,7 @@ export function TaskList({
                 <div
                   className="task-compose-role-group"
                   role="group"
-                  aria-label="快捷指派对象"
+                  aria-label={t("tasks.list.quickAssigneeGroupAria")}
                 >
                   <Button
                     variant="ghost"
@@ -1090,7 +1139,7 @@ export function TaskList({
                     onClick={() => setQuickAssignee("me")}
                   >
                     <User aria-hidden="true" />
-                    <span>我</span>
+                    <span>{t("tasks.common.me")}</span>
                   </Button>
                   {(quickAgentActor || quickCollaborators.length > 0) && (
                     <Button
@@ -1113,7 +1162,7 @@ export function TaskList({
                       }}
                     >
                       <Bot aria-hidden="true" />
-                      <span>智能体</span>
+                      <span>{t("tasks.common.agent")}</span>
                     </Button>
                   )}
                   <Button
@@ -1125,7 +1174,7 @@ export function TaskList({
                     onClick={() => setQuickAssignee("")}
                   >
                     <CircleDashed aria-hidden="true" />
-                    <span>未指派</span>
+                    <span>{t("tasks.common.unassigned")}</span>
                   </Button>
                 </div>
               </div>
@@ -1135,7 +1184,7 @@ export function TaskList({
                   <div
                     className="task-compose-schedule-group"
                     role="group"
-                    aria-label="快捷计划日期"
+                    aria-label={t("tasks.list.quickScheduleGroupAria")}
                   >
                     <Button
                       variant="ghost"
@@ -1150,7 +1199,7 @@ export function TaskList({
                       }
                     >
                       <Calendar aria-hidden="true" />
-                      <span>今天</span>
+                      <span>{t("tasks.date.today")}</span>
                     </Button>
                     <Button
                       variant="ghost"
@@ -1168,7 +1217,7 @@ export function TaskList({
                         )
                       }
                     >
-                      <span>明天</span>
+                      <span>{t("tasks.date.tomorrow")}</span>
                     </Button>
                   </div>
 
@@ -1176,7 +1225,7 @@ export function TaskList({
                     <span className="task-compose-project-wrap">
                       <Select
                         unstyled
-                        aria-label="选择执行智能体"
+                        aria-label={t("tasks.list.quickSelectAgentAria")}
                         className="task-compose-project"
                         value={
                           quickCollaborators.some(
@@ -1208,7 +1257,7 @@ export function TaskList({
                     <span className="task-compose-project-wrap">
                       <Select
                         unstyled
-                        aria-label="快速新建归属项目"
+                        aria-label={t("tasks.list.quickSelectProjectAria")}
                         className="task-compose-project"
                         value={resolvedQuickProjectId}
                         disabled={quickBusy || !client.online}
@@ -1244,7 +1293,9 @@ export function TaskList({
                       !client.online
                     }
                   >
-                    {quickBusy ? "创建中…" : "创建"}
+                    {quickBusy
+                      ? t("tasks.list.creating")
+                      : t("tasks.list.create")}
                   </Button>
                 </div>
               )}
@@ -1253,7 +1304,7 @@ export function TaskList({
 
           {loading ? (
             <div className="task-skeleton-list" role="status" aria-live="polite">
-              <span className="sr-only">正在读取事项…</span>
+              <span className="sr-only">{t("tasks.list.loadingTasks")}</span>
               {Array.from({ length: 5 }, (_, idx) => (
                 <div className="task-skeleton-row" key={idx}>
                   <div className="skeleton-block task-skeleton-dot" />
@@ -1272,16 +1323,22 @@ export function TaskList({
               icon={<Inbox />}
               title={
                 options.query || hasSecondaryFilters
-                  ? "没有符合条件的事项"
+                  ? t("tasks.list.emptyFiltered")
                   : focus === "mine"
-                    ? "你名下暂无待办事项"
+                    ? t("tasks.list.emptyMine")
                     : focus === "agent"
-                      ? "智能体当前没有进行中的事项"
+                      ? t("tasks.list.emptyAgent")
                       : focus === "unassigned"
-                        ? client.tasksHasMore ? "已加载的事项中没有未指派事项" : "暂无未指派事项"
-                        : "工作台清空了"
+                        ? client.tasksHasMore
+                          ? t("tasks.list.emptyUnassignedLoaded")
+                          : t("tasks.list.emptyUnassigned")
+                        : t("tasks.list.emptyAll")
               }
-              description={client.tasksHasMore ? "仍有事项尚未加载，可在下方加载更多。" : "在上方新建事项，可选择负责人或暂不指派。"}
+              description={
+                client.tasksHasMore
+                  ? t("tasks.list.emptyDescHasMore")
+                  : t("tasks.list.emptyDescDefault")
+              }
             />
           ) : (
             <div className="task-stream-sections">
@@ -1307,7 +1364,9 @@ export function TaskList({
 
               {sections.length === 0 &&
                 (options.status === "open" || options.status === "all") && (
-                  <p className="task-stream-quiet-note">暂无进行中事项</p>
+                  <p className="task-stream-quiet-note">
+                    {t("tasks.list.noActiveTasks")}
+                  </p>
                 )}
             </div>
           )}
@@ -1320,7 +1379,7 @@ export function TaskList({
                 {overview.snoozedTasks.length > 0 && (
                   <section
                     className="task-folded-drawer"
-                    aria-label="已延后事项"
+                    aria-label={t("tasks.list.snoozedDrawerAria")}
                     data-task-group="已延后"
                   >
                     <Button
@@ -1338,7 +1397,7 @@ export function TaskList({
                       }
                     >
                       <ChevronRight aria-hidden="true" />
-                      <span>已延后</span>
+                      <span>{t("tasks.list.snoozed")}</span>
                       <small className="tabular-nums">
                         {overview.snoozedTasks.length}
                       </small>
@@ -1354,7 +1413,7 @@ export function TaskList({
                 {overview.completedTasks.length > 0 && (
                   <section
                     className="task-folded-drawer"
-                    aria-label="已完成事项"
+                    aria-label={t("tasks.list.completedDrawerAria")}
                     data-task-group="已完成"
                   >
                     <Button
@@ -1372,7 +1431,7 @@ export function TaskList({
                       }
                     >
                       <ChevronRight aria-hidden="true" />
-                      <span>已完成</span>
+                      <span>{t("tasks.status.completed")}</span>
                       <small className="tabular-nums">
                         {overview.completedTasks.length}
                       </small>
@@ -1388,7 +1447,7 @@ export function TaskList({
                 {overview.cancelledTasks.length > 0 && (
                   <section
                     className="task-folded-drawer"
-                    aria-label="已取消事项"
+                    aria-label={t("tasks.list.cancelledDrawerAria")}
                     data-task-group="已取消"
                   >
                     <Button
@@ -1406,7 +1465,7 @@ export function TaskList({
                       }
                     >
                       <ChevronRight aria-hidden="true" />
-                      <span>已取消</span>
+                      <span>{t("tasks.status.cancelled")}</span>
                       <small className="tabular-nums">
                         {overview.cancelledTasks.length}
                       </small>
@@ -1434,7 +1493,9 @@ export function TaskList({
                     .finally(() => setLoadingMore(false));
                 }}
               >
-                {loadingMore ? "加载中…" : "加载更多事项"}
+                {loadingMore
+                  ? t("tasks.list.loadingMore")
+                  : t("tasks.list.loadMore")}
               </Button>
             </div>
           )}
@@ -1464,8 +1525,8 @@ export function TaskList({
           <div className="task-detail-empty">
             <EmptyState
               icon={<Inbox />}
-              title="选择一项以查看详情"
-              description="可编辑内容、调整安排或查看动态。"
+              title={t("tasks.list.detailEmptyTitle")}
+              description={t("tasks.list.detailEmptyDesc")}
             />
           </div>
         )}

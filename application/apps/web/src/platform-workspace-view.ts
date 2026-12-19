@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { t } from "./i18n/index.js";
 import type { CollaboratorView } from "../../../packages/core/src/collaborators.js";
 import {
   artifactSchema,
@@ -155,7 +156,7 @@ export async function readCachedScriptOverview(
   if (waiting) return waiting;
   const request = read().then((overview) => {
     if (generation.current !== requestedGeneration)
-      throw new Error("访问状态已变化，请重试读取剧本。");
+      throw new Error(t("common_b.workspaceView.accessChangedScript"));
     validate(overview);
     values.set(key, overview);
     if (values.size > 128) values.delete(values.keys().next().value!);
@@ -291,7 +292,7 @@ export async function readContentVersionTitles(
               page.contentId !== entry.id ||
               page.objectId !== entry.appObjectId
             )
-              throw new Error("引用内容与应用原件不一致，请重试。");
+              throw new Error(t("common_b.workspaceView.contentRefMismatch"));
             const version = page.versions.find(
               (value) => value.revision === revision,
             );
@@ -309,7 +310,7 @@ export async function readContentVersionTitles(
               overview.bookId !== entry.appObjectId ||
               overview.revision !== revision
             )
-              throw new Error("引用书籍与阅读器原件不一致，请重试。");
+              throw new Error(t("common_b.workspaceView.bookRefMismatch"));
             title = overview.title;
           }
           return {
@@ -374,10 +375,10 @@ export function scriptLibraryEntryFromContent(
     entry.kind !== "script" ||
     entry.availability !== "available"
   )
-    throw new Error("剧本原件当前不可用，请稍后重试。");
+    throw new Error(t("common_b.workspaceView.scriptUnavailable"));
   const activityRevision = Number(entry.observedVersionRef);
   if (!Number.isSafeInteger(activityRevision) || activityRevision < 1)
-    throw new Error("剧本目录版本无效，请重试。");
+    throw new Error(t("common_b.workspaceView.scriptRevisionInvalid"));
   return {
     id: entry.appObjectId,
     contentId: entry.id,
@@ -1046,7 +1047,7 @@ export async function readPlatformWorkspace(
       historyUnavailable
         ? {
             ...runtimeSnapshot,
-            error: "对话历史暂时无法读取；已保留现有消息，请恢复连接后重试。",
+            error: t("common_b.workspaceView.historyUnavailable"),
           }
         : runtimeSnapshot,
       histories,
@@ -1159,7 +1160,7 @@ function buildWorkspaceSnapshot(options: {
   return stateSchema.parse({
     schemaVersion: 1,
     id: boot.centerId,
-    name: "我的工作空间",
+    name: t("common_b.workspaceView.defaultName"),
     revision,
     principals: [...principals].map((id) => ({
       id,
@@ -1312,7 +1313,7 @@ export async function readTaskArtifact(
           ]);
   const head = versions[0];
   if (!head || head.revision !== task.revision)
-    throw new Error("事项目录与原件版本不一致，请重试。");
+    throw new Error(t("common_b.workspaceView.taskOriginalMismatch"));
   return {
     id: task.id,
     projectId: task.projectId,
@@ -1393,7 +1394,7 @@ export function taskArtifactFromHead(task: PlatformTask): Artifact {
     head.title !== task.title ||
     (head.projectId !== null && head.projectId !== task.projectId)
   )
-    throw new Error("事项目录与当前版本不一致，请重试。");
+    throw new Error(t("common_b.workspaceView.taskRevisionMismatch"));
   const content = taskContentFor(head, task);
   return {
     id: task.id,
@@ -1473,7 +1474,7 @@ export async function readContentArtifact(
         (exactRevision ?? Number(entry.observedVersionRef)) ||
       (!exactRevision && overview.title !== entry.title)
     )
-      throw new Error("书籍目录与阅读器原件不一致，请重试。");
+      throw new Error(t("common_b.workspaceView.bookCatalogMismatch"));
     const content = contentSchema.parse({
       kind: "publication",
       assetId: overview.sha256,
@@ -1520,7 +1521,7 @@ export async function readContentArtifact(
     version.contentId !== entry.id ||
     (exactRevision !== undefined && version.revision !== exactRevision)
   )
-    throw new Error("内容目录与应用原件不一致，请重试。");
+    throw new Error(t("common_b.workspaceView.contentCatalogMismatch"));
   // Version author/time describe a revision, not creation of the original.
   // The existing metadata cursor selects only v1, without fetching its body
   // or walking history. Both calls recheck the current directory authorization.
@@ -1557,7 +1558,7 @@ export async function readContentArtifact(
       firstPage.contentId !== entry.id ||
       !first
     )
-      throw new Error("内容创建信息与应用原件不一致，请重试。");
+      throw new Error(t("common_b.workspaceView.contentCreationMismatch"));
     creation = first;
   }
   return {

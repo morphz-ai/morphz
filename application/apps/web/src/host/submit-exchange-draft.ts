@@ -1,4 +1,5 @@
 import { taskDirectoryProofsFor } from "../../../../packages/core/src/execution-files.js";
+import { t } from "../i18n/index.js";
 import type { ConditionalInterrupt } from "../../../../packages/core/src/composer-preferences.js";
 import type { SessionPermissionsUpdate } from "../../../../packages/core/src/session-permissions.js";
 import {
@@ -142,7 +143,7 @@ export async function submitExchangeDraft(
       (slot && (!("value" in slot) || !slot.enumerable)) ||
       (!slot && "cognitiveObject" in captured)
     )
-      throw new Error("原件引用无效，草稿已保留。");
+      throw new Error(t("conversation.submit.invalidOriginalRef"));
     const cognitiveSource: CognitiveWorkSurface | undefined =
       !captured.continuation && cognitiveSurface
         ? JSON.parse(JSON.stringify(parseWireJson(cognitiveSurface)))
@@ -165,7 +166,7 @@ export async function submitExchangeDraft(
       cognitiveSource.kind !== "view" &&
       cognitiveSource.kind !== "original"
     )
-      throw new Error("原件工作范围无效，草稿已保留。");
+      throw new Error(t("conversation.submit.invalidOriginalScope"));
     if (cognitiveSource?.kind === "view")
       parseDomainAuthority(cognitiveSource.authority);
     if (cognitiveSource?.kind === "original")
@@ -177,7 +178,7 @@ export async function submitExchangeDraft(
           ? cognitiveSource.locator.projectId
           : cognitiveSource.projectId)
     )
-      throw new Error("原件工作范围已有变化，草稿已保留。");
+      throw new Error(t("conversation.submit.changedOriginalScope"));
     if (
       cognitiveObject &&
       (cognitiveObject.projectId !== projectId ||
@@ -192,7 +193,7 @@ export async function submitExchangeDraft(
             JSON.stringify(parseDomainAuthority(cognitiveSource.authority)) !==
               JSON.stringify(cognitiveObject.authority))))
     )
-      throw new Error("原件工作范围已有变化，草稿已保留。");
+      throw new Error(t("conversation.submit.changedOriginalScope"));
     if (
       cognitiveApplication &&
       ((cognitiveObject &&
@@ -214,7 +215,7 @@ export async function submitExchangeDraft(
                 },
           )))
     )
-      throw new Error("应用目标与原件工作范围不一致，草稿已保留。");
+      throw new Error(t("conversation.submit.appTargetMismatch"));
     if (
       cognitive &&
       (asAnnotation ||
@@ -225,7 +226,7 @@ export async function submitExchangeDraft(
         captured.reading ||
         captured.scriptGeneration)
     )
-      throw new Error("原输入中已有其他来源或专用请求，草稿已保留。");
+      throw new Error(t("conversation.submit.existingOtherRequest"));
     if (
       cognitiveApplication &&
       (captured.annotation ||
@@ -233,7 +234,7 @@ export async function submitExchangeDraft(
         captured.continuationFailure ||
         captured.page !== undefined)
     )
-      throw new Error("原输入中已有专用请求，草稿已保留。");
+      throw new Error(t("conversation.submit.existingSpecialRequest"));
     if (
       !asAnnotation &&
       !captured.continuation &&
@@ -248,9 +249,7 @@ export async function submitExchangeDraft(
     ) {
       const focus = currentReading?.capture();
       if (!focus)
-        throw new Error(
-          "当前阅读内容仍在加载或无法读取，请稍后发送；草稿已保留。",
-        );
+        throw new Error(t("conversation.submit.readingUnavailable"));
       captured.reading = structuredClone(focus.reference);
       captured.revision = currentReading!.revision;
       captured.selection = focus.selected ? focus.reference.quote : "";
@@ -260,20 +259,18 @@ export async function submitExchangeDraft(
       canAuthorizeDirectories &&
       (directoryState.scope !== directoryScope || !directoryState.ready)
     )
-      throw new Error("目录授权尚未确认，请稍后发送；草稿已保留。");
+      throw new Error(t("conversation.submit.dirGrantPending"));
     if (
       asAnnotation &&
       (!artifact || !captured.selection || !captured.revision)
     )
-      throw new Error("选区已失效，请重新选择文字。");
+      throw new Error(t("conversation.submit.selectionInvalid"));
     if (
       !captured.continuation &&
       (asAnnotation || captured.taskResult) &&
       captured.attachments?.length
     )
-      throw new Error(
-        "批注与事项结果暂不支持附件，请移除附件或改为发送消息；草稿已保留。",
-      );
+      throw new Error(t("conversation.submit.noAttachmentsForAnnotation"));
     const browserInput =
       captured.browserFiles?.length || captured.browserWorkspace;
     if (
@@ -286,9 +283,7 @@ export async function submitExchangeDraft(
         cognitive ||
         captured.scriptGeneration)
     )
-      throw new Error(
-        "当前输入不支持本地执行文件，请保留草稿并回到普通对话发送。",
-      );
+      throw new Error(t("conversation.submit.noLocalFilesInInput"));
     let result: ExchangeSubmissionResult;
     if (captured.continuation) {
       const original = captured.continuationSource
@@ -310,9 +305,9 @@ export async function submitExchangeDraft(
         (!source || source.inputId !== captured.continuation.inputId) &&
         !captured.pendingSupplement
       )
-        throw new Error("此执行的补充范围尚未确认，草稿已保留。");
+        throw new Error(t("conversation.submit.supplementScopeMissing"));
       if (!capabilities.directedInput || !capabilities.runtimeConfigured)
-        throw new Error("当前连接不支持定向补充，草稿已保留。");
+        throw new Error(t("conversation.submit.directedUnsupported"));
       const command = captured.pendingSupplement ?? {
         commandId: crypto.randomUUID(),
         operation: {
@@ -344,7 +339,7 @@ export async function submitExchangeDraft(
       result = { kind: "supplement", receipt };
     } else if (captured.taskResult && !asAnnotation) {
       if (captured.taskResult.taskId !== artifact?.id)
-        throw new Error("请回到这件事项后提交结果，草稿已保留。");
+        throw new Error(t("conversation.submit.returnToTaskForResult"));
       const receipt = await ports.execute({
         type: "respond-task",
         taskId: captured.taskResult.taskId,
@@ -369,14 +364,12 @@ export async function submitExchangeDraft(
       result = { kind: "annotation", receipt };
     } else {
       if (firstConversation && !capabilities.conversationOnFirstInput)
-        throw new Error(
-          "当前版本不支持新建会话，请更新应用；草稿已保留，现有会话仍可使用。",
-        );
+        throw new Error(t("conversation.submit.newConversationUnsupported"));
       // Only a new, admitted conversation input may bind local files.
       // The existing Profile and surface checks below fence the async result
       // before the immutable input is staged or sent.
       if (browserInput && !ports.prepareBrowserFiles)
-        throw new Error("浏览器工作区当前无法连接，文件和草稿已保留。");
+        throw new Error(t("conversation.submit.browserWorkspaceOffline"));
       // The Browser binding can create the Runtime Session for a first send.
       // Resolve its model policy before that creation.
       await ports.profile.flush();
@@ -407,12 +400,12 @@ export async function submitExchangeDraft(
       const selectedTarget = ports.execution?.executionTargetId;
       if (fileTargets.size > 1 ||
         (ports.execution?.targetExplicit && selectedTarget && fileTargets.size && !fileTargets.has(selectedTarget)))
-        throw new Error("文件和执行节点不在同一处，请选用文件所在的节点。");
+        throw new Error(t("conversation.submit.fileNodeMismatch"));
       const executionTargetId = executionFiles[0]?.targetId || selectedTarget || connectedBrowser;
       const interruptIfPending = await ports.interruption?.();
       ports.profile.assertCurrentScope();
       if (!ports.isCurrentSurface())
-        throw new Error("工作范围已切换，草稿已保留，请回到原处发送。");
+        throw new Error(t("conversation.submit.scopeSwitched"));
       const receipt = await ports.execute(
         {
           type: "record-input",

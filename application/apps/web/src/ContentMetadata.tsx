@@ -16,6 +16,7 @@ import {
   Input,
   Select,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function ContentMetadata({
   entry,
@@ -32,6 +33,7 @@ export function ContentMetadata({
   onClose: () => void;
   onSaved: (old: CatalogContentEntry, revision: number) => void;
 }) {
+  useLocale();
   // Keep the version captured at opening; never adopt a background edit silently.
   const [savedEntry] = useState(entry);
   const original = savedEntry.value;
@@ -60,7 +62,8 @@ export function ContentMetadata({
         savedEntry.kind === "catalog"
           ? savedEntry.value.revision
           : savedEntry.value.catalogRevision;
-      if (!catalogRevision) throw new Error("内容目录尚未就绪，请刷新后重试。");
+      if (!catalogRevision)
+        throw new Error(t("common.contentMetadata.catalogNotReady"));
       await client.execute({
         type: "organize-content",
         target: {
@@ -86,7 +89,11 @@ export function ContentMetadata({
       onSaved(savedEntry, catalogRevision + 1);
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "保存失败，请重试。");
+      setError(
+        e instanceof Error
+          ? e.message
+          : t("common.contentMetadata.saveFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -99,7 +106,7 @@ export function ContentMetadata({
         disabled={busy}
         onClick={onClose}
       >
-        取消
+        {t("common.contentMetadata.cancel")}
       </Button>
       <Button
         type="submit"
@@ -113,14 +120,20 @@ export function ContentMetadata({
               (projectId === "new" && !newProjectTitle.trim()))
         }
       >
-        {busy ? "正在保存…" : "保存"}
+        {busy
+          ? t("common.contentMetadata.saving")
+          : t("common.contentMetadata.save")}
       </Button>
     </DialogFooter>
   );
   return (
     <Dialog
       className="content-metadata-dialog"
-      aria-label={mode === "rename" ? "重命名内容" : "设置项目"}
+      aria-label={
+        mode === "rename"
+          ? t("common.contentMetadata.renameAriaLabel")
+          : t("common.contentMetadata.moveAriaLabel")
+      }
       busy={busy}
       onClose={onClose}
       size="sm"
@@ -133,16 +146,24 @@ export function ContentMetadata({
         }}
       >
         <DialogHeader className="items-center">
-          <DialogTitle>{mode === "rename" ? "重命名" : "设置项目"}</DialogTitle>
-          <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
+          <DialogTitle>
+            {mode === "rename"
+              ? t("common.contentMetadata.renameTitle")
+              : t("common.contentMetadata.moveTitle")}
+          </DialogTitle>
+          <DialogClose
+            aria-label={t("common.contentMetadata.close")}
+            disabled={busy}
+            onClick={onClose}
+          />
         </DialogHeader>
         {mode === "rename" ? (
           <label className="field">
-            资料名称
+            {t("common.contentMetadata.nameField")}
             <Input
               ref={renameInputRef}
-              aria-label="内容名称"
-              placeholder="输入资料名称"
+              aria-label={t("common.contentMetadata.nameAriaLabel")}
+              placeholder={t("common.contentMetadata.namePlaceholder")}
               value={title}
               maxLength={180}
               disabled={busy}
@@ -153,9 +174,9 @@ export function ContentMetadata({
           <>
             <p className="content-move-title text-[13px] font-medium text-foreground">{original.title}</p>
             <label className="field">
-              归属项目
+              {t("common.contentMetadata.projectField")}
               <Select
-                aria-label="目标项目"
+                aria-label={t("common.contentMetadata.projectAriaLabel")}
                 value={projectId}
                 disabled={busy}
                 onChange={(e) => setProjectId(e.target.value)}
@@ -173,16 +194,18 @@ export function ContentMetadata({
                       {projectLabels.get(p.id) ?? p.title}
                     </option>
                   ))}
-                <option value="new">新建项目…</option>
+                <option value="new">
+                  {t("common.contentMetadata.newProjectOption")}
+                </option>
               </Select>
             </label>
             {projectId === "new" && (
               <label className="field">
-                新项目名称
+                {t("common.contentMetadata.newProjectField")}
                 <Input
                   ref={newProjectInputRef}
-                  aria-label="新项目名称"
-                  placeholder="输入新项目名称"
+                  aria-label={t("common.contentMetadata.newProjectField")}
+                  placeholder={t("common.contentMetadata.newProjectPlaceholder")}
                   value={newProjectTitle}
                   maxLength={180}
                   disabled={busy}

@@ -12,6 +12,7 @@ import {
 import { liveArrangement } from "../../subject-sidebar-model.js";
 import { runtimeArrangements } from "../../subject-schedules-model.js";
 import type { WorkspaceClient } from "../../client.js";
+import { t } from "../../i18n/index.js";
 
 export type SubjectSchedulesClient = Pick<
   WorkspaceClient,
@@ -64,7 +65,7 @@ export function useSubjectSchedules({
     setMore(false);
     if (!client.online || !client.boot!.runtime.connected) {
       setLoading(false);
-      setError("连接中断，定时任务待核对。");
+      setError(t("execution.schedule.disconnected"));
       return () => controller.abort();
     }
     void (async () => {
@@ -122,7 +123,10 @@ export function useSubjectSchedules({
           runtime.error ||
           runtime.runs.find((run) => run.run === task.headVersion.runRequested)
             ?.error;
-        if (readError) throw new Error(`定时任务读取失败：${readError}`);
+        if (readError)
+          throw new Error(
+            t("execution.schedule.readFailed", { error: readError }),
+          );
       }
       if (!controller.signal.aborted)
         setRows(
@@ -133,7 +137,11 @@ export function useSubjectSchedules({
     })()
       .catch((e) => {
         if (!controller.signal.aborted)
-          setError(e instanceof Error ? e.message : "定时任务暂时无法读取。");
+          setError(
+            e instanceof Error
+              ? e.message
+              : t("execution.schedule.unavailable"),
+          );
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);

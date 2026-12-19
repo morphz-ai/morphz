@@ -25,13 +25,19 @@ import {
   workspaceCacheScope,
 } from "../../cache/workspace-caches.js";
 import type { ObjectAnnotationResult } from "./ObjectAnnotations.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 const MARK_COLORS = new Set(["yellow", "green", "blue", "pink"]);
-const MARK_KIND_LABEL: Record<ReadingMark["kind"], string> = {
-  highlight: "高亮",
-  note: "笔记",
-  bookmark: "书签",
-};
+function getMarkKindLabel(kind: ReadingMark["kind"]): string {
+  switch (kind) {
+    case "highlight":
+      return t("library.marks.kindHighlight");
+    case "note":
+      return t("library.marks.kindNote");
+    case "bookmark":
+      return t("library.marks.kindBookmark");
+  }
+}
 
 function discussionQuoteForSummary(
   item: DiscussionSummary,
@@ -95,6 +101,7 @@ export function UnifiedAnnotationsView({
   marksRefreshKey?: number;
   onJumpToMark?: (markId: string) => void;
 }) {
+  useLocale();
   const supportsMarks =
     typeof client.readingMarks === "function" &&
     ["document", "pdf", "publication"].includes(artifact.content.kind);
@@ -228,7 +235,10 @@ export function UnifiedAnnotationsView({
           hasMore: cached ? prev.hasMore : false,
           loading: false,
           loadingMore: false,
-          error: error instanceof Error ? error.message : "高亮与笔记暂时无法读取。",
+          error:
+            error instanceof Error
+              ? error.message
+              : t("library.annotations.marksUnavailable"),
         }));
       });
     return () => controller.abort();
@@ -293,7 +303,10 @@ export function UnifiedAnnotationsView({
           nextCursor: null,
           loading: false,
           loadingMore: false,
-          error: error instanceof Error ? error.message : "讨论列表暂时无法读取。",
+          error:
+            error instanceof Error
+              ? error.message
+              : t("library.annotations.discussionsUnavailable"),
         });
       });
     return () => controller.abort();
@@ -326,7 +339,7 @@ export function UnifiedAnnotationsView({
         limit: 50,
       });
       if (page.nextCursor && page.nextCursor === after) {
-        throw new Error("高亮分页游标未前进，请重试。");
+        throw new Error(t("library.annotations.marksCursorStuck"));
       }
       setMarksState((prev) =>
         prev.key === marksKey
@@ -343,7 +356,10 @@ export function UnifiedAnnotationsView({
       setMarksState((prev) => ({
         ...prev,
         loadingMore: false,
-        error: error instanceof Error ? error.message : "未能载入更多高亮笔记。",
+        error:
+          error instanceof Error
+            ? error.message
+            : t("library.annotations.marksLoadMoreFailed"),
       }));
     }
   }
@@ -382,7 +398,7 @@ export function UnifiedAnnotationsView({
         page.nextCursor.id === cursor.id &&
         page.nextCursor.createdAtMicros === cursor.createdAtMicros
       ) {
-        throw new Error("讨论列表游标未前进，请重试。");
+        throw new Error(t("library.annotations.discussionsCursorStuck"));
       }
       setDiscussionsState((prev) =>
         prev.key === discussionsKey
@@ -398,7 +414,10 @@ export function UnifiedAnnotationsView({
       setDiscussionsState((prev) => ({
         ...prev,
         loadingMore: false,
-        error: error instanceof Error ? error.message : "未能载入更多讨论。",
+        error:
+          error instanceof Error
+            ? error.message
+            : t("library.annotations.discussionsLoadMoreFailed"),
       }));
     }
   }
@@ -444,23 +463,28 @@ export function UnifiedAnnotationsView({
       </div>
 
       {initialLoading && (
-        <p className="unified-annotations-status">正在读取批注…</p>
+        <p className="unified-annotations-status">
+          {t("library.annotations.loading")}
+        </p>
       )}
 
       {completelyEmpty && (
         <div className="discussion-empty">
           <MessageSquareText />
-          <p>暂无批注</p>
-          <small>选中正文即可高亮、记笔记或发起讨论</small>
+          <p>{t("library.annotations.empty")}</p>
+          <small>{t("library.annotations.emptyHint")}</small>
         </div>
       )}
 
       {(marksState.items.length > 0 || marksState.error) && (
-        <section className="unified-annotations-section" aria-label="高亮与笔记">
+        <section
+          className="unified-annotations-section"
+          aria-label={t("library.marks.sectionTitle")}
+        >
           <header className="unified-annotations-section-header">
             <span className="unified-annotations-section-title">
               <Highlighter size={13} aria-hidden="true" />
-              高亮与笔记
+              {t("library.marks.sectionTitle")}
             </span>
             {marksState.items.length > 0 && (
               <Badge variant="default" className="unified-annotations-badge">
@@ -487,7 +511,7 @@ export function UnifiedAnnotationsView({
                         aria-hidden="true"
                       />
                       <span className="unified-annotation-kind">
-                        {MARK_KIND_LABEL[mark.kind]}
+                        {getMarkKindLabel(mark.kind)}
                       </span>
                     </span>
                   </div>
@@ -532,18 +556,23 @@ export function UnifiedAnnotationsView({
               disabled={marksState.loadingMore}
               onClick={() => void loadMoreMarks()}
             >
-              {marksState.loadingMore ? "载入中…" : "加载更多高亮"}
+              {marksState.loadingMore
+                ? t("library.common.loadingMore")
+                : t("library.annotations.loadMoreMarks")}
             </Button>
           )}
         </section>
       )}
 
       {(discussionsState.items.length > 0 || discussionsState.error) && (
-        <section className="unified-annotations-section" aria-label="选文讨论">
+        <section
+          className="unified-annotations-section"
+          aria-label={t("library.annotations.discussionsTitle")}
+        >
           <header className="unified-annotations-section-header">
             <span className="unified-annotations-section-title">
               <MessageCircle size={13} aria-hidden="true" />
-              选文讨论
+              {t("library.annotations.discussionsTitle")}
             </span>
             {discussionsState.items.length > 0 && (
               <Badge variant="default" className="unified-annotations-badge">
@@ -578,12 +607,12 @@ export function UnifiedAnnotationsView({
                 >
                   <div className="unified-annotation-card-head">
                     <span className="unified-annotation-discussion-title">
-                      {item.title || "讨论"}
+                      {item.title || t("library.annotations.discussionFallback")}
                     </span>
                     {unread && (
                       <span
                         className="unified-annotation-unread-dot"
-                        aria-label="有新回复"
+                        aria-label={t("library.annotations.unreadAria")}
                       />
                     )}
                   </div>
@@ -607,18 +636,23 @@ export function UnifiedAnnotationsView({
               disabled={discussionsState.loadingMore}
               onClick={() => void loadMoreDiscussions()}
             >
-              {discussionsState.loadingMore ? "载入中…" : "更早的讨论"}
+              {discussionsState.loadingMore
+                ? t("library.common.loadingMore")
+                : t("library.annotations.olderDiscussions")}
             </Button>
           )}
         </section>
       )}
 
       {(annotationItems.length > 0 || annotationsError) && (
-        <section className="unified-annotations-section" aria-label="对象批注">
+        <section
+          className="unified-annotations-section"
+          aria-label={t("library.annotations.objectPanelLabel")}
+        >
           <header className="unified-annotations-section-header">
             <span className="unified-annotations-section-title">
               <MessageSquarePlus size={13} aria-hidden="true" />
-              对象批注
+              {t("library.annotations.objectPanelLabel")}
             </span>
             {annotationItems.length > 0 && (
               <Badge variant="default" className="unified-annotations-badge">
@@ -628,7 +662,7 @@ export function UnifiedAnnotationsView({
           </header>
           {annotationsError ? (
             <p role="alert" className="unified-annotations-error">
-              批注读取失败：{annotationsError}
+              {t("library.annotations.readError", { error: annotationsError })}
             </p>
           ) : (
             <div className="unified-annotations-list">
@@ -638,8 +672,12 @@ export function UnifiedAnnotationsView({
                     <MessageSquarePlus />
                     {objectAnnotations.authorName(a.author.actantId)}
                     <small>
-                      批注 · v{a.artifactRevision}
-                      {a.page ? ` · 第 ${a.page} 页` : ""}
+                      {t("library.annotations.metaRevision", {
+                        revision: a.artifactRevision,
+                      })}
+                      {a.page
+                        ? t("library.annotations.metaPage", { page: a.page })
+                        : ""}
                     </small>
                   </div>
                   <blockquote>{a.quote}</blockquote>

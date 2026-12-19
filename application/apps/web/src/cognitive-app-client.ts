@@ -26,6 +26,7 @@ import {
 } from "../../../packages/cognitive-app-sdk/src/domain-wire.js";
 import { parseBrowserCommandFacts } from "../../../packages/cognitive-app-sdk/src/browser-wire.js";
 import { parseWireJson } from "../../../packages/cognitive-app-sdk/src/protocol.js";
+import { t } from "./i18n/index.js";
 
 export type CognitiveAppTransportMethod =
   keyof typeof cognitiveAppApplicationRoutes;
@@ -64,7 +65,7 @@ const utf8 = new TextEncoder();
 const cancelled = (commandId?: string) =>
   new ApplicationRequestError(
     408,
-    "请求已取消；已提交的操作不会回滚。",
+    t("common_a.cognitiveClient.requestCancelledNoRollback"),
     "cancelled",
     commandId,
   );
@@ -284,7 +285,11 @@ export function createCognitiveAppClient(transport: CognitiveAppTransport) {
     try {
       request = parseCognitiveAppRequest(method, input);
     } catch {
-      throw new ApplicationRequestError(400, "请求格式无效。", "invalid");
+      throw new ApplicationRequestError(
+        400,
+        t("common_a.cognitiveClient.invalidRequest"),
+        "invalid",
+      );
     }
     const commandId =
       "commandId" in request && typeof request.commandId === "string"
@@ -309,7 +314,7 @@ export function createCognitiveAppClient(transport: CognitiveAppTransport) {
       notAborted(signal, commandId);
       throw new ApplicationRequestError(
         503,
-        "应用响应不符合固定契约。",
+        t("common_a.cognitiveClient.responseContractMismatch"),
         "contract",
         commandId,
       );
@@ -334,7 +339,11 @@ export function createCognitiveAppClient(transport: CognitiveAppTransport) {
       );
       base = parseCognitiveAppRequest("list", { limit: 100, ...selected });
     } catch {
-      throw new ApplicationRequestError(400, "目录请求格式无效。", "invalid");
+      throw new ApplicationRequestError(
+        400,
+        t("common_a.cognitiveClient.invalidCatalogRequest"),
+        "invalid",
+      );
     }
     const snapshot: CognitiveAppCatalogSnapshot = {
       versions: [],
@@ -350,13 +359,13 @@ export function createCognitiveAppClient(transport: CognitiveAppTransport) {
     const contract = () =>
       new ApplicationRequestError(
         503,
-        "应用目录分页不符合固定契约。",
+        t("common_a.cognitiveClient.catalogPagingContractMismatch"),
         "contract",
       );
     const budget = () =>
       new ApplicationRequestError(
         503,
-        "应用目录超出完整加载范围，请使用分页或筛选入口。",
+        t("common_a.cognitiveClient.catalogOutOfBudget"),
         "unavailable",
       );
     for (let index = 0; index < cognitiveAppCatalogLimits.pages; index++) {

@@ -1,6 +1,8 @@
 import type { Artifact, Workspace } from "../../../packages/core/src/model.js";
 import type { Publication } from "../../../packages/core/src/reader.js";
 import { documentExcerpt } from "./document-presentation.js";
+import { t } from "./i18n/index.js";
+import { compareLocaleStrings, intlLocale } from "./i18n/format.js";
 
 export const publicationLabels: Record<Publication["format"], string> = {
   epub: "EPUB",
@@ -14,16 +16,48 @@ export const publicationLabels: Record<Publication["format"], string> = {
 };
 
 export const contentSorts = {
-  updated: "最近修改",
-  created: "最近创建",
-  title: "名称",
-} as const;
+  get updated() {
+    return t("library.sort.updated");
+  },
+  get created() {
+    return t("library.sort.created");
+  },
+  get title() {
+    return t("library.sort.title");
+  },
+};
 export const archivedContentSorts = {
-  archived: "归档时间",
-  size: "占用空间",
-  updated: "最近修改",
-  title: "名称",
-} as const;
+  get archived() {
+    return t("library.sort.archived");
+  },
+  get size() {
+    return t("library.sort.size");
+  },
+  get updated() {
+    return t("library.sort.updated");
+  },
+  get title() {
+    return t("library.sort.title");
+  },
+};
+export function getContentSorts(): Record<keyof typeof contentSorts, string> {
+  return {
+    updated: t("library.sort.updated"),
+    created: t("library.sort.created"),
+    title: t("library.sort.title"),
+  };
+}
+export function getArchivedContentSorts(): Record<
+  keyof typeof archivedContentSorts,
+  string
+> {
+  return {
+    archived: t("library.sort.archived"),
+    size: t("library.sort.size"),
+    updated: t("library.sort.updated"),
+    title: t("library.sort.title"),
+  };
+}
 export type ContentSort =
   | keyof typeof contentSorts
   | keyof typeof archivedContentSorts;
@@ -46,14 +80,14 @@ export function formatLibraryTime(iso: string, now = new Date()): string {
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   if (sameDay) {
-    return date.toLocaleTimeString("zh-CN", {
+    return date.toLocaleTimeString(intlLocale(), {
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
     });
   }
   if (sameYear) {
-    return date.toLocaleDateString("zh-CN", {
+    return date.toLocaleDateString(intlLocale(), {
       month: "short",
       day: "numeric",
     });
@@ -67,7 +101,7 @@ export function compareContent(
 ) {
   return (
     (sort === "title"
-      ? a.title.localeCompare(b.title, "zh-CN")
+      ? compareLocaleStrings(a.title, b.title)
       : sort === "created"
         ? b.createdAt.localeCompare(a.createdAt)
         : b.updatedAt.localeCompare(a.updatedAt)) || a.id.localeCompare(b.id)
@@ -80,7 +114,8 @@ export function contentOrigin(
     },
   actors: Workspace["actants"],
 ) {
-  if (a.source || a.content?.kind === "publication") return "导入副本";
+  if (a.source || a.content?.kind === "publication")
+    return t("library.common.importedCopy");
   // Agent work records the initiating Human principal and the Agent actant.
   // Human attribution still requires both IDs to match.
   const author = actors.find(
@@ -89,8 +124,13 @@ export function contentOrigin(
       (actor.kind === "agent" || actor.principalId === a.createdBy.principalId),
   );
   return author
-    ? `${author.name}${author.kind === "agent" ? "生成" : "创建"}`
-    : "作者未知";
+    ? t(
+        author.kind === "agent"
+          ? "library.catalog.generatedBy"
+          : "library.catalog.createdBy",
+        { name: author.name },
+      )
+    : t("library.catalog.unknownAuthor");
 }
 export function relatedContentTasks(
   a: Artifact,

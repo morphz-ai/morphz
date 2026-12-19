@@ -5,6 +5,7 @@ import type {
 import type { Boot, executePlatformOperation } from "../client.js";
 import type { PlatformClient } from "../platform-client.js";
 import type { createLocalInputDelivery } from "./local-input-delivery.js";
+import { t } from "../i18n/index.js";
 import { scopedStorage, draftKey } from "../local-preferences.js";
 import { RequestError } from "../application-transport.js";
 
@@ -64,7 +65,7 @@ export function createOperationDelivery(options: OperationDeliveryPorts) {
     externalCommandId?: string,
     onInputStaged?: (inputId: string) => void,
   ): Promise<Receipt> {
-    if (!current.current) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!current.current) throw new Error(t("common_data.appNotReady"));
     const identity = current.current,
       scope = `${identity.centerId}:${identity.principalId}`,
       { readLocal, writeLocal } = scopedStorage(scope);
@@ -94,7 +95,7 @@ export function createOperationDelivery(options: OperationDeliveryPorts) {
         ).join(""),
     );
     if (current.current?.csrfToken !== identity.csrfToken)
-      throw new Error("身份已切换，操作未发送。");
+      throw new Error(t("common_data.operation.identitySwitched"));
     const command = readLocal<{
       commandId: string;
       operation: Operation;
@@ -109,7 +110,7 @@ export function createOperationDelivery(options: OperationDeliveryPorts) {
     try {
       const source = platform.current;
       if (!source || source.boot.csrfToken !== identity.csrfToken)
-        throw new Error("身份已变化，操作未发送。");
+        throw new Error(t("common_data.operation.identityChanged"));
       const receipt = await executePlatformOperation(
         source,
         identity,

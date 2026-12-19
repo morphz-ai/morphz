@@ -26,6 +26,7 @@ import type {
   WorkSurfacePreferences,
   deriveWorkSurface,
 } from "./work-surface.js";
+import { t } from "../i18n/index.js";
 
 export type NavigationPreferences = WorkSurfacePreferences &
   ExchangePreferences & {
@@ -464,7 +465,7 @@ export function createWorkspaceNavigationCommands<
       !next.scriptLocation &&
       !workspace?.projects.some((p) => p.id === next.projectId)
     ) {
-      notice("原位置已不可用或无访问权限。");
+      notice(t("common_host.navigation.locationUnavailable"));
       return;
     }
     const generation = owner.beginOpen();
@@ -477,7 +478,8 @@ export function createWorkspaceNavigationCommands<
           next.artifactId,
           next.artifactRevision ?? undefined,
         );
-        if (!resolved) throw new Error("原位置已不可用或无访问权限。");
+        if (!resolved)
+          throw new Error(t("common_host.navigation.locationUnavailable"));
         const projectId = resolved.projectId;
         destination = (current) =>
           artifactAvailable(
@@ -491,7 +493,8 @@ export function createWorkspaceNavigationCommands<
         const resolved = await client.resolveScriptLocation(
           next.scriptLocation,
         );
-        if (!resolved) throw new Error("原位置已不可用或无访问权限。");
+        if (!resolved)
+          throw new Error(t("common_host.navigation.locationUnavailable"));
         const { id, projectId, contentId, catalogRevision, activityRevision } =
           resolved.production;
         const objectDestination = destination;
@@ -519,7 +522,11 @@ export function createWorkspaceNavigationCommands<
       });
     } catch (cause) {
       if (owner.isCurrent(generation))
-        notice(cause instanceof Error ? cause.message : "原位置暂时无法读取。");
+        notice(
+          cause instanceof Error
+            ? cause.message
+            : t("common_host.navigation.locationReadFailed"),
+        );
     } finally {
       owner.finishOpen(generation);
     }
@@ -535,7 +542,7 @@ export function createWorkspaceNavigationCommands<
       const resolved = await client.resolveScriptLocation(target);
       if (!owner.isCurrent(generation)) return;
       if (!resolved) {
-        notice("剧本结果已不可用或无访问权限。");
+        notice(t("common_host.navigation.scriptResultUnavailable"));
         return;
       }
       const { id, projectId, contentId, catalogRevision, activityRevision } =
@@ -605,13 +612,13 @@ export function createWorkspaceNavigationCommands<
       const opened = await client.resolveArtifact(id, revision);
       if (!owner.isCurrent(generation)) return;
       if (!opened || opened.projectId !== workspaceId)
-        throw new Error("内容暂时无法读取，请检查连接或访问权限后重试。");
+        throw new Error(t("common_host.navigation.contentReadFailed"));
       if (expectedQuote) {
         const exact = opened.versions.find(
           (version) => version.revision === (revision ?? opened.revision),
         );
         if (!exact || !contentText(exact.content).includes(expectedQuote))
-          throw new Error("引用与当前原件版本不一致，请重新搜索后再试。");
+          throw new Error(t("common_host.navigation.quoteVersionMismatch"));
       }
       const readingView =
         readerMode ||
@@ -704,7 +711,9 @@ export function createWorkspaceNavigationCommands<
       );
       if (script) {
         if (revision !== undefined)
-          throw new Error("剧本版本请从剧本的历史记录打开，未跳转到当前版。");
+          throw new Error(
+            t("common_host.navigation.scriptVersionOpenFromHistory"),
+          );
         return openScriptLocation({ productionId: script.id });
       }
       const generation = owner.beginIntent();
@@ -720,13 +729,15 @@ export function createWorkspaceNavigationCommands<
         catalogEntry.kind === "script"
       ) {
         if (revision !== undefined)
-          throw new Error("剧本版本请从剧本的历史记录打开，未跳转到当前版。");
+          throw new Error(
+            t("common_host.navigation.scriptVersionOpenFromHistory"),
+          );
         return openScriptLocation({ productionId: catalogEntry.appObjectId });
       }
       const a = loadedArtifact ?? (await client.resolveArtifact(id));
       if (!continuation.isActive() || !owner.isCurrent(generation)) return;
       if (!a) {
-        onNotice("对象暂时无法读取，请检查连接或访问权限后重试。");
+        onNotice(t("common_host.navigation.objectReadFailed"));
         return;
       }
       owner.setExplicitWebsiteIntent(
@@ -735,7 +746,9 @@ export function createWorkspaceNavigationCommands<
       void openObject(a.projectId, id, revision, page, !!reading, reading);
     } catch (error) {
       onNotice(
-        error instanceof Error ? error.message : "内容暂时无法打开，请重试。",
+        error instanceof Error
+          ? error.message
+          : t("common_host.navigation.contentOpenFailed"),
       );
     }
   }
@@ -1084,7 +1097,11 @@ export function createWorkspaceNavigationCommands<
       );
       return owner.navigationGeneration.current;
     } catch (e) {
-      notice(e instanceof Error ? e.message : "浏览器未能打开。");
+      notice(
+        e instanceof Error
+          ? e.message
+          : t("common_host.navigation.browserOpenFailed"),
+      );
     }
   }
   // Host keeps its original await/catch/finally and local busy lifecycle. These
@@ -1101,7 +1118,9 @@ export function createWorkspaceNavigationCommands<
       if (!privateLifetimePermitted(intent, destination))
         return {
           kind: "application",
-          pending: Promise.reject(new Error("原位置已不可用或无访问权限。")),
+          pending: Promise.reject(
+            new Error(t("common_host.navigation.locationUnavailable")),
+          ),
           commit() {},
         };
       return {
@@ -1140,7 +1159,9 @@ export function createWorkspaceNavigationCommands<
         )
       )
         return {
-          pending: Promise.reject(new Error("原位置已不可用或无访问权限。")),
+          pending: Promise.reject(
+            new Error(t("common_host.navigation.locationUnavailable")),
+          ),
           commit() {},
         };
       return {

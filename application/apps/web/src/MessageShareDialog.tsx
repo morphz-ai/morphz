@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
+import { t, useLocale } from "./i18n/index.js";
 import {
   Check,
   ChevronLeft,
@@ -50,6 +51,7 @@ export function MessageShareDialog({
   client: WorkspaceClient;
   onClose(): void;
 }) {
+  const locale = useLocale();
   const dialog = useRef<HTMLDialogElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
@@ -104,7 +106,9 @@ export function MessageShareDialog({
       } catch (cause) {
         if (!controller.signal.aborted)
           setError(
-            cause instanceof Error ? cause.message : "图片生成失败，请重试。",
+            cause instanceof Error
+              ? cause.message
+              : t("conversation.share.generateFailed"),
           );
       } finally {
         if (!controller.signal.aborted) setGenerating(false);
@@ -133,7 +137,7 @@ export function MessageShareDialog({
     try {
       const native = window.morphzDesktop?.messageImages;
       if (window.morphzDesktop && !native)
-        throw new Error("桌面组件尚未加载图片分享功能，请重启 Morphz 后重试。");
+        throw new Error(t("conversation.share.desktopNotReady"));
       if (native) {
         const values = save ? pictures : [pictures[page]!];
         const request = {
@@ -155,11 +159,13 @@ export function MessageShareDialog({
       } else if (save) {
         const anchor = document.createElement("a");
         anchor.href = pictures[page]!.url;
-        anchor.download = `Morphz-消息-${page + 1}.png`;
+        anchor.download = t("conversation.share.downloadName", {
+          page: page + 1,
+        });
         anchor.click();
       } else {
         if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined")
-          throw new Error("当前浏览器无法复制图片，请保存图片后分享。");
+          throw new Error(t("conversation.share.browserCopyUnsupported"));
         await navigator.clipboard.write([
           new ClipboardItem({ "image/png": pictures[page]!.blob }),
         ]);
@@ -171,7 +177,7 @@ export function MessageShareDialog({
         setError(
           cause instanceof Error
             ? cause.message
-            : "图片操作失败，预览仍保留，可重试。",
+            : t("conversation.share.actionFailed"),
         );
     } finally {
       if (generation === operation.current) setBusy(null);
@@ -182,7 +188,7 @@ export function MessageShareDialog({
     <Dialog
       ref={dialog}
       className="message-share-dialog"
-      aria-label="分享图片"
+      aria-label={t("conversation.share.dialogLabel")}
       data-quote-ignore="true"
       data-expanded={zoomed}
       initialFocus={close}
@@ -199,11 +205,11 @@ export function MessageShareDialog({
       }
     >
       <DialogHeader>
-        <DialogTitle>分享图片</DialogTitle>
+        <DialogTitle>{t("conversation.share.dialogLabel")}</DialogTitle>
         <div
           className="message-share-templates"
           role="group"
-          aria-label="图片模板"
+          aria-label={t("conversation.share.templatesLabel")}
         >
           {shareImageTemplates.map(({ id, label }) => (
             <Button
@@ -226,14 +232,14 @@ export function MessageShareDialog({
         </div>
         <DialogClose
           ref={close}
-          aria-label="关闭分享图片"
+          aria-label={t("conversation.share.closeLabel")}
           disabled={!!busy}
           onClick={onClose}
         />
       </DialogHeader>
       {!picture && generating ? (
         <p role="status" className="message-share-generating muted">
-          正在生成图片…
+          {t("conversation.share.generatingFull")}
         </p>
       ) : (
         picture && (
@@ -241,13 +247,13 @@ export function MessageShareDialog({
             ref={preview}
             className="message-share-preview"
             role="region"
-            aria-label="图片预览"
+            aria-label={t("conversation.share.previewLabel")}
             aria-busy={generating}
             tabIndex={zoomed ? 0 : undefined}
           >
             <img
               src={picture.url}
-              alt={`消息分享图片，第 ${page + 1} 张`}
+              alt={t("conversation.share.previewAlt", { page: page + 1 })}
               width={picture.width}
               height={picture.height}
             />
@@ -266,7 +272,7 @@ export function MessageShareDialog({
                 size="sm"
                 onClick={() => setAttempt(attempt + 1)}
               >
-                重新生成
+                {t("conversation.share.regenerate")}
               </Button>
             )}
         </FieldError>
@@ -275,20 +281,20 @@ export function MessageShareDialog({
         <div className="message-share-preview-controls">
           {generating && picture && (
             <span role="status" className="muted">
-              正在生成…
+              {t("conversation.share.generating")}
             </span>
           )}
           {pictures.length > 1 && (
             <div
               className="message-share-pages"
               role="group"
-              aria-label="图片分页"
+              aria-label={t("conversation.share.pagesLabel")}
             >
-              <Tooltip label="上一张">
+              <Tooltip label={t("conversation.share.prevPage")}>
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  aria-label="上一张"
+                  aria-label={t("conversation.share.prevPage")}
                   disabled={page === 0 || !!busy}
                   onClick={() => setPage(page - 1)}
                 >
@@ -298,11 +304,11 @@ export function MessageShareDialog({
               <span aria-live="polite">
                 {page + 1} / {pictures.length}
               </span>
-              <Tooltip label="下一张">
+              <Tooltip label={t("conversation.share.nextPage")}>
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  aria-label="下一张"
+                  aria-label={t("conversation.share.nextPage")}
                   disabled={page === pictures.length - 1 || !!busy}
                   onClick={() => setPage(page + 1)}
                 >
@@ -315,13 +321,19 @@ export function MessageShareDialog({
             variant="ghost"
             size="sm"
             className="message-share-zoom"
-            aria-label={zoomed ? "适应窗口" : "放大预览"}
+            aria-label={
+              zoomed
+                ? t("conversation.share.fitWindow")
+                : t("conversation.share.zoomPreview")
+            }
             aria-pressed={zoomed}
             disabled={!picture || generating || !!busy}
             onClick={() => setZoomed(!zoomed)}
           >
             {zoomed ? <ZoomOut aria-hidden="true" /> : <ZoomIn aria-hidden="true" />}
-            {zoomed ? "适应" : "放大"}
+            {zoomed
+              ? t("conversation.share.fit")
+              : t("conversation.share.zoom")}
           </Button>
         </div>
         <div className="message-share-actions">
@@ -337,10 +349,10 @@ export function MessageShareDialog({
             {completed.copy ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
             <span className="message-share-action-label" aria-live="polite">
               {busy === "copy"
-                ? "复制中…"
+                ? t("conversation.share.copying")
                 : completed.copy
-                  ? "已复制"
-                  : "复制图片"}
+                  ? t("conversation.share.copied")
+                  : t("conversation.share.copyImage")}
             </span>
           </Button>
           <Button
@@ -353,12 +365,12 @@ export function MessageShareDialog({
           >
             <span className="message-share-action-label" aria-live="polite">
               {busy === "save"
-                ? "保存中…"
+                ? t("conversation.share.saving")
                 : completed.save
-                  ? "已保存"
+                  ? t("conversation.share.saved")
                   : window.morphzDesktop?.messageImages && pictures.length > 1
-                    ? "保存全部"
-                    : "保存图片"}
+                    ? t("conversation.share.saveAll")
+                    : t("conversation.share.saveImage")}
             </span>
           </Button>
         </div>
@@ -393,7 +405,9 @@ export function MessageShareDialog({
           )}
           {!!content.attachments.length && (
             <p className="message-share-attachments">
-              附件：{content.attachments.join("、")}
+              {t("conversation.share.attachmentsPrefix", {
+                items: content.attachments.join(locale === "en" ? ", " : "、"),
+              })}
             </p>
           )}
         </div>

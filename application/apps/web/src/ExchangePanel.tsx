@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ControlIcon } from "./design/control-icons.js";
 import { IconButton } from "./ui/IconButton.js";
 import { ComposerOptions } from "./ComposerOptions.js";
+import { t, useLocale } from "./i18n/index.js";
 import {
   ComposerToolButtons,
   type ComposerTool,
@@ -156,6 +157,7 @@ export function ExchangeControls({
   onPin: () => void;
   onHide: () => void;
 }) {
+  useLocale();
   const tools = useRef<HTMLDivElement>(null);
   const hide = useRef<HTMLButtonElement>(null);
   const [compact, setCompact] = useState(false);
@@ -188,7 +190,9 @@ export function ExchangeControls({
   const secondaryOptions: ComposerTool[] = [
     {
       id: "history-size",
-      label: historyVisible ? "返回工作内容" : "展开完整记录",
+      label: historyVisible
+        ? t("conversation.exchange.returnToWork")
+        : t("conversation.exchange.expandHistory"),
       iconId: historyVisible ? "minimize" : "maximize",
       pressed: historyVisible,
       onSelect: () => onInteraction(historyVisible ? "recent" : "history"),
@@ -197,7 +201,9 @@ export function ExchangeControls({
       ? [
           {
             id: "pin",
-            label: pinned ? "取消固定输入框" : "固定输入框",
+            label: pinned
+              ? t("conversation.exchange.unpinComposer")
+              : t("conversation.exchange.pinComposer"),
             iconId: "pin" as const,
             pressed: pinned,
             onSelect: onPin,
@@ -209,7 +215,7 @@ export function ExchangeControls({
     <div
       className="exchange-view-tools"
       role="group"
-      aria-label="交流面板操作"
+      aria-label={t("conversation.exchange.panelActions")}
       data-compact={compact || undefined}
       ref={tools}
     >
@@ -218,7 +224,9 @@ export function ExchangeControls({
         options={[
           {
             id: "history-visibility",
-            label: readingSelected ? "收起交流记录" : "查看交流记录",
+            label: readingSelected
+              ? t("conversation.exchange.collapseHistory")
+              : t("conversation.exchange.viewHistory"),
             iconId: "message-square-text",
             pressed: readingSelected,
             onSelect: () =>
@@ -234,8 +242,8 @@ export function ExchangeControls({
       />
       {compact ? (
         <ComposerOptions
-          label="更多交流选项"
-          menuLabel="交流选项"
+          label={t("conversation.exchange.moreOptions")}
+          menuLabel={t("conversation.exchange.optionsMenu")}
           below={conversationVisible}
           options={secondaryOptions.map(({ iconId, ...option }) => ({
             ...option,
@@ -251,8 +259,8 @@ export function ExchangeControls({
           iconId="chevron-down"
           ref={hide}
           className="icon-button"
-          aria-label="收起 AI 输入框"
-          title="收起 AI 输入框"
+          aria-label={t("conversation.exchange.collapseComposer")}
+          title={t("conversation.exchange.collapseComposer")}
           onClick={onHide}
         />
       )}

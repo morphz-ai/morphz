@@ -1,4 +1,5 @@
 import type { HistoryCursor, PlatformHistory } from "../platform-client.js";
+import { t } from "../i18n/index.js";
 import { scriptOutputKey } from "../../../../packages/core/src/script-delivery.js";
 import { reconcileConversationPublications } from "../../../../packages/core/src/conversation-publications.js";
 
@@ -164,7 +165,7 @@ export function createConversationHistory(ports: {
         (older.nextCursor.createdAt === before.createdAt &&
           older.nextCursor.id >= before.id))
     )
-      throw new Error("历史分页位置没有前进，请重试。");
+      throw new Error(t("common_data.history.cursorStalled"));
   };
   async function selectScope(scope: HistoryScope) {
     if (
@@ -236,7 +237,7 @@ export function createConversationHistory(ports: {
         );
         assertCursorProgress(before, older);
         if (!stillCurrent(captured, connection))
-          throw new Error("对话已切换或更新，请重新打开引用。");
+          throw new Error(t("common_data.history.conversationChanged"));
         history = mergePlatformHistories(history, older, older.nextCursor);
         found = contains(history);
         if (found) break;
@@ -247,7 +248,7 @@ export function createConversationHistory(ports: {
       await ports.refreshProjection();
       if (!found && history.nextCursor)
         throw new Error(
-          "引用仍在更早的记录中；已加载旧消息，请再点一次查看原文。",
+          t("common_data.history.referenceOlder"),
         );
     })().finally(() => {
       loadingEarlier = null;

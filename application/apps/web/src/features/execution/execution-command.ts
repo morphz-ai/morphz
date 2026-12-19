@@ -1,4 +1,5 @@
 import type { ExecutionSnapshot } from "../../../../../packages/core/src/execution.js";
+import { t } from "../../i18n/index.js";
 
 const maximum = 12_000;
 const prefix = (value: string, limit: number) => {
@@ -9,18 +10,19 @@ const prefix = (value: string, limit: number) => {
 
 function formatCommand(raw: string) {
   const bounded = prefix(raw.trim(), maximum);
+  const redacted = t("execution.command.redacted");
   const value = bounded
     .replace(
       /(\b[\w-]*(?:api[_-]?key|token|secret|password|passwd|credential)[\w-]*\s*=\s*)(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'[^']*(?:'|$)|(?:\\[\s\S]|[^\s;|&\\])+)/gi,
-      "$1[已隐藏]",
+      `$1${redacted}`,
     )
     .replace(
       /(--(?:api[-_]?key|access[-_]?token|token|secret|password|passwd|credential|cookie|authorization)(?:=\s*|\s+))(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'[^']*(?:'|$)|(?:\\[\s\S]|[^\s;|&\\])+)/gi,
-      "$1[已隐藏]",
+      `$1${redacted}`,
     )
-    .replace(/((?:Authorization|Cookie)\s*:\s*)[^\r\n]+/gi, "$1[已隐藏]")
-    .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[已隐藏]@")
-    .replace(/\bsk-(?:proj-)?[A-Za-z0-9_-]{12,}\b/g, "[已隐藏]");
+    .replace(/((?:Authorization|Cookie)\s*:\s*)[^\r\n]+/gi, `$1${redacted}`)
+    .replace(/(https?:\/\/)[^/\s@]+@/gi, `$1${redacted}@`)
+    .replace(/\bsk-(?:proj-)?[A-Za-z0-9_-]{12,}\b/g, redacted);
   return {
     value,
     preview: prefix(value, 600),

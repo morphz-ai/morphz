@@ -8,6 +8,7 @@ import {
   type ReadingMarksPage,
 } from "../../../../packages/core/src/reader.js";
 import type { applicationCall } from "../application-transport.js";
+import { t } from "../i18n/index.js";
 
 export type ReaderReadIdentity = { csrfToken: string; principalId: string };
 export type ReaderReadPorts = {
@@ -29,7 +30,7 @@ export function createReaderReads(options: ReaderReadPorts) {
     signal?: AbortSignal,
   ): Promise<ReadingSection> {
     const identity = current.current;
-    if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!identity) throw new Error(t("reader.error.notReady"));
     const generation = protectedReadGeneration.current;
     const result = (await applicationCall(
       "reader.read",
@@ -44,7 +45,7 @@ export function createReaderReads(options: ReaderReadPorts) {
       current.current?.csrfToken !== identity.csrfToken ||
       protectedReadGeneration.current !== generation
     )
-      throw new Error("阅读权限已变化，请重新读取。");
+      throw new Error(t("reader.error.permissionChanged"));
     return result;
   }
   async function readingContents(
@@ -53,7 +54,7 @@ export function createReaderReads(options: ReaderReadPorts) {
     signal?: AbortSignal,
   ): Promise<Array<{ id: string; title: string; characters: number }>> {
     const identity = current.current;
-    if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!identity) throw new Error(t("reader.error.notReady"));
     return (await applicationCall(
       "reader.contents",
       { artifactId, revision },
@@ -71,7 +72,7 @@ export function createReaderReads(options: ReaderReadPorts) {
     position: z.infer<typeof readingStateSchema> | null;
   }> {
     const identity = current.current;
-    if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!identity) throw new Error(t("reader.error.notReady"));
     const generation = protectedReadGeneration.current;
     const raw = (await applicationCall(
       "reader.state",
@@ -93,7 +94,7 @@ export function createReaderReads(options: ReaderReadPorts) {
       current.current?.csrfToken !== identity.csrfToken ||
       protectedReadGeneration.current !== generation
     )
-      throw new Error("阅读权限已变化，请重新读取。");
+      throw new Error(t("reader.error.permissionChanged"));
     return {
       position: raw.position
         ? readingStateSchema.parse({
@@ -113,7 +114,7 @@ export function createReaderReads(options: ReaderReadPorts) {
     signal?: AbortSignal,
   ): Promise<ReadingMarksPage> {
     const identity = current.current;
-    if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!identity) throw new Error(t("reader.error.notReady"));
     const query = readerMarksReadSchema.parse(request);
     const generation = protectedReadGeneration.current;
     const raw = (await applicationCall("reader.marks", query, {
@@ -129,13 +130,13 @@ export function createReaderReads(options: ReaderReadPorts) {
       current.current?.csrfToken !== identity.csrfToken ||
       protectedReadGeneration.current !== generation
     )
-      throw new Error("阅读权限已变化，请重新读取。");
+      throw new Error(t("reader.error.permissionChanged"));
     if (
       raw.marks.length > 50 ||
       typeof raw.hasMore !== "boolean" ||
       !(raw.nextCursor === null || typeof raw.nextCursor === "string")
     )
-      throw new Error("标注分页结果无效。");
+      throw new Error(t("reader.error.invalidMarksPage"));
     return {
       nextCursor: raw.nextCursor,
       hasMore: raw.hasMore,

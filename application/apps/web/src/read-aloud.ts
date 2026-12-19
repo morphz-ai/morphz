@@ -3,6 +3,7 @@ import {
   type ReadingChunk,
   type ReadingProgress,
 } from "../../../packages/core/src/reading.js";
+import { t } from "./i18n/index.js";
 
 export type ReaderState = ReadingProgress & {
   phase: "idle" | "loading" | "playing" | "paused" | "ended" | "error";
@@ -150,7 +151,7 @@ export class ReadAloud {
             this.cache.delete(this.state.index);
             this.publish({
               phase: "error",
-              error: "播放失败，当前位置已保留，可重试。",
+              error: t("common_b.readAloud.playFailed"),
             });
           }
         };
@@ -167,7 +168,7 @@ export class ReadAloud {
       this.publish({
         phase: "error",
         error:
-          error instanceof Error ? error.message : "朗读失败，当前位置已保留。",
+          error instanceof Error ? error.message : t("common_b.readAloud.failed"),
       });
     }
   }

@@ -20,20 +20,34 @@ import {
   DialogTitle,
   Input,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { formatMonthDayTime } from "./i18n/format.js";
 
 export type ProjectAction = "rename" | "archive" | "restore" | "delete";
-export const projectActionLabel = {
-  rename: "重命名项目",
-  archive: "归档项目",
-  restore: "恢复项目",
-  delete: "删除项目",
-};
-const projectMenuActionLabel: Record<ProjectAction, string> = {
-  rename: "重命名",
-  archive: "归档",
-  restore: "恢复",
-  delete: "删除",
-};
+export function getProjectActionLabel(action: ProjectAction): string {
+  switch (action) {
+    case "rename":
+      return t("projects.action.rename");
+    case "archive":
+      return t("projects.action.archive");
+    case "restore":
+      return t("projects.action.restore");
+    case "delete":
+      return t("projects.action.delete");
+  }
+}
+function getProjectMenuActionLabel(action: ProjectAction): string {
+  switch (action) {
+    case "rename":
+      return t("projects.action.renameShort");
+    case "archive":
+      return t("projects.action.archiveShort");
+    case "restore":
+      return t("projects.action.restoreShort");
+    case "delete":
+      return t("projects.action.deleteShort");
+  }
+}
 export function ProjectMenu({
   project,
   onAction,
@@ -43,6 +57,7 @@ export function ProjectMenu({
   onAction: (project: Project, action: ProjectAction) => void;
   extraOptions?: ComposerOption[];
 }) {
+  useLocale();
   const status = projectStatus(project);
   const copy = useCopyReference();
   const sourceOption = useSourceOption();
@@ -54,8 +69,8 @@ export function ProjectMenu({
         : ["rename", "archive", "delete"];
   return (
     <ComposerOptions
-      label={`项目操作：${project.title}`}
-      menuLabel="项目操作"
+      label={t("projects.menu.ariaLabel", { title: project.title })}
+      menuLabel={t("projects.menu.label")}
       below
       options={[
         ...(status === "deleted"
@@ -65,8 +80,11 @@ export function ProjectMenu({
               sourceOption({ kind: "project", id: project.id }),
             ]),
         ...actions.map((action) => ({
-          label: `${projectActionLabel[action]}：${project.title}`,
-          text: projectMenuActionLabel[action],
+          label: t("projects.menu.actionAriaLabel", {
+            action: getProjectActionLabel(action),
+            title: project.title,
+          }),
+          text: getProjectMenuActionLabel(action),
           destructive: action === "delete",
           icon:
             action === "rename" ? (
@@ -98,6 +116,7 @@ export function ProjectActionDialog({
   onClose: () => void;
   onSaved: (id: string, action: ProjectAction) => void;
 }) {
+  const locale = useLocale();
   const pending = useRef(false);
   const [name, setName] = useState(project.title),
     [error, setError] = useState(""),
@@ -150,12 +169,14 @@ export function ProjectActionDialog({
           );
         setError(
           hasPendingOnly
-            ? "项目仍有未确认投递的事项执行请求，暂不能归档或删除。"
-            : "项目仍有进行中或周期性的事项执行，暂不能归档或删除。",
+            ? t("projects.retire.pendingOnlyError")
+            : t("projects.retire.activeBlockersError"),
         );
       } else {
         setRetirementBlockers(null);
-        setError(e instanceof Error ? e.message : "操作失败，请重试。");
+        setError(
+          e instanceof Error ? e.message : t("projects.retire.genericError"),
+        );
       }
     } finally {
       pending.current = false;
@@ -178,15 +199,21 @@ export function ProjectActionDialog({
         }}
       >
         <DialogHeader className="items-center">
-          <DialogTitle id="project-action-title">{projectActionLabel[action]}</DialogTitle>
-          <DialogClose aria-label="关闭项目操作" disabled={busy} onClick={onClose} />
+          <DialogTitle id="project-action-title">
+            {getProjectActionLabel(action)}
+          </DialogTitle>
+          <DialogClose
+            aria-label={t("projects.action.closeAriaLabel")}
+            disabled={busy}
+            onClick={onClose}
+          />
         </DialogHeader>
         {action === "rename" ? (
           <label className="field">
-            项目名称
+            {t("projects.nameLabel")}
             <Input
-              aria-label="项目名称"
-              placeholder="输入项目名称"
+              aria-label={t("projects.nameLabel")}
+              placeholder={t("projects.action.namePlaceholder")}
               value={name}
               maxLength={180}
               required
@@ -198,10 +225,13 @@ export function ProjectActionDialog({
             <p className="project-action-subject text-[13px] font-medium text-foreground">{project.title}</p>
             <p className="project-action-description text-[12px] leading-relaxed text-muted-foreground">
               {action === "delete"
-                ? `${conversations} 个会话、${count} 项内容与事项随项目移到“已删除”，可恢复。不会删除外部原文件。`
+                ? t("projects.action.deleteDescription", {
+                    conversations,
+                    count,
+                  })
                 : action === "archive"
-                  ? "从日常列表收起，历史与内容保留；恢复后继续工作。"
-                  : "恢复到项目列表，保留原会话、内容与草稿。"}
+                  ? t("projects.action.archiveDescription")
+                  : t("projects.action.restoreDescription")}
             </p>
           </>
         )}
@@ -209,7 +239,7 @@ export function ProjectActionDialog({
           <div role="alert" className="project-retirement-blockers">
             <p className="project-retirement-blocker-summary">{error}</p>
             <p className="project-retirement-blocker-hint">
-              请前往该项目的「事项」或右侧栏「定时/安排」手动停止或取消下列阻断项后再试，系统不会自动取消。
+              {t("projects.retire.hint")}
             </p>
             <ul className="project-retirement-blocker-list">
               {retirementBlockers.blockers.map((blocker, index) => (
@@ -219,11 +249,13 @@ export function ProjectActionDialog({
                 >
                   <div className="project-retirement-blocker-title-row">
                     <span className="project-retirement-blocker-title">
-                      {blocker.taskTitle ?? "来源未确认的事项执行请求"}
+                      {blocker.taskTitle ?? t("projects.retire.unknownTaskTitle")}
                     </span>
                     {blocker.kind === "task_run" && blocker.runNumber ? (
                       <span className="project-retirement-blocker-run">
-                        第 {blocker.runNumber} 次
+                        {t("projects.retire.runNumber", {
+                          runNumber: blocker.runNumber,
+                        })}
                       </span>
                     ) : null}
                   </div>
@@ -231,12 +263,8 @@ export function ProjectActionDialog({
                     <span>{blocker.reason}</span>
                     {blocker.scheduleStatus === "queued" && blocker.notBefore ? (
                       <span>
-                        {" · 计划："}
-                        {new Date(blocker.notBefore).toLocaleString("zh-CN", {
-                          month: "2-digit",
-                          day: "2-digit",
-                          hour: "2-digit",
-                          minute: "2-digit",
+                        {t("projects.retire.scheduledAt", {
+                          time: formatMonthDayTime(blocker.notBefore, locale),
                         })}
                       </span>
                     ) : null}
@@ -246,7 +274,7 @@ export function ProjectActionDialog({
             </ul>
             {retirementBlockers.hasMore && (
               <p className="project-retirement-blocker-more">
-                另有更多阻断项未全部列出，请先处理以上事项后重试。
+                {t("projects.retire.hasMore")}
               </p>
             )}
           </div>
@@ -259,7 +287,7 @@ export function ProjectActionDialog({
         )}
         <DialogFooter>
           <Button variant="secondary" disabled={busy} onClick={onClose}>
-            取消
+            {t("projects.cancel")}
           </Button>
           <Button
             type="submit"
@@ -267,7 +295,11 @@ export function ProjectActionDialog({
             className={action === "delete" ? "danger" : "primary"}
             disabled={busy || (action === "rename" && !name.trim())}
           >
-            {busy ? "保存中…" : action === "rename" ? "保存" : projectActionLabel[action]}
+            {busy
+              ? t("projects.saving")
+              : action === "rename"
+                ? t("projects.save")
+                : getProjectActionLabel(action)}
           </Button>
         </DialogFooter>
       </form>

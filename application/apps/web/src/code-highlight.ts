@@ -1,3 +1,5 @@
+import { t } from "./i18n/index.js";
+
 export type CodeTokenKind =
   | "plain"
   | "keyword"
@@ -835,7 +837,7 @@ export function isPreviewableHtmlBlock(
 export function extractHtmlTitle(code: string): string {
   const match = /<title[^>]*>([\s\S]{1,80}?)<\/title>/i.exec(code);
   const raw = match?.[1]?.replace(/\s+/g, " ").trim();
-  return raw || "HTML 预览";
+  return raw || t("common_a.codeHighlight.htmlPreview");
 }
 
 export function deriveHtmlDownloadFilename(code: string): string {

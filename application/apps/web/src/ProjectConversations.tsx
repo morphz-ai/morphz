@@ -22,6 +22,7 @@ import type { WorkspaceClient } from "./client.js";
 import { ComposerOptions, type ComposerOption } from "./ComposerOptions.js";
 import { Button, Input } from "./components/ui/index.js";
 import { useCopyReference } from "./resource-actions.js";
+import { t, useLocale } from "./i18n/index.js";
 
 /** Project-local conversations live next to the project they belong to. */
 export function ProjectConversations({
@@ -60,6 +61,7 @@ export function ProjectConversations({
   extraMenuOptions?: ComposerOption[];
 }) {
   const [expanded, setExpanded] = useState(active);
+  useLocale();
   const copy = useCopyReference();
   const [archived, setArchived] = useState(false);
   const [showDiscarded, setShowDiscarded] = useState(false);
@@ -104,9 +106,13 @@ export function ProjectConversations({
     setError("");
     try {
       let ordinal = conversations.length + 1;
-      while (conversations.some((c) => c.title === "对话 " + ordinal))
+      while (
+        conversations.some(
+          (c) => c.title === t("projects.conversations.defaultTitle", { ordinal }),
+        )
+      )
         ordinal++;
-      await onCreate("对话 " + ordinal);
+      await onCreate(t("projects.conversations.defaultTitle", { ordinal }));
       setExpanded(true);
     } catch (e) {
       setError((e as Error).message);
@@ -151,7 +157,9 @@ export function ProjectConversations({
       className="sidebar-project"
       data-project-id={projectId}
       data-active={active}
-      aria-label={projectTitle + "的会话"}
+      aria-label={t("projects.conversations.groupAriaLabel", {
+        title: projectTitle,
+      })}
       role="group"
     >
       <div className="sidebar-project-heading" data-active={defaultSelected}>
@@ -178,7 +186,13 @@ export function ProjectConversations({
             unstyled
             className="project-disclosure icon-button"
             aria-label={
-              (expanded ? "收起" : "展开") + "项目会话：" + projectTitle
+              expanded
+                ? t("projects.conversations.collapseAriaLabel", {
+                    title: projectTitle,
+                  })
+                : t("projects.conversations.expandAriaLabel", {
+                    title: projectTitle,
+                  })
             }
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
@@ -189,8 +203,10 @@ export function ProjectConversations({
         <Button
           unstyled
           className="project-new-conversation icon-button"
-          aria-label={"新建项目对话：" + projectTitle}
-          title="新建会话"
+          aria-label={t("projects.conversations.newInProjectAriaLabel", {
+            title: projectTitle,
+          })}
+          title={t("projects.conversations.newTitle")}
           disabled={busy}
           onClick={() => void create()}
         >
@@ -215,7 +231,9 @@ export function ProjectConversations({
               <Button
                 unstyled
                 className="conversation-choice"
-                aria-label={"继续草稿：" + draft.title}
+                aria-label={t("projects.conversations.resumeDraftAriaLabel", {
+                  title: draft.title,
+                })}
                 aria-current={
                   active && draft.id === selectedId ? "true" : undefined
                 }
@@ -223,16 +241,20 @@ export function ProjectConversations({
               >
                 <Pencil />
                 <span>{draft.title}</span>
-                <small>草稿</small>
+                <small>{t("projects.conversations.draftBadge")}</small>
               </Button>
               <ComposerOptions
-                label={`草稿操作：${draft.title}`}
-                menuLabel="草稿操作"
+                label={t("projects.conversations.draftActionsAriaLabel", {
+                  title: draft.title,
+                })}
+                menuLabel={t("projects.conversations.draftActionsMenu")}
                 below
                 options={[
                   {
-                    label: `丢弃草稿：${draft.title}`,
-                    text: "丢弃草稿",
+                    label: t("projects.conversations.discardDraftAriaLabel", {
+                      title: draft.title,
+                    }),
+                    text: t("projects.conversations.discardDraft"),
                     icon: <Trash2 />,
                     destructive: true,
                     disabled: busy,
@@ -256,7 +278,9 @@ export function ProjectConversations({
                   aria-expanded={archived}
                   onClick={() => setArchived(!archived)}
                 >
-                  已归档 · {archivedCount}
+                  {t("projects.conversations.archivedGroup", {
+                    count: archivedCount,
+                  })}
                 </Button>
               )}
               {conversations
@@ -309,7 +333,7 @@ export function ProjectConversations({
                           <Input
                             unstyled
                             autoFocus
-                            aria-label="对话名称"
+                            aria-label={t("projects.conversations.nameAriaLabel")}
                             value={title}
                             maxLength={180}
                             onChange={(e) => setTitle(e.target.value)}
@@ -317,7 +341,7 @@ export function ProjectConversations({
                           <Button
                             unstyled
                             type="submit"
-                            aria-label="保存对话名称"
+                            aria-label={t("projects.conversations.saveNameAriaLabel")}
                             disabled={busy || !title.trim()}
                           >
                             <Check />
@@ -326,8 +350,8 @@ export function ProjectConversations({
                             unstyled
                             type="button"
                             className="icon-button"
-                            aria-label="取消重命名"
-                            title="取消重命名"
+                            aria-label={t("projects.conversations.cancelRename")}
+                            title={t("projects.conversations.cancelRename")}
                             onClick={() => {
                               setEditing(null);
                               focusChoice(c.id);
@@ -341,7 +365,10 @@ export function ProjectConversations({
                           <Button
                             unstyled
                             className="conversation-choice"
-                            aria-label={"打开对话：" + c.title}
+                            aria-label={t(
+                              "projects.conversations.openAriaLabel",
+                              { title: c.title },
+                            )}
                             title={c.title}
                             aria-current={
                               active && c.id === selectedId ? "true" : undefined
@@ -354,21 +381,31 @@ export function ProjectConversations({
                               <span
                                 className="conversation-running"
                                 role="img"
-                                aria-label="进行中"
-                                title="进行中"
+                                aria-label={t("projects.conversations.running")}
+                                title={t("projects.conversations.running")}
                               />
                             )}
-                            {c.archivedAt && <small>已归档</small>}
+                            {c.archivedAt && (
+                              <small>{t("projects.status.archived")}</small>
+                            )}
                           </Button>
                           {c.id !== defaultConversationId && (
                             <ComposerOptions
-                              label={"对话操作：" + c.title}
-                              menuLabel="对话选项"
+                              label={t(
+                                "projects.conversations.actionsAriaLabel",
+                                { title: c.title },
+                              )}
+                              menuLabel={t(
+                                "projects.conversations.optionsMenu",
+                              )}
                               below
                               options={[
                                 {
-                                  label: "重命名：" + c.title,
-                                  text: "重命名",
+                                  label: t(
+                                    "projects.conversations.renameAriaLabel",
+                                    { title: c.title },
+                                  ),
+                                  text: t("projects.action.renameShort"),
                                   icon: <Pencil />,
                                   disabled: busy || !client.online,
                                   onSelect: () => {
@@ -377,11 +414,18 @@ export function ProjectConversations({
                                   },
                                 },
                                 {
-                                  label:
-                                    (c.archivedAt ? "恢复" : "归档") +
-                                    "：" +
-                                    c.title,
-                                  text: c.archivedAt ? "恢复" : "归档",
+                                  label: c.archivedAt
+                                    ? t(
+                                        "projects.conversations.restoreAriaLabel",
+                                        { title: c.title },
+                                      )
+                                    : t(
+                                        "projects.conversations.archiveAriaLabel",
+                                        { title: c.title },
+                                      ),
+                                  text: c.archivedAt
+                                    ? t("projects.action.restoreShort")
+                                    : t("projects.action.archiveShort"),
                                   icon: c.archivedAt ? (
                                     <ArchiveRestore />
                                   ) : (
@@ -410,7 +454,9 @@ export function ProjectConversations({
                 aria-expanded={showDiscarded}
                 onClick={() => setShowDiscarded(!showDiscarded)}
               >
-                已丢弃草稿 · {discardedDrafts.length}
+                {t("projects.conversations.discardedDraftsGroup", {
+                  count: discardedDrafts.length,
+                })}
               </Button>
               {showDiscarded &&
                 discardedDrafts.map((d) => (
@@ -418,12 +464,15 @@ export function ProjectConversations({
                     unstyled
                     key={d.id}
                     className="conversation-choice"
-                    aria-label={`恢复草稿：${d.title}`}
+                    aria-label={t(
+                      "projects.conversations.restoreDraftAriaLabel",
+                      { title: d.title },
+                    )}
                     onClick={() => onRestoreDraft(d.id)}
                   >
                     <ArchiveRestore />
                     <span>{d.title}</span>
-                    <small>恢复</small>
+                    <small>{t("projects.action.restoreShort")}</small>
                   </Button>
                 ))}
             </div>
@@ -437,8 +486,8 @@ export function ProjectConversations({
             unstyled
             type="button"
             className="icon-button"
-            aria-label="关闭错误提示"
-            title="关闭错误提示"
+            aria-label={t("projects.conversations.dismissError")}
+            title={t("projects.conversations.dismissError")}
             onClick={() => setError("")}
           >
             <X size={14} aria-hidden="true" />

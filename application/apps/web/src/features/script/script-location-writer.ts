@@ -1,3 +1,5 @@
+import { t } from "../../i18n/index.js";
+
 type Location = {
   productionId: string;
   itemId: string;
@@ -34,7 +36,7 @@ export function createScriptLocationWriter(ports: {
       if (
         captured.revision < base || captured.revision > expected ||
         current.revision < base || current.revision > expected
-      ) throw new Error("应用窗口已变化，请刷新后重试。");
+      ) throw new Error(t("script.workspace.windowChanged"));
       await ports.save(captured.instanceId, expected, state);
       return { owner: captured.owner, instanceId: captured.instanceId, base, next: expected + 1 };
     })();

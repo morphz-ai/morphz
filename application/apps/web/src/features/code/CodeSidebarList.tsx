@@ -24,6 +24,7 @@ import {
   FieldError,
   Input,
 } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import {
   CodeProjectPickerList,
@@ -83,6 +84,7 @@ export function CodeSidebarList({
   onDiscardDraft: (id: string) => void;
   onRestoreDraft: (id: string) => void;
 }) {
+  useLocale();
   const [promoteTarget, setPromoteTarget] = useState<CodeWorkspaceEntry | null>(
     null,
   );
@@ -179,10 +181,10 @@ export function CodeSidebarList({
       <div
         className="sidebar-channel-list"
         role="region"
-        aria-label="Code 工作区"
+        aria-label={t("code.sidebar.ariaLabel")}
       >
         <p className="px-2 py-1 text-[12px] text-ink-secondary">
-          当前连接节点暂不支持浏览本机目录。
+          {t("code.sidebar.unsupported")}
         </p>
       </div>
     );
@@ -208,7 +210,9 @@ export function CodeSidebarList({
       setPromoteTarget(null);
       onSelectWorkspace(res.grantId);
     } catch (err) {
-      setPromoteError(err instanceof Error ? err.message : "关联项目失败。");
+      setPromoteError(
+        err instanceof Error ? err.message : t("code.sidebar.promoteError"),
+      );
     } finally {
       setPromoteSubmitting(false);
     }
@@ -218,7 +222,7 @@ export function CodeSidebarList({
     <div
       className="sidebar-channel-list"
       role="region"
-      aria-label="Code 工作区"
+      aria-label={t("code.sidebar.ariaLabel")}
     >
       {fallbackEntries.map((entry) => {
         if (entry.kind === "project" && state) {
@@ -253,8 +257,10 @@ export function CodeSidebarList({
             ...(controller.canChooseDirectory
               ? [
                   {
-                    label: `为 ${entry.projectTitle} 添加目录`,
-                    text: "添加目录",
+                    label: t("code.sidebar.addDirForProjectAria", {
+                      title: entry.projectTitle,
+                    }),
+                    text: t("code.common.addDirectory"),
                     icon: <FolderPlus />,
                     disabled: controller.choosingDirectory,
                     onSelect: () =>
@@ -263,8 +269,10 @@ export function CodeSidebarList({
                 ]
               : []),
             {
-              label: `从 Code 移除 ${entry.projectTitle}`,
-              text: "从 Code 移除",
+              label: t("code.sidebar.removeFromCodeAria", {
+                title: entry.projectTitle,
+              }),
+              text: t("code.sidebar.removeFromCode"),
               icon: <X />,
               onSelect: () =>
                 controller.removeCodeProject(
@@ -335,7 +343,7 @@ export function CodeSidebarList({
                   variant="ghost"
                   size="xs"
                   type="button"
-                  title="关联到项目"
+                  title={t("code.sidebar.linkToProject")}
                   onClick={() => {
                     setPromoteTarget(entry);
                     setPromoteMode("create");
@@ -346,7 +354,7 @@ export function CodeSidebarList({
                   }}
                 >
                   <FolderPlus size={13} aria-hidden="true" />
-                  <span>关联</span>
+                  <span>{t("code.sidebar.linkShort")}</span>
                 </Button>
               )}
             </div>
@@ -363,7 +371,7 @@ export function CodeSidebarList({
         onClick={() => controller.openAddProjectDialog("create")}
       >
         <Plus size={14} className="shrink-0" aria-hidden="true" />
-        <span className="truncate">添加项目</span>
+        <span className="truncate">{t("code.common.addProject")}</span>
       </Button>
 
       <Dialog
@@ -372,13 +380,13 @@ export function CodeSidebarList({
         busy={promoteSubmitting}
         size="sm"
         className="code-dialog"
-        aria-label="关联目录到项目"
+        aria-label={t("code.sidebar.promoteDialogAria")}
       >
         <DialogHeader>
           <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <DialogTitle>关联到项目</DialogTitle>
+            <DialogTitle>{t("code.sidebar.linkToProject")}</DialogTitle>
             <DialogDescription className="code-dialog-description">
-              将本机目录升级为独立编程项目或并入已有项目，以便长期保留对话历史与工作区状态。
+              {t("code.sidebar.promoteDescription")}
             </DialogDescription>
           </div>
           <DialogClose
@@ -394,7 +402,7 @@ export function CodeSidebarList({
               type="button"
               onClick={() => setPromoteMode("create")}
             >
-              新建项目
+              {t("code.common.newProject")}
             </Button>
             <Button
               variant={promoteMode === "bind" ? "secondary" : "ghost"}
@@ -403,26 +411,26 @@ export function CodeSidebarList({
               disabled={availableProjects.length === 0}
               onClick={() => setPromoteMode("bind")}
             >
-              绑定已有项目
+              {t("code.sidebar.bindExisting")}
             </Button>
           </div>
 
           {promoteMode === "create" ? (
             <>
               <Field>
-                <span>项目名称</span>
+                <span>{t("code.common.projectName")}</span>
                 <Input
                   value={promoteTitle}
                   onChange={(e) => setPromoteTitle(e.target.value)}
-                  placeholder="输入项目名称"
+                  placeholder={t("code.sidebar.projectNamePlaceholder")}
                 />
               </Field>
               <details className="project-advanced-options">
-                <summary>高级选项</summary>
+                <summary>{t("code.common.advancedOptions")}</summary>
                 <div className="project-advanced-body">
                   <label className="project-option-row">
                     <Checkbox
-                      aria-label="使用独立上下文"
+                      aria-label={t("code.common.isolatedContext")}
                       checked={promoteContextMode === "isolated"}
                       disabled={promoteSubmitting}
                       onChange={(e) =>
@@ -432,10 +440,8 @@ export function CodeSidebarList({
                       }
                     />
                     <span className="project-option-copy">
-                      <strong>使用独立上下文</strong>
-                      <small>
-                        默认与主对话共享上下文；仅在需要隔离记忆与版本线时开启。
-                      </small>
+                      <strong>{t("code.common.isolatedContext")}</strong>
+                      <small>{t("code.common.isolatedContextHint")}</small>
                     </span>
                   </label>
                 </div>
@@ -443,14 +449,16 @@ export function CodeSidebarList({
             </>
           ) : (
             <div className="flex flex-col gap-1.5">
-              <span className="text-[13px] font-medium text-ink">目标项目</span>
+              <span className="text-[13px] font-medium text-ink">
+                {t("code.sidebar.targetProject")}
+              </span>
               <CodeProjectPickerList
                 projects={availableProjects}
                 workspaces={controller.workspaces}
                 selectedId={promoteProjectId}
                 disabled={promoteSubmitting}
                 onSelect={(project) => setPromoteProjectId(project.id)}
-                ariaLabel="选择目标项目"
+                ariaLabel={t("code.sidebar.selectTargetProjectAria")}
               />
             </div>
           )}
@@ -464,7 +472,7 @@ export function CodeSidebarList({
             disabled={promoteSubmitting}
             onClick={() => setPromoteTarget(null)}
           >
-            取消
+            {t("code.common.cancel")}
           </Button>
           <Button
             variant="primary"
@@ -476,7 +484,9 @@ export function CodeSidebarList({
             }
             onClick={() => void submitPromote()}
           >
-            {promoteSubmitting ? "处理中…" : "确认关联"}
+            {promoteSubmitting
+              ? t("code.common.processing")
+              : t("code.sidebar.confirmPromote")}
           </Button>
         </DialogFooter>
       </Dialog>

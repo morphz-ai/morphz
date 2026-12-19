@@ -5,6 +5,7 @@ import type { LiveMessage } from "../../../../../packages/core/src/live-conversa
 import { Button } from "../../components/ui/index.js";
 import { MarkdownTextBlock } from "../../MarkdownTextBlock.js";
 import { useTextQuotes } from "../../TextQuotes.js";
+import { t, useLocale } from "../../i18n/index.js";
 import { commandExit, type requestedEdits } from "./code-timeline.js";
 
 type Tool = NonNullable<LiveMessage["tool"]>;
@@ -55,6 +56,7 @@ export function EditPreview({
   edit: ReturnType<typeof requestedEdits>[number];
   args?: string;
 }) {
+  useLocale();
   const lang = language(record(args)?.path);
   const diff =
     edit.before !== null
@@ -64,9 +66,9 @@ export function EditPreview({
   return (
     <div className="code-changes">
       {diff && (
-        <div className="code-inline-diff" aria-label="行级变更对比">
+        <div className="code-inline-diff" aria-label={t("code.payload.lineDiffAria")}>
           <div className="code-inline-diff-summary">
-            <span>行级对比</span>
+            <span>{t("code.payload.lineDiffTitle")}</span>
             <span>+{diff.added} / -{diff.removed}</span>
           </div>
           <div className="code-inline-diff-lines">
@@ -94,21 +96,21 @@ export function EditPreview({
       )}
       {edit.before !== null && (
         <div className="code-before">
-          <span>− 替换前</span>
-          <div aria-label="替换前">
+          <span>{t("code.payload.beforeTitle")}</span>
+          <div aria-label={t("code.payload.beforeAria")}>
             <Block lang={lang} text={edit.before} />
           </div>
         </div>
       )}
       <div className="code-after">
-        <span>＋ 写入内容</span>
-        <div aria-label="写入内容">
+        <span>{t("code.payload.afterTitle")}</span>
+        <div aria-label={t("code.payload.afterAria")}>
           {edit.after ? (
             <Block lang={lang} text={edit.after} />
           ) : edit.before === null ? (
-            "（空文件）"
+            t("code.payload.emptyFile")
           ) : (
-            "（删除）"
+            t("code.payload.deleted")
           )}
         </div>
       </div>
@@ -125,6 +127,7 @@ function Payload({
   raw: string;
   open: boolean;
 }) {
+  useLocale();
   let pretty: string | undefined;
   if (/^\s*[{[]/.test(raw) && raw.length <= 100_000) {
     try {
@@ -140,12 +143,15 @@ function Payload({
         <>
           <Block lang="json" text={pretty} />
           <details>
-            <summary>原始文本</summary>
+            <summary>{t("code.payload.rawText")}</summary>
             <Block text={raw} />
           </details>
         </>
       ) : (
-        <Block lang={pretty ? "json" : "text"} text={raw || "无文本输出"} />
+        <Block
+          lang={pretty ? "json" : "text"}
+          text={raw || t("code.payload.noTextOutput")}
+        />
       )}
     </details>
   );
@@ -162,6 +168,7 @@ export function CodePayload({
   projectId?: string;
   exitCode?: number | null;
 }) {
+  useLocale();
   const textQuotes = useTextQuotes();
   const args = record(tool.arguments);
   const result = record(tool.result);
@@ -183,7 +190,7 @@ export function CodePayload({
     <>
       {command && <Block lang="sh" text={command} />}
       {output !== undefined &&
-        (output ? <Block text={output} /> : <p>无文本输出</p>)}
+        (output ? <Block text={output} /> : <p>{t("code.payload.noTextOutput")}</p>)}
       {commandFailed && textQuotes && projectId && (
         <div className="code-command-fix">
           <Button
@@ -199,9 +206,15 @@ export function CodePayload({
                   source: {
                     kind: "surface",
                     projectId,
-                    title: `失败命令（退出码 ${effectiveExit}）`,
+                    title: t("code.payload.failedCommandTitle", {
+                      exitCode: effectiveExit,
+                    }),
                   },
-                  text: `命令 \`${command ?? tool.name}\` 退出码 ${effectiveExit}：\n${snippet}`,
+                  text: t("code.payload.failedCommandQuote", {
+                    command: command ?? tool.name,
+                    exitCode: effectiveExit,
+                    snippet,
+                  }),
                   comment: "",
                 },
                 point: { x: rect.left, y: rect.bottom },
@@ -209,7 +222,7 @@ export function CodePayload({
             }}
           >
             <Wrench size={12} aria-hidden="true" />
-            <span>让 Agent 修复</span>
+            <span>{t("code.payload.askAgentFix")}</span>
           </Button>
         </div>
       )}
@@ -218,14 +231,14 @@ export function CodePayload({
       )}
       {tool.arguments && (
         <Payload
-          title="调用参数"
+          title={t("code.payload.arguments")}
           raw={tool.arguments}
           open={!hasPreview && !command && source === undefined}
         />
       )}
       {tool.result !== undefined && (
         <Payload
-          title="执行结果"
+          title={t("code.payload.result")}
           raw={tool.result}
           open={output === undefined && source === undefined}
         />

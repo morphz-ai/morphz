@@ -6,6 +6,11 @@ import { ComposerOptions } from "./ComposerOptions.js";
 import { useTaskRunPanel } from "./features/tasks/useTaskRunPanel.js";
 import { Button } from "./components/ui/index.js";
 import { TaskMarkdown } from "./TaskMarkdown.js";
+import { t, useLocale } from "./i18n/index.js";
+import {
+  translateTaskPresentationLabel,
+  translateTaskPresentationReason,
+} from "./task-list.js";
 
 export function TaskRunPanel({
   artifact,
@@ -31,6 +36,7 @@ export function TaskRunPanel({
   beforeMore?: ReactNode;
   rowStatus?: ReactNode;
 }) {
+  useLocale();
   const panel = useTaskRunPanel({
     artifact,
     state,
@@ -66,15 +72,17 @@ export function TaskRunPanel({
     closeInspection,
     openInspectionContent,
   } = panel;
+  const statusLabel = translateTaskPresentationLabel(status.label);
+  const statusReason = translateTaskPresentationReason(status.reason);
   return (
     <section
       className={`task-run-panel${compact ? " task-run-compact" : ""}`}
-      aria-label="实际执行与回应"
+      aria-label={t("tasks.run.sectionAria")}
     >
       {!human && !compact && (
         <p className="task-run-status" role="status">
-          {status.label}
-          {run && <small> · 第 {run.run} 轮执行</small>}
+          {statusLabel}
+          {run && <small>{t("tasks.run.roundLabel", { run: run.run })}</small>}
         </p>
       )}
       {(!human || beforeMore) && (
@@ -102,7 +110,7 @@ export function TaskRunPanel({
                   disabled={busy || !connected || run.stopRequested}
                   onClick={stopCurrentRun}
                 >
-                  {run.stopRequested ? status.label : "停止"}
+                  {run.stopRequested ? statusLabel : t("tasks.run.stop")}
                 </Button>
               )}
               {active && !run && (
@@ -112,7 +120,7 @@ export function TaskRunPanel({
                   disabled={busy || !connected}
                   onClick={withdrawArrangement}
                 >
-                  撤回安排
+                  {t("tasks.run.withdraw")}
                 </Button>
               )}
             </>
@@ -126,8 +134,10 @@ export function TaskRunPanel({
               {!human && secondary.length > 0 && (
                 <ComposerOptions
                   below
-                  label={`更多操作：${artifact.title}`}
-                  menuLabel="事项操作"
+                  label={t("tasks.run.moreActionsAria", {
+                    title: artifact.title,
+                  })}
+                  menuLabel={t("tasks.run.moreActionsMenu")}
                   options={secondary}
                 />
               )}
@@ -137,8 +147,10 @@ export function TaskRunPanel({
             secondary.length > 0 && (
               <ComposerOptions
                 below
-                label={`更多操作：${artifact.title}`}
-                menuLabel="事项操作"
+                label={t("tasks.run.moreActionsAria", {
+                  title: artifact.title,
+                })}
+                menuLabel={t("tasks.run.moreActionsMenu")}
                 options={secondary}
               />
             )
@@ -149,18 +161,18 @@ export function TaskRunPanel({
         <>
           {responsesLoading && (
             <p className="muted" role="status">
-              正在读取处理结果…
+              {t("tasks.run.responsesLoading")}
             </p>
           )}
-          {responses.length > 0 && <h2>处理结果</h2>}
+          {responses.length > 0 && <h2>{t("tasks.run.responsesHeading")}</h2>}
           {responses.map((r) => (
             <blockquote key={r.id}>
               <div className="task-detail-event-body task-detail-desc-markdown">
                 <TaskMarkdown source={r.body} />
               </div>
               <small>
-                {state.actants.find((a) => a.id === r.author.actantId)?.name} ·
-                回应 v{r.taskRevision}
+                {state.actants.find((a) => a.id === r.author.actantId)?.name} ·{" "}
+                {t("tasks.run.responseVersion", { version: r.taskRevision })}
               </small>
             </blockquote>
           ))}
@@ -171,18 +183,18 @@ export function TaskRunPanel({
               className="task-result-action"
               onClick={onRespond}
             >
-              提交结果并完成
+              {t("tasks.run.submitResultComplete")}
             </Button>
           )}
         </>
       ) : (
         <>
-          {!compact && status.reason && (
-            <p className="task-status-reason">{status.reason}</p>
+          {!compact && statusReason && (
+            <p className="task-status-reason">{statusReason}</p>
           )}
           {!compact && dependencies.length > 1 && (
             <div className="task-dependency-actions">
-              <span>等待前置事项</span>
+              <span>{t("tasks.run.waitingBlockers")}</span>
               {dependencies.map((a) => (
                 <Button
                   variant="outline"
@@ -197,10 +209,11 @@ export function TaskRunPanel({
           )}
           {!compact && run && (
             <details className="task-execution-note">
-              <summary>执行安排</summary>
+              <summary>{t("tasks.run.executionArrangement")}</summary>
               <p>
-                使用事项版本 v{run.artifactRevision}
-                。停止不会撤回已经产生的结果。
+                {t("tasks.run.executionNote", {
+                  version: run.artifactRevision,
+                })}
               </p>
               {run.record &&
                 !run.sourceStopped &&
@@ -212,7 +225,9 @@ export function TaskRunPanel({
                     disabled={busy || !connected}
                     onClick={toggleFutureTriggers}
                   >
-                    {run.paused ? "恢复后续触发" : "暂停后续触发"}
+                    {run.paused
+                      ? t("tasks.run.resumeFutureTriggers")
+                      : t("tasks.run.pauseFutureTriggers")}
                   </Button>
                 )}
             </details>

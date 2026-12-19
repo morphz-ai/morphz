@@ -15,6 +15,7 @@ import {
   writingApplication,
   type ApplicationInstance,
 } from "../../../../packages/core/src/applications.js";
+import { t } from "../i18n/index.js";
 import { scopedStorage } from "../local-preferences.js";
 
 const STORAGE_KEY = "builtin-app-views:v1";
@@ -201,7 +202,7 @@ export function launchLocalBuiltinAppView(params: {
     now = new Date().toISOString(),
   } = params;
   if (!isBuiltinViewApplication(applicationId, applicationVersion))
-    throw new Error("不支持在本地打开非内置应用窗口。");
+    throw new Error(t("common_data.localBuiltinView.openUnsupported"));
   const parsedState = parseApplicationViewState(applicationId, state);
   const store = readLocalBuiltinAppViews(scope);
   const existing =
@@ -272,7 +273,7 @@ export function launchLocalBuiltinAppView(params: {
   for (const item of store.instances)
     if (item.status === "open") openIds.add(item.id);
   if (openIds.size >= MAX_LOCAL_INSTANCES)
-    throw new Error("打开的应用窗口已达上限，请先关闭部分窗口。");
+    throw new Error(t("common_data.localBuiltinView.limitReached"));
 
   const created: ApplicationInstance = {
     id: `local-view:${crypto.randomUUID()}`,
@@ -310,9 +311,9 @@ export function saveLocalBuiltinAppView(params: {
       instance.applicationVersion,
     )
   )
-    throw new Error("不支持在本地保存非内置应用窗口状态。");
+    throw new Error(t("common_data.localBuiltinView.saveUnsupported"));
   if (instance.revision !== expectedRevision)
-    throw new Error("应用窗口已变化，请刷新后重试。");
+    throw new Error(t("common_data.appView.changed"));
   const parsedState = parseApplicationViewState(instance.applicationId, state);
   const store = readLocalBuiltinAppViews(scope);
   const updated: ApplicationInstance = {
@@ -355,9 +356,9 @@ export function closeLocalBuiltinAppView(params: {
       instance.applicationVersion,
     )
   )
-    throw new Error("不支持在本地关闭非内置应用窗口。");
+    throw new Error(t("common_data.localBuiltinView.closeUnsupported"));
   if (instance.revision !== expectedRevision)
-    throw new Error("应用窗口已变化，请刷新后重试。");
+    throw new Error(t("common_data.appView.changed"));
   const store = readLocalBuiltinAppViews(scope);
   if (isLocalBuiltinViewId(instance.id)) {
     store.instances = store.instances.filter((item) => item.id !== instance.id);

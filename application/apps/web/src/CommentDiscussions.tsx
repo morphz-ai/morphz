@@ -75,21 +75,24 @@ import {
 import { observeTextQuoteLayout } from "./text-quote-layout.js";
 import { positionTextPopover } from "../../../packages/core/src/text-popover-layout.js";
 import { Button, Checkbox, Textarea } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
-const responseLabels = {
-  sending: "正在发送…",
-  waiting: "等待回复…",
-  queued: modelActivityLabels.queued,
-  model: modelActivityLabels.streaming,
-  reasoning: modelActivityLabels.reasoning,
-  final_output: modelActivityLabels.waiting_final_output,
-  generating: modelActivityLabels.streaming_text,
-  tool_call: modelActivityLabels.generating_tool_call,
-  tool: "正在执行工具…",
-  settling: modelActivityLabels.settling,
-  provider_wait: "模型服务不可用，等待恢复",
-  settled: "",
-};
+function getResponseLabels() {
+  return {
+    sending: t("common.discussions.sending"),
+    waiting: t("common.discussions.waiting"),
+    queued: modelActivityLabels.queued,
+    model: modelActivityLabels.streaming,
+    reasoning: modelActivityLabels.reasoning,
+    final_output: modelActivityLabels.waiting_final_output,
+    generating: modelActivityLabels.streaming_text,
+    tool_call: modelActivityLabels.generating_tool_call,
+    tool: t("common.discussions.runningTool"),
+    settling: modelActivityLabels.settling,
+    provider_wait: t("common.discussions.providerWait"),
+    settled: "",
+  };
+}
 
 function useDiscussionReplyNotices({
   projectId,
@@ -328,7 +331,7 @@ export function useCommentDiscussions(options: {
             chunk.event_id !== reply.eventId ||
             chunk.next_offset !== null
           )
-            throw new Error("这条讨论回复暂时无法定位。");
+            throw new Error(t("common.discussions.replyUnlocatable"));
           return {
             id: chunk.id,
             entryId: chunk.id,
@@ -350,7 +353,7 @@ export function useCommentDiscussions(options: {
             latest.current.identity !== identityGeneration ||
             !latest.current.enabled
           )
-            throw new Error("当前身份或会话已变化，草稿已保留。");
+            throw new Error(t("common.discussions.identityChanged"));
           await applicationCall("platform.message", command.envelope, {
             identityGeneration,
             signal: AbortSignal.timeout(12000),
@@ -454,7 +457,8 @@ export function useCommentDiscussions(options: {
           {
             id: view.id,
             title:
-              view.messages.find((m) => m.kind === "input")?.text ?? "讨论",
+              view.messages.find((m) => m.kind === "input")?.text ??
+              t("common.discussions.title"),
             preview: Array.from(view.quote.text).slice(0, 160).join(""),
             text: view.quote.text,
             created_at_micros: 0,
@@ -603,6 +607,7 @@ export function CommentDiscussionMarks({
 }: {
   owner: DiscussionMarks<TextQuote>;
 }) {
+  useLocale();
   const version = useSyncExternalStore(
     owner.subscribe,
     owner.snapshot,
@@ -636,8 +641,18 @@ export function CommentDiscussionMarks({
           key={mark.key}
           className="icon-button discussion-source-mark"
           data-unread={mark.unread || undefined}
-          title={`${mark.unread ? "有新回复" : "查看讨论"} · ${mark.preview}`}
-          aria-label={`查看此处讨论（${mark.count}${mark.more ? "+" : ""}）${mark.unread ? "，有新回复" : ""}`}
+          title={t("common.discussions.markTitle", {
+            label: mark.unread
+              ? t("common.discussions.markUnread")
+              : t("common.discussions.markView"),
+            preview: mark.preview,
+          })}
+          aria-label={t("common.discussions.markAriaLabel", {
+            count: `${mark.count}${mark.more ? "+" : ""}`,
+            unread: mark.unread
+              ? t("common.discussions.markAriaLabelUnreadSuffix")
+              : "",
+          })}
           onClick={() => owner.open(mark)}
         >
           <MessageCircle size={14} />
@@ -670,6 +685,8 @@ export function CommentDiscussionPanel({
   renderMarkdown: (text: string, streaming: boolean) => ReactNode;
   sendShortcut?: InterfacePreferences["sendShortcut"];
 }) {
+  useLocale();
+  const responseLabels = getResponseLabels();
   useSyncExternalStore(
     controller.subscribe,
     controller.snapshot,
@@ -810,7 +827,7 @@ export function CommentDiscussionPanel({
       className="comment-discussion"
       data-quote-ui="true"
       role="region"
-      aria-label="讨论"
+      aria-label={t("common.discussions.title")}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.stopPropagation();
@@ -827,15 +844,15 @@ export function CommentDiscussionPanel({
           onClick={() => setDirectoryOpen(!directoryOpen)}
         >
           <MessageCircle size={14} />
-          <span>讨论</span>
+          <span>{t("common.discussions.title")}</span>
           <ChevronDown size={14} />
         </Button>
         <span className="discussion-header-spacer" />
         <Button
           variant="ghost"
           size="icon-sm"
-          title="关闭讨论"
-          aria-label="关闭讨论"
+          title={t("common.discussions.close")}
+          aria-label={t("common.discussions.close")}
           onClick={() => {
             setDirectoryOpen(false);
             controller.close();
@@ -845,7 +862,10 @@ export function CommentDiscussionPanel({
         </Button>
       </header>
       {directoryOpen && (
-        <nav className="discussion-directory" aria-label="此来源的讨论">
+        <nav
+          className="discussion-directory"
+          aria-label={t("common.discussions.directoryAriaLabel")}
+        >
           <Button
             unstyled
             onClick={() => {
@@ -853,7 +873,7 @@ export function CommentDiscussionPanel({
               controller.open(view.quote, true);
             }}
           >
-            新建讨论
+            {t("common.discussions.newDiscussion")}
           </Button>
           {[...known].map(([id, preview]) => (
             <Button
@@ -861,7 +881,11 @@ export function CommentDiscussionPanel({
               key={id}
               aria-current={view.id === id ? "true" : undefined}
               data-unread={unread.has(id) || undefined}
-              aria-label={unread.has(id) ? `${preview}，有新回复` : undefined}
+              aria-label={
+                unread.has(id)
+                  ? t("common.discussions.unreadItemAriaLabel", { preview })
+                  : undefined
+              }
               onClick={() => {
                 setDirectoryOpen(false);
                 void controller.select(id);
@@ -876,7 +900,7 @@ export function CommentDiscussionPanel({
               disabled={view.directoryLoading}
               onClick={() => controller.olderDiscussions()}
             >
-              更早的讨论
+              {t("common.discussions.olderDiscussions")}
             </Button>
           )}
         </nav>
@@ -907,7 +931,7 @@ export function CommentDiscussionPanel({
             disabled={view.loading}
             onClick={() => void controller.older()}
           >
-            查看更早消息
+            {t("common.discussions.olderMessages")}
           </Button>
         )}
         {view.messages.map((message) => {
@@ -960,11 +984,13 @@ export function CommentDiscussionPanel({
                     disabled={view.loading}
                     onClick={() => void controller.openMessage(message.id)}
                   >
-                    {message.text ? "继续读取" : "展开消息"}
+                    {message.text
+                      ? t("common.discussions.continueReading")
+                      : t("common.discussions.expandMessage")}
                   </Button>
                 )}
                 {message.truncated && (
-                  <small>内容较长，完整内容可在执行记录中打开。</small>
+                  <small>{t("common.discussions.truncatedHint")}</small>
                 )}
                 {join && (
                   <Button
@@ -989,7 +1015,7 @@ export function CommentDiscussionPanel({
                     }}
                   >
                     <MessageSquarePlus size={14} aria-hidden="true" />
-                    加入对话
+                    {t("common.discussions.joinChat")}
                   </Button>
                 )}
               </article>
@@ -1001,7 +1027,7 @@ export function CommentDiscussionPanel({
                     label={
                       connected
                         ? responseLabels[response.phase]
-                        : "连接中断，等待恢复"
+                        : t("common.discussions.disconnected")
                     }
                     connected={connected}
                     animated={connected && response.phase !== "provider_wait"}
@@ -1013,7 +1039,7 @@ export function CommentDiscussionPanel({
         })}
         {view.loading && (
           <div className="discussion-read-state" role="status">
-            正在读取讨论…
+            {t("common.discussions.loading")}
           </div>
         )}
       </div>
@@ -1027,7 +1053,7 @@ export function CommentDiscussionPanel({
               view.pending ? void controller.send() : controller.retryRead()
             }
           >
-            重试
+            {t("common.discussions.retry")}
           </Button>
         </div>
       )}
@@ -1044,8 +1070,12 @@ export function CommentDiscussionPanel({
           autoFocus
           rows={2}
           maxLength={10000}
-          placeholder={view.submitted ? "继续讨论…" : "写下你的问题…"}
-          aria-label="讨论消息"
+          placeholder={
+            view.submitted
+              ? t("common.discussions.continuePlaceholder")
+              : t("common.discussions.newPlaceholder")
+          }
+          aria-label={t("common.discussions.messageAriaLabel")}
           value={view.draft}
           disabled={!!view.pending}
           onChange={(event) => controller.draft(event.target.value)}
@@ -1064,7 +1094,7 @@ export function CommentDiscussionPanel({
                 disabled={!!view.pending}
                 onChange={(event) => controller.publish(event.target.checked)}
               />
-              同时显示在对话中
+              {t("common.discussions.publishToChat")}
             </label>
           )}
           <Button
@@ -1077,8 +1107,8 @@ export function CommentDiscussionPanel({
               !view.sourceReady ||
               !view.draft.trim()
             }
-            title="发送"
-            aria-label="发送讨论消息"
+            title={t("common.discussions.send")}
+            aria-label={t("common.discussions.sendAriaLabel")}
           >
             <ArrowUp size={16} />
           </Button>

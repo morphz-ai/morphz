@@ -3,6 +3,7 @@ import type {
   ExecutionSnapshot,
   ExecutionTargetSummary,
 } from "../../../packages/core/src/execution.js";
+import { t } from "./i18n/index.js";
 
 function isHexContainerId(value: string) {
   const trimmed = value.trim();
@@ -28,15 +29,15 @@ export function isCloudSandboxTargetSummary(
 export function executionTargetLabel(target?: ExecutionTargetSummary | null) {
   if (!target) return "";
   if (target.id.startsWith("browser-edge-"))
-    return target.name === "Browser" ? "浏览器" : target.name;
+    return target.name === "Browser" ? t("execution.target.browser") : target.name;
   if (
     target.kind === "in_process_local" ||
     (!target.kind && target.id === "local")
   ) {
-    return "本机";
+    return t("execution.target.local");
   }
   if (isCloudSandboxTargetSummary(target)) {
-    return "云端沙盒";
+    return t("execution.target.cloudSandbox");
   }
   if (target.kind === "edge_node") {
     const cleaned = stripLegacyLocalPrefix(target.name.trim());
@@ -49,20 +50,20 @@ export function executionTargetLabel(target?: ExecutionTargetSummary | null) {
 export function executionTargetKindLabel(
   target?: ExecutionTargetSummary | null,
 ) {
-  if (!target) return "执行节点";
-  if (target.id.startsWith("browser-edge-")) return "浏览器";
+  if (!target) return t("execution.target.node");
+  if (target.id.startsWith("browser-edge-")) return t("execution.target.browser");
   if (
     target.kind === "in_process_local" ||
     (!target.kind && target.id === "local")
   ) {
-    return "本机运行环境";
+    return t("execution.target.localEnv");
   }
   if (isCloudSandboxTargetSummary(target)) {
-    return "云端沙盒";
+    return t("execution.target.cloudSandbox");
   }
-  if (target.kind === "edge_node") return "边缘节点";
-  if (target.kind === "managed_ssh") return "托管 SSH";
-  return "执行节点";
+  if (target.kind === "edge_node") return t("execution.target.edgeNode");
+  if (target.kind === "managed_ssh") return t("execution.target.managedSsh");
+  return t("execution.target.node");
 }
 
 export function executionTargetDescription(
@@ -71,9 +72,13 @@ export function executionTargetDescription(
   if (!target) return undefined;
   const label = executionTargetLabel(target);
   const kindLabel = executionTargetKindLabel(target);
-  const parts = [`执行节点：${label}（${kindLabel}）`];
+  const parts = [t("execution.target.descNode", { label, kind: kindLabel })];
   if (target.workspace_root?.trim()) {
-    parts.push(`工作目录：${target.workspace_root.trim()}`);
+    parts.push(
+      t("execution.target.descWorkspace", {
+        path: target.workspace_root.trim(),
+      }),
+    );
   }
   if (target.id && target.id !== label) {
     parts.push(target.id);

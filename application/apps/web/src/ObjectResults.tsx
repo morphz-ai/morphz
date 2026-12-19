@@ -36,6 +36,7 @@ import { useResourceActions, useSourceOption } from "./resource-actions.js";
 import { runtimeArrangementLabel } from "./subject-schedules-model.js";
 import { RuntimeScheduleActions } from "./features/subject/RuntimeScheduleActions.js";
 import type { ResultGroup } from "./reference-timeline.js";
+import { t, useLocale } from "./i18n/index.js";
 
 const sourceResponse = z.object({
   source: referenceSourceSchema,
@@ -173,16 +174,35 @@ export function useScheduleReferences(
     : { timers: active, unavailable: undefined };
 }
 
-const taskStatus: Record<string, string> = {
-  planned: "待处理",
-  active: "进行中",
-  waiting: "等待",
-  completed: "已完成",
-  cancelled: "已取消",
-};
+function getTaskStatus(): Record<string, string> {
+  return {
+    planned: t("common.objectResults.taskStatus.planned"),
+    active: t("common.objectResults.taskStatus.active"),
+    waiting: t("common.objectResults.taskStatus.waiting"),
+    completed: t("common.objectResults.taskStatus.completed"),
+    cancelled: t("common.objectResults.taskStatus.cancelled"),
+  };
+}
+function getReferenceKindName(kind: keyof typeof referenceKinds): string {
+  switch (kind) {
+    case "content":
+      return t("common.objectResults.kind.content");
+    case "project":
+      return t("common.objectResults.kind.project");
+    case "task":
+      return t("common.objectResults.kind.task");
+    case "routine":
+      return t("common.objectResults.kind.routine");
+    case "schedule":
+      return t("common.objectResults.kind.schedule");
+    default:
+      return String(kind);
+  }
+}
 const icons = { task: CheckSquare, project: Folder, routine: CalendarClock, schedule: CalendarClock };
 
 export function ScheduleSourceButton({ row }: { row: RuntimeSchedule }) {
+  useLocale();
   const action = useSourceOption()({
     kind: "schedule",
     id: row.scheduleId,
@@ -192,7 +212,7 @@ export function ScheduleSourceButton({ row }: { row: RuntimeSchedule }) {
     <Button
       size="icon-sm"
       variant="ghost"
-      aria-label="回到原消息"
+      aria-label={t("common.objectResults.backToSource")}
       title={action.title}
       onClick={action.onSelect}
     >
@@ -212,6 +232,7 @@ function ResultCard({
   item: ObjectReference;
   onOpen: (id: string, revision?: number) => void;
 }) {
+  useLocale();
   const actions = useResourceActions();
   const routines=useRoutines();
   const [pending, setPending] = useState(false);
@@ -220,7 +241,7 @@ function ResultCard({
     return (
       <div className="delivery-object reference-unavailable">
         <Link2Off aria-hidden />
-        <span>对象已删除或无权访问</span>
+        <span>{t("common.objectResults.unavailable")}</span>
       </div>
     );
   }
@@ -243,7 +264,7 @@ function ResultCard({
     return (
       <div className="delivery-object reference-unavailable">
         <Link2Off aria-hidden />
-        <span>对象已删除或无权访问</span>
+        <span>{t("common.objectResults.unavailable")}</span>
       </div>
     );
   const currentTask =
@@ -258,8 +279,10 @@ function ResultCard({
       : null;
   const title = currentTask?.title ?? currentProject?.title ?? item.title;
   const Icon = kind === "content" ? null : icons[kind];
-  let label = referenceKinds[kind].name as string;
+  const kindName = getReferenceKindName(kind);
+  let label = kindName;
   let extra = "";
+  const taskStatus = getTaskStatus();
   if (item.kind === "task") {
     const task =
       currentTask?.content.kind === "task" ? currentTask.content : item;
@@ -268,19 +291,25 @@ function ResultCard({
       (task.assigneeId
         ? (client.collaborators?.find((c) => c.actantId === task.assigneeId)
             ?.name ?? actorName(state, task.assigneeId))
-        : "未指派");
+        : t("common.objectResults.unassigned"));
     extra =
-      task.delivery === "ready" ? "待验收" : (taskStatus[task.execution] ?? "");
+      task.delivery === "ready"
+        ? t("common.objectResults.awaitingReview")
+        : (taskStatus[task.execution] ?? "");
   } else if (item.kind === "project") {
     extra = (currentProject ? currentProject.archivedAt : item.archived)
-      ? "已归档"
+      ? t("common.objectResults.archived")
       : "";
   } else if (item.kind === "content") {
-    label = "交付内容";
+    label = t("common.objectResults.deliveredContent");
     extra = "v" + item.revision;
     if (item.latestRevision && item.latestRevision > item.revision) {
-      label += " · 最新 v" + item.latestRevision;
-      extra = "当时 v" + item.revision;
+      label += t("common.objectResults.latestRevision", {
+        revision: item.latestRevision,
+      });
+      extra = t("common.objectResults.snapshotRevision", {
+        revision: item.revision,
+      });
     }
   } else if(item.kind==="schedule") {
     label += " · " + runtimeArrangementLabel(item.schedule);
@@ -318,7 +347,7 @@ function ResultCard({
           id: item.id,
         });
     } catch {
-      actions.notify("对象已不可用或无权访问。");
+      actions.notify(t("common.objectResults.openUnavailable"));
     } finally {
       setPending(false);
     }
@@ -334,11 +363,12 @@ function ResultCard({
         className="delivery-object"
         disabled={pending}
         aria-label={
-          (kind === "content"
-            ? "打开交付"
-            : "打开" + referenceKinds[kind].name) +
-          "：" +
-          title
+          kind === "content"
+            ? t("common.objectResults.openDeliveryAriaLabel", { title })
+            : t("common.objectResults.openKindAriaLabel", {
+                kind: kindName,
+                title,
+              })
         }
         onClick={open}
       >
@@ -364,13 +394,18 @@ function ResultCard({
         <Dialog
           size="sm"
           className="execution-control-dialog"
-          aria-label="定时任务详情"
+          aria-label={t("common.objectResults.scheduleDialogAriaLabel")}
           onClose={() => setDetail(null)}
           lightDismiss
         >
           <DialogHeader>
-            <DialogTitle>定时任务</DialogTitle>
-            <DialogClose aria-label="关闭" onClick={() => setDetail(null)} />
+            <DialogTitle>
+              {t("common.objectResults.scheduleDialogTitle")}
+            </DialogTitle>
+            <DialogClose
+              aria-label={t("common.objectResults.close")}
+              onClick={() => setDetail(null)}
+            />
           </DialogHeader>
           <p className="reference-intent">{row.intent}</p>
           <p className="muted">{runtimeArrangementLabel(row)}</p>
@@ -388,7 +423,7 @@ function ResultCard({
               }}
             >
               <MessageSquareReply aria-hidden size={16} />
-              回到原消息
+              {t("common.objectResults.backToSource")}
             </Button>
             {["queued", "paused"].includes(row.status) && (
               <RuntimeScheduleActions
@@ -418,6 +453,7 @@ export function ObjectResults({
   onOpen: (id: string, revision?: number) => void;
   scope: { projectId: string; conversationId: string };
 }) {
+  useLocale();
   const [tail, setTail] = useState<ReferencePage | null>(null);
   const [pending, setPending] = useState(false);
   const actions = useResourceActions();
@@ -445,7 +481,7 @@ export function ObjectResults({
         next: page.next,
       });
     } catch {
-      actions?.notify("更多成果暂时无法读取，请重试。");
+      actions?.notify(t("common.objectResults.loadMoreFailed"));
     } finally {
       setPending(false);
     }
@@ -457,19 +493,23 @@ export function ObjectResults({
     ]),
   );
   return (
-    <div className="reference-results" role="group" aria-label="本次成果">
+    <div
+      className="reference-results"
+      role="group"
+      aria-label={t("common.objectResults.groupAriaLabel")}
+    >
       {[...byReceipt.values()].sort(compareReferences).map((item) => (
         <ResultCard key={item.commandId} {...{ state, client, item, onOpen }} />
       ))}
       {group.timerUnavailable && (
         <div className="delivery-object reference-unavailable">
           <Link2Off aria-hidden />
-          <span>定时任务已不可用或无权访问</span>
+          <span>{t("common.objectResults.timerUnavailable")}</span>
         </div>
       )}
       {next && (
         <Button variant="ghost" size="sm" onClick={more} disabled={pending}>
-          查看更多成果
+          {t("common.objectResults.viewMore")}
         </Button>
       )}
     </div>

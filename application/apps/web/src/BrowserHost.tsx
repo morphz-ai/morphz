@@ -21,6 +21,7 @@ import type { WorkspaceClient } from "./client.js";
 import { BrowserBookmarks } from "./BrowserBookmarks.js";
 import { useTextQuotes } from "./TextQuotes.js";
 import { Button, Input } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function BrowserHost({
   client,
@@ -34,7 +35,7 @@ export function BrowserHost({
   onReturnDialogue,
   onClose,
   onInput,
-  returnLabel = "工作空间",
+  returnLabel,
   activeView = true,
 }: {
   client: WorkspaceClient;
@@ -51,6 +52,8 @@ export function BrowserHost({
   activeView?: boolean;
   autoOpen?: boolean;
 }) {
+  useLocale();
+  const effectiveReturnLabel = returnLabel ?? t("common.browserHost.workspace");
   const desktop = window.morphzDesktop?.browser;
   const [taskDriver, setTaskDriver] = useState(false);
   useEffect(() => {
@@ -125,7 +128,8 @@ export function BrowserHost({
             anchor: selected.anchor,
             source: {
               kind: "web",
-              title: selected.title || "网页",
+              title:
+                selected.title || t("common.browserHost.webPageFallbackTitle"),
               url: selected.url,
               pageId: selected.pageId,
               epoch: selected.epoch,
@@ -156,7 +160,7 @@ export function BrowserHost({
       })
       .then((result) => {
         if (!result.found)
-          setError("已打开原网页；内容可能已变化，引用原文仍保留。");
+          setError(t("common.browserHost.revealChanged"));
       })
       .catch((e) => setError(e.message));
   }, [activeView, page?.pageId, quotes?.reveal?.token, desktop]);
@@ -534,7 +538,9 @@ export function BrowserHost({
       }
     } catch (e) {
       if (mounted.current)
-        setError(e instanceof Error ? e.message : "打开失败。");
+        setError(
+          e instanceof Error ? e.message : t("common.browserHost.openFailed"),
+        );
     } finally {
       pending.current = false;
       if (mounted.current) setOpening(false);
@@ -576,42 +582,50 @@ export function BrowserHost({
       }
     } catch (e) {
       if (mounted.current && active.current === id)
-        setError(e instanceof Error ? e.message : "操作失败。");
+        setError(
+          e instanceof Error ? e.message : t("common.browserHost.actionFailed"),
+        );
     }
   }
   latestControl.current = control;
   return (
     <section className="browser-host">
       <div className="browser-toolbar">
-        {returnLabel === "应用管理" && onReturnDialogue ? (
+        {(returnLabel === "应用管理" ||
+          returnLabel === t("applications.host.manageTitle") ||
+          returnLabel === t("shell.view.desk")) && onReturnDialogue ? (
           <Button
             unstyled
             className="application-return"
-            aria-label="返回对话"
-            title="返回对话，保留浏览页面"
+            aria-label={t("common.browserHost.returnChatAriaLabel")}
+            title={t("common.browserHost.returnChatTitle")}
             onClick={onReturnDialogue}
           >
             <ArrowLeft />
-            <span>对话</span>
+            <span>{t("common.browserHost.chat")}</span>
           </Button>
         ) : (
           onReturn && (
             <Button
               unstyled
               className="application-return"
-              aria-label="返回工作空间"
-              title="返回工作空间，保留浏览位置"
+              aria-label={t("common.browserHost.returnWorkspaceAriaLabel")}
+              title={t("common.browserHost.returnWorkspaceTitle")}
               onClick={onReturn}
             >
               <ArrowLeft />
-              <span>{returnLabel}</span>
+              <span>{effectiveReturnLabel}</span>
             </Button>
           )
         )}
-        <div className="browser-navigation" role="group" aria-label="网页导航">
+        <div
+          className="browser-navigation"
+          role="group"
+          aria-label={t("common.browserHost.navGroup")}
+        >
           <Button
             unstyled
-            aria-label="网页后退"
+            aria-label={t("common.browserHost.back")}
             disabled={!page?.canGoBack || !!page.operationId}
             onClick={() => void control("back")}
           >
@@ -619,7 +633,7 @@ export function BrowserHost({
           </Button>
           <Button
             unstyled
-            aria-label="网页前进"
+            aria-label={t("common.browserHost.forward")}
             disabled={!page?.canGoForward || !!page.operationId}
             onClick={() => void control("forward")}
           >
@@ -627,11 +641,11 @@ export function BrowserHost({
           </Button>
           <Button
             unstyled
-            aria-label="重新载入网页"
+            aria-label={t("common.browserHost.reload")}
             title={
               opening || page?.loading
-                ? "正在加载网页"
-                : "重新载入网页 · ⌘R / Ctrl+R"
+                ? t("common.browserHost.loadingPage")
+                : t("common.browserHost.reloadShortcutTitle")
             }
             disabled={!page || !!page.operationId}
             onClick={() => void control("reload")}
@@ -640,7 +654,7 @@ export function BrowserHost({
               <span
                 className="browser-loading-indicator"
                 role="status"
-                aria-label="正在加载网页"
+                aria-label={t("common.browserHost.loadingPage")}
               >
                 <RotateCw />
               </span>
@@ -650,8 +664,8 @@ export function BrowserHost({
           </Button>
           <Button
             unstyled
-            aria-label="浏览器主页"
-            title="回到浏览器起始页"
+            aria-label={t("common.browserHost.homeAriaLabel")}
+            title={t("common.browserHost.homeTitle")}
             disabled={!page && !opening}
             onClick={() => void goHome()}
           >
@@ -669,7 +683,11 @@ export function BrowserHost({
                 urlDirty.current = false;
                 setURL(href);
               } catch (err) {
-                setError(err instanceof Error ? err.message : "地址无效。");
+                setError(
+                  err instanceof Error
+                    ? err.message
+                    : t("common.browserHost.invalidUrl"),
+                );
               }
               return;
             }
@@ -703,17 +721,21 @@ export function BrowserHost({
                 await start(url);
               }
             } catch (err) {
-              setError(err instanceof Error ? err.message : "地址无效。");
+              setError(
+                err instanceof Error
+                  ? err.message
+                  : t("common.browserHost.invalidUrl"),
+              );
             }
           }}
         >
           <Input
             ref={urlInput}
             unstyled
-            aria-label="网站地址"
-            title="网站地址 · ⌘L / Ctrl+L"
+            aria-label={t("common.browserHost.addressAriaLabel")}
+            title={t("common.browserHost.addressShortcutTitle")}
             autoFocus={!artifact}
-            placeholder="输入网址"
+            placeholder={t("common.browserHost.addressPlaceholder")}
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
@@ -750,8 +772,8 @@ export function BrowserHost({
               unstyled
               type="submit"
               className="browser-go"
-              aria-label="打开网址"
-              title="前往"
+              aria-label={t("common.browserHost.openUrlAriaLabel")}
+              title={t("common.browserHost.go")}
               disabled={opening || !url.trim()}
             >
               <ArrowRight />
@@ -770,7 +792,9 @@ export function BrowserHost({
                     current?.pageId !== page.pageId ||
                     current.url !== page.url
                   )
-                    throw new Error("页面已变化，请核对后重新收藏。");
+                    throw new Error(
+                      t("common.browserHost.pageChangedBeforeBookmark"),
+                    );
                   return current.title;
                 }
               : undefined
@@ -835,11 +859,15 @@ export function BrowserHost({
         {page?.url && window.morphzDesktop?.openExternal && (
           <Button
             unstyled
-            aria-label="在外部浏览器打开"
-            title="在系统默认浏览器中打开当前网址"
+            aria-label={t("common.browserHost.openExternalAriaLabel")}
+            title={t("common.browserHost.openExternalTitle")}
             onClick={() => {
               void window.morphzDesktop?.openExternal?.(page.url).catch((e) => {
-                setError(e instanceof Error ? e.message : "无法在外部浏览器打开。");
+                setError(
+                  e instanceof Error
+                    ? e.message
+                    : t("common.browserHost.openExternalFailed"),
+                );
               });
             }}
           >
@@ -849,10 +877,14 @@ export function BrowserHost({
         {taskDriver && desktop?.tasks && projectId && (
           <Button
             unstyled
-            aria-label="任务页"
-            title="查看本机任务页"
+            aria-label={t("common.browserHost.tasksPageAriaLabel")}
+            title={t("common.browserHost.tasksPageTitle")}
             onClick={() => void desktop.tasks?.(projectId).catch((e) =>
-              setError(e instanceof Error ? e.message : "暂时无法查看任务页。"),
+              setError(
+                e instanceof Error
+                  ? e.message
+                  : t("common.browserHost.tasksPageFailed"),
+              ),
             )}
           >
             <PanelsTopLeft />
@@ -862,19 +894,19 @@ export function BrowserHost({
           <Button
             unstyled
             className="browser-assistance"
-            aria-label="停止 Agent 操作"
-            title="停止 Agent 操作 · Esc"
+            aria-label={t("common.browserHost.stopAgentAriaLabel")}
+            title={t("common.browserHost.stopAgentTitle")}
             onClick={() => void control("takeover")}
           >
             <Square fill="currentColor" />
-            <span>停止</span>
+            <span>{t("common.browserHost.stop")}</span>
           </Button>
         )}
         {onInput && (
           <Button
             unstyled
-            aria-label="向 Morphz 输入"
-            title="围绕当前网页输入 · ⌘J"
+            aria-label={t("common.browserHost.inputAriaLabel")}
+            title={t("common.browserHost.inputTitle")}
             onClick={onInput}
           >
             <MessageCircle />
@@ -884,8 +916,8 @@ export function BrowserHost({
           <Button
             unstyled
             className="browser-close"
-            aria-label="关闭浏览器"
-            title="关闭浏览器"
+            aria-label={t("common.browserHost.closeBrowser")}
+            title={t("common.browserHost.closeBrowser")}
             onClick={onClose}
           >
             <X />
@@ -897,15 +929,13 @@ export function BrowserHost({
           <Globe size={30} />
           <p>
             {opening
-              ? "正在打开网页…"
+              ? t("common.browserHost.openingPage")
               : artifact?.content.kind === "website"
                 ? artifact.content.url
-                : "输入网址，开始浏览"}
+                : t("common.browserHost.enterUrlToBrowse")}
           </p>
           {desktop && (
-            <p className="muted">
-              登录网站后，Morphz 可直接使用当前浏览器与任务页为你工作。
-            </p>
+            <p className="muted">{t("common.browserHost.desktopHint")}</p>
           )}
           {artifact &&
             (desktop ? (
@@ -916,10 +946,10 @@ export function BrowserHost({
                 onClick={() => void start(url.trim() || undefined)}
               >
                 {opening
-                  ? "打开中…"
+                  ? t("common.browserHost.opening")
                   : autoOpen
-                    ? "重新打开网站"
-                    : "打开网站"}
+                    ? t("common.browserHost.reopenSite")
+                    : t("common.browserHost.openSite")}
               </Button>
             ) : (
               <div className="browser-start-fallback">
@@ -935,31 +965,34 @@ export function BrowserHost({
                       target="_blank"
                       rel="noopener noreferrer"
                     >
-                      在新标签页打开
+                      {t("common.browserHost.openInNewTab")}
                     </a>
                   ) : (
-                    <p>该网址格式不受支持，无法打开。</p>
+                    <p>{t("common.browserHost.unsupportedUrl")}</p>
                   );
                 })()}
-                <p>内置浏览器仅支持桌面端。</p>
+                <p>{t("common.browserHost.desktopOnly")}</p>
               </div>
             ))}
           {!desktop && !artifact && (
-            <p>
-              内置浏览器与 Agent 协助仅支持桌面端；在网页版中点击收藏或输入网址将在新标签页打开。
-            </p>
+            <p>{t("common.browserHost.webFallbackHint")}</p>
           )}
           {!artifact && bookmarksFailed && (
             <div role="status" className="browser-bookmark-status">
-              常用收藏暂时无法读取
+              {t("common.browserHost.bookmarksLoadFailed")}
               <Button size="sm" variant="secondary" onClick={() => setRetryBookmarks((n) => n + 1)}>
-                重试
+                {t("common.browserHost.retry")}
               </Button>
             </div>
           )}
           {!artifact && startBookmarks.length > 0 && (
-            <div className="browser-start-bookmarks" aria-label="常用收藏">
-              <div className="browser-start-bookmarks-label">常用收藏</div>
+            <div
+              className="browser-start-bookmarks"
+              aria-label={t("common.browserHost.frequentBookmarks")}
+            >
+              <div className="browser-start-bookmarks-label">
+                {t("common.browserHost.frequentBookmarks")}
+              </div>
               <div className="browser-start-bookmarks-grid">
                 {startBookmarks.map((b) => (
                   <Button
@@ -975,7 +1008,9 @@ export function BrowserHost({
                           openExternalWebTab(b.url);
                         } catch (err) {
                           setError(
-                            err instanceof Error ? err.message : "地址无效。",
+                            err instanceof Error
+                              ? err.message
+                              : t("common.browserHost.invalidUrl"),
                           );
                         }
                         return;
@@ -997,7 +1032,7 @@ export function BrowserHost({
           <div
             ref={slot}
             className="browser-slot"
-            aria-label="隔离的网页区域"
+            aria-label={t("common.browserHost.isolatedRegion")}
             aria-busy={!!page.operationId}
             inert={!!page.operationId}
           >
@@ -1007,7 +1042,7 @@ export function BrowserHost({
               partition: page.surface.partition,
               // Stable across in-page navigation and visibility changes.
               src: page.surface.src,
-              "aria-label": "网页内容",
+              "aria-label": t("common.browserHost.webContent"),
             })}
           </div>
         </>
@@ -1022,7 +1057,7 @@ export function BrowserHost({
                 size="sm"
                 onClick={() => void reopenFromError()}
               >
-                重新打开
+                {t("common.browserHost.reopen")}
               </Button>
             )}
             {page && (
@@ -1031,14 +1066,14 @@ export function BrowserHost({
                 size="sm"
                 onClick={() => void goHome()}
               >
-                回到起始页
+                {t("common.browserHost.backToStart")}
               </Button>
             )}
             {error && !page?.error && (
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="关闭提示"
+                aria-label={t("common.browserHost.dismissError")}
                 onClick={() => setError("")}
               >
                 <X className="w-3.5 h-3.5" />
@@ -1057,13 +1092,13 @@ function parseExternalWebUrl(rawUrl: string): URL {
   try {
     parsed = new URL(normalized);
   } catch {
-    throw new Error("请输入有效的 http 或 https 网址。");
+    throw new Error(t("common.browserHost.urlInvalidHttp"));
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("仅支持打开 http 或 https 网页链接。");
+    throw new Error(t("common.browserHost.urlHttpOnly"));
   }
   if (parsed.username || parsed.password) {
-    throw new Error("不支持包含账号密码的网址。");
+    throw new Error(t("common.browserHost.urlNoCredentials"));
   }
   return parsed;
 }
@@ -1084,7 +1119,7 @@ function openExternalWebTab(rawUrl: string) {
 
 function normalizeAddress(value: string) {
   const text = value.trim();
-  if (!text) throw new Error("请输入网址。");
+  if (!text) throw new Error(t("common.browserHost.urlRequired"));
   if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return text;
   if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(text)) {
     return `http://${text}`;

@@ -30,10 +30,11 @@ import {
   terminalSessionDescription,
 } from "./terminal-presentation.js";
 import { Button, TabsList, TabsTrigger } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 function readFailure(cause: unknown, fallback: string) {
   if (cause instanceof ApplicationRequestError && cause.status >= 500)
-    return "终端暂不可读取，请检查 Runtime 连接后重试。";
+    return t("code.terminal.readUnavailable");
   return cause instanceof Error ? cause.message : fallback;
 }
 
@@ -56,6 +57,7 @@ export function Terminal({
   onNotice: (message: string) => void;
   onContext?: (context: TerminalContext) => void;
 }) {
+  useLocale();
   const [selection, setSelection] = useState<string | null>(
     typeof instance.state.terminalId === "string"
       ? instance.state.terminalId
@@ -188,9 +190,7 @@ export function Terminal({
     );
   const inputFailure =
     inputError ||
-    (uncertainBlocked
-      ? "上次输入的提交结果待核对，已暂停后续输入；不会自动重发。"
-      : "");
+    (uncertainBlocked ? t("code.terminal.uncertainBlocked") : "");
   const canInput =
     active &&
     connected &&
@@ -333,7 +333,7 @@ export function Terminal({
       setCatalogError("");
     },
     failed: (cause) =>
-      setCatalogError(readFailure(cause, "无法读取终端会话。")),
+      setCatalogError(readFailure(cause, t("code.terminal.errorReadCatalog"))),
   });
   async function loadMoreCatalog() {
     if (
@@ -355,7 +355,7 @@ export function Terminal({
       )
         return;
       if (page.has_more && (!page.next_cursor || page.next_cursor === cursor))
-        throw new Error("终端分页没有推进，请重新载入列表。");
+        throw new Error(t("code.terminal.errorCursorStalled"));
       setCatalog((previous) =>
         previous?.scope !== captured || previous.nextCursor !== cursor
           ? previous
@@ -379,7 +379,7 @@ export function Terminal({
         current.current === captured &&
         catalogGeneration.current === generation
       )
-        setCatalogError(readFailure(cause, "无法载入更多终端。"));
+        setCatalogError(readFailure(cause, t("code.terminal.errorLoadMore")));
     } finally {
       catalogPageBusy.current = false;
       setLoadingMore(false);
@@ -396,7 +396,8 @@ export function Terminal({
       setObservation({ scope: observationScope, view });
       setScreenError("");
     },
-    failed: (cause) => setScreenError(readFailure(cause, "无法读取终端屏幕。")),
+    failed: (cause) =>
+      setScreenError(readFailure(cause, t("code.terminal.errorReadScreen"))),
   });
   useEffect(() => {
     setCopyState("idle");
@@ -419,7 +420,7 @@ export function Terminal({
     if (selection === id) return true;
     if (selecting) return false;
     if (keyboard.current?.pending()) {
-      onNotice("当前仍有未确认输入，请先核对并复制；切换不会重发这些文字。");
+      onNotice(t("code.terminal.pendingSwitchBlocked"));
       return false;
     }
     const captured = identity;
@@ -440,7 +441,11 @@ export function Terminal({
       }
     } catch (cause) {
       if (current.current === captured)
-        onNotice(cause instanceof Error ? cause.message : "终端选择未保存。");
+        onNotice(
+          cause instanceof Error
+            ? cause.message
+            : t("code.terminal.errorSaveSelection"),
+        );
     } finally {
       if (current.current === captured) setSelecting(false);
     }
@@ -449,7 +454,7 @@ export function Terminal({
   async function openTerminal() {
     if (creating.current || selecting || !active || !client.online) return;
     if (keyboard.current?.pending()) {
-      onNotice("当前仍有未确认输入，请先核对并复制，再新建终端。");
+      onNotice(t("code.terminal.pendingNewBlocked"));
       return;
     }
     const captured = identity;
@@ -481,7 +486,7 @@ export function Terminal({
         nextCursor: page?.scope === identity ? page.nextCursor : null,
       }));
       if (!(await select(record.id)))
-        throw Error("终端已创建，选择未保存；点击核对新建，不会重复创建。");
+        throw Error(t("code.terminal.createdSelectionNotSaved"));
       if (current.current !== captured) return;
       pendingCreate.current = null;
       void refreshCatalog();
@@ -489,10 +494,10 @@ export function Terminal({
       if (current.current === captured)
         setCreateError(
           cause instanceof ApplicationRequestError && cause.status >= 500
-            ? "新建回执暂未确认，请点击加号核对。"
+            ? t("code.terminal.createReceiptPending")
             : cause instanceof Error
               ? cause.message
-              : "新建回执尚未确认；再次点击仅核对同一次新建。",
+              : t("code.terminal.createReceiptUnconfirmed"),
         );
     } finally {
       if (current.current === captured) {
@@ -512,13 +517,13 @@ export function Terminal({
     }
   }
   return (
-    <section className="terminal-app" aria-label="Terminal 认知应用">
+    <section className="terminal-app" aria-label={t("code.terminal.appAria")}>
       <header className="terminal-toolbar">
         <TabsList
           ref={tabStrip}
           unstyled
           className="terminal-tabs"
-          aria-label="终端会话"
+          aria-label={t("code.terminal.tabsAria")}
         >
           {(() => {
             const hasSelected = records.some((r) => r.id === selection);
@@ -560,8 +565,8 @@ export function Terminal({
             className="terminal-access"
             role="img"
             tabIndex={0}
-            aria-label="当前终端为完全访问，无工作区沙盒限制"
-            title="当前终端为完全访问，无工作区沙盒限制。权限详情见会话标签。"
+            aria-label={t("code.terminal.fullAccessAria")}
+            title={t("code.terminal.fullAccessTitle")}
           >
             <ShieldAlert size={14} aria-hidden="true" />
           </span>
@@ -570,9 +575,9 @@ export function Terminal({
           <Button
             unstyled
             className="icon-button"
-            aria-label="此前输出"
+            aria-label={t("code.terminal.olderOutput")}
             disabled={scrollback >= 500}
-            title="此前输出"
+            title={t("code.terminal.olderOutput")}
             onClick={() =>
               setScrollback(
                 Math.min(500, scrollback + (view?.screen?.rows ?? 24)),
@@ -586,8 +591,8 @@ export function Terminal({
           <Button
             unstyled
             className="icon-button"
-            aria-label="较新输出"
-            title="较新输出"
+            aria-label={t("code.terminal.newerOutput")}
+            title={t("code.terminal.newerOutput")}
             onClick={() =>
               setScrollback(
                 Math.max(0, scrollback - (view?.screen?.rows ?? 24)),
@@ -601,8 +606,8 @@ export function Terminal({
           <Button
             unstyled
             className="icon-button terminal-latest"
-            aria-label="最新屏幕"
-            title="返回最新屏幕，恢复键盘输入"
+            aria-label={t("code.terminal.latestScreenAria")}
+            title={t("code.terminal.latestScreenTitle")}
             onClick={() => setScrollback(0)}
           >
             <CornerDownLeft size={15} />
@@ -615,17 +620,17 @@ export function Terminal({
             onClick={() => void copy()}
             aria-label={
               copyState === "copied"
-                ? "已复制终端文本"
+                ? t("code.terminal.copyAriaCopied")
                 : copyState === "failed"
-                  ? "复制失败，点击重试"
-                  : "复制当前屏幕文本"
+                  ? t("code.terminal.copyAriaFailed")
+                  : t("code.terminal.copyAriaIdle")
             }
             title={
               copyState === "copied"
-                ? "已复制"
+                ? t("code.common.copied")
                 : copyState === "failed"
-                  ? "复制失败，点击重试"
-                  : "复制当前屏幕文本"
+                  ? t("code.terminal.copyAriaFailed")
+                  : t("code.terminal.copyAriaIdle")
             }
           >
             {copyState === "copied" ? <Check size={15} /> : <Copy size={15} />}
@@ -635,14 +640,18 @@ export function Terminal({
           unstyled
           className="icon-button terminal-new"
           aria-label={
-            opening ? "正在新建终端" : createError ? "核对新建终端" : "新终端"
+            opening
+              ? t("code.terminal.newAriaOpening")
+              : createError
+                ? t("code.terminal.newAriaCheck")
+                : t("code.terminal.newAriaIdle")
           }
           title={
             opening
-              ? "正在新建终端…"
+              ? t("code.terminal.newTitleOpening")
               : createError
-                ? "核对上一次新建，不重复创建"
-                : "新终端"
+                ? t("code.terminal.newTitleCheck")
+                : t("code.terminal.newAriaIdle")
           }
           aria-busy={opening}
           disabled={opening || selecting || !client.online}
@@ -654,8 +663,8 @@ export function Terminal({
           <Button
             unstyled
             className="icon-button terminal-refresh"
-            aria-label="刷新终端"
-            title="重新核对终端，不执行命令"
+            aria-label={t("code.terminal.refreshAria")}
+            title={t("code.terminal.refreshTitle")}
             onClick={retryRead}
           >
             <RefreshCw size={15} />
@@ -664,7 +673,7 @@ export function Terminal({
       </header>
       {createError && (
         <div className="terminal-notice" role="status">
-          {createError}　未发送 Agent 消息；核对使用原新建编号，不会重放命令。
+          {t("code.terminal.createErrorNotice", { error: createError })}
         </div>
       )}
       {connectionNotice && (
@@ -676,14 +685,14 @@ export function Terminal({
       {feed && !feed.ready && client.online && !connectionNotice && (
         <div className="terminal-notice" role="status">
           <Unplug size={15} />
-          <span>终端实时连接已断开，等待恢复或点击刷新核对。</span>
+          <span>{t("code.terminal.disconnectedNotice")}</span>
           <Button
             variant="secondary"
             size="xs"
             disabled={!client.online}
             onClick={retryRead}
           >
-            刷新核对
+            {t("code.terminal.refreshCheck")}
           </Button>
         </div>
       )}
@@ -693,14 +702,14 @@ export function Terminal({
           role="status"
         >
           <span>
-            正在回看历史输出（上翻 {scrollback} 行），键盘输入已暂停。
+            {t("code.terminal.scrollbackBanner", { lines: scrollback })}
           </span>
           <Button
             variant="secondary"
             size="xs"
             onClick={() => setScrollback(0)}
           >
-            跳回底部
+            {t("code.terminal.jumpToBottom")}
           </Button>
         </div>
       )}
@@ -719,10 +728,10 @@ export function Terminal({
               }}
             >
               {pendingCopy === "copied"
-                ? "已复制"
+                ? t("code.common.copied")
                 : pendingCopy === "failed"
-                  ? "复制失败，重试"
-                  : "复制未确认输入"}
+                  ? t("code.terminal.pendingCopyFailed")
+                  : t("code.terminal.pendingCopyIdle")}
             </Button>
           )}
           <Button
@@ -745,7 +754,7 @@ export function Terminal({
               void refreshView();
             }}
           >
-            已核对，清除并恢复输入
+            {t("code.terminal.acknowledgeReset")}
           </Button>
         </div>
       )}
@@ -775,7 +784,7 @@ export function Terminal({
               className="terminal-loading"
               role={connectionNotice ? undefined : "status"}
             >
-              {connectionNotice ? null : "正在读取终端屏幕…"}
+              {connectionNotice ? null : t("code.terminal.readingScreen")}
             </div>
           )}
         </>
@@ -784,16 +793,16 @@ export function Terminal({
           <SquareTerminal size={28} strokeWidth={1.5} />
           <p role="status">
             {records.length
-              ? "选择终端"
+              ? t("code.terminal.emptySelect")
               : !client.online
-                ? "暂时无法连接终端"
+                ? t("code.terminal.emptyOffline")
                 : catalogError
-                  ? "终端会话暂不可用"
+                  ? t("code.terminal.emptyUnavailable")
                   : !feed?.ready
-                    ? "正在连接终端…"
+                    ? t("code.terminal.emptyConnecting")
                     : catalog?.scope !== identity
-                      ? "正在读取终端会话…"
-                      : "还没有终端会话"}
+                      ? t("code.terminal.emptyReading")
+                      : t("code.terminal.emptyNone")}
           </p>
           {!records.length && (
             <Button
@@ -802,7 +811,7 @@ export function Terminal({
               disabled={opening || selecting || !client.online}
               onClick={() => void openTerminal()}
             >
-              新建终端
+              {t("code.terminal.newTerminalButton")}
             </Button>
           )}
         </div>
@@ -815,7 +824,9 @@ export function Terminal({
             disabled={loadingMore || !catalog.nextCursor}
             onClick={() => void loadMoreCatalog()}
           >
-            {loadingMore ? "正在载入…" : "载入更多终端"}
+            {loadingMore
+              ? t("code.terminal.loadingMore")
+              : t("code.terminal.loadMoreTerminals")}
           </Button>
         </div>
       )}

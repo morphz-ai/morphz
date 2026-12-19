@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import type { InteractionMode } from "./interaction.js";
+import { t, useLocale } from "./i18n/index.js";
 import {
   preferredExchangeHeight,
   resolveExchangeSize,
@@ -24,6 +25,7 @@ export function ExchangeResizeHandle({
 }: {
   options: ExchangeResizeOptions;
 }) {
+  useLocale();
   const panel = useRef<HTMLDivElement | null>(null);
   const handle = useRef<HTMLDivElement>(null);
   const latest = useRef(options);
@@ -215,19 +217,19 @@ export function ExchangeResizeHandle({
         ref={handle}
         className="exchange-resizer"
         role="separator"
-        aria-label="调整消息区高度"
+        aria-label={t("conversation.resize.label")}
         aria-orientation="horizontal"
         aria-valuemin={0}
         aria-valuemax={range.max}
         aria-valuenow={Math.min(range.height, range.max)}
         aria-valuetext={
           options.mode === "input"
-            ? "交流记录已收起"
+            ? t("conversation.resize.collapsed")
             : options.mode === "history"
-              ? "完整记录"
-              : `消息区高度 ${range.height} 像素`
+              ? t("conversation.resize.full")
+              : t("conversation.resize.heightPx", { height: range.height })
         }
-        title="拖动调整消息区高度"
+        title={t("conversation.resize.title")}
         tabIndex={0}
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0 || drag.current) return;

@@ -64,6 +64,8 @@ import {
   PopoverSurface,
   Textarea,
 } from "../../components/ui/index.js";
+import { t, useLocale, type AppLocale } from "../../i18n/index.js";
+import { formatShortDate, formatTime } from "../../i18n/format.js";
 
 const EMPTY_SEEN_REPLIES: ReadReplies = {};
 const NOOP_READ = () => {};
@@ -80,13 +82,17 @@ function historiesOverlap(left: PlatformHistory, right: PlatformHistory): boolea
   );
 }
 
-function formatInvocationTime(iso: string): string {
+function formatInvocationTime(iso: string, locale: AppLocale): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatTime(
+    d,
+    {
+      hour: "2-digit",
+      minute: "2-digit",
+    },
+    locale,
+  );
 }
 
 function isCollaboratorCallable(collab: CollaboratorView): boolean {
@@ -116,6 +122,7 @@ export function CollaboratorConversationView({
   onNotice?: (message: string) => void;
   onOpenSettings?: () => void;
 }) {
+  const locale = useLocale();
   const dialogueSpaceId = useMemo(
     () =>
       client.boot?.workspace.projects.find(
@@ -387,19 +394,19 @@ export function CollaboratorConversationView({
     const items: Array<{
       value: "inherit" | CollaboratorInvocationPermissionMode;
       label: string;
-    }> = [{ value: "inherit", label: "默认权限" }];
+    }> = [{ value: "inherit", label: t("collaborators.chat.permission.default") }];
     if (collaborator.outboundPermissionPolicy === "readonly") {
-      items.push({ value: "readonly", label: "只读分析" });
+      items.push({ value: "readonly", label: t("collaborators.chat.permission.readonly") });
     } else if (collaborator.outboundPermissionPolicy === "workspace-write") {
-      items.push({ value: "readonly", label: "只读分析" });
-      items.push({ value: "workspace-write", label: "工作区读写" });
+      items.push({ value: "readonly", label: t("collaborators.chat.permission.readonly") });
+      items.push({ value: "workspace-write", label: t("collaborators.chat.permission.workspaceWrite") });
     } else {
-      items.push({ value: "readonly", label: "只读分析" });
-      items.push({ value: "workspace-write", label: "工作区读写" });
-      items.push({ value: "full-access", label: "完全访问" });
+      items.push({ value: "readonly", label: t("collaborators.chat.permission.readonly") });
+      items.push({ value: "workspace-write", label: t("collaborators.chat.permission.workspaceWrite") });
+      items.push({ value: "full-access", label: t("collaborators.chat.permission.fullAccess") });
     }
     return items;
-  }, [collaborator.outboundPermissionPolicy]);
+  }, [collaborator.outboundPermissionPolicy, locale]);
 
   const hasRunningInvocation = currentInvocations.some(
     (item) => item.status === "running",
@@ -448,16 +455,18 @@ export function CollaboratorConversationView({
             item.id === updated.id ? updated : item,
           ),
         }));
-        onNotice?.("已取消调用");
+        onNotice?.(t("collaborators.chat.invocationCancelledNotice"));
       } catch (err) {
         onNotice?.(
-          err instanceof Error && err.message ? err.message : "取消调用失败",
+          err instanceof Error && err.message
+            ? err.message
+            : t("collaborators.chat.invocationCancelFailedNotice"),
         );
       } finally {
         setCancellingId(null);
       }
     },
-    [cancellingId, onNotice],
+    [cancellingId, onNotice, locale],
   );
 
   useEffect(() => {
@@ -511,7 +520,7 @@ export function CollaboratorConversationView({
         const message =
           error instanceof Error && error.message
             ? error.message
-            : "交流记录读取失败，请稍后重试。";
+            : t("collaborators.chat.loadHistoryError");
         setLoadError(message);
       })
       .finally(() => {
@@ -662,7 +671,7 @@ export function CollaboratorConversationView({
         currentCollaborator: collaborator,
         collaborators,
       }),
-    [collaborator, collaborators, resolvedAgentName],
+    [collaborator, collaborators, resolvedAgentName, locale],
   );
 
   const defaultMentionCandidate = useMemo(
@@ -712,10 +721,10 @@ export function CollaboratorConversationView({
 
   const permissionLabel = (mode: CollaboratorInvocationPermissionMode) =>
     mode === "readonly"
-      ? "只读分析"
+      ? t("collaborators.chat.permission.readonly")
       : mode === "full-access"
-        ? "完全访问"
-        : "工作区读写";
+        ? t("collaborators.chat.permission.fullAccess")
+        : t("collaborators.chat.permission.workspaceWrite");
 
   const formatCwdLeaf = (cwd: string) => {
     const parts = cwd.split(/[\\/]+/).filter(Boolean);
@@ -727,37 +736,51 @@ export function CollaboratorConversationView({
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return "";
     const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
-    if (diffSec < 60) return "刚刚";
-    if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-    return d.toLocaleDateString("zh-CN", {
-      month: "2-digit",
-      day: "2-digit",
-    });
+    if (diffSec < 60) return t("collaborators.chat.time.justNow");
+    if (diffSec < 3600) {
+      return t("collaborators.chat.time.minutesAgo", {
+        count: Math.floor(diffSec / 60),
+      });
+    }
+    if (diffSec < 86400) {
+      return t("collaborators.chat.time.hoursAgo", {
+        count: Math.floor(diffSec / 3600),
+      });
+    }
+    return formatShortDate(
+      d,
+      {
+        month: "2-digit",
+        day: "2-digit",
+      },
+      locale,
+    );
   };
 
   const selectedSession = useMemo(
     () => externalSessions.find((s) => s.id === selectedSessionId) ?? null,
     [externalSessions, selectedSessionId],
   );
-  const selectedSessionLabel = selectedSession ? selectedSession.title : "新建会话";
+  const selectedSessionLabel = selectedSession
+    ? selectedSession.title
+    : t("collaborators.chat.session.new");
   const currentDirectoryLabel = useMemo(() => {
     const hit = directoryOptions.find((d) => d.path === selectedCwd);
     if (hit) return formatCwdLeaf(hit.path);
-    return selectedCwd ? formatCwdLeaf(selectedCwd) : "工作目录";
-  }, [directoryOptions, selectedCwd]);
+    return selectedCwd ? formatCwdLeaf(selectedCwd) : t("collaborators.chat.dir.defaultLabel");
+  }, [directoryOptions, selectedCwd, locale]);
   const currentPermissionLabel =
     permissionOptions.find((opt) => opt.value === permissionMode)?.label ??
-    "默认权限";
+    t("collaborators.chat.permission.default");
   const connectionModeLabel = bridgeStatus
     ? bridgeStatus.mode === "ui-bridge"
-      ? "桌面端已桥接"
+      ? t("collaborators.chat.connection.uiBridge")
       : bridgeStatus.mode === "cli-only"
-        ? "命令行模式"
+        ? t("collaborators.chat.connection.cliOnly")
         : collaborator.outboundDriver === "agy"
-          ? "桌面端未就绪"
-          : "未检测到命令行"
-    : "正在检查连接";
+          ? t("collaborators.chat.connection.desktopNotReady")
+          : t("collaborators.chat.connection.cliMissing")
+    : t("collaborators.chat.connection.checking");
 
   const resolveCollaboratorCwd = useCallback(
     (targetId: string) => {
@@ -821,7 +844,10 @@ export function CollaboratorConversationView({
     (replyText: string) => {
       const cleaned = replyText.trim();
       if (!cleaned) return;
-      const block = `参考 ${resolvedAgentName} 的意见：\n${cleaned}`;
+      const block = t("collaborators.chat.forwardBlock", {
+        agentName: resolvedAgentName,
+        text: cleaned,
+      });
       setPromptDraft((prev) => {
         const next = prev.trim()
           ? `${prev.trimEnd()}\n\n${block}\n\n`
@@ -837,9 +863,9 @@ export function CollaboratorConversationView({
       });
       setSubmitError("");
       setDismissedMentionStart(null);
-      onNotice?.("已填入输入框，确认后即可发送");
+      onNotice?.(t("collaborators.chat.forwardNotice"));
     },
-    [onNotice, resolvedAgentName],
+    [onNotice, resolvedAgentName, locale],
   );
 
   const handleSendPrompt = useCallback(async () => {
@@ -853,14 +879,14 @@ export function CollaboratorConversationView({
     );
     if (targets.length === 0) {
       setSubmitError(
-        `当前暂无法直接发消息，可输入 @${resolvedAgentName} 在此对话协作，或前往设置开启主动调用。`,
+        t("collaborators.chat.error.noTargets", { agentName: resolvedAgentName }),
       );
       return;
     }
 
     const wantsMorphz = targets.some((target) => target.kind === "morphz");
     if (wantsMorphz && (!dialogueSpaceId || !client.boot?.runtime.configured)) {
-      setSubmitError("尚未连接本机智能体运行服务，暂无法 @Morphz。");
+      setSubmitError(t("collaborators.chat.error.runtimeOffline"));
       return;
     }
 
@@ -871,8 +897,10 @@ export function CollaboratorConversationView({
     if (missingCwdTarget) {
       setSubmitError(
         missingCwdTarget.id === collaborator.id
-          ? "请先在左下角选择工作目录。"
-          : `请先在右下角或伙伴设置中为 ${missingCwdTarget.name} 配置工作目录。`,
+          ? t("collaborators.chat.error.missingCwdSelf")
+          : t("collaborators.chat.error.missingCwdOther", {
+              name: missingCwdTarget.name,
+            }),
       );
       return;
     }
@@ -939,12 +967,18 @@ export function CollaboratorConversationView({
       const failures: string[] = [];
       results.forEach((result, index) => {
         if (result.status === "rejected") {
-          const targetName = targets[index]?.name ?? "目标对象";
+          const targetName =
+            targets[index]?.name ?? t("collaborators.chat.error.defaultTarget");
           const reason =
             result.reason instanceof Error && result.reason.message
               ? result.reason.message
-              : "发送失败";
-          failures.push(`${targetName}：${reason}`);
+              : t("collaborators.chat.error.sendFailed");
+          failures.push(
+            t("collaborators.chat.error.failureItem", {
+              name: targetName,
+              reason,
+            }),
+          );
         }
       });
 
@@ -953,7 +987,7 @@ export function CollaboratorConversationView({
         setCaretPos(0);
         setDismissedMentionStart(null);
       } else {
-        setSubmitError(failures.join("；"));
+        setSubmitError(failures.join(t("collaborators.chat.error.failureJoin")));
       }
     } finally {
       setSubmitting(false);
@@ -971,15 +1005,16 @@ export function CollaboratorConversationView({
     resolvedAgentName,
     selectedSessionId,
     submitting,
+    locale,
   ]);
 
   const sessionMenuOptions = useMemo<ComposerOption[]>(() => {
     const items: ComposerOption[] = [
       {
         id: "__new__",
-        label: "新建会话",
-        text: "新建会话",
-        detail: "开启一段新的独立上下文",
+        label: t("collaborators.chat.session.new"),
+        text: t("collaborators.chat.session.new"),
+        detail: t("collaborators.chat.session.newDetail"),
         icon: <Plus size={14} aria-hidden="true" />,
         pressed: selectedSessionId === null,
         onSelect: () => {
@@ -1008,16 +1043,16 @@ export function CollaboratorConversationView({
       });
     }
     return items;
-  }, [externalSessions, selectedSessionId]);
+  }, [externalSessions, selectedSessionId, locale]);
 
   const directoryMenuOptions = useMemo<ComposerOption[]>(() => {
     if (directoryOptions.length === 0) {
       return [
         {
           id: "__empty_dir__",
-          label: "暂无已授权工作目录",
-          text: "暂无已授权工作目录",
-          detail: "请先在项目或伙伴设置中授权目录",
+          label: t("collaborators.chat.dir.empty"),
+          text: t("collaborators.chat.dir.empty"),
+          detail: t("collaborators.chat.dir.emptyDetail"),
           icon: <Folder size={14} aria-hidden="true" />,
           disabled: true,
           onSelect: () => {},
@@ -1034,7 +1069,7 @@ export function CollaboratorConversationView({
       pressed: selectedCwd === dir.path,
       onSelect: () => setSelectedCwd(dir.path),
     }));
-  }, [directoryOptions, selectedCwd]);
+  }, [directoryOptions, selectedCwd, locale]);
 
   const permissionMenuOptions = useMemo<ComposerOption[]>(() => {
     const items: ComposerOption[] = permissionOptions.map((opt) => ({
@@ -1052,20 +1087,18 @@ export function CollaboratorConversationView({
     ) {
       items.push({
         id: "__copy_bridge_prompt__",
-        label: "复制反重力启用提示词",
-        text: "复制反重力启用提示词",
-        detail: "粘贴给 Antigravity 即可启用桌面端桥接",
+        label: t("collaborators.chat.bridge.copyPrompt"),
+        text: t("collaborators.chat.bridge.copyPrompt"),
+        detail: t("collaborators.chat.bridge.copyPromptDetail"),
         action: true,
         icon: <Copy size={14} aria-hidden="true" />,
         onSelect: () => {
           void copyText(buildAntigravityBridgeEnablePrompt())
             .then(() => {
-              onNotice?.(
-                "已复制启用提示词，直接粘贴给 Antigravity 即可自动完成配置",
-              );
+              onNotice?.(t("collaborators.chat.bridge.copyPromptNotice"));
             })
             .catch(() => {
-              onNotice?.("复制失败，请前往伙伴设置页重试");
+              onNotice?.(t("collaborators.chat.bridge.copyPromptError"));
             });
         },
       });
@@ -1077,6 +1110,7 @@ export function CollaboratorConversationView({
     onNotice,
     permissionMode,
     permissionOptions,
+    locale,
   ]);
 
   const invocationTimelineItems = useMemo(() => {
@@ -1087,16 +1121,16 @@ export function CollaboratorConversationView({
       const driverName = collaboratorDriverLabel(inv.driver);
       const showDriverTag =
         driverName.toLowerCase() !== targetCollab.name.trim().toLowerCase();
-      const timeLabel = formatInvocationTime(inv.createdAt);
+      const timeLabel = formatInvocationTime(inv.createdAt, locale);
       const routeText =
         inv.initiatedByInputId === null
-          ? `我 → ${targetCollab.name}`
+          ? t("collaborators.chat.route.meTo", { name: targetCollab.name })
           : `${resolvedAgentName} → ${targetCollab.name}`;
 
       return {
         id: `inv:${inv.id}`,
         createdAt: inv.createdAt,
-        versionKey: `${inv.status}:${inv.updatedAt}:${inv.outputText?.length ?? 0}:${inv.progressText ?? ""}`,
+        versionKey: `${inv.status}:${inv.updatedAt}:${inv.outputText?.length ?? 0}:${inv.progressText ?? ""}:${locale}`,
         render: () => (
           <div className="collab-invocation-pair" data-invocation-id={inv.id}>
             <article className="message conversation-message human-message collab-invocation-prompt">
@@ -1111,7 +1145,11 @@ export function CollaboratorConversationView({
                 <Badge variant="outline">
                   {permissionLabel(inv.permissionMode)}
                 </Badge>
-                {inv.resumedSessionId && <Badge variant="accent">续聊</Badge>}
+                {inv.resumedSessionId && (
+                  <Badge variant="accent">
+                    {t("collaborators.chat.badge.resumed")}
+                  </Badge>
+                )}
                 <span className="collab-invocation-cwd" title={inv.cwd}>
                   {formatCwdLeaf(inv.cwd)}
                 </span>
@@ -1123,10 +1161,20 @@ export function CollaboratorConversationView({
               <div className="collab-invocation-speaker">
                 <TargetIcon size={13} aria-hidden="true" />
                 <span>{targetCollab.name}</span>
-                {inv.status === "running" && <Badge variant="accent">执行中</Badge>}
-                {inv.status === "failed" && <Badge variant="outline">失败</Badge>}
+                {inv.status === "running" && (
+                  <Badge variant="accent">
+                    {t("collaborators.chat.badge.running")}
+                  </Badge>
+                )}
+                {inv.status === "failed" && (
+                  <Badge variant="outline">
+                    {t("collaborators.chat.badge.failed")}
+                  </Badge>
+                )}
                 {inv.status === "cancelled" && (
-                  <Badge variant="outline">已取消</Badge>
+                  <Badge variant="outline">
+                    {t("collaborators.chat.badge.cancelled")}
+                  </Badge>
                 )}
                 {inv.externalSessionId && (
                   <code
@@ -1146,7 +1194,7 @@ export function CollaboratorConversationView({
                     aria-hidden="true"
                   />
                   <span className="collab-invocation-progress">
-                    {inv.progressText || "正在执行中…"}
+                    {inv.progressText || t("collaborators.chat.invocation.runningText")}
                   </span>
                   <Button
                     type="button"
@@ -1156,7 +1204,9 @@ export function CollaboratorConversationView({
                     onClick={() => void handleCancelInvocation(inv.id)}
                   >
                     <X size={12} aria-hidden="true" />
-                    {cancellingId === inv.id ? "取消中…" : "取消"}
+                    {cancellingId === inv.id
+                      ? t("collaborators.chat.invocation.cancelling")
+                      : t("collaborators.chat.invocation.cancel")}
                   </Button>
                 </div>
               ) : inv.status === "completed" ? (
@@ -1165,13 +1215,15 @@ export function CollaboratorConversationView({
                     state={scopedWorkspace}
                     onOpen={(id) => onOpen?.(id)}
                   >
-                    {inv.outputText || "已完成，无文本输出。"}
+                    {inv.outputText || t("collaborators.chat.invocation.completedEmpty")}
                   </SafeMarkdown>
                 </div>
               ) : (
                 <p className="collab-invocation-error">
                   {inv.errorMessage ||
-                    (inv.status === "cancelled" ? "调用已取消。" : "执行未完成。")}
+                    (inv.status === "cancelled"
+                      ? t("collaborators.chat.invocation.cancelledFallback")
+                      : t("collaborators.chat.invocation.failedFallback"))}
                 </p>
               )}
             </article>
@@ -1188,6 +1240,7 @@ export function CollaboratorConversationView({
     onOpen,
     resolvedAgentName,
     scopedWorkspace,
+    locale,
   ]);
 
   const mentionRouteSummary = useMemo(() => {
@@ -1196,19 +1249,24 @@ export function CollaboratorConversationView({
     }
     const names = routingPreview.targets.map((target) => target.name);
     return names.length > 1
-      ? `同时发给 ${names.join(" · ")}`
-      : `发给 ${names[0]}`;
-  }, [routingPreview]);
+      ? t("collaborators.chat.route.multi", { names: names.join(" · ") })
+      : t("collaborators.chat.route.single", { name: names[0]! });
+  }, [routingPreview, locale]);
 
   const placeholderText = canDirectInvoke
-    ? `向 ${collaborator.name} 发消息，输入 @ 可呼叫 ${resolvedAgentName} 或其他伙伴…`
-    : `输入 @${resolvedAgentName} 或其他伙伴发起协作…`;
+    ? t("collaborators.chat.placeholder.direct", {
+        name: collaborator.name,
+        agentName: resolvedAgentName,
+      })
+    : t("collaborators.chat.placeholder.passive", {
+        agentName: resolvedAgentName,
+      });
 
   return (
     <div className="collab-conversation-shell">
       {loading && !hasContent ? (
         <div className="collab-center-state" role="status">
-          正在读取交流记录…
+          {t("collaborators.chat.loading")}
         </div>
       ) : loadError && !hasContent ? (
         <div className="collab-center-state">
@@ -1221,7 +1279,7 @@ export function CollaboratorConversationView({
               disabled={!client.online}
               onClick={() => setManualRefreshRev((n) => n + 1)}
             >
-              重试
+              {t("collaborators.action.retry")}
             </Button>
           </div>
         </div>
@@ -1229,13 +1287,22 @@ export function CollaboratorConversationView({
         <div className="collab-center-state">
           <EmptyState
             icon={<PartnerIcon size={22} aria-hidden="true" />}
-            title="还没有交流记录"
+            title={t("collaborators.chat.empty.title")}
             description={
               canDirectInvoke
-                ? `可在下方直接向 ${collaborator.name} 发消息，或输入 @ 呼叫 ${resolvedAgentName} 及其他伙伴协同。`
+                ? t("collaborators.chat.empty.directDesc", {
+                    name: collaborator.name,
+                    agentName: resolvedAgentName,
+                  })
                 : composerVisible
-                  ? `输入 @${resolvedAgentName} 可在此与本机智能体协作；前往设置开启主动调用后可直接向 ${collaborator.name} 发消息。`
-                  : `${collaborator.name} 接入后发送的消息和 ${resolvedAgentName} 的回复会实时显示在这里。`
+                  ? t("collaborators.chat.empty.passiveComposerDesc", {
+                      name: collaborator.name,
+                      agentName: resolvedAgentName,
+                    })
+                  : t("collaborators.chat.empty.passiveDesc", {
+                      name: collaborator.name,
+                      agentName: resolvedAgentName,
+                    })
             }
           />
         </div>
@@ -1247,7 +1314,9 @@ export function CollaboratorConversationView({
           showAgentSpeaker
           observationAgentName={resolvedAgentName}
           onForwardReply={canDirectInvoke ? handleForwardMorphzReply : undefined}
-          forwardReplyLabel={`转给 ${collaborator.name}`}
+          forwardReplyLabel={t("collaborators.chat.forwardLabel", {
+            name: collaborator.name,
+          })}
           inputs={scopedWorkspace.inputs}
           state={scopedWorkspace}
           runtime={scopedRuntime}
@@ -1273,7 +1342,7 @@ export function CollaboratorConversationView({
             <PopoverSurface
               className="collab-mention-popover"
               role="listbox"
-              aria-label="选择对话对象"
+              aria-label={t("collaborators.chat.mention.listboxAria")}
             >
               {mentionFiltered.map((candidate, index) => {
                 const isSelected = index === boundedMentionIndex;
@@ -1319,7 +1388,9 @@ export function CollaboratorConversationView({
 
           <form
             className="composer collab-direct-composer"
-            aria-label={`向 ${collaborator.name} 发消息`}
+            aria-label={t("collaborators.chat.composer.formAria", {
+              name: collaborator.name,
+            })}
             onSubmit={(e) => {
               e.preventDefault();
               void handleSendPrompt();
@@ -1335,7 +1406,9 @@ export function CollaboratorConversationView({
               <Textarea
                 ref={textareaRef}
                 unstyled
-                aria-label={`输入发送给 ${collaborator.name} 的消息`}
+                aria-label={t("collaborators.chat.composer.textareaAria", {
+                  name: collaborator.name,
+                })}
                 aria-expanded={mentionMenuOpen}
                 aria-activedescendant={
                   mentionMenuOpen && mentionFiltered[boundedMentionIndex]
@@ -1435,8 +1508,10 @@ export function CollaboratorConversationView({
                     <ComposerOptions
                       align="start"
                       singleChoice
-                      label={`目标会话 · ${selectedSessionLabel}`}
-                      menuLabel="选择目标会话"
+                      label={t("collaborators.chat.session.triggerLabel", {
+                        label: selectedSessionLabel,
+                      })}
+                      menuLabel={t("collaborators.chat.session.menuLabel")}
                       triggerClassName="composer-scope-trigger collab-direct-trigger"
                       menuClassName="composer-target-menu collab-direct-menu"
                       triggerDisabled={submitting}
@@ -1455,13 +1530,13 @@ export function CollaboratorConversationView({
                       }
                       header={
                         <div className="collab-direct-menu-head">
-                          <span>目标会话</span>
+                          <span>{t("collaborators.chat.session.headLabel")}</span>
                           <Button
                             type="button"
                             variant="ghost"
                             size="icon-xs"
-                            aria-label="刷新会话列表"
-                            title="刷新会话列表"
+                            aria-label={t("collaborators.chat.session.refresh")}
+                            title={t("collaborators.chat.session.refresh")}
                             disabled={externalSessionsState.loading}
                             onClick={() => setSessionsRefreshRev((n) => n + 1)}
                           >
@@ -1481,8 +1556,10 @@ export function CollaboratorConversationView({
                     <ComposerOptions
                       align="start"
                       singleChoice
-                      label={`工作目录 · ${currentDirectoryLabel}`}
-                      menuLabel="选择工作目录"
+                      label={t("collaborators.chat.dir.triggerLabel", {
+                        label: currentDirectoryLabel,
+                      })}
+                      menuLabel={t("collaborators.chat.dir.menuLabel")}
                       triggerClassName="composer-scope-trigger collab-direct-trigger"
                       menuClassName="composer-target-menu collab-direct-menu"
                       triggerDisabled={submitting}
@@ -1504,8 +1581,11 @@ export function CollaboratorConversationView({
                     <ComposerOptions
                       align="start"
                       singleChoice
-                      label={`执行权限 · ${currentPermissionLabel} · ${connectionModeLabel}`}
-                      menuLabel="执行权限与连接状态"
+                      label={t("collaborators.chat.permission.triggerLabel", {
+                        permission: currentPermissionLabel,
+                        connection: connectionModeLabel,
+                      })}
+                      menuLabel={t("collaborators.chat.permission.menuLabel")}
                       triggerClassName="composer-scope-trigger collab-direct-trigger"
                       menuClassName="composer-target-menu collab-direct-menu"
                       triggerDisabled={submitting}
@@ -1530,7 +1610,7 @@ export function CollaboratorConversationView({
                       }
                       header={
                         <div className="collab-direct-menu-head">
-                          <span>执行与连接</span>
+                          <span>{t("collaborators.chat.permission.headLabel")}</span>
                           <span className="collab-direct-menu-status">
                             {connectionModeLabel}
                           </span>
@@ -1543,8 +1623,12 @@ export function CollaboratorConversationView({
                   <div className="collab-direct-passive-hint">
                     <span>
                       {collaborator.outboundDriver
-                        ? `未开启主动调用 · 可输入 @${resolvedAgentName} 协同`
-                        : `仅支持对方连入 · 可输入 @${resolvedAgentName} 协同`}
+                        ? t("collaborators.chat.composer.passiveOutboundDisabled", {
+                            agentName: resolvedAgentName,
+                          })
+                        : t("collaborators.chat.composer.passiveInboundOnly", {
+                            agentName: resolvedAgentName,
+                          })}
                     </span>
                     {onOpenSettings && (
                       <Button
@@ -1553,7 +1637,7 @@ export function CollaboratorConversationView({
                         size="xs"
                         onClick={onOpenSettings}
                       >
-                        前往设置
+                        {t("collaborators.chat.composer.openSettings")}
                       </Button>
                     )}
                   </div>
@@ -1565,8 +1649,12 @@ export function CollaboratorConversationView({
                   unstyled
                   type="submit"
                   className="send"
-                  aria-label={submitting ? "正在发送" : "发送消息"}
-                  title="发送"
+                  aria-label={
+                    submitting
+                      ? t("collaborators.chat.composer.sending")
+                      : t("collaborators.chat.composer.sendAria")
+                  }
+                  title={t("collaborators.chat.composer.sendTitle")}
                   disabled={
                     !client.online ||
                     submitting ||
@@ -1589,8 +1677,8 @@ export function CollaboratorConversationView({
         <div className="collab-direct-composer-hint">
           <span>
             {collaborator.outboundDriver
-              ? "已关闭主动调用，暂无法从此对话直接发消息。"
-              : "未配置主动调用驱动，当前仅支持对方连入 Morphz。"}
+              ? t("collaborators.chat.hint.outboundDisabled")
+              : t("collaborators.chat.hint.noDriver")}
           </span>
           {onOpenSettings && (
             <Button
@@ -1599,7 +1687,7 @@ export function CollaboratorConversationView({
               size="xs"
               onClick={onOpenSettings}
             >
-              前往设置开启
+              {t("collaborators.chat.hint.enableInSettings")}
             </Button>
           )}
         </div>

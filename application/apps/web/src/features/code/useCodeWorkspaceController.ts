@@ -32,6 +32,7 @@ import {
   createCodeAppPrivateStore,
   createWorkspaceCodeCapability,
 } from "../../host/code-sdk-host.js";
+import { t, useLocale } from "../../i18n/index.js";
 import { isFileOperation } from "./code-timeline.js";
 
 const selectedGrantStoreSchema = z.object({ grantId: z.string().min(1).max(128) }).strict();
@@ -247,6 +248,7 @@ export function useCodeWorkspaceController(options: {
   onProjectAdded?: (projectId: string) => void;
   onCodeProjectRemoved?: (removedProjectId: string, nextProjectId: string | null) => void;
 }): CodeWorkspaceController {
+  useLocale();
   const {
     client,
     projectId,
@@ -330,8 +332,8 @@ export function useCodeWorkspaceController(options: {
       }
       onNotice?.(
         targetTitle
-          ? `已将项目「${targetTitle}」从 Code 移除（原项目与目录保留）。`
-          : "已将项目从 Code 移除（原项目与目录保留）。",
+          ? t("code.controller.removedProjectNamed", { title: targetTitle })
+          : t("code.controller.removedProject"),
       );
     },
     [pinnedProjectIds, privateStore, projectId, onCodeProjectRemoved, onNotice],
@@ -720,10 +722,19 @@ export function useCodeWorkspaceController(options: {
         });
         setLastVerifyResult({ command, ...res });
         if (!res.ok) {
-          onNotice?.(`验证命令失败（退出码 ${res.exitCode ?? 1}）：${command}`);
+          onNotice?.(
+            t("code.controller.verifyCommandFailed", {
+              exitCode: res.exitCode ?? 1,
+              command,
+            }),
+          );
         }
       } catch (err) {
-        onNotice?.(err instanceof Error ? err.message : "运行验证命令失败。");
+        onNotice?.(
+          err instanceof Error
+            ? err.message
+            : t("code.controller.verifyRunError"),
+        );
       } finally {
         setVerifyRunning(false);
       }
@@ -758,7 +769,11 @@ export function useCodeWorkspaceController(options: {
       staleStatusRef.current = false;
     } catch (error) {
       if (ac.signal.aborted) return;
-      setGitError(error instanceof Error ? error.message : "读取工作区状态失败。");
+      setGitError(
+        error instanceof Error
+          ? error.message
+          : t("code.controller.gitStatusError"),
+      );
     } finally {
       if (!ac.signal.aborted) setGitLoading(false);
     }
@@ -808,7 +823,11 @@ export function useCodeWorkspaceController(options: {
         };
       });
     } catch (error) {
-      setGitError(error instanceof Error ? error.message : "加载更多变更失败。");
+      setGitError(
+        error instanceof Error
+          ? error.message
+          : t("code.controller.loadMoreChangesError"),
+      );
     } finally {
       setLoadingMoreChanges(false);
     }
@@ -947,7 +966,7 @@ export function useCodeWorkspaceController(options: {
     async (targetProjectId: string): Promise<DirectoryGrant[]> => {
       const dirs = window.morphzDesktop?.directories;
       if (!dirs) {
-        onNotice?.("当前环境不支持本机目录选择，请在桌面端打开。");
+        onNotice?.(t("code.controller.localDirUnsupported"));
         return [];
       }
       setChoosingDirectory(true);
@@ -996,10 +1015,14 @@ export function useCodeWorkspaceController(options: {
           accessChanged: true,
           at: new Date().toISOString(),
         });
-        onNotice?.("已为项目添加工作目录。");
+        onNotice?.(t("code.controller.addedProjectDir"));
         return picked;
       } catch (error) {
-        onNotice?.(error instanceof Error ? error.message : "添加项目目录失败。");
+        onNotice?.(
+          error instanceof Error
+            ? error.message
+            : t("code.controller.addProjectDirError"),
+        );
         return [];
       } finally {
         setChoosingDirectory(false);
@@ -1043,7 +1066,7 @@ export function useCodeWorkspaceController(options: {
       if (params.mode === "create") {
         const trimmedTitle = params.title.trim();
         if (!trimmedTitle) {
-          throw new Error("请输入项目名称。");
+          throw new Error(t("code.controller.projectNameRequired"));
         }
         const created = await client.execute({
           type: "create-project",
@@ -1102,10 +1125,10 @@ export function useCodeWorkspaceController(options: {
       });
       onNotice?.(
         params.mode === "create"
-          ? `已创建项目「${targetTitle}」并加入 Code。`
+          ? t("code.controller.createdProject", { title: targetTitle })
           : alreadyInCode
-            ? `已在 Code 中打开项目「${targetTitle}」。`
-            : `已将项目「${targetTitle}」添加到 Code。`,
+            ? t("code.controller.openedProjectInCode", { title: targetTitle })
+            : t("code.controller.addedProjectToCode", { title: targetTitle }),
       );
       return { projectId: targetProjectId, grantId: firstGrantId };
     },
@@ -1160,7 +1183,9 @@ export function useCodeWorkspaceController(options: {
       } else {
         selectGrant(res.grantId);
       }
-      onNotice?.(`已将目录关联到项目「${res.projectTitle}」。`);
+      onNotice?.(
+        t("code.controller.promotedProject", { title: res.projectTitle }),
+      );
       return res;
     },
     [
@@ -1197,7 +1222,11 @@ export function useCodeWorkspaceController(options: {
         accessChanged: true,
         at: new Date().toISOString(),
       });
-      onNotice?.(`已创建 Worktree 分支 ${res.worktree.branch ?? params.branch}。`);
+      onNotice?.(
+        t("code.controller.createdWorktree", {
+          branch: res.worktree.branch ?? params.branch,
+        }),
+      );
       if (!codeActive) {
         onOpenCodeApp?.();
       }
@@ -1236,7 +1265,7 @@ export function useCodeWorkspaceController(options: {
         accessChanged: true,
         at: new Date().toISOString(),
       });
-      onNotice?.("已删除指定 Worktree。");
+      onNotice?.(t("code.controller.removedWorktree"));
       return res;
     },
     [
@@ -1305,7 +1334,11 @@ export function useCodeWorkspaceController(options: {
           openDiff(page.entries[0].path, "turn", checkpointId);
         }
       } catch (err) {
-        onNotice?.(err instanceof Error ? err.message : "读取本轮文件变更失败。");
+        onNotice?.(
+          err instanceof Error
+            ? err.message
+            : t("code.controller.turnDiffError"),
+        );
       } finally {
         setTurnDiffLoading(false);
       }
@@ -1351,8 +1384,8 @@ export function useCodeWorkspaceController(options: {
           checkpointId: params.checkpointId,
           label:
             params.mode === "dual"
-              ? "认知与文件已回滚"
-              : "工作区文件已回滚",
+              ? t("code.controller.rewindLabelDual")
+              : t("code.controller.rewindLabelFiles"),
         });
       }
       directoriesListCache.lists.clear();
@@ -1428,7 +1461,7 @@ export function useCodeWorkspaceController(options: {
       accessChanged: false,
       at: new Date().toISOString(),
     });
-    onNotice?.("已撤销回滚，工作区与对话已恢复到回滚前状态。");
+    onNotice?.(t("code.controller.undoRewindNotice"));
   }, [
     lastRewindBackup,
     capability,
@@ -1479,7 +1512,7 @@ export function useCodeWorkspaceController(options: {
           ? { ...prev, revision: prev.revision + 1 }
           : prev,
       );
-      onNotice?.(`已还原文件 ${path} 的未提交改动。`);
+      onNotice?.(t("code.controller.revertedFile", { path }));
     },
     [selectedGrantId, capability, invalidationBus, projectId, refreshWorkspaceStatus, onNotice],
   );
@@ -1509,7 +1542,9 @@ export function useCodeWorkspaceController(options: {
           ? { ...prev, revision: prev.revision + 1 }
           : prev,
       );
-      onNotice?.(`已撤销 ${path} 第 #${hunkIndex + 1} 处代码块改动。`);
+      onNotice?.(
+        t("code.controller.revertedHunk", { path, index: hunkIndex + 1 }),
+      );
     },
     [selectedGrantId, capability, invalidationBus, projectId, refreshWorkspaceStatus, onNotice],
   );

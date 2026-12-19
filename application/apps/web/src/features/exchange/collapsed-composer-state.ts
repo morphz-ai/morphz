@@ -15,6 +15,7 @@ import {
   executionActivityStatus,
 } from "../../execution-activity.js";
 import { liveToolPresentation } from "../../execution-presentation.js";
+import { t } from "../../i18n/index.js";
 
 export type CollapsedComposerState = {
   kind:
@@ -86,10 +87,14 @@ export function collapsedComposerState({
   if (!runtime.configured)
     return result(
       unseenReply ? "unread" : "idle",
-      unseenReply ? "有新回复" : "",
+      unseenReply ? t("conversation.collapsed.unread") : "",
     );
   if (!online || !runtime.connected)
-    return result("offline", "连接中断", "等待连接恢复；原任务不会重新发送");
+    return result(
+      "offline",
+      t("conversation.collapsed.offline"),
+      t("conversation.collapsed.offlineDetail"),
+    );
   const inputMap = new Map(inputs.map((input) => [input.id, input]));
   const latestInput = inputs.reduce<RecordedInput | undefined>(
     (latest, input) =>
@@ -182,7 +187,7 @@ export function collapsedComposerState({
       result(
         kind,
         status.kind === "waiting" && executionActivityCanReply(thread, true)
-          ? "等待你回复"
+          ? t("conversation.collapsed.waitingUserReply")
           : status.label,
         detail(thread.inputId!, thread.summary || thread.title),
         kind === "running",
@@ -215,7 +220,13 @@ export function collapsedComposerState({
       if (message.kind === "reply" && message.text.trim())
         offer(
           id,
-          result("running", "正在回复", excerpt(message.text, true), true, 1),
+          result(
+            "running",
+            t("conversation.collapsed.replying"),
+            excerpt(message.text, true),
+            true,
+            1,
+          ),
           75,
           message.createdAt,
         );
@@ -226,10 +237,10 @@ export function collapsedComposerState({
       ) {
         const stage =
           message.tool.status === "running"
-            ? "执行中"
+            ? t("conversation.collapsed.toolRunning")
             : message.tool.status === "generating"
-              ? "正在准备工具调用"
-              : "等待工具执行";
+              ? t("conversation.collapsed.toolGenerating")
+              : t("conversation.collapsed.toolPending");
         offer(
           id,
           result(
@@ -291,7 +302,8 @@ export function collapsedComposerState({
       );
       const recovering = recovery?.phase === "waiting" && !newerTool;
       const stillQueued =
-        delivery.state === "sending" && waiting.label === "正在发送…";
+        delivery.state === "sending" &&
+        waiting.label === t("conversation.waiting.sending");
       const kind = delivery.cancelRequested
         ? "waiting"
         : stillQueued
@@ -303,8 +315,8 @@ export function collapsedComposerState({
         id,
         result(
           kind,
-          waiting.label === "等待回复…"
-            ? "正在处理"
+          waiting.label === t("conversation.waiting.reply")
+            ? t("conversation.collapsed.processing")
             : waiting.label.replace(/…$/, ""),
           detail(id, inputMap.get(id)?.body),
           !delivery.cancelRequested && kind !== "queued" && waiting.animated,
@@ -321,7 +333,11 @@ export function collapsedComposerState({
     )
       offer(
         id,
-        result("error", "请求未完成", "展开交流查看错误与重试入口"),
+        result(
+          "error",
+          t("conversation.collapsed.error"),
+          t("conversation.collapsed.errorDetail"),
+        ),
         110,
         latestInput.createdAt,
       );
@@ -331,8 +347,11 @@ export function collapsedComposerState({
       approval.scope.inputId!,
       result(
         "approval",
-        "等待你批准",
-        detail(approval.scope.inputId!, "有操作需要你确认，任务尚未继续"),
+        t("conversation.collapsed.approval"),
+        detail(
+          approval.scope.inputId!,
+          t("conversation.collapsed.approvalDetail"),
+        ),
         false,
         1,
       ),
@@ -355,11 +374,18 @@ export function collapsedComposerState({
       count: active.length || current.state.count,
       label:
         current.state.kind === "running" && parallel > 1
-          ? `${current.state.label} · ${parallel} 路并行`
+          ? t("conversation.collapsed.parallel", {
+              label: current.state.label,
+              count: parallel,
+            })
           : current.state.label,
     };
   }
   return unseenReply
-    ? result("unread", "有新回复", detail(latestInput?.id ?? ""))
+    ? result(
+        "unread",
+        t("conversation.collapsed.unread"),
+        detail(latestInput?.id ?? ""),
+      )
     : result("idle", "");
 }

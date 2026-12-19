@@ -8,16 +8,21 @@ import {
 } from "./cloud-workspace-agent.js";
 import type { CloudAgentListResponse, CloudAgentSummary } from "./desktop.js";
 import { Button, FieldError } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 function sourceKindLabel(agent: CloudAgentSummary): string {
-  return agent.sourceKind === "local_imported" ? "本机迁入" : "云端";
+  return agent.sourceKind === "local_imported"
+    ? t("shell.webCloud.sourceLocalImported")
+    : t("shell.webCloud.sourceCloud");
 }
 
 function statusLabel(status?: string): string {
-  if (status === "running") return "在线";
-  if (status === "stopped" || status === "parked") return "休眠";
-  if (status === "error") return "异常";
-  return status || "就绪";
+  if (status === "running") return t("shell.webCloud.statusRunning");
+  if (status === "stopped" || status === "parked") {
+    return t("shell.webCloud.statusSleeping");
+  }
+  if (status === "error") return t("shell.webCloud.statusError");
+  return status || t("shell.webCloud.statusReady");
 }
 
 export function WebCloudAgentMenu({
@@ -27,6 +32,7 @@ export function WebCloudAgentMenu({
   enabled: boolean;
   onOpenSettings: () => void;
 }) {
+  useLocale();
   const isDesktop =
     typeof window !== "undefined" && Boolean(window.morphzDesktop?.application);
   const [agents, setAgents] = useState<CloudAgentSummary[]>([]);
@@ -57,7 +63,7 @@ export function WebCloudAgentMenu({
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setError("未能获取智能体列表。");
+          setError(t("shell.webCloud.fetchFailed"));
         }
       });
     return () => controller.abort();
@@ -81,8 +87,8 @@ export function WebCloudAgentMenu({
   return (
     <ComposerOptions
       label={triggerLabel}
-      triggerTitle={`当前云端 Agent：${triggerLabel}`}
-      menuLabel="切换云端 Agent"
+      triggerTitle={t("shell.webCloud.triggerTitle", { label: triggerLabel })}
+      menuLabel={t("shell.webCloud.menuLabel")}
       below
       triggerClassName="icon-button desktop-cloud-trigger"
       triggerIcon={<Bot size={17} strokeWidth={1.85} aria-hidden="true" />}
@@ -113,12 +119,14 @@ export function WebCloudAgentMenu({
       content={(close) => (
         <div className="desktop-cloud-panel">
           <div className="desktop-cloud-header">
-            <span className="desktop-cloud-title">我的云端 Agents</span>
+            <span className="desktop-cloud-title">
+              {t("shell.webCloud.heading")}
+            </span>
           </div>
           <div
             className="desktop-cloud-modes"
             role="radiogroup"
-            aria-label="选择云端 Agent"
+            aria-label={t("shell.webCloud.selectAgentAria")}
           >
             {agents.map((agent) => {
               const checked = agent.agentId === currentAgentId;
@@ -166,8 +174,10 @@ export function WebCloudAgentMenu({
                     <Button
                       unstyled
                       className="desktop-cloud-logout-trigger"
-                      aria-label={`在新标签页打开 ${agent.title || agent.agentId}`}
-                      title="在新标签页打开"
+                      aria-label={t("shell.webCloud.openNewTabAria", {
+                        name: agent.title || agent.agentId,
+                      })}
+                      title={t("shell.webCloud.openNewTabTitle")}
                       onClick={() => {
                         window.open(href, "_blank", "noopener,noreferrer");
                       }}
@@ -199,7 +209,9 @@ export function WebCloudAgentMenu({
               className="desktop-cloud-action-icon"
               aria-hidden="true"
             />
-            <span className="desktop-cloud-action-label">管理云端 Agents</span>
+            <span className="desktop-cloud-action-label">
+              {t("shell.webCloud.manageAgents")}
+            </span>
           </Button>
         </div>
       )}

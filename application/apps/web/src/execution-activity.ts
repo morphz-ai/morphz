@@ -19,6 +19,8 @@ import type {
   LiveMessage,
 } from "../../../packages/core/src/live-conversation.js";
 import { executionWaitLabel } from "./execution-wait-label.js";
+import { getLocale, t } from "./i18n/index.js";
+import { formatShortDate, formatTime } from "./i18n/format.js";
 
 export type ActivityThread = ExecutionActivity["threads"][number];
 
@@ -166,22 +168,25 @@ export function executionActivityStatus(
   available: boolean,
 ): ActivityStatus {
   if (thread.lifecycle === "failed")
-    return { kind: "failed", label: "执行失败" };
+    return { kind: "failed", label: t("execution.activity.failed") };
   if (thread.lifecycle === "cancelled")
-    return { kind: "cancelled", label: "已取消" };
+    return { kind: "cancelled", label: t("execution.activity.cancelled") };
   if (thread.lifecycle === "completed")
-    return { kind: "ended", label: "已结束" };
+    return { kind: "ended", label: t("execution.activity.ended") };
   if (thread.lifecycle !== "open" || !available)
-    return { kind: "unknown", label: "状态待核对" };
+    return { kind: "unknown", label: t("execution.activity.unknown") };
   if (thread.phase === "running")
     return {
       kind: "running",
       label:
-        thread.controlState === "paused" ? "执行中 · 后续已暂停" : "执行中",
+        thread.controlState === "paused"
+          ? t("execution.activity.runningPaused")
+          : t("execution.activity.running"),
     };
   if (thread.controlState === "paused")
-    return { kind: "paused", label: "已暂停" };
-  if (thread.phase === "runnable") return { kind: "waiting", label: "待执行" };
+    return { kind: "paused", label: t("execution.activity.paused") };
+  if (thread.phase === "runnable")
+    return { kind: "waiting", label: t("execution.activity.runnable") };
   if (thread.phase === "waiting" || thread.phase === "idle")
     return {
       kind: "waiting",
@@ -191,7 +196,7 @@ export function executionActivityStatus(
         thread.waitResources,
       ),
     };
-  return { kind: "unknown", label: "状态待核对" };
+  return { kind: "unknown", label: t("execution.activity.unknown") };
 }
 
 const sameActivityDomain = (a: ActivityThread, b: ActivityThread) =>
@@ -312,10 +317,10 @@ export function executionActivityGroupStatus(
         );
       labels.push(
         approvals.some((entry) => approvalBelongsTo(entry, thread))
-          ? "等待你的批准"
+          ? t("execution.activity.needsApproval")
           : subagentApproval
-            ? "子智能体等待你的批准"
-            : "子任务等待你的批准",
+            ? t("execution.activity.subagentNeedsApproval")
+            : t("execution.activity.subtaskNeedsApproval"),
       );
     }
     if (replies.length) {
@@ -325,15 +330,18 @@ export function executionActivityGroupStatus(
         childReplies.every((value) => !!value.delegation);
       labels.push(
         replies.includes(thread)
-          ? "等待你回复"
+          ? t("execution.activity.needsReply")
           : subagentReply
-            ? "子智能体等待你回复"
-            : "子任务等待你回复",
+            ? t("execution.activity.subagentNeedsReply")
+            : t("execution.activity.subtaskNeedsReply"),
       );
     }
     return {
       kind: approvals.length ? "approval" : "input",
-      label: labels.length > 1 ? "等你审批和回复" : labels[0]!,
+      label:
+        labels.length > 1
+          ? t("execution.activity.needsApprovalAndReply")
+          : labels[0]!,
       ...(approvals.length ? { approvals } : {}),
       ...(replies.length ? { replies } : {}),
     };
@@ -350,9 +358,17 @@ export function executionActivityGroupStatus(
       candidates.find((item) => item.status.kind === "running") ??
       candidates.find((item) => item.status.kind === "waiting") ??
       candidates[0]!;
-    const rolePrefix = picked.thread.delegation ? "子智能体" : "子任务";
+    const rolePrefix = picked.thread.delegation
+      ? t("execution.activity.roleSubagent")
+      : t("execution.activity.roleSubtask");
     return thread.lifecycle !== "open" && picked.status.kind !== "unknown"
-      ? { ...picked.status, label: `${rolePrefix}${picked.status.label}` }
+      ? {
+          ...picked.status,
+          label: t("execution.activity.childStatus", {
+            role: rolePrefix,
+            status: picked.status.label,
+          }),
+        }
       : picked.status;
   }
   const failedChildren = children.filter((value) => value.lifecycle === "failed");
@@ -360,8 +376,8 @@ export function executionActivityGroupStatus(
     return {
       kind: "failed",
       label: failedChildren.every((value) => !!value.delegation)
-        ? "子智能体执行失败"
-        : "子任务执行失败",
+        ? t("execution.activity.subagentFailed")
+        : t("execution.activity.subtaskFailed"),
     };
   return executionActivityStatus(thread, isAvailable(thread));
 }
@@ -499,7 +515,7 @@ export function executionActivityScope(
 ): ExecutionReadScope {
   if (thread.delegation) {
     if (!thread.contextId)
-      throw new Error("子智能体的读取范围缺失，请刷新后查看。");
+      throw new Error(t("execution.activity.subagentScopeMissing"));
     return {
       runtime: {
         sessionId: thread.sessionId,
@@ -511,7 +527,8 @@ export function executionActivityScope(
     };
   }
   if (thread.projectId === null || thread.conversationId === null) {
-    if (!thread.contextId) throw new Error("执行范围缺失，请刷新后查看。");
+    if (!thread.contextId)
+      throw new Error(t("execution.activity.scopeMissing"));
     return {
       runtime: { sessionId: thread.sessionId, contextId: thread.contextId },
       threadId: thread.id,
@@ -646,12 +663,22 @@ export function executionActivityDateGroups(
     const valid = Number.isFinite(date.getTime());
     const key = valid ? dateKey(date) : "unknown";
     const label = !valid
-      ? "时间待核对"
+      ? t("execution.activity.timeUnverified")
       : key === dateKey(now)
-        ? "今天"
+        ? t("execution.activity.today")
         : key === dateKey(yesterday)
-          ? "昨天"
-          : `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+          ? t("execution.activity.yesterday")
+          : getLocale() === "en"
+            ? formatShortDate(date, {
+                year: "numeric",
+                month: "short",
+                day: "numeric",
+              })
+            : t("execution.activity.dateLabel", {
+                year: date.getFullYear(),
+                month: date.getMonth() + 1,
+                day: date.getDate(),
+              });
     const group = groups.get(key) ?? { key, label, threads: [] };
     group.threads.push(thread);
     groups.set(key, group);
@@ -662,12 +689,12 @@ export function executionActivityDateGroups(
 export function executionActivityClock(thread: ActivityThread): string {
   const date = new Date(executionActivityTime(thread));
   return Number.isFinite(date.getTime())
-    ? date.toLocaleTimeString("zh-CN", {
+    ? formatTime(date, {
         hour: "2-digit",
         minute: "2-digit",
         hour12: false,
       })
-    : "时间待核对";
+    : t("execution.activity.timeUnverified");
 }
 
 /** Input-linked background work keeps its own branch-status priority. */
@@ -757,15 +784,15 @@ export function executionActivityOverviewSummary(
   activeCount: number,
 ): string {
   const activitySummary = !activityAvailable
-    ? "工作状态待核对"
+    ? t("execution.activity.workStatusUnverified")
     : (
           runtime.activity?.openWorkComplete === undefined
             ? runtime.activity?.truncated
             : !runtime.activity.openWorkComplete
         )
       ? activeCount
-        ? `至少 ${activeCount} 项进行中`
-        : "工作状态待核对"
-      : `${activeCount} 项进行中`;
+        ? t("execution.activity.atLeastActiveCount", { count: activeCount })
+        : t("execution.activity.workStatusUnverified")
+      : t("execution.activity.activeCount", { count: activeCount });
   return activitySummary;
 }

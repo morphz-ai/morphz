@@ -10,6 +10,7 @@ import type { Workspace } from "../../../../../packages/core/src/model.js";
 import type { LiveMessage } from "../../../../../packages/core/src/live-conversation.js";
 import type { TextQuote } from "../../../../../packages/core/src/text-quotes.js";
 import type { WorkspaceClient } from "../../client.js";
+import { t } from "../../i18n/index.js";
 import type { ReplyReceipt } from "../../conversation-read.js";
 import { shouldFollow } from "../../interaction.js";
 import { locateTextQuote } from "../../text-quote-dom.js";
@@ -256,7 +257,9 @@ export function useConversationViewportCommit(
     } catch (error) {
       prependPosition.current = null;
       setEarlierError(
-        error instanceof Error ? error.message : "旧消息暂时无法读取，请重试。",
+        error instanceof Error
+          ? error.message
+          : t("conversation.viewport.loadEarlierError"),
       );
     } finally {
       setLoadingEarlier(false);

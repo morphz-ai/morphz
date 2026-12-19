@@ -11,6 +11,7 @@ import {
   BUTTERFLY_SCALE_MIN,
   type InterfacePreferences,
 } from "./interface-preferences.js";
+import { setLocale, useI18n, type AppLocale } from "./i18n/index.js";
 
 type Props = {
   prefs: InterfacePreferences;
@@ -42,11 +43,12 @@ function AppearanceRangeSlider({
   onChange: (next: number) => void;
   onReset: () => void;
 }) {
+  const { t } = useI18n();
   const sliderId = useId();
   const isDefault = Math.abs(value - defaultValue) < 0.001;
   const defaultRatio = (defaultValue - min) / (max - min);
   const progress = ((value - min) / (max - min)) * 100;
-  const valueLabel = isDefault ? "默认" : `${Math.round(value * 100)}%`;
+  const valueLabel = isDefault ? t("common.default") : `${Math.round(value * 100)}%`;
 
   return (
     <div className="appearance-butterfly-scale" data-control={controlKey}>
@@ -108,22 +110,46 @@ export function AppearanceChoices({
   onAccent,
   showBackdropHint = false,
 }: Props & { onAccent?: () => void; showBackdropHint?: boolean }) {
+  const { locale, t } = useI18n();
+  const activeLocale: AppLocale = prefs.locale ?? locale;
   const backdropHint = showBackdropHint
     ? prefs.ambientBackdrop === "solid"
-      ? "使用纯色背景，不启用半透明毛玻璃效果。"
+      ? t("appearance.hintSolid")
       : prefs.ambientBackdrop === "scenery"
         ? prefs.motion === "reduce"
-          ? "已开启减少动画，当前保留静态光影磨砂质感。"
-          : "在界面底层呈现柔和光影与半透明毛玻璃质感，亮色与暗色模式均支持。"
+          ? t("appearance.hintSceneryReduced")
+          : t("appearance.hintScenery")
         : prefs.motion === "reduce"
-          ? "已开启减少动画，当前保留静态磨砂质感。"
-          : "在界面底层呈现 3D 动态蓝闪蝶与半透明毛玻璃质感，亮色与暗色模式均支持。"
+          ? t("appearance.hintButterflyReduced")
+          : t("appearance.hintButterfly")
     : null;
 
   return (
     <>
-      <span className="section-label">外观模式</span>
-      <div className="mode-options" role="group" aria-label="外观模式">
+      <span className="section-label">{t("appearance.language")}</span>
+      <div className="mode-options" role="group" aria-label={t("appearance.language")}>
+        {(
+          [
+            ["zh-CN", "简体中文"],
+            ["en", "English"],
+          ] as const
+        ).map(([value, label]) => (
+          <Button
+            unstyled
+            key={value}
+            type="button"
+            aria-pressed={activeLocale === value}
+            onClick={() => {
+              setLocale(value);
+              onPreference({ locale: value });
+            }}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+      <span className="section-label">{t("appearance.mode")}</span>
+      <div className="mode-options" role="group" aria-label={t("appearance.mode")}>
         {(["system", "light", "dark"] as const).map((mode) => (
           <Button
             unstyled
@@ -131,12 +157,16 @@ export function AppearanceChoices({
             aria-pressed={prefs.appearance === mode}
             onClick={() => onPreference({ appearance: mode })}
           >
-            {{ system: "跟随系统", light: "亮色", dark: "暗色" }[mode]}
+            {mode === "system"
+              ? t("appearance.modeSystem")
+              : mode === "light"
+                ? t("appearance.modeLight")
+                : t("appearance.modeDark")}
           </Button>
         ))}
       </div>
-      <span className="section-label">主题色</span>
-      <div className="color-options" role="group" aria-label="主题色">
+      <span className="section-label">{t("appearance.accent")}</span>
+      <div className="color-options" role="group" aria-label={t("appearance.accent")}>
         {(["cyan", "iris", "coral", "mono"] as const).map((accent) => (
           <Button
             unstyled
@@ -148,25 +178,24 @@ export function AppearanceChoices({
             }}
           >
             <span className={`swatch ${accent}`} />
-            {
-              {
-                cyan: "电光青",
-                iris: "鸢尾紫",
-                coral: "暖珊瑚",
-                mono: "纯单色",
-              }[accent]
-            }
+            {accent === "cyan"
+              ? t("appearance.accentCyan")
+              : accent === "iris"
+                ? t("appearance.accentIris")
+                : accent === "coral"
+                  ? t("appearance.accentCoral")
+                  : t("appearance.accentMono")}
           </Button>
         ))}
       </div>
       <div className="appearance-backdrop-group">
-        <span className="section-label">背景</span>
-        <div className="mode-options" role="group" aria-label="背景">
+        <span className="section-label">{t("appearance.backdrop")}</span>
+        <div className="mode-options" role="group" aria-label={t("appearance.backdrop")}>
           {(
             [
-              ["scenery", "光影"],
-              ["butterfly", "蝴蝶"],
-              ["solid", "纯色"],
+              ["scenery", t("appearance.backdropScenery")],
+              ["butterfly", t("appearance.backdropButterfly")],
+              ["solid", t("appearance.backdropSolid")],
             ] as const
           ).map(([value, label]) => (
             <Button
@@ -183,13 +212,13 @@ export function AppearanceChoices({
         {prefs.ambientBackdrop !== "solid" && (
           <AppearanceRangeSlider
             controlKey="backdrop-intensity"
-            label="背景强度"
+            label={t("appearance.backdropIntensity")}
             min={BACKDROP_INTENSITY_MIN}
             max={BACKDROP_INTENSITY_MAX}
             defaultValue={BACKDROP_INTENSITY_DEFAULT}
             value={prefs.backdropIntensity}
-            resetLabel="恢复默认背景强度"
-            resetTitle="恢复为默认背景强度 (100%)"
+            resetLabel={t("appearance.resetBackdropIntensity")}
+            resetTitle={t("appearance.resetBackdropIntensityTitle")}
             onChange={(next) => onPreference({ backdropIntensity: next })}
             onReset={() =>
               onPreference({ backdropIntensity: BACKDROP_INTENSITY_DEFAULT })
@@ -199,13 +228,13 @@ export function AppearanceChoices({
         {prefs.ambientBackdrop === "butterfly" && (
           <AppearanceRangeSlider
             controlKey="butterfly-scale"
-            label="蝴蝶大小"
+            label={t("appearance.butterflyScale")}
             min={BUTTERFLY_SCALE_MIN}
             max={BUTTERFLY_SCALE_MAX}
             defaultValue={BUTTERFLY_SCALE_DEFAULT}
             value={prefs.butterflyScale}
-            resetLabel="恢复默认蝴蝶大小"
-            resetTitle="恢复为与开屏一致的默认大小 (100%)"
+            resetLabel={t("appearance.resetButterflyScale")}
+            resetTitle={t("appearance.resetButterflyScaleTitle")}
             onChange={(next) => onPreference({ butterflyScale: next })}
             onReset={() =>
               onPreference({ butterflyScale: BUTTERFLY_SCALE_DEFAULT })
@@ -225,10 +254,11 @@ export function AppearanceMenu({
   onPreference,
   onSettings,
 }: Props & { onSettings: () => void }) {
+  const { t } = useI18n();
   return (
     <ComposerOptions
-      label="外观设置"
-      menuLabel="外观设置面板"
+      label={t("appearance.settings")}
+      menuLabel={t("appearance.settingsPanel")}
       below
       triggerClassName="icon-button appearance-trigger"
       triggerIcon={<Palette />}
@@ -247,7 +277,7 @@ export function AppearanceMenu({
               onSettings();
             }}
           >
-            更多外观设置
+            {t("appearance.moreSettings")}
           </Button>
         </div>
       )}

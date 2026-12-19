@@ -3,6 +3,7 @@ import {
   type CognitiveAppRequestMap,
 } from "../../../../packages/core/src/cognitive-app-api.js";
 import type { JsonValue } from "../../../../packages/cognitive-app-sdk/src/protocol.js";
+import { t } from "../i18n/index.js";
 import {
   draftKey,
   requirePersistentDraftOwner,
@@ -35,14 +36,14 @@ function retryIdentity(value: unknown, requestSha: string): RetryIdentity {
     Array.isArray(value) ||
     Object.keys(value).sort().join(",") !== "commandId,requestSha"
   )
-    throw new Error("安装重试记录已损坏，未发送安装请求。");
+    throw new Error(t("common_data.cognitiveInstall.retryCorrupted"));
   const identity = value as Record<string, unknown>;
   if (
     identity.requestSha !== requestSha ||
     typeof identity.commandId !== "string" ||
     !/^[A-Za-z0-9_-]{1,100}$/.test(identity.commandId)
   )
-    throw new Error("安装重试记录与请求不一致，未发送安装请求。");
+    throw new Error(t("common_data.cognitiveInstall.retryMismatch"));
   return { requestSha, commandId: identity.commandId };
 }
 
@@ -63,7 +64,8 @@ export async function prepareCognitiveInstallation(
   if (request.commandId === undefined) return { request, acknowledge() {} }; // Original headless contract, no ID.
 
   requirePersistentDraftOwner();
-  if (!scope) throw new Error("安装身份尚未就绪，未发送安装请求。");
+  if (!scope)
+    throw new Error(t("common_data.cognitiveInstall.identityNotReady"));
   const storage = scopedStorage(scope);
   // Exclude exactly the top-level candidate ID. Nested properties, schema keys
   // and literal HTML remain part of the full installation identity.
@@ -88,7 +90,7 @@ export async function prepareCognitiveInstallation(
     !saved.found ||
     retryIdentity(saved.value, requestSha).commandId !== pending.commandId
   )
-    throw new Error("无法保存安装重试标识，未发送安装请求。");
+    throw new Error(t("common_data.cognitiveInstall.retrySaveFailed"));
   signal.throwIfAborted();
   requirePersistentDraftOwner();
 

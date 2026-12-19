@@ -8,6 +8,7 @@ import {
   stepSidebar,
   type SidebarPreference,
 } from "./sidebar-layout.js";
+import { t, useLocale } from "./i18n/index.js";
 
 function sidebarViewportWidth() {
   // Match the viewport used by the shell's media queries. The shell element's
@@ -37,6 +38,7 @@ export function SidebarResizeHandle({
   scope: string;
   onCommit: (preference: SidebarPreference) => void;
 }) {
+  useLocale();
   const handle = useRef<HTMLDivElement>(null);
   const latest = useRef({ preference, scope, onCommit });
   latest.current = { preference, scope, onCommit };
@@ -170,16 +172,18 @@ export function SidebarResizeHandle({
         ref={handle}
         className="sidebar-resizer"
         role="separator"
-        aria-label="调整左侧栏宽度"
+        aria-label={t("common_a.sidebar.resizeLabel")}
         aria-controls="workspace-sidebar"
         aria-orientation="vertical"
         aria-valuemin={SIDEBAR_ICON_WIDTH}
         aria-valuemax={range.maxWidth}
         aria-valuenow={range.width}
         aria-valuetext={
-          range.compact ? "图标模式" : `侧栏宽度 ${range.width} 像素`
+          range.compact
+            ? t("common_a.sidebar.compactMode")
+            : t("common_a.sidebar.widthPixels", { width: range.width })
         }
-        title="拖动调整侧栏宽度"
+        title={t("common_a.sidebar.resizeTitle")}
         tabIndex={0}
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0 || drag.current) return;

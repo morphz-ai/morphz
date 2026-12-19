@@ -1,4 +1,5 @@
 import type { ApplicationPresentationEntry } from "./application-presentation.js";
+import { t } from "./i18n/index.js";
 
 export type ExperimentalAppInfo = Readonly<{
   id: string;
@@ -9,25 +10,49 @@ export type ExperimentalAppInfo = Readonly<{
 export const EXPERIMENTAL_APPS_INFO: readonly ExperimentalAppInfo[] = [
   {
     id: "morphz.reader",
-    title: "阅读",
-    summary: "深度阅读、批注与划线交互仍在完善中",
+    get title() {
+      return t("applications.experimental.reader.title");
+    },
+    get summary() {
+      return t("applications.experimental.reader.summary");
+    },
   },
   {
     id: "morphz.writing",
-    title: "写作",
-    summary: "文稿工作台、排版与协同流仍在打磨中",
+    get title() {
+      return t("applications.experimental.writing.title");
+    },
+    get summary() {
+      return t("applications.experimental.writing.summary");
+    },
   },
   {
     id: "morphz.script-studio",
-    title: "剧本工作室",
-    summary: "分集分场与多阶段生成工作流仍在完善中",
+    get title() {
+      return t("applications.experimental.scriptStudio.title");
+    },
+    get summary() {
+      return t("applications.experimental.scriptStudio.summary");
+    },
   },
   {
     id: "morphz.terminal",
-    title: "终端",
-    summary: "交互式终端界面与布局体验仍在完善中",
+    get title() {
+      return t("applications.experimental.terminal.title");
+    },
+    get summary() {
+      return t("applications.experimental.terminal.summary");
+    },
   },
 ];
+
+export function getExperimentalAppsInfo(): readonly ExperimentalAppInfo[] {
+  return EXPERIMENTAL_APPS_INFO.map((app) => ({
+    id: app.id,
+    title: app.title,
+    summary: app.summary,
+  }));
+}
 
 export const EXPERIMENTAL_APPLICATION_IDS: ReadonlySet<string> = new Set(
   EXPERIMENTAL_APPS_INFO.map((app) => app.id),

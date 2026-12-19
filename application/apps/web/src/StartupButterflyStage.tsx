@@ -8,6 +8,7 @@ import {
 } from "react";
 import { BrandMark } from "./BrandMark.js";
 import type { StartupButterflyHandle } from "./startup-butterfly-engine.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export const STARTUP_SPLASH_DELAY_MS = 300;
 export const STARTUP_SPLASH_MIN_VISIBLE_MS = 850;
@@ -239,6 +240,7 @@ export function StartupSplashOverlay({
   exitMs?: number;
   theme?: "dark" | "light";
 }) {
+  useLocale();
   const presence = useSyncExternalStore(
     subscribeSplashPresence,
     getSplashPresenceSnapshot,
@@ -253,7 +255,7 @@ export function StartupSplashOverlay({
   const [visualReadyTick, setVisualReadyTick] = useState(0);
   const lastMetaRef = useRef<SplashPresenceEntry>({
     id: 0,
-    statusText: "正在加载工作空间…",
+    statusText: "",
     isMacDesktop: false,
     enable3D: true,
     immediate: shouldShowImmediateSplash(),
@@ -393,7 +395,11 @@ export function StartupSplashOverlay({
         <div className="startup-window-drag-region" aria-hidden="true" />
       )}
       <StartupButterflyStage
-        statusText={displayMeta.statusText}
+        statusText={
+          displayMeta.id === 0
+            ? t("common_a.startup.loadingWorkspace")
+            : displayMeta.statusText
+        }
         key={displayMeta.id}
         frozen={phase === "exiting"}
         enable3D={

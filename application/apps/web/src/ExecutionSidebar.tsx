@@ -60,6 +60,8 @@ import {
   ExecutionTargetIcon,
 } from "./execution-target.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { formatTime } from "./i18n/format.js";
 
 export function executionLivePhaseLabel({
   running,
@@ -73,9 +75,9 @@ export function executionLivePhaseLabel({
   modelActivity?: keyof typeof modelActivityLabels;
 }): string | null {
   if (!running || hasLiveTools) return null;
-  if (runningContextTx) return "正在整理认知上下文…";
+  if (runningContextTx) return t("execution.sidebar.organizingContext");
   if (modelActivity) return modelActivityLabels[modelActivity];
-  return "等待下一步响应…";
+  return t("execution.sidebar.waitingNextResponse");
 }
 
 export function liveToolCallSummary(
@@ -101,6 +103,7 @@ function ExecutionLiveToolCall({
   message: LiveMessage;
   state: Workspace;
 }) {
+  useLocale();
   const tool = message.tool!;
   const intent = tool.intent?.trim();
   const [copiedField, setCopiedField] = useState<"args" | "result" | null>(
@@ -133,7 +136,9 @@ function ExecutionLiveToolCall({
         {tool.arguments && (
           <>
             <div className="tool-detail-header">
-              <span className="tool-detail-label">参数</span>
+              <span className="tool-detail-label">
+                {t("execution.sidebar.args")}
+              </span>
               <Button
                 unstyled
                 className="inline-pre-copy"
@@ -144,7 +149,11 @@ function ExecutionLiveToolCall({
                 ) : (
                   <Copy size={12} aria-hidden="true" />
                 )}
-                <span>{copiedField === "args" ? "已复制" : "复制"}</span>
+                <span>
+                  {copiedField === "args"
+                    ? t("execution.sidebar.copied")
+                    : t("execution.sidebar.copy")}
+                </span>
               </Button>
             </div>
             <pre>{tool.arguments}</pre>
@@ -153,7 +162,9 @@ function ExecutionLiveToolCall({
         {tool.result !== undefined && (
           <>
             <div className="tool-detail-header">
-              <span className="tool-detail-label">结果</span>
+              <span className="tool-detail-label">
+                {t("execution.sidebar.result")}
+              </span>
               {tool.result && (
                 <Button
                   unstyled
@@ -165,14 +176,18 @@ function ExecutionLiveToolCall({
                   ) : (
                     <Copy size={12} aria-hidden="true" />
                   )}
-                  <span>{copiedField === "result" ? "已复制" : "复制"}</span>
+                  <span>
+                    {copiedField === "result"
+                      ? t("execution.sidebar.copied")
+                      : t("execution.sidebar.copy")}
+                  </span>
                 </Button>
               )}
             </div>
-            <pre>{tool.result || "无文本输出"}</pre>
+            <pre>{tool.result || t("execution.sidebar.noTextOutput")}</pre>
           </>
         )}
-        {tool.truncated && <small>内容已截断</small>}
+        {tool.truncated && <small>{t("execution.sidebar.truncated")}</small>}
       </div>
     </details>
   );
@@ -219,6 +234,7 @@ export function ExecutionSidebar({
   onToggleCompactRecent?: () => void;
   onRefresh?: () => void | Promise<void>;
 }) {
+  useLocale();
   const state = client.boot!.workspace,
     runtime = useMemo(
       () => withLiveToolActivity(client.boot!.runtime, toolStream),
@@ -357,12 +373,18 @@ export function ExecutionSidebar({
     };
   }, [threadStatus?.kind, threadSummary]);
   const supplementAction = supplementTarget && onSupplement && (
-    <Tooltip label={threadNeedsInput ? "补充 · 有待答问题" : "补充要求"}>
+    <Tooltip
+      label={
+        threadNeedsInput
+          ? t("execution.sidebar.supplementNeedsInput")
+          : t("execution.sidebar.supplementTooltip")
+      }
+    >
       <Button
         unstyled
         className={`icon-button execution-supplement${threadNeedsInput ? " needs-input" : ""}`}
         ref={threadNeedsInput ? observeSupplementAttention : undefined}
-        aria-label="补充"
+        aria-label={t("execution.sidebar.supplement")}
         disabled={
           !client.online || !runtime.connected || !runtime.activity?.available
         }
@@ -407,12 +429,12 @@ export function ExecutionSidebar({
   const detailStatus = (scope.threadId || selectedStatus) && (
     <span
       className="execution-origin-status"
-      title={selectedStatus?.label ?? "此分支不在当前快照中"}
+      title={selectedStatus?.label ?? t("execution.sidebar.branchNotInSnapshot")}
       data-status={selectedStatus?.kind ?? "unknown"}
     >
       <ExecutionStatusIcon kind={selectedStatus?.kind} size={18} />
       <span className="execution-status-label">
-        {selectedStatus?.label ?? "此分支不在当前快照中"}
+        {selectedStatus?.label ?? t("execution.sidebar.branchNotInSnapshot")}
       </span>
     </span>
   );
@@ -446,18 +468,18 @@ export function ExecutionSidebar({
       )}
     </div>
   );
-  const row = (t: ActivityThread, options?: { compact?: boolean }) => {
+  const row = (activityThread: ActivityThread, options?: { compact?: boolean }) => {
     const compact = options?.compact === true;
     const available =
-      client.online && executionActivityThreadAvailable(t, runtime);
+      client.online && executionActivityThreadAvailable(activityThread, runtime);
     const status = executionActivityGroupStatus(
-      t,
+      activityThread,
       activityThreads,
       (value) =>
         client.online && executionActivityThreadAvailable(value, runtime),
       client.online ? runtime.attention : undefined,
     );
-    const children = executionActivityDescendants(t, activityThreads);
+    const children = executionActivityDescendants(activityThread, activityThreads);
     const reply =
       !status.approvals && status.replies?.length === 1
         ? status.replies[0]
@@ -471,28 +493,34 @@ export function ExecutionSidebar({
       status.kind === "input" ||
       status.kind === "waiting"
         ? status.label
-        : executionActivitySummary(t, available);
+        : executionActivitySummary(activityThread, available);
     const origin = executionActivityOrigin(
-      t,
+      activityThread,
       state,
       client.contentCatalog,
       client.boot!.outputs,
       client.boot!.scriptOutputs,
     );
-    const model = t.executionModel ? executionModelLabel(t.executionModel) : "";
-    const target = t.executionTarget
-      ? executionTargetLabel(t.executionTarget)
+    const model = activityThread.executionModel
+      ? executionModelLabel(activityThread.executionModel)
+      : "";
+    const target = activityThread.executionTarget
+      ? executionTargetLabel(activityThread.executionTarget)
       : "";
     const subagentCount = children.filter((child) => !!child.delegation).length;
     const subtaskCount = children.length - subagentCount;
     const childCountLabel = [
-      subtaskCount > 0 ? `${subtaskCount} 个子任务` : "",
-      subagentCount > 0 ? `${subagentCount} 个子智能体` : "",
+      subtaskCount > 0
+        ? t("execution.sidebar.subtaskCount", { count: subtaskCount })
+        : "",
+      subagentCount > 0
+        ? t("execution.sidebar.subagentCount", { count: subagentCount })
+        : "",
     ]
       .filter(Boolean)
       .join(" · ");
     const metadata = [
-      executionActivityClock(t),
+      executionActivityClock(activityThread),
       model,
       origin,
       childCountLabel,
@@ -500,19 +528,19 @@ export function ExecutionSidebar({
       .filter(Boolean)
       .join(" · ");
     return (
-      <div key={t.id} className="execution-activity-entry">
+      <div key={activityThread.id} className="execution-activity-entry">
         <Button
           unstyled
           className="execution-activity-row"
           data-compact={compact ? "true" : undefined}
-          data-thread-id={t.id}
-          data-root-id={t.rootId}
+          data-thread-id={activityThread.id}
+          data-root-id={activityThread.rootId}
           aria-label={[
-            t.title || "执行事项",
+            activityThread.title || t("execution.sidebar.activityItemFallback"),
             status.label,
             summary === status.label ? "" : summary,
             origin,
-            executionActivityClock(t),
+            executionActivityClock(activityThread),
             model,
             target,
           ]
@@ -524,7 +552,7 @@ export function ExecutionSidebar({
               onReply(reply);
             } else if (approval && onApproval)
               onApproval(approval.approval.fingerprint);
-            else onSelect(executionActivityScope(t, state));
+            else onSelect(executionActivityScope(activityThread, state));
           }}
         >
           <span
@@ -535,7 +563,9 @@ export function ExecutionSidebar({
             <ExecutionStatusIcon kind={status.kind} size={19} />
           </span>
           <span className="execution-activity-body">
-            <strong title={t.title}>{t.title || "执行事项"}</strong>
+            <strong title={activityThread.title}>
+              {activityThread.title || t("execution.sidebar.activityItemFallback")}
+            </strong>
             {summary && (
               <span
                 className="execution-activity-summary"
@@ -549,19 +579,22 @@ export function ExecutionSidebar({
               <span className="execution-activity-meta" title={metadata}>
                 <time
                   dateTime={
-                    t.outcome?.terminalKind === t.lifecycle
-                      ? t.outcome.createdAt
-                      : t.updatedAt
+                    activityThread.outcome?.terminalKind ===
+                    activityThread.lifecycle
+                      ? activityThread.outcome.createdAt
+                      : activityThread.updatedAt
                   }
                 >
-                  {executionActivityClock(t)}
+                  {executionActivityClock(activityThread)}
                 </time>
-                {t.executionModel && (
+                {activityThread.executionModel && (
                   <>
                     {" · "}
                     <span
                       className="execution-model-meta"
-                      title={executionModelDescription(t.executionModel)}
+                      title={executionModelDescription(
+                        activityThread.executionModel,
+                      )}
                     >
                       {model}
                     </span>
@@ -583,12 +616,14 @@ export function ExecutionSidebar({
                 )}
               </span>
             )}
-            {!compact && t.executionTarget && (
+            {!compact && activityThread.executionTarget && (
               <span
                 className="execution-activity-target"
-                title={executionTargetDescription(t.executionTarget)}
+                title={executionTargetDescription(
+                  activityThread.executionTarget,
+                )}
               >
-                <ExecutionTargetIcon target={t.executionTarget} />
+                <ExecutionTargetIcon target={activityThread.executionTarget} />
                 <span className="execution-target-meta">{target}</span>
               </span>
             )}
@@ -597,21 +632,22 @@ export function ExecutionSidebar({
             <time
               className="execution-activity-compact-time"
               dateTime={
-                t.outcome?.terminalKind === t.lifecycle
-                  ? t.outcome.createdAt
-                  : t.updatedAt
+                activityThread.outcome?.terminalKind ===
+                activityThread.lifecycle
+                  ? activityThread.outcome.createdAt
+                  : activityThread.updatedAt
               }
               title={metadata}
             >
-              {executionActivityClock(t)}
+              {executionActivityClock(activityThread)}
             </time>
           )}
           <ChevronRight size={14} aria-hidden="true" />
         </Button>
         <UserInputPreview
-          thread={t}
+          thread={activityThread}
           onReply={onReply}
-          disabled={!executionActivityCanReply(t, available)}
+          disabled={!executionActivityCanReply(activityThread, available)}
         />
       </div>
     );
@@ -637,7 +673,7 @@ export function ExecutionSidebar({
               disabled={refreshing}
               onClick={() => void refresh()}
             >
-              刷新
+              {t("execution.sidebar.refresh")}
             </Button>
           )}
         </div>
@@ -649,14 +685,16 @@ export function ExecutionSidebar({
       )}
       {!runtime.connected && (
         <p className="execution-activity-notice" role="status">
-          <span>连接中断，保留上次记录，进行中的状态待核对。</span>
+          <span>{t("execution.sidebar.disconnectedNotice")}</span>
           {onRefresh && (
             <Button
               unstyled
               disabled={refreshing}
               onClick={() => void refresh()}
             >
-              {refreshing ? "重试中" : "重试"}
+              {refreshing
+                ? t("execution.sidebar.retrying")
+                : t("execution.sidebar.retry")}
             </Button>
           )}
         </p>
@@ -667,8 +705,8 @@ export function ExecutionSidebar({
             {runtime.activity?.readScopes?.some(
               (value) => value.currentAvailable,
             )
-              ? "部分后台状态暂不可用，未核对部分保留上次记录。"
-              : "后台状态暂不可用，以下保留上次记录。"}
+              ? t("execution.sidebar.partialUnavailableNotice")
+              : t("execution.sidebar.unavailableNotice")}
           </span>
           {onRefresh && (
             <Button
@@ -676,7 +714,9 @@ export function ExecutionSidebar({
               disabled={refreshing}
               onClick={() => void refresh()}
             >
-              {refreshing ? "刷新中" : "刷新"}
+              {refreshing
+                ? t("execution.sidebar.refreshing")
+                : t("execution.sidebar.refresh")}
             </Button>
           )}
         </p>
@@ -687,14 +727,16 @@ export function ExecutionSidebar({
           (value) => !value.historyAvailable && !value.historyRetained,
         ) && (
           <p className="execution-activity-notice" role="status">
-            <span>历史记录刷新失败，当前活动状态可用。</span>
+            <span>{t("execution.sidebar.historyFailedNotice")}</span>
             {onRefresh && (
               <Button
                 unstyled
                 disabled={refreshing}
                 onClick={() => void refresh()}
               >
-                {refreshing ? "刷新中" : "刷新"}
+                {refreshing
+                  ? t("execution.sidebar.refreshing")
+                  : t("execution.sidebar.refresh")}
               </Button>
             )}
           </p>
@@ -706,7 +748,7 @@ export function ExecutionSidebar({
       )}
       {!detail && runtime.activity?.delegationsAvailable === false && (
         <p className="muted" role="status">
-          子智能体状态暂不可用，请刷新后核对。
+          {t("execution.sidebar.delegationsUnavailable")}
         </p>
       )}
       {detail ? (
@@ -717,7 +759,7 @@ export function ExecutionSidebar({
               data-status={threadStatus?.kind ?? "unknown"}
             >
               <p className="execution-origin-title" title={thread?.title}>
-                {thread?.title ?? "执行分支"}
+                {thread?.title ?? t("execution.sidebar.branchFallback")}
               </p>
               {thread?.summary?.trim() && threadSummary && (
                 <p
@@ -786,7 +828,10 @@ export function ExecutionSidebar({
           )}
           {leading}
           {input && (
-            <div className="execution-outputs" aria-label="工作成果">
+            <div
+              className="execution-outputs"
+              aria-label={t("execution.sidebar.outputsLabel")}
+            >
               {client
                 .boot!.outputs.filter((o) => o.inputId === input.id)
                 .map((o) => (
@@ -800,7 +845,7 @@ export function ExecutionSidebar({
                       client.contentCatalog.find(
                         (entry) => entry.id === o.artifactId,
                       )?.title ??
-                      "打开成果"}{" "}
+                      t("execution.dialog.openArtifact")}{" "}
                     · v{o.revision}
                   </Button>
                 ))}
@@ -820,7 +865,7 @@ export function ExecutionSidebar({
             </div>
           )}
           {!scope.threadId && branches.length > 0 && (
-            <section aria-label="执行分支">
+            <section aria-label={t("execution.sidebar.branchesLabel")}>
               {branches.map((branch) => row(branch))}
             </section>
           )}
@@ -828,8 +873,8 @@ export function ExecutionSidebar({
             <section
               aria-label={
                 childrenInDetail.every((t) => t.delegation)
-                  ? "子智能体"
-                  : "子任务"
+                  ? t("execution.sidebar.subagentsLabel")
+                  : t("execution.sidebar.subtasksLabel")
               }
             >
               {childrenInDetail.map((child) => row(child))}
@@ -851,7 +896,10 @@ export function ExecutionSidebar({
               </p>
             ))}
           {liveTools.length > 0 && (
-            <section className="execution-live-calls" aria-label="实时调用过程">
+            <section
+              className="execution-live-calls"
+              aria-label={t("execution.sidebar.liveCallsLabel")}
+            >
               {liveTools.map((m) => (
                 <div
                   key={m.id}
@@ -869,7 +917,8 @@ export function ExecutionSidebar({
             </section>
           )}
           {livePhaseLabel && (() => {
-            const isWaitingNext = livePhaseLabel === "等待下一步响应…";
+            const isWaitingNext =
+              livePhaseLabel === t("execution.sidebar.waitingNextResponse");
             return (
               <section
                 className="execution-live-phase"
@@ -895,14 +944,11 @@ export function ExecutionSidebar({
                     </span>
                     {latestModelActivity?.createdAt && (
                       <time dateTime={latestModelActivity.createdAt}>
-                        {new Date(latestModelActivity.createdAt).toLocaleTimeString(
-                          "zh-CN",
-                          {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                            second: "2-digit",
-                          },
-                        )}
+                        {formatTime(latestModelActivity.createdAt, {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}
                       </time>
                     )}
                   </>
@@ -926,21 +972,21 @@ export function ExecutionSidebar({
           {active.length > 0 && (
             <section
               className="execution-activity-section"
-              aria-label="进行中的活动"
+              aria-label={t("execution.sidebar.activeSectionLabel")}
             >
-              <h3>进行中</h3>
+              <h3>{t("execution.sidebar.activeHeading")}</h3>
               {active.map((threadItem) => row(threadItem))}
             </section>
           )}
           {!active.length && (!embedded || recent.length === 0) && (
             <p className="execution-quiet">
               {activityComplete
-                ? "当前没有正在处理的工作"
-                : "尚不能确认是否有工作进行中"}
+                ? t("execution.sidebar.quietConfirmed")
+                : t("execution.sidebar.quietUnknown")}
             </p>
           )}
           {recent.length > 0 && (
-            <section aria-label="近期活动">
+            <section aria-label={t("execution.sidebar.recentLabel")}>
               {recent.map((group, index) => (
                 <section className="execution-activity-section" key={group.key}>
                   <div className="execution-activity-section-header">
@@ -949,8 +995,8 @@ export function ExecutionSidebar({
                       <Tooltip
                         label={
                           isCompactRecent
-                            ? "展开模型与执行节点"
-                            : "精简显示（仅保留标题与时间）"
+                            ? t("execution.sidebar.expandDetailsTooltip")
+                            : t("execution.sidebar.compactTooltip")
                         }
                       >
                         <Button
@@ -959,7 +1005,9 @@ export function ExecutionSidebar({
                           className="execution-activity-density-toggle"
                           aria-pressed={isCompactRecent}
                           aria-label={
-                            isCompactRecent ? "展开详细信息" : "精简显示"
+                            isCompactRecent
+                              ? t("execution.sidebar.expandDetails")
+                              : t("execution.sidebar.compact")
                           }
                           onClick={toggleCompactRecent}
                         >
@@ -984,7 +1032,7 @@ export function ExecutionSidebar({
               className="execution-other"
               onToggle={(e) => setShowOther(e.currentTarget.open)}
             >
-              <summary>工具执行记录</summary>
+              <summary>{t("execution.sidebar.toolHistory")}</summary>
               {showOther && (
                 <ExecutionDialog
                   embedded
@@ -1004,8 +1052,14 @@ export function ExecutionSidebar({
   return (
     <InspectorPanel
       className="execution-sidebar"
-      label="执行面板"
-      title={scope.threadId ? "执行分支" : scope.inputId ? "执行详情" : "活动"}
+      label={t("execution.sidebar.panelLabel")}
+      title={
+        scope.threadId
+          ? t("execution.sidebar.branchFallback")
+          : scope.inputId
+            ? t("execution.sidebar.detailTitle")
+            : t("execution.sidebar.activityTitle")
+      }
       context={
         detail
           ? scope.projectId
@@ -1015,7 +1069,7 @@ export function ExecutionSidebar({
             : undefined
           : undefined
       }
-      resizeLabel="调整活动面板宽度"
+      resizeLabel={t("execution.sidebar.resizeLabel")}
       layout={layout}
       onResize={onResize}
       onClose={onClose}
@@ -1034,7 +1088,7 @@ export function ExecutionSidebar({
           <Button
             unstyled
             className="icon-button"
-            aria-label="返回活动概览"
+            aria-label={t("execution.sidebar.backToOverview")}
             onClick={() =>
               readOnly
                 ? onClose()

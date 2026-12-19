@@ -15,6 +15,8 @@ import {
   Input,
   Switch,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { intlLocale } from "./i18n/format.js";
 export function ConnectionDetails({
   client,
   onClose,
@@ -22,13 +24,18 @@ export function ConnectionDetails({
   client: WorkspaceClient;
   onClose: () => void;
 }) {
+  useLocale();
   const closeButton = useRef<HTMLButtonElement>(null);
   const [modelBusy, setModelBusy] = useState(false);
   const [models, setModels] = useState(false);
   return (
     <Dialog
       className="connection-dialog"
-      aria-label={models ? "模型设置" : "连接详情"}
+      aria-label={
+        models
+          ? t("settings.connection.dialogModels")
+          : t("settings.connection.dialogDetails")
+      }
       initialFocus={closeButton}
       busy={modelBusy}
       onClose={onClose}
@@ -82,6 +89,7 @@ export function ConnectionSettings({
   developerMode?: boolean;
   onDeveloperModeChange?: (enabled: boolean) => void;
 }) {
+  useLocale();
   const body = useRef<HTMLDivElement>(null);
   const runtime = client.boot!.runtime;
   const latest = useRef(client);
@@ -142,8 +150,8 @@ export function ConnectionSettings({
         setDetails(null);
         setError(
           e instanceof RequestError && e.status === 404
-            ? "当前版本尚不支持连接检查，请更新应用后重试。"
-            : "未能完成连接检查，请稍后重试；草稿仍保留在本机。",
+            ? t("settings.connection.error.unsupported")
+            : t("settings.connection.error.checkFailed"),
         );
       }
     } finally {
@@ -177,7 +185,11 @@ export function ConnectionSettings({
       await latest.current.refresh();
     } catch (e) {
       if (!pending.signal.aborted)
-        setError(e instanceof Error ? e.message : "连接未保存，请重试。");
+        setError(
+          e instanceof Error
+            ? e.message
+            : t("settings.connection.error.saveFailed"),
+        );
     } finally {
       if (request.current === pending) {
         request.current = null;
@@ -187,21 +199,21 @@ export function ConnectionSettings({
   }
   const serviceLabel = details
     ? {
-        "not-configured": "尚未连接",
-        connected: "已连接",
-        unreachable: "无法连接",
-        "authentication-required": "需要更新凭据",
-        error: "连接异常",
+        "not-configured": t("settings.connection.state.notConfigured"),
+        connected: t("settings.connection.state.connected"),
+        unreachable: t("settings.connection.state.unreachable"),
+        "authentication-required": t("settings.connection.state.authRequired"),
+        error: t("settings.connection.state.error"),
       }[details.state]
     : busy
-      ? "检查中…"
-      : "待确认";
+      ? t("settings.connection.state.checking")
+      : t("settings.connection.state.pending");
   const modelLabel =
     details?.modelState === "configured"
       ? details.model
       : details?.modelState === "not-configured"
-        ? "尚未配置"
-        : "待确认";
+        ? t("settings.connection.model.notConfigured")
+        : t("settings.connection.state.pending");
   const startEditing = () => {
     setEndpoint(details?.endpoint ?? "");
     setError("");
@@ -209,34 +221,35 @@ export function ConnectionSettings({
   };
   const setupLabel =
     details?.state === "not-configured"
-      ? "连接智能体"
+      ? t("settings.connection.setup.connect")
       : details?.state === "authentication-required"
-        ? "更新连接凭据"
-        : "连接设置";
+        ? t("settings.connection.setup.updateToken")
+        : t("settings.connection.setup.settings");
   const failure = details?.lastReadFailure;
   const readNames = {
-    status: "运行服务状态",
-    "session-events": "会话增量事件",
-    "conversation-history": "会话消息分页",
-    "activity-current": "当前活动",
-    "activity-history": "活动历史",
-    "activity-projection": "活动状态整理",
+    status: t("settings.connection.read.status"),
+    "session-events": t("settings.connection.read.sessionEvents"),
+    "conversation-history": t("settings.connection.read.conversationHistory"),
+    "activity-current": t("settings.connection.read.activityCurrent"),
+    "activity-history": t("settings.connection.read.activityHistory"),
+    "activity-projection": t("settings.connection.read.activityProjection"),
   };
   const readPaths = {
     status: "GET /api/admin/status",
-    "session-events": "GET /api/sessions/:session/events · 增量分页",
-    "conversation-history":
-      "GET /api/sessions/:session/timeline · 消息分页或最新位置",
-    "activity-current": "GET /api/admin/contexts/:context/scheduler · 当前状态",
-    "activity-history": "GET /api/admin/contexts/:context/scheduler · 历史分页",
-    "activity-projection": "应用内状态投影",
+    "session-events": t("settings.connection.readPath.sessionEvents"),
+    "conversation-history": t(
+      "settings.connection.readPath.conversationHistory",
+    ),
+    "activity-current": t("settings.connection.readPath.activityCurrent"),
+    "activity-history": t("settings.connection.readPath.activityHistory"),
+    "activity-projection": t("settings.connection.readPath.activityProjection"),
   };
   const headerContent = (
     <>
       {embedded ? (
-        <h2>智能体连接</h2>
+        <h2>{t("settings.connection.embeddedTitle")}</h2>
       ) : (
-        <DialogTitle>连接详情</DialogTitle>
+        <DialogTitle>{t("settings.connection.dialogDetails")}</DialogTitle>
       )}
       <div className="dialog-actions flex items-center gap-1.5">
         <Button
@@ -248,12 +261,16 @@ export function ConnectionSettings({
           onClick={() => void check()}
         >
           <RefreshCw size={14} aria-hidden="true" />
-          {busy ? "检查中…" : !client.online ? "重新连接" : "检查连接"}
+          {busy
+            ? t("settings.connection.state.checking")
+            : !client.online
+              ? t("settings.connection.action.reconnect")
+              : t("settings.connection.action.check")}
         </Button>
         {!embedded && (
           <DialogClose
             ref={closeButton}
-            aria-label="关闭连接详情"
+            aria-label={t("settings.connection.closeAria")}
             disabled={busy && editing}
             onClick={onClose}
           />
@@ -265,15 +282,25 @@ export function ConnectionSettings({
     <div ref={body} className="connection-settings">
       {embedded && <header>{headerContent}</header>}
       <dl className="connection-facts">
-        <dt>应用数据</dt>
-        <dd>{client.online ? "可访问" : "暂不可访问"}</dd>
-        <dt>智能体</dt>
-        <dd>{client.online ? serviceLabel : "待确认"}</dd>
-        <dt>当前模型</dt>
-        <dd>{client.online ? modelLabel : "待确认"}</dd>
+        <dt>{t("settings.connection.fact.appData")}</dt>
+        <dd>
+          {client.online
+            ? t("settings.connection.fact.accessible")
+            : t("settings.connection.fact.inaccessible")}
+        </dd>
+        <dt>{t("settings.connection.fact.agent")}</dt>
+        <dd>
+          {client.online
+            ? serviceLabel
+            : t("settings.connection.state.pending")}
+        </dd>
+        <dt>{t("settings.connection.fact.currentModel")}</dt>
+        <dd>
+          {client.online ? modelLabel : t("settings.connection.state.pending")}
+        </dd>
       </dl>
       {!client.online ? (
-        <p role="status">暂时无法读取应用数据，草稿已保留。请重新连接。</p>
+        <p role="status">{t("settings.connection.offlineNotice")}</p>
       ) : (
         details?.message && <p role="status">{details.message}</p>
       )}
@@ -285,15 +312,15 @@ export function ConnectionSettings({
           <p className="muted">
             {Boolean(client.boot?.capabilities.cloudWorkspaceProjection)
               ? details.state !== "connected"
-                ? "尚未连接到工作空间，请点击“重新检查”或稍后重试。"
+                ? t("settings.connection.cloudNotConnected")
                 : details.modelState === "not-configured"
                   ? details.modelSettingsAvailable
-                    ? "尚未配置默认模型，点击下方“设置模型”即可完成配置。"
-                    : "尚未配置默认模型，请先完成模型配置。"
+                    ? t("settings.connection.cloudNoModelActionable")
+                    : t("settings.connection.cloudNoModel")
                   : details.modelSettingsAvailable
-                    ? "当前默认模型暂不可用，请在下方“设置模型”中检查或切换模型。"
-                    : "当前默认模型暂不可用，请点击“重新检查”或稍后重试。"
-              : "请联系此工作空间的管理员检查连接和模型配置，然后重新检查。"}
+                    ? t("settings.connection.cloudModelUnavailableActionable")
+                    : t("settings.connection.cloudModelUnavailable")
+              : t("settings.connection.contactAdmin")}
           </p>
         )}
       {error && <FieldError className="mt-2">{error}</FieldError>}
@@ -301,27 +328,39 @@ export function ConnectionSettings({
         <details className="connection-read-failure" open>
           <summary>
             {readNames[failure.operation]}
-            {failure.code === "TimeoutError" ? "读取超时" : "读取失败"}
-            {failure.recoveredAt ? " · 已恢复" : ""}
+            {failure.code === "TimeoutError"
+              ? t("settings.connection.readTimeout")
+              : t("settings.connection.readFailed")}
+            {failure.recoveredAt ? t("settings.connection.recovered") : ""}
           </summary>
           <dl className="connection-facts">
-            <dt>发生时间</dt>
+            <dt>{t("settings.connection.failureAt")}</dt>
             <dd>
-              {new Date(failure.at).toLocaleString("zh-CN", { hour12: false })}
+              {new Date(failure.at).toLocaleString(intlLocale(), {
+                hour12: false,
+              })}
             </dd>
-            <dt>错误代码</dt>
+            <dt>{t("settings.connection.failureCode")}</dt>
             <dd>
               <code>{failure.code}</code>
-              {failure.httpStatus ? `（HTTP ${failure.httpStatus}）` : ""}
+              {failure.httpStatus
+                ? t("settings.connection.failureHttpStatus", {
+                    status: failure.httpStatus,
+                  })
+                : ""}
             </dd>
-            <dt>失败读取</dt>
+            <dt>{t("settings.connection.failurePath")}</dt>
             <dd>
               <code>{readPaths[failure.operation]}</code>
             </dd>
             {failure.code === "TimeoutError" && (
               <>
-                <dt>等待上限</dt>
-                <dd>{failure.timeoutMs / 1000} 秒</dd>
+                <dt>{t("settings.connection.failureTimeout")}</dt>
+                <dd>
+                  {t("settings.connection.failureTimeoutValue", {
+                    seconds: failure.timeoutMs / 1000,
+                  })}
+                </dd>
               </>
             )}
           </dl>
@@ -336,7 +375,7 @@ export function ConnectionSettings({
           }}
         >
           <Field>
-            运行服务地址
+            {t("settings.connection.endpointLabel")}
             <Input
               ref={addressInput}
               type="url"
@@ -349,7 +388,7 @@ export function ConnectionSettings({
             />
           </Field>
           <Field>
-            连接凭据
+            {t("settings.connection.tokenLabel")}
             <Input
               ref={credentialInput}
               type="password"
@@ -371,7 +410,7 @@ export function ConnectionSettings({
                 setError("");
               }}
             >
-              取消设置
+              {t("settings.connection.cancelSetup")}
             </Button>
             <Button
               type="submit"
@@ -381,12 +420,12 @@ export function ConnectionSettings({
                 busy || !client.online || !endpoint.trim() || !token.trim()
               }
             >
-              {busy ? "验证中…" : "验证并连接"}
+              {busy
+                ? t("settings.connection.verifying")
+                : t("settings.connection.verifyAndConnect")}
             </Button>
           </div>
-          <small className="muted">
-            使用本机运行服务提供的连接凭据，不是模型 API Key。
-          </small>
+          <small className="muted">{t("settings.connection.tokenHint")}</small>
         </form>
       ) : (
         <div className="connection-actions mt-2.5">
@@ -409,25 +448,25 @@ export function ConnectionSettings({
                 variant="secondary"
                 className="secondary-action"
                 disabled={busy}
-                title="管理账号和默认模型"
+                title={t("settings.connection.modelsTitle")}
                 onClick={onModels}
               >
                 <Settings2 size={14} aria-hidden="true" />
-                设置模型
+                {t("settings.connection.setModels")}
               </Button>
             )}
         </div>
       )}
       {(client.error || runtime.error) && (
         <details className="connection-error-detail">
-          <summary>错误详情</summary>
+          <summary>{t("settings.connection.errorDetails")}</summary>
           <p>{client.error || runtime.error}</p>
         </details>
       )}
       {details?.checkedAt && !busy && (
         <small className="muted connection-checked">
-          上次检查{" "}
-          {new Date(details.checkedAt).toLocaleTimeString([], {
+          {t("settings.connection.lastChecked")}{" "}
+          {new Date(details.checkedAt).toLocaleTimeString(intlLocale(), {
             hour: "2-digit",
             minute: "2-digit",
             second: "2-digit",
@@ -451,16 +490,16 @@ export function ConnectionSettings({
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="text-[13px] font-medium text-[var(--ink)]">
-                  开发者模式
+                  {t("settings.connection.developerMode")}
                 </div>
                 <p className="muted text-[12px] m-0 mt-0.5">
-                  开启后可在浏览器中打开本机 Runtime Dashboard 调试面板。
+                  {t("settings.connection.developerModeDesc")}
                 </p>
               </div>
               <Switch
                 checked={Boolean(developerMode)}
                 onChange={(event) => onDeveloperModeChange(event.target.checked)}
-                aria-label="开发者模式"
+                aria-label={t("settings.connection.developerMode")}
               />
             </div>
             {developerMode && client.online && dashboardUrl && (
@@ -479,7 +518,7 @@ export function ConnectionSettings({
                   }}
                 >
                   <ExternalLink size={14} aria-hidden="true" />
-                  打开 Runtime Dashboard
+                  {t("settings.connection.openDashboard")}
                 </Button>
               </div>
             )}

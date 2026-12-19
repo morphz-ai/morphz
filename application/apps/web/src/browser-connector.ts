@@ -6,6 +6,7 @@ import {
 } from "../../../packages/browser-edge/src/identity.js";
 import "./styles/tokens.css";
 import "./styles/browser-connector.css";
+import { t } from "./i18n/index.js";
 
 type Port = {
   onMessage: { addListener: (fn: (value: unknown) => void) => void };
@@ -81,7 +82,10 @@ function connect() {
     typeof chrome === "undefined" ||
     !chrome.runtime?.connect
   ) {
-    status("尚未连接", "从浏览器工具栏打开 Morphz，连接当前对话。");
+    status(
+      t("common_a.browserConnector.notConnectedTitle"),
+      t("common_a.browserConnector.notConnectedDesc"),
+    );
     return;
   }
   const address = "workspace-" + key;
@@ -109,16 +113,25 @@ function connect() {
     stopped = true;
     stop();
     port.disconnect();
-    status("连接已暂停", "请确认当前账号和会话，再从浏览器工具栏重新连接。");
+    status(
+      t("common_a.browserConnector.pausedTitle"),
+      t("common_a.browserConnector.pausedDesc"),
+    );
   }
   function reconnect() {
     if (stopped) return;
     if (++retries > 4) {
       stopped = true;
-      status("连接已暂停", "请确认当前账号和会话，再从浏览器工具栏重新连接。");
+      status(
+        t("common_a.browserConnector.pausedTitle"),
+        t("common_a.browserConnector.pausedDesc"),
+      );
       return;
     }
-    status("正在恢复连接", "恢复后先核对任务进度，已提交的操作不会自动重发。");
+    status(
+      t("common_a.browserConnector.reconnectingTitle"),
+      t("common_a.browserConnector.reconnectingDesc"),
+    );
     setTimeout(connect, 500 * 2 ** retries);
   }
   port.onDisconnect.addListener(() => {
@@ -137,7 +150,7 @@ function connect() {
     group.signal.throwIfAborted();
     const csrfToken = await credentials(value, group.signal).catch(() => {
       if (sessions.size) return;
-      throw Error("工作区暂时不可用。");
+      throw Error(t("common_a.browserConnector.workspaceUnavailable"));
     });
     group.signal.throwIfAborted();
     if (draining) return;
@@ -168,7 +181,9 @@ function connect() {
       if (!sessions.delete(target)) return;
       group.signal.removeEventListener("abort", close);
       disconnectButton.textContent =
-        sessions.size > 1 ? "断开此浏览器的全部工作区" : "断开并关闭";
+        sessions.size > 1
+          ? t("common_a.browserConnector.disconnectAll")
+          : t("common_a.browserConnector.disconnectAndClose");
       worker?.terminate();
       control.port1.close();
       mounts.port1.close();
@@ -213,19 +228,26 @@ function connect() {
         if (draining) return;
         if (data.state === "ready") {
           disconnectButton.textContent =
-            sessions.size > 1 ? "断开此浏览器的全部工作区" : "断开并关闭";
+            sessions.size > 1
+              ? t("common_a.browserConnector.disconnectAll")
+              : t("common_a.browserConnector.disconnectAndClose");
           retries = 0;
           child.postMessage({ ready: true });
           status(
-            "浏览器工作区已连接",
+            t("common_a.browserConnector.connectedTitle"),
             sessions.size > 1
-              ? `此固定页连接了 ${sessions.size} 个会话的工作区。断开会同时停止这些会话的网页控制。`
+              ? t("common_a.browserConnector.connectedMultipleDesc", {
+                  count: sessions.size,
+                })
               : binding.profile_id
-                ? "可以关闭对话页。重启浏览器会恢复最近连接的工作区。关闭这个固定标签页即可断开。"
-                : "可以关闭对话页。保留这个标签页，Morphz 就能继续访问当前会话的工作区和你授权的网站。",
+                ? t("common_a.browserConnector.connectedProfileDesc")
+                : t("common_a.browserConnector.connectedSingleDesc"),
           );
         } else if (!ending && sessions.size === 1)
-          status("连接暂时中断", "正在等待当前执行节点重新连接。");
+          status(
+            t("common_a.browserConnector.interruptedTitle"),
+            t("common_a.browserConnector.interruptedDesc"),
+          );
       };
       worker.postMessage(
         {
@@ -263,7 +285,10 @@ function connect() {
       draining = true;
       stopped = true;
       disconnectButton.disabled = true;
-      status("正在断开工作区", "正在等待已开始的操作完成…");
+      status(
+        t("common_a.browserConnector.disconnectingTitle"),
+        t("common_a.browserConnector.disconnectingDesc"),
+      );
       void Promise.all([...sessions.values()].map((s) => s.retire())).then(
         () => {
           if (!group.signal.aborted) port.postMessage({ leave: true });

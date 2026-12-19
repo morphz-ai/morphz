@@ -15,15 +15,16 @@ import {
   type SendGesture,
 } from "./interface-preferences.js";
 import { Tooltip } from "./ui/Tooltip.js";
+import { t, useLocale } from "./i18n/index.js";
 
-const actionLabels = {
-  message: "发送消息",
-  save: "保存输入",
-  annotation: "保存批注",
-  taskResult: "提交结果并完成事项",
-  supplement: "发送补充",
-  checkSupplement: "核对补充送达",
-};
+const getActionLabels = () => ({
+  message: t("conversation.send.message"),
+  save: t("conversation.send.save"),
+  annotation: t("conversation.send.annotation"),
+  taskResult: t("conversation.send.taskResult"),
+  supplement: t("conversation.send.supplement"),
+  checkSupplement: t("conversation.send.checkSupplement"),
+});
 
 export function SendModeIcon({ mode }: { mode: InputDispatchMode }) {
   if (mode === "follow_up") return <ClockArrowUp aria-hidden="true" />;
@@ -57,7 +58,7 @@ export function ComposerSendButton({
   bindings = defaultSendBindings,
   onSend,
 }: {
-  action: keyof typeof actionLabels;
+  action: keyof ReturnType<typeof getActionLabels>;
   collapsed: boolean;
   sending: boolean;
   disabled: boolean;
@@ -66,6 +67,8 @@ export function ComposerSendButton({
   bindings?: SendBindings;
   onSend: (mode: InputDispatchMode) => void;
 }) {
+  useLocale();
+  const actionLabels = getActionLabels();
   // Only this button needs to render on modifier changes, even for long conversations.
   const [gesture, setGesture] = useState<SendGesture>("primary");
   useEffect(() => {
@@ -88,15 +91,23 @@ export function ComposerSendButton({
 
   const mode = action === "message" ? bindings[gesture] : undefined;
   const label = mode === "parallel"
-    ? "并发发送"
+    ? t("conversation.send.parallel")
     : mode === "follow_up"
-      ? "跟进发送"
+      ? t("conversation.send.followUp")
       : mode === "interrupt" && gesture !== "primary"
-        ? "打断发送"
+        ? t("conversation.send.interrupt")
         : actionLabels[action];
   const unavailable = disabled ? disabledReason : undefined;
   return (
-    <Tooltip label={unavailable ? "" : label === actionLabels.message ? "发送" : label}>
+    <Tooltip
+      label={
+        unavailable
+          ? ""
+          : label === actionLabels.message
+            ? t("conversation.send.short")
+            : label
+      }
+    >
       <Button
         unstyled
         className={`send${collapsed ? " composer-collapsed-send" : ""}`}

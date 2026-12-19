@@ -1,16 +1,32 @@
 import type { ConversationRuntime } from "../../../packages/core/src/conversation.js";
 import type { LiveMessage } from "../../../packages/core/src/live-conversation.js";
 import { isRuntimeMessageDiagnostic } from "../../../packages/core/src/runtime-message-failure.js";
+import { t } from "./i18n/index.js";
+import { formatElapsedDuration, intlLocale } from "./i18n/format.js";
 export { messageSourceSummary } from "../../../packages/core/src/message-source.js";
 
 export const modelActivityLabels = {
-  queued: "正在思考…",
-  streaming: "等待模型输出…",
-  reasoning: "正在思考…",
-  waiting_final_output: "思考完成，等待输出…",
-  streaming_text: "正在生成回复…",
-  generating_tool_call: "正在准备工具调用…",
-  settling: "正在处理响应…",
+  get queued() {
+    return t("conversation.activity.queued");
+  },
+  get streaming() {
+    return t("conversation.activity.streaming");
+  },
+  get reasoning() {
+    return t("conversation.activity.reasoning");
+  },
+  get waiting_final_output() {
+    return t("conversation.activity.waitingFinalOutput");
+  },
+  get streaming_text() {
+    return t("conversation.activity.streamingText");
+  },
+  get generating_tool_call() {
+    return t("conversation.activity.generatingToolCall");
+  },
+  get settling() {
+    return t("conversation.activity.settling");
+  },
 };
 
 /** Only actual input-bound receipts may name a stage. Silence is not proof
@@ -32,9 +48,9 @@ export function responseWaitingPresentation(
     animated,
     showElapsed,
   });
-  if (!connected) return waiting("连接中断，等待恢复", false);
+  if (!connected) return waiting(t("conversation.waiting.disconnected"), false);
   if (delivery.cancelRequested || stopPending)
-    return waiting("已请求停止，等待确认");
+    return waiting(t("conversation.waiting.cancelRequested"));
   const latestRecovery = messages
     .filter(
       (m) =>
@@ -67,14 +83,14 @@ export function responseWaitingPresentation(
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   const recoveryLabel =
     recovery?.providerRecovery?.reason === "credentials"
-      ? "模型认证失败，等待修复"
+      ? t("conversation.waiting.recoveryCredentials")
       : recovery?.providerRecovery?.reason === "configuration"
-        ? "模型配置不可用，等待修复"
+        ? t("conversation.waiting.recoveryConfig")
         : recovery?.providerRecovery?.reason === "capacity"
-          ? "模型额度不足，等待处理"
+          ? t("conversation.waiting.recoveryCapacity")
           : recovery?.providerRecovery?.reason === "service"
-            ? "模型服务暂时中断，自动重试中…"
-            : "模型服务不可用，等待恢复";
+            ? t("conversation.waiting.recoveryService")
+            : t("conversation.waiting.recoveryUnavailable");
   // A credential/configuration/allowance repair is not active retrying.
   // Preserve the actual connection state; suppress only the activity clock
   // and animation, using the Runtime's structured cause rather than prose.
@@ -109,12 +125,13 @@ export function responseWaitingPresentation(
       progress
         ? [...progress].slice(0, 96).join("") +
             ([...progress].length > 96 ? "…" : "")
-        : "正在执行工具…",
+        : t("conversation.waiting.toolRunning"),
     );
   }
   if (active?.tool?.status === "generating")
-    return waiting("正在生成工具调用…");
-  if (active?.tool?.status === "pending") return waiting("工具调用等待执行…");
+    return waiting(t("conversation.waiting.toolGenerating"));
+  if (active?.tool?.status === "pending")
+    return waiting(t("conversation.waiting.toolPending"));
   if (model) return modelPresentation();
   if (recovery) return recoveryPresentation();
   if (activity?.available) {
@@ -122,9 +139,9 @@ export function responseWaitingPresentation(
       (t) => t.inputId === delivery.inputId && t.lifecycle === "open",
     );
     if (owned.some((t) => t.delegation && t.phase === "running"))
-      return waiting("子智能体正在执行…");
+      return waiting(t("conversation.waiting.subagentRunning"));
     if (owned.some((t) => t.delegation || t.waitKinds?.includes("delegation")))
-      return waiting("等待子智能体结果…");
+      return waiting(t("conversation.waiting.subagentWaiting"));
   }
   const hasRuntimeExecution =
     messages.some(
@@ -141,9 +158,10 @@ export function responseWaitingPresentation(
         ),
     );
   if (!hasRuntimeExecution) {
-    if (delivery.state === "sending") return waiting("正在发送…");
+    if (delivery.state === "sending")
+      return waiting(t("conversation.waiting.sending"));
   }
-  return waiting("等待回复…");
+  return waiting(t("conversation.waiting.reply"));
 }
 
 /** Recovery belongs to one accepted input, not another concurrent request.
@@ -183,14 +201,14 @@ export function unsentLocalInputAction({
   configured: boolean;
 }>): {
   statusLabel: string;
-  actionLabel: "发送这条消息" | "重试发送" | null;
+  actionLabel: string | null;
 } {
   if (hasSubmission) return { statusLabel: "", actionLabel: null };
   if (!delivery) {
     if (!localInput) return { statusLabel: "", actionLabel: null };
     return {
-      statusLabel: "已保存 · 未发送",
-      actionLabel: configured ? "发送这条消息" : null,
+      statusLabel: t("conversation.unsent.status"),
+      actionLabel: configured ? t("conversation.unsent.send") : null,
     };
   }
   const retryable = Boolean(
@@ -198,7 +216,7 @@ export function unsentLocalInputAction({
   );
   return {
     statusLabel: "",
-    actionLabel: configured && retryable ? "重试发送" : null,
+    actionLabel: configured && retryable ? t("conversation.unsent.retry") : null,
   };
 }
 
@@ -206,11 +224,7 @@ export function responseElapsed(createdAt: string, now: number): string | null {
   const start = Date.parse(createdAt);
   if (!Number.isFinite(start) || start > now) return null;
   const seconds = Math.floor((now - start) / 1000);
-  return seconds < 60
-    ? `${seconds} 秒`
-    : seconds < 3600
-      ? `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, "0")} 秒`
-      : `${Math.floor(seconds / 3600)} 小时 ${Math.floor((seconds % 3600) / 60)} 分`;
+  return formatElapsedDuration(seconds);
 }
 
 type ResponseDelivery = Readonly<
@@ -244,12 +258,21 @@ export function isPendingResponse({
   );
 }
 
-const dateLabel = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "long",
-  day: "numeric",
-  weekday: "short",
-});
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+function getDateFormatter() {
+  const loc = intlLocale();
+  let formatter = dateFormatters.get(loc);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(loc, {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      weekday: "short",
+    });
+    dateFormatters.set(loc, formatter);
+  }
+  return formatter;
+}
 
 /** Calendar boundaries follow the reader's local time, like message timestamps. */
 export function conversationDate(createdAt: string) {
@@ -262,6 +285,6 @@ export function conversationDate(createdAt: string) {
   ].join("-");
   return {
     key,
-    label: dateLabel.format(date),
+    label: getDateFormatter().format(date),
   };
 }

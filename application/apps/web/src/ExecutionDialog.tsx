@@ -34,6 +34,7 @@ import {
   DialogTitle,
   FieldError,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 export function ExecutionDialog({
   client,
   scope,
@@ -51,6 +52,7 @@ export function ExecutionDialog({
   hideEmpty?: boolean;
   collapseJobsByDefault?: boolean;
 }) {
+  useLocale();
   const dialog = useRef<HTMLDialogElement>(null);
   const {
     snapshot,
@@ -133,7 +135,9 @@ export function ExecutionDialog({
             <div className="execution-thread-heading-body">
               <div className="execution-thread-heading-top">
                 <small className="execution-thread-role">
-                  {group.depth > 0 ? "子任务" : "主执行"}
+                  {group.depth > 0
+                    ? t("execution.dialog.subtask")
+                    : t("execution.dialog.mainExecution")}
                 </small>
                 <span
                   className="execution-thread-status"
@@ -144,7 +148,10 @@ export function ExecutionDialog({
                 </span>
               </div>
               <strong title={group.thread.title}>
-                {group.thread.title || (group.depth > 0 ? "子任务" : "本次执行")}
+                {group.thread.title ||
+                  (group.depth > 0
+                    ? t("execution.dialog.subtask")
+                    : t("execution.dialog.thisRun"))}
               </strong>
               <div className="execution-thread-meta">
                 <small
@@ -182,7 +189,11 @@ export function ExecutionDialog({
             <ExecutionControlActions
               key={`${client.boot!.csrfToken}:${group.thread.id}`}
               scope={{ ...scope, threadId: group.thread.id }}
-              stopLabel={group.depth > 0 ? "停止此子任务" : "停止"}
+              stopLabel={
+                group.depth > 0
+                  ? t("execution.dialog.stopSubtask")
+                  : t("execution.control.stop")
+              }
               compact={group.depth === 0}
               thread={group.thread}
               disabled={!!busy || !!error || !client.online}
@@ -257,19 +268,21 @@ export function ExecutionDialog({
                           client.contentCatalog.find(
                             (entry) => entry.id === producedId,
                           )?.title ??
-                          "打开成果"}
+                          t("execution.dialog.openArtifact")}
                       </Button>
                     )}
                     <ExecutionDataView
-                      label="结果"
+                      label={t("execution.sidebar.result")}
                       text={result.available ? result.text : ""}
                       truncated={result.truncated}
                       emptyText={
-                        result.available ? "执行返回了空内容。" : "尚无最终结果。"
+                        result.available
+                          ? t("execution.dialog.emptyResult")
+                          : t("execution.dialog.noFinalResult")
                       }
                     />
                     {result.truncated && (
-                      <small>结果较长，当前显示前 64,000 个字符。</small>
+                      <small>{t("execution.dialog.resultTruncated")}</small>
                     )}
                   </>
                 )}
@@ -289,7 +302,7 @@ export function ExecutionDialog({
         disabled={!!busy}
         onClick={() => void loadMore()}
       >
-        加载更多执行记录
+        {t("execution.dialog.loadMore")}
       </Button>
     ) : null;
 
@@ -298,12 +311,19 @@ export function ExecutionDialog({
       {!embedded && (
         <DialogHeader>
           <div className="flex items-baseline gap-2 min-w-0">
-            <DialogTitle id="execution-title">执行记录</DialogTitle>
+            <DialogTitle id="execution-title">
+              {t("execution.dialog.title")}
+            </DialogTitle>
             <p className="text-xs text-muted-foreground">
-              {scope.threadId ? "本次执行" : "当前对话"}
+              {scope.threadId
+                ? t("execution.dialog.thisRun")
+                : t("execution.dialog.currentChat")}
             </p>
           </div>
-          <DialogClose onClick={onClose} aria-label="关闭执行记录" />
+          <DialogClose
+            onClick={onClose}
+            aria-label={t("execution.dialog.close")}
+          />
         </DialogHeader>
       )}
       {error && <FieldError>{error}</FieldError>}
@@ -321,16 +341,16 @@ export function ExecutionDialog({
           <div className="execution-dialog-toolbar">
             <span className={embedded ? "execution-steps-label" : "muted"}>
               {snapshot?.approvals.length
-                ? "单次授权"
+                ? t("execution.dialog.singleApproval")
                 : embedded
-                  ? "执行步骤"
+                  ? t("execution.dialog.steps")
                   : ""}
             </span>
-            <Tooltip label="刷新执行记录">
+            <Tooltip label={t("execution.dialog.refresh")}>
               <Button
                 variant="ghost"
                 size="icon-sm"
-                aria-label="刷新执行记录"
+                aria-label={t("execution.dialog.refresh")}
                 onClick={() => void refresh()}
               >
                 <RefreshCw size={14} aria-hidden="true" />
@@ -340,21 +360,23 @@ export function ExecutionDialog({
         )}
       {snapshot?.threadsTruncated && (
         <small className="execution-history-bound">
-          部分子任务记录尚未载入
+          {t("execution.dialog.threadsTruncated")}
         </small>
       )}
       {!snapshot && !error && !hideEmpty && (
-        <p className="muted">正在读取执行记录…</p>
+        <p className="muted">{t("execution.dialog.loading")}</p>
       )}
       {foldEmbeddedJobs ? (
         <details className="execution-embedded-fold">
           <summary className="execution-embedded-fold-summary">
-            <span>原始工具调用明细（{jobs.length}）</span>
-            <Tooltip label="刷新执行记录">
+            <span>
+              {t("execution.dialog.rawToolCalls", { count: jobs.length })}
+            </span>
+            <Tooltip label={t("execution.dialog.refresh")}>
               <Button
                 variant="ghost"
                 size="icon-xs"
-                aria-label="刷新执行记录"
+                aria-label={t("execution.dialog.refresh")}
                 onClick={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
@@ -377,7 +399,7 @@ export function ExecutionDialog({
               !snapshot.approvals.length &&
               !grouped && (
                 <p className="muted execution-empty">
-                  {hideEmpty ? null : "暂无工具执行记录。"}
+                  {hideEmpty ? null : t("execution.dialog.empty")}
                 </p>
               )}
             {groupsList}
@@ -388,7 +410,10 @@ export function ExecutionDialog({
     </>
   );
   return embedded ? (
-    <section className="execution-details" aria-label="工具执行与审批">
+    <section
+      className="execution-details"
+      aria-label={t("execution.dialog.embeddedLabel")}
+    >
       {content}
     </section>
   ) : (

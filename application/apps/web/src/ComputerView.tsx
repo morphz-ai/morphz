@@ -31,6 +31,7 @@ import { bindComputerZoom } from "./features/execution/computer-zoom.js";
 import type { WorkspaceClient } from "./client.js";
 import type { InterfacePreferences } from "./interface-preferences.js";
 import { useObservedRead } from "./useObservedRead.js";
+import { t, useLocale } from "./i18n/index.js";
 
 const pictures = new EventTarget();
 export function showComputer(source: ComputerSource | ComputerSource[]) {
@@ -162,6 +163,7 @@ export function ComputerStage({
   client?: ObservationClient;
   accent: InterfacePreferences["accent"];
 }) {
+  useLocale();
   const [sources, setSources] = useState<ComputerSource[]>([]);
   const [pinnedThreads, setPinnedThreads] = useState<Set<string>>(
     () => new Set(),
@@ -266,7 +268,7 @@ export function ComputerStage({
     <aside
       ref={position}
       className="computer-stage"
-      aria-label="电脑画面"
+      aria-label={t("execution.computer.stageLabel")}
       data-accent={accent}
       data-count={sources.length}
       data-external={!!external}
@@ -365,6 +367,7 @@ function ComputerTile({
   toggleFullscreen: () => void;
   close: () => void;
 }) {
+  useLocale();
   const [state, setState] = useState<ViewerState>({ mine: false, busy: false });
   const [text, setText] = useState("");
   const connection = useRef<ComputerViewer | null>(null);
@@ -601,18 +604,18 @@ function ComputerTile({
   }, [hasMenu, frame?.menu_offset, frame?.width, frame?.height]);
   const title = frame?.source?.title || frame?.source?.app || source.target;
   const label = error
-    ? "已断开"
+    ? t("execution.computer.stateDisconnected")
     : stopped
-      ? "已停止"
+      ? t("execution.computer.stateStopped")
       : mine
-        ? "由我控制"
+        ? t("execution.computer.stateMine")
         : status === "human"
-          ? "另一端已接管"
+          ? t("execution.computer.stateOtherHuman")
           : status === "paused"
-            ? "已暂停"
+            ? t("execution.computer.statePaused")
             : frame?.jpeg
-              ? "由 Agent 控制"
-              : "连接中…";
+              ? t("execution.computer.stateAgent")
+              : t("execution.computer.stateConnecting");
   const typing =
     interactive && !hasMenu && !!frame?.frame && frame.text_input === true;
   const stateLabel = (
@@ -650,8 +653,8 @@ function ComputerTile({
             variant="ghost"
             size="icon-sm"
             type="button"
-            aria-label="还原比例"
-            title="还原比例"
+            aria-label={t("execution.computer.resetZoom")}
+            title={t("execution.computer.resetZoom")}
             onClick={() => zoom.current?.reset()}
           >
             <ZoomOut />
@@ -662,7 +665,11 @@ function ComputerTile({
             variant="ghost"
             size="icon-sm"
             type="button"
-            aria-label={expanded ? "缩小画面" : "放大画面"}
+            aria-label={
+              expanded
+                ? t("execution.computer.shrinkView")
+                : t("execution.computer.expandView")
+            }
             onClick={expand}
           >
             {expanded ? <Minimize2 /> : <Maximize2 />}
@@ -672,8 +679,16 @@ function ComputerTile({
           variant="ghost"
           size="icon-sm"
           type="button"
-          title={fullscreen ? "退出全屏" : "全屏查看"}
-          aria-label={fullscreen ? "退出全屏" : "全屏查看"}
+          title={
+            fullscreen
+              ? t("execution.computer.exitFullscreen")
+              : t("execution.computer.enterFullscreen")
+          }
+          aria-label={
+            fullscreen
+              ? t("execution.computer.exitFullscreen")
+              : t("execution.computer.enterFullscreen")
+          }
           onClick={toggleFullscreen}
         >
           {fullscreen ? <Minimize2 /> : <Fullscreen />}
@@ -682,8 +697,16 @@ function ComputerTile({
           variant="ghost"
           size="icon-sm"
           type="button"
-          title={mine ? "关闭并暂停控制" : "关闭画面"}
-          aria-label={mine ? "关闭并暂停控制" : "关闭画面"}
+          title={
+            mine
+              ? t("execution.computer.closeAndPause")
+              : t("execution.computer.closeView")
+          }
+          aria-label={
+            mine
+              ? t("execution.computer.closeAndPause")
+              : t("execution.computer.closeView")
+          }
           onClick={close}
         >
           <X />
@@ -701,7 +724,7 @@ function ComputerTile({
               tabIndex={interactive && !hasMenu ? 0 : undefined}
               aria-description={
                 interactive
-                  ? "单击、双击、右键或拖动，聚焦后可使用快捷键"
+                  ? t("execution.computer.interactiveHint")
                   : undefined
               }
             />
@@ -721,7 +744,10 @@ function ComputerTile({
           </span>
         ) : (
           <div role="status">
-            {error ?? (status === "paused" ? "接管后可继续操作" : label)}
+            {error ??
+              (status === "paused"
+                ? t("execution.computer.takeOverToContinue")
+                : label)}
             {(error || status === "human") && (
               <Button
                 variant="ghost"
@@ -731,7 +757,7 @@ function ComputerTile({
                 onClick={() => void connection.current?.open()}
               >
                 <RotateCcw />
-                重新连接
+                {t("execution.computer.reconnect")}
               </Button>
             )}
           </div>
@@ -741,7 +767,7 @@ function ComputerTile({
             ref={menu}
             className="computer-context"
             role="group"
-            aria-label="窗口菜单"
+            aria-label={t("execution.computer.windowMenu")}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.preventDefault();
@@ -760,7 +786,7 @@ function ComputerTile({
                   )
                 }
               >
-                上一页
+                {t("execution.computer.prevPage")}
               </Button>
             )}
             {frame?.menu?.map((item) => (
@@ -788,7 +814,7 @@ function ComputerTile({
                 type="button"
                 onClick={() => connection.current?.menuPage(frame.menu_next!)}
               >
-                下一页
+                {t("execution.computer.nextPage")}
               </Button>
             )}
             <Button
@@ -798,7 +824,7 @@ function ComputerTile({
               disabled={!available}
               onClick={() => key("escape")}
             >
-              收起菜单
+              {t("execution.computer.collapseMenu")}
             </Button>
           </div>
         )}
@@ -818,8 +844,8 @@ function ComputerTile({
             value={text}
             onChange={(e) => setText(e.target.value)}
             maxLength={256}
-            aria-label="向所选窗口输入"
-            placeholder="输入"
+            aria-label={t("execution.computer.inputAriaLabel")}
+            placeholder={t("execution.computer.inputPlaceholder")}
             autoComplete="off"
             spellCheck={false}
             onKeyDown={(e) => {
@@ -840,7 +866,7 @@ function ComputerTile({
             size="icon-sm"
             type="submit"
             className="enabled:text-brand"
-            aria-label="输入文字"
+            aria-label={t("execution.computer.sendText")}
             disabled={!text || !available}
           >
             <ArrowUp />
@@ -858,7 +884,7 @@ function ComputerTile({
               onClick={() => key("select_all")}
               disabled={!available}
             >
-              全选
+              {t("execution.computer.selectAll")}
             </Button>
             {!browser && (
               <Button
@@ -868,7 +894,7 @@ function ComputerTile({
                 onClick={() => key("save")}
                 disabled={!available}
               >
-                保存
+                {t("execution.computer.save")}
               </Button>
             )}
           </>
@@ -882,7 +908,7 @@ function ComputerTile({
             disabled={!available}
             onClick={() => void control({ action: "focus" })}
           >
-            切到前台
+            {t("execution.computer.bringToFront")}
           </Button>
         )}
         {frame?.epoch && !stopped && (
@@ -892,8 +918,8 @@ function ComputerTile({
               size="icon-sm"
               type="button"
               className="computer-stop hover:bg-destructive hover:text-destructive-foreground"
-              aria-label="停止窗口控制"
-              title="停止窗口控制"
+              aria-label={t("execution.computer.stopControl")}
+              title={t("execution.computer.stopControl")}
               disabled={busy}
               onClick={() => void control("stop")}
             >
@@ -908,7 +934,9 @@ function ComputerTile({
                 onClick={() => void control(mine ? "hand_back" : "take")}
               >
                 {mine ? <RotateCcw /> : <Hand />}
-                {mine ? "交还" : "接管"}
+                {mine
+                  ? t("execution.computer.handBack")
+                  : t("execution.computer.takeOver")}
               </Button>
             ) : null}
           </>

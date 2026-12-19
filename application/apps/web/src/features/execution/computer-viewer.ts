@@ -16,6 +16,7 @@ import {
   executionJobsInReadingOrder,
   isNewerObservation,
 } from "../../execution-presentation.js";
+import { t } from "../../i18n/index.js";
 
 export type ComputerSource = {
   jobId: string;
@@ -278,7 +279,10 @@ export class ComputerViewer {
     this.emit({
       receipt: undefined,
       busy: false,
-      error: error instanceof Error ? error.message : "已与执行节点断开。",
+      error:
+        error instanceof Error
+          ? error.message
+          : t("execution.computer.errorNodeDisconnected"),
     });
   }
   async open() {
@@ -292,7 +296,7 @@ export class ComputerViewer {
         jobId: this.source.jobId,
         scope: this.source.scope,
       });
-      if (!viewer) throw new Error("窗口已不可用。");
+      if (!viewer) throw new Error(t("execution.computer.errorWindowUnavailable"));
       if (version !== this.version) return void this.release(viewer);
       this.viewer = viewer;
       this.emit({ busy: false });
@@ -322,7 +326,7 @@ export class ComputerViewer {
           // A failed negotiation keeps the existing authenticated path.
           // After delivery begins a broken channel stops control immediately.
           if (active)
-            this.fail(new Error("实时连接已断开，请重新连接并核对画面。"));
+            this.fail(new Error(t("execution.computer.errorRealtimeLost")));
         },
       );
       this.direct = direct;
@@ -365,7 +369,7 @@ export class ComputerViewer {
         !receipt.controller ||
         (this.key && (!receipt.frame || receipt.controller !== "human"))
       )
-        throw new Error("控制状态已变化，请重新连接。");
+        throw new Error(t("execution.computer.errorControlChanged"));
       if (receipt.unchanged) {
         const prior = this.state.receipt;
         if (
@@ -380,11 +384,11 @@ export class ComputerViewer {
           prior.width !== receipt.width ||
           prior.height !== receipt.height
         )
-          throw new Error("窗口画面已过期，请重新连接。");
+          throw new Error(t("execution.computer.errorFrameExpired"));
         receipt.jpeg = prior.jpeg;
       }
       if (!receipt.jpeg && receipt.controller === "agent")
-        throw new Error("未收到窗口画面。");
+        throw new Error(t("execution.computer.errorNoFrame"));
       if (!receipt.menu) this.menuOffset = 0;
       if (
         this.key &&
@@ -461,19 +465,21 @@ export class ComputerViewer {
       }
       if (action === "take") {
         if (!reply.key || reply.controller !== "human")
-          throw new Error("接管未确认。");
+          throw new Error(t("execution.computer.errorTakeOverUnconfirmed"));
         this.key = reply.key;
         this.sequence = 0;
       } else if (action === "stop") {
-        if (reply.controller !== "stopped") throw new Error("停止未确认。");
+        if (reply.controller !== "stopped")
+          throw new Error(t("execution.computer.errorStopUnconfirmed"));
         this.clear();
         this.emit({ busy: false, receipt: reply });
         return true;
       } else if (action === "hand_back") {
-        if (reply.controller !== "agent") throw new Error("交还未确认。");
+        if (reply.controller !== "agent")
+          throw new Error(t("execution.computer.errorHandBackUnconfirmed"));
         this.key = undefined;
       } else if (!reply.delivered)
-        throw new Error("未能确认输入结果，请核对画面。");
+        throw new Error(t("execution.computer.errorInputUnconfirmed"));
       if (tab && command.action === "input") {
         await this.paint(true);
         return (

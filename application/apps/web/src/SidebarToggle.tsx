@@ -1,5 +1,6 @@
 import type { KeyboardEventHandler, MouseEventHandler } from "react";
 import { IconButton } from "./ui/IconButton.js";
+import { t, useLocale } from "./i18n/index.js";
 
 /** The same visibility control for the two sides of the Host window. */
 export function SidebarToggle({
@@ -21,14 +22,15 @@ export function SidebarToggle({
   onContextMenu?: MouseEventHandler<HTMLButtonElement>;
   onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
 }) {
+  useLocale();
   const label =
     side === "left"
       ? expanded
-        ? "隐藏侧边栏"
-        : "显示侧边栏"
+        ? t("common_a.sidebar.hideLeft")
+        : t("common_a.sidebar.showLeft")
       : expanded
-        ? "隐藏右侧栏"
-        : "显示右侧栏";
+        ? t("common_a.sidebar.hideRight")
+        : t("common_a.sidebar.showRight");
   return (
     <IconButton
       controlRole="sidebar-visibility"

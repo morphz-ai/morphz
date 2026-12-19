@@ -17,6 +17,7 @@ import {
   FieldError,
   Input,
 } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import type { CodeWorkspaceController } from "./useCodeWorkspaceController.js";
 
@@ -51,7 +52,7 @@ export function CodeProjectPickerList({
   selectedId,
   disabled = false,
   onSelect,
-  ariaLabel = "选择已有项目",
+  ariaLabel,
 }: {
   projects: ReadonlyArray<CodeAvailableProject>;
   workspaces: CodeWorkspaceController["workspaces"];
@@ -61,6 +62,8 @@ export function CodeProjectPickerList({
   onSelect: (project: CodeAvailableProject) => void;
   ariaLabel?: string;
 }) {
+  useLocale();
+  const resolvedAriaLabel = ariaLabel ?? t("code.picker.ariaLabel");
   const [query, setQuery] = useState("");
 
   const codeWorkspaceById = useMemo(
@@ -110,8 +113,8 @@ export function CodeProjectPickerList({
   if (uniqueProjects.length === 0) {
     return (
       <EmptyState
-        title="还没有可用项目"
-        description="请切换为「新建项目」快速创建并加入 Code。"
+        title={t("code.picker.emptyTitle")}
+        description={t("code.picker.emptyDescription")}
       />
     );
   }
@@ -121,8 +124,8 @@ export function CodeProjectPickerList({
       <div className="relative flex items-center">
         <Input
           className="!pl-8"
-          aria-label="搜索已有项目"
-          placeholder="搜索项目名称…"
+          aria-label={t("code.picker.searchAria")}
+          placeholder={t("code.picker.searchPlaceholder")}
           value={query}
           disabled={disabled}
           onChange={(e) => setQuery(e.target.value)}
@@ -136,13 +139,13 @@ export function CodeProjectPickerList({
 
       {filtered.length === 0 ? (
         <p className="px-1 py-2 text-[12px] text-ink-secondary">
-          没有找到匹配「{query.trim()}」的项目。
+          {t("code.picker.noMatch", { query: query.trim() })}
         </p>
       ) : (
         <div
           className="code-project-picker-list"
           role="listbox"
-          aria-label={ariaLabel}
+          aria-label={resolvedAriaLabel}
         >
           {filtered.map((project) => {
             const existingEntry = codeWorkspaceById.get(project.id);
@@ -150,13 +153,21 @@ export function CodeProjectPickerList({
             const selected = selectedId === project.id;
             const duplicateTitle = (titleCounts.get(project.title.trim()) ?? 0) > 1;
             const dateText = formatShortDate(project.createdAt ?? project.updatedAt);
-            const grantNames = existingEntry?.grants.map((g) => g.name).join("、") ?? "";
+            const grantNames =
+              existingEntry?.grants
+                .map((g) => g.name)
+                .join(t("code.common.listSeparator")) ?? "";
             const metaText = grantNames
-              ? `目录：${grantNames}`
+              ? t("code.picker.dirMeta", { names: grantNames })
               : project.description?.trim()
                 ? project.description.trim()
                 : duplicateTitle
-                  ? `${dateText ? `创建于 ${dateText} · ` : ""}#${project.id.slice(-6)}`
+                  ? dateText
+                    ? t("code.picker.createdMeta", {
+                        date: dateText,
+                        id: project.id.slice(-6),
+                      })
+                    : `#${project.id.slice(-6)}`
                   : "";
             return (
               <Button
@@ -180,17 +191,19 @@ export function CodeProjectPickerList({
                     </span>
                     {project.contextMode === "isolated" && (
                       <Badge variant="default" className="shrink-0 text-[11px]">
-                        独立
+                        {t("code.picker.badgeIsolated")}
                       </Badge>
                     )}
                     {isInCode && (
                       <Badge variant="default" className="shrink-0 text-[11px]">
-                        已在 Code
+                        {t("code.picker.badgeInCode")}
                       </Badge>
                     )}
                     {existingEntry && (
                       <Badge variant="default" className="shrink-0 text-[11px]">
-                        已挂 {existingEntry.grants.length} 目录
+                        {t("code.picker.badgeGrants", {
+                          count: existingEntry.grants.length,
+                        })}
                       </Badge>
                     )}
                   </div>
@@ -219,6 +232,7 @@ export function CodeAddProjectDialog({
   controller: CodeWorkspaceController;
   availableProjects: ReadonlyArray<CodeAvailableProject>;
 }) {
+  useLocale();
   const [mode, setMode] = useState<"create" | "existing">("create");
   const [title, setTitle] = useState("");
   const [isolated, setIsolated] = useState(false);
@@ -314,7 +328,9 @@ export function CodeAddProjectDialog({
         setTitle(freshItems[0].name);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "选择本机目录失败。");
+      setError(
+        err instanceof Error ? err.message : t("code.addProject.errorPickLocalDir"),
+      );
     } finally {
       setPicking(false);
     }
@@ -362,7 +378,7 @@ export function CodeAddProjectDialog({
       } else {
         const target = uniqueProjects.find((p) => p.id === selectedProjectId);
         if (!target) {
-          setError("请选择要添加到 Code 的已有项目。");
+          setError(t("code.addProject.errorSelectExisting"));
           return;
         }
         const unconsumedIds = batchesRef.current.map((b) => b.selectionId);
@@ -378,7 +394,9 @@ export function CodeAddProjectDialog({
       setBatches([]);
       controller.closeAddProjectDialog();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "添加到 Code 失败。");
+      setError(
+        err instanceof Error ? err.message : t("code.addProject.errorSubmit"),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -401,20 +419,24 @@ export function CodeAddProjectDialog({
       busy={submitting}
       size="md"
       className="code-dialog"
-      aria-label="添加项目到 Code"
+      aria-label={t("code.common.addProjectToCode")}
     >
       <DialogHeader>
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <DialogTitle>添加项目到 Code</DialogTitle>
+          <DialogTitle>{t("code.common.addProjectToCode")}</DialogTitle>
           <DialogDescription className="code-dialog-description">
-            新建项目或直接接入已有项目，随时在工作区里增删本地目录。
+            {t("code.addProject.description")}
           </DialogDescription>
         </div>
         <DialogClose onClick={handleClose} disabled={submitting} />
       </DialogHeader>
 
       <DialogBody className="flex flex-col gap-3 overflow-x-hidden">
-        <div className="code-segmented-pair self-start" role="group" aria-label="添加方式">
+        <div
+          className="code-segmented-pair self-start"
+          role="group"
+          aria-label={t("code.addProject.modeAria")}
+        >
           <Button
             variant={mode === "create" ? "secondary" : "ghost"}
             size="xs"
@@ -425,7 +447,7 @@ export function CodeAddProjectDialog({
               setError("");
             }}
           >
-            新建项目
+            {t("code.common.newProject")}
           </Button>
           <Button
             variant={mode === "existing" ? "secondary" : "ghost"}
@@ -440,20 +462,20 @@ export function CodeAddProjectDialog({
               setError("");
             }}
           >
-            已有项目
+            {t("code.addProject.modeExisting")}
           </Button>
         </div>
 
         {mode === "create" ? (
           <>
             <Field>
-              <span>项目名称</span>
+              <span>{t("code.common.projectName")}</span>
               <Input
                 autoFocus
                 value={title}
                 disabled={submitting}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="输入项目名称，选目录后自动填充"
+                placeholder={t("code.addProject.titlePlaceholder")}
                 maxLength={180}
               />
             </Field>
@@ -461,7 +483,8 @@ export function CodeAddProjectDialog({
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[13px] font-medium text-ink">
-                  工作目录（可选）{pickedItems.length > 0 ? ` · ${pickedItems.length}` : ""}
+                  {t("code.addProject.workDirOptional")}
+                  {pickedItems.length > 0 ? ` · ${pickedItems.length}` : ""}
                 </span>
                 {controller.canChooseDirectory && hasMultiPick && pickedItems.length > 0 && (
                   <Button
@@ -472,7 +495,11 @@ export function CodeAddProjectDialog({
                     onClick={() => void handlePickDirectories()}
                   >
                     <FolderPlus size={13} aria-hidden="true" />
-                    <span>{picking ? "选择中…" : "继续添加"}</span>
+                    <span>
+                      {picking
+                        ? t("code.common.choosing")
+                        : t("code.addProject.continueAdding")}
+                    </span>
                   </Button>
                 )}
               </div>
@@ -481,9 +508,11 @@ export function CodeAddProjectDialog({
                 pickedItems.length === 0 ? (
                   <div className="code-dir-picker-empty">
                     <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-medium text-ink">选择本地代码目录</p>
+                      <p className="text-[13px] font-medium text-ink">
+                        {t("code.addProject.chooseLocalDirTitle")}
+                      </p>
                       <p className="text-[12px] text-ink-secondary">
-                        支持一次多选，也可创建后再添加
+                        {t("code.addProject.chooseLocalDirHint")}
                       </p>
                     </div>
                     <Button
@@ -494,11 +523,18 @@ export function CodeAddProjectDialog({
                       onClick={() => void handlePickDirectories()}
                     >
                       <FolderPlus size={13} aria-hidden="true" />
-                      <span>{picking ? "选择中…" : "选择目录…"}</span>
+                      <span>
+                        {picking
+                          ? t("code.common.choosing")
+                          : t("code.addProject.chooseDirEllipsis")}
+                      </span>
                     </Button>
                   </div>
                 ) : (
-                  <ul className="code-picked-dir-list" aria-label="已选工作目录">
+                  <ul
+                    className="code-picked-dir-list"
+                    aria-label={t("code.addProject.selectedDirsAria")}
+                  >
                     {batches.flatMap((batch) =>
                       batch.items.map((item) => (
                         <li key={item.id} className="code-picked-dir-item">
@@ -515,7 +551,9 @@ export function CodeAddProjectDialog({
                             variant="ghost"
                             size="icon-xs"
                             type="button"
-                            aria-label={`移除目录 ${item.name}`}
+                            aria-label={t("code.addProject.removeDirAria", {
+                              name: item.name,
+                            })}
                             disabled={submitting}
                             onClick={() => removePickedItem(batch.selectionId, item.id)}
                           >
@@ -530,20 +568,18 @@ export function CodeAddProjectDialog({
             </div>
 
             <details className="project-advanced-options">
-              <summary>高级选项</summary>
+              <summary>{t("code.common.advancedOptions")}</summary>
               <div className="project-advanced-body">
                 <label className="project-option-row">
                   <Checkbox
-                    aria-label="使用独立上下文"
+                    aria-label={t("code.common.isolatedContext")}
                     checked={isolated}
                     disabled={submitting}
                     onChange={(e) => setIsolated(e.target.checked)}
                   />
                   <span className="project-option-copy">
-                    <strong>使用独立上下文</strong>
-                    <small>
-                      默认与主对话共享上下文；仅在需要隔离记忆与版本线时开启。
-                    </small>
+                    <strong>{t("code.common.isolatedContext")}</strong>
+                    <small>{t("code.common.isolatedContextHint")}</small>
                   </span>
                 </label>
               </div>
@@ -551,7 +587,9 @@ export function CodeAddProjectDialog({
           </>
         ) : (
           <div className="flex flex-col gap-1.5">
-            <span className="text-[13px] font-medium text-ink">选择已有项目</span>
+            <span className="text-[13px] font-medium text-ink">
+              {t("code.picker.ariaLabel")}
+            </span>
             <CodeProjectPickerList
               projects={uniqueProjects}
               workspaces={controller.workspaces}
@@ -559,7 +597,7 @@ export function CodeAddProjectDialog({
               selectedId={selectedProjectId}
               disabled={submitting}
               onSelect={(project) => setSelectedProjectId(project.id)}
-              ariaLabel="选择已有项目"
+              ariaLabel={t("code.picker.ariaLabel")}
             />
           </div>
         )}
@@ -575,7 +613,7 @@ export function CodeAddProjectDialog({
           disabled={submitting}
           onClick={handleClose}
         >
-          取消
+          {t("code.common.cancel")}
         </Button>
         <Button
           variant="primary"
@@ -585,12 +623,12 @@ export function CodeAddProjectDialog({
           onClick={() => void handleSubmit()}
         >
           {submitting
-            ? "处理中…"
+            ? t("code.common.processing")
             : mode === "create"
-              ? "创建并打开"
+              ? t("code.addProject.submitCreate")
               : selectedAlreadyInCode
-                ? "在 Code 中打开"
-                : "添加到 Code"}
+                ? t("code.addProject.submitOpenExisting")
+                : t("code.common.addProjectToCode")}
         </Button>
       </DialogFooter>
     </Dialog>

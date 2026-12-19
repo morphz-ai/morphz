@@ -6,6 +6,7 @@ import {
   type ContentSort,
   type PlatformContent,
 } from "./platform-client.js";
+import { t } from "./i18n/index.js";
 
 export type DirectoryOptions = {
   projectId?: string;
@@ -184,9 +185,9 @@ export async function readContentSearchPage(
         state.bodyOffset += response.hits.length;
         state.bodiesDone = !response.hasMore;
         if (response.hasMore && !response.hits.length)
-          throw new Error("搜索分页未前进。");
+          throw new Error(t("library.searchPage.noCursorAdvance"));
         if (state.bodyOffset > 10000)
-          throw new Error("匹配内容过多，请缩小搜索范围后重试。");
+          throw new Error(t("library.searchPage.tooManyMatches"));
         if (!response.hits.length) return;
         const ids = response.hits.map((hit) => hit.artifactId);
         const { query: _query, sort: _sort, ...filter } = options;
@@ -204,14 +205,14 @@ export async function readContentSearchPage(
             entry.title !== hit.title ||
             entry.observedVersionRef !== String(hit.revision)
           )
-            throw new Error("搜索期间内容已更新，请重新查找。");
+            throw new Error(t("library.searchPage.contentUpdated"));
           return [{ entry, hit }];
         });
       } catch (error) {
         if (signal.aborted) throw error;
         state.bodiesDone = true;
         state.bodyCount = null;
-        state.searchError = "正文搜索暂不可用，当前仅显示标题匹配。";
+        state.searchError = t("library.searchPage.bodyUnavailable");
       }
     }
   }
@@ -236,7 +237,7 @@ export async function readContentSearchPage(
     }
   }
   if (new Set(items.map((item) => item.id)).size !== items.length)
-    throw new Error("目录在查找期间发生变化，请刷新后重试。");
+    throw new Error(t("library.searchPage.directoryChanged"));
   return {
     items,
     matches,

@@ -28,6 +28,7 @@ import {
   type ExecutionFile,
 } from "../../../packages/core/src/execution-files.js";
 import { executionFilesSchema } from "../../../packages/core/src/execution-files.js";
+import { t } from "./i18n/index.js";
 import { messageAttachmentSizeIssue } from "../../../packages/core/src/message-attachment-policy.js";
 import type { InputAttachment } from "../../../packages/core/src/model.js";
 import type { SessionEvaluationDefaults } from "../../../packages/core/src/session-evaluation.js";
@@ -354,7 +355,7 @@ export function useComposerExecutionFiles(
     const mount = async (directory: FileSystemDirectoryHandle) => {
       const active = service.current;
       if (!active || active.generation !== generation)
-        throw new Error("当前登录已变化。请重新选择本机文件夹。");
+        throw new Error(t("common_a.executionFiles.loginChangedRepickFolder"));
       const mountId = crypto.randomUUID();
       const selected = browserWorkspaceSelection.parse({
         path: `/workspace/local/${mountId}`,
@@ -365,7 +366,12 @@ export function useComposerExecutionFiles(
     };
     if (canBindBrowser) {
       fileDrop.selectBrowserWorkspace = () =>
-        addWorkspace([{ path: "/workspace", name: "浏览器工作区" }]);
+        addWorkspace([
+          {
+            path: "/workspace",
+            name: t("common_a.executionFiles.browserWorkspace"),
+          },
+        ]);
       fileDrop.acceptsDirectories =
         typeof DataTransferItem !== "undefined" &&
         "getAsFileSystemHandle" in DataTransferItem.prototype;
@@ -401,7 +407,9 @@ export function useComposerExecutionFiles(
             handle?.kind === "directory",
         );
         if (folders.length !== directories.length)
-          throw new Error("无法读取拖入的文件夹，请重新选择。");
+          throw new Error(
+            t("common_a.executionFiles.unreadableDroppedFolder"),
+          );
         addWorkspace(await Promise.all(folders.map(mount)));
       }
       if (!files.length) return;
@@ -455,8 +463,8 @@ export function useComposerExecutionFiles(
     fileDrop.addLocal = async () => {
       throw new Error(
         desktop?.application
-          ? "本机文件连接不可用，请重新打开 Desktop 后重试。"
-          : "当前浏览器无法暂存本地文件。",
+          ? t("common_a.executionFiles.desktopFileUnavailable")
+          : t("common_a.executionFiles.browserCannotStage"),
       );
     };
   }
@@ -470,7 +478,7 @@ export function useComposerExecutionFiles(
         ): Promise<ExecutionFile[]> => {
           const active = service.current;
           if (active?.generation !== generation)
-            throw new Error("当前登录已变化。文件已保留。");
+            throw new Error(t("common_a.executionFiles.loginChangedFilesKept"));
           return active.client.bind(
             conversation,
             files,
@@ -526,7 +534,7 @@ export function useComposerExecutionFiles(
           async rename(value: string, rememberOnly = false) {
             const active = service.current;
             if (active?.generation !== generation)
-              throw new Error("当前登录已变化，请重试。");
+              throw new Error(t("common_a.executionFiles.loginChangedRetry"));
             await active.client.setNickname(
               conversation,
               generation,

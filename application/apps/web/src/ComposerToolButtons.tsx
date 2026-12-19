@@ -1,5 +1,6 @@
 import type { ControlIconForRole } from "./design/control-icons.js";
 import { IconButton } from "./ui/IconButton.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export type ComposerTool = {
   id?: string;
@@ -21,6 +22,7 @@ export function ComposerToolButtons({
   options: ComposerTool[];
   unread?: boolean;
 }) {
+  useLocale();
   return options.map((option) => (
     <IconButton
       key={option.id ?? option.label}
@@ -35,7 +37,9 @@ export function ComposerToolButtons({
       aria-hidden={option.reserveOnly || undefined}
       aria-pressed={option.pressed}
       aria-description={
-        unread && option.id === "history-visibility" ? "有新回复" : undefined
+        unread && option.id === "history-visibility"
+          ? t("conversation.tools.newReply")
+          : undefined
       }
       title={option.title ?? option.label}
       disabled={option.disabled || option.reserveOnly}

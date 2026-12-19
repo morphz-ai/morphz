@@ -18,6 +18,7 @@ import type {
 } from "../../../../../packages/core/src/monitor.js";
 import type { WorkspaceClient } from "../../client.js";
 import { applicationCall } from "../../application-transport.js";
+import { t, useLocale } from "../../i18n/index.js";
 import { useMonitorProjectId, useMonitorSource, useTelemetry } from "./MonitorSource.js";
 import { PinMetric } from './MonitorLayout.js';
 import { Button } from "../../components/ui/index.js";
@@ -91,6 +92,7 @@ function MonitorHistory({
   projectId: string;
   online: boolean;
 }) {
+  useLocale();
   type HistoryPage = Pick<MonitorTokensSnapshot, "attempts" | "nextBeforeSequence">;
   const [history, setHistory] = useState<HistoryPage | null>(null);
   const [error, setError] = useState("");
@@ -122,14 +124,14 @@ function MonitorHistory({
         { signal: controller.signal },
       )) as MonitorTokensSnapshot;
       if (controller.signal.aborted) return;
-      if (older.contextId !== head.contextId) throw new Error("上下文已变化，请回到最新记录。");
+      if (older.contextId !== head.contextId) throw new Error(t("monitor.historyContextChanged"));
       setHistory({
         attempts: mergeTokenAttempts(page.attempts, older.attempts),
         nextBeforeSequence: older.nextBeforeSequence,
       });
     } catch (err) {
       if (!controller.signal.aborted) {
-        setError(err instanceof Error ? err.message : "无法加载更早调用记录。");
+        setError(err instanceof Error ? err.message : t("monitor.historyLoadFailed"));
       }
     } finally {
       if (request.current === controller) {
@@ -140,18 +142,18 @@ function MonitorHistory({
   }
 
   return (
-    <section className="monitor-drawer" aria-label="模型调用历史明细">
+    <section className="monitor-drawer" aria-label={t("monitor.historyAria")}>
       <div ref={region} className="monitor-table-region" role="region" tabIndex={0}>
         <table className="monitor-table monitor-history-table">
           <thead>
             <tr>
-              <th>时间</th>
-              <th>模型</th>
-              <th className="monitor-num">输入</th>
-              <th className="monitor-num">缓存命中</th>
-              <th className="monitor-num">输出</th>
-              <th className="monitor-num">推理</th>
-              <th className="monitor-num">总计</th>
+              <th>{t("monitor.time")}</th>
+              <th>{t("monitor.model")}</th>
+              <th className="monitor-num">{t("monitor.input")}</th>
+              <th className="monitor-num">{t("monitor.historyCached")}</th>
+              <th className="monitor-num">{t("monitor.output")}</th>
+              <th className="monitor-num">{t("monitor.reasoning")}</th>
+              <th className="monitor-num">{t("monitor.total")}</th>
             </tr>
           </thead>
           <tbody>
@@ -171,7 +173,7 @@ function MonitorHistory({
           </tbody>
         </table>
       </div>
-      {!page.attempts.length && <span className="monitor-muted">暂无调用记录</span>}
+      {!page.attempts.length && <span className="monitor-muted">{t("monitor.historyEmpty")}</span>}
       {error && <div className="monitor-banner is-error" role="alert">{error}</div>}
       {(history || page.nextBeforeSequence !== null) && (
         <div className="monitor-load-more">
@@ -182,7 +184,7 @@ function MonitorHistory({
               disabled={loading || !online}
               onClick={() => void loadOlder()}
             >
-              {loading ? "加载中…" : "加载更早记录"}
+              {loading ? t("monitor.loading") : t("monitor.loadOlder")}
             </Button>
           )}
           {history && (
@@ -197,7 +199,7 @@ function MonitorHistory({
                 region.current?.focus({ preventScroll: true });
               }}
             >
-              回到最新
+              {t("monitor.backToLatest")}
             </Button>
           )}
         </div>
@@ -217,6 +219,7 @@ export function OscilloscopeChart({
   peakTps: number;
   hasActive: boolean;
 }) {
+  useLocale();
   const uid = useId().replace(/:/g, "");
   const width = compact ? 270 : 620;
   const height = compact ? 76 : 148;
@@ -255,7 +258,7 @@ export function OscilloscopeChart({
       className="monitor-oscilloscope"
       viewBox={`0 0 ${width} ${height}`}
       role="img"
-      aria-label="实时 Token 输出速率示波器"
+      aria-label={t("monitor.scopeAria")}
     >
       <defs>
         <linearGradient id={`area-${uid}`} x1="0" y1="0" x2="0" y2="1">
@@ -294,7 +297,7 @@ export function OscilloscopeChart({
         -30s
       </text>
       <text x={width - padX} y={height - 3} textAnchor="end" className="monitor-scope-axis">
-        现在
+        {t("monitor.scopeNow")}
       </text>
     </svg>
   );
@@ -319,6 +322,7 @@ export function ContextRing({
   tone: "ok" | "warn" | "critical";
   label: string;
 }) {
+  useLocale();
   const r = 30;
   const circ = 2 * Math.PI * r;
   const clamped = Math.max(0, Math.min(1, ratio));
@@ -331,7 +335,7 @@ export function ContextRing({
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={label === '—' ? undefined : Math.round(clamped * 100)}
-      aria-label="上下文 Token 占用进度"
+      aria-label={t("monitor.ringAria")}
     >
       <circle cx="38" cy="38" r={r} className="monitor-ring-track" />
       <circle
@@ -403,6 +407,7 @@ export function ActivityMonitor(props: ActivityMonitorProps) {
 }
 
 function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice }: ActivityMonitorProps) {
+  const locale = useLocale();
   const { liveThreads, nowMs, series, seriesPeak, sampledPeak, hasActiveLiveThreads, liveTotalTps, displayTps } = useTelemetry(active && client.online);
   const [controlError, setError] = useState("");
   const [busyControl, setBusyControl] = useState<string | null>(null);
@@ -423,7 +428,7 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
 
   const allRows = useMemo(
     () => buildUnifiedProcessRows(cockpit, liveThreads, nowMs),
-    [cockpit, liveThreads, nowMs],
+    [cockpit, liveThreads, nowMs, locale],
   );
   const runningRows = allRows.filter(isRunningProcess);
   const term = query.trim().toLocaleLowerCase();
@@ -448,16 +453,16 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
         projectId,
       });
       const labels: Record<MonitorControlAction, string> = {
-        "objective-pause": "已暂停目标执行。",
-        "objective-resume": "已恢复目标执行。",
-        "job-cancel": "已请求停止作业。",
-        "delegation-cancel": "已请求取消子智能体。",
-        "schedule-cancel": "已清除该计划。",
+        "objective-pause": t("monitor.controlObjectivePauseDone"),
+        "objective-resume": t("monitor.controlObjectiveResumeDone"),
+        "job-cancel": t("monitor.controlJobCancelDone"),
+        "delegation-cancel": t("monitor.controlDelegationCancelDone"),
+        "schedule-cancel": t("monitor.controlScheduleCancelDone"),
       };
-      onNotice?.(labels[action] ?? "操作已提交。");
+      onNotice?.(labels[action] ?? t("monitor.controlSubmitted"));
       await fetchCockpit({ silent: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "控制操作失败，请刷新后重试。");
+      setError(err instanceof Error ? err.message : t("monitor.controlFailed"));
     } finally {
       setBusyControl(null);
     }
@@ -487,18 +492,18 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
           null);
   const headerModelTitle =
     activeModels.length > 0
-      ? `当前执行模型：${activeModels.join("、")}`
+      ? t("monitor.currentRunningModels", { models: activeModels.join(t("monitor.listSeparator")) })
       : headerModelLabel
-        ? `当前会话模型：${headerModelLabel}`
+        ? t("monitor.currentSessionModel", { model: headerModelLabel })
         : undefined;
 
 
   if (!cockpit && !error && client.online) {
     return (
-      <section className="monitor-app monitor-cockpit" aria-label="活动监视器">
+      <section className="monitor-app monitor-cockpit" aria-label={t("monitor.appTitle")}>
         <div className="monitor-unavailable" role="status">
           <Activity size={28} aria-hidden="true" />
-          <p>正在同步运行状态…</p>
+          <p>{t("monitor.syncing")}</p>
         </div>
       </section>
     );
@@ -506,14 +511,14 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
 
   if (!cockpit) {
     return (
-      <section className="monitor-app monitor-cockpit" aria-label="活动监视器">
+      <section className="monitor-app monitor-cockpit" aria-label={t("monitor.appTitle")}>
         <div className="monitor-unavailable">
           <Activity size={28} aria-hidden="true" />
-          <h2>暂时无法获取运行状态</h2>
-          <p role="alert">{error || "工作空间已离线，连接恢复后会自动更新。"}</p>
+          <h2>{t("monitor.unavailableTitle")}</h2>
+          <p role="alert">{error || t("monitor.workspaceOffline")}</p>
           {client.online && (
             <Button variant="secondary" size="sm" onClick={() => void fetchCockpit()}>
-              <RefreshCw size={14} aria-hidden="true" />重新加载
+              <RefreshCw size={14} aria-hidden="true" />{t("monitor.reload")}
             </Button>
           )}
         </div>
@@ -523,7 +528,7 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
 
   const { admission, modelProvider } = cockpit.processes;
   return (
-    <section className="monitor-app monitor-cockpit" aria-label="活动监视器">
+    <section className="monitor-app monitor-cockpit" aria-label={t("monitor.appTitle")}>
       <header className="monitor-topbar">
         <div className="monitor-topbar-left">
           <span
@@ -531,10 +536,10 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
             aria-hidden="true"
           />
           <Activity size={17} className="monitor-title-icon" aria-hidden="true" />
-          <h2>活动监视器</h2>
+          <h2>{t("monitor.appTitle")}</h2>
           <span className="monitor-conn-badge" data-connected={streamConnected && client.online}>
-            {!client.online ? "已离线" : !streamConnected ? (cockpit ? "上次同步" : "连接中") :
-              hasActiveLiveThreads ? "并发执行中" : "实时监测中"}
+            {!client.online ? t("monitor.connOffline") : !streamConnected ? (cockpit ? t("monitor.connLastSync") : t("monitor.connConnecting")) :
+              hasActiveLiveThreads ? t("monitor.connBusy") : t("monitor.connLive")}
           </span>
           {headerModelLabel && (
             <span className="monitor-model-chip" title={headerModelTitle}>
@@ -544,7 +549,7 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
           )}
         </div>
         <div className="monitor-topbar-right">
-          <div className="monitor-filter-group" role="group" aria-label="进程过滤">
+          <div className="monitor-filter-group" role="group" aria-label={t("monitor.filterGroupAria")}>
             <Button
               size="xs"
               type="button"
@@ -556,7 +561,7 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
               aria-pressed={!activeOnly}
               onClick={() => setActiveOnly(false)}
             >
-              全部 ({allRows.length})
+              {t("monitor.filterAll", { count: allRows.length })}
             </Button>
             <Button
               size="xs"
@@ -569,7 +574,7 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
               aria-pressed={activeOnly}
               onClick={() => setActiveOnly(true)}
             >
-              仅运行中 ({runningRows.length})
+              {t("monitor.filterRunning", { count: runningRows.length })}
             </Button>
           </div>
           <Button
@@ -580,7 +585,7 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
             onClick={() => void fetchCockpit()}
           >
             <RefreshCw size={13} className={loading ? "spin" : undefined} aria-hidden="true" />
-            <span>{loading ? "同步中…" : "刷新"}</span>
+            <span>{loading ? t("monitor.refreshing") : t("monitor.refresh")}</span>
           </Button>
         </div>
       </header>
@@ -592,20 +597,22 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
       )}
       {cockpit && cockpit.processes.invariantViolations.length > 0 && (
         <div className="monitor-banner is-warn" role="status">
-          内核不变量告警：{cockpit.processes.invariantViolations.slice(0, 3).join("；")}
+          {t("monitor.invariantAlert", {
+            items: cockpit.processes.invariantViolations.slice(0, 3).join(t("monitor.invariantSeparator")),
+          })}
           {cockpit.processes.invariantViolations.length > 3
-            ? ` 等共 ${cockpit.processes.invariantViolations.length} 项`
+            ? t("monitor.invariantAlertMore", { count: cockpit.processes.invariantViolations.length })
             : ""}
         </div>
       )}
 
       {/* Telemetry Deck: Oscilloscope (Left) + Memory & Concurrency Instruments (Right) */}
       <div className="monitor-telemetry-deck">
-        <section className="monitor-scope-card" aria-label="实时 Token 吞吐示波器">
+        <section className="monitor-scope-card" aria-label={t("monitor.scopeCardAria")}>
           <div className="monitor-scope-head">
             <div className="monitor-scope-readout">
               <span className="monitor-kpi-label">
-                {liveTotalTps > 0 ? "实时总输出速率" : "最近输出速率"} <PinMetric id="rate"/>
+                {liveTotalTps > 0 ? t("monitor.liveTotalRate") : t("monitor.recentRate")} <PinMetric id="rate"/>
               </span>
               <div className={`monitor-big-rate ${liveTotalTps > 0 ? "is-hot" : ""}`}>
                 <strong>{displayTps?.toFixed(1) ?? '—'}</strong>
@@ -614,12 +621,12 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
             </div>
             <div className="monitor-scope-metrics">
               <div className="monitor-mini-metric">
-                <span>60s 峰值</span>
+                <span>{t("monitor.peak60s")}</span>
                 <strong>{sampledPeak === null ? '—' : `${sampledPeak.toFixed(1)}/s`}</strong>
               </div>
               <div className="monitor-pin-metric"><CacheMetric totals={cockpit?.tokens.totals} /><PinMetric id="cache"/></div>
               <div className="monitor-mini-metric">
-                <span>窗口总量 <PinMetric id="usage"/></span>
+                <span>{t("monitor.windowTotal")} <PinMetric id="usage"/></span>
                 <strong>{formatCompact(cockpit?.tokens.totals.totalTokens)}</strong>
               </div>
             </div>
@@ -633,8 +640,8 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
 
           <div className="monitor-scope-foot">
             <div className="monitor-scope-legend">
-              <span className="is-out">输出</span>
-              <span className="is-reas">推理</span>
+              <span className="is-out">{t("monitor.output")}</span>
+              <span className="is-reas">{t("monitor.reasoning")}</span>
               {cockpit?.tokens.byModel.slice(0, 3).map((m) => (
                 <span key={m.model} className="monitor-model-pill">
                   {m.model} · {formatCompact(m.totalTokens)}
@@ -647,13 +654,13 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
               aria-expanded={historyOpen}
               onClick={() => setHistoryOpen((v) => !v)}
             >
-              {historyOpen ? "收起历史明细" : "历史明细"}
+              {historyOpen ? t("monitor.collapseHistory") : t("monitor.showHistory")}
             </Button>
           </div>
         </section>
 
         <div className="monitor-instruments">
-          <section className="monitor-ring-card" aria-label="上下文内存">
+          <section className="monitor-ring-card" aria-label={t("monitor.contextMemoryAria")}>
             <ContextRing
               ratio={memRatio}
               tone={memTone}
@@ -662,7 +669,7 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
             <div className="monitor-ring-info">
               <div className="monitor-ring-title-row">
                 <HardDrive size={13} aria-hidden="true" />
-                <span>上下文内存</span><PinMetric id="memory"/>
+                <span>{t("monitor.contextMemory")}</span><PinMetric id="memory"/>
                 <span className="monitor-ring-ver">
                   v{formatNumber(cockpit?.context.contextVersion)}
                 </span>
@@ -672,28 +679,28 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
                 <span> / {formatCompact(hardLimit)} tok</span>
               </div>
               <div className="monitor-ring-meta">
-                <span>认知帧 {formatNumber(cockpit?.context.pressure.activeFrames)}</span>
-                <span>观测 {formatNumber(cockpit?.context.pressure.activeObservations)}</span>
+                <span>{t("monitor.frames")} {formatNumber(cockpit?.context.pressure.activeFrames)}</span>
+                <span>{t("monitor.observations")} {formatNumber(cockpit?.context.pressure.activeObservations)}</span>
                 <Button size="xs"
                   type="button"
                   className="monitor-link-toggle"
                   aria-expanded={sessionsOpen}
                   onClick={() => setSessionsOpen((v) => !v)}
                 >
-                  记忆中 {cockpit?.context.sessions.length ?? 0} 会话
+                  {t("monitor.sessionsCount", { count: cockpit?.context.sessions.length ?? 0 })}
                 </Button>
               </div>
             </div>
           </section>
 
-          <section className="monitor-slots-card" aria-label="内核并发槽位">
+          <section className="monitor-slots-card" aria-label={t("monitor.slotsAria")}>
             <div className="monitor-slot-row">
               <div className="monitor-slot-meta">
-                <span>准入并发</span>
+                <span>{t("monitor.admissionConcurrency")}</span>
                 <strong>
                   {admission.inFlightCount} / {admission.totalSlots || "—"}
                   {admission.queuedCount > 0
-                    ? ` (+${admission.queuedCount} 排队)`
+                    ? t("monitor.queuedSuffix", { count: admission.queuedCount })
                     : ""}
                 </strong>
               </div>
@@ -701,7 +708,7 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
             </div>
             <div className="monitor-slot-row">
               <div className="monitor-slot-meta">
-                <span>模型通道</span>
+                <span>{t("monitor.modelChannel")}</span>
                 <strong>
                   {modelProvider.inFlight} / {modelProvider.maxInFlight || "—"}
                 </strong>
@@ -710,19 +717,19 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
             </div>
             <div className="monitor-slot-footer">
               <div className="monitor-slot-stat">
-                <span>定时</span>
+                <span>{t("monitor.statScheduled")}</span>
                 <strong>{formatNumber(cockpit?.processes.summary.activeSchedules)}</strong>
               </div>
               <div className="monitor-slot-stat">
-                <span>待审批</span>
+                <span>{t("monitor.statPendingApprovals")}</span>
                 <strong>{formatNumber(cockpit?.processes.summary.pendingApprovals)}</strong>
               </div>
               <div className="monitor-slot-stat">
-                <span>并发冲突</span>
+                <span>{t("monitor.statConflicts")}</span>
                 <strong>{formatNumber(cockpit?.processes.contextCapacity.contextTxConflictsTotal)}</strong>
               </div>
               <div className="monitor-slot-stat">
-                <span>累计事件</span>
+                <span>{t("monitor.statCommittedEvents")}</span>
                 <strong>{formatCompact(cockpit?.processes.eventWriter.committedEvents)}</strong>
               </div>
             </div>
@@ -737,48 +744,48 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
           (s) => s.projection !== "full" || s.contextSharing === "isolated",
         );
         return (
-          <section className="monitor-drawer" aria-label="已挂载会话目录">
+          <section className="monitor-drawer" aria-label={t("monitor.sessionsDrawerAria")}>
             <div className="monitor-ws-stats">
               <div
                 className="monitor-ws-stat"
-                title="当前对话时，AI 可直接参考这些会话的聊天内容"
+                title={t("monitor.wsMemoryTitle")}
               >
-                <span>记忆中会话</span>
+                <span>{t("monitor.wsMemory")}</span>
                 <strong>{formatNumber(cockpit.context.sessions.length)}</strong>
               </div>
               {ws.metadataOnlySessionCount > 0 && (
                 <div
                   className="monitor-ws-stat"
-                  title="上下文空间有限，仅保留这些会话的标题与概要"
+                  title={t("monitor.wsMetadataTitle")}
                 >
-                  <span>仅摘要</span>
+                  <span>{t("monitor.wsMetadata")}</span>
                   <strong>{formatNumber(ws.metadataOnlySessionCount)}</strong>
                 </div>
               )}
               {ws.excluded.outsideWindow > 0 && (
                 <div
                   className="monitor-ws-stat"
-                  title="超过活跃时间窗口的历史会话，暂不占用上下文空间"
+                  title={t("monitor.wsOutsideWindowTitle")}
                 >
-                  <span>早期未载入</span>
+                  <span>{t("monitor.wsOutsideWindow")}</span>
                   <strong>{formatNumber(ws.excluded.outsideWindow)}</strong>
                 </div>
               )}
               {ws.excluded.isolated > 0 && (
                 <div
                   className="monitor-ws-stat"
-                  title="已设置为不共享上下文的独立会话"
+                  title={t("monitor.wsIsolatedTitle")}
                 >
-                  <span>独立隔离</span>
+                  <span>{t("monitor.wsIsolated")}</span>
                   <strong>{formatNumber(ws.excluded.isolated)}</strong>
                 </div>
               )}
               {ws.excluded.archived > 0 && (
                 <div
                   className="monitor-ws-stat"
-                  title="已归档或已移除的旧会话"
+                  title={t("monitor.wsArchivedTitle")}
                 >
-                  <span>已归档</span>
+                  <span>{t("monitor.wsArchived")}</span>
                   <strong>{formatNumber(ws.excluded.archived)}</strong>
                 </div>
               )}
@@ -787,24 +794,24 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
               <table className="monitor-table monitor-sessions-table">
                 <thead>
                   <tr>
-                    <th>会话</th>
-                    {hasScopeVariance && <th>记忆范围</th>}
-                    <th className="monitor-num">最近活跃</th>
+                    <th>{t("monitor.colSession")}</th>
+                    {hasScopeVariance && <th>{t("monitor.colMemoryScope")}</th>}
+                    <th className="monitor-num">{t("monitor.colLastActivity")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {cockpit.context.sessions.map((s) => {
                     const isCurrent = s.id === cockpit.context.activeSessionId;
                     const memoryScope =
-                      (s.projection === "full" ? "对话内容" : "仅标题摘要") +
-                      (s.contextSharing === "isolated" ? " · 已隔离" : "");
+                      (s.projection === "full" ? t("monitor.scopeFull") : t("monitor.scopeSummary")) +
+                      (s.contextSharing === "isolated" ? t("monitor.scopeIsolatedSuffix") : "");
                     return (
                       <tr key={s.id} title={s.id}>
                         <td className="monitor-cell-primary">
                           <span className="monitor-sess-title-cell">
                             {isCurrent && <span className="monitor-sess-dot" aria-hidden="true" />}
                             <span>{s.title}</span>
-                            {isCurrent && <span className="monitor-sess-current">当前</span>}
+                            {isCurrent && <span className="monitor-sess-current">{t("monitor.currentBadge")}</span>}
                           </span>
                         </td>
                         {hasScopeVariance && <td className="monitor-muted">{memoryScope}</td>}
@@ -829,14 +836,14 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
       )}
 
       {/* Single Unified Process / Thread Table */}
-      <section className="monitor-process-panel" aria-label="任务与线程列表">
+      <section className="monitor-process-panel" aria-label={t("monitor.processPanelAria")}>
         <div className="monitor-process-tools">
-          <strong>任务与线程</strong>
-          <span>{rows.length} 项</span>
+          <strong>{t("monitor.processPanelTitle")}</strong>
+          <span>{t("monitor.processCount", { count: rows.length })}</span>
           <CollectionSearch
-            label="查找任务与线程"
-            placeholder="名称、阶段或模型"
-            clearLabel="清除线程搜索"
+            label={t("monitor.searchLabel")}
+            placeholder={t("monitor.searchPlaceholder")}
+            clearLabel={t("monitor.searchClearLabel")}
             value={query}
             onChange={setQuery}
           />
@@ -845,25 +852,25 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
           {rows.length === 0 ? (
             <div className="monitor-empty">
               {loading || !cockpit
-                ? "正在同步运行状态…"
+                ? t("monitor.syncing")
                 : !client.online || !streamConnected
-                  ? "上次同步时没有对应记录，实时连接恢复后会自动更新。"
+                  ? t("monitor.emptyDisconnected")
                 : term
-                  ? "没有匹配的任务或线程"
+                  ? t("monitor.emptyNoMatch")
                   : activeOnly
-                  ? "当前没有正在运行的线程或目标。"
-                  : "系统空闲中，发起对话或任务后这里会实时显示线程与速率。"}
+                  ? t("monitor.emptyNoActive")
+                  : t("monitor.emptyIdle")}
             </div>
           ) : (
             <table className="monitor-table monitor-process-table">
               <thead>
                 <tr>
-                  <th>任务 / 线程</th>
-                  <th>阶段</th>
-                  <th className="monitor-num">速率</th>
+                  <th>{t("monitor.colTaskThread")}</th>
+                  <th>{t("monitor.colPhase")}</th>
+                  <th className="monitor-num">{t("monitor.colRate")}</th>
                   <th className="monitor-num">Token</th>
-                  <th className="monitor-num">耗时 / 时间</th>
-                  <th className="is-actions">控制</th>
+                  <th className="monitor-num">{t("monitor.colDurationTime")}</th>
+                  <th className="is-actions">{t("monitor.colControl")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -924,7 +931,7 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
                               {formatCompact(row.totalTokens ?? row.outputTokens)}
                               {row.inputTokens !== null && row.inputTokens > 0 && (
                                 <small>
-                                  缓存 <CacheRead input={row.inputTokens} cached={row.cachedTokens} format={formatCompact} />
+                                  {t("monitor.inlineCache")} <CacheRead input={row.inputTokens} cached={row.cachedTokens} format={formatCompact} />
                                 </small>
                               )}
                             </span>
@@ -982,19 +989,19 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
                               />
                             )}
                             <div className="monitor-proc-detail">
-                              <span>标识：{row.id}</span>
-                              {row.detailNote && <span className="monitor-detail-note">说明：{row.detailNote}</span>}
-                              {row.model && <span>模型：{row.model}</span>}
-                              {row.inputTokens !== null && <span>输入：{formatNumber(row.inputTokens)}</span>}
+                              <span>{t("monitor.detailId", { value: row.id })}</span>
+                              {row.detailNote && <span className="monitor-detail-note">{t("monitor.detailNote", { value: row.detailNote })}</span>}
+                              {row.model && <span>{t("monitor.detailModel", { value: row.model })}</span>}
+                              {row.inputTokens !== null && <span>{t("monitor.detailInput", { value: formatNumber(row.inputTokens) })}</span>}
                               {row.inputTokens !== null && row.inputTokens > 0 && (
-                                <span>缓存命中 <CacheRead input={row.inputTokens} cached={row.cachedTokens} format={formatNumber} /></span>
+                                <span>{t("monitor.historyCached")} <CacheRead input={row.inputTokens} cached={row.cachedTokens} format={formatNumber} /></span>
                               )}
-                              {row.outputTokens !== null && <span>输出：{formatNumber(row.outputTokens)}</span>}
+                              {row.outputTokens !== null && <span>{t("monitor.detailOutput", { value: formatNumber(row.outputTokens) })}</span>}
                               {row.reasoningTokens !== null && row.reasoningTokens > 0 && (
-                                <span>推理：{formatNumber(row.reasoningTokens)}</span>
+                                <span>{t("monitor.detailReasoning", { value: formatNumber(row.reasoningTokens) })}</span>
                               )}
-                              {row.requestMs !== null && <span>首包：{formatElapsed(row.requestMs)}</span>}
-                              {row.streamMs !== null && <span>流式：{formatElapsed(row.streamMs)}</span>}
+                              {row.requestMs !== null && <span>{t("monitor.detailFirstByte", { value: formatElapsed(row.requestMs) })}</span>}
+                              {row.streamMs !== null && <span>{t("monitor.detailStream", { value: formatElapsed(row.streamMs) })}</span>}
                             </div>
                           </td>
                         </tr>

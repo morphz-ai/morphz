@@ -3,6 +3,7 @@ import {
   type ApplicationCatalogEntry,
   type ApplicationManifest,
 } from "../../../packages/core/src/applications.js";
+import { t } from "./i18n/index.js";
 
 export type CoreSurfaceView = "dialogue" | "inbox" | "content" | "projects";
 
@@ -16,8 +17,12 @@ export const dialogueCoreApplication: ApplicationManifest = {
   format: objectsApplication.format,
   id: "morphz.dialogue",
   version: "1.0.0",
-  title: "对话",
-  description: "与 Morphz 对话并切换会话。",
+  get title() {
+    return t("common_a.coreSurface.dialogueTitle");
+  },
+  get description() {
+    return t("common_a.coreSurface.dialogueDescription");
+  },
   icon: "document",
   permissions: ["input.compose"],
   harness: null,
@@ -28,8 +33,12 @@ export const inboxCoreApplication: ApplicationManifest = {
   format: objectsApplication.format,
   id: "morphz.inbox",
   version: "1.0.0",
-  title: "事项",
-  description: "查看待处理、审批与正在进行的事项。",
+  get title() {
+    return t("common_a.coreSurface.inboxTitle");
+  },
+  get description() {
+    return t("common_a.coreSurface.inboxDescription");
+  },
   icon: "code",
   permissions: ["input.compose"],
   harness: null,
@@ -38,7 +47,9 @@ export const inboxCoreApplication: ApplicationManifest = {
 
 export const contentCoreApplication: ApplicationManifest = {
   ...objectsApplication,
-  title: "资料",
+  get title() {
+    return t("common_a.coreSurface.contentTitle");
+  },
   description: objectsApplication.description,
 };
 
@@ -46,8 +57,12 @@ export const projectsCoreApplication: ApplicationManifest = {
   format: objectsApplication.format,
   id: "morphz.projects",
   version: "1.0.0",
-  title: "项目",
-  description: "管理工作空间项目与项目对话。",
+  get title() {
+    return t("common_a.coreSurface.projectsTitle");
+  },
+  get description() {
+    return t("common_a.coreSurface.projectsDescription");
+  },
   icon: "layers",
   permissions: ["input.compose"],
   harness: null,

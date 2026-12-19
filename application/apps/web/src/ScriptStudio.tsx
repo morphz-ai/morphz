@@ -17,7 +17,6 @@ import { spaceKind } from "../../../packages/core/src/model.js";
 import {
   emptyScriptDraft,
   scriptItemKinds,
-  scriptKindLabels,
   scriptStructureIssues,
   scriptImpact,
   type ScriptGeneration,
@@ -28,15 +27,11 @@ import { ContentMetadata } from "./ContentMetadata.js";
 import type { WorkspaceClient } from "./client.js";
 import { StudioDialog } from "./features/script/StudioDialog.js";
 import { ScriptItemEditor } from "./ScriptStudioEditor.js";
-import {
-  scriptDisplayTime,
-  scriptStatusLabels,
-} from "../../../packages/core/src/script-studio-presentation.js";
 import type { ScriptEditorProduction } from "./script-editor-reader.js";
 import type { ScriptDirectoryItem } from "../../../packages/core/src/script-editor.js";
 import {
   ScriptStudioNavigation,
-  scriptCreateLabels,
+  getScriptCreateLabels,
 } from "./ScriptStudioNavigation.js";
 import { ScriptStudioLibrary } from "./ScriptStudioLibrary.js";
 import { ComposerOptions, type ComposerOption } from "./ComposerOptions.js";
@@ -54,6 +49,38 @@ import {
   Select,
   Textarea,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { formatDateTime } from "./i18n/format.js";
+
+const SCRIPT_TIME_FORMAT: Intl.DateTimeFormatOptions = {
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+};
+
+function getScriptKindLabels(): Record<ScriptItem["kind"], string> {
+  return {
+    outline: t("script.kind.outline"),
+    episode: t("script.kind.episode"),
+    scene: t("script.kind.scene"),
+    setting: t("script.kind.setting"),
+    character: t("script.kind.character"),
+    source: t("script.kind.source"),
+  };
+}
+
+function getScriptStatusLabels() {
+  return {
+    draft: t("script.status.draft"),
+    "in-review": t("script.status.inReview"),
+    approved: t("script.status.approved"),
+    locked: t("script.status.locked"),
+  };
+}
 
 type Props = {
   client: WorkspaceClient;
@@ -116,6 +143,9 @@ export function ScriptStudio({
   onNativeDialog,
   onAssociateProject,
 }: Props) {
+  useLocale();
+  const scriptKindLabels = getScriptKindLabels();
+  const scriptStatusLabels = getScriptStatusLabels();
   const [associatedProject, setAssociatedProject] = useState<{
     productionId: string;
     projectId: string;
@@ -198,26 +228,26 @@ export function ScriptStudio({
   );
   const studioOptions: ComposerOption[] = [
     {
-      label: "剧本设置",
+      label: t("script.studio.settings"),
       icon: <Settings2 />,
       onSelect: openSettingsDialog,
       disabled: !canWrite,
     },
     {
-      label: "设置项目",
+      label: t("script.studio.setProject"),
       text: contentOwnershipTitle(space),
       icon: <Folder />,
       onSelect: openOrganization,
       disabled: !canWrite,
     },
     {
-      label: "构思新剧",
+      label: t("script.studio.conceive"),
       icon: <Sparkles />,
       onSelect: onConceive,
       disabled: !canWrite,
     },
     {
-      label: "手动新建剧本",
+      label: t("script.studio.createManual"),
       icon: <FilePlus2 />,
       onSelect: openProductionDialog,
       disabled: !canWrite,
@@ -227,7 +257,7 @@ export function ScriptStudio({
     <section
       ref={studio}
       className="script-studio"
-      aria-label="剧本工作区"
+      aria-label={t("script.studio.workspaceAria")}
       aria-busy={busy}
     >
       <header className="script-toolbar" data-library={library || undefined}>
@@ -237,10 +267,15 @@ export function ScriptStudio({
             ref={directoryTrigger}
             type="button"
             className="script-directory-toggle"
-            aria-label="剧本目录开关"
+            aria-label={t("script.studio.directoryToggleAria")}
             aria-expanded={directoryOpen}
             aria-controls={directoryId}
-            title={`${directoryOpen ? "收起" : "展开"}目录 · ${item ? item.title : "概览"}`}
+            title={t("script.studio.directoryToggleTitle", {
+              action: directoryOpen
+                ? t("script.nav.collapse")
+                : t("script.nav.expand"),
+              target: item ? item.title : t("script.nav.overview"),
+            })}
             onClick={toggleDirectory}
           >
             <PanelLeft />
@@ -251,8 +286,8 @@ export function ScriptStudio({
             unstyled
             type="button"
             className="icon-button script-library-back"
-            aria-label="全部剧本"
-            title="全部剧本"
+            aria-label={t("script.studio.allScripts")}
+            title={t("script.studio.allScripts")}
             onClick={showLibrary}
             disabled={!activeView || busy || saving}
           >
@@ -266,8 +301,11 @@ export function ScriptStudio({
                 unstyled
                 type="button"
                 className="script-title-link"
-                aria-label="当前剧本"
-                title={`${production.title} · 归属项目：${contentOwnershipTitle(space)}`}
+                aria-label={t("script.studio.currentScript")}
+                title={t("script.studio.ownerProjectTitle", {
+                  title: production.title,
+                  project: contentOwnershipTitle(space),
+                })}
                 onClick={() => choose(production.id)}
               >
                 {production.title}
@@ -275,16 +313,23 @@ export function ScriptStudio({
             </h2>
           ) : (
             <h2
-              aria-label={library ? "剧本列表" : "当前剧本"}
+              aria-label={
+                library
+                  ? t("script.studio.scriptList")
+                  : t("script.studio.currentScript")
+              }
               title={
                 library
-                  ? "剧本"
-                  : `${production?.title ?? ""} · 归属项目：${contentOwnershipTitle(space)}`
+                  ? t("script.studio.scripts")
+                  : t("script.studio.ownerProjectTitle", {
+                      title: production?.title ?? "",
+                      project: contentOwnershipTitle(space),
+                    })
               }
               tabIndex={-1}
               data-script-focus-anchor={!item || library || undefined}
             >
-              {library ? "剧本" : production?.title}
+              {library ? t("script.studio.scripts") : production?.title}
             </h2>
           )}
           {!library && item && (
@@ -301,14 +346,16 @@ export function ScriptStudio({
               className="script-project"
               title={
                 library && globalLibrary
-                  ? "全部剧本"
-                  : `归属项目：${contentOwnershipTitle(space)}`
+                  ? t("script.studio.allScripts")
+                  : t("script.studio.ownerProjectOnly", {
+                      project: contentOwnershipTitle(space),
+                    })
               }
             >
               <Folder />
               <span>
                 {library && globalLibrary
-                  ? "全部剧本"
+                  ? t("script.studio.allScripts")
                   : contentOwnershipTitle(space)}
               </span>
             </span>
@@ -323,27 +370,27 @@ export function ScriptStudio({
               onClick={onConceive}
               disabled={!canWrite}
             >
-              构思新剧
+              {t("script.studio.conceive")}
             </Button>
             <Button
               variant="secondary"
               size="sm"
               type="button"
-              title="手动新建剧本"
-              aria-label="手动新建剧本"
+              title={t("script.studio.createManual")}
+              aria-label={t("script.studio.createManual")}
               onClick={openProductionDialog}
               disabled={!canWrite}
             >
               <FilePlus2 />
-              {library && <span>手动新建剧本</span>}
+              {library && <span>{t("script.studio.createManual")}</span>}
             </Button>
           </>
         ) : item ? (
           <div className="script-item-controls" ref={setToolbarTarget} />
         ) : production ? (
           <ComposerOptions
-            label="剧本选项"
-            menuLabel="剧本选项菜单"
+            label={t("script.studio.options")}
+            menuLabel={t("script.studio.optionsMenu")}
             below
             options={studioOptions}
           />
@@ -353,8 +400,8 @@ export function ScriptStudio({
             variant="secondary"
             size="sm"
             type="button"
-            aria-label="关联项目"
-            title="把此剧本关联到某个项目主页"
+            aria-label={t("script.studio.associateProject")}
+            title={t("script.studio.associateProjectTitle")}
             onClick={() => {
               const current =
                 associatedProject?.productionId === production.id
@@ -375,10 +422,14 @@ export function ScriptStudio({
                     projectId: result.projectId,
                     projectTitle: result.projectTitle,
                   });
-                  onNotice(`已关联到项目「${result.projectTitle}」。`);
+                  onNotice(
+                    t("script.studio.associatedNotice", {
+                      title: result.projectTitle,
+                    }),
+                  );
                 } else if (result.status === "unbound") {
                   setAssociatedProject(null);
-                  onNotice("已取消项目关联。");
+                  onNotice(t("script.studio.unassociatedNotice"));
                 }
               });
             }}
@@ -386,8 +437,10 @@ export function ScriptStudio({
             <Folder className="w-3.5 h-3.5" aria-hidden="true" />
             <span>
               {associatedProject?.productionId === production.id
-                ? `已关联：${associatedProject.projectTitle}`
-                : "关联项目"}
+                ? t("script.studio.associatedProject", {
+                    title: associatedProject.projectTitle,
+                  })
+                : t("script.studio.associateProject")}
             </span>
           </Button>
         )}
@@ -397,8 +450,8 @@ export function ScriptStudio({
             ref={exportTrigger}
             type="button"
             className="icon-button"
-            aria-label="导出 Word"
-            title="导出 Word"
+            aria-label={t("script.studio.exportWord")}
+            title={t("script.studio.exportWord")}
             disabled={!canWrite}
             onClick={beginExport}
           >
@@ -418,14 +471,14 @@ export function ScriptStudio({
               className="text-button"
               onClick={showExportHistory}
             >
-              查看导出历史
+              {t("script.studio.viewExportHistory")}
             </Button>
             <Button
               unstyled
               type="button"
               className="icon-button"
-              aria-label="关闭导出提示"
-              title="关闭导出提示"
+              aria-label={t("script.studio.closeExportNotice")}
+              title={t("script.studio.closeExportNotice")}
               onClick={closeExportStatus}
             >
               <X />
@@ -434,7 +487,7 @@ export function ScriptStudio({
         )}
       {executionIssue && (
         <p className="script-warning" role="status">
-          {executionIssue} 手动编辑不受影响。
+          {t("script.studio.manualEditUnaffected", { issue: executionIssue })}
         </p>
       )}
       {(error ||
@@ -462,7 +515,7 @@ export function ScriptStudio({
         />
       ) : !production ? (
         <p className="script-hint" role={editorRead.error ? "alert" : "status"}>
-          {editorRead.error || "正在打开剧本…"}
+          {editorRead.error || t("script.studio.opening")}
         </p>
       ) : (
         <div
@@ -507,15 +560,18 @@ export function ScriptStudio({
               />
             ) : (
               <div className="script-overview">
-                <section className="script-writing-start" aria-label="创作入口">
+                <section
+                  className="script-writing-start"
+                  aria-label={t("script.studio.writingStartAria")}
+                >
                   <header>
                     <h2>
                       {production.items.some(
                         (value) =>
                           value.kind === "episode" || value.kind === "outline",
                       )
-                        ? "继续创作"
-                        : "开始创作"}
+                        ? t("script.studio.continueWriting")
+                        : t("script.studio.startWriting")}
                     </h2>
                     <Button
                       variant="secondary"
@@ -524,7 +580,7 @@ export function ScriptStudio({
                       disabled={!canWrite}
                       onClick={() => openCreate("episode")}
                     >
-                      新建一集
+                      {t("script.create.episode")}
                     </Button>
                   </header>
                   {sorted.some(
@@ -558,7 +614,7 @@ export function ScriptStudio({
                     </div>
                   ) : (
                     <p className="script-hint">
-                      从任意一集开始，也可以先
+                      {t("script.studio.startHintPrefix")}
                       <Button
                         variant="link"
                         size="sm"
@@ -567,15 +623,18 @@ export function ScriptStudio({
                         disabled={!canWrite}
                         onClick={() => openCreate("outline")}
                       >
-                        写全剧大纲
+                        {t("script.studio.writeOutline")}
                       </Button>
-                      。设定、角色和资料可随时补充。
+                      {t("script.studio.startHintSuffix")}
                     </p>
                   )}
                 </section>
-                <section className="script-brief" aria-label="创作简报">
+                <section
+                  className="script-brief"
+                  aria-label={t("script.studio.briefAria")}
+                >
                   <header>
-                    <h2>创作简报</h2>
+                    <h2>{t("script.studio.briefHeading")}</h2>
                     <Button
                       variant="secondary"
                       size="sm"
@@ -583,21 +642,32 @@ export function ScriptStudio({
                       disabled={!canWrite}
                       onClick={openSettingsDialog}
                     >
-                      编辑简报
+                      {t("script.studio.editBrief")}
                     </Button>
                   </header>
                   <p className="script-brief-format">
-                    {production.brief.mode === "adaptation" ? "改编" : "原创"} ·{" "}
-                    {production.brief.episodeCount} 集 · 每集{" "}
-                    {production.brief.episodeSeconds} 秒
+                    {t("script.studio.briefFormat", {
+                      mode:
+                        production.brief.mode === "adaptation"
+                          ? t("script.library.modeAdaptation")
+                          : t("script.library.modeOriginal"),
+                      count: production.brief.episodeCount,
+                      seconds: production.brief.episodeSeconds,
+                    })}
                   </p>
                   <dl>
                     {(
                       [
-                        ["题材", production.brief.genre],
-                        ["受众", production.brief.audience],
-                        ["风格", production.brief.style],
-                        ["创作限制", production.brief.constraints],
+                        [t("script.studio.briefGenre"), production.brief.genre],
+                        [
+                          t("script.studio.briefAudience"),
+                          production.brief.audience,
+                        ],
+                        [t("script.studio.briefStyle"), production.brief.style],
+                        [
+                          t("script.studio.briefConstraints"),
+                          production.brief.constraints,
+                        ],
                       ] as const
                     )
                       .filter(([, value]) => value.trim())
@@ -613,7 +683,7 @@ export function ScriptStudio({
                     !production.brief.style &&
                     !production.brief.constraints && (
                       <p className="script-hint">
-                        可补充题材、受众、风格与制作限制；不影响先写正文。
+                        {t("script.studio.briefEmptyHint")}
                       </p>
                     )}
                   <Button
@@ -624,7 +694,7 @@ export function ScriptStudio({
                     disabled={!canWrite}
                     onClick={openSettingsDialog}
                   >
-                    资料来源与使用说明：查看
+                    {t("script.studio.rightsView")}
                   </Button>
                 </section>
                 <details
@@ -633,19 +703,18 @@ export function ScriptStudio({
                   onToggle={issuesToggle}
                 >
                   <summary>
-                    结构检查与修改影响（
-                    {issues.length +
-                      (reviewRead.value
-                        ? 0
-                        : production.items.reduce(
-                            (sum, item) => sum + item.blockingReviewCount,
-                            0,
-                          ))}
-                    ）
+                    {t("script.studio.issuesSummary", {
+                      count:
+                        issues.length +
+                        (reviewRead.value
+                          ? 0
+                          : production.items.reduce(
+                              (sum, item) => sum + item.blockingReviewCount,
+                              0,
+                            )),
+                    })}
                   </summary>
-                  <small>
-                    仅检查版本依赖、分集归属和阻断意见，不代表戏剧质量审查。
-                  </small>
+                  <small>{t("script.studio.issuesHint")}</small>
                   {issues.map((issue, n) => (
                     <p key={n}>
                       <Button
@@ -676,7 +745,7 @@ export function ScriptStudio({
                             (id) =>
                               production.items.find((x) => x.id === id)!.title,
                           )
-                          .join("、")}
+                          .join(t("script.fieldValue.listSep"))}
                       </p>
                     ))}
                 </details>
@@ -687,18 +756,25 @@ export function ScriptStudio({
                   open={historyOpen}
                   onToggle={historyToggle}
                 >
-                  <summary>导出历史（{production.totals.exports}）</summary>
-                  <small>
-                    按保存的版本和模板重新生成；不代表制作方已收到。
-                  </small>
+                  <summary>
+                    {t("script.studio.exportHistorySummary", {
+                      count: production.totals.exports,
+                    })}
+                  </summary>
+                  <small>{t("script.studio.exportHistoryHint")}</small>
                   {(exportRead.value ?? []).map((record) => (
                     <article className="script-export-record" key={record.id}>
-                      <time>{scriptDisplayTime(record.createdAt)}</time>
+                      <time>
+                        {formatDateTime(record.createdAt, SCRIPT_TIME_FORMAT)}
+                      </time>
                       <small>
                         {" "}
-                        · {record.workingCopy ? "创作文稿" : "正式交付"}
+                        ·{" "}
+                        {record.workingCopy
+                          ? t("script.studio.exportWorkingCopy")
+                          : t("script.studio.exportDelivery")}
                       </small>
-                      <p>{record.titles.join("；")}</p>
+                      <p>{record.titles.join(t("script.studio.exportListSep"))}</p>
                       <Button
                         variant="secondary"
                         size="sm"
@@ -712,13 +788,15 @@ export function ScriptStudio({
                           )
                         }
                       >
-                        重新下载
+                        {t("script.studio.redownload")}
                       </Button>
                       <details>
-                        <summary>追溯信息</summary>
+                        <summary>{t("script.common.traceInfo")}</summary>
                         <small>
-                          导出记录：{record.id} · 剧本规范 v
-                          {record.contextRevision}
+                          {t("script.studio.exportRecordMeta", {
+                            id: record.id,
+                            revision: record.contextRevision,
+                          })}
                         </small>
                       </details>
                     </article>
@@ -741,7 +819,7 @@ export function ScriptStudio({
       )}
       {dialog === "production" && (
         <CreateDialog
-          title="手动新建剧本"
+          title={t("script.studio.createManual")}
           onClose={closeDialog}
           onSubmit={submitProduction}
         />
@@ -787,6 +865,8 @@ function ExportDialog({
     workingCopy: boolean,
   ) => void;
 }) {
+  useLocale();
+  const scriptKindLabels = getScriptKindLabels();
   const [workingCopy, setWorkingCopy] = useState(true);
   const items = production.items
     .filter((i) => i.kind === "episode" || i.kind === "scene")
@@ -834,7 +914,7 @@ function ExportDialog({
   const eligible = workingCopy ? copyEligible : deliveryEligible;
   const [selected, setSelected] = useState(() => new Set(copyEligible));
   return (
-    <StudioDialog title="导出 Word" onClose={onClose}>
+    <StudioDialog title={t("script.studio.exportWord")} onClose={onClose}>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -848,9 +928,9 @@ function ExportDialog({
         }}
       >
         <Field>
-          导出用途
+          {t("script.export.purpose")}
           <Select
-            aria-label="导出用途"
+            aria-label={t("script.export.purpose")}
             value={workingCopy ? "working-copy" : "delivery"}
             onChange={(event) => {
               const copy = event.target.value === "working-copy";
@@ -858,22 +938,29 @@ function ExportDialog({
               setSelected(new Set(copy ? copyEligible : deliveryEligible));
             }}
           >
-            <option value="working-copy">创作文稿 · 无需审阅</option>
-            <option value="delivery">正式交付 · 仅已审阅锁稿版本</option>
+            <option value="working-copy">
+              {t("script.export.purposeWorkingCopy")}
+            </option>
+            <option value="delivery">
+              {t("script.export.purposeDelivery")}
+            </option>
           </Select>
         </Field>
         <p className="script-hint">
           {workingCopy
-            ? "导出已保存的正文，不改变文稿状态；文件标记为创作副本，不含本机未保存的修改。"
-            : "正式交付只包含审阅有效的锁定稿。"}
-          选择分场时同时包含所属集。
+            ? t("script.export.hintWorkingCopy")
+            : t("script.export.hintDelivery")}
+          {t("script.export.hintSceneIncludeParent")}
         </p>
         <fieldset className="script-export-items">
-          <legend>导出内容</legend>
+          <legend>{t("script.export.itemsLegend")}</legend>
           {items.length > 0 && (
             <div className="script-export-toolbar">
               <span>
-                已选 {selected.size} / {eligible.size} 项
+                {t("script.export.selectedCount", {
+                  selected: selected.size,
+                  eligible: eligible.size,
+                })}
               </span>
               <div className="script-export-toolbar-actions">
                 <Button
@@ -884,7 +971,7 @@ function ExportDialog({
                   }
                   onClick={() => setSelected(new Set(eligible))}
                 >
-                  全选
+                  {t("script.export.selectAll")}
                 </Button>
                 <Button
                   variant="link"
@@ -892,7 +979,7 @@ function ExportDialog({
                   disabled={selected.size === 0}
                   onClick={() => setSelected(new Set())}
                 >
-                  清空选择
+                  {t("script.export.clearSelection")}
                 </Button>
               </div>
             </div>
@@ -920,19 +1007,20 @@ function ExportDialog({
               />
               {scriptKindLabels[item.kind]} · {item.title} · v{item.revision}
               {!eligible.has(item.id) &&
-                (workingCopy ? " · 尚无已保存正文" : " · 需完成审阅锁稿")}
+                (workingCopy
+                  ? t("script.export.noSavedText")
+                  : t("script.export.needsLock"))}
             </label>
           ))}
           {!items.length && (
-            <p className="text-muted-foreground">尚无分集或分场。</p>
+            <p className="text-muted-foreground">
+              {t("script.export.emptyItems")}
+            </p>
           )}
         </fieldset>
         <DialogFooter>
-          <Button
-            variant="secondary"
-            onClick={onClose}
-          >
-            取消
+          <Button variant="secondary" onClick={onClose}>
+            {t("script.common.cancel")}
           </Button>
           <Button
             variant="primary"
@@ -940,7 +1028,7 @@ function ExportDialog({
             type="submit"
             disabled={!selected.size}
           >
-            导出所选
+            {t("script.export.submit")}
           </Button>
         </DialogFooter>
       </form>
@@ -956,6 +1044,7 @@ function CreateDialog({
   onClose: () => void;
   onSubmit: (title: string) => Promise<void>;
 }) {
+  useLocale();
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -976,10 +1065,10 @@ function CreateDialog({
         }}
       >
         <Field>
-          剧本名称
+          {t("script.createDialog.name")}
           <Input
-            aria-label="剧本名称"
-            placeholder="剧本名称"
+            aria-label={t("script.createDialog.name")}
+            placeholder={t("script.createDialog.name")}
             value={name}
             onChange={(e) => setName(e.target.value)}
             maxLength={180}
@@ -988,12 +1077,8 @@ function CreateDialog({
         </Field>
         {error && <FieldError>{error}</FieldError>}
         <DialogFooter>
-          <Button
-            variant="secondary"
-            disabled={busy}
-            onClick={onClose}
-          >
-            取消
+          <Button variant="secondary" disabled={busy} onClick={onClose}>
+            {t("script.common.cancel")}
           </Button>
           <Button
             variant="primary"
@@ -1001,7 +1086,9 @@ function CreateDialog({
             type="submit"
             disabled={busy || !name.trim()}
           >
-            {busy ? "创建中…" : "创建"}
+            {busy
+              ? t("script.createDialog.creating")
+              : t("script.createDialog.submit")}
           </Button>
         </DialogFooter>
       </form>
@@ -1023,6 +1110,9 @@ function CreateItemDialog({
   onClose: () => void;
   onCreated: (id: string) => void;
 }) {
+  useLocale();
+  const scriptCreateLabels = getScriptCreateLabels();
+  const scriptKindLabels = getScriptKindLabels();
   const [kind, setKind] = useState<ScriptItem["kind"]>(initialKind);
   const [title, setTitle] = useState("");
   const [parent, setParent] = useState(initialParent ?? "");
@@ -1041,7 +1131,7 @@ function CreateItemDialog({
               const episode = production.items.find(
                 (i) => i.id === parent && i.kind === "episode",
               );
-              if (!episode) throw new Error("请先选择所属分集。");
+              if (!episode) throw new Error(t("script.createItem.missingEpisode"));
               draft.parentId = episode.id;
               draft.dependencies = [
                 { itemId: episode.id, revision: episode.revision },
@@ -1062,9 +1152,9 @@ function CreateItemDialog({
         }}
       >
         <Field>
-          类型
+          {t("script.createItem.type")}
           <Select
-            aria-label="条目类型"
+            aria-label={t("script.createItem.typeAria")}
             value={kind}
             onChange={(e) => setKind(e.target.value as ScriptItem["kind"])}
           >
@@ -1076,10 +1166,10 @@ function CreateItemDialog({
           </Select>
         </Field>
         <Field>
-          标题
+          {t("script.createItem.title")}
           <Input
-            aria-label="条目标题"
-            placeholder="输入条目标题"
+            aria-label={t("script.createItem.titleAria")}
+            placeholder={t("script.createItem.titlePlaceholder")}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             required
@@ -1088,14 +1178,14 @@ function CreateItemDialog({
         </Field>
         {kind === "scene" && (
           <Field>
-            所属分集
+            {t("script.createItem.parentEpisode")}
             <Select
-              aria-label="所属分集"
+              aria-label={t("script.createItem.parentEpisode")}
               value={parent}
               onChange={(e) => setParent(e.target.value)}
               required
             >
-              <option value="">请选择</option>
+              <option value="">{t("script.common.choose")}</option>
               {production.items
                 .filter((i) => i.kind === "episode")
                 .map((i) => (
@@ -1108,12 +1198,8 @@ function CreateItemDialog({
         )}
         {error && <FieldError>{error}</FieldError>}
         <DialogFooter>
-          <Button
-            variant="secondary"
-            disabled={busy}
-            onClick={onClose}
-          >
-            取消
+          <Button variant="secondary" disabled={busy} onClick={onClose}>
+            {t("script.common.cancel")}
           </Button>
           <Button
             variant="primary"
@@ -1121,7 +1207,7 @@ function CreateItemDialog({
             type="submit"
             disabled={busy || !title.trim()}
           >
-            创建条目
+            {t("script.createItem.submit")}
           </Button>
         </DialogFooter>
       </form>
@@ -1139,6 +1225,7 @@ function ProductionSettings({
   run: ScriptRun;
   onClose: () => void;
 }) {
+  useLocale();
   const [value, setValue] = useState(() => structuredClone(production));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1152,7 +1239,7 @@ function ProductionSettings({
         ?.members.includes(a.principalId),
   );
   return (
-    <StudioDialog title="剧本设置" onClose={onClose}>
+    <StudioDialog title={t("script.studio.settings")} onClose={onClose}>
       <form
         className="script-settings"
         onSubmit={async (e) => {
@@ -1177,12 +1264,9 @@ function ProductionSettings({
           }
         }}
       >
-        <p className="script-hint">
-          创作要求、资料说明或审阅人变更需要重新审阅；改名和 Word
-          排版不影响已批准的稿件。
-        </p>
+        <p className="script-hint">{t("script.settings.hint")}</p>
         <Field>
-          剧名
+          {t("script.settings.title")}
           <Input
             value={value.title}
             required
@@ -1192,7 +1276,7 @@ function ProductionSettings({
         </Field>
         <div className="script-form-grid">
           <Field>
-            创作方式
+            {t("script.settings.mode")}
             <Select
               value={brief.mode}
               onChange={(e) =>
@@ -1205,12 +1289,14 @@ function ProductionSettings({
                 })
               }
             >
-              <option value="original">原创</option>
-              <option value="adaptation">改编</option>
+              <option value="original">{t("script.library.modeOriginal")}</option>
+              <option value="adaptation">
+                {t("script.library.modeAdaptation")}
+              </option>
             </Select>
           </Field>
           <Field>
-            集数
+            {t("script.settings.episodeCount")}
             <Input
               type="number"
               min={1}
@@ -1225,7 +1311,7 @@ function ProductionSettings({
             />
           </Field>
           <Field>
-            每集秒数
+            {t("script.settings.episodeSeconds")}
             <Input
               type="number"
               min={15}
@@ -1242,11 +1328,11 @@ function ProductionSettings({
         </div>
         {(
           [
-            ["audience", "受众", 2000],
-            ["genre", "题材", 500],
-            ["style", "风格", 5000],
-            ["constraints", "制作约束", 10000],
-            ["rightsStatement", "资料来源与使用说明", 5000],
+            ["audience", t("script.settings.audience"), 2000],
+            ["genre", t("script.settings.genre"), 500],
+            ["style", t("script.settings.style"), 5000],
+            ["constraints", t("script.settings.constraints"), 10000],
+            ["rightsStatement", t("script.settings.rightsStatement"), 5000],
           ] as const
         ).map(([field, label, max]) => (
           <Field key={field}>
@@ -1265,7 +1351,7 @@ function ProductionSettings({
           </Field>
         ))}
         <fieldset>
-          <legend>指定审阅人（人工）</legend>
+          <legend>{t("script.settings.reviewersLegend")}</legend>
           {people.map((a) => (
             <label key={a.id} className="script-checkbox">
               <Checkbox
@@ -1291,10 +1377,10 @@ function ProductionSettings({
           ))}
         </fieldset>
         <details>
-          <summary>Word 交付模板</summary>
+          <summary>{t("script.settings.templateSummary")}</summary>
           <div className="mt-2 flex flex-col gap-3">
             <Field>
-              模板标题
+              {t("script.settings.templateTitle")}
               <Input
                 value={template.title}
                 maxLength={100}
@@ -1308,7 +1394,7 @@ function ProductionSettings({
               />
             </Field>
             <Field>
-              场景标题前缀
+              {t("script.settings.sceneHeading")}
               <Input
                 value={template.sceneHeading}
                 maxLength={80}
@@ -1323,7 +1409,7 @@ function ProductionSettings({
             </Field>
             <div className="script-form-grid">
               <Field>
-                字体
+                {t("script.settings.font")}
                 <Select
                   value={template.font}
                   onChange={(e) =>
@@ -1342,7 +1428,7 @@ function ProductionSettings({
                 </Select>
               </Field>
               <Field>
-                字号
+                {t("script.settings.fontSize")}
                 <Input
                   type="number"
                   min={9}
@@ -1362,9 +1448,9 @@ function ProductionSettings({
             </div>
             {(
               [
-                ["includeNotes", "包含制作说明"],
-                ["includeContinuity", "包含连续性说明"],
-                ["pageBreakEpisodes", "按分集分页"],
+                ["includeNotes", t("script.settings.includeNotes")],
+                ["includeContinuity", t("script.settings.includeContinuity")],
+                ["pageBreakEpisodes", t("script.settings.pageBreakEpisodes")],
               ] as const
             ).map(([key, label]) => (
               <label key={key} className="script-checkbox">
@@ -1384,12 +1470,8 @@ function ProductionSettings({
         </details>
         {error && <FieldError>{error}</FieldError>}
         <DialogFooter>
-          <Button
-            variant="secondary"
-            disabled={busy}
-            onClick={onClose}
-          >
-            取消
+          <Button variant="secondary" disabled={busy} onClick={onClose}>
+            {t("script.common.cancel")}
           </Button>
           <Button
             variant="primary"
@@ -1397,7 +1479,7 @@ function ProductionSettings({
             type="submit"
             disabled={busy || !value.reviewerPrincipalIds.length}
           >
-            {busy ? "保存中…" : "保存规范"}
+            {busy ? t("script.settings.saving") : t("script.settings.submit")}
           </Button>
         </DialogFooter>
       </form>

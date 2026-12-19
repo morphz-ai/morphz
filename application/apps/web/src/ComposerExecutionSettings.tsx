@@ -14,6 +14,7 @@ import { ExecutionNodeRenameDialog } from "./ExecutionNodeRenameDialog.js";
 import { ExecutionNodeRows } from "./ExecutionNodeRows.js";
 import type { SessionPermissionsSnapshot } from "../../../packages/core/src/session-permissions.js";
 import { approvalLabel, ComposerApprovalIcon } from "./ComposerApprovalIcon.js";
+import { t, useLocale } from "./i18n/index.js";
 import type { ReasoningEffort } from "../../../packages/core/src/inference.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { ModelPicker } from "./ModelPicker.js";
@@ -100,6 +101,7 @@ export function ComposerExecutionSettings({
   onExecutionSelection,
   evaluation,
 }: ComposerExecutionSettingsProps) {
+  useLocale();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [targetOpen, setTargetOpen] = useState(false);
   const [editing, setEditing] = useState<{
@@ -117,7 +119,9 @@ export function ComposerExecutionSettings({
   const targetControls: ComposerTargetControls | null =
     showingBrowserBeforeSelection
       ? {
-          displayLabel: currentBrowser?.nickname || "当前浏览器",
+          displayLabel:
+            currentBrowser?.nickname ||
+            t("conversation.execution.currentBrowser"),
           selectedIsCloud: false,
           selectedIsBrowser: true,
           selectedBrowserBrand: currentBrowser?.brand,
@@ -127,9 +131,13 @@ export function ComposerExecutionSettings({
             ? [
                 {
                   id: "current-browser",
-                  label: currentBrowser.nickname || "当前浏览器",
+                  label:
+                    currentBrowser.nickname ||
+                    t("conversation.execution.currentBrowser"),
                   detail: currentBrowser.nickname
-                    ? `当前浏览器 · ${currentBrowser.name}`
+                    ? t("conversation.execution.currentBrowserDetail", {
+                        name: currentBrowser.name,
+                      })
                     : currentBrowser.name,
                   defaultName: currentBrowser.name,
                   nickname: currentBrowser.nickname,
@@ -225,28 +233,48 @@ export function ComposerExecutionSettings({
     [onResolvedReasoningChange],
   );
   const permissionLabel = !directoryReady
-    ? "正在核对授权目录"
+    ? t("conversation.execution.checkingDirectories")
     : directoryCount
-      ? `已授权 ${directoryCount} 个目录`
-      : "未添加授权目录";
+      ? t("conversation.execution.authorizedDirectories", {
+          count: directoryCount,
+        })
+      : t("conversation.execution.noDirectories");
   const sessionDefault = evaluation && !evaluation.once;
   const modelDescription = evaluation?.once
-    ? "仅用于本次发送，不修改会话默认设置。"
+    ? t("conversation.execution.modelOnceDesc")
     : evaluation
     ? evaluation.scopeKind === "not_started"
-      ? "首次发送时保存为会话默认；后续未单独指定的执行跟随此选择。"
-      : `模型与推理在${evaluation.scopeKind === "global" ? "当前全局会话持续生效，跨项目" : "当前会话持续生效"}；进行中请求不打断，后续调用跟随选择，显式任务设置优先。`
-    : "模型与推理用于后续新输入，不改变已提交工作";
+      ? t("conversation.execution.modelNotStartedDesc")
+      : t("conversation.execution.modelPersistentDesc", {
+          scope:
+            evaluation.scopeKind === "global"
+              ? t("conversation.execution.scopeGlobal")
+              : t("conversation.execution.scopeSession"),
+        })
+    : t("conversation.execution.modelFallbackDesc");
   const modelState = evaluation?.error
-    ? `；${evaluation.error}`
+    ? t("conversation.execution.errorSuffix", { error: evaluation.error })
     : evaluation?.saving || evaluation?.pending
-      ? "；正在保存模型设置"
+      ? t("conversation.execution.savingModelSuffix")
       : evaluation?.loading
-        ? "；正在读取模型设置"
+        ? t("conversation.execution.loadingModelSuffix")
         : "";
   const description = continuation
-    ? "补充沿用原工作模型与权限；此处不改变正在执行的工作"
-    : `${summary.model}${summary.configured && summary.reasoning ? ` · ${summary.reasoning}` : ""} · ${approvalLabel(nextApproval)} · ${permissionLabel}；${modelDescription}${modelState}${nextApproval ? "；审批方式随每次发送提交" : ""}`;
+    ? t("conversation.execution.continuationDesc")
+    : t("conversation.execution.summaryDesc", {
+        model: summary.model,
+        reasoning:
+          summary.configured && summary.reasoning
+            ? ` · ${summary.reasoning}`
+            : "",
+        approval: approvalLabel(nextApproval),
+        permission: permissionLabel,
+        modelDesc: modelDescription,
+        modelState,
+        approvalNote: nextApproval
+          ? t("conversation.execution.approvalPerSendSuffix")
+          : "",
+      });
   const modelUnconfigured =
     !continuation &&
     !summary.configured &&
@@ -255,8 +283,8 @@ export function ComposerExecutionSettings({
     <>
       {!continuation && targetControls && (
         <ComposerOptions
-          label="默认执行节点"
-          menuLabel="执行节点选项"
+          label={t("conversation.execution.defaultNodeLabel")}
+          menuLabel={t("conversation.execution.nodeOptionsLabel")}
           mobileSheet
           triggerClassName="composer-target-trigger"
           menuClassName="composer-approval-menu composer-target-menu"
@@ -268,7 +296,9 @@ export function ComposerExecutionSettings({
           singleChoice
           align="end"
           onOpenChange={setTargetOpen}
-          description={`${targetTitle}。选择后续工作使用的执行节点。进行中的工作继续使用原节点。`}
+          description={t("conversation.execution.nodePickerDesc", {
+            title: targetTitle,
+          })}
           triggerIcon={
             <>
               {targetControls.selectedIsBrowser ? (
@@ -323,7 +353,7 @@ export function ComposerExecutionSettings({
           options={[
             ...(showExtensionGuide
               ? [{
-                  label: "安装或连接浏览器扩展…",
+                  label: t("conversation.execution.installExtension"),
                   icon: <Puzzle size={14} aria-hidden="true" />,
                   action: true,
                   onSelect: () =>
@@ -332,7 +362,7 @@ export function ComposerExecutionSettings({
               : []),
             ...(onAddExecutionNode
               ? [{
-                  label: "添加执行节点…",
+                  label: t("conversation.execution.addNode"),
                   icon: <Plus size={14} aria-hidden="true" />,
                   action: true,
                   onSelect: onAddExecutionNode,
@@ -351,9 +381,9 @@ export function ComposerExecutionSettings({
         />
       )}
       <ComposerOptions
-        label="执行设置"
+        label={t("conversation.execution.settingsLabel")}
       description={description}
-      menuLabel="执行设置"
+      menuLabel={t("conversation.execution.settingsLabel")}
       mobileSheet
       triggerClassName="composer-settings-trigger"
       menuClassName="composer-settings-menu"
@@ -373,14 +403,16 @@ export function ComposerExecutionSettings({
               />
             )}
             {continuation
-              ? "沿用原工作"
+              ? t("conversation.execution.followOriginal")
               : evaluation?.error
-                ? "模型设置未确认"
+                ? t("conversation.execution.modelUnconfirmed")
               : evaluation?.saving || evaluation?.pending
-                ? "保存中…"
+                ? t("conversation.execution.saving")
               : evaluation?.loading && !evaluation.editable
-                ? "读取模型…"
-                : evaluation?.once ? `本次 · ${summary.model}` : summary.model}
+                ? t("conversation.execution.loadingModel")
+                : evaluation?.once
+                  ? t("conversation.execution.onceModel", { model: summary.model })
+                  : summary.model}
           </span>
           {!continuation && !evaluation?.error && !evaluation?.pending &&
             !evaluation?.saving && (!evaluation?.loading || evaluation.editable) &&
@@ -393,7 +425,7 @@ export function ComposerExecutionSettings({
             className="composer-permission-summary"
             aria-label={
               continuation
-                ? "沿用原工作权限"
+                ? t("conversation.execution.followOriginalPermissions")
                 : approvalLabel(nextApproval)
             }
           >
@@ -418,13 +450,19 @@ export function ComposerExecutionSettings({
           >
             {!continuation && evaluation && (
               <div className="composer-evaluation-scope">
-                <span>{evaluation.error ? "未确认" : evaluation.saving || evaluation.pending
-                  ? "保存中…"
-                  : evaluation.once ? "本次输入" : "会话默认"}</span>
+                <span>
+                  {evaluation.error
+                    ? t("conversation.execution.unconfirmed")
+                    : evaluation.saving || evaluation.pending
+                      ? t("conversation.execution.saving")
+                      : evaluation.once
+                        ? t("conversation.execution.thisInput")
+                        : t("conversation.execution.sessionDefault")}
+                </span>
                 <label className="flex items-center gap-2">
-                  仅本次
+                  {t("conversation.execution.onceOnly")}
                   <Switch
-                    aria-label="仅本次发送"
+                    aria-label={t("conversation.execution.onceOnlyAriaLabel")}
                     checked={evaluation.once}
                     disabled={disabled || !evaluation.editable || !!evaluation.error || evaluation.pending || evaluation.saving}
                     onChange={(event) => evaluation.setOnce(event.target.checked)}
@@ -434,7 +472,7 @@ export function ComposerExecutionSettings({
             )}
             {continuation ? (
               <p className="composer-continuation-settings">
-                补充沿用原工作的模型、推理与授权，不改变在途工作。
+                {t("conversation.execution.continuationNote")}
               </p>
             ) : (
               <ModelPicker
@@ -458,7 +496,11 @@ export function ComposerExecutionSettings({
                       }
                     : undefined
                 }
-                label={sessionDefault ? "会话模型" : undefined}
+                label={
+                  sessionDefault
+                    ? t("conversation.execution.sessionModelLabel")
+                    : undefined
+                }
                 inheritedModel={evaluation?.once ? evaluation.defaults.model ?? undefined : undefined}
                 description={evaluation ? modelDescription : undefined}
                 disabled={disabled || (evaluation && !evaluation.editable)}
@@ -466,7 +508,9 @@ export function ComposerExecutionSettings({
                 reasoning={{
                   value: reasoning,
                   onChange: onReasoningChange,
-                  label: sessionDefault ? "会话推理强度" : undefined,
+                  label: sessionDefault
+                    ? t("conversation.execution.sessionReasoningLabel")
+                    : undefined,
                   inherit: !!evaluation,
                   inherited: evaluation?.once ? evaluation.defaults.reasoningEffort ?? undefined : undefined,
                 }}
@@ -481,7 +525,7 @@ export function ComposerExecutionSettings({
                   disabled={evaluation.loading || disabled}
                   onClick={() => void evaluation.reconcile().catch(() => {})}
                 >
-                  重新读取
+                  {t("conversation.execution.reload")}
                 </Button>
               </div>
             )}

@@ -1,10 +1,27 @@
 import { MORPHZ_MARK_PATH } from "./BrandMark.js";
+import { t } from "./i18n/index.js";
+import { intlLocale } from "./i18n/format.js";
 
 export type SharePicture = { blob: Blob; width: number; height: number };
 export const shareImageTemplates = [
-  { id: "simple", label: "简洁" },
-  { id: "card", label: "卡片" },
-  { id: "paper", label: "纸笺" },
+  {
+    id: "simple",
+    get label() {
+      return t("conversation.share.templateSimple");
+    },
+  },
+  {
+    id: "card",
+    get label() {
+      return t("conversation.share.templateCard");
+    },
+  },
+  {
+    id: "paper",
+    get label() {
+      return t("conversation.share.templatePaper");
+    },
+  },
 ] as const;
 export type ShareImageTemplate = (typeof shareImageTemplates)[number]["id"];
 export const SHARE_WIDTH = 600;
@@ -24,7 +41,7 @@ export function sharePageSlices(
     !Number.isFinite(budget) ||
     budget < 100
   )
-    throw new Error("消息图片尺寸无效。");
+    throw new Error(t("conversation.share.invalidSize"));
   const slices: { start: number; end: number }[] = [];
   for (let start = 0; start < Math.ceil(height);) {
     let end = Math.min(start + budget, Math.ceil(height));
@@ -46,9 +63,7 @@ export function sharePageSlices(
     }
     slices.push({ start, end });
     if (slices.length > MAX_PAGES)
-      throw new Error(
-        "这条消息过长，无法一次生成图片；请分段分享。正文没有被截断。",
-      );
+      throw new Error(t("conversation.share.tooLong"));
     start = end;
   }
   return slices;
@@ -61,7 +76,8 @@ function check(signal: AbortSignal) {
 function pictureReady(image: HTMLImageElement, signal: AbortSignal) {
   check(signal);
   if (image.complete) {
-    if (!image.naturalWidth) throw new Error("消息中的图片未能载入，请重试。");
+    if (!image.naturalWidth)
+      throw new Error(t("conversation.share.imageLoadFailed"));
     return Promise.resolve();
   }
   return new Promise<void>((resolve, reject) => {
@@ -73,10 +89,11 @@ function pictureReady(image: HTMLImageElement, signal: AbortSignal) {
       error ? reject(error) : resolve();
     };
     const loaded = () => finish();
-    const failed = () => finish(new Error("消息中的图片未能载入，请重试。"));
+    const failed = () =>
+      finish(new Error(t("conversation.share.imageLoadFailed")));
     const cancelled = () => finish(signal.reason);
     const timer = setTimeout(
-      () => finish(new Error("图片生成超时，请重试。")),
+      () => finish(new Error(t("conversation.share.timeout"))),
       15000,
     );
     image.addEventListener("load", loaded, { once: true });
@@ -88,7 +105,7 @@ function pictureReady(image: HTMLImageElement, signal: AbortSignal) {
 export function shareMessageDate(createdAt: string) {
   const date = new Date(createdAt);
   return Number.isFinite(date.getTime())
-    ? date.toLocaleString("zh-CN", {
+    ? date.toLocaleString(intlLocale(), {
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
@@ -126,7 +143,7 @@ export async function renderSharePictures(
     zoom <= 0 ||
     contentHeight < 1
   )
-    throw new Error("消息尚未排版完成，请重试。");
+    throw new Error(t("conversation.share.layoutIncomplete"));
   const bands: { top: number; bottom: number }[] = [];
   const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {
@@ -168,9 +185,9 @@ export async function renderSharePictures(
       canvas.width = original.naturalWidth;
       canvas.height = original.naturalHeight;
       if (canvas.width * canvas.height > 16_000_000)
-        throw new Error("消息中的图片过大，无法生成分享图片。");
+        throw new Error(t("conversation.share.embeddedImageTooLarge"));
       const context = canvas.getContext("2d");
-      if (!context) throw new Error("当前环境无法生成图片。");
+      if (!context) throw new Error(t("conversation.share.envUnsupported"));
       context.drawImage(original, 0, 0);
       (copy as HTMLImageElement).src = canvas.toDataURL("image/png");
     }
@@ -207,7 +224,7 @@ export async function renderSharePictures(
     canvas.width = width * 2;
     canvas.height = height * 2;
     const context = canvas.getContext("2d");
-    if (!context) throw new Error("当前环境无法生成图片。");
+    if (!context) throw new Error(t("conversation.share.envUnsupported"));
     context.scale(2, 2);
     // Independent document typography; the palette still follows the App's
     // effective appearance. Template choices never change that App preference.
@@ -271,7 +288,7 @@ export async function renderSharePictures(
     context.font = `13px ${font}`;
     if (metadata.partial)
       context.fillText(
-        "当前已显示内容（未完成）",
+        t("conversation.share.partialNotice"),
         52,
         height - (stationery ? 30 : 46),
       );
@@ -286,14 +303,16 @@ export async function renderSharePictures(
     const blob = await new Promise<Blob>((resolve, reject) =>
       canvas.toBlob(
         (value) =>
-          value ? resolve(value) : reject(new Error("图片生成失败，请重试。")),
+          value
+            ? resolve(value)
+            : reject(new Error(t("conversation.share.generateFailed"))),
         "image/png",
       ),
     );
     check(signal);
     bytes += blob.size;
     if (blob.size > 16 * 1024 * 1024 || bytes > MAX_BYTES)
-      throw new Error("分享图片过大，请分段分享。正文没有被截断。");
+      throw new Error(t("conversation.share.outputTooLarge"));
     pictures.push({ blob, width: canvas.width, height: canvas.height });
     canvas.width = canvas.height = 0;
   }
@@ -303,7 +322,8 @@ export async function renderSharePictures(
 export function pngBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("无法读取分享图片。"));
+    reader.onerror = () =>
+      reject(new Error(t("conversation.share.readFailed")));
     reader.onload = () => resolve(String(reader.result).split(",")[1]!);
     reader.readAsDataURL(blob);
   });

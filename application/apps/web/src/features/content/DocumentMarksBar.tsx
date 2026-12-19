@@ -7,13 +7,16 @@ import {
   FieldError,
   Input,
 } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
-const COLOR_OPTIONS: Array<{ value: MarkColor; label: string }> = [
-  { value: "yellow", label: "琥珀黄" },
-  { value: "green", label: "薄荷绿" },
-  { value: "blue", label: "晴空蓝" },
-  { value: "pink", label: "珊瑚粉" },
-];
+function getColorOptions(): Array<{ value: MarkColor; label: string }> {
+  return [
+    { value: "yellow", label: t("library.marks.colorYellow") },
+    { value: "green", label: t("library.marks.colorGreen") },
+    { value: "blue", label: t("library.marks.colorBlue") },
+    { value: "pink", label: t("library.marks.colorPink") },
+  ];
+}
 
 /** Unified personal highlights & notes bar backed by Reader marks. */
 export function DocumentMarksBar({
@@ -47,6 +50,8 @@ export function DocumentMarksBar({
   onOpenReader?: () => void;
   onJumpToMark?: (markId: string) => void;
 }) {
+  useLocale();
+  const colorOptions = getColorOptions();
   const [newColor, setNewColor] = useState<MarkColor>("yellow");
   const [newNote, setNewNote] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -83,12 +88,12 @@ export function DocumentMarksBar({
     <section
       className="doc-marks-bar"
       role="region"
-      aria-label="高亮与笔记"
+      aria-label={t("library.marks.sectionTitle")}
     >
       <div className="doc-marks-header">
         <div className="doc-marks-title">
           <Highlighter size={14} aria-hidden="true" />
-          <span>高亮与笔记</span>
+          <span>{t("library.marks.sectionTitle")}</span>
           {marks.length > 0 && (
             <span className="doc-marks-count">{marks.length}</span>
           )}
@@ -103,7 +108,7 @@ export function DocumentMarksBar({
               onClick={() => void onRestoreUndo()}
             >
               <RotateCcw size={12} aria-hidden="true" />
-              撤销删除高亮
+              {t("library.marks.undoRemove")}
             </Button>
           )}
           {onOpenReader && (
@@ -114,7 +119,7 @@ export function DocumentMarksBar({
               onClick={onOpenReader}
             >
               <BookOpen size={12} aria-hidden="true" />
-              阅读模式查看
+              {t("library.marks.openInReader")}
             </Button>
           )}
           {marks.length > 0 && !pendingQuote && (
@@ -125,7 +130,7 @@ export function DocumentMarksBar({
               aria-expanded={expanded}
               onClick={() => setExpanded((v) => !v)}
             >
-              {expanded ? "收起" : "展开"}
+              {expanded ? t("library.marks.collapse") : t("library.marks.expand")}
             </Button>
           )}
         </div>
@@ -140,8 +145,8 @@ export function DocumentMarksBar({
               {pendingQuote}
             </mark>
           </p>
-          <div className="doc-mark-color-row" role="group" aria-label="选择高亮颜色">
-            {COLOR_OPTIONS.map((c) => (
+          <div className="doc-mark-color-row" role="group" aria-label={t("library.marks.chooseColor")}>
+            {colorOptions.map((c) => (
               <Button
                 key={c.value}
                 type="button"
@@ -157,8 +162,8 @@ export function DocumentMarksBar({
           </div>
           <div className="doc-mark-note-input-row">
             <Input
-              aria-label="高亮笔记内容"
-              placeholder="补充随手笔记（留空则仅保留高亮）…"
+              aria-label={t("library.marks.noteContentAria")}
+              placeholder={t("library.marks.barPlaceholder")}
               value={newNote}
               disabled={busy}
               onChange={(e) => setNewNote(e.target.value)}
@@ -181,7 +186,7 @@ export function DocumentMarksBar({
               onClick={onCancelPending}
             >
               <X size={13} aria-hidden="true" />
-              取消
+              {t("library.common.cancel")}
             </Button>
             <Button
               type="button"
@@ -191,7 +196,7 @@ export function DocumentMarksBar({
               onClick={() => void submitNew()}
             >
               <Plus size={13} aria-hidden="true" />
-              {busy ? "保存中…" : "保存高亮"}
+              {busy ? t("library.common.saving") : t("library.marks.saveHighlight")}
             </Button>
           </div>
         </div>
@@ -213,14 +218,14 @@ export function DocumentMarksBar({
                         : undefined
                     }
                     style={onJumpToMark ? { cursor: "pointer" } : undefined}
-                    title={onJumpToMark ? "点击定位到正文高亮处" : undefined}
+                    title={onJumpToMark ? t("library.marks.jumpTitle") : undefined}
                   >
                     {mark.quote}
                   </mark>
                   {isEditing ? (
                     <div className="doc-mark-edit-box">
-                      <div className="doc-mark-color-row" role="group" aria-label="修改高亮颜色">
-                        {COLOR_OPTIONS.map((c) => (
+                      <div className="doc-mark-color-row" role="group" aria-label={t("library.marks.changeColor")}>
+                        {colorOptions.map((c) => (
                           <Button
                             key={c.value}
                             type="button"
@@ -236,7 +241,7 @@ export function DocumentMarksBar({
                       </div>
                       <div className="doc-mark-note-input-row">
                         <Input
-                          aria-label="编辑笔记"
+                          aria-label={t("library.marks.editNoteAria")}
                           value={editingNote}
                           disabled={busy}
                           onChange={(e) => setEditingNote(e.target.value)}
@@ -260,7 +265,7 @@ export function DocumentMarksBar({
                           disabled={busy}
                           onClick={() => setEditingId(null)}
                         >
-                          取消
+                          {t("library.common.cancel")}
                         </Button>
                         <Button
                           type="button"
@@ -274,7 +279,7 @@ export function DocumentMarksBar({
                           }
                         >
                           <Check size={12} aria-hidden="true" />
-                          保存
+                          {t("library.common.save")}
                         </Button>
                       </div>
                     </div>
@@ -288,7 +293,7 @@ export function DocumentMarksBar({
                       type="button"
                       variant="ghost"
                       size="xs"
-                      aria-label="编辑高亮笔记"
+                      aria-label={t("library.marks.popoverEditAria")}
                       disabled={busy || !online}
                       onClick={() => {
                         setEditingId(mark.id);
@@ -296,13 +301,13 @@ export function DocumentMarksBar({
                         setEditingColor(mark.color);
                       }}
                     >
-                      编辑
+                      {t("library.common.edit")}
                     </Button>
                     <Button
                       type="button"
                       variant="destructive-ghost"
                       size="xs"
-                      aria-label="删除高亮笔记"
+                      aria-label={t("library.marks.deleteAria")}
                       disabled={busy || !online}
                       onClick={() => void onRemove(mark)}
                     >

@@ -21,25 +21,37 @@ import { type ScriptItem } from "../../../packages/core/src/script-studio.js";
 import type { ScriptDirectoryItem } from "../../../packages/core/src/script-editor.js";
 import { scopedStorage } from "./client.js";
 import { ComposerOptions } from "./ComposerOptions.js";
-import { scriptStatusLabels as statuses } from "../../../packages/core/src/script-studio-presentation.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
-export const scriptCreateLabels: Record<ScriptItem["kind"], string> = {
-  outline: "新建全剧大纲",
-  episode: "新建一集",
-  scene: "添加分场",
-  character: "添加角色",
-  setting: "添加设定",
-  source: "添加参考资料",
-};
-const kindLabels = {
-  outline: "大纲",
-  episode: "分集",
-  scene: "分场",
-  setting: "设定",
-  character: "角色",
-  source: "资料",
-};
+export function getScriptCreateLabels(): Record<ScriptItem["kind"], string> {
+  return {
+    outline: t("script.create.outline"),
+    episode: t("script.create.episode"),
+    scene: t("script.create.scene"),
+    character: t("script.create.character"),
+    setting: t("script.create.setting"),
+    source: t("script.create.source"),
+  };
+}
+function getKindLabels(): Record<ScriptItem["kind"], string> {
+  return {
+    outline: t("script.kind.outline"),
+    episode: t("script.kind.episode"),
+    scene: t("script.kind.scene"),
+    setting: t("script.kind.setting"),
+    character: t("script.kind.character"),
+    source: t("script.kind.source"),
+  };
+}
+function getStatusLabels() {
+  return {
+    draft: t("script.status.draft"),
+    "in-review": t("script.status.inReview"),
+    approved: t("script.status.approved"),
+    locked: t("script.status.locked"),
+  };
+}
 const createKinds: ScriptItem["kind"][] = [
   "episode",
   "scene",
@@ -101,6 +113,10 @@ export function ScriptStudioNavigation({
   onCreate: (kind: ScriptItem["kind"], parentId?: string) => void;
   onNotice: (message: string) => void;
 }) {
+  useLocale();
+  const scriptCreateLabels = getScriptCreateLabels();
+  const kindLabels = getKindLabels();
+  const statuses = getStatusLabels();
   const directory = useMemo(() => scriptDirectory(items), [items]);
   const episodeTitles = useMemo(
     () =>
@@ -168,7 +184,7 @@ export function ScriptStudioNavigation({
     try {
       storage.writeLocal(locationKey, collapsed);
     } catch {
-      onNotice("目录展开状态暂时无法保存；文稿和草稿未受影响。");
+      onNotice(t("script.nav.collapseSaveError"));
     }
   }, [collapsed, locationKey]);
   useEffect(() => {
@@ -205,7 +221,11 @@ export function ScriptStudioNavigation({
         <span>{title}</span>
         {(mixed || item.status !== "draft") && (
           <small>
-            {mixed ? (item.kind === "character" ? "角色" : "设定") : ""}
+            {mixed
+              ? item.kind === "character"
+                ? t("script.nav.roleCharacter")
+                : t("script.nav.roleSetting")
+              : ""}
             {mixed && item.status !== "draft" ? " · " : ""}
             {item.status !== "draft" ? statuses[item.status] : null}
           </small>
@@ -259,7 +279,7 @@ export function ScriptStudioNavigation({
         id={directoryId}
         ref={nav}
         className="script-outline"
-        aria-label="剧本目录"
+        aria-label={t("script.nav.outlineAria")}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
           if (
@@ -307,10 +327,10 @@ export function ScriptStudioNavigation({
         }}
       >
         <div className="script-outline-actions">
-          <span>创作目录</span>
+          <span>{t("script.nav.heading")}</span>
           <ComposerOptions
-            label="添加剧本内容"
-            menuLabel="添加剧本内容菜单"
+            label={t("script.nav.addContent")}
+            menuLabel={t("script.nav.addContentMenu")}
             triggerIcon={<FilePlus2 />}
             triggerClassName="icon-button"
             below
@@ -333,9 +353,9 @@ export function ScriptStudioNavigation({
         </div>
         {(items.length > 1 || query) && (
           <CollectionSearch
-            label="查找剧本目录"
-            placeholder="集、场次、角色…"
-            clearLabel="清除目录搜索"
+            label={t("script.nav.searchLabel")}
+            placeholder={t("script.nav.searchPlaceholder")}
+            clearLabel={t("script.nav.clearSearch")}
             value={query}
             onChange={setQuery}
           />
@@ -343,7 +363,9 @@ export function ScriptStudioNavigation({
         {results ? (
           <div className="script-nav-matches">
             <p role="status" className="script-nav-empty">
-              {results.length ? `${results.length} 个匹配项` : "没有匹配的条目"}
+              {results.length
+                ? t("script.nav.matchCount", { count: results.length })
+                : t("script.nav.noMatches")}
             </p>
             {results.map((item) => (
               <div key={item.id}>
@@ -351,7 +373,7 @@ export function ScriptStudioNavigation({
                   {kindLabels[item.kind]}
                   {item.kind === "scene" &&
                     item.parentId &&
-                    ` · ${episodeTitles.get(item.parentId) ?? "待归属"}`}
+                    ` · ${episodeTitles.get(item.parentId) ?? t("script.nav.unassigned")}`}
                 </small>
                 {row(item)}
               </div>
@@ -367,11 +389,11 @@ export function ScriptStudioNavigation({
               onClick={() => choose()}
             >
               <LayoutDashboard />
-              <span>概览</span>
+              <span>{t("script.nav.overview")}</span>
             </Button>
             {group(
               "outlines",
-              "全剧大纲",
+              t("script.nav.groupOutlines"),
               <FileText />,
               directory.outlines.length,
               add("outline"),
@@ -380,12 +402,14 @@ export function ScriptStudioNavigation({
                   <div key={item.id}>{row(item)}</div>
                 ))
               ) : (
-                <p className="script-nav-empty">尚无全剧大纲</p>
+                <p className="script-nav-empty">
+                  {t("script.nav.emptyOutlines")}
+                </p>
               ),
             )}
             {group(
               "episodes",
-              "分集剧本",
+              t("script.nav.groupEpisodes"),
               <Clapperboard />,
               directory.episodes.length,
               add("episode"),
@@ -407,8 +431,13 @@ export function ScriptStudioNavigation({
                           unstyled
                           type="button"
                           className="icon-button script-episode-toggle"
-                          aria-label="分场目录"
-                          title={`${collapsed[episode.id] ? "展开" : "收起"} ${title} 的分场`}
+                          aria-label={t("script.nav.sceneDirectoryAria")}
+                          title={t("script.nav.episodeScenesToggleTitle", {
+                            action: collapsed[episode.id]
+                              ? t("script.nav.expand")
+                              : t("script.nav.collapse"),
+                            title,
+                          })}
                           aria-expanded={!collapsed[episode.id]}
                           aria-controls={`${id}-${episode.id}`}
                           onClick={() => toggle(episode.id)}
@@ -428,18 +457,22 @@ export function ScriptStudioNavigation({
                             <div key={scene.id}>{row(scene)}</div>
                           ))
                         ) : (
-                          <p className="script-nav-empty">尚无分场</p>
+                          <p className="script-nav-empty">
+                            {t("script.nav.emptyScenes")}
+                          </p>
                         )}
                       </div>
                     </div>
                   );
                 })}
                 {!directory.episodes.length && (
-                  <p className="script-nav-empty">从任意一集开始</p>
+                  <p className="script-nav-empty">
+                    {t("script.nav.emptyEpisodes")}
+                  </p>
                 )}
                 {directory.unassigned.length > 0 && (
                   <div className="script-unassigned">
-                    <span>待归属分场</span>
+                    <span>{t("script.nav.unassignedScenes")}</span>
                     {directory.unassigned.map((scene) => (
                       <div key={scene.id}>{row(scene)}</div>
                     ))}
@@ -449,12 +482,12 @@ export function ScriptStudioNavigation({
             )}
             {group(
               "people",
-              "设定与角色",
+              t("script.nav.groupPeople"),
               <Users />,
               directory.people.length,
               <ComposerOptions
-                label="添加设定或角色"
-                menuLabel="设定与角色操作"
+                label={t("script.nav.addPeopleLabel")}
+                menuLabel={t("script.nav.addPeopleMenu")}
                 triggerIcon={<Plus />}
                 triggerClassName="icon-button script-nav-add"
                 below
@@ -470,12 +503,14 @@ export function ScriptStudioNavigation({
                   <div key={item.id}>{row(item, true)}</div>
                 ))
               ) : (
-                <p className="script-nav-empty">按创作需要随时补充</p>
+                <p className="script-nav-empty">
+                  {t("script.nav.emptyPeople")}
+                </p>
               ),
             )}
             {group(
               "sources",
-              "参考资料",
+              t("script.nav.groupSources"),
               <BookOpen />,
               directory.sources.length,
               add("source"),
@@ -484,7 +519,9 @@ export function ScriptStudioNavigation({
                   <div key={item.id}>{row(item)}</div>
                 ))
               ) : (
-                <p className="script-nav-empty">原作、调研与参考</p>
+                <p className="script-nav-empty">
+                  {t("script.nav.emptySources")}
+                </p>
               ),
             )}
           </>

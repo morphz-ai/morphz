@@ -14,6 +14,7 @@ import {
   removeDockApplication,
   sameDockOrder,
 } from "./application-dock-interaction.js";
+import { t, useLocale } from "./i18n/index.js";
 
 type Source = "dock" | "launcher";
 export type SidebarDropIndicator = Readonly<{
@@ -118,6 +119,7 @@ export function useApplicationDockInteraction({
   onSidebarDrop?: (key: string, index: number | null) => void;
   onSidebarDragState?: (state: SidebarDropIndicator | null) => void;
 }) {
+  useLocale();
   const latest = useRef({
     keys,
     available,
@@ -398,7 +400,7 @@ export function useApplicationDockInteraction({
     cancel();
     if (nextSidebar?.over && latest.current.onSidebarDrop) {
       latest.current.onSidebarDrop(current.key, nextSidebar.index);
-      setAnnouncement("已固定到左侧栏");
+      setAnnouncement(t("common_b.dock.pinnedToSidebar"));
     } else if (destination.index !== null)
       commit(
         placeDockApplication(
@@ -407,17 +409,19 @@ export function useApplicationDockInteraction({
           current.key,
           destination.index,
         ),
-        "已更新 Dock 顺序",
+        t("common_b.dock.orderUpdated"),
         current.element,
       );
     else if (destination.removing) {
       if (document.activeElement === current.element)
         shortcuts.current
-          ?.querySelector<HTMLButtonElement>('button[aria-label="全部应用"]')
+          ?.querySelector<HTMLButtonElement>(
+            `button[aria-label="${t("applications.dock.allApps")}"]`,
+          )
           ?.focus({ preventScroll: true });
       commit(
         removeDockApplication(latest.current.keys, current.key),
-        "已从 Dock 移除快捷入口；应用仍保留",
+        t("common_b.dock.removedShortcut"),
       );
     }
   }
@@ -441,7 +445,7 @@ export function useApplicationDockInteraction({
             ),
           ),
         ),
-        "已更新 Dock 顺序",
+        t("common_b.dock.orderUpdated"),
         event.currentTarget,
       );
     } else if (event.key === "Delete" || event.key === "Backspace") {
@@ -449,11 +453,13 @@ export function useApplicationDockInteraction({
       event.stopPropagation();
       // Move focus before removing its node; a hidden trigger must not own it.
       shortcuts.current
-        ?.querySelector<HTMLButtonElement>('button[aria-label="全部应用"]')
+        ?.querySelector<HTMLButtonElement>(
+          `button[aria-label="${t("applications.dock.allApps")}"]`,
+        )
         ?.focus({ preventScroll: true });
       commit(
         removeDockApplication(keys, key),
-        "已从 Dock 移除快捷入口；应用仍保留",
+        t("common_b.dock.removedShortcut"),
       );
     }
   }

@@ -1,5 +1,6 @@
 import type { WorkspaceClient } from "./client.js";
 import type { SpeechStreamState } from "../../../packages/core/src/speech-stream.js";
+import { t } from "./i18n/index.js";
 
 /** One duplex session: audio writes and result reads run independently. */
 export class LiveDictation {
@@ -44,9 +45,9 @@ export class LiveDictation {
       this.text = state.text;
     }
     if (state.status === "error")
-      throw new Error(state.error || "语音识别中断，已识别文字保留。");
+      throw new Error(state.error || t("common_b.dictation.interrupted"));
     if (state.status === "cancelled")
-      throw new Error("听写已取消，已识别文字保留。");
+      throw new Error(t("common_b.dictation.cancelled"));
     if (state.status === "complete") {
       this.complete = true;
       this.queue = [];
@@ -60,10 +61,10 @@ export class LiveDictation {
     this.failed(
       error instanceof Error &&
         ["TimeoutError", "AbortError"].includes(error.name)
-        ? "语音连接超时，已识别文字保留；请检查网络后重新开始。"
+        ? t("common_b.dictation.timeout")
         : error instanceof Error
           ? error.message
-          : "语音连接中断，已识别文字保留。",
+          : t("common_b.dictation.connectionLost"),
     );
   }
   start() {
@@ -85,7 +86,7 @@ export class LiveDictation {
   enqueue(pcm: Uint8Array) {
     if (this.controller.signal.aborted || this.ending || this.complete) return;
     if (this.queuedBytes + pcm.byteLength > 160000) {
-      this.fail(new Error("语音网络传输跟不上，已停止听写；已识别文字保留。"));
+      this.fail(new Error(t("common_b.dictation.backpressure")));
       return;
     }
     this.queue.push(pcm);

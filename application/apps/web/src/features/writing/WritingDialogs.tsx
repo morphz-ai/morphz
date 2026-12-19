@@ -16,19 +16,17 @@ import {
   Select,
   Switch,
 } from "../../components/ui/index.js";
-
-const DATE_FORMAT = new Intl.DateTimeFormat("zh-CN", {
-  month: "numeric",
-  day: "numeric",
-});
-const COUNT_FORMAT = new Intl.NumberFormat("zh-CN");
+import { t, useLocale } from "../../i18n/index.js";
+import { formatNumber, formatShortDate } from "../../i18n/format.js";
 
 function formatTimeMs(ms: number | null): string {
-  return ms === null ? "未取得" : `${(ms / 1000).toFixed(2)} 秒`;
+  return ms === null
+    ? t("script.writing.notAvailable")
+    : t("script.writing.seconds", { value: (ms / 1000).toFixed(2) });
 }
 
 function formatTokenCount(value: number | null): string {
-  return value === null ? "未取得" : COUNT_FORMAT.format(value);
+  return value === null ? t("script.writing.notAvailable") : formatNumber(value);
 }
 
 export function WritingLibraryDialog({
@@ -68,6 +66,7 @@ export function WritingLibraryDialog({
   onSelectEntry: (entry: WritingRecord) => void;
   onLoadMore: () => void;
 }) {
+  useLocale();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   return (
@@ -76,12 +75,15 @@ export function WritingLibraryDialog({
       onClose={onClose}
       size="md"
       lightDismiss
-      aria-label="文稿"
+      aria-label={t("script.writing.docsTitle")}
       className="writing-library-dialog"
     >
       <DialogHeader>
-        <DialogTitle>文稿</DialogTitle>
-        <DialogClose onClick={onClose} aria-label="关闭文稿目录" />
+        <DialogTitle>{t("script.writing.docsTitle")}</DialogTitle>
+        <DialogClose
+          onClick={onClose}
+          aria-label={t("script.writing.closeDocsAria")}
+        />
       </DialogHeader>
       <DialogBody className="writing-library-body">
         <div className="writing-library-actions">
@@ -91,7 +93,7 @@ export function WritingLibraryDialog({
             size="sm"
             onClick={onCreateNew}
           >
-            新建
+            {t("script.writing.new")}
           </Button>
           <Button
             type="button"
@@ -99,14 +101,14 @@ export function WritingLibraryDialog({
             size="sm"
             onClick={() => fileInputRef.current?.click()}
           >
-            导入文本
+            {t("script.writing.importText")}
           </Button>
           <input
             ref={fileInputRef}
             type="file"
             hidden
             accept=".txt,.md,text/plain,text/markdown"
-            aria-label="导入文本文稿"
+            aria-label={t("script.writing.importAria")}
             onChange={(event) => {
               const chosen = event.currentTarget.files?.[0];
               event.currentTarget.value = "";
@@ -121,7 +123,7 @@ export function WritingLibraryDialog({
             disabled={!canExport}
             onClick={onExportCurrent}
           >
-            导出当前文稿
+            {t("script.writing.exportCurrent")}
           </Button>
         </div>
 
@@ -130,10 +132,10 @@ export function WritingLibraryDialog({
             type="search"
             size="default"
             className="w-full"
-            label="查找文稿"
-            placeholder="按标题查找文稿"
+            label={t("script.writing.searchDocsLabel")}
+            placeholder={t("script.writing.searchDocsPlaceholder")}
             value={query}
-            clearLabel="清除文稿搜索"
+            clearLabel={t("script.writing.clearDocsSearch")}
             onChange={onQueryChange}
             autoFocus
             maxLength={200}
@@ -151,7 +153,10 @@ export function WritingLibraryDialog({
         )}
 
         {entries.length > 0 && (
-          <ol className="writing-library-list" aria-label="文稿列表">
+          <ol
+            className="writing-library-list"
+            aria-label={t("script.writing.docsListAria")}
+          >
             {entries.map((entry) => {
               const active = entry.id === currentId;
               const dateStamp = entry.modifiedAt ?? entry.updatedAt;
@@ -165,7 +170,7 @@ export function WritingLibraryDialog({
                     onClick={() => onSelectEntry(entry)}
                   >
                     <span className="writing-library-item-title">
-                      {entry.title || "未命名文稿"}
+                      {entry.title || t("script.writing.untitled")}
                     </span>
                     {entry.projectTitle && (
                       <span className="writing-library-project-pill">
@@ -174,7 +179,10 @@ export function WritingLibraryDialog({
                     )}
                     {dateStamp ? (
                       <time className="writing-library-item-date">
-                        {DATE_FORMAT.format(dateStamp)}
+                        {formatShortDate(dateStamp, {
+                          month: "numeric",
+                          day: "numeric",
+                        })}
                       </time>
                     ) : null}
                   </Button>
@@ -192,7 +200,7 @@ export function WritingLibraryDialog({
             disabled={loading}
             onClick={onLoadMore}
           >
-            继续加载
+            {t("script.common.loadMore")}
           </Button>
         )}
       </DialogBody>
@@ -217,16 +225,17 @@ export function WritingSettingsDialog({
   metrics: WritingMetrics | null;
   onChangePreferences: (patch: Partial<WritingPreferences>) => void;
 }) {
+  useLocale();
   const models = config?.models ?? [];
   const selectedModel = models.find((m) => m.alias === preferences.model);
   const thinkingDisabled =
     !selectedModel || !(selectedModel.thinkingOn && selectedModel.thinkingOff);
   const thinkingHint =
     !selectedModel || (selectedModel.thinkingOn && selectedModel.thinkingOff)
-      ? "开启后可能需要更久。"
+      ? t("script.writing.thinkingHintDefault")
       : selectedModel.thinkingOn
-        ? "这个模型只配置了开启思考。"
-        : "这个模型只配置了关闭思考。";
+        ? t("script.writing.thinkingHintOnlyOn")
+        : t("script.writing.thinkingHintOnlyOff");
 
   return (
     <Dialog
@@ -234,12 +243,15 @@ export function WritingSettingsDialog({
       onClose={onClose}
       size="sm"
       lightDismiss
-      aria-label="写作设置"
+      aria-label={t("script.writing.settingsTitle")}
       className="writing-settings-dialog"
     >
       <DialogHeader>
-        <DialogTitle>写作设置</DialogTitle>
-        <DialogClose onClick={onClose} aria-label="关闭写作设置" />
+        <DialogTitle>{t("script.writing.settingsTitle")}</DialogTitle>
+        <DialogClose
+          onClick={onClose}
+          aria-label={t("script.writing.closeSettingsAria")}
+        />
       </DialogHeader>
       <DialogBody className="writing-settings-body">
         {statusText && (
@@ -249,9 +261,11 @@ export function WritingSettingsDialog({
         )}
 
         <div className="writing-setting-row">
-          <span className="writing-setting-label">写作模型</span>
+          <span className="writing-setting-label">
+            {t("script.writing.modelLabel")}
+          </span>
           <Select
-            aria-label="写作模型"
+            aria-label={t("script.writing.modelLabel")}
             className="writing-setting-select"
             value={preferences.model ?? ""}
             disabled={!models.length}
@@ -260,7 +274,7 @@ export function WritingSettingsDialog({
             }
           >
             {models.length === 0 ? (
-              <option value="">暂未连接</option>
+              <option value="">{t("script.writing.notConnected")}</option>
             ) : (
               models.map((m) => (
                 <option key={m.alias} value={m.alias}>
@@ -273,13 +287,13 @@ export function WritingSettingsDialog({
 
         <label className="writing-setting-row">
           <span className="writing-setting-copy">
-            <span>深度思考</span>
+            <span>{t("script.writing.thinkingLabel")}</span>
             <small>{thinkingHint}</small>
           </span>
           <Switch
             checked={preferences.thinking}
             disabled={thinkingDisabled}
-            aria-label="深度思考"
+            aria-label={t("script.writing.thinkingLabel")}
             onChange={(event) =>
               onChangePreferences({ thinking: event.currentTarget.checked })
             }
@@ -288,12 +302,12 @@ export function WritingSettingsDialog({
 
         <label className="writing-setting-row">
           <span className="writing-setting-copy">
-            <span>停顿自动补全</span>
-            <small>输入停顿约半秒后在光标处给出续写候选。</small>
+            <span>{t("script.writing.autoCompleteLabel")}</span>
+            <small>{t("script.writing.autoCompleteHint")}</small>
           </span>
           <Switch
             checked={preferences.auto}
-            aria-label="停顿自动补全"
+            aria-label={t("script.writing.autoCompleteLabel")}
             onChange={(event) =>
               onChangePreferences({ auto: event.currentTarget.checked })
             }
@@ -302,12 +316,12 @@ export function WritingSettingsDialog({
 
         <label className="writing-setting-row">
           <span className="writing-setting-copy">
-            <span>句末自动校对</span>
-            <small>写完一句停顿后检查用词、逻辑与时间线。</small>
+            <span>{t("script.writing.autoReviewLabel")}</span>
+            <small>{t("script.writing.autoReviewHint")}</small>
           </span>
           <Switch
             checked={preferences.review}
-            aria-label="句末自动校对"
+            aria-label={t("script.writing.autoReviewLabel")}
             onChange={(event) =>
               onChangePreferences({ review: event.currentTarget.checked })
             }
@@ -316,12 +330,12 @@ export function WritingSettingsDialog({
 
         <label className="writing-setting-row">
           <span className="writing-setting-copy">
-            <span>记录本次请求指标</span>
-            <small>主动点击补全或校对时显示耗时与 Token 用量。</small>
+            <span>{t("script.writing.measureLabel")}</span>
+            <small>{t("script.writing.measureHint")}</small>
           </span>
           <Switch
             checked={preferences.measure}
-            aria-label="记录本次请求指标"
+            aria-label={t("script.writing.measureLabel")}
             onChange={(event) =>
               onChangePreferences({ measure: event.currentTarget.checked })
             }
@@ -329,22 +343,25 @@ export function WritingSettingsDialog({
         </label>
 
         {preferences.measure && metrics && (
-          <dl className="writing-metrics-list" aria-label="请求统计指标">
-            <dt>本次模型</dt>
+          <dl
+            className="writing-metrics-list"
+            aria-label={t("script.writing.metricsAria")}
+          >
+            <dt>{t("script.writing.metricModel")}</dt>
             <dd>{metrics.model}</dd>
-            <dt>思考档位</dt>
+            <dt>{t("script.writing.metricEffort")}</dt>
             <dd>{metrics.configuredEffort}</dd>
-            <dt>首次文字</dt>
+            <dt>{t("script.writing.metricFirstText")}</dt>
             <dd>{formatTimeMs(metrics.firstTextMs)}</dd>
-            <dt>候选完成</dt>
+            <dt>{t("script.writing.metricComplete")}</dt>
             <dd>{formatTimeMs(metrics.completeMs)}</dd>
-            <dt>输入 Token</dt>
+            <dt>{t("script.writing.metricInputTokens")}</dt>
             <dd>{formatTokenCount(metrics.inputTokens)}</dd>
-            <dt>其中缓存</dt>
+            <dt>{t("script.writing.metricCachedTokens")}</dt>
             <dd>{formatTokenCount(metrics.cachedTokens)}</dd>
-            <dt>输出 Token</dt>
+            <dt>{t("script.writing.metricOutputTokens")}</dt>
             <dd>{formatTokenCount(metrics.outputTokens)}</dd>
-            <dt>推理 Token</dt>
+            <dt>{t("script.writing.metricReasoningTokens")}</dt>
             <dd>{formatTokenCount(metrics.reasoningTokens)}</dd>
           </dl>
         )}

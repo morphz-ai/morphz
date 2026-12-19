@@ -17,6 +17,7 @@ import {
   Input,
   Switch,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 type Change =
   | { action: "toggle"; enabled: boolean }
@@ -32,6 +33,7 @@ export function WebSearchSettings({
   online: boolean;
   onBusy: (busy: boolean) => void;
 }) {
+  useLocale();
   const [state, setState] = useState<Settings>();
   const [editing, setEditing] = useState<WebSearchProvider>();
   const [keyDraft, setKeyDraft] = useState("");
@@ -111,7 +113,7 @@ export function WebSearchSettings({
         (command.action === "save-key" && !next.hasApiKey) ||
         (command.action === "remove-key" && (next.enabled || next.hasApiKey))
       )
-        throw new Error("回执与操作不匹配。");
+        throw new Error(t("settings.webSearch.error.receiptMismatch"));
       setState((saved) => {
         if (!saved) return saved;
         return webSearchSettingsSchema.parse({
@@ -135,17 +137,19 @@ export function WebSearchSettings({
       const name = webSearchProviderNames[command.provider];
       setNotice(
         command.action === "save-key"
-          ? `${name} API Key 已保存。`
+          ? t("settings.webSearch.notice.keySaved", { name })
           : command.action === "remove-key"
-            ? `${name} 已关闭，API Key 已移除。`
-            : `${name} 已${next.enabled ? "开启" : "关闭"}。`,
+            ? t("settings.webSearch.notice.keyRemoved", { name })
+            : next.enabled
+              ? t("settings.webSearch.notice.enabled", { name })
+              : t("settings.webSearch.notice.disabled", { name }),
       );
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof ApplicationRequestError && error.status === 409) {
         setPending(undefined);
         setIssue({
-          message: "设置已在其他位置更新。请重新读取后再保存。",
+          message: t("settings.webSearch.error.conflict"),
           refresh: true,
         });
       } else if (
@@ -156,13 +160,13 @@ export function WebSearchSettings({
         setIssue({
           message:
             error.status === 400
-              ? "未能保存。请核对 API Key 和当前开关状态。"
-              : "此账号无法更新设置。请检查登录状态后重试。",
+              ? t("settings.webSearch.error.badRequest")
+              : t("settings.webSearch.error.auth"),
         });
       } else {
         // Retry must reuse the original command, not generate another write.
         setPending(command);
-        setIssue({ message: "保存结果未确认。请重试原操作。" });
+        setIssue({ message: t("settings.webSearch.error.unknown") });
       }
     } finally {
       mutation.current = null;
@@ -193,25 +197,27 @@ export function WebSearchSettings({
   const blocked =
     !online || loading || readError || saving || !!pending || !!issue?.refresh;
   return (
-    <section className="web-search-settings" aria-label="网页搜索设置">
+    <section
+      className="web-search-settings"
+      aria-label={t("settings.webSearch.aria")}
+    >
       <header>
-        <h2>网页搜索</h2>
+        <h2>{t("settings.webSearch.title")}</h2>
       </header>
-      <p className="settings-note">
-        Agent
-        只会在使用已开启的来源时发送搜索词，费用由该来源计收。普通文件搜索不受影响。
-      </p>
-      {!online && <p className="settings-note">当前未连接，无法保存设置。</p>}
+      <p className="settings-note">{t("settings.webSearch.note")}</p>
+      {!online && (
+        <p className="settings-note">{t("settings.webSearch.offline")}</p>
+      )}
       {loading && (
         <p className="settings-note" role="status">
-          正在读取网页搜索设置…
+          {t("settings.webSearch.loading")}
         </p>
       )}
       {readError && (
         <div className="web-search-key-controls">
-          <FieldError>读取失败，无法确认搜索设置。</FieldError>
+          <FieldError>{t("settings.webSearch.readError")}</FieldError>
           <Button variant="secondary" onClick={retryRead}>
-            重试读取
+            {t("settings.webSearch.retryRead")}
           </Button>
         </div>
       )}
@@ -220,7 +226,7 @@ export function WebSearchSettings({
           <FieldError>{issue.message}</FieldError>
           {issue.refresh && (
             <Button variant="secondary" onClick={retryRead}>
-              重新读取
+              {t("settings.webSearch.reload")}
             </Button>
           )}
           {pending && (
@@ -229,7 +235,7 @@ export function WebSearchSettings({
               disabled={saving || !online}
               onClick={() => void submit(pending)}
             >
-              重试保存
+              {t("settings.webSearch.retrySave")}
             </Button>
           )}
         </div>
@@ -241,7 +247,7 @@ export function WebSearchSettings({
       )}
       {state && !state.apiKeysAvailable && (
         <p className="settings-note">
-          当前中心未配置凭据保护，暂不能保存 API Key 或开启来源。
+          {t("settings.webSearch.credentialsUnavailable")}
         </p>
       )}
       {state?.sources.map((source) => {
@@ -257,14 +263,22 @@ export function WebSearchSettings({
             <div className="settings-row">
               <span>
                 <strong>{name}</strong>
-                <small>{hasApiKey ? "API Key 已保存" : "需要 API Key"}</small>
+                <small>
+                  {hasApiKey
+                    ? t("settings.webSearch.hasKey")
+                    : t("settings.webSearch.needsKey")}
+                </small>
               </span>
               <Button
                 ref={open ? editTrigger : undefined}
                 variant="secondary"
                 size="sm"
                 disabled={blocked || (!state.apiKeysAvailable && !hasApiKey)}
-                aria-label={`${hasApiKey ? "管理" : "配置"} ${name} API Key`}
+                aria-label={
+                  hasApiKey
+                    ? t("settings.webSearch.manageKeyAria", { name })
+                    : t("settings.webSearch.configureKeyAria", { name })
+                }
                 aria-expanded={open}
                 aria-controls={open ? fieldId : undefined}
                 onClick={() => {
@@ -274,11 +288,13 @@ export function WebSearchSettings({
                   setNotice("");
                 }}
               >
-                {hasApiKey ? "管理 Key" : "配置 Key"}
+                {hasApiKey
+                  ? t("settings.webSearch.manageKey")
+                  : t("settings.webSearch.configureKey")}
               </Button>
               <Switch
                 checked={enabled}
-                aria-label={`启用 ${name}`}
+                aria-label={t("settings.webSearch.enableAria", { name })}
                 disabled={
                   blocked ||
                   (!enabled && (!hasApiKey || !state.apiKeysAvailable))
@@ -303,7 +319,7 @@ export function WebSearchSettings({
                   );
                   if (!parsed.success) {
                     setIssue({
-                      message: "请输入有效的 API Key（不能含空格）。",
+                      message: t("settings.webSearch.invalidKey"),
                     });
                     keyField.current?.focus();
                     return;
@@ -312,7 +328,7 @@ export function WebSearchSettings({
                 }}
               >
                 <Field>
-                  {name} API Key
+                  {t("settings.webSearch.keyLabel", { name })}
                   <Input
                     ref={keyField}
                     type="password"
@@ -323,7 +339,9 @@ export function WebSearchSettings({
                     disabled={blocked || !state.apiKeysAvailable}
                     onChange={(event) => setKeyDraft(event.target.value)}
                     placeholder={
-                      hasApiKey ? "输入新 Key 以替换" : "粘贴你的 API Key"
+                      hasApiKey
+                        ? t("settings.webSearch.keyPlaceholderReplace")
+                        : t("settings.webSearch.keyPlaceholderNew")
                     }
                   />
                 </Field>
@@ -335,7 +353,7 @@ export function WebSearchSettings({
                       blocked || !state.apiKeysAvailable || !keyDraft.trim()
                     }
                   >
-                    保存 Key
+                    {t("settings.webSearch.saveKey")}
                   </Button>
                   <Button
                     variant="secondary"
@@ -346,7 +364,7 @@ export function WebSearchSettings({
                       setKeyDraft("");
                     }}
                   >
-                    取消
+                    {t("settings.webSearch.cancel")}
                   </Button>
                   {hasApiKey && (
                     <Button
@@ -354,7 +372,7 @@ export function WebSearchSettings({
                       disabled={blocked}
                       onClick={() => change(provider, { action: "remove-key" })}
                     >
-                      移除 Key 并关闭
+                      {t("settings.webSearch.removeKey")}
                     </Button>
                   )}
                 </div>

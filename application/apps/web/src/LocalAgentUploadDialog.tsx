@@ -32,6 +32,7 @@ import {
   Separator,
   Switch,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -48,23 +49,37 @@ function formatSpeed(bytesPerSec: number): string {
 
 function formatEta(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return "";
-  if (seconds < 60) return `剩余约 ${Math.max(1, Math.round(seconds))} 秒`;
+  if (seconds < 60) {
+    return t("settings.localUpload.etaSeconds", {
+      seconds: Math.max(1, Math.round(seconds)),
+    });
+  }
   const mins = Math.floor(seconds / 60);
   const secs = Math.round(seconds % 60);
-  return `剩余约 ${mins} 分 ${secs} 秒`;
+  return t("settings.localUpload.etaMinutes", { mins, secs });
 }
 
-const CHANNEL_NAMES: Record<string, string> = {
-  wechat: "微信",
-  wecom: "企业微信",
-  feishu: "飞书",
-  dingtalk: "钉钉",
-  telegram: "Telegram",
-  discord: "Discord",
-};
+function getChannelName(channel: string): string {
+  switch (channel) {
+    case "wechat":
+      return t("settings.localUpload.channel.wechat");
+    case "wecom":
+      return t("settings.localUpload.channel.wecom");
+    case "feishu":
+      return t("settings.localUpload.channel.feishu");
+    case "dingtalk":
+      return t("settings.localUpload.channel.dingtalk");
+    case "telegram":
+      return "Telegram";
+    case "discord":
+      return "Discord";
+    default:
+      return channel;
+  }
+}
 
 function formatChannelList(channels: string[]): string {
-  return channels.map((c) => CHANNEL_NAMES[c] ?? c).join("、");
+  return channels.map(getChannelName).join(t("settings.listSeparator"));
 }
 
 function stageStepIndex(stage: string): number {
@@ -77,27 +92,27 @@ function stageStepIndex(stage: string): number {
 function stageDescription(stage: string): string {
   switch (stage) {
     case "snapshotting":
-      return "正在制作一致性的数据库与文件副本…";
+      return t("settings.localUpload.stage.snapshotting");
     case "compressing":
-      return "正在流式压缩打包…";
+      return t("settings.localUpload.stage.compressing");
     case "preparing":
-      return "正在向云端申请分片直传通道…";
+      return t("settings.localUpload.stage.preparing");
     case "uploading_parts":
-      return "正在并发分片直传到云端存储…";
+      return t("settings.localUpload.stage.uploadingParts");
     case "committing":
-      return "正在提交校验分片清单…";
+      return t("settings.localUpload.stage.committing");
     case "restoring":
-      return "正在云端节点恢复数据并生成加密快照…";
+      return t("settings.localUpload.stage.restoring");
     case "booting":
-      return "正在启动云端容器并验证健康状态…";
+      return t("settings.localUpload.stage.booting");
     case "ready":
-      return "云端 Agent 已部署就绪！";
+      return t("settings.localUpload.stage.ready");
     case "aborted":
-      return "已取消上传。";
+      return t("settings.localUpload.stage.aborted");
     case "failed":
-      return "上传或恢复失败。";
+      return t("settings.localUpload.stage.failed");
     default:
-      return "准备就绪。";
+      return t("settings.localUpload.stage.idle");
   }
 }
 
@@ -108,6 +123,7 @@ export function LocalAgentUploadDialog({
   open: boolean;
   onClose: () => void;
 }) {
+  useLocale();
   const cloudBridge =
     typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
@@ -157,7 +173,7 @@ export function LocalAgentUploadDialog({
         if (cancelled) return;
         if (pre) {
           setPreflight(pre);
-          setTitle(pre.defaultTitle || "本机迁移");
+          setTitle(pre.defaultTitle || t("settings.localUpload.defaultTitle"));
           setIncludeModelConfig(pre.hasModelConfig);
           setIncludeChannels(false);
         }
@@ -188,7 +204,7 @@ export function LocalAgentUploadDialog({
           setLoadError(
             cause instanceof Error && cause.message
               ? cause.message
-              : "读取本机数据或云端配额失败。",
+              : t("settings.localUpload.error.load"),
           );
         }
       } finally {
@@ -231,7 +247,10 @@ export function LocalAgentUploadDialog({
       const result = await cloudBridge.startLocalUpload({
         mode,
         targetAgentId: mode === "overwrite" ? targetAgentId : null,
-        title: title.trim() || preflight?.defaultTitle || "本机迁移",
+        title:
+          title.trim() ||
+          preflight?.defaultTitle ||
+          t("settings.localUpload.defaultTitle"),
         includeModelConfig,
         includeChannels,
       });
@@ -240,7 +259,7 @@ export function LocalAgentUploadDialog({
       setActionError(
         cause instanceof Error && cause.message
           ? cause.message
-          : "发起本机上传失败。",
+          : t("settings.localUpload.error.start"),
       );
     }
   }
@@ -255,7 +274,7 @@ export function LocalAgentUploadDialog({
       setActionError(
         cause instanceof Error && cause.message
           ? cause.message
-          : "取消上传失败。",
+          : t("settings.localUpload.error.cancel"),
       );
     }
   }
@@ -274,7 +293,7 @@ export function LocalAgentUploadDialog({
       setActionError(
         cause instanceof Error && cause.message
           ? cause.message
-          : "切换到云端 Agent 失败。",
+          : t("settings.localUpload.error.switch"),
       );
     } finally {
       setSwitching(false);
@@ -287,12 +306,14 @@ export function LocalAgentUploadDialog({
       onClose={isUploading || switching ? undefined : onClose}
       busy={isUploading || switching}
       size="lg"
-      aria-label="上传本机 Agent 到云端"
+      aria-label={t("settings.localUpload.title")}
     >
       <DialogHeader>
         <div className="flex items-center justify-between gap-2">
-          <DialogTitle>上传本机 Agent 到云端</DialogTitle>
-          <Badge variant="outline">步骤 {step} / 4</Badge>
+          <DialogTitle>{t("settings.localUpload.title")}</DialogTitle>
+          <Badge variant="outline">
+            {t("settings.localUpload.stepBadge", { step })}
+          </Badge>
         </div>
       </DialogHeader>
 
@@ -303,50 +324,63 @@ export function LocalAgentUploadDialog({
         {step === 1 && (
           <div className="space-y-3">
             <div className="text-sm font-medium text-foreground">
-              1. 本机数据预检
+              {t("settings.localUpload.step1.title")}
             </div>
             {loading ? (
               <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 p-4 text-xs text-muted-foreground">
                 <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                正在扫描本机对话记忆、资料库与附件体积…
+                {t("settings.localUpload.step1.scanning")}
               </div>
             ) : preflight ? (
               <>
                 {!preflight.available ? (
                   <FieldError>
-                    {preflight.unavailableReason || "本机 Agent 数据不可用。"}
+                    {preflight.unavailableReason ||
+                      t("settings.localUpload.step1.unavailable")}
                   </FieldError>
                 ) : (
                   <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground">对话历史与记忆</span>
+                      <span className="text-muted-foreground">
+                        {t("settings.localUpload.step1.conversations")}
+                      </span>
                       <span className="font-mono font-medium text-foreground">
                         {formatBytes(preflight.breakdown.conversationsAndMemoryBytes)}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground">文档资料与应用</span>
+                      <span className="text-muted-foreground">
+                        {t("settings.localUpload.step1.documents")}
+                      </span>
                       <span className="font-mono font-medium text-foreground">
                         {formatBytes(preflight.breakdown.documentsAndWorkspaceBytes)}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground">消息附件与原文件</span>
+                      <span className="text-muted-foreground">
+                        {t("settings.localUpload.step1.attachments")}
+                      </span>
                       <span className="font-mono font-medium text-foreground">
                         {formatBytes(preflight.breakdown.attachmentsBytes)}
                       </span>
                     </div>
                     <Separator />
                     <div className="flex items-center justify-between text-sm">
-                      <span className="font-medium text-foreground">预计压缩上传体积</span>
+                      <span className="font-medium text-foreground">
+                        {t("settings.localUpload.step1.estimated")}
+                      </span>
                       <span className="font-mono font-semibold text-foreground">
-                        约 {formatBytes(preflight.breakdown.estimatedArchiveBytes)}
+                        {t("settings.localUpload.step1.approxSize", {
+                          size: formatBytes(
+                            preflight.breakdown.estimatedArchiveBytes,
+                          ),
+                        })}
                       </span>
                     </div>
                   </div>
                 )}
                 <p className="text-xs text-muted-foreground">
-                  打包过程仅读取只读副本，不会修改本机当前对话与配置。
+                  {t("settings.localUpload.step1.note")}
                 </p>
               </>
             ) : null}
@@ -356,7 +390,7 @@ export function LocalAgentUploadDialog({
         {step === 2 && (
           <div className="space-y-3">
             <div className="text-sm font-medium text-foreground">
-              2. 选择云端目标位置
+              {t("settings.localUpload.step2.title")}
             </div>
 
             <label
@@ -373,25 +407,29 @@ export function LocalAgentUploadDialog({
               <div className="flex-1 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium text-foreground">
-                    作为独立云端 Agent 上传（推荐）
+                    {t("settings.localUpload.step2.createTitle")}
                   </span>
                   {importSlotAvailable ? (
-                    <Badge variant="accent">专属席位 · 免费</Badge>
+                    <Badge variant="accent">
+                      {t("settings.localUpload.step2.slotFree")}
+                    </Badge>
                   ) : (
-                    <Badge variant="outline">专属席位已使用</Badge>
+                    <Badge variant="outline">
+                      {t("settings.localUpload.step2.slotUsed")}
+                    </Badge>
                   )}
                 </div>
                 <p className="text-muted-foreground">
                   {importSlotAvailable
-                    ? "保留你现有的云端 Agent，使用免费保留的独立迁云席位并存运行。"
-                    : "本机上云专属席位已使用。可在下方免费更新已迁入的本机 Agent，或联系管理员扩容。"}
+                    ? t("settings.localUpload.step2.createDescFree")
+                    : t("settings.localUpload.step2.createDescUsed")}
                 </p>
                 {mode === "create" && importSlotAvailable && (
                   <Input
-                    aria-label="新云端 Agent 名称"
+                    aria-label={t("settings.localUpload.step2.newNameAria")}
                     value={title}
                     onChange={(event) => setTitle(event.target.value)}
-                    placeholder="本机迁移"
+                    placeholder={t("settings.localUpload.defaultTitle")}
                     maxLength={80}
                   />
                 )}
@@ -409,28 +447,34 @@ export function LocalAgentUploadDialog({
               <div className="flex-1 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium text-foreground">
-                    更新 / 覆盖现有云端 Agent
+                    {t("settings.localUpload.step2.overwriteTitle")}
                   </span>
-                  <Badge variant="outline">免费</Badge>
+                  <Badge variant="outline">
+                    {t("settings.localUpload.step2.freeBadge")}
+                  </Badge>
                 </div>
                 {agents.length === 0 ? (
-                  <p className="text-muted-foreground">当前账号下暂无可覆盖的云端 Agent。</p>
+                  <p className="text-muted-foreground">
+                    {t("settings.localUpload.step2.noAgents")}
+                  </p>
                 ) : (
                   mode === "overwrite" && (
                     <div className="space-y-2 pt-1">
                       <Select
-                        aria-label="选择要覆盖的云端 Agent"
+                        aria-label={t("settings.localUpload.step2.targetAria")}
                         value={targetAgentId}
                         onChange={(event) => setTargetAgentId(event.target.value)}
                         className="w-full"
                       >
                         {agents.map((ag) => (
                           <option key={ag.agentId} value={ag.agentId}>
-                            {ag.title || ag.agentId}（
-                            {ag.sourceKind === "local_imported"
-                              ? "本机迁入"
-                              : "云端"}
-                            ）
+                            {t("settings.localUpload.step2.agentOption", {
+                              name: ag.title || ag.agentId,
+                              source:
+                                ag.sourceKind === "local_imported"
+                                  ? t("settings.cloud.agents.badgeImported")
+                                  : t("settings.cloud.agents.badgeCloud"),
+                            })}
                           </option>
                         ))}
                       </Select>
@@ -441,7 +485,7 @@ export function LocalAgentUploadDialog({
                           className="mt-0.5"
                         />
                         <span>
-                          我确认替换该云端 Agent 的当前数据（系统会在覆盖前自动保留一份加密备份以防误操作）。
+                          {t("settings.localUpload.step2.confirmOverwrite")}
                         </span>
                       </label>
                     </div>
@@ -455,20 +499,20 @@ export function LocalAgentUploadDialog({
         {step === 3 && (
           <div className="space-y-3">
             <div className="text-sm font-medium text-foreground">
-              3. 安全与迁移选项
+              {t("settings.localUpload.step3.title")}
             </div>
 
             <div className="settings-row rounded-lg border border-border px-3 py-2.5">
               <span>
-                同时迁移本机模型配置与 API Key
+                {t("settings.localUpload.step3.includeModels")}
                 <small>
                   {preflight?.hasModelConfig
-                    ? "迁移后无需在云端重新配置模型（仅支持无本机路径依赖的供应商配置）。"
-                    : "当前本机未检测到模型配置。"}
+                    ? t("settings.localUpload.step3.includeModelsDesc")
+                    : t("settings.localUpload.step3.noModels")}
                 </small>
               </span>
               <Switch
-                aria-label="同时迁移本机模型配置"
+                aria-label={t("settings.localUpload.step3.includeModelsAria")}
                 checked={includeModelConfig}
                 disabled={!preflight?.hasModelConfig}
                 onChange={(event) => setIncludeModelConfig(event.target.checked)}
@@ -477,15 +521,18 @@ export function LocalAgentUploadDialog({
 
             <div className="settings-row rounded-lg border border-border px-3 py-2.5">
               <span>
-                同时迁移第三方消息渠道
+                {t("settings.localUpload.step3.includeChannels")}
                 <small>
                   {preflight?.hasChannels
-                    ? `本机有 ${preflight.activeChannelCount} 个在线渠道（${formatChannelList(preflight.activeChannels)}）。`
-                    : "当前本机未检测到在线第三方渠道。"}
+                    ? t("settings.localUpload.step3.channelsDesc", {
+                        count: preflight.activeChannelCount,
+                        channels: formatChannelList(preflight.activeChannels),
+                      })
+                    : t("settings.localUpload.step3.noChannels")}
                 </small>
               </span>
               <Switch
-                aria-label="同时迁移第三方消息渠道"
+                aria-label={t("settings.localUpload.step3.includeChannelsAria")}
                 checked={includeChannels}
                 disabled={!preflight?.hasChannels}
                 onChange={(event) => setIncludeChannels(event.target.checked)}
@@ -500,9 +547,11 @@ export function LocalAgentUploadDialog({
                   aria-hidden="true"
                 />
                 <div className="space-y-1">
-                  <div className="font-medium">防抢连提示</div>
+                  <div className="font-medium">
+                    {t("settings.localUpload.step3.channelWarnTitle")}
+                  </div>
                   <p className="text-muted-foreground">
-                    同一个机器人凭证若同时在本机与云端在线，会互相顶掉长连接。迁完若在云端启用渠道，请停用本机对应渠道。
+                    {t("settings.localUpload.step3.channelWarnDesc")}
                   </p>
                 </div>
               </div>
@@ -514,9 +563,9 @@ export function LocalAgentUploadDialog({
           <div className="space-y-4">
             <div className="grid grid-cols-3 gap-2 text-xs">
               {[
-                { idx: 1, label: "制作快照压缩" },
-                { idx: 2, label: "分片直传云端" },
-                { idx: 3, label: "云端恢复验证" },
+                { idx: 1, label: t("settings.localUpload.step4.phase1") },
+                { idx: 2, label: t("settings.localUpload.step4.phase2") },
+                { idx: 3, label: t("settings.localUpload.step4.phase3") },
               ].map((item) => {
                 const currentStepIdx = stageStepIndex(effectiveStage);
                 const done =
@@ -582,10 +631,10 @@ export function LocalAgentUploadDialog({
                 />
                 <div className="space-y-1">
                   <div className="font-medium text-foreground">
-                    已上线！本机与云端即日起各自独立运行
+                    {t("settings.localUpload.step4.readyTitle")}
                   </div>
                   <p className="text-muted-foreground">
-                    你的本机历史对话、资料文档和附件已就绪，后续本机与云端对话互不影响、不会自动同步。
+                    {t("settings.localUpload.step4.readyDesc")}
                   </p>
                 </div>
               </div>
@@ -598,7 +647,7 @@ export function LocalAgentUploadDialog({
                 )}
                 {uploadState?.rolledBack && (
                   <p className="text-xs text-muted-foreground">
-                    云端已自动回滚至覆盖前的快照版本，原有云端数据完好。
+                    {t("settings.localUpload.step4.rolledBack")}
                   </p>
                 )}
               </div>
@@ -611,14 +660,14 @@ export function LocalAgentUploadDialog({
         {step === 1 && (
           <>
             <Button variant="ghost" onClick={onClose}>
-              取消
+              {t("settings.localUpload.action.cancel")}
             </Button>
             <Button
               variant="primary"
               disabled={!canProceedStep1}
               onClick={() => setStep(2)}
             >
-              下一步
+              {t("settings.localUpload.action.next")}
             </Button>
           </>
         )}
@@ -626,14 +675,14 @@ export function LocalAgentUploadDialog({
         {step === 2 && (
           <>
             <Button variant="ghost" onClick={() => setStep(1)}>
-              上一步
+              {t("settings.localUpload.action.back")}
             </Button>
             <Button
               variant="primary"
               disabled={!canProceedStep2}
               onClick={() => setStep(3)}
             >
-              下一步
+              {t("settings.localUpload.action.next")}
             </Button>
           </>
         )}
@@ -641,11 +690,11 @@ export function LocalAgentUploadDialog({
         {step === 3 && (
           <>
             <Button variant="ghost" onClick={() => setStep(2)}>
-              上一步
+              {t("settings.localUpload.action.back")}
             </Button>
             <Button variant="primary" onClick={() => void beginUpload()}>
               <Upload size={14} className="mr-1.5" aria-hidden="true" />
-              开始上传
+              {t("settings.localUpload.action.start")}
             </Button>
           </>
         )}
@@ -658,14 +707,14 @@ export function LocalAgentUploadDialog({
                   variant="destructive"
                   onClick={() => void handleCancelUpload()}
                 >
-                  取消上传
+                  {t("settings.localUpload.action.cancelUpload")}
                 </Button>
               </div>
             ) : effectiveStage === "ready" ? (
               <>
                 <Button variant="ghost" disabled={switching} onClick={onClose}>
                   <HardDrive size={14} className="mr-1" aria-hidden="true" />
-                  留在当前
+                  {t("settings.localUpload.action.stay")}
                 </Button>
                 <Button
                   variant="primary"
@@ -673,16 +722,18 @@ export function LocalAgentUploadDialog({
                   onClick={() => void handleSwitchToUploadedAgent()}
                 >
                   <Cloud size={14} className="mr-1.5" aria-hidden="true" />
-                  {switching ? "切换中…" : "立即切换到这个云端 Agent"}
+                  {switching
+                    ? t("settings.localUpload.action.switching")
+                    : t("settings.localUpload.action.switchNow")}
                 </Button>
               </>
             ) : (
               <>
                 <Button variant="ghost" onClick={() => setStep(2)}>
-                  返回修改设置
+                  {t("settings.localUpload.action.backToSettings")}
                 </Button>
                 <Button variant="secondary" onClick={onClose}>
-                  关闭
+                  {t("settings.localUpload.action.close")}
                 </Button>
               </>
             )}

@@ -1,5 +1,6 @@
 import { sameQuote } from "../../../../packages/core/src/text-quotes.js";
 import type { Boot } from "../client.js";
+import { t } from "../i18n/index.js";
 import {
   readSavedInputs,
   removeSavedInput,
@@ -25,7 +26,7 @@ export function discardLocalSavedInput(
   inputId: string,
 ): DiscardSavedInputResult {
   if (boot.localInputSubmissions[inputId]?.state === "sending") {
-    return { ok: false, error: "消息正在发送中，无法移除或编辑。" };
+    return { ok: false, error: t("common_data.savedInput.sendingLocked") };
   }
   const saved = readSavedInputs(storage, scope);
   const entry = saved.find((item) => item.commandId === inputId);
@@ -39,7 +40,10 @@ export function discardLocalSavedInput(
         item.operation.conversationId === entry.operation.conversationId,
     )
   ) {
-    return { ok: false, error: "请先处理该对话中后续未发送的消息。" };
+    return {
+      ok: false,
+      error: t("common_data.savedInput.handleLaterUnsentFirst"),
+    };
   }
   removeSavedInput(storage, scope, inputId);
   const remaining = readSavedInputs(storage, scope);

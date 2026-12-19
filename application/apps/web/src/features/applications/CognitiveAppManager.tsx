@@ -39,6 +39,7 @@ import {
 } from "../../components/ui/index.js";
 import { describeTrustTier, TrustTierSection } from "./TrustTierBadge.js";
 import { OAuthConnectionSection } from "./OAuthConnectionSection.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 type Metadata = CognitiveAppCatalogDto["versions"][number];
 type Identity = { centerId: string; principalId: string; csrfToken: string };
@@ -68,24 +69,45 @@ type Ticket = {
 };
 const keyOf = (entry: Metadata) =>
   JSON.stringify([entry.appId, entry.version, entry.definitionHash]);
-const installationLabel = {
-  active: "已安装",
-  disabled: "安装已停用",
-  unavailable: "安装不可用",
-} as const;
-const connectionLabel = {
-  active: "已启用",
-  disabled: "已停用",
-  unavailable: "不可用",
-} as const;
-const effectLabel = { read: "读取", write: "写入", execute: "执行" } as const;
-const scopeLabel = { project: "当前项目", objects: "指定原件" } as const;
+function getInstallationLabel(state: Metadata["installationState"]) {
+  return {
+    active: t("applications.manager.installation.active"),
+    disabled: t("applications.manager.installation.disabled"),
+    unavailable: t("applications.manager.installation.unavailable"),
+  }[state];
+}
+function getConnectionLabel(
+  state: CognitiveAppCatalogDto["connections"][number]["state"],
+) {
+  return {
+    active: t("applications.manager.connection.active"),
+    disabled: t("applications.manager.connection.disabled"),
+    unavailable: t("applications.manager.connection.unavailable"),
+  }[state];
+}
+function getEffectLabel(
+  effect: CognitiveAppDefinition["operations"][number]["effect"],
+) {
+  return {
+    read: t("applications.manager.effect.read"),
+    write: t("applications.manager.effect.write"),
+    execute: t("applications.manager.effect.execute"),
+  }[effect];
+}
+function getScopeLabel(
+  scope: CognitiveAppDefinition["operations"][number]["scope"],
+) {
+  return {
+    project: t("applications.manager.scope.project"),
+    objects: t("applications.manager.scope.objects"),
+  }[scope];
+}
 function accessLabel(entry: Metadata) {
   return entry.grant === null
-    ? "尚未允许数据访问"
+    ? t("applications.manager.access.none")
     : entry.grant.state === "active"
-      ? "已允许数据访问"
-      : "数据访问权限已关闭";
+      ? t("applications.manager.access.active")
+      : t("applications.manager.access.disabled");
 }
 
 /** This is a consumer of the authenticated owner, not a second directory or
@@ -98,6 +120,7 @@ export function CognitiveAppManager({
   identity,
   onClose,
 }: CognitiveAppManagerProps) {
+  useLocale();
   const headingId = useId();
   const definitionInputId = useId();
   const manifestInputId = useId();
@@ -265,7 +288,7 @@ export function CognitiveAppManager({
   }
   function check(ticket: Ticket) {
     if (performance.now() >= ticket.deadline) ticket.controller.abort();
-    if (!live(ticket)) throw new Error("操作已取消。");
+    if (!live(ticket)) throw new Error(t("applications.manager.error.cancelled"));
   }
   function begin(kind: Ticket["kind"], exactKey?: string) {
     if (
@@ -310,10 +333,10 @@ export function CognitiveAppManager({
     setNotice({
       kind: "error",
       text: ticket.controller.signal.aborted
-        ? "等待已取消或超时；已提交的操作不会回滚，请核对原操作。"
+        ? t("applications.manager.error.timeoutOrCancelled")
         : error instanceof Error && "code" in error
           ? error.message
-          : "操作未完成，请检查文件、标识和当前权限后再试。",
+          : t("applications.manager.error.generic"),
     });
   }
   async function bounded<T>(ticket: Ticket, work: () => Promise<T>) {
@@ -327,7 +350,8 @@ export function CognitiveAppManager({
         signal.removeEventListener("abort", abort);
         complete();
       };
-      const abort = () => finishWait(() => reject(new Error("操作已取消。")));
+      const abort = () =>
+        finishWait(() => reject(new Error(t("applications.manager.error.cancelled"))));
       signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) return abort();
       try {
@@ -406,7 +430,8 @@ export function CognitiveAppManager({
         version: entry.version,
         expectedDefinitionHash: entry.definitionHash,
       });
-      if (!("mode" in request)) throw new Error("定义请求无效。");
+      if (!("mode" in request))
+        throw new Error(t("applications.manager.error.invalidDefinitionRequest"));
       const value = await manage(ticket, () =>
         latest.current.management.describeRegistered(
           request,
@@ -419,7 +444,7 @@ export function CognitiveAppManager({
         value.definition.version !== entry.version ||
         value.definitionHash !== entry.definitionHash
       )
-        throw new Error("定义已变化。");
+        throw new Error(t("applications.manager.error.definitionChanged"));
       setPreview({ identity: identityKey, key, value });
     } catch (error) {
       report(ticket, error);
@@ -458,7 +483,9 @@ export function CognitiveAppManager({
       check(ticket);
       setNotice({
         kind: result.refreshed ? "saved" : "warning",
-        text: result.refreshed ? "已保存" : "已保存，目录刷新失败。",
+        text: result.refreshed
+          ? t("applications.common.saved")
+          : t("applications.manager.notice.savedRefreshFailed"),
       });
     } catch (error) {
       report(ticket, error);
@@ -491,7 +518,9 @@ export function CognitiveAppManager({
       setUninstallConfirming(false);
       setNotice({
         kind: result.refreshed ? "saved" : "warning",
-        text: result.refreshed ? "已卸载应用" : "已卸载应用，目录刷新失败。",
+        text: result.refreshed
+          ? t("applications.manager.notice.uninstalled")
+          : t("applications.manager.notice.uninstalledRefreshFailed"),
       });
     } catch (error) {
       report(ticket, error);
@@ -554,14 +583,14 @@ export function CognitiveAppManager({
       if (!prepared) {
         setNotice({
           kind: "warning",
-          text: "本窗口没有这个目标的重试记录；这不证明原请求未提交。",
+          text: t("applications.manager.notice.noLocalRetryRecord"),
         });
         return;
       }
       showAttempt(entry, prepared, false);
       setNotice({
         kind: "warning",
-        text: "已找到原连接请求；请核对原参数后按原请求重试。",
+        text: t("applications.manager.notice.foundOriginalConnection"),
       });
     } catch (error) {
       report(ticket, error);
@@ -606,8 +635,8 @@ export function CognitiveAppManager({
         setNotice({
           kind: "warning",
           text: changedOriginal
-            ? "本机原请求已变化；请重新核对，尚未发送连接请求。"
-            : "已找到原连接请求；请核对原参数后按原请求重试。",
+            ? t("applications.manager.notice.originalRequestChangedLocal")
+            : t("applications.manager.notice.foundOriginalConnection"),
         });
         return;
       }
@@ -632,10 +661,10 @@ export function CognitiveAppManager({
       setNotice({
         kind: cleared && result.refreshed ? "saved" : "warning",
         text: !cleared
-          ? "连接操作已确认，本机重试记录未能清理；请勿重复创建连接。"
+          ? t("applications.manager.notice.connectedCleanupFailed")
           : result.refreshed
-            ? "连接操作已确认"
-            : "连接操作已确认，目录刷新失败。",
+            ? t("applications.manager.notice.connected")
+            : t("applications.manager.notice.connectedRefreshFailed"),
       });
     } catch (error) {
       report(ticket, error);
@@ -673,7 +702,8 @@ export function CognitiveAppManager({
         kind === "definition"
           ? protocolLimits.definitionBytes
           : 8 * 1024 * 1024;
-      if (file.size > max) throw new Error("文件超过限制。");
+      if (file.size > max)
+        throw new Error(t("applications.manager.error.fileTooLarge"));
       const bytes = await bounded(ticket, () => file.arrayBuffer());
       check(ticket);
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -687,7 +717,8 @@ export function CognitiveAppManager({
         const value = applicationManifestSchema.parse(
           parseUiInstallJson(parsed),
         );
-        if (value.ui.type !== "sandbox") throw new Error("不是独立界面包。");
+        if (value.ui.type !== "sandbox")
+          throw new Error(t("applications.manager.error.notStandaloneUi"));
         check(ticket);
         setManifest(value);
         setManifestName(file.name);
@@ -705,7 +736,8 @@ export function CognitiveAppManager({
     setInstalled(false);
     setPackageBundle(null);
     try {
-      if (file.size > 12 * 1024 * 1024) throw new Error("应用包超过大小限制。");
+      if (file.size > 12 * 1024 * 1024)
+        throw new Error(t("applications.manager.error.packageTooLarge"));
       const bytes = await bounded(ticket, () => file.arrayBuffer());
       check(ticket);
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -725,14 +757,14 @@ export function CognitiveAppManager({
         typeof parsed.version !== "string" ||
         !Array.isArray(parsed.assets)
       ) {
-        throw new Error("不是有效的 Morphz 应用包文件。");
+        throw new Error(t("applications.manager.error.invalidPackageFile"));
       }
       const validatedManifest = parseCognitiveAppManifestV1(parsed.manifest);
       if (
         validatedManifest.id !== parsed.appId ||
         validatedManifest.version !== parsed.version
       ) {
-        throw new Error("应用包声明与标识不匹配。");
+        throw new Error(t("applications.manager.error.packageIdMismatch"));
       }
       let totalBytes = 0;
       const checkedAssets: {
@@ -756,7 +788,7 @@ export function CognitiveAppManager({
           typeof rawAsset.sha256 !== "string" ||
           typeof rawAsset.contentBase64 !== "string"
         ) {
-          throw new Error("应用包资源描述不完整。");
+          throw new Error(t("applications.manager.error.incompleteAsset"));
         }
         const binStr = atob(rawAsset.contentBase64);
         const rawBytes = new Uint8Array(binStr.length);
@@ -769,7 +801,11 @@ export function CognitiveAppManager({
           rawBytes.byteLength !== rawAsset.byteLength ||
           digestHex !== rawAsset.sha256
         ) {
-          throw new Error(`应用资源校验失败：${rawAsset.path}`);
+          throw new Error(
+            t("applications.manager.error.assetVerifyFailed", {
+              path: rawAsset.path,
+            }),
+          );
         }
         totalBytes += rawBytes.byteLength;
         checkedAssets.push({
@@ -826,7 +862,7 @@ export function CognitiveAppManager({
         setInstalled(true);
         setNotice({
           kind: "saved",
-          text: "已导入应用包。",
+          text: t("applications.manager.notice.packageImported"),
         });
       } catch (error) {
         report(ticket, error);
@@ -881,7 +917,7 @@ export function CognitiveAppManager({
           setInstalled(true);
           setNotice({
             kind: "warning",
-            text: "应用已安装，本机操作标识未能清理，请勿重复安装。",
+            text: t("applications.manager.notice.installedCleanupFailed"),
           });
         }
         return;
@@ -891,8 +927,8 @@ export function CognitiveAppManager({
       setNotice({
         kind: result.refreshed ? "saved" : "warning",
         text: result.refreshed
-          ? "已接入，尚未新增数据访问权限。"
-          : "已接入，目录刷新失败；尚未新增数据访问权限。",
+          ? t("applications.manager.notice.addedNoAccess")
+          : t("applications.manager.notice.addedRefreshFailed"),
       });
     } catch (error) {
       if (!acknowledged) report(ticket, error);
@@ -955,7 +991,7 @@ export function CognitiveAppManager({
         !kept ||
         JSON.stringify(kept.request) !== JSON.stringify(attempt.request)
       )
-        throw new Error("原请求已变化。");
+        throw new Error(t("applications.manager.error.originalRequestChanged"));
       // Explicit local risk confirmation, never a server ACK or rollback.
       kept.forgetRetry();
       attemptRef.current = null;
@@ -963,13 +999,13 @@ export function CognitiveAppManager({
       setForgetConfirmation(false);
       setNotice({
         kind: "warning",
-        text: "已放弃本机重试记录；未撤销任何连接。",
+        text: t("applications.manager.notice.forgotRetryRecord"),
       });
     } catch {
       if (live(ticket, true))
         setNotice({
           kind: "error",
-          text: "未能清理原本机记录；没有撤销连接，也没有创建新连接。",
+          text: t("applications.manager.notice.forgetRetryFailed"),
         });
     } finally {
       finish(ticket);
@@ -987,15 +1023,18 @@ export function CognitiveAppManager({
     >
       <DialogHeader>
         <DialogTitle id={headingId} ref={heading} tabIndex={-1}>
-          管理应用
+          {t("applications.manager.title")}
         </DialogTitle>
-        <DialogClose aria-label="关闭应用管理" onClick={close} />
+        <DialogClose
+          aria-label={t("applications.manager.closeAria")}
+          onClick={close}
+        />
       </DialogHeader>
       {formIdentity === identityKey && (
         <>
           <nav
             className="cognitive-app-manager-modes"
-            aria-label="应用管理分类"
+            aria-label={t("applications.manager.modesAria")}
           >
             <Button
               unstyled
@@ -1004,7 +1043,7 @@ export function CognitiveAppManager({
               disabled={writing}
               onClick={() => switchMode("registered")}
             >
-              已接入
+              {t("applications.manager.modeRegistered")}
             </Button>
             <Button
               unstyled
@@ -1014,7 +1053,7 @@ export function CognitiveAppManager({
               onClick={() => switchMode("add")}
             >
               <Plus />
-              添加应用
+              {t("applications.manager.modeAdd")}
             </Button>
           </nav>
           {notice && (
@@ -1030,36 +1069,62 @@ export function CognitiveAppManager({
             {mode === "registered" && unknownConnection && (
               <section
                 className="cognitive-app-manager-uncertain"
-                aria-label="原连接请求"
+                aria-label={t("applications.manager.uncertainAria")}
               >
-                <h3>连接结果待核对</h3>
+                <h3>{t("applications.manager.uncertainTitle")}</h3>
                 <dl>
                   {[
-                    ["应用", unknownConnection.request.appId],
-                    ["版本", unknownConnection.request.version],
                     [
-                      "定义摘要",
+                      "app",
+                      t("applications.manager.field.app"),
+                      unknownConnection.request.appId,
+                    ],
+                    [
+                      "version",
+                      t("applications.manager.field.version"),
+                      unknownConnection.request.version,
+                    ],
+                    [
+                      "definitionHash",
+                      t("applications.manager.field.definitionHash"),
                       unknownConnection.request.expectedDefinitionHash,
                     ],
-                    ["服务标识", unknownConnection.request.serviceId],
-                    ["数据保存方", unknownConnection.request.dataAuthorityId],
-                    ["连接标识", unknownConnection.request.connectionId],
                     [
-                      "原权限修订",
-                      unknownConnection.request.expectedGrantRevision ??
-                        "未指定",
+                      "serviceId",
+                      t("applications.manager.field.serviceId"),
+                      unknownConnection.request.serviceId,
                     ],
-                    ["原连接修订", unknownConnection.request.expectedRevision],
-                  ].map(([label, value]) => (
-                    <div key={label}>
+                    [
+                      "dataAuthorityId",
+                      t("applications.manager.field.dataAuthority"),
+                      unknownConnection.request.dataAuthorityId,
+                    ],
+                    [
+                      "connectionId",
+                      t("applications.manager.field.connectionId"),
+                      unknownConnection.request.connectionId,
+                    ],
+                    [
+                      "expectedGrantRevision",
+                      t("applications.manager.field.originalGrantRevision"),
+                      unknownConnection.request.expectedGrantRevision ??
+                        t("applications.manager.field.unspecified"),
+                    ],
+                    [
+                      "expectedRevision",
+                      t(
+                        "applications.manager.field.originalConnectionRevision",
+                      ),
+                      unknownConnection.request.expectedRevision,
+                    ],
+                  ].map(([id, label, value]) => (
+                    <div key={id}>
                       <dt>{label}</dt>
                       <dd>{value}</dd>
                     </div>
                   ))}
                 </dl>
-                <p>
-                  重试会提交完整原请求；如果原请求尚未提交，仍可能创建连接。
-                </p>
+                <p>{t("applications.manager.uncertainHint")}</p>
                 <div className="cognitive-app-manager-action-row">
                   <Button
                     variant="secondary"
@@ -1069,7 +1134,7 @@ export function CognitiveAppManager({
                       void connect(unknownConnection.request, unknownConnection)
                     }
                   >
-                    按原请求重试
+                    {t("applications.manager.retryOriginal")}
                   </Button>
                   <Button
                     variant="secondary"
@@ -1077,18 +1142,16 @@ export function CognitiveAppManager({
                     disabled={Boolean(busy)}
                     onClick={() => setForgetConfirmation(true)}
                   >
-                    不再重试
+                    {t("applications.manager.stopRetrying")}
                   </Button>
                 </div>
                 {forgetConfirmation && (
                   <div
                     className="cognitive-app-manager-forget"
                     role="group"
-                    aria-label="确认放弃本机重试"
+                    aria-label={t("applications.manager.forgetGroupAria")}
                   >
-                    <p>
-                      原请求可能已经提交。放弃本机重试记录不会撤销旧连接；再次创建可能产生第二条连接。
-                    </p>
+                    <p>{t("applications.manager.forgetWarning")}</p>
                     <div className="cognitive-app-manager-action-row justify-end">
                       <Button
                         variant="secondary"
@@ -1096,7 +1159,7 @@ export function CognitiveAppManager({
                         disabled={Boolean(busy)}
                         onClick={() => setForgetConfirmation(false)}
                       >
-                        保留原记录
+                        {t("applications.manager.keepOriginalRecord")}
                       </Button>
                       <Button
                         variant="destructive"
@@ -1104,7 +1167,7 @@ export function CognitiveAppManager({
                         disabled={Boolean(busy)}
                         onClick={() => void forgetConnection()}
                       >
-                        确认放弃本机重试
+                        {t("applications.manager.confirmForgetRetry")}
                       </Button>
                     </div>
                   </div>
@@ -1112,29 +1175,32 @@ export function CognitiveAppManager({
               </section>
             )}
             {mode === "registered" && !catalog.versions.length ? (
-              <section className="cognitive-app-intro" aria-label="已接入应用">
+              <section
+                className="cognitive-app-intro"
+                aria-label={t("applications.manager.registeredAria")}
+              >
                 <Blocks size={28} strokeWidth={1.6} aria-hidden="true" />
-                <strong>尚未接入应用</strong>
-                <p>可从文件安装或登记已有应用，在这里管理数据访问权限。</p>
+                <strong>{t("applications.manager.emptyTitle")}</strong>
+                <p>{t("applications.manager.emptyDescription")}</p>
                 <Button
                   variant="secondary"
                   size="sm"
                   disabled={writing}
                   onClick={() => switchMode("add")}
                 >
-                  选择接入方式
+                  {t("applications.manager.chooseAddMethod")}
                 </Button>
               </section>
             ) : mode === "registered" ? (
               <div className="cognitive-app-manager-layout">
                 <section
                   className="cognitive-app-manager-directory"
-                  aria-label="已接入应用"
+                  aria-label={t("applications.manager.registeredAria")}
                 >
                   {(catalog.versions.length > 1 || query) && (
                     <CollectionSearch
-                      label="查找已接入应用"
-                      placeholder="名称、ID 或版本"
+                      label={t("applications.manager.searchLabel")}
+                      placeholder={t("applications.manager.searchPlaceholder")}
                       value={query}
                       onChange={setQuery}
                     />
@@ -1160,7 +1226,7 @@ export function CognitiveAppManager({
                               </small>
                               {entry.installationState !== "active" && (
                                 <small>
-                                  {installationLabel[entry.installationState]}
+                                  {getInstallationLabel(entry.installationState)}
                                 </small>
                               )}
                             </span>
@@ -1171,13 +1237,13 @@ export function CognitiveAppManager({
                     </ul>
                   ) : (
                     <p className="cognitive-app-manager-empty" role="status">
-                      没有匹配的应用
+                      {t("applications.manager.noMatches")}
                     </p>
                   )}
                 </section>
                 <section
                   className="cognitive-app-manager-detail"
-                  aria-label="应用详情"
+                  aria-label={t("applications.manager.detailAria")}
                 >
                   {selected ? (
                     <>
@@ -1189,7 +1255,7 @@ export function CognitiveAppManager({
                           <h3>{selected.title}</h3>
                           <p>
                             {selected.version} ·{" "}
-                            {installationLabel[selected.installationState]}
+                            {getInstallationLabel(selected.installationState)}
                           </p>
                         </div>
                       </div>
@@ -1200,9 +1266,11 @@ export function CognitiveAppManager({
                           />
                           <section
                             className="cognitive-app-manager-section"
-                            aria-label="数据访问权限"
+                            aria-label={t(
+                              "applications.manager.dataAccessTitle",
+                            )}
                           >
-                            <h4>数据访问权限</h4>
+                            <h4>{t("applications.manager.dataAccessTitle")}</h4>
                             <div className="cognitive-app-manager-action-row">
                               <p>{accessLabel(selected)}</p>
                               <Button
@@ -1226,12 +1294,16 @@ export function CognitiveAppManager({
                                 }
                               >
                                 {selected.grant?.state === "active"
-                                  ? "关闭数据访问"
-                                  : "允许数据访问"}
+                                  ? t(
+                                      "applications.manager.disableDataAccess",
+                                    )
+                                  : t(
+                                      "applications.manager.enableDataAccess",
+                                    )}
                               </Button>
                             </div>
                             <p className="cognitive-app-manager-hint">
-                              仅允许在本人获权范围内使用这些能力；不改变任务批准方式。
+                              {t("applications.manager.dataAccessHint")}
                             </p>
                           </section>
                           <TrustTierSection
@@ -1252,9 +1324,11 @@ export function CognitiveAppManager({
                           />
                           <section
                             className="cognitive-app-manager-section"
-                            aria-label="数据连接"
+                            aria-label={t(
+                              "applications.manager.connectionsTitle",
+                            )}
                           >
-                            <h4>数据连接</h4>
+                            <h4>{t("applications.manager.connectionsTitle")}</h4>
                             {catalog.connections
                               .filter(
                                 (connection) =>
@@ -1267,22 +1341,36 @@ export function CognitiveAppManager({
                                 >
                                   <dl>
                                     <div>
-                                      <dt>服务标识</dt>
+                                      <dt>
+                                        {t(
+                                          "applications.manager.field.serviceId",
+                                        )}
+                                      </dt>
                                       <dd>{connection.serviceId}</dd>
                                     </div>
                                     <div>
-                                      <dt>数据保存方</dt>
+                                      <dt>
+                                        {t(
+                                          "applications.manager.field.dataAuthority",
+                                        )}
+                                      </dt>
                                       <dd>{connection.dataAuthorityId}</dd>
                                     </div>
                                     <div>
-                                      <dt>连接</dt>
+                                      <dt>
+                                        {t(
+                                          "applications.manager.connectionLabel",
+                                        )}
+                                      </dt>
                                       <dd title={connection.connectionId}>
                                         {connection.connectionId}
                                       </dd>
                                     </div>
                                   </dl>
                                   <div className="cognitive-app-manager-action-row">
-                                    <p>{connectionLabel[connection.state]}</p>
+                                    <p>
+                                      {getConnectionLabel(connection.state)}
+                                    </p>
                                     <Button
                                       variant="secondary"
                                       size="sm"
@@ -1315,8 +1403,12 @@ export function CognitiveAppManager({
                                       }
                                     >
                                       {connection.state === "active"
-                                        ? "停用连接"
-                                        : "启用连接"}
+                                        ? t(
+                                            "applications.manager.disableConnection",
+                                          )
+                                        : t(
+                                            "applications.manager.enableConnection",
+                                          )}
                                     </Button>
                                   </div>
                                 </article>
@@ -1326,11 +1418,13 @@ export function CognitiveAppManager({
                                 connection.appId === selected.appId,
                             ) && (
                               <p className="cognitive-app-manager-hint">
-                                尚未建立连接
+                                {t("applications.manager.noConnections")}
                               </p>
                             )}
                             <details className="cognitive-app-manager-connect">
-                              <summary>建立连接</summary>
+                              <summary>
+                                {t("applications.manager.createConnection")}
+                              </summary>
                               <form
                                 onSubmit={(event) => {
                                   event.preventDefault();
@@ -1347,13 +1441,15 @@ export function CognitiveAppManager({
                                   } catch {
                                     setNotice({
                                       kind: "error",
-                                      text: "连接标识无效，尚未发送连接请求。",
+                                      text: t(
+                                        "applications.manager.error.invalidConnectionId",
+                                      ),
                                     });
                                   }
                                 }}
                               >
                                 <Field>
-                                  服务标识
+                                  {t("applications.manager.field.serviceId")}
                                   <Input
                                     value={serviceId}
                                     required
@@ -1370,7 +1466,9 @@ export function CognitiveAppManager({
                                   />
                                 </Field>
                                 <Field>
-                                  数据保存方标识
+                                  {t(
+                                    "applications.manager.dataAuthorityIdLabel",
+                                  )}
                                   <Input
                                     value={dataAuthorityId}
                                     required
@@ -1388,8 +1486,12 @@ export function CognitiveAppManager({
                                 </Field>
                                 <p className="cognitive-app-manager-hint">
                                   {selected.grant?.state !== "active"
-                                    ? "请先在上方开启「允许数据访问」，再建立连接。"
-                                    : "使用服务提供方给出的公开标识；连接地址与凭据须由宿主预先配置。"}
+                                    ? t(
+                                        "applications.manager.createConnectionNeedAccess",
+                                      )
+                                    : t(
+                                        "applications.manager.createConnectionHint",
+                                      )}
                                 </p>
                                 <div className="cognitive-app-manager-action-row justify-end mt-2">
                                   <Button
@@ -1402,7 +1504,7 @@ export function CognitiveAppManager({
                                     }
                                     onClick={() => void findConnection()}
                                   >
-                                    查看原重试记录
+                                    {t("applications.manager.viewRetryRecord")}
                                   </Button>
                                   <Button
                                     variant="primary"
@@ -1417,7 +1519,7 @@ export function CognitiveAppManager({
                                       selected.grant?.state !== "active"
                                     }
                                   >
-                                    建立连接
+                                    {t("applications.manager.createConnection")}
                                   </Button>
                                 </div>
                               </form>
@@ -1425,17 +1527,19 @@ export function CognitiveAppManager({
                           </section>
                           <section
                             className="cognitive-app-manager-section"
-                            aria-label="卸载应用"
+                            aria-label={t("applications.common.uninstallApp")}
                           >
-                            <h4>卸载应用</h4>
+                            <h4>{t("applications.common.uninstallApp")}</h4>
                             {uninstallConfirming ? (
                               <div
                                 className="cognitive-app-manager-forget"
                                 role="group"
-                                aria-label="确认卸载认知应用"
+                                aria-label={t(
+                                  "applications.manager.confirmUninstallAria",
+                                )}
                               >
                                 <p>
-                                  卸载后将停用数据访问权限并从已安装列表移除，已有历史记录会保留。
+                                  {t("applications.common.uninstallDataImpact")}
                                 </p>
                                 <div className="cognitive-app-manager-action-row justify-end">
                                   <Button
@@ -1444,7 +1548,7 @@ export function CognitiveAppManager({
                                     disabled={Boolean(busy)}
                                     onClick={() => setUninstallConfirming(false)}
                                   >
-                                    取消
+                                    {t("applications.common.cancel")}
                                   </Button>
                                   <Button
                                     variant="destructive"
@@ -1452,20 +1556,22 @@ export function CognitiveAppManager({
                                     disabled={Boolean(busy)}
                                     onClick={() => void uninstallSelected()}
                                   >
-                                    确认卸载
+                                    {t("applications.common.confirmUninstall")}
                                   </Button>
                                 </div>
                               </div>
                             ) : (
                               <div className="cognitive-app-manager-action-row">
-                                <p>从此工作空间移除此应用版本。</p>
+                                <p>
+                                  {t("applications.manager.uninstallHint")}
+                                </p>
                                 <Button
                                   variant="destructive"
                                   size="sm"
                                   disabled={Boolean(busy)}
                                   onClick={() => setUninstallConfirming(true)}
                                 >
-                                  卸载应用
+                                  {t("applications.common.uninstallApp")}
                                 </Button>
                               </div>
                             )}
@@ -1475,10 +1581,12 @@ export function CognitiveAppManager({
                         <div className="cognitive-app-manager-empty">
                           <p>
                             {busy === "read"
-                              ? "正在读取定义…"
+                              ? t("applications.manager.readingDefinition")
                               : notice?.kind === "error"
-                                ? "未能读取该应用的定义。"
-                                : "请选择该应用以读取定义"}
+                                ? t("applications.manager.readDefinitionFailed")
+                                : t(
+                                    "applications.manager.selectToReadDefinition",
+                                  )}
                           </p>
                           {busy !== "read" && (
                             <Button
@@ -1486,7 +1594,7 @@ export function CognitiveAppManager({
                               size="sm"
                               onClick={() => void select(selected)}
                             >
-                              重试读取
+                              {t("applications.manager.retryRead")}
                             </Button>
                           )}
                         </div>
@@ -1494,7 +1602,7 @@ export function CognitiveAppManager({
                     </>
                   ) : (
                     <p className="cognitive-app-manager-empty">
-                      选择应用，查看能力与数据访问权限
+                      {t("applications.manager.selectAppPlaceholder")}
                     </p>
                   )}
                 </section>
@@ -1502,7 +1610,7 @@ export function CognitiveAppManager({
             ) : (
               <section
                 className="cognitive-app-manager-add"
-                aria-label="添加应用"
+                aria-label={t("applications.manager.modeAdd")}
               >
                 <div className="cognitive-app-manager-add-modes">
                   <Button
@@ -1512,7 +1620,7 @@ export function CognitiveAppManager({
                     disabled={writing}
                     onClick={() => switchAddMode("files")}
                   >
-                    从文件安装
+                    {t("applications.manager.addFromFiles")}
                   </Button>
                   <Button
                     unstyled
@@ -1521,7 +1629,7 @@ export function CognitiveAppManager({
                     disabled={writing}
                     onClick={() => switchAddMode("package")}
                   >
-                    导入应用包
+                    {t("applications.manager.addFromPackage")}
                   </Button>
                   <Button
                     unstyled
@@ -1530,7 +1638,7 @@ export function CognitiveAppManager({
                     disabled={writing}
                     onClick={() => switchAddMode("register")}
                   >
-                    登记已安装应用
+                    {t("applications.manager.addByRegister")}
                   </Button>
                 </div>
                 <form
@@ -1544,7 +1652,7 @@ export function CognitiveAppManager({
                     <>
                       <FieldGroup>
                         <label htmlFor={packageInputId} className="!mb-0">
-                          应用包文件
+                          {t("applications.common.packageFileLabel")}
                         </label>
                         <input
                           id={packageInputId}
@@ -1570,7 +1678,9 @@ export function CognitiveAppManager({
                               className="w-3.5 h-3.5"
                               aria-hidden="true"
                             />
-                            {packageBundle ? "重新选择应用包…" : "选择应用包…"}
+                            {packageBundle
+                              ? t("applications.manager.reselectPackage")
+                              : t("applications.manager.selectPackage")}
                           </Button>
                           {packageBundle ? (
                             <span
@@ -1587,7 +1697,7 @@ export function CognitiveAppManager({
                             </span>
                           ) : (
                             <span className="text-xs text-muted-foreground">
-                              未选择文件
+                              {t("applications.manager.noFileSelected")}
                             </span>
                           )}
                         </div>
@@ -1615,12 +1725,13 @@ export function CognitiveAppManager({
                             </p>
                           )}
                           <p className="cognitive-app-manager-hint">
-                            包含 {packageBundle.bundle.assets.length} 个资源 · 约{" "}
-                            {Math.max(
-                              1,
-                              Math.round(packageBundle.totalBytes / 1024),
-                            )}{" "}
-                            KB
+                            {t("applications.manager.packageSummary", {
+                              count: packageBundle.bundle.assets.length,
+                              sizeKb: Math.max(
+                                1,
+                                Math.round(packageBundle.totalBytes / 1024),
+                              ),
+                            })}
                           </p>
                         </div>
                       )}
@@ -1629,7 +1740,7 @@ export function CognitiveAppManager({
                     <>
                       <FieldGroup>
                         <label htmlFor={definitionInputId} className="!mb-0">
-                          应用定义 JSON
+                          {t("applications.manager.definitionJsonLabel")}
                         </label>
                         <input
                           id={definitionInputId}
@@ -1656,8 +1767,8 @@ export function CognitiveAppManager({
                               aria-hidden="true"
                             />
                             {definitionName
-                              ? "重新选择文件…"
-                              : "选择 JSON 文件…"}
+                              ? t("applications.manager.reselectFile")
+                              : t("applications.manager.selectJsonFile")}
                           </Button>
                           {definitionName ? (
                             <span
@@ -1672,7 +1783,7 @@ export function CognitiveAppManager({
                             </span>
                           ) : (
                             <span className="text-xs text-muted-foreground">
-                              未选择文件
+                              {t("applications.manager.noFileSelected")}
                             </span>
                           )}
                         </div>
@@ -1680,7 +1791,7 @@ export function CognitiveAppManager({
                       {definition?.ui && (
                         <FieldGroup>
                           <label htmlFor={manifestInputId} className="!mb-0">
-                            界面包 JSON
+                            {t("applications.manager.uiManifestJsonLabel")}
                           </label>
                           <input
                             id={manifestInputId}
@@ -1707,8 +1818,8 @@ export function CognitiveAppManager({
                                 aria-hidden="true"
                               />
                               {manifestName
-                                ? "重新选择文件…"
-                                : "选择 JSON 文件…"}
+                                ? t("applications.manager.reselectFile")
+                                : t("applications.manager.selectJsonFile")}
                             </Button>
                             {manifestName ? (
                               <span
@@ -1723,7 +1834,7 @@ export function CognitiveAppManager({
                               </span>
                             ) : (
                               <span className="text-xs text-muted-foreground">
-                                未选择文件
+                                {t("applications.manager.noFileSelected")}
                               </span>
                             )}
                           </div>
@@ -1738,7 +1849,7 @@ export function CognitiveAppManager({
                           <DefinitionDetails definition={definition} />
                           {definition.ui && (
                             <p className="cognitive-app-manager-hint">
-                              此应用包含可执行界面代码；安装仅保存已选择的精确版本。
+                              {t("applications.manager.filesExecutableHint")}
                             </p>
                           )}
                         </div>
@@ -1747,7 +1858,7 @@ export function CognitiveAppManager({
                   ) : (
                     <>
                       <Field>
-                        应用标识
+                        {t("applications.manager.appIdLabel")}
                         <Input
                           value={registration.appId}
                           required
@@ -1764,7 +1875,7 @@ export function CognitiveAppManager({
                         />
                       </Field>
                       <Field>
-                        版本
+                        {t("applications.manager.field.version")}
                         <Input
                           value={registration.version}
                           required
@@ -1782,7 +1893,7 @@ export function CognitiveAppManager({
                         />
                       </Field>
                       <Field>
-                        定义 SHA-256
+                        {t("applications.manager.definitionSha256Label")}
                         <Input
                           value={registration.definitionHash}
                           required
@@ -1802,7 +1913,7 @@ export function CognitiveAppManager({
                         />
                       </Field>
                       <p className="cognitive-app-manager-hint">
-                        使用明确交付的应用标识、版本及完整定义哈希，不读取他人界面字节。
+                        {t("applications.manager.registerHint")}
                       </p>
                     </>
                   )}
@@ -1828,7 +1939,7 @@ export function CognitiveAppManager({
                                 if (entry) void select(entry);
                               }}
                             >
-                              配置权限与连接
+                              {t("applications.manager.configurePermissions")}
                             </Button>
                           )}
                         <Button
@@ -1850,7 +1961,7 @@ export function CognitiveAppManager({
                             setNotice(null);
                           }}
                         >
-                          继续添加其他应用
+                          {t("applications.manager.addAnotherApp")}
                         </Button>
                       </>
                     )}
@@ -1860,12 +1971,12 @@ export function CognitiveAppManager({
                       disabled={!canInstall}
                     >
                       {writing
-                        ? "正在接入…"
+                        ? t("applications.manager.adding")
                         : installed
-                          ? "已接入"
+                          ? t("applications.manager.modeRegistered")
                           : addMode === "register"
-                            ? "登记应用"
-                            : "安装应用"}
+                            ? t("applications.manager.registerApp")
+                            : t("applications.manager.installApp")}
                     </Button>
                   </div>
                 </form>
@@ -1883,25 +1994,35 @@ function DefinitionDetails({
 }: {
   definition: CognitiveAppDefinition;
 }) {
+  useLocale();
   return (
-    <section className="cognitive-app-manager-definition" aria-label="应用能力">
+    <section
+      className="cognitive-app-manager-definition"
+      aria-label={t("applications.manager.capabilitiesAria")}
+    >
       {definition.description && <p>{definition.description}</p>}
       <ul>
         {definition.operations.map((operation) => (
           <li key={operation.id}>
             <strong>{operation.title}</strong>
             <span>
-              {effectLabel[operation.effect]} · {scopeLabel[operation.scope]}
+              {getEffectLabel(operation.effect)} ·{" "}
+              {getScopeLabel(operation.scope)}
             </span>
             {operation.description && <p>{operation.description}</p>}
           </li>
         ))}
       </ul>
       <p className="cognitive-app-manager-hint">
-        {definition.ui ? "包含独立界面" : "无独立界面"}
+        {definition.ui
+          ? t("applications.manager.hasStandaloneUi")
+          : t("applications.manager.noStandaloneUi")}
         {definition.harness
-          ? ` · 执行方式 ${definition.harness.id} ${definition.harness.version}`
-          : " · 使用默认执行方式"}
+          ? t("applications.manager.harnessInfo", {
+              id: definition.harness.id,
+              version: definition.harness.version,
+            })
+          : t("applications.manager.harnessDefault")}
       </p>
     </section>
   );

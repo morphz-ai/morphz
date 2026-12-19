@@ -8,6 +8,8 @@ import {
   taskPresentation,
   type TaskRuntime,
 } from "../../../packages/core/src/task-runtime.js";
+import { getLocale, t } from "./i18n/index.js";
+import { formatShortDate } from "./i18n/format.js";
 
 export type TaskArtifact = Artifact & { content: TaskContent };
 function cmpIsoDesc(a: string, b: string) {
@@ -25,30 +27,48 @@ function byRecentDesc(
     cmpIsoDesc(a.id, b.id)
   );
 }
-export const taskOwners = {
-  mine: "我的",
-  agent: "智能体",
-  unassigned: "未指派",
-  all: "全部",
-} as const;
-export const taskFocusLabels = {
-  overview: "全部",
-  mine: "我的",
-  agent: "智能体",
-  unassigned: "未指派",
-} as const;
-export type TaskFocus = keyof typeof taskFocusLabels;
-export const taskStates = {
-  open: "未完成",
-  active: "进行中",
-  waiting: "等待",
-  completed: "已完成",
-  cancelled: "已取消",
-  all: "全部状态",
-} as const;
+const TASK_OWNER_KEYS = ["mine", "agent", "unassigned", "all"] as const;
+export type TaskOwner = (typeof TASK_OWNER_KEYS)[number];
+export function getTaskOwners(): Record<TaskOwner, string> {
+  return {
+    mine: t("tasks.owner.mine"),
+    agent: t("tasks.owner.agent"),
+    unassigned: t("tasks.owner.unassigned"),
+    all: t("tasks.owner.all"),
+  };
+}
+const TASK_FOCUS_KEYS = ["overview", "mine", "agent", "unassigned"] as const;
+export type TaskFocus = (typeof TASK_FOCUS_KEYS)[number];
+export function getTaskFocusLabels(): Record<TaskFocus, string> {
+  return {
+    overview: t("tasks.focus.overview"),
+    mine: t("tasks.focus.mine"),
+    agent: t("tasks.focus.agent"),
+    unassigned: t("tasks.focus.unassigned"),
+  };
+}
+const TASK_STATE_KEYS = [
+  "open",
+  "active",
+  "waiting",
+  "completed",
+  "cancelled",
+  "all",
+] as const;
+export type TaskState = (typeof TASK_STATE_KEYS)[number];
+export function getTaskStates(): Record<TaskState, string> {
+  return {
+    open: t("tasks.state.open"),
+    active: t("tasks.state.active"),
+    waiting: t("tasks.state.waiting"),
+    completed: t("tasks.state.completed"),
+    cancelled: t("tasks.state.cancelled"),
+    all: t("tasks.state.all"),
+  };
+}
 export type TaskListOptions = {
-  owner: keyof typeof taskOwners;
-  status: keyof typeof taskStates;
+  owner: TaskOwner;
+  status: TaskState;
   query: string;
   view?: "list" | "board";
   projectId?: string;
@@ -61,7 +81,8 @@ export function taskProjectLabel(project: {
   kind?: string;
   title: string;
 }): string {
-  if (project.kind === "inbox" || project.kind === "desk") return "无项目";
+  if (project.kind === "inbox" || project.kind === "desk")
+    return t("tasks.common.noProject");
   return project.title;
 }
 export const defaultTaskList: TaskListOptions = {
@@ -132,10 +153,19 @@ export function isDueTodayOrBefore(
   return dueDate <= today;
 }
 function formatShortDay(day: string, today: string): string {
-  if (day === today) return "今天";
-  if (day === nextLocalDay(today)) return "明天";
-  if (day.slice(0, 4) === today.slice(0, 4))
-    return `${Number(day.slice(5, 7))}月${Number(day.slice(8))}日`;
+  if (day === today) return t("tasks.date.today");
+  if (day === nextLocalDay(today)) return t("tasks.date.tomorrow");
+  if (day.slice(0, 4) === today.slice(0, 4)) {
+    const month = Number(day.slice(5, 7));
+    const date = Number(day.slice(8));
+    if (getLocale() === "en") {
+      return formatShortDate(
+        new Date(Number(day.slice(0, 4)), month - 1, date),
+        { month: "short", day: "numeric" },
+      );
+    }
+    return t("tasks.date.monthDay", { month, day: date });
+  }
   return day;
 }
 export function formatDueLabel(value: string, today: string): string {
@@ -152,13 +182,15 @@ export function formatScheduleTimeLabel(iso: string, today: string): string {
 }
 export function formatEverySecondsLabel(seconds: number | null): string {
   if (seconds == null) return "";
-  if (seconds === 900) return "每 15 分钟";
-  if (seconds === 3600) return "每小时";
-  if (seconds === 86400) return "每天";
-  if (seconds === 604800) return "每周";
-  if (seconds % 3600 === 0) return `每 ${seconds / 3600} 小时`;
-  if (seconds % 60 === 0) return `每 ${seconds / 60} 分钟`;
-  return `每 ${seconds} 秒`;
+  if (seconds === 900) return t("tasks.every.15m");
+  if (seconds === 3600) return t("tasks.every.hourly");
+  if (seconds === 86400) return t("tasks.every.daily");
+  if (seconds === 604800) return t("tasks.every.weekly");
+  if (seconds % 3600 === 0)
+    return t("tasks.every.hours", { count: seconds / 3600 });
+  if (seconds % 60 === 0)
+    return t("tasks.every.minutes", { count: seconds / 60 });
+  return t("tasks.every.seconds", { count: seconds });
 }
 export function isoToLocalDateTimeInput(iso: string | null): string {
   if (!iso || Number.isNaN(Date.parse(iso))) return "";
@@ -171,9 +203,11 @@ export function localDateTimeInputToIso(value: string): string | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 export function targetDueDateForGroup(label: string, today: string) {
-  if (label === "今天到期") return today;
-  if (label === "之后到期") return nextLocalDay(today);
-  if (label === "未设截止日期") return null;
+  if (label === t("tasks.group.dueToday") || label === "今天到期") return today;
+  if (label === t("tasks.group.dueLater") || label === "之后到期")
+    return nextLocalDay(today);
+  if (label === t("tasks.group.noDueDate") || label === "未设截止日期")
+    return null;
   return undefined;
 }
 export function taskListOptions(
@@ -181,11 +215,13 @@ export function taskListOptions(
 ): TaskListOptions {
   return {
     owner:
-      value?.owner && Object.hasOwn(taskOwners, value.owner)
+      value?.owner &&
+      (TASK_OWNER_KEYS as readonly string[]).includes(value.owner)
         ? value.owner
         : "mine",
     status:
-      value?.status && Object.hasOwn(taskStates, value.status)
+      value?.status &&
+      (TASK_STATE_KEYS as readonly string[]).includes(value.status)
         ? value.status
         : "open",
     query: typeof value?.query === "string" ? value.query.slice(0, 200) : "",
@@ -194,7 +230,8 @@ export function taskListOptions(
     ...(typeof value?.quickProjectId === "string" && value.quickProjectId
       ? { quickProjectId: value.quickProjectId }
       : {}),
-    ...(value?.focus && Object.hasOwn(taskFocusLabels, value.focus)
+    ...(value?.focus &&
+    (TASK_FOCUS_KEYS as readonly string[]).includes(value.focus)
       ? { focus: value.focus }
       : {}),
     ...(value?.includeSnoozed ? { includeSnoozed: true } : {}),
@@ -253,25 +290,33 @@ export function taskGroups(
         ).state
       : a.content.execution;
     return execution === "completed"
-      ? "已完成"
+      ? "completed"
       : execution === "cancelled"
-        ? "已取消"
+        ? "cancelled"
         : !a.content.dueDate
-          ? "未设截止日期"
+          ? "noDueDate"
           : isDueOverdue(a.content.dueDate, today, nowMs)
-            ? "已逾期"
+            ? "overdue"
             : dueDateDay(a.content.dueDate) === today
-              ? "今天到期"
-              : "之后到期";
+              ? "dueToday"
+              : "dueLater";
   };
+  const groupDefs = [
+    { key: "overdue", label: t("tasks.group.overdue") },
+    { key: "dueToday", label: t("tasks.group.dueToday") },
+    { key: "dueLater", label: t("tasks.group.dueLater") },
+    { key: "noDueDate", label: t("tasks.group.noDueDate") },
+    { key: "completed", label: t("tasks.group.completed") },
+    { key: "cancelled", label: t("tasks.group.cancelled") },
+  ] as const;
   const order = new Map(orderedTasks(state).map((a, index) => [a.id, index]));
-  return ["已逾期", "今天到期", "之后到期", "未设截止日期", "已完成", "已取消"]
-    .map((label) => ({
+  return groupDefs
+    .map(({ key, label }) => ({
       label,
       tasks: filtered
-        .filter((a) => group(a) === label)
+        .filter((a) => group(a) === key)
         .sort((a, b) =>
-          label === "已完成" || label === "已取消"
+          key === "completed" || key === "cancelled"
             ? byRecentDesc(a, b, order)
             : order.get(a.id)! - order.get(b.id)!,
         ),
@@ -279,17 +324,102 @@ export function taskGroups(
     .filter((g) => g.tasks.length);
 }
 export function taskStatusLabel(value: TaskContent, _human: boolean) {
-  if (value.execution === "completed") return "已完成";
-  if (value.execution === "cancelled") return "已取消";
-  if (!value.assigneeId) return "未指派";
-  if (value.delivery === "ready") return "待验收";
-  if (value.assignment === "declined") return "待重新安排";
-  if (value.assignment === "proposed") return "待接受";
+  if (value.execution === "completed") return t("tasks.status.completed");
+  if (value.execution === "cancelled") return t("tasks.status.cancelled");
+  if (!value.assigneeId) return t("tasks.status.unassigned");
+  if (value.delivery === "ready") return t("tasks.status.readyForReview");
+  if (value.assignment === "declined") return t("tasks.status.needsReschedule");
+  if (value.assignment === "proposed") return t("tasks.status.proposed");
   return {
-    planned: "待处理",
-    active: "进行中",
-    waiting: "等待",
+    planned: t("tasks.status.planned"),
+    active: t("tasks.status.active"),
+    waiting: t("tasks.status.waiting"),
   }[value.execution];
+}
+
+export function translateTaskPresentationLabel(label: string): string {
+  switch (label) {
+    case "待处理":
+      return t("tasks.pres.planned");
+    case "进行中":
+      return t("tasks.pres.active");
+    case "等待 · 未说明原因":
+      return t("tasks.pres.waitingUnknown");
+    case "已完成":
+      return t("tasks.pres.completed");
+    case "已取消":
+      return t("tasks.pres.cancelled");
+    case "停止待确认":
+      return t("tasks.pres.stopPending");
+    case "等待你的确认":
+      return t("tasks.pres.waitingApproval");
+    case "正在执行":
+      return t("tasks.pres.running");
+    case "执行失败":
+      return t("tasks.pres.failed");
+    case "已停止":
+      return t("tasks.pres.stopped");
+    case "待验收":
+      return t("tasks.pres.readyForReview");
+    case "已运行 · 待确认":
+      return t("tasks.pres.ranPendingConfirm");
+    case "待开始":
+      return t("tasks.pres.notStarted");
+    case "执行安排异常":
+      return t("tasks.pres.scheduleError");
+    case "已暂停":
+      return t("tasks.pres.paused");
+    case "已排队":
+      return t("tasks.pres.queued");
+    case "正在确认执行安排":
+      return t("tasks.pres.confirmingSchedule");
+    default: {
+      if (getLocale() === "zh-CN") return label;
+      const match =
+        /^(前置事项未开始|等待前置事项完成|前置事项执行失败|前置事项已取消|等(.+)提交结果)：(.+?)(?:\s+等\s+(\d+)\s+项)?$/.exec(
+          label,
+        );
+      if (!match) return label;
+      const [, rawPrefix, assigneeName, title, moreCount] = match;
+      const prefix =
+        rawPrefix === "前置事项未开始"
+          ? t("tasks.pres.blocker.notStarted")
+          : rawPrefix === "等待前置事项完成"
+            ? t("tasks.pres.blocker.running")
+            : rawPrefix === "前置事项执行失败"
+              ? t("tasks.pres.blocker.failed")
+              : rawPrefix === "前置事项已取消"
+                ? t("tasks.pres.blocker.cancelled")
+                : t("tasks.pres.blocker.response", {
+                    name: assigneeName ?? "",
+                  });
+      const base = t("tasks.pres.blocker.label", { prefix, title: title ?? "" });
+      return moreCount
+        ? base + t("tasks.pres.blocker.moreSuffix", { count: moreCount })
+        : base;
+    }
+  }
+}
+
+export function translateTaskPresentationReason(reason: string): string {
+  switch (reason) {
+    case "已请求停止，等待执行结果确认。":
+      return t("tasks.pres.reason.stopPending");
+    case "确认具体操作后才能继续执行。":
+      return t("tasks.pres.reason.waitingApproval");
+    case "查看失败记录后可重试；已有结果保留。":
+      return t("tasks.pres.reason.failed");
+    case "智能体已提交结果，请查阅后决定通过或退回修改。":
+      return t("tasks.pres.reason.readyForReview");
+    case "本次执行已结束，但事项尚未完成。查看执行记录后，可直接确认完成或补充要求继续。":
+      return t("tasks.pres.reason.ranPendingConfirm");
+    case "打开前置事项查看或处理；满足条件后会按已提交的安排继续。":
+      return t("tasks.pres.reason.blocked");
+    case "尚未请求执行，也没有可核实的等待原因。请先补充说明，或明确开始执行。":
+      return t("tasks.pres.reason.waitingUnknown");
+    default:
+      return reason;
+  }
 }
 export function isTaskSnoozed(value: TaskContent, nowIso: string) {
   return typeof value.snoozeUntil === "string" && value.snoozeUntil > nowIso;
@@ -539,21 +669,21 @@ export function taskOverviewModel(
   if (decisionTasks.length) {
     activeSections.push({
       id: "decision",
-      label: "需要你",
+      label: t("tasks.section.decision"),
       tasks: decisionTasks,
     });
   }
   if (mineTasks.length) {
     activeSections.push({
       id: "mine",
-      label: "我的事项",
+      label: t("tasks.section.mine"),
       tasks: mineTasks,
     });
   }
   if (agentTasks.length) {
     activeSections.push({
       id: "agent",
-      label: "智能体",
+      label: t("tasks.section.agent"),
       tasks: agentTasks,
     });
   }
@@ -561,7 +691,7 @@ export function taskOverviewModel(
   if (unassignedTasks.length) {
     activeSections.push({
       id: "unassigned",
-      label: "未指派",
+      label: t("tasks.section.unassigned"),
       tasks: unassignedTasks.sort(byOrder),
     });
   }

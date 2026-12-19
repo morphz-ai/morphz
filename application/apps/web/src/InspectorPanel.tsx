@@ -14,6 +14,7 @@ import {
   INSPECTOR_MIN_WIDTH,
   type InspectorLayout,
 } from "./inspector-layout.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function useInspectorLayout(preferred: number) {
   const [workspace, setWorkspace] = useState<HTMLDivElement | null>(null);
@@ -68,6 +69,7 @@ export function InspectorPanel({
   /** A compact inspector can use its existing toolbar for view navigation. */
   headerContent?: ReactNode;
 }) {
+  useLocale();
   const panelRef = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const resizer = useRef<HTMLDivElement>(null);
@@ -216,7 +218,7 @@ export function InspectorPanel({
             aria-valuemin={INSPECTOR_MIN_WIDTH}
             aria-valuemax={layout.maxWidth}
             aria-valuenow={layout.width}
-            title="拖动调整右侧栏宽度（双击恢复默认）"
+            title={t("common.inspector.resizeTitle")}
             tabIndex={0}
             onKeyDown={(event) => {
               if (event.key === "Escape" && drag.current) {
@@ -284,8 +286,8 @@ export function InspectorPanel({
         )}
         {viewOptions && (
           <ComposerOptions
-            label="切换右栏内容"
-            menuLabel="右栏内容"
+            label={t("common.inspector.switchContentLabel")}
+            menuLabel={t("common.inspector.contentMenuLabel")}
             below
             triggerIcon={<ChevronDown />}
             options={viewOptions}

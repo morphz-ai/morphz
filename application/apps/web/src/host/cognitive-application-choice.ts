@@ -17,6 +17,7 @@ import {
   cognitiveWorkSurfaceKey,
   type CognitiveWorkSurface,
 } from "./work-surface.js";
+import { t } from "../i18n/index.js";
 
 /** Borrowed live Host facts, not a stored preference, grant or execution permit.
  * The Host calls this leaf inside its existing latest-state draft updater. */
@@ -75,7 +76,7 @@ export function chooseCognitiveApplication(
         (typeof scope.cognitiveSurface !== "object" ||
           Array.isArray(scope.cognitiveSurface)))
     )
-      return { ok: false, error: "输入工作范围已有变化，原草稿已保留。" };
+      return { ok: false, error: t("common_host.cognitive.inputScopeChanged") };
     if (
       scope.artifactId ||
       draft.continuation ||
@@ -91,7 +92,7 @@ export function chooseCognitiveApplication(
     )
       return {
         ok: false,
-        error: "原输入中已有来源或专用请求，请先处理原请求；原草稿已保留。",
+        error: t("common_host.cognitive.existingSourceOrRequest"),
       };
     const objectSlot = Object.getOwnPropertyDescriptor(
       draft,
@@ -112,7 +113,10 @@ export function chooseCognitiveApplication(
             cognitiveWorkSurfaceKey({ kind: "original", locator: original }) !==
               cognitiveWorkSurfaceKey({ kind: "original", locator }))
         )
-          return { ok: false, error: "原件工作范围已有变化，原草稿已保留。" };
+          return {
+            ok: false,
+            error: t("common_host.cognitive.originalScopeChanged"),
+          };
         surfaceTarget = parseCognitiveAppApplicationTarget({
           connectionId: locator.connectionId,
           authority: locator.authority,
@@ -149,7 +153,7 @@ export function chooseCognitiveApplication(
     )
       return {
         ok: false,
-        error: "应用目标与原件工作范围不一致，原草稿已保留。",
+        error: t("common_host.cognitive.targetScopeMismatch"),
       };
     const { cognitiveApplication: _old, ...rest } = draft;
     return {
@@ -157,6 +161,6 @@ export function chooseCognitiveApplication(
       draft: target ? { ...rest, cognitiveApplication: target } : rest,
     };
   } catch {
-    return { ok: false, error: "应用目标或输入工作范围无效，原草稿已保留。" };
+    return { ok: false, error: t("common_host.cognitive.invalidTargetOrScope") };
   }
 }

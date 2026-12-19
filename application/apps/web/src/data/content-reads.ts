@@ -16,6 +16,7 @@ import {
   type PlatformNavigationCache,
 } from "../platform-workspace-view.js";
 import { RequestError } from "../application-transport.js";
+import { t } from "../i18n/index.js";
 
 export type ContentReadProjection = { csrfToken: string; workspace: Workspace };
 export type ContentReadPorts<Projection extends ContentReadProjection> = {
@@ -51,7 +52,7 @@ export function createContentReads<Projection extends ContentReadProjection>(
     signal?: AbortSignal,
   ) {
     const source = platform.current;
-    if (!source) throw new Error("内容目录暂不可用，请稍后重试。");
+    if (!source) throw new Error(t("library.data.catalogUnavailable"));
     return source.content(options, signal);
   }
   async function countContent(
@@ -59,7 +60,7 @@ export function createContentReads<Projection extends ContentReadProjection>(
     signal?: AbortSignal,
   ) {
     const source = platform.current;
-    if (!source) throw new Error("内容目录暂不可用，请稍后重试。");
+    if (!source) throw new Error(t("library.data.catalogUnavailable"));
     return source.contentCounts(options, signal);
   }
   async function readProjectUnderstanding(
@@ -68,7 +69,7 @@ export function createContentReads<Projection extends ContentReadProjection>(
     signal?: AbortSignal,
   ) {
     const source = platform.current;
-    if (!source) throw new Error("当前理解暂不可用，请稍后重试。");
+    if (!source) throw new Error(t("library.data.understandingUnavailable"));
     return source.projectUnderstanding(projectId, revision, signal);
   }
   function rememberContent(entry: PlatformContent, generation: string) {
@@ -131,7 +132,7 @@ export function createContentReads<Projection extends ContentReadProjection>(
     const source = platform.current;
     const generation = protectedReadGeneration.current;
     if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-      throw new Error("当前无法读取项目。");
+      throw new Error(t("library.data.projectUnreadable"));
     const project = await source.project(id, AbortSignal.timeout(15000));
     const latest = current.current;
     if (
@@ -141,10 +142,10 @@ export function createContentReads<Projection extends ContentReadProjection>(
       project.deletedAt ||
       project.kind !== "project"
     )
-      throw new Error("项目不可用或无权访问。");
+      throw new Error(t("library.data.projectUnavailable"));
     const existing = latest.workspace.projects.find((item) => item.id === id);
     if (existing && (existing.revision ?? 0) >= project.revision) {
-      if (existing.deletedAt) throw new Error("项目已删除。");
+      if (existing.deletedAt) throw new Error(t("library.data.projectDeleted"));
       return;
     }
     function replace<T extends { id: string }>(rows: T[], value: T): T[] {
@@ -173,33 +174,33 @@ export function createContentReads<Projection extends ContentReadProjection>(
     const source = platform.current;
     const generation = protectedReadGeneration.current;
     if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-      throw new Error("身份已变化，事项未读取。");
+      throw new Error(t("library.data.taskIdentityChanged"));
     const checkRead = () => {
       if (
         generation !== protectedReadGeneration.current ||
         identity.csrfToken !== current.current?.csrfToken
       )
-        throw new Error("身份或访问范围已变化，事项未读取。");
+        throw new Error(t("library.data.taskScopeChanged"));
     };
     const signal = AbortSignal.timeout(15000);
     const head = await source.taskHead(id, signal);
     checkRead();
-    if (head.id !== id) throw new Error("事项与链接不一致。");
+    if (head.id !== id) throw new Error(t("library.data.taskLinkMismatch"));
     const full = fullHistory
       ? await readTaskArtifact(source, head, true, signal)
       : taskArtifactFromHead(head);
     checkRead();
     if (revision && revision > full.revision)
-      throw new Error("指定版本尚未进入事项目录，请稍后重试。");
+      throw new Error(t("library.data.taskVersionNotIndexed"));
     const latest = current.current;
     if (!latest || latest.csrfToken !== identity.csrfToken)
-      throw new Error("身份已变化，事项未读取。");
+      throw new Error(t("library.data.taskIdentityChanged"));
     const previous = latest.workspace.artifacts.find((item) => item.id === id);
     if (
       previous &&
       (previous.content.kind !== "task" || previous.revision > full.revision)
     )
-      throw new Error("事项已变化，请重新打开。");
+      throw new Error(t("library.data.taskChanged"));
     if (
       !fullHistory &&
       previous?.revision === head.revision &&
@@ -238,7 +239,7 @@ export function createContentReads<Projection extends ContentReadProjection>(
         protectedReadGeneration.current !== readGeneration ||
         current.current?.csrfToken !== readIdentity
       )
-        throw new Error("身份或访问范围已变化，内容未读取。");
+        throw new Error(t("library.data.contentScopeChanged"));
     };
     const task = catalogCache.current?.value.tasks.find(
       (item) => item.id === id,
@@ -255,7 +256,7 @@ export function createContentReads<Projection extends ContentReadProjection>(
       const identity = current.current;
       const source = platform.current;
       if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-        throw new Error("身份已变化，事项未读取。");
+        throw new Error(t("library.data.taskIdentityChanged"));
       const full = await readTaskArtifact(
         source,
         task,
@@ -265,7 +266,7 @@ export function createContentReads<Projection extends ContentReadProjection>(
       checkRead();
       const latest = current.current;
       if (!latest || latest.csrfToken !== identity.csrfToken)
-        throw new Error("身份已变化，事项未读取。");
+        throw new Error(t("library.data.taskIdentityChanged"));
       const currentTask = latest.workspace.artifacts.find(
         (artifact) => artifact.id === id,
       );
@@ -317,7 +318,7 @@ export function createContentReads<Projection extends ContentReadProjection>(
       checkRead();
       rememberContent(entry, identity.csrfToken);
       if (entry && entry.availability !== "available")
-        throw new Error("内容原件当前不可用，请稍后重试。");
+        throw new Error(t("library.data.contentOriginalUnavailable"));
       if (entry && ["morphz.objects", "morphz.reader"].includes(entry.appId)) {
         const sameOriginal =
           existing?.content.kind !== "task" &&
@@ -337,9 +338,9 @@ export function createContentReads<Projection extends ContentReadProjection>(
             );
         checkRead();
         if (!currentArtifact)
-          throw new Error("内容原件暂时不可用，请稍后重试。");
+          throw new Error(t("library.data.contentOriginalTempUnavailable"));
         if (revision && revision > currentArtifact.revision)
-          throw new Error("指定版本尚未进入内容目录，请稍后重试。");
+          throw new Error(t("library.data.contentVersionNotIndexed"));
         const hasRequestedVersion =
           !revision ||
           revision === currentArtifact.revision ||
@@ -366,10 +367,10 @@ export function createContentReads<Projection extends ContentReadProjection>(
             : null;
         checkRead();
         if (revision && !hasRequestedVersion && !historical)
-          throw new Error("指定版本暂时不可用，请稍后重试。");
+          throw new Error(t("library.data.contentVersionTempUnavailable"));
         const latest = current.current;
         if (!latest || latest.csrfToken !== identity.csrfToken)
-          throw new Error("身份已变化，内容未读取。");
+          throw new Error(t("library.data.contentIdentityChanged"));
         const latestEntry = catalogCache.current?.value.contents.find(
           (item) => item.id === id,
         );
@@ -380,7 +381,7 @@ export function createContentReads<Projection extends ContentReadProjection>(
               (latestEntry.projectId !== entry.projectId ||
                 latestEntry.observedVersionRef !== entry.observedVersionRef)))
         )
-          throw new Error("内容目录已变化，请重试打开。");
+          throw new Error(t("library.data.contentCatalogChanged"));
         const latestArtifact = latest.workspace.artifacts.find(
           (artifact) => artifact.id === id,
         );
@@ -390,7 +391,7 @@ export function createContentReads<Projection extends ContentReadProjection>(
           (latestArtifact.revision !== existing.revision ||
             latestArtifact.projectId !== existing.projectId)
         )
-          throw new Error("内容已变化，请重试打开。");
+          throw new Error(t("library.data.contentChanged"));
         const versions = new Map(
           [
             ...(latestArtifact?.versions ?? []),
@@ -441,14 +442,14 @@ export function createContentReads<Projection extends ContentReadProjection>(
     const identity = current.current;
     const source = platform.current;
     if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-      throw new Error("身份已变化，内容未读取。");
+      throw new Error(t("library.data.contentIdentityChanged"));
     try {
       const entry = await source.getContent(contentId, undefined, options);
       if (
         current.current?.csrfToken !== identity.csrfToken ||
         protectedReadGeneration.current !== readGeneration
       )
-        throw new Error("身份已变化，内容未读取。");
+        throw new Error(t("library.data.contentIdentityChanged"));
       rememberContent(entry, identity.csrfToken);
       return entry;
     } catch (error) {

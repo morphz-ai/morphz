@@ -1,5 +1,6 @@
 import type { LiveMessage } from "../../../../packages/core/src/live-conversation.js";
 import { captureComposerInterruption } from "./composer-interruption.js";
+import { t } from "../i18n/index.js";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type {
   Workspace,
@@ -166,7 +167,7 @@ export function createExchangeSubmissionCommands({
     } catch {
       setInputErrors((old) => ({
         ...old,
-        [contextKey]: "原件引用无效，草稿已保留。",
+        [contextKey]: t("conversation.submit.invalidOriginalRef"),
       }));
       return;
     }
@@ -203,7 +204,7 @@ export function createExchangeSubmissionCommands({
       ) {
         setInputErrors((old) => ({
           ...old,
-          [key]: "定向补充不支持本地执行文件；草稿已保留。",
+          [key]: t("conversation.submit.supplementNoLocalFiles"),
         }));
         return;
       }
@@ -327,7 +328,10 @@ export function createExchangeSubmissionCommands({
           }
           setInputErrors((old) => ({
             ...old,
-            [key]: e instanceof Error ? e.message : "保存失败，草稿已保留。",
+            [key]:
+              e instanceof Error
+                ? e.message
+                : t("conversation.submit.saveFailed"),
           }));
         },
         onSettled: () => {
@@ -341,7 +345,7 @@ export function createExchangeSubmissionCommands({
   }
   function supplement(target: InputContinuation) {
     if (sending || draft.pendingSupplement) {
-      setNotice("请先核对当前补充的送达结果，再切换目标。");
+      setNotice(t("conversation.submit.checkSupplementFirst"));
       return;
     }
     const original = state?.inputs.find((i) => i.id === target.inputId);
@@ -368,8 +372,7 @@ export function createExchangeSubmissionCommands({
       showInput();
       setInputErrors((old) => ({
         ...old,
-        [contextKey]:
-          "此执行的补充范围尚未确认，请刷新活动后重试。草稿已保留。",
+        [contextKey]: t("conversation.submit.supplementScopeUnconfirmed"),
       }));
       return;
     }

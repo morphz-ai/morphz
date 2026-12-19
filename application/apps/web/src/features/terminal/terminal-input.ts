@@ -2,6 +2,7 @@ import type {
   TerminalCommand,
   TerminalReceipt,
 } from "../../../../../packages/core/src/terminal.js";
+import { t } from "../../i18n/index.js";
 
 /** One bounded keyboard queue, no local echo, model request or automatic retry.
  * Every batch freezes its revision/identity before its first physical attempt. */
@@ -38,9 +39,7 @@ export class TerminalInput {
       this.timer = undefined;
       this.dimensions = undefined;
       if (this.buffer && !this.sending)
-        this.stop(
-          "已离开终端，未确认输入仍保留；请先核对并复制，不会在后台继续发送。",
-        );
+        this.stop(t("code.terminal.inputLeft"));
     }
   }
   input(data: string) {
@@ -49,7 +48,7 @@ export class TerminalInput {
       data.includes("\0") ||
       new TextEncoder().encode(this.buffer + data).length > 16384
     ) {
-      this.stop("输入过长或含无效字符，已停止发送；不会截断执行。");
+      this.stop(t("code.terminal.inputInvalid"));
       return;
     }
     this.buffer += data;
@@ -120,15 +119,11 @@ export class TerminalInput {
       if (!this.disposed) {
         this.changed();
         if (!this.enabled && this.buffer)
-          this.stop(
-            "已离开终端，未确认输入仍保留；请先核对并复制，不会在后台继续发送。",
-          );
+          this.stop(t("code.terminal.inputLeft"));
       }
     } catch {
       if (!this.disposed)
-        this.stop(
-          "输入回执未确认，已停止后续输入。请核对终端；不会自动重发，待确认文字仍保留在本页。",
-        );
+        this.stop(t("code.terminal.inputUnconfirmed"));
     } finally {
       this.sending = false;
       this.sendingSize = undefined;

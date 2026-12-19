@@ -31,6 +31,7 @@ import {
   Input,
   Select,
 } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 export function CreateDialog({
   kind,
@@ -51,6 +52,7 @@ export function CreateDialog({
   prepareCreated?: () => (id: string, kind: string) => void;
   toolbarTarget?: HTMLElement | null;
 }) {
+  useLocale();
   const [storage] = useState(() => scopedStorage());
   const draftFormId = useId();
   const alive = useRef(true);
@@ -102,7 +104,7 @@ export function CreateDialog({
         });
         emitStagedDraftChanged(projectId);
       } catch {
-        setError("草稿未能保存，请保留当前页面。\n");
+        setError(t("common_b.create.draftSaveFailed"));
       }
     }
   }, [title, markdown, resolvedProjectId, kind, draftId, storage]);
@@ -149,7 +151,7 @@ export function CreateDialog({
       if (alive.current) onCreated(result.entityId, kind, submitProjectId);
     } catch (e) {
       if (alive.current)
-        setError(e instanceof Error ? e.message : "创建失败。");
+        setError(e instanceof Error ? e.message : t("common_b.create.failed"));
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -159,7 +161,7 @@ export function CreateDialog({
   );
   const currentProjectTitle = currentProjectObj
     ? contentOwnershipTitle(currentProjectObj)
-    : "无项目";
+    : t("common_b.noProject");
   const charCount = useMemo(
     () => markdown.replace(/\s/g, "").length,
     [markdown],
@@ -168,7 +170,9 @@ export function CreateDialog({
     const draftToolbar = (
       <div className="draft-toolbar">
         <span className="draft-toolbar-meta">
-          {charCount > 0 ? `草稿已暂存 · ${charCount} 字` : "本地草稿"}
+          {charCount > 0
+            ? t("common_b.create.draftSavedCount", { count: charCount })
+            : t("common_b.create.localDraft")}
         </span>
         <span
           className="library-header-divider"
@@ -183,7 +187,7 @@ export function CreateDialog({
           disabled={busy}
           onClick={onClose}
         >
-          取消
+          {t("common_b.cancel")}
         </Button>
         <Button
           type="submit"
@@ -192,17 +196,17 @@ export function CreateDialog({
           size="sm"
           className="library-header-primary-btn h-7 px-2.5 gap-1.5 text-[12px] font-medium rounded-[7px] text-ink border border-brand/25 [background:color-mix(in_oklab,var(--studio-accent)_12%,var(--studio-segment-active))] hover:[background:color-mix(in_oklab,var(--studio-accent)_18%,var(--studio-segment-active))] hover:border-brand/40 shadow-none"
           disabled={busy || !title.trim()}
-          title="创建文档 · ⌘Enter / Ctrl+Enter"
+          title={t("common_b.create.documentTitleAttr")}
         >
           <Check className="w-3.5 h-3.5 text-brand" aria-hidden="true" />
-          <span>{busy ? "保存中…" : "创建"}</span>
+          <span>{busy ? t("common_b.saving") : t("common_b.create")}</span>
         </Button>
       </div>
     );
     return (
       <section
         className="document-draft"
-        aria-label="新建文档编辑区"
+        aria-label={t("common_b.create.editorAriaLabel")}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === "Escape" && !busy) {
@@ -226,7 +230,9 @@ export function CreateDialog({
             <div className="draft-context-row">
               <span
                 className="library-select-pill"
-                title={`归属项目：${currentProjectTitle}`}
+                title={t("common_b.create.projectTitleAttr", {
+                  title: currentProjectTitle,
+                })}
               >
                 <Folder className="library-select-icon" aria-hidden="true" />
                 <span className="library-select-value" aria-hidden="true">
@@ -239,7 +245,7 @@ export function CreateDialog({
                 <Select
                   unstyled
                   className="library-select-native"
-                  aria-label="文档归属项目"
+                  aria-label={t("common_b.create.projectSelectAriaLabel")}
                   value={resolvedProjectId}
                   disabled={busy}
                   onChange={(e) => setTargetProjectId(e.target.value)}
@@ -257,8 +263,8 @@ export function CreateDialog({
             unstyled
             autoFocus
             className="draft-title-input"
-            aria-label="新对象标题"
-            placeholder="无标题文档"
+            aria-label={t("common_b.create.objectTitleAriaLabel")}
+            placeholder={t("common_b.create.untitledDocument")}
             maxLength={180}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
@@ -283,7 +289,7 @@ export function CreateDialog({
             ref={richEditorRef}
             value={markdown}
             onChange={setMarkdown}
-            ariaLabel="新文档正文"
+            ariaLabel={t("common_b.create.documentBodyAriaLabel")}
           />
         </form>
       </section>
@@ -291,18 +297,22 @@ export function CreateDialog({
   }
   const heading = (
     <DialogHeader className="items-center">
-      <DialogTitle id="create-title">新建项目</DialogTitle>
-      <DialogClose aria-label="关闭新建窗口" disabled={busy} onClick={onClose} />
+      <DialogTitle id="create-title">{t("common_b.create.newProject")}</DialogTitle>
+      <DialogClose
+        aria-label={t("common_b.create.closeDialogAriaLabel")}
+        disabled={busy}
+        onClick={onClose}
+      />
     </DialogHeader>
   );
   const form = (
     <form className="flex flex-col gap-3" onSubmit={(e) => void submit(e)}>
       {heading}
       <label className="field">
-        项目名称
+        {t("common_b.create.projectNameLabel")}
         <Input
-          aria-label="项目名称"
-          placeholder="输入项目名称"
+          aria-label={t("common_b.create.projectNameLabel")}
+          placeholder={t("common_b.create.projectNamePlaceholder")}
           maxLength={180}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
@@ -316,7 +326,7 @@ export function CreateDialog({
       )}
       <DialogFooter>
         <Button variant="secondary" onClick={onClose} disabled={busy}>
-          取消
+          {t("common_b.cancel")}
         </Button>
         <Button
           type="submit"
@@ -324,7 +334,7 @@ export function CreateDialog({
           className="primary"
           disabled={busy || !title.trim()}
         >
-          {busy ? "保存中…" : "创建"}
+          {busy ? t("common_b.saving") : t("common_b.create")}
         </Button>
       </DialogFooter>
     </form>

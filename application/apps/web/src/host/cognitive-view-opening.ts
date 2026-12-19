@@ -13,6 +13,7 @@ import {
 import { parseWireJson } from "../../../../packages/cognitive-app-sdk/src/protocol.js";
 import type { CallOptions } from "../../../../packages/core/src/http-application-client.js";
 import type { CognitiveNavigationLocation } from "./cognitive-navigation-location.js";
+import { t } from "../i18n/index.js";
 
 export type CognitiveViewOpeningRequest = Readonly<{
   projectId: string;
@@ -69,7 +70,7 @@ function parsed<T>(parse: () => T, status: 400 | 502): T {
   } catch {
     throw new ApplicationRequestError(
       status,
-      "应用打开数据无效，结果未被采用。",
+      t("common_host.cognitive.invalidOpenData"),
       status === 400 ? "invalid" : "contract",
     );
   }
@@ -78,7 +79,7 @@ function match(value: unknown): asserts value {
   if (!value)
     throw new ApplicationRequestError(
       409,
-      "应用窗口或保存方已有变化，请重新选择。",
+      t("common_host.cognitive.viewOrOwnerChangedReselect"),
       "conflict",
     );
 }
@@ -90,7 +91,11 @@ function match(value: unknown): asserts value {
 export function createCognitiveViewOpening(ports: CognitiveViewOpeningPorts) {
   function active(signal: AbortSignal) {
     if (signal.aborted)
-      throw new ApplicationRequestError(408, "应用打开已取消。", "cancelled");
+      throw new ApplicationRequestError(
+        408,
+        t("common_host.cognitive.openCancelled"),
+        "cancelled",
+      );
     let current = false;
     try {
       current = ports.current();
@@ -98,11 +103,15 @@ export function createCognitiveViewOpening(ports: CognitiveViewOpeningPorts) {
       /* Retired owner fails closed. */
     }
     if (signal.aborted)
-      throw new ApplicationRequestError(408, "应用打开已取消。", "cancelled");
+      throw new ApplicationRequestError(
+        408,
+        t("common_host.cognitive.openCancelled"),
+        "cancelled",
+      );
     if (!current)
       throw new ApplicationRequestError(
         409,
-        "应用打开位置已有变化，结果已丢弃。",
+        t("common_host.cognitive.openLocationChanged"),
         "conflict",
       );
   }

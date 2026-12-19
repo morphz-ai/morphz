@@ -23,6 +23,7 @@ import {
   Input,
   Select,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function SearchDocuments({
   client,
@@ -41,6 +42,7 @@ export function SearchDocuments({
     page?: number,
   ) => void;
 }) {
+  useLocale();
   const dialog = useRef<HTMLDialogElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const [selected, setSelected] = useState(0);
@@ -121,7 +123,9 @@ export function SearchDocuments({
       .catch((cause) => {
         if (!abort.signal.aborted)
           setRecentError(
-            cause instanceof Error ? cause.message : "最近内容暂不可用。",
+            cause instanceof Error
+              ? cause.message
+              : t("library.dialogs.recentUnavailable"),
           );
       });
     return () => abort.abort();
@@ -187,7 +191,9 @@ export function SearchDocuments({
         })
         .catch((e) => {
           if (!abort.signal.aborted)
-            setError(e instanceof Error ? e.message : "搜索失败。");
+            setError(
+              e instanceof Error ? e.message : t("library.dialogs.searchFailed"),
+            );
         })
         .finally(() => {
           if (!abort.signal.aborted) setLoading(false);
@@ -247,7 +253,7 @@ export function SearchDocuments({
     <Dialog
       ref={dialog}
       className="search-dialog"
-      aria-label="搜索资料"
+      aria-label={t("library.dialogs.dialogAria")}
       lightDismiss
       initialFocus={searchInput}
       fallbackFocus={visibleProfileMenuTrigger}
@@ -298,8 +304,8 @@ export function SearchDocuments({
           <Input
             unstyled
             ref={searchInput}
-            aria-label="全文搜索"
-            placeholder="搜索内容或粘贴 Morphz 链接…"
+            aria-label={t("library.dialogs.searchAria")}
+            placeholder={t("library.dialogs.searchPlaceholder")}
             maxLength={256}
             value={query}
             onChange={(e) => {
@@ -314,8 +320,8 @@ export function SearchDocuments({
               tabIndex={-1}
               variant="ghost"
               size="icon-sm"
-              aria-label="清空搜索词"
-              title="清空搜索词"
+              aria-label={t("library.dialogs.clearQueryAria")}
+              title={t("library.dialogs.clearQueryAria")}
               onClick={() => {
                 setQuery("");
                 setOffset(0);
@@ -330,14 +336,14 @@ export function SearchDocuments({
       {!addressInput && <div className="search-scope">
         <Select
           unstyled
-          aria-label="搜索项目范围"
+          aria-label={t("library.dialogs.scopeAria")}
           value={projectId}
           onChange={(e) => {
             setProjectId(e.target.value);
             setOffset(0);
           }}
         >
-          <option value="">全部内容</option>
+          <option value="">{t("library.common.allContent")}</option>
           {client.boot?.workspace.projects
             .filter(
               (p) =>
@@ -358,7 +364,7 @@ export function SearchDocuments({
               setOffset(0);
             }}
           />
-          <span>含已归档</span>
+          <span>{t("library.dialogs.includeArchived")}</span>
         </label>
         {(query.trim() ? error : recentError) && !loading ? (
           <div className="flex items-center gap-2 text-xs text-destructive" role="alert">
@@ -369,16 +375,21 @@ export function SearchDocuments({
               size="xs"
               onClick={() => setRetryAttempt((n) => n + 1)}
             >
-              重试
+              {t("library.common.retry")}
             </Button>
           </div>
         ) : (
           <p className="muted" role="status">
             {loading
-              ? "正在搜索…"
+              ? t("library.dialogs.searching")
               : !query.trim()
-                ? "最近修改"
-                : `找到 ${(result?.total ?? 0) + visibleScriptHits.length + taskHits.length} 项内容`}
+                ? t("library.sort.updated")
+                : t("library.dialogs.foundCount", {
+                    count:
+                      (result?.total ?? 0) +
+                      visibleScriptHits.length +
+                      taskHits.length,
+                  })}
           </p>
         )}
       </div>}
@@ -388,13 +399,22 @@ export function SearchDocuments({
             <Button unstyled className="search-result-open" onClick={openSelected}>
               <Link2 size={16} aria-hidden="true" />
               <SearchResultHeading
-                title={"打开" + resourceNames[address.kind] + (address.kind === "content" && address.revision ? " · v" + address.revision : "")}
-                sourcePath="按当前账号的权限打开"
+                title={
+                  t("library.dialogs.openResource", {
+                    name: resourceNames[address.kind],
+                  }) +
+                  (address.kind === "content" && address.revision
+                    ? " · v" + address.revision
+                    : "")
+                }
+                sourcePath={t("library.dialogs.openWithPermissions")}
               />
             </Button>
           </article>
         ) : (
-          <p className="search-empty" role="alert">无法识别这个 Morphz 链接，请检查是否复制完整。</p>
+          <p className="search-empty" role="alert">
+            {t("library.dialogs.invalidLink")}
+          </p>
         ))}
         {!query.trim() &&
           recent.map((item, index) => (
@@ -474,7 +494,9 @@ export function SearchDocuments({
                       (p) => p.id === hit.projectId,
                     );
                     if (proj) return projectDisplayLabel(proj);
-                    return hit.projectTitle === "未归项目" ? "无项目" : hit.projectTitle;
+                    return hit.projectTitle === "未归项目"
+                      ? t("library.common.noProject")
+                      : hit.projectTitle;
                   })()}
                   archived={Boolean(hit.archivedAt)}
                   page={hit.page}
@@ -495,8 +517,8 @@ export function SearchDocuments({
                 <Button
                   unstyled
                   className="search-result-quote"
-                  aria-label={`AI 交互：${hit.title}`}
-                  title={`引用《${hit.title}》`}
+                  aria-label={t("library.dialogs.aiAria", { title: hit.title })}
+                  title={t("library.dialogs.quoteTitle", { title: hit.title })}
                   onClick={() => {
                     onClose();
                     onQuote(
@@ -515,9 +537,14 @@ export function SearchDocuments({
           </article>
         ))}
         {query.trim() && (visibleScriptHits.length > 0 || taskHits.length > 0) && (
-          <div className="workspace-search-extra" aria-label="剧本与事项匹配">
+          <div
+            className="workspace-search-extra"
+            aria-label={t("library.dialogs.extraMatchesAria")}
+          >
             {visibleScriptHits.length > 0 && (
-              <div className="workspace-search-group-label">剧本</div>
+              <div className="workspace-search-group-label">
+                {t("library.common.script")}
+              </div>
             )}
             {visibleScriptHits.map((script, idx) => {
               const searchIdx = (result?.hits.length ?? 0) + idx;
@@ -547,7 +574,11 @@ export function SearchDocuments({
                             (p) => p.id === script.projectId,
                           );
                           const label = proj ? projectDisplayLabel(proj) : "";
-                          return label ? `剧本 · ${label}` : "剧本";
+                          return label
+                            ? t("library.dialogs.scriptWithProject", {
+                                project: label,
+                              })
+                            : t("library.common.script");
                         })()}
                       />
                     </span>
@@ -556,7 +587,9 @@ export function SearchDocuments({
               );
             })}
             {taskHits.length > 0 && (
-              <div className="workspace-search-group-label">事项</div>
+              <div className="workspace-search-group-label">
+                {t("library.common.task")}
+              </div>
             )}
             {taskHits.map((task, idx) => {
               const searchIdx =
@@ -586,7 +619,11 @@ export function SearchDocuments({
                             (p) => p.id === task.projectId,
                           );
                           const label = proj ? projectDisplayLabel(proj) : "";
-                          return label ? `事项 · ${label}` : "事项";
+                          return label
+                            ? t("library.dialogs.taskWithProject", {
+                                project: label,
+                              })
+                            : t("library.common.task");
                         })()}
                       />
                     </span>
@@ -598,7 +635,9 @@ export function SearchDocuments({
         )}
         {!addressInput && !loading && !error && choices.length === 0 && (
           <p className="search-empty">
-            {query.trim() ? "没有找到匹配内容" : "暂无内容"}
+            {query.trim()
+              ? t("library.dialogs.noMatch")
+              : t("library.dialogs.noContent")}
           </p>
         )}
       </div>
@@ -610,16 +649,20 @@ export function SearchDocuments({
             disabled={offset === 0}
             onClick={() => setOffset(Math.max(0, offset - 20))}
           >
-            上一页
+            {t("library.dialogs.prevPage")}
           </Button>
-          <span className="muted text-xs">第 {Math.floor(offset / 20) + 1} 页</span>
+          <span className="muted text-xs">
+            {t("library.common.pageNumber", {
+              page: Math.floor(offset / 20) + 1,
+            })}
+          </span>
           <Button
             variant="secondary"
             size="sm"
             disabled={!result.hasMore}
             onClick={() => setOffset(offset + 20)}
           >
-            下一页
+            {t("library.dialogs.nextPage")}
           </Button>
         </div>
       )}
@@ -640,10 +683,11 @@ function SearchResultHeading({
   page?: number;
   sourcePath?: string;
 }) {
+  useLocale();
   const location = [
     projectTitle,
-    archived ? "已归档" : undefined,
-    page ? `第 ${page} 页` : undefined,
+    archived ? t("library.common.archived") : undefined,
+    page ? t("library.common.pageNumber", { page }) : undefined,
   ]
     .filter(Boolean)
     .join(" · ");

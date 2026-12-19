@@ -25,6 +25,7 @@ import {
   STAGED_DRAFT_CHANGED_EVENT,
   STAGED_DRAFT_EXTERNAL_EVENT,
 } from "./staged-drafts.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 export type LibraryReferencePickerHandle = {
   handleKeyDown(event: ReactKeyboardEvent<HTMLElement>): boolean;
@@ -77,6 +78,7 @@ export const LibraryReferencePicker = forwardRef<
   },
   forwardedRef,
 ) {
+  useLocale();
   const [items, setItems] = useState<PickerCandidate[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -129,18 +131,20 @@ export const LibraryReferencePicker = forwardRef<
       .filter((d) => {
         if (!clean) return true;
         const owner = projectNames.get(d.targetProjectId) ?? "";
-        const title = d.title.trim() || "未命名草稿";
+        const title = d.title.trim() || t("library.common.unnamedDraft");
         return (
           title.toLowerCase().includes(clean) ||
           d.markdown.toLowerCase().includes(clean) ||
           owner.toLowerCase().includes(clean) ||
           "草稿".includes(clean) ||
-          "暂存草稿".includes(clean)
+          "暂存草稿".includes(clean) ||
+          t("library.common.draft").toLowerCase().includes(clean) ||
+          t("library.common.stagedDraft").toLowerCase().includes(clean)
         );
       })
       .map((d) => ({
         id: `staged-draft:${d.scopeProjectId}`,
-        title: d.title.trim() || "未命名草稿",
+        title: d.title.trim() || t("library.common.unnamedDraft"),
         kind: "staged-draft",
         projectId: d.targetProjectId,
         versionRef: null,
@@ -274,7 +278,11 @@ export const LibraryReferencePicker = forwardRef<
             setActiveIndex(0);
           } catch (e) {
             if (!abort.signal.aborted) {
-              setError(e instanceof Error ? e.message : "检索资料失败。");
+              setError(
+                e instanceof Error
+                  ? e.message
+                  : t("library.refPicker.searchFailed"),
+              );
             }
           } finally {
             if (!abort.signal.aborted) setLoading(false);
@@ -366,7 +374,7 @@ export const LibraryReferencePicker = forwardRef<
       className="library-ref-picker"
       data-exchange-popover="true"
       role="region"
-      aria-label="引用资料"
+      aria-label={t("library.refPicker.regionAria")}
       style={{
         position: "fixed",
         left: `${coords.left}px`,
@@ -378,12 +386,16 @@ export const LibraryReferencePicker = forwardRef<
       }}
     >
       <div className="library-ref-picker-head">
-        <span>{mode === "at" ? "选择要引用的资料" : "引用资料"}</span>
+        <span>
+          {mode === "at"
+            ? t("library.refPicker.titleAt")
+            : t("library.refPicker.regionAria")}
+        </span>
         <Button
           type="button"
           variant="ghost"
           size="icon-xs"
-          aria-label="关闭引用资料选择器"
+          aria-label={t("library.refPicker.closeAria")}
           onClick={onClose}
         >
           <X size={13} aria-hidden="true" />
@@ -394,8 +406,8 @@ export const LibraryReferencePicker = forwardRef<
           <Search size={14} aria-hidden="true" />
           <Input
             ref={searchInputRef}
-            aria-label="搜索要引用的资料"
-            placeholder="输入标题或正文关键词…"
+            aria-label={t("library.refPicker.searchAria")}
+            placeholder={t("library.refPicker.searchPlaceholder")}
             value={query}
             onChange={(e) => onQueryChange?.(e.target.value)}
             onKeyDown={handleKeyDown}
@@ -406,16 +418,20 @@ export const LibraryReferencePicker = forwardRef<
         ref={listRef}
         className="library-ref-picker-list"
         role="listbox"
-        aria-label="可引用的资料列表"
+        aria-label={t("library.refPicker.listAria")}
       >
         {loading && allItems.length === 0 ? (
-          <p className="library-ref-picker-status">正在查找资料…</p>
+          <p className="library-ref-picker-status">
+            {t("library.refPicker.searching")}
+          </p>
         ) : error && allItems.length === 0 ? (
           <p className="library-ref-picker-status" role="alert">
             {error}
           </p>
         ) : allItems.length === 0 ? (
-          <p className="library-ref-picker-status">未找到匹配的可用资料</p>
+          <p className="library-ref-picker-status">
+            {t("library.refPicker.empty")}
+          </p>
         ) : (
           allItems.map((item, idx) => {
             const selected = selectedIds.has(item.id);
@@ -425,20 +441,24 @@ export const LibraryReferencePicker = forwardRef<
             const showLibraryGroup =
               idx === draftCandidates.length && draftCandidates.length > 0 && items.length > 0;
             const kind = isDraft
-              ? "暂存草稿"
+              ? t("library.common.stagedDraft")
               : item.kind === "script"
-                ? "剧本"
+                ? t("library.common.script")
                 : item.kind in kindLabel
                   ? kindLabel[item.kind as keyof typeof kindLabel]
-                  : "资料";
+                  : t("library.common.libraryItem");
             const owner = projectNames.get(item.projectId);
             return (
               <div key={item.id}>
                 {showDraftGroup && (
-                  <div className="library-ref-picker-group">暂存草稿</div>
+                  <div className="library-ref-picker-group">
+                    {t("library.common.stagedDraft")}
+                  </div>
                 )}
                 {showLibraryGroup && (
-                  <div className="library-ref-picker-group">资料</div>
+                  <div className="library-ref-picker-group">
+                    {t("library.common.libraryItem")}
+                  </div>
                 )}
                 <Button
                   type="button"
@@ -475,7 +495,9 @@ export const LibraryReferencePicker = forwardRef<
                     <span className="library-ref-picker-title-row">
                       <span className="library-ref-picker-title">{item.title}</span>
                       {isDraft && (
-                        <span className="library-ref-picker-draft-badge">草稿</span>
+                        <span className="library-ref-picker-draft-badge">
+                          {t("library.common.draft")}
+                        </span>
                       )}
                     </span>
                     <span className="library-ref-picker-sub">

@@ -41,6 +41,8 @@ import {
   applicationFor,
 } from "../../../packages/core/src/model.js";
 import { actorName, useWorkspace, storageScope } from "./client.js";
+import { t, useLocale } from "./i18n/index.js";
+import { compareLocaleStrings } from "./i18n/format.js";
 import { CreateDialog } from "./features/creation/CreateDialog.js";
 import { CreateProjectDialog } from "./CreateProjectDialog.js";
 import { ProjectHub } from "./ProjectHub.js";
@@ -466,14 +468,17 @@ import {
 } from "../../../packages/core/src/script-delivery.js";
 
 const emptyDraft: InputDraft = { body: "", selection: "", revision: null };
-const labels: Record<View, string> = {
-  dialogue: "对话",
-  inbox: "事项",
-  content: "资料",
-  desk: "应用管理",
-  projects: "项目",
-};
+function getViewLabels(): Record<View, string> {
+  return {
+    dialogue: t("shell.view.dialogue"),
+    inbox: t("shell.view.inbox"),
+    content: t("shell.view.content"),
+    desk: t("shell.view.desk"),
+    projects: t("shell.view.projects"),
+  };
+}
 export function App() {
+  useLocale();
   const client = useWorkspace();
   const cloudBridge =
     typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
@@ -803,7 +808,7 @@ export function App() {
         <StartupSplashPresence
           immediate
           enable3D
-          statusText="正在打开 Morphz…"
+          statusText={t("shell.startup.opening")}
         />
       )}
       <StartupSplashOverlay ready={splashReady} theme={splashTheme} />
@@ -817,6 +822,7 @@ function WorkspaceConnection({
   client: ReturnType<typeof useWorkspace>;
   inSessionRefresh?: boolean;
 }) {
+  useLocale();
   const cloudBridge =
     typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
   const [cloudState, setCloudState] = useState<DesktopCloudState | null>(null);
@@ -930,7 +936,7 @@ function WorkspaceConnection({
                 size={16}
                 aria-hidden="true"
               />
-              <span>正在同步工作空间…</span>
+              <span>{t("shell.startup.syncingWorkspace")}</span>
             </div>
           )}
         </div>
@@ -947,8 +953,8 @@ function WorkspaceConnection({
           immediate={shouldShowImmediateSplash(cloudState?.mode)}
           statusText={
             autoRetryingColdStart
-              ? "正在唤醒云端，请稍候…"
-              : "正在打开 Morphz…"
+              ? t("shell.startup.wakingCloud")
+              : t("shell.startup.opening")
           }
         />
       </div>
@@ -971,9 +977,9 @@ function WorkspaceConnection({
           <span>
             {isColdStartError
               ? coldStartRetryExhausted
-                ? client.error || "云端唤醒超时，请点击重试。"
-                : "正在唤醒云端，请稍候…"
-              : client.error || "正在打开工作空间…"}
+                ? client.error || t("shell.startup.cloudWakeTimeout")
+                : t("shell.startup.wakingCloud")
+              : client.error || t("shell.startup.openingWorkspace")}
           </span>
         </p>
         {cloudError && (
@@ -993,7 +999,7 @@ function WorkspaceConnection({
                 });
               }}
             >
-              重试
+              {t("shell.startup.retry")}
             </Button>
             {showCloudRecovery && !cloudState?.hasSession && !cloudState?.loginFlow && (
               <Button
@@ -1006,13 +1012,15 @@ function WorkspaceConnection({
                     .startLogin()
                     .catch((e) =>
                       setCloudError(
-                        e instanceof Error ? e.message : "重新登录失败。",
+                        e instanceof Error
+                          ? e.message
+                          : t("shell.startup.reloginFailed"),
                       ),
                     )
                     .finally(() => setCloudBusy(false));
                 }}
               >
-                重新登录云端
+                {t("shell.startup.reloginCloud")}
               </Button>
             )}
             {showCloudRecovery && !cloudState?.lockedToArgs && (
@@ -1027,13 +1035,15 @@ function WorkspaceConnection({
                     .switchMode("local")
                     .catch((e) =>
                       setCloudError(
-                        e instanceof Error ? e.message : "切回本地失败。",
+                        e instanceof Error
+                          ? e.message
+                          : t("shell.startup.switchLocalFailed"),
                       ),
                     )
                     .finally(() => setCloudBusy(false));
                 }}
               >
-                切回本地
+                {t("shell.startup.switchLocal")}
               </Button>
             )}
           </div>
@@ -1041,10 +1051,11 @@ function WorkspaceConnection({
         {showCloudRecovery && cloudState?.loginFlow && (
           <div className="mt-3 space-y-2 text-xs text-muted-foreground">
             <div>
-              请在浏览器完成 GitHub 登录
               {cloudState.loginFlow.userCode
-                ? `（确认码：${cloudState.loginFlow.userCode}）`
-                : ""}
+                ? t("shell.startup.githubLoginBrowserCode", {
+                    code: cloudState.loginFlow.userCode,
+                  })
+                : t("shell.startup.githubLoginBrowser")}
             </div>
             <div className="flex justify-center gap-2">
               <Button
@@ -1052,7 +1063,7 @@ function WorkspaceConnection({
                 variant="ghost"
                 onClick={() => void cloudBridge!.cancelLogin()}
               >
-                取消登录
+                {t("shell.startup.cancelLogin")}
               </Button>
             </div>
           </div>
@@ -1071,14 +1082,16 @@ function WorkspaceConnection({
                 })
                 .catch((e) =>
                   setCloudError(
-                    e instanceof Error ? e.message : "邀请码激活失败。",
+                    e instanceof Error
+                      ? e.message
+                      : t("shell.startup.inviteActivateFailed"),
                   ),
                 )
                 .finally(() => setCloudBusy(false));
             }}
           >
             <Input
-              aria-label="内测邀请码"
+              aria-label={t("shell.startup.inviteCodeLabel")}
               value={inviteCode}
               onChange={(event) => setInviteCode(event.target.value)}
               placeholder="MZ-XXXX-XXXX"
@@ -1090,7 +1103,7 @@ function WorkspaceConnection({
               size="sm"
               disabled={cloudBusy || !inviteCode.trim()}
             >
-              启用云端
+              {t("shell.startup.enableCloud")}
             </Button>
           </form>
         )}
@@ -1159,6 +1172,7 @@ function WorkspaceLogin({
 }: {
   client: ReturnType<typeof useWorkspace>;
 }) {
+  useLocale();
   const [token, setToken] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -1198,11 +1212,15 @@ function WorkspaceLogin({
     return (
       <main className="connection-screen">
         <BrandMark />
-        <h1>登录状态已过期</h1>
+        <h1>{t("shell.auth.sessionExpired")}</h1>
         <p className="connection-status">
           {cloudState.loginFlow
-            ? `请在打开的浏览器窗口中完成 GitHub 授权${cloudState.loginFlow.userCode ? `（验证码 ${cloudState.loginFlow.userCode}）` : ""}…`
-            : "请登录云端账号以继续使用，或先切回本地。"}
+            ? cloudState.loginFlow.userCode
+              ? t("shell.auth.githubAuthPendingCode", {
+                  code: cloudState.loginFlow.userCode,
+                })
+              : t("shell.auth.githubAuthPending")
+            : t("shell.auth.cloudExpiredDesc")}
         </p>
         {(error || cloudState.error || client.error) && (
           <p className="text-xs text-destructive" role="alert">
@@ -1224,14 +1242,14 @@ function WorkspaceLogin({
                   setError(
                     cause instanceof Error
                       ? cause.message
-                      : "发起云端登录失败。",
+                      : t("shell.auth.startCloudLoginFailed"),
                   );
                 } finally {
                   setBusy(false);
                 }
               }}
             >
-              登录云端账号
+              {t("shell.auth.loginCloudAccount")}
             </Button>
           ) : (
             <Button
@@ -1247,7 +1265,7 @@ function WorkspaceLogin({
                 }
               }}
             >
-              取消登录
+              {t("shell.startup.cancelLogin")}
             </Button>
           )}
           {!cloudState.lockedToArgs && (
@@ -1265,14 +1283,14 @@ function WorkspaceLogin({
                   setError(
                     cause instanceof Error
                       ? cause.message
-                      : "切回本地失败。",
+                      : t("shell.startup.switchLocalFailed"),
                   );
                 } finally {
                   setBusy(false);
                 }
               }}
             >
-              切回本地
+              {t("shell.startup.switchLocal")}
             </Button>
           )}
           <Button
@@ -1285,14 +1303,16 @@ function WorkspaceLogin({
               try {
                 const ok = await client.refresh();
                 if (!ok) {
-                  setError(client.error || "尚未恢复登录，请先完成登录。");
+                  setError(client.error || t("shell.auth.notRestored"));
                 }
               } finally {
                 setBusy(false);
               }
             }}
           >
-            {busy ? "刷新中…" : "刷新连接"}
+            {busy
+              ? t("shell.auth.refreshing")
+              : t("shell.auth.refreshConnection")}
           </Button>
         </div>
       </main>
@@ -1305,10 +1325,8 @@ function WorkspaceLogin({
     return (
       <main className="connection-screen">
         <BrandMark />
-        <h1>登录状态已过期</h1>
-        <p className="connection-status">
-          请登录以继续使用，未发送的草稿已保留在本地。
-        </p>
+        <h1>{t("shell.auth.sessionExpired")}</h1>
+        <p className="connection-status">{t("shell.auth.expiredDesc")}</p>
         {(error || client.error) && (
           <p className="text-xs text-destructive" role="alert">
             {error || client.error}
@@ -1321,7 +1339,7 @@ function WorkspaceLogin({
             disabled={busy}
             onClick={() => window.location.assign(loginHref)}
           >
-            前往登录
+            {t("shell.auth.goToLogin")}
           </Button>
           <Button
             type="button"
@@ -1333,20 +1351,22 @@ function WorkspaceLogin({
               try {
                 const ok = await client.refresh();
                 if (!ok) {
-                  setError(client.error || "尚未恢复登录，请先完成登录。");
+                  setError(client.error || t("shell.auth.notRestored"));
                 }
               } catch (cause) {
                 setError(
                   cause instanceof Error
                     ? cause.message
-                    : "尚未恢复登录，请先完成登录。",
+                    : t("shell.auth.notRestored"),
                 );
               } finally {
                 setBusy(false);
               }
             }}
           >
-            {busy ? "刷新中…" : "刷新连接"}
+            {busy
+              ? t("shell.auth.refreshing")
+              : t("shell.auth.refreshConnection")}
           </Button>
         </div>
       </main>
@@ -1355,7 +1375,7 @@ function WorkspaceLogin({
   return (
     <main className="connection-screen">
       <BrandMark />
-      <h1>登录 Morphz</h1>
+      <h1>{t("shell.auth.loginTitle")}</h1>
       <form
         onSubmit={async (e) => {
           e.preventDefault();
@@ -1365,14 +1385,16 @@ function WorkspaceLogin({
             await client.login(token.trim());
             setToken("");
           } catch (e) {
-            setError(e instanceof Error ? e.message : "登录失败，请重试。");
+            setError(
+              e instanceof Error ? e.message : t("shell.auth.loginFailed"),
+            );
           } finally {
             setBusy(false);
           }
         }}
       >
         <label>
-          登录凭据
+          {t("shell.auth.credentialLabel")}
           <Input
             unstyled
             autoFocus
@@ -1384,10 +1406,10 @@ function WorkspaceLogin({
             maxLength={128}
           />
         </label>
-        <p>使用管理员提供的登录凭据，不是模型 API Key。</p>
+        <p>{t("shell.auth.credentialHint")}</p>
         {error && <p role="alert">{error}</p>}
         <Button type="submit" variant="primary" disabled={busy || !token.trim()}>
-          {busy ? "登录中…" : "登录"}
+          {busy ? t("shell.auth.loggingIn") : t("shell.auth.login")}
         </Button>
       </form>
     </main>
@@ -1406,6 +1428,8 @@ function WorkspaceApp({
   initialCloudState?: DesktopCloudState | null;
   splashHolding?: boolean;
 }) {
+  const locale = useLocale();
+  const labels = getViewLabels();
   const questionDialogs = useRef<UserInputDialogHandle>(null);
   const [questionComposerSlot, setQuestionComposerSlot] =
     useState<HTMLDivElement | null>(null);
@@ -1462,25 +1486,25 @@ function WorkspaceApp({
         x: point.x,
         y: point.y,
         returnFocusTo: point.target,
-        label: "侧栏显示模式",
+        label: t("shell.sidebar.modeMenu"),
         items: [
           {
             id: "expanded",
-            label: "展开侧栏",
+            label: t("shell.sidebar.modeExpanded"),
             icon: <PanelLeft size={15} strokeWidth={1.85} />,
             checked: prefs.sidebar && !leftSidebar.compact,
             onSelect: () => prefer({ sidebar: true, sidebarCompact: false }),
           },
           {
             id: "compact",
-            label: "仅显示图标",
+            label: t("shell.sidebar.modeCompact"),
             icon: <PanelLeftDashed size={15} strokeWidth={1.85} />,
             checked: prefs.sidebar && leftSidebar.compact,
             onSelect: () => prefer({ sidebar: true, sidebarCompact: true }),
           },
           {
             id: "hidden",
-            label: "隐藏侧栏",
+            label: t("shell.sidebar.modeHidden"),
             icon: <PanelLeftClose size={15} strokeWidth={1.85} />,
             checked: !prefs.sidebar,
             onSelect: () => prefer({ sidebar: false }),
@@ -1488,7 +1512,7 @@ function WorkspaceApp({
         ],
       });
     },
-    [leftSidebar.compact, prefer, prefs.sidebar],
+    [leftSidebar.compact, locale, prefer, prefs.sidebar],
   );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   useEffect(() => {
@@ -2396,6 +2420,7 @@ function WorkspaceApp({
     project?.title,
     prefs.view,
     prefs.projectOpen,
+    locale,
   ]);
   const currentContext = useRef(contextKey);
   currentContext.current = contextKey;
@@ -2811,7 +2836,7 @@ function WorkspaceApp({
       expectedScopeKey !== cognitiveChoiceOwner.current.scopeKey ||
       currentContext.current !== contextKey
     ) {
-      setNotice("输入工作范围已有变化，原草稿已保留。");
+      setNotice(t("shell.notice.inputScopeChanged"));
       return;
     }
     setCognitiveChoice({
@@ -2831,7 +2856,7 @@ function WorkspaceApp({
       selected =
         target === null ? null : parseCognitiveAppApplicationTarget(target);
     } catch {
-      setNotice("应用目标无效，原草稿已保留。");
+      setNotice(t("shell.notice.invalidAppTarget"));
       return;
     }
     const current = cognitiveChoiceOwner.current;
@@ -2842,7 +2867,7 @@ function WorkspaceApp({
       current.scopeKey !== expectedScopeKey ||
       currentContext.current !== expectedContextKey
     ) {
-      setNotice("输入工作范围已有变化，原草稿已保留。");
+      setNotice(t("shell.notice.inputScopeChanged"));
       return;
     }
     let creationPrepared = false;
@@ -2872,7 +2897,7 @@ function WorkspaceApp({
             )
           : undefined;
         if (creation && (live.creationBusy || !liveCreation)) {
-          setNotice("新建能力或输入工作范围当前不可用，原草稿已保留。");
+          setNotice(t("shell.notice.createOrScopeUnavailable"));
           return previous;
         }
         if (
@@ -2885,7 +2910,7 @@ function WorkspaceApp({
               ),
           )
         ) {
-          setNotice("应用或数据连接当前不可用，原草稿已保留。");
+          setNotice(t("shell.notice.appOrConnectionUnavailable"));
           return previous;
         }
         // Prepare the same latest surface/quote carrier as the original composer
@@ -2953,7 +2978,7 @@ function WorkspaceApp({
           !live.project ||
           live.cognitiveSurface
         ) {
-          setNotice("输入工作范围当前不可用，原草稿已保留。");
+          setNotice(t("shell.notice.inputScopeUnavailable"));
           return previous;
         }
         const result = prepareBuiltinCreation(
@@ -3149,7 +3174,7 @@ function WorkspaceApp({
         setNotice(
           error instanceof Error
             ? error.message
-            : "应用界面暂时无法打开，原资料与草稿仍保留。",
+            : t("shell.notice.appViewOpenFailed"),
         );
     } finally {
       pending.active = false;
@@ -3317,7 +3342,7 @@ function WorkspaceApp({
     try {
       locator = parseCognitiveAppObjectLocator(raw);
     } catch {
-      setNotice("原件引用无效，当前位置未改变。");
+      setNotice(t("shell.notice.invalidOriginalRef"));
       return false;
     }
     cognitiveOpen.current?.abort.abort();
@@ -3418,10 +3443,10 @@ function WorkspaceApp({
       )
         setNotice(
           pending.abort.signal.aborted
-            ? "原件读取已取消或超时，当前位置未改变。"
+            ? t("shell.notice.originalReadAborted")
             : error instanceof Error
               ? error.message
-              : "原件暂时无法读取。",
+              : t("shell.notice.originalReadFailed"),
         );
       return pending.publication?.committed === true;
     } finally {
@@ -3569,7 +3594,9 @@ function WorkspaceApp({
     keepExchangeOpen,
     focusMicrophone: () =>
       exchange.current
-        ?.querySelector<HTMLButtonElement>('button[aria-label="语音输入"]')
+        ?.querySelector<HTMLButtonElement>(
+          `button[aria-label="${t("shell.composer.voiceInput")}"]`,
+        )
         ?.focus(),
   });
   useEffect(() => {
@@ -3822,14 +3849,16 @@ function WorkspaceApp({
       const receipt = await client.execute({
         type: "create-artifact",
         projectId: project.id,
-        title: image.name.replace(/\.[^.]+$/, "").slice(0, 180) || "导入的图片",
+        title:
+          image.name.replace(/\.[^.]+$/, "").slice(0, 180) ||
+          t("shell.notice.importedImage"),
         content: { kind: "image", assetId, alt: "" },
       });
       if (!origin.isActive() || !navigation.isCurrent(expectedNavigation))
         return;
       await openObject(project.id, receipt.entityId);
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : "导入失败。");
+      setNotice(e instanceof Error ? e.message : t("shell.notice.importFailed"));
     } finally {
       setImporting(false);
       if (file.current) file.current.value = "";
@@ -3841,14 +3870,14 @@ function WorkspaceApp({
         <h1>Morphz</h1>
         <p>
           {client.error
-            ? "暂时无法打开工作空间，请重试。"
-            : "正在打开工作空间…"}
+            ? t("shell.startup.workspaceLoadError")
+            : t("shell.startup.openingWorkspace")}
         </p>
         {client.error && (
           <>
             <Button variant="secondary" onClick={() => void client.refresh()}>
               <RefreshCw />
-              重新连接
+              {t("shell.startup.reconnect")}
             </Button>
           </>
         )}
@@ -3891,8 +3920,8 @@ function WorkspaceApp({
     activeStagedDraft?.title ?? "",
   );
   const stagedDraftLabel = activeStagedTitle
-    ? `草稿 · ${activeStagedTitle}`
-    : "草稿 · 新建文档";
+    ? t("shell.scope.draftPrefix", { title: activeStagedTitle })
+    : t("shell.scope.draftNewDoc");
   const contextTitle =
     cognitive.value?.original.title ??
     cognitiveView.value?.manifest.title ??
@@ -3910,7 +3939,7 @@ function WorkspaceApp({
       ? selectedActiveCollaborator.name
       : undefined) ??
     (activeInstance?.applicationId === browserApplication.id
-      ? browserPage?.title || "浏览器"
+      ? browserPage?.title || t("shell.scope.browser")
       : project.title);
   const inputTools = createExchangeInputToolCommands({
     closeSpeech,
@@ -4022,20 +4051,22 @@ function WorkspaceApp({
     (stagedDraftAssociated
       ? stagedDraftLabel
       : cognitive.requested
-        ? (cognitive.value?.original.title ?? "原件")
+        ? (cognitive.value?.original.title ?? t("shell.scope.original"))
         : cognitiveView.requested
-          ? (cognitiveView.value?.manifest.title ?? "应用界面")
+          ? (cognitiveView.value?.manifest.title ?? t("shell.scope.appView"))
           : undefined) ??
     artifact?.title ??
     deliveredScript?.production.title ??
     (activeInstance?.applicationId === browserApplication.id
-      ? browserPage?.title || "浏览器"
+      ? browserPage?.title || t("shell.scope.browser")
       : associatedTerminal
         ? associatedTerminal.label
         : associatedCollaborator
           ? associatedCollaborator.name
           : (associatedApplicationTitle ??
-            (spaceKind(project) === "project" ? project.title : "无项目")));
+            (spaceKind(project) === "project"
+              ? project.title
+              : t("shell.scope.noProject"))));
   let cognitiveInputTarget: CognitiveAppApplicationTarget | undefined;
   try {
     guardCognitiveAppApplicationCommand({ operation: draft });
@@ -4058,7 +4089,7 @@ function WorkspaceApp({
   const cognitiveInputLabel = cognitiveInputTarget
     ? cognitiveInputEntry
       ? `${cognitiveInputEntry.metadata.title} · ${cognitiveInputEntry.metadata.version}`
-      : "应用目标"
+      : t("shell.scope.appTarget")
     : undefined;
   // An explicit creation intent is the visible action, not an implicit desk
   // project's fallback name. Keep the actual scope in the invoked details.
@@ -4073,9 +4104,19 @@ function WorkspaceApp({
         : composerScopeTitle)) +
     (draft.revision ? " · v" + draft.revision : "") +
     (associatedCollaborator
-      ? ` · 协作者${associatedCollaborator.role ? ` · ${associatedCollaborator.role}` : ""}`
+      ? ` · ${
+          associatedCollaborator.role
+            ? t("shell.scope.collaboratorRole", {
+                role: associatedCollaborator.role,
+              })
+            : t("shell.scope.collaborator")
+        }`
       : associatedApplication
-        ? ` · 应用：${associatedApplicationTitle} · ${associatedApplication.id}@${associatedApplication.version}`
+        ? ` · ${t("shell.scope.application", {
+            title: associatedApplicationTitle ?? "",
+            id: associatedApplication.id,
+            version: associatedApplication.version,
+          })}`
         : "") +
     (associatedTerminal ? ` · ${associatedTerminal.description}` : "");
   const cognitiveInputUnavailable =
@@ -4096,7 +4137,7 @@ function WorkspaceApp({
     draft.selection ||
     draft.revision != null ||
     draft.page !== undefined
-      ? "原输入中已有来源或专用请求，请先处理原请求；原草稿已保留。"
+      ? t("shell.scope.existingSourceBlocked")
       : undefined;
   const rememberedInspector = inspectorSelections.current.get(contextKey);
   const subjectInspector = createSubjectInspectorCommands({
@@ -4622,7 +4663,7 @@ function WorkspaceApp({
     ) {
       const associatedRef: LibraryRefItem = {
         id: `staged-draft:${project.id}`,
-        title: activeStagedTitle || "新建文档草稿",
+        title: activeStagedTitle || t("shell.scope.newDocDraft"),
         kind: "staged-draft",
         projectId: project.id,
         versionRef: null,
@@ -4792,7 +4833,7 @@ function WorkspaceApp({
   function openStagedDraftByProject(scopeProjectId: string) {
     const existing = readStagedDocumentDraft(stagedDraftStorage, scopeProjectId);
     if (!existing) {
-      setNotice("该暂存草稿已发布或已丢弃。");
+      setNotice(t("shell.notice.stagedDraftChanged"));
       return;
     }
     openDocumentDraft(scopeProjectId);
@@ -4957,15 +4998,15 @@ function WorkspaceApp({
       (directoryState.scope !== directoryScope || !directoryState.ready)) ||
     !client.online;
   const sendDisabledReason = !client.online
-    ? "离线暂不可发送"
+    ? t("shell.composer.offlineDisabled")
     : sending
-      ? "正在发送…"
+      ? t("shell.composer.sending")
       : uploadingDrafts[contextKey]
-        ? "正在添加附件…"
+        ? t("shell.composer.uploading")
         : draftLengthError
           ? draftLengthError
           : cognitiveInputBlocked
-            ? "当前应用界面暂不可发送"
+            ? t("shell.composer.appViewBlocked")
             : undefined;
   const sendButton = (
     <ComposerSendButton
@@ -5008,13 +5049,13 @@ function WorkspaceApp({
       });
   const inspectorViewOptions: ComposerOption[] = [
     {
-      label: "执行记录",
+      label: t("shell.inspector.executions"),
       icon: <ListChecks />,
       onSelect: openExecutions,
       pressed: !!executions,
     },
     {
-      label: `${agentName} 设定`,
+      label: t("shell.inspector.agentSettings", { agent: agentName }),
       icon: <SlidersHorizontal />,
       onSelect: () => selectSubjectView("settings"),
       pressed: subjectView === "settings",
@@ -5022,7 +5063,7 @@ function WorkspaceApp({
     ...(artifact
       ? [
           {
-            label: "批注",
+            label: t("shell.inspector.annotations"),
             icon: <MessageSquareText />,
             onSelect: openCollaboration,
             pressed: collaborationVisible,
@@ -5044,18 +5085,22 @@ function WorkspaceApp({
         side="right"
         expanded={inspectorOpen}
         controls="workspace-inspector"
-        title={`${inspectorOpen ? "隐藏" : "显示"}右侧栏 · ${inspectorTitle}`}
+        title={
+          inspectorOpen
+            ? t("shell.inspector.hideTitle", { title: inspectorTitle })
+            : t("shell.inspector.showTitle", { title: inspectorTitle })
+        }
         onClick={inspectorOpen ? closeInspector : showInspector}
       />
     </div>
   );
   const connectionLabel = !client.online
-    ? "应用连接中断"
+    ? t("shell.connection.appOffline")
     : client.boot!.runtime.connected
-      ? "智能体已连接"
+      ? t("shell.connection.agentConnected")
       : client.boot!.runtime.configured
-        ? "智能体连接异常"
-        : "智能体未连接";
+        ? t("shell.connection.agentError")
+        : t("shell.connection.agentDisconnected");
   const identityLabel =
     (profile.snapshot?.human.available && profile.snapshot.human.enabled
       ? profile.snapshot.human.data.name
@@ -5182,18 +5227,18 @@ function WorkspaceApp({
     cloudLabel:
       typeof window !== "undefined" && window.morphzDesktop?.cloud
         ? cloudState?.hasSession
-          ? "云端账号"
-          : "登录"
-        : "执行节点",
+          ? t("shell.cloud.account")
+          : t("shell.cloud.login")
+        : t("shell.cloud.executionNode"),
     cloudBadge:
       typeof window !== "undefined" && window.morphzDesktop?.cloud
         ? cloudState?.hasSession
           ? cloudState.mode === "cloud"
-            ? "云端"
-            : "本机"
+            ? t("shell.cloud.badgeCloud")
+            : t("shell.cloud.badgeLocal")
           : undefined
         : client.boot?.capabilities.cloudWorkspaceProjection
-          ? "云端"
+          ? t("shell.cloud.badgeCloud")
           : undefined,
     onLogout: client.boot!.capabilities.teamAuthentication
       ? () => void client.logout().catch((e) => setNotice(e.message))
@@ -5201,7 +5246,7 @@ function WorkspaceApp({
         ? () =>
             void logoutHostedWebWorkspace(websiteLogoutTarget).catch((e) =>
               setNotice(
-                e instanceof Error ? e.message : "退出登录失败，请稍后重试。",
+                e instanceof Error ? e.message : t("shell.auth.logoutFailed"),
               ),
             )
         : undefined,
@@ -5368,7 +5413,9 @@ function WorkspaceApp({
     }
     void launchDockApplication(collaboratorsApplication).catch((error) =>
       setNotice(
-        error instanceof Error ? error.message : "协作应用暂时无法打开。",
+        error instanceof Error
+          ? error.message
+          : t("shell.notice.collabAppOpenFailed"),
       ),
     );
   }
@@ -5441,7 +5488,7 @@ function WorkspaceApp({
       setSourceJump(jump);
       keepExchangeOpen();
     } catch {
-      if (current()) setNotice("找不到原消息，或当前账号无权查看。");
+      if (current()) setNotice(t("shell.notice.messageNotFound"));
     }
   }
   async function openResourceReference(ref: ResourceAddress) {
@@ -5482,7 +5529,8 @@ function WorkspaceApp({
           const collaborator = client.collaborators.find(
             (c) => c.conversationId === ref.id,
           );
-          if (!collaborator) throw new Error("该协作者对话不可用。");
+          if (!collaborator)
+            throw new Error(t("shell.notice.collaboratorChatUnavailable"));
           openCollaboratorConversation(collaborator);
         } else {
           navigate("dialogue");
@@ -5497,7 +5545,9 @@ function WorkspaceApp({
     } catch (error) {
       if (current())
         setNotice(
-          error instanceof Error ? error.message : "资源不存在或无权访问。",
+          error instanceof Error
+            ? error.message
+            : t("shell.notice.resourceUnavailable"),
         );
     }
   }
@@ -5532,7 +5582,7 @@ function WorkspaceApp({
         .sort(
           (a, b) =>
             projectActivityAt(b).localeCompare(projectActivityAt(a)) ||
-            a.title.localeCompare(b.title, "zh-CN"),
+            compareLocaleStrings(a.title, b.title),
         )
         .map((p) => ({
           id: p.id,
@@ -5661,7 +5711,11 @@ function WorkspaceApp({
             .catch(() => {});
         }
       } catch (error) {
-        setNotice(error instanceof Error ? error.message : "Code 应用暂时无法打开。");
+        setNotice(
+          error instanceof Error
+            ? error.message
+            : t("shell.notice.codeAppOpenFailed"),
+        );
       }
     },
     [
@@ -5681,7 +5735,11 @@ function WorkspaceApp({
 
   const openTerminalApplication = useCallback(() => {
     void launchDockApplication(terminalAppManifest).catch((error) =>
-      setNotice(error instanceof Error ? error.message : "终端应用暂时无法打开。"),
+      setNotice(
+        error instanceof Error
+          ? error.message
+          : t("shell.notice.terminalAppOpenFailed"),
+      ),
     );
   }, [launchDockApplication]);
 
@@ -5774,7 +5832,9 @@ function WorkspaceApp({
       applyChannelDelivery(updated);
     } catch (err) {
       setNotice(
-        err instanceof Error && err.message ? err.message : "重推消息失败。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("shell.notice.resendFailed"),
       );
     } finally {
       setRetryingDeliveryIds((prev) => {
@@ -5850,13 +5910,17 @@ function WorkspaceApp({
       } else {
         openDeskManagementWithNotice(
           cognitiveAvailabilityReason(entry) ||
-            "请先在应用管理中启用或连接该应用。",
+            t("shell.notice.enableAppFirst"),
         );
       }
       return;
     }
     void launchDockApplication(entry.application).catch((error) =>
-      setNotice(error instanceof Error ? error.message : "应用暂时无法打开。"),
+      setNotice(
+        error instanceof Error
+          ? error.message
+          : t("shell.notice.appOpenFailed"),
+      ),
     );
   }
   function toggleSidebarPin(key: string) {
@@ -5971,7 +6035,9 @@ function WorkspaceApp({
     if (Object.keys(pinChanges).length > 0) {
       prefer(pinChanges);
     }
-    setNotice(`已卸载「${presentationTitle(entry)}」`);
+    setNotice(
+      t("shell.notice.appUninstalled", { title: presentationTitle(entry) }),
+    );
   }
   function reinstallBuiltinApplication(entry: ApplicationPresentationEntry) {
     prefer({
@@ -5980,7 +6046,9 @@ function WorkspaceApp({
         entry.key,
       ),
     });
-    setNotice(`已重新安装「${presentationTitle(entry)}」`);
+    setNotice(
+      t("shell.notice.appReinstalled", { title: presentationTitle(entry) }),
+    );
   }
   function toggleDockPin(entry: ApplicationPresentationEntry) {
     const key = presentationKey(entry);
@@ -6092,7 +6160,11 @@ function WorkspaceApp({
             });
           }
         } catch (error) {
-          setNotice(error instanceof Error ? error.message : "关闭应用失败。");
+          setNotice(
+            error instanceof Error
+              ? error.message
+              : t("shell.notice.appCloseFailed"),
+          );
         }
       }
     } finally {
@@ -6160,8 +6232,8 @@ function WorkspaceApp({
         <a
           href={websiteHomeHref}
           className="icon-button sidebar-home-link"
-          aria-label="返回官网"
-          title="返回官网"
+          aria-label={t("shell.sidebar.home")}
+          title={t("shell.sidebar.home")}
         >
           <Home aria-hidden="true" />
         </a>
@@ -6249,8 +6321,8 @@ function WorkspaceApp({
         setMobileNavOpen(false);
         setSearchOpen(true);
       }}
-      aria-label="搜索资料"
-      title={`搜索资料 (${mac ? "⌘K" : "Ctrl+K"})`}
+      aria-label={t("shell.sidebar.search")}
+      title={t("shell.sidebar.searchTitle", { shortcut: mac ? "⌘K" : "Ctrl+K" })}
     >
       <Search />
     </Button>
@@ -6451,7 +6523,29 @@ function WorkspaceApp({
         /Electron\//.test(navigator.userAgent) && mac ? "mac" : undefined
       }
     >
-    <RoutineProvider client={client} openApp={() => void launchDockApplication(routineApplication).catch(error=>setNotice(String(error)))}>
+    <RoutineProvider
+      client={client}
+      openApp={() =>
+        void launchDockApplication(routineApplication).catch((error) =>
+          setNotice(String(error)),
+        )
+      }
+      onDiscuss={(text) => {
+        const targetDialogueId = dialogueSpace?.id;
+        if (targetDialogueId) {
+          const targetContextKey = `${targetDialogueId}:${targetDialogueId}:dialogue`;
+          updateDraft(targetContextKey, (old) => ({
+            ...old,
+            body: [old.body.trim(), text].filter(Boolean).join("\n\n"),
+          }));
+          openCoreSurface("dialogue");
+          showInput();
+        } else {
+          applicationCompose(text);
+        }
+      }}
+      onOpenDocument={(id) => open(id)}
+    >
       {sidebarVisible && mobileNavOpen && (
         <div
           className="mobile-sidebar-backdrop"
@@ -6464,7 +6558,7 @@ function WorkspaceApp({
           <aside
             className="sidebar"
             id="workspace-sidebar"
-            aria-label="工作空间导航"
+            aria-label={t("shell.sidebar.navLabel")}
           >
             <div className="sidebar-header">
               {subjectLogoNode}
@@ -6476,7 +6570,7 @@ function WorkspaceApp({
                   variant="ghost"
                   size="icon"
                   className="mobile-sidebar-close"
-                  aria-label="关闭导航菜单"
+                  aria-label={t("shell.sidebar.closeNavMenu")}
                   onClick={() => setMobileNavOpen(false)}
                 >
                   <X aria-hidden="true" />
@@ -6632,7 +6726,7 @@ function WorkspaceApp({
                         onManageProject={manageProject}
                         onDiscardDraft={(id) => {
                           if (sendPending.current) {
-                            setNotice("消息正在提交，请等待结果后整理草稿。");
+                            setNotice(t("shell.notice.waitSubmission"));
                             return;
                           }
                           draftCommands.discardConversation(
@@ -6672,7 +6766,7 @@ function WorkspaceApp({
                           (a, b) =>
                             projectActivityAt(b).localeCompare(
                               projectActivityAt(a),
-                            ) || a.title.localeCompare(b.title, "zh-CN"),
+                            ) || compareLocaleStrings(a.title, b.title),
                         )
                         .map((p) => (
                           <ProjectConversations
@@ -6746,7 +6840,7 @@ function WorkspaceApp({
                             navigate("projects");
                           }}
                         >
-                          已归档 / 已删除
+                          {t("shell.sidebar.archivedOrDeleted")}
                         </Button>
                       )}
                     </div>
@@ -6784,8 +6878,8 @@ function WorkspaceApp({
             />
             <span>
               {sidebarDragState.over
-                ? "松开固定到左侧栏"
-                : "拖至此处固定到左侧栏"}
+                ? t("shell.sidebar.releaseToPin")
+                : t("shell.sidebar.dragToPin")}
             </span>
           </div>
         )}
@@ -6808,7 +6902,11 @@ function WorkspaceApp({
               side="left"
               expanded={prefs.sidebar}
               controls="workspace-sidebar"
-              title={`${prefs.sidebar ? "隐藏侧边栏" : "显示侧边栏"}（右键切换显示模式）`}
+              title={
+                prefs.sidebar
+                  ? t("shell.sidebar.hideHint")
+                  : t("shell.sidebar.showHint")
+              }
               onClick={() => {
                 prefer({ sidebar: !prefs.sidebar });
               }}
@@ -6855,10 +6953,10 @@ function WorkspaceApp({
                     <Button
                       unstyled
                       className="topbar-return-dialogue"
-                      aria-label="返回对话"
+                      aria-label={t("shell.sidebar.returnToDialogue")}
                       onClick={() => openCoreSurface("dialogue")}
                     >
-                      对话
+                      {t("shell.view.dialogue")}
                     </Button>
                   )}
                 </>
@@ -6882,9 +6980,10 @@ function WorkspaceApp({
               ? { title: artifact.title, kind: artifact.content.kind }
               : null,
             cognitiveTitle: cognitive.requested
-              ? (cognitive.value?.original.title ?? "原件")
+              ? (cognitive.value?.original.title ?? t("shell.scope.original"))
               : cognitiveView.requested
-                ? (cognitiveView.value?.manifest.title ?? "应用界面")
+                ? (cognitiveView.value?.manifest.title ??
+                  t("shell.scope.appView"))
                 : undefined,
             openingObject,
             creating,
@@ -7018,7 +7117,7 @@ function WorkspaceApp({
                   ? "application-canvas"
                   : undefined
               }
-              aria-label="主工作区"
+              aria-label={t("shell.sidebar.mainRegion")}
               {...(!cognitiveRequested
                 ? quoteSource({
                     kind: "surface",
@@ -7064,14 +7163,18 @@ function WorkspaceApp({
                       aria-hidden="true"
                     />
                     <span className="workspace-opening-sheet-label">
-                      正在打开「{openingHint?.title ?? "内容"}」…
+                      {t("shell.sidebar.openingItem", {
+                        title:
+                          openingHint?.title ??
+                          t("shell.sidebar.openingFallbackTitle"),
+                      })}
                     </span>
                     <Button
                       variant="ghost"
                       size="xs"
                       onClick={() => setShowOpeningSheet(false)}
                     >
-                      收起提示
+                      {t("shell.sidebar.dismissHint")}
                     </Button>
                   </div>
                 )}
@@ -7171,7 +7274,11 @@ function WorkspaceApp({
                           void openWritingDocument(link.resourceId);
                           return;
                         }
-                        setNotice(`请在应用启动台打开「${link.title}」。`);
+                        setNotice(
+                          t("shell.sidebar.openInLauncher", {
+                            title: link.title,
+                          }),
+                        );
                       }}
                       onOpenWriting={
                         prefs.experimentalApps
@@ -7388,15 +7495,19 @@ function WorkspaceApp({
                     />
                   ) : projectStatus(project) !== "active" ? (
                     <section className="retired-project">
-                      <h2>{project.deletedAt ? "已删除项目" : "已归档项目"}</h2>
-                      <p>会话、内容和事项仍保留。恢复项目后可以继续工作。</p>
+                      <h2>
+                        {project.deletedAt
+                          ? t("shell.project.deletedTitle")
+                          : t("shell.project.archivedTitle")}
+                      </h2>
+                      <p>{t("shell.project.retiredDesc")}</p>
                       <Button
                         variant="secondary"
                         size="sm"
                         className="secondary-action"
                         onClick={() => manageProject(project, "restore")}
                       >
-                        恢复项目
+                        {t("shell.project.restore")}
                       </Button>
                       <Button
                         variant="secondary"
@@ -7404,7 +7515,7 @@ function WorkspaceApp({
                         className="secondary-action"
                         onClick={() => navigate("projects")}
                       >
-                        返回项目列表
+                        {t("shell.project.backToList")}
                       </Button>
                       {state.conversations
                         .filter(
@@ -7513,7 +7624,7 @@ function WorkspaceApp({
                 !replies.length ? (
                   <section
                     className="conversation"
-                    aria-label="当前对话"
+                    aria-label={t("shell.conversation.currentLabel")}
                     aria-busy="true"
                   >
                     {client.error ? (
@@ -7529,7 +7640,7 @@ function WorkspaceApp({
                       />
                     ) : (
                       <div className="conversation-empty" role="status">
-                        <p>正在读取对话…</p>
+                        <p>{t("shell.conversation.loading")}</p>
                       </div>
                     )}
                   </section>
@@ -7610,7 +7721,7 @@ function WorkspaceApp({
                     }
                     onQuoteUnavailable={(reason) =>
                       setNotice(
-                        reason ?? "原消息暂时无法定位，当前内容与草稿已保留。",
+                        reason ?? t("shell.notice.messageLocateFailed"),
                       )
                     }
                     toolbarTarget={conversationToolbarTarget}
@@ -7667,7 +7778,7 @@ function WorkspaceApp({
                           setNotice(
                             error instanceof Error
                               ? error.message
-                              : "发送失败。",
+                              : t("shell.notice.sendFailed"),
                           );
                       }
                     }}
@@ -7698,7 +7809,9 @@ function WorkspaceApp({
                         !original ||
                         original.author.actantId !== client.boot?.actantId
                       )
-                        throw new Error("原消息不可用，未重新发送。");
+                        throw new Error(
+                          t("shell.notice.originalMessageUnavailable"),
+                        );
                       input.current?.focus({ preventScroll: true });
                       await client.execute(
                         resendRecordedInput(original),
@@ -7770,19 +7883,20 @@ function WorkspaceApp({
                   {projectStatus(project) !== "active" ? (
                     <div className="archived-conversation-note">
                       <span>
-                        项目{project.deletedAt ? "已删除" : "已归档"}
-                        ，原数据与草稿仍保留。
+                        {project.deletedAt
+                          ? t("shell.project.deletedBanner")
+                          : t("shell.project.archivedBanner")}
                       </span>
                       <Button
                         unstyled
                         onClick={() => manageProject(project, "restore")}
                       >
-                        恢复项目
+                        {t("shell.project.restore")}
                       </Button>
                     </div>
                   ) : selectedConversation?.archivedAt ? (
                     <div className="archived-conversation-note">
-                      <span>对话已归档，历史和后台工作仍保留。</span>
+                      <span>{t("shell.conversation.archivedBanner")}</span>
                       <Button
                         unstyled
                         onClick={() =>
@@ -7796,7 +7910,7 @@ function WorkspaceApp({
                             .catch((e) => setNotice(e.message))
                         }
                       >
-                        恢复对话
+                        {t("shell.conversation.restore")}
                       </Button>
                     </div>
                   ) : inputVisible ? (
@@ -7804,7 +7918,7 @@ function WorkspaceApp({
                       ref={libraryPickerAnchorRef}
                       className="composer"
                       id="global-composer"
-                      aria-label="AI 输入"
+                      aria-label={t("shell.composer.ariaLabel")}
                     >
                       <div
                         className="question-composer-slot"
@@ -7818,7 +7932,7 @@ function WorkspaceApp({
                         <div
                           className="composer-library-refs"
                           role="group"
-                          aria-label="已引用资料"
+                          aria-label={t("shell.composer.referencedLibrary")}
                         >
                           {currentLibraryRefs.map((item) => {
                             const draftRef = item.stagedDraft;
@@ -7840,8 +7954,12 @@ function WorkspaceApp({
                                   }
                                   title={
                                     draftRef
-                                      ? `打开暂存草稿：${item.title}`
-                                      : `打开资料：${item.title}`
+                                      ? t("shell.composer.openDraft", {
+                                          title: item.title,
+                                        })
+                                      : t("shell.composer.openLibrary", {
+                                          title: item.title,
+                                        })
                                   }
                                 >
                                   {draftRef ? (
@@ -7850,14 +7968,20 @@ function WorkspaceApp({
                                     <BookMarked size={12} aria-hidden="true" />
                                   )}
                                   <span className="truncate">
-                                    {draftRef ? `草稿 · ${item.title}` : item.title}
+                                    {draftRef
+                                      ? t("shell.scope.draftPrefix", {
+                                          title: item.title,
+                                        })
+                                      : item.title}
                                   </span>
                                 </Button>
                                 <Button
                                   type="button"
                                   variant="ghost"
                                   size="icon-xs"
-                                  aria-label={`移除引用：${item.title}`}
+                                  aria-label={t("shell.composer.removeRef", {
+                                    title: item.title,
+                                  })}
                                   onClick={() => removeLibraryRef(item.id)}
                                 >
                                   <X size={12} aria-hidden="true" />
@@ -7900,7 +8024,7 @@ function WorkspaceApp({
                         <div
                           className="composer-continuation"
                           role="group"
-                          aria-label="补充目标"
+                          aria-label={t("shell.composer.supplementTarget")}
                         >
                           <span
                             title={
@@ -7914,12 +8038,12 @@ function WorkspaceApp({
                               state.inputs.find(
                                 (i) => i.id === draft.continuation!.inputId,
                               )?.body ||
-                              "原工作已不可用"}
+                              t("shell.composer.originalWorkUnavailable")}
                           </span>
                           <Button
                             unstyled
                             className="icon-button"
-                            aria-label="取消补充，改为普通输入"
+                            aria-label={t("shell.composer.cancelSupplement")}
                             disabled={sending || !!draft.pendingSupplement}
                             onClick={() => {
                               setDraft(contextKey, {
@@ -7951,7 +8075,7 @@ function WorkspaceApp({
                           <blockquote>{draft.selection}</blockquote>
                           <Button
                             unstyled
-                            aria-label="移除引用"
+                            aria-label={t("shell.composer.removeRefSimple")}
                             onClick={() =>
                               setDraft(contextKey, {
                                 ...draft,
@@ -7985,7 +8109,7 @@ function WorkspaceApp({
                               });
                             }}
                           >
-                            附带当前阅读位置
+                            {t("shell.composer.attachReadingPosition")}
                           </Button>
                         ) : (
                           <ReadingContext
@@ -8001,7 +8125,7 @@ function WorkspaceApp({
                         ))}
                       {draft.annotation && !draft.continuation && (
                         <div className="annotation-mode">
-                          <span>保存为批注</span>
+                          <span>{t("shell.composer.saveAsAnnotation")}</span>
                           <Button
                             unstyled
                             onClick={() =>
@@ -8011,7 +8135,7 @@ function WorkspaceApp({
                               })
                             }
                           >
-                            改为提问
+                            {t("shell.composer.switchToQuestion")}
                           </Button>
                         </div>
                       )}
@@ -8026,7 +8150,7 @@ function WorkspaceApp({
                             role="status"
                           >
                             <span>
-                              尚未配置默认模型，配置后即可开始对话。
+                              {t("shell.composer.noDefaultModel")}
                             </span>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <Button
@@ -8035,12 +8159,12 @@ function WorkspaceApp({
                                 size="sm"
                                 onClick={() => setSettingsSection("models")}
                               >
-                                配置模型
+                                {t("shell.composer.configureModel")}
                               </Button>
                               <Button
                                 unstyled
                                 className="icon-button"
-                                aria-label="关闭模型配置提示"
+                                aria-label={t("shell.composer.dismissNoModel")}
                                 onClick={() => setDismissedNoModelBanner(true)}
                               >
                                 <X />
@@ -8052,17 +8176,17 @@ function WorkspaceApp({
                         <Textarea
                           unstyled
                           ref={input}
-                          aria-label="AI 输入内容"
+                          aria-label={t("shell.composer.inputAriaLabel")}
                           placeholder={
                             draft.continuation
-                              ? "补充这项工作的要求…"
+                              ? t("shell.composer.placeholderSupplement")
                               : draft.annotation
-                                ? "写下批注…"
+                                ? t("shell.composer.placeholderAnnotation")
                                 : draft.taskResult
-                                  ? "写下结果；提交后将以你的身份完成这件事项…"
+                                  ? t("shell.composer.placeholderTaskResult")
                                   : draft.intent
                                     ? inputIntents[draft.intent].placeholder
-                                    : "提出想法，或让工作继续…"
+                                    : t("shell.composer.placeholderDefault")
                           }
                           rows={2}
                           aria-invalid={!!draftLengthError || undefined}
@@ -8141,7 +8265,7 @@ function WorkspaceApp({
                         draft.continuation && (
                           <div className="continuation-follow-up">
                             {!inputErrors[contextKey] && (
-                              <small>原工作已结束，补充未送达。 </small>
+                              <small>{t("shell.composer.workEndedNote")}</small>
                             )}
                             <Button
                               variant="link"
@@ -8162,13 +8286,13 @@ function WorkspaceApp({
                                 input.current?.focus();
                               }}
                             >
-                              改为普通消息发送
+                              {t("shell.composer.sendAsPlainMessage")}
                             </Button>
                           </div>
                         )}
                       {draft.pendingSupplement && !sending && (
                         <small className="continuation-pending" role="status">
-                          正在核对原投递；确认前保留这份草稿，请勿另发一遍。
+                          {t("shell.composer.verifyingDelivery")}
                         </small>
                       )}
                       <ComposerActionBar
@@ -8191,24 +8315,31 @@ function WorkspaceApp({
                                 <small className="model-status">
                                   <span className="model-status-label">
                                     {!client.online
-                                      ? "应用连接中断"
+                                      ? t("shell.connection.appOffline")
                                       : draft.taskResult && !draft.continuation
-                                        ? `${actorName(state, client.boot!.actantId)} · 提交事项结果`
+                                        ? t("shell.composer.submitTaskResultBy", {
+                                            actor: actorName(
+                                              state,
+                                              client.boot!.actantId,
+                                            ),
+                                          })
                                         : client.boot!.runtime.configured
                                           ? client.boot!.runtime.error
-                                            ? "智能体连接异常 · 消息已保留"
-                                            : "正在连接智能体"
-                                          : "尚未连接智能体 · 输入只会保存"}
+                                            ? t("shell.connection.agentErrorSaved")
+                                            : t("shell.connection.agentConnecting")
+                                          : t(
+                                              "shell.connection.agentNotConnectedSaved",
+                                            )}
                                   </span>
                                   {(!client.online || !draft.taskResult) && (
                                     <Button
                                       variant="link"
                                       className="text-button"
-                                      aria-label="连接详情"
+                                      aria-label={t("shell.connection.details")}
                                       onClick={() => setConnectionOpen(true)}
                                     >
                                       <Link2 aria-hidden="true" />
-                                      <span>连接详情</span>
+                                      <span>{t("shell.connection.details")}</span>
                                     </Button>
                                   )}
                                 </small>
@@ -8246,9 +8377,9 @@ function WorkspaceApp({
                             }
                             label={
                               draft.continuation
-                                ? "补充原工作"
+                                ? t("shell.composer.scopeSupplement")
                                 : draft.taskResult
-                                  ? "提交事项结果"
+                                  ? t("shell.composer.scopeTaskResult")
                                   : (cognitiveInputLabel ??
                                     composerIntentLabel ??
                                     composerScopeTitle)
@@ -8260,8 +8391,10 @@ function WorkspaceApp({
                                 : draft.taskResult || draft.intent
                                   ? {
                                       label: draft.taskResult
-                                        ? "取消提交事项结果"
-                                        : `取消${composerIntentLabel}`,
+                                        ? t("shell.composer.cancelTaskResult")
+                                        : t("shell.composer.cancelIntent", {
+                                            intent: composerIntentLabel ?? "",
+                                          }),
                                       disabled:
                                         sending || !!draft.pendingSupplement,
                                       onRemove: () =>
@@ -8269,7 +8402,7 @@ function WorkspaceApp({
                                     }
                                   : draft.scriptGeneration
                                     ? {
-                                        label: "取消剧本请求引用",
+                                        label: t("shell.composer.cancelScriptRef"),
                                         disabled:
                                           sending || !!draft.pendingSupplement,
                                         onRemove: () =>
@@ -8279,7 +8412,9 @@ function WorkspaceApp({
                                       }
                                     : canDetachComposerScope
                                       ? {
-                                          label: "移除本次输入关联",
+                                          label: t(
+                                            "shell.composer.removeInputAssociation",
+                                          ),
                                           disabled:
                                             sending ||
                                             !!draft.pendingSupplement,
@@ -8301,7 +8436,9 @@ function WorkspaceApp({
                               {(cognitiveInputTarget ||
                                 cognitiveApplications.length > 0) && (
                                 <div className="cognitive-application-scope">
-                                  <strong>本次输入使用的应用</strong>
+                                  <strong>
+                                    {t("shell.composer.cognitiveAppHeading")}
+                                  </strong>
                                   {cognitiveInputTarget && (
                                     <>
                                       <small>{cognitiveInputLabel}</small>
@@ -8315,12 +8452,14 @@ function WorkspaceApp({
                                           cognitiveInputTarget.authority
                                             .dataAuthorityId
                                         }{" "}
-                                        · 数据连接{" "}
+                                        · {t("shell.composer.dataConnection")}{" "}
                                         {cognitiveInputTarget.connectionId}
                                       </small>
                                       {cognitiveInputUnavailable && (
                                         <small role="status">
-                                          应用或数据连接当前不可用，目标和原草稿仍保留。
+                                          {t(
+                                            "shell.composer.cognitiveAppUnavailable",
+                                          )}
                                         </small>
                                       )}
                                     </>
@@ -8338,8 +8477,8 @@ function WorkspaceApp({
                                       }
                                     >
                                       {cognitiveInputTarget
-                                        ? "更改本次输入应用"
-                                        : "选择本次输入应用"}
+                                        ? t("shell.composer.changeInputApp")
+                                        : t("shell.composer.selectInputApp")}
                                     </Button>
                                     {cognitiveInputTarget && (
                                       <Button
@@ -8354,7 +8493,7 @@ function WorkspaceApp({
                                           )
                                         }
                                       >
-                                        移除本次输入应用
+                                        {t("shell.composer.removeInputApp")}
                                       </Button>
                                     )}
                                   </div>
@@ -8368,7 +8507,7 @@ function WorkspaceApp({
                                   className="composer-intent"
                                   data-testid="script-input-reference"
                                 >
-                                  剧本请求 ·{" "}
+                                  {t("shell.composer.scriptRequestPrefix")}
                                   {client.scriptVersionTitle(
                                     draft.scriptGeneration.productionId,
                                     draft.scriptGeneration.targetId,
@@ -8378,7 +8517,9 @@ function WorkspaceApp({
                                   <Button
                                     unstyled
                                     className="icon-button"
-                                    aria-label="移除剧本请求引用"
+                                    aria-label={t(
+                                      "shell.composer.removeScriptRef",
+                                    )}
                                     disabled={sending}
                                     onClick={() =>
                                       removeComposerReference(
@@ -8420,12 +8561,20 @@ function WorkspaceApp({
                                     <span
                                       title={
                                         draft.taskResult
-                                          ? "提交结果并完成事项"
+                                          ? t(
+                                              "shell.composer.submitResultComplete",
+                                            )
                                           : composerIntentLabel
                                       }
                                     >
                                       {draft.taskResult
-                                        ? `提交结果并完成 · v${draft.taskResult.revision}`
+                                        ? t(
+                                            "shell.composer.submitResultCompleteRev",
+                                            {
+                                              revision:
+                                                draft.taskResult.revision,
+                                            },
+                                          )
                                         : composerIntentLabel}
                                     </span>
                                     <Button
@@ -8433,13 +8582,17 @@ function WorkspaceApp({
                                       className="icon-button"
                                       aria-label={
                                         draft.taskResult
-                                          ? "改为普通输入"
-                                          : "移除输入意图"
+                                          ? t(
+                                              "shell.composer.changeToPlainInput",
+                                            )
+                                          : t("shell.composer.removeIntent")
                                       }
                                       title={
                                         draft.taskResult
-                                          ? "改为普通输入，不完成事项"
-                                          : "移除输入意图"
+                                          ? t(
+                                              "shell.composer.changeToPlainInputHint",
+                                            )
+                                          : t("shell.composer.removeIntent")
                                       }
                                       onClick={() =>
                                         removeComposerReference("intent")
@@ -8463,7 +8616,7 @@ function WorkspaceApp({
                                     void send(true);
                                   }}
                                 >
-                                  保存为批注
+                                  {t("shell.composer.saveAsAnnotation")}
                                 </Button>
                               )}
                             </div>
@@ -8524,8 +8677,9 @@ function WorkspaceApp({
                                     currentContextKey: contextKey,
                                     cognitiveSurface,
                                   }),
-                                disabledReason:
-                                  "当前输入已关联专用工作或暂不可用，请先处理原草稿。",
+                                disabledReason: t(
+                                  "shell.composer.intentDisabledReason",
+                                ),
                                 choices:
                                   cognitiveCreationChoices(
                                     applicationDirectory,
@@ -8549,7 +8703,14 @@ function WorkspaceApp({
                                 (typeof window !== "undefined" &&
                                   window.morphzDesktop?.capture)
                                   ? {
-                                      title: `截图输入（按住 ${/Mac/.test(navigator.platform) ? "Option" : "Alt"} 点击隐藏 Morphz）`,
+                                      title: t(
+                                        "shell.composer.screenshotTitle",
+                                        {
+                                          key: /Mac/.test(navigator.platform)
+                                            ? "Option"
+                                            : "Alt",
+                                        },
+                                      ),
                                       disabled:
                                         cognitiveInputBlocked ||
                                         sending ||
@@ -8599,10 +8760,14 @@ function WorkspaceApp({
                           <Button
                             unstyled
                             className="icon-button"
-                            aria-label="语音输入"
+                            aria-label={t("shell.composer.voiceInput")}
                             aria-pressed={speechRecording}
                             data-recording={speechRecording || undefined}
-                            title={speechRecording ? "停止听写" : "开始听写"}
+                            title={
+                              speechRecording
+                                ? t("shell.composer.stopDictation")
+                                : t("shell.composer.startDictation")
+                            }
                             disabled={
                               (cognitiveInputBlocked ||
                                 sending ||
@@ -9292,7 +9457,11 @@ function WorkspaceApp({
             })
             .then(() => setArchiveUndo(null))
             .catch((e) =>
-              setNotice(e instanceof Error ? e.message : "撤销归档失败。"),
+              setNotice(
+                e instanceof Error
+                  ? e.message
+                  : t("shell.notice.undoArchiveFailed"),
+              ),
             )
             .finally(() => setArchiveUndoBusy(false));
         }}

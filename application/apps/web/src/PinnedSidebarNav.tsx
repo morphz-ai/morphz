@@ -50,6 +50,7 @@ import {
   sidebarCapabilityForKey,
 } from "./sidebar-navigation-model.js";
 import type { SidebarDropIndicator } from "./use-application-dock.js";
+import { t, useLocale } from "./i18n/index.js";
 
 type InternalGesture = {
   pointerId: number;
@@ -174,6 +175,7 @@ export function PinnedSidebarNav({
   onPinRunning?: (key: string, targetIndex: number | null) => void;
   renderChildren?: (key: string) => ReactNode;
 }) {
+  useLocale();
   const gesture = useRef<InternalGesture | null>(null);
   const runningGesture = useRef<RunningGesture | null>(null);
   const suppressClick = useRef(false);
@@ -322,10 +324,10 @@ export function PinnedSidebarNav({
     const items: AppShortcutMenuItem[] = [
       {
         id: "remove-sidebar",
-        label: "从左侧栏移除",
+        label: t("shell.pinnedNav.removeSidebar"),
         icon: <PanelLeftClose />,
         onSelect: () => {
-          setAnnouncement("已从左侧栏移除快捷入口；应用仍保留");
+          setAnnouncement(t("shell.pinnedNav.removedAnnouncement"));
           onRemove(entry.key);
         },
       },
@@ -333,7 +335,9 @@ export function PinnedSidebarNav({
         ? [
             {
               id: "toggle-dock",
-              label: inDock ? "从 Dock 移除" : "固定到 Dock",
+              label: inDock
+                ? t("shell.pinnedNav.unpinDock")
+                : t("shell.pinnedNav.pinDock"),
               icon: inDock ? <PinOff /> : <Pin />,
               onSelect: () => onToggleDock(entry),
             },
@@ -341,29 +345,29 @@ export function PinnedSidebarNav({
         : []),
       {
         id: "move-up",
-        label: "上移",
+        label: t("shell.pinnedNav.moveUp"),
         icon: <ArrowUp />,
         disabled: index <= 0,
         onSelect: () => {
           onMove(entry.key, -1);
-          setAnnouncement("已更新左侧栏顺序");
+          setAnnouncement(t("shell.pinnedNav.reorderedAnnouncement"));
         },
       },
       {
         id: "move-down",
-        label: "下移",
+        label: t("shell.pinnedNav.moveDown"),
         icon: <ArrowDown />,
         disabled: index >= entries.length - 1,
         onSelect: () => {
           onMove(entry.key, 1);
-          setAnnouncement("已更新左侧栏顺序");
+          setAnnouncement(t("shell.pinnedNav.reorderedAnnouncement"));
         },
       },
       ...(runningSet.has(entry.key) && onCloseRunning
         ? [
             {
               id: "close-running",
-              label: "关闭应用",
+              label: t("shell.pinnedNav.closeApp"),
               icon: <X />,
               onSelect: () => onCloseRunning(entry.key),
             },
@@ -374,7 +378,7 @@ export function PinnedSidebarNav({
       x,
       y,
       returnFocusTo,
-      label: `${title}左侧栏菜单`,
+      label: t("shell.pinnedNav.menuLabel", { title }),
       items,
     });
   }
@@ -407,11 +411,13 @@ export function PinnedSidebarNav({
         ? [
             {
               id: "pin-sidebar",
-              label: "固定到左侧栏",
+              label: t("shell.pinnedNav.pinSidebar"),
               icon: <PanelLeft />,
               onSelect: () => {
                 onPinRunning(entry.key, null);
-                setAnnouncement(`已将${title}固定到左侧栏`);
+                setAnnouncement(
+                  t("shell.pinnedNav.pinnedAnnouncement", { title }),
+                );
               },
             },
           ]
@@ -420,7 +426,9 @@ export function PinnedSidebarNav({
         ? [
             {
               id: "toggle-dock",
-              label: inDock ? "从 Dock 移除" : "固定到 Dock",
+              label: inDock
+                ? t("shell.pinnedNav.unpinDock")
+                : t("shell.pinnedNav.pinDock"),
               icon: inDock ? <PinOff /> : <Pin />,
               onSelect: () => onToggleDock(entry),
             },
@@ -430,7 +438,7 @@ export function PinnedSidebarNav({
         ? [
             {
               id: "close-running",
-              label: "关闭应用",
+              label: t("shell.pinnedNav.closeApp"),
               icon: <X />,
               onSelect: () => onCloseRunning(entry.key),
             },
@@ -442,7 +450,7 @@ export function PinnedSidebarNav({
       x,
       y,
       returnFocusTo,
-      label: `${title}运行中菜单`,
+      label: t("shell.pinnedNav.runningMenuLabel", { title }),
       items,
     });
   }
@@ -583,7 +591,7 @@ export function PinnedSidebarNav({
     cancelDrag();
     if (target.overPinned && target.index !== null) {
       latest.current.onPinRunning?.(current.key, target.index);
-      setAnnouncement("已固定到左侧栏");
+      setAnnouncement(t("shell.pinnedNav.pinnedGenericAnnouncement"));
     }
   }
 
@@ -660,10 +668,10 @@ export function PinnedSidebarNav({
     cancelDrag();
     if (target.removing) {
       latest.current.onRemove(current.key);
-      setAnnouncement("已从左侧栏移除快捷入口；应用仍保留");
+      setAnnouncement(t("shell.pinnedNav.removedAnnouncement"));
     } else if (target.index !== null) {
       latest.current.onReorder(current.key, target.index);
-      setAnnouncement("已更新左侧栏顺序");
+      setAnnouncement(t("shell.pinnedNav.reorderedAnnouncement"));
     }
   }
 
@@ -689,14 +697,14 @@ export function PinnedSidebarNav({
       event.preventDefault();
       event.stopPropagation();
       onMove(entry.key, event.key === "ArrowUp" ? -1 : 1);
-      setAnnouncement("已更新左侧栏顺序");
+      setAnnouncement(t("shell.pinnedNav.reorderedAnnouncement"));
       return;
     }
     if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
       event.stopPropagation();
       onRemove(entry.key);
-      setAnnouncement("已从左侧栏移除快捷入口；应用仍保留");
+      setAnnouncement(t("shell.pinnedNav.removedAnnouncement"));
     }
   }
 
@@ -738,8 +746,8 @@ export function PinnedSidebarNav({
           intent: dragPreview.removing ? "remove" : "reorder-sidebar",
           hint: dragPreview.removing
             ? compact
-              ? "松开移除"
-              : "松开移除快捷入口（保留应用）"
+              ? t("shell.pinnedNav.releaseRemoveCompact")
+              : t("shell.pinnedNav.releaseRemoveFull")
             : undefined,
           hintPlacement: compact && dragPreview.removing ? "above" : "below",
         }
@@ -756,11 +764,11 @@ export function PinnedSidebarNav({
             intent: "pin-sidebar",
             hint: runningDragPreview.overPinned
               ? compact
-                ? "松开固定"
-                : "松开固定到左侧栏"
+                ? t("shell.pinnedNav.releasePinCompact")
+                : t("shell.pinnedNav.releasePinFull")
               : compact
-                ? "上拖固定"
-                : "拖到上方即可固定",
+                ? t("shell.pinnedNav.dragUpPinCompact")
+                : t("shell.pinnedNav.dragUpPinFull"),
             hintPlacement: compact ? "above" : "below",
           }
         : null;
@@ -769,7 +777,7 @@ export function PinnedSidebarNav({
     <>
       <nav
         ref={navRef}
-        aria-label="主导航"
+        aria-label={t("shell.pinnedNav.mainNavAria")}
         className="sidebar-pinned-nav"
         data-drag-active={
           externalDrop?.active || runningDragPreview?.overPinned
@@ -917,7 +925,9 @@ export function PinnedSidebarNav({
                     <span className="sidebar-nav-label">
                       {title}
                       {isExperimentalPresentationEntry(entry) && (
-                        <span className="app-experimental-badge">实验版</span>
+                        <span className="app-experimental-badge">
+                          {t("shell.pinnedNav.experimentalBadge")}
+                        </span>
                       )}
                     </span>
                   )}
@@ -930,9 +940,17 @@ export function PinnedSidebarNav({
                     <Button
                       unstyled
                       className="sidebar-app-chevron"
-                      aria-label={`${expanded ? "收起" : "展开"}${title}`}
+                      aria-label={
+                        expanded
+                          ? t("shell.pinnedNav.collapse", { title })
+                          : t("shell.pinnedNav.expand", { title })
+                      }
                       aria-expanded={expanded}
-                      title={`${expanded ? "收起" : "展开"}${title}`}
+                      title={
+                        expanded
+                          ? t("shell.pinnedNav.collapse", { title })
+                          : t("shell.pinnedNav.expand", { title })
+                      }
                       onClick={() => onToggleExpanded(entry.key)}
                     >
                       <ChevronRight aria-hidden="true" />
@@ -972,7 +990,7 @@ export function PinnedSidebarNav({
           <div
             className="sidebar-running-list"
             role="region"
-            aria-label="运行中的应用"
+            aria-label={t("shell.pinnedNav.runningAppsAria")}
             onDragStart={(event: DragEvent<HTMLElement>) =>
               event.preventDefault()
             }
@@ -1007,7 +1025,7 @@ export function PinnedSidebarNav({
                       aria-current={isCurrent ? "page" : undefined}
                       aria-pressed={isCurrent || undefined}
                       aria-label={title}
-                      title={`${title} · 运行中（可拖拽固定到上方）`}
+                      title={t("shell.pinnedNav.runningTitleHint", { title })}
                       onPointerDown={(event) => {
                         touchHandlers.onPointerDown(event);
                         handleRunningPointerDown(event, entry);
@@ -1057,7 +1075,9 @@ export function PinnedSidebarNav({
                         <span className="sidebar-nav-label">
                           {title}
                           {isExperimentalPresentationEntry(entry) && (
-                            <span className="app-experimental-badge">实验版</span>
+                            <span className="app-experimental-badge">
+                              {t("shell.pinnedNav.experimentalBadge")}
+                            </span>
                           )}
                         </span>
                       )}
@@ -1069,9 +1089,17 @@ export function PinnedSidebarNav({
                             variant="ghost"
                             size="icon-xs"
                             className="sidebar-app-chevron"
-                            aria-label={`${expanded ? "收起" : "展开"}${title}`}
+                            aria-label={
+                              expanded
+                                ? t("shell.pinnedNav.collapse", { title })
+                                : t("shell.pinnedNav.expand", { title })
+                            }
                             aria-expanded={expanded}
-                            title={`${expanded ? "收起" : "展开"}${title}`}
+                            title={
+                              expanded
+                                ? t("shell.pinnedNav.collapse", { title })
+                                : t("shell.pinnedNav.expand", { title })
+                            }
                             onPointerDown={(event) => event.stopPropagation()}
                             onClick={(event) => {
                               event.stopPropagation();
@@ -1085,8 +1113,10 @@ export function PinnedSidebarNav({
                           <Button
                             unstyled
                             className="sidebar-running-close"
-                            aria-label={`关闭应用 ${title}`}
-                            title={`关闭 ${title}`}
+                            aria-label={t("shell.pinnedNav.closeAppAria", {
+                              title,
+                            })}
+                            title={t("shell.pinnedNav.closeAppTitle", { title })}
                             disabled={closingKeys?.has(entry.key)}
                             onPointerDown={(event) => event.stopPropagation()}
                             onClick={(event) => {

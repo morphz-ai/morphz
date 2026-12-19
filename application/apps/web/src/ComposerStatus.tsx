@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { CircleAlert } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
+import { t, useLocale } from "./i18n/index.js";
 
 /** A notice shares the input tools row; full details never grow the draft. */
 export function ComposerStatus({
@@ -10,15 +11,16 @@ export function ComposerStatus({
   error?: string;
   children?: ReactNode;
 }) {
+  useLocale();
   if (!error && !children) return null;
   return (
     <div className="composer-status-slot">
       {error ? (
         <ComposerOptions
           options={[]}
-          label="输入错误详情"
+          label={t("conversation.status.errorDetails")}
           description={error}
-          menuLabel="输入错误详情"
+          menuLabel={t("conversation.status.errorDetails")}
           triggerClassName="composer-error-notice"
           menuClassName="composer-error-details"
           align="start"

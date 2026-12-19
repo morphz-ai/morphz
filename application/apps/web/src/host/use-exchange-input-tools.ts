@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { t } from "../i18n/index.js";
 import type {
   Artifact,
   InputAttachment,
@@ -233,9 +234,7 @@ export function createExchangeInputToolCommands({
       saved = speech.draft;
     const body = [saved.body, text].filter(Boolean).join("\n");
     if (body.length > 30000)
-      throw new Error(
-        "这段文字超过单条消息长度，请先保存为文档，再围绕文档输入；文字不会被截断。",
-      );
+      throw new Error(t("conversation.inputTools.transcriptTooLong"));
     drafts.replace(speech.key, {
       ...saved,
       body,

@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { ComposerOptions, type ComposerOption } from "./ComposerOptions.js";
 import { HumanAvatar } from "./HumanAvatar.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function ProfileMenu({
   name,
@@ -59,6 +60,7 @@ export function ProfileMenu({
   avatarAnimated?: boolean;
   allowMotion?: boolean;
 }) {
+  useLocale();
   const identity = (
     <>
       <span className="avatar" aria-hidden="true">
@@ -103,13 +105,19 @@ export function ProfileMenu({
   );
   const options: ComposerOption[] = [
     ...(onProfile
-      ? [{ label: "个人资料", icon: <UserRound />, onSelect: onProfile }]
+      ? [
+          {
+            label: t("shell.profile.profile"),
+            icon: <UserRound />,
+            onSelect: onProfile,
+          },
+        ]
       : []),
     ...(onSearch
       ? [
           {
-            label: "搜索资料",
-            text: "搜索",
+            label: t("shell.profile.searchLibrary"),
+            text: t("shell.profile.searchShort"),
             icon: <Search />,
             shortcut: /Mac/.test(navigator.platform) ? "⌘K" : "Ctrl+K",
             keyShortcut: /Mac/.test(navigator.platform)
@@ -122,8 +130,8 @@ export function ProfileMenu({
     ...(onAppearance
       ? [
           {
-            label: "外观设置",
-            text: "外观",
+            label: t("shell.profile.appearance"),
+            text: t("shell.profile.appearanceShort"),
             icon: <Palette />,
             onSelect: onAppearance,
           },
@@ -132,8 +140,12 @@ export function ProfileMenu({
     ...(onNotifications
       ? [
           {
-            label: `通知${unreadNotifications ? `，${unreadNotifications} 项未读` : ""}`,
-            text: "通知",
+            label: unreadNotifications
+              ? t("shell.profile.notificationsUnread", {
+                  count: unreadNotifications,
+                })
+              : t("shell.profile.notifications"),
+            text: t("shell.profile.notifications"),
             icon: <Bell />,
             onSelect: onNotifications,
           },
@@ -142,19 +154,23 @@ export function ProfileMenu({
     ...(onCloudWorkspace
       ? [
           {
-            label: cloudLabel ?? "云端账号",
+            label: cloudLabel ?? t("shell.profile.cloudAccount"),
             text: cloudBadge,
             icon: cloudActionKind === "login" ? <LogIn /> : <Cloud />,
             onSelect: onCloudWorkspace,
           },
         ]
       : []),
-    { label: "设置", icon: <Settings />, onSelect: onSettings },
+    {
+      label: t("shell.profile.settings"),
+      icon: <Settings />,
+      onSelect: onSettings,
+    },
     ...(onHome
       ? [
           {
-            label: "返回官网",
-            text: "官网",
+            label: t("shell.profile.returnHome"),
+            text: t("shell.profile.homeShort"),
             icon: <Home />,
             onSelect: onHome,
           },
@@ -163,8 +179,8 @@ export function ProfileMenu({
     ...(onLogout
       ? [
           {
-            label: "退出当前身份",
-            text: "退出登录",
+            label: t("shell.profile.logout"),
+            text: t("shell.profile.logoutShort"),
             icon: <LogOut />,
             destructive: true,
             onSelect: onLogout,
@@ -177,9 +193,17 @@ export function ProfileMenu({
       className={`profile-controls${compact ? " profile-controls-compact" : ""}`}
     >
       <ComposerOptions
-        label="用户菜单"
-        description={`${name} · ${status}${unreadNotifications ? ` · ${unreadNotifications} 项未读通知` : ""}`}
-        menuLabel="用户菜单"
+        label={t("shell.profile.menuLabel")}
+        description={
+          unreadNotifications
+            ? t("shell.profile.menuDescriptionUnread", {
+                name,
+                status,
+                count: unreadNotifications,
+              })
+            : t("shell.profile.menuDescription", { name, status })
+        }
+        menuLabel={t("shell.profile.menuLabel")}
         below={compact}
         placement={placement}
         matchTriggerWidth={placement === "vertical" && !compact}

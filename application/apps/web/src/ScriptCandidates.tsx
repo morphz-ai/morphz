@@ -2,11 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { Check, CheckCheck, X } from "lucide-react";
 import { quoteSource } from "./text-quote-dom.js";
 import { type ScriptDraft } from "../../../packages/core/src/script-studio.js";
-import {
-  scriptDisplayTime,
-  scriptFieldLabels,
-  scriptFieldValue,
-} from "../../../packages/core/src/script-studio-presentation.js";
 import type { ScriptLocation } from "../../../packages/core/src/script-delivery.js";
 import type { ScriptRun } from "./ScriptStudio.js";
 import type { ScriptDirectoryItem } from "../../../packages/core/src/script-editor.js";
@@ -14,12 +9,87 @@ import type { ScriptEditorProduction } from "./script-editor-reader.js";
 import type { WorkspaceClient } from "./client.js";
 import { useScriptEditorRead } from "./useScriptEditorRead.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { formatDateTime } from "./i18n/format.js";
 
-const statusLabels = {
-  pending: "待决定",
-  accepted: "已采纳",
-  rejected: "已拒绝",
+const SCRIPT_TIME_FORMAT: Intl.DateTimeFormatOptions = {
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
 };
+
+function getCandidateStatusLabels() {
+  return {
+    pending: t("script.candidates.statusPending"),
+    accepted: t("script.candidates.statusAccepted"),
+    rejected: t("script.candidates.statusRejected"),
+  };
+}
+
+function getFieldLabels(): Record<keyof ScriptDraft, string> {
+  return {
+    title: t("script.field.title"),
+    text: t("script.field.text"),
+    order: t("script.field.order"),
+    basis: t("script.field.basis"),
+    parentId: t("script.field.parentId"),
+    dependencies: t("script.field.dependencies"),
+    sources: t("script.field.sources"),
+    location: t("script.field.location"),
+    storyTime: t("script.field.storyTime"),
+    characters: t("script.field.characters"),
+    audienceKnowledge: t("script.field.audienceKnowledge"),
+    characterKnowledge: t("script.field.characterKnowledge"),
+    setupPayoff: t("script.field.setupPayoff"),
+    productionNotes: t("script.field.productionNotes"),
+  };
+}
+
+function formatFieldValue(
+  resolveTitle: (id: string, revision?: number) => string | undefined,
+  draft: ScriptDraft,
+  key: keyof ScriptDraft,
+): string {
+  const title = (id: string) => {
+    const ref = draft.dependencies.find((r) => r.itemId === id);
+    return resolveTitle(id, ref?.revision) || t("script.fieldValue.unavailableDoc");
+  };
+  if (key === "basis")
+    return {
+      original: t("script.fieldValue.basisOriginal"),
+      source: t("script.fieldValue.basisSource"),
+      adaptation: t("script.fieldValue.basisAdaptation"),
+    }[draft.basis];
+  if (key === "parentId")
+    return draft.parentId
+      ? title(draft.parentId)
+      : t("script.fieldValue.unassigned");
+  if (key === "characters")
+    return (
+      draft.characters.map(title).join(t("script.fieldValue.listSep")) ||
+      t("script.fieldValue.none")
+    );
+  if (key === "dependencies")
+    return (
+      draft.dependencies
+        .map((r) => `${title(r.itemId)} · v${r.revision}`)
+        .join("\n") || t("script.fieldValue.none")
+    );
+  if (key === "sources")
+    return (
+      draft.sources
+        .map(
+          (r, i) =>
+            `${t("script.fieldValue.sourceRefTitle", { index: i + 1, revision: r.revision })}\n${r.quote || t("script.fieldValue.wholeVersionRef")}`,
+        )
+        .join("\n") || t("script.fieldValue.none")
+    );
+  return String(draft[key] ?? "");
+}
 
 export function ScriptCandidates({
   client,
@@ -42,6 +112,9 @@ export function ScriptCandidates({
   run: ScriptRun;
   onShowBody: () => void;
 }) {
+  useLocale();
+  const statusLabels = getCandidateStatusLabels();
+  const fieldLabels = getFieldLabels();
   const page = useScriptEditorRead(
     `candidates:${client.boot!.csrfToken}:${production.id}:${item.id}`,
     production.activityRevision,
@@ -123,8 +196,8 @@ export function ScriptCandidates({
         {page.error ||
           detail.error ||
           (page.pending || detail.pending
-            ? "正在读取候选…"
-            : "尚无候选。可以在对话中要求生成，或从正文页选择「生成候选」。")}
+            ? t("script.candidates.reading")
+            : t("script.candidates.empty"))}
       </p>
     );
   const c = candidate;
@@ -139,19 +212,19 @@ export function ScriptCandidates({
     stale: boolean;
   }) =>
     entry.status === "pending" && entry.stale
-      ? "旧稿"
+      ? t("script.candidates.statusStale")
       : statusLabels[entry.status];
   const blocked =
     !detail.fresh || !page.fresh
-      ? "正在核对候选版本…"
+      ? t("script.candidates.blockedVerifying")
       : !canWrite
-        ? "你没有修改权限。"
+        ? t("script.candidates.blockedNoWrite")
         : item.status === "locked"
-          ? "正文已锁稿，请先解锁再采纳。"
+          ? t("script.candidates.blockedLocked")
           : dirty
-            ? "正文有未保存的修改，请先保存或处理草稿。"
+            ? t("script.candidates.blockedDirty")
             : obsolete
-              ? "正文或引用已变化，这份候选不能直接采纳；请根据最新内容重新生成。"
+              ? t("script.candidates.blockedStale")
               : "";
   const fields = before
     ? (Object.keys(c.draft) as (keyof ScriptDraft)[]).filter(
@@ -188,7 +261,7 @@ export function ScriptCandidates({
         <nav
           ref={candidateList}
           className="script-candidate-list"
-          aria-label="选择候选稿"
+          aria-label={t("script.candidates.chooseLabel")}
         >
           {candidates.map((entry) => {
             const number = entry.ordinal;
@@ -199,19 +272,33 @@ export function ScriptCandidates({
                 type="button"
                 disabled={busy}
                 aria-current={entry.id === c.id ? "true" : undefined}
-                aria-label={`候选 ${number} · ${displayStatus(entry)}`}
-                title={`${number === page.value?.total ? "最新生成 · " : ""}${scriptDisplayTime(entry.createdAt)} · ${entry.textCharacters} 字`}
+                aria-label={t("script.candidates.itemAria", {
+                  number,
+                  status: displayStatus(entry),
+                })}
+                title={t("script.candidates.itemTitle", {
+                  latest:
+                    number === page.value?.total
+                      ? t("script.candidates.latestPrefix")
+                      : "",
+                  time: formatDateTime(entry.createdAt, SCRIPT_TIME_FORMAT),
+                  count: entry.textCharacters,
+                })}
                 onClick={() => {
                   setSelected(entry.id);
                   setError("");
                 }}
               >
-                <strong>候选 {number}</strong>
+                <strong>
+                  {t("script.candidates.itemLabel", { number })}
+                </strong>
                 <span className="script-candidate-state">
                   {displayStatus(entry)}
                 </span>
                 {number === page.value?.total && (
-                  <small className="script-candidate-latest">最新</small>
+                  <small className="script-candidate-latest">
+                    {t("script.candidates.latest")}
+                  </small>
                 )}
               </Button>
             );
@@ -223,7 +310,11 @@ export function ScriptCandidates({
         {...quoteSource({
           kind: "script",
           projectId: production.projectId,
-          title: `${production.title} · ${c.draft.title} · 候选 ${ordinal}`,
+          title: t("script.candidates.quoteTitle", {
+            production: production.title,
+            title: c.draft.title,
+            ordinal,
+          }),
           productionId: production.id,
           entryId: item.id,
           revision: c.baseRevision,
@@ -237,12 +328,15 @@ export function ScriptCandidates({
         <header className="script-candidate-heading">
           <div>
             <h3 ref={heading} tabIndex={-1}>
-              候选 {ordinal}
+              {t("script.candidates.itemLabel", { number: ordinal })}
               <span className="script-candidate-state">{displayStatus(c)}</span>
             </h3>
             <p className="script-hint">
-              {scriptDisplayTime(c.createdAt)} ·{" "}
-              {Array.from(c.draft.text).length} 字 · 基于正文 v{c.baseRevision}
+              {t("script.candidates.meta", {
+                time: formatDateTime(c.createdAt, SCRIPT_TIME_FORMAT),
+                count: Array.from(c.draft.text).length,
+                revision: c.baseRevision,
+              })}
             </p>
           </div>
           <div className="script-edit-actions">
@@ -257,7 +351,9 @@ export function ScriptCandidates({
                   onClick={() => void decide("reject")}
                 >
                   <X />
-                  {decision === "reject" ? "拒绝中…" : "拒绝候选"}
+                  {decision === "reject"
+                    ? t("script.candidates.rejecting")
+                    : t("script.candidates.reject")}
                 </Button>
                 <Button
                   variant="primary"
@@ -268,7 +364,9 @@ export function ScriptCandidates({
                   onClick={() => void decide("accept")}
                 >
                   <Check />
-                  {decision === "accept" ? "采纳中…" : "采纳为新版本"}
+                  {decision === "accept"
+                    ? t("script.candidates.accepting")
+                    : t("script.candidates.accept")}
                 </Button>
               </>
             ) : (
@@ -280,7 +378,7 @@ export function ScriptCandidates({
                 onClick={onShowBody}
               >
                 <CheckCheck />
-                查看正文
+                {t("script.candidates.viewBody")}
               </Button>
             )}
           </div>
@@ -289,37 +387,49 @@ export function ScriptCandidates({
         {c.status === "accepted" && adoptedVersion && (
           <p className="script-candidate-notice" role="status">
             {adoptedVersion.revision === item.revision
-              ? `已保存为正文 v${adoptedVersion.revision}，可以继续编辑；其他旧稿保留供参考。`
-              : `曾采纳为正文 v${adoptedVersion.revision}；当前正文已是 v${item.revision}。`}
+              ? t("script.candidates.acceptedCurrent", {
+                  revision: adoptedVersion.revision,
+                })
+              : t("script.candidates.acceptedPrevious", {
+                  acceptedRevision: adoptedVersion.revision,
+                  currentRevision: item.revision,
+                })}
           </p>
         )}
         {c.status === "pending" && blocked && (
           <p className="script-candidate-warning">{blocked}</p>
         )}
-        <section className="script-candidate-body" aria-label="候选稿">
+        <section
+          className="script-candidate-body"
+          aria-label={t("script.candidates.bodyAria")}
+        >
           {c.draft.title !== item.title && <h4>{c.draft.title}</h4>}
-          <pre>{c.draft.text || "（此候选没有正文修改）"}</pre>
+          <pre>{c.draft.text || t("script.candidates.emptyBody")}</pre>
         </section>
         <div className="script-candidate-inspection">
           <details>
-            <summary>与原版本对比</summary>
+            <summary>{t("script.candidates.diffSummary")}</summary>
             {before ? (
               <ScriptDiff before={before.text} after={c.draft.text} />
             ) : (
-              <p>原版本不可用，无法对比。</p>
+              <p>{t("script.candidates.diffUnavailable")}</p>
             )}
           </details>
           {fields.length > 0 && before && (
             <details>
-              <summary>其他字段差异 · {fields.length}</summary>
+              <summary>
+                {t("script.candidates.otherFieldsSummary", {
+                  count: fields.length,
+                })}
+              </summary>
               {fields.map((field) => (
                 <section key={field}>
-                  <h4>{scriptFieldLabels[field]}</h4>
+                  <h4>{fieldLabels[field]}</h4>
                   <div className="script-diff">
                     <section>
-                      <strong>原版本</strong>
+                      <strong>{t("script.candidates.originalVersion")}</strong>
                       <pre>
-                        {scriptFieldValue(
+                        {formatFieldValue(
                           (id, revision) =>
                             detail.value?.titles.get(`${id}:${revision}`),
                           before,
@@ -328,9 +438,9 @@ export function ScriptCandidates({
                       </pre>
                     </section>
                     <section>
-                      <strong>候选稿</strong>
+                      <strong>{t("script.candidates.candidateDraft")}</strong>
                       <pre>
-                        {scriptFieldValue(
+                        {formatFieldValue(
                           (id, revision) =>
                             detail.value?.titles.get(`${id}:${revision}`),
                           c.draft,
@@ -348,7 +458,7 @@ export function ScriptCandidates({
                     ] as string[]
                   ).includes(field) && (
                     <details>
-                      <summary>追溯信息</summary>
+                      <summary>{t("script.common.traceInfo")}</summary>
                       <pre>{JSON.stringify(before[field], null, 2)}</pre>
                       <pre>{JSON.stringify(c.draft[field], null, 2)}</pre>
                     </details>
@@ -359,7 +469,7 @@ export function ScriptCandidates({
           )}
           {c.explanation && (
             <details>
-              <summary>创作说明与自审记录</summary>
+              <summary>{t("script.candidates.explanationSummary")}</summary>
               <p className="script-candidate-explanation">{c.explanation}</p>
             </details>
           )}
@@ -370,6 +480,7 @@ export function ScriptCandidates({
 }
 
 function ScriptDiff({ before, after }: { before: string; after: string }) {
+  useLocale();
   const left = before.split("\n"),
     right = after.split("\n");
   let prefix = 0,
@@ -405,16 +516,18 @@ function ScriptDiff({ before, after }: { before: string; after: string }) {
   );
   return (
     <div className="script-diff">
-      <section aria-label="修改前">
-        <strong>原版本</strong>
+      <section aria-label={t("script.candidates.diffBeforeAria")}>
+        <strong>{t("script.candidates.originalVersion")}</strong>
         {before ? (
           show(left, "before")
         ) : (
-          <p className="script-hint">原版本暂无正文</p>
+          <p className="script-hint">
+            {t("script.candidates.diffBeforeEmpty")}
+          </p>
         )}
       </section>
-      <section aria-label="对比候选稿">
-        <strong>候选稿</strong>
+      <section aria-label={t("script.candidates.diffAfterAria")}>
+        <strong>{t("script.candidates.candidateDraft")}</strong>
         {show(right, "after")}
       </section>
     </div>

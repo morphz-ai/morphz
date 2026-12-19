@@ -13,6 +13,7 @@ import {
   runtimeArrangementLabel,
 } from "./subject-schedules-model.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function SubjectSchedules({
   client,
@@ -23,6 +24,7 @@ export function SubjectSchedules({
   onOpen(id: string): void;
   onInspect(scope: ExecutionScope): void;
 }) {
+  useLocale();
   const {
     rows,
     error,
@@ -34,16 +36,19 @@ export function SubjectSchedules({
     refresh,
   } = useSubjectSchedules({ client, call: applicationCall });
   return (
-    <section className="subject-section" aria-label="定时任务">
+    <section
+      className="subject-section"
+      aria-label={t("tasks.schedules.sectionAria")}
+    >
       <RoutineSidebar client={client} />
       <div className="subject-section-heading">
-        <h3>其他定时安排</h3>
+        <h3>{t("tasks.schedules.otherHeading")}</h3>
         <Button
           variant="ghost"
           size="icon-sm"
           className="icon-button"
-          aria-label="刷新定时任务"
-          title="刷新定时任务"
+          aria-label={t("tasks.schedules.refreshAria")}
+          title={t("tasks.schedules.refreshAria")}
           disabled={loading || !client.online}
           onClick={refresh}
         >
@@ -52,7 +57,7 @@ export function SubjectSchedules({
       </div>
       {(nativeError || error) && (
         <p role="alert" className="muted">
-          {[nativeError ? "部分定时任务暂时无法读取。" : "", error]
+          {[nativeError ? t("tasks.schedules.partialReadError") : "", error]
             .filter(Boolean)
             .join(" ")}{" "}
           <Button
@@ -60,7 +65,7 @@ export function SubjectSchedules({
             disabled={loading || !client.online}
             onClick={refresh}
           >
-            重试
+            {t("tasks.common.retry")}
           </Button>
         </p>
       )}
@@ -118,10 +123,10 @@ export function SubjectSchedules({
         );
       })}
       {activity?.schedulesTruncated && !nativeError && (
-        <p className="muted">部分定时任务来源尚未核验。</p>
+        <p className="muted">{t("tasks.schedules.truncatedWarning")}</p>
       )}
       {error ? null : loading ? (
-        <p className="muted">读取中…</p>
+        <p className="muted">{t("tasks.common.loading")}</p>
       ) : rows.length ? (
         rows.map(({ task, runtime }) => {
           const run = liveArrangement(runtime, task.headVersion.runRequested)!;
@@ -139,16 +144,16 @@ export function SubjectSchedules({
                 <strong>{task.title}</strong>
                 <small>
                   {run.stopRequested
-                    ? "停止待确认"
+                    ? t("tasks.schedules.stopPending")
                     : run.controlPending
-                      ? "控制待确认"
+                      ? t("tasks.schedules.controlPending")
                       : run.paused || run.record!.status === "paused"
-                        ? "已暂停"
+                        ? t("tasks.schedules.paused")
                         : run.hasSourceWatch
-                          ? "持续关注"
+                          ? t("tasks.schedules.watching")
                           : run.record!.interval_seconds
                             ? arrangementInterval(run.record!.interval_seconds)
-                            : "已排队"}
+                            : t("tasks.schedules.queued")}
                   {run.record?.not_before
                     ? ` · ${arrangementTime(run.record.not_before)}`
                     : ""}
@@ -160,10 +165,10 @@ export function SubjectSchedules({
       ) : !nativeRows.length &&
         !nativeError &&
         !activity?.schedulesTruncated ? (
-        <p className="muted">暂无其他定时安排</p>
+        <p className="muted">{t("tasks.schedules.empty")}</p>
       ) : null}
       {more && (
-        <p className="muted">事项绑定的定时任务未全部读取，请到事项查看。</p>
+        <p className="muted">{t("tasks.schedules.moreWarning")}</p>
       )}
     </section>
   );

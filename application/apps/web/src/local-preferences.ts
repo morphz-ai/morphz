@@ -4,6 +4,7 @@ import {
   applicationWindowKey,
   legacyApplicationWindowKey,
 } from "../../../packages/core/src/application-names.js";
+import { t } from "./i18n/index.js";
 
 let localScope = "disconnected";
 
@@ -66,7 +67,7 @@ export function removeLocalStrict(
     raw: localStorage.getItem(storageKey),
   }));
   const changed = () =>
-    new Error("本机重试记录已被另一操作修改，未清理该记录。");
+    new Error(t("common_b.localPrefs.retryModified"));
   for (const copy of copies)
     if (copy.raw !== null && !matches(JSON.parse(copy.raw) as unknown))
       throw changed();
@@ -111,7 +112,7 @@ export function requirePersistentDraftOwner(): string {
     !draftOwner ||
     sessionStorage.getItem(applicationWindowKey) !== draftOwner
   )
-    throw new Error("无法保存本窗口的安装重试标识，请恢复本机存储后重试。");
+    throw new Error(t("common_b.localPrefs.persistOwnerFailed"));
   return draftOwner;
 }
 

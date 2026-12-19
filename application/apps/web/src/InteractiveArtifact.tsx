@@ -25,6 +25,8 @@ import {
   Select,
   Textarea,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { compareLocaleStrings, formatNumber } from "./i18n/format.js";
 
 export function InteractiveArtifact({
   value,
@@ -41,6 +43,7 @@ export function InteractiveArtifact({
   initialFocusCell?: { rowId: string; columnId: string } | null;
   onInitialFocusHandled?: () => void;
 }) {
+  useLocale();
   const [layout, setLayout] = useState(value.layout),
     [query, setQuery] = useState(""),
     [sort, setSort] = useState<{ column: string; desc: boolean } | null>(null),
@@ -122,8 +125,8 @@ export function InteractiveArtifact({
         <span>
           {typeof cell === "boolean"
             ? cell
-              ? "是"
-              : "否"
+              ? t("common.interactive.yes")
+              : t("common.interactive.no")
             : String(cell ?? "—")}
         </span>
       );
@@ -175,13 +178,27 @@ export function InteractiveArtifact({
       const n =
         typeof x === "number" && typeof y === "number"
           ? x - y
-          : String(x ?? "").localeCompare(String(y ?? ""));
+          : compareLocaleStrings(String(x ?? ""), String(y ?? ""));
       return sort.desc ? -n : n;
     });
+  const viewLabels = {
+    table: t("common.interactive.view.table"),
+    form: t("common.interactive.view.form"),
+    report: t("common.interactive.view.report"),
+  };
+  const fieldTypeLabels = {
+    text: t("common.interactive.fieldType.text"),
+    number: t("common.interactive.fieldType.number"),
+    boolean: t("common.interactive.fieldType.boolean"),
+  };
   return (
     <section ref={surface} className="interactive-artifact">
       <div className="interactive-toolbar">
-        <div className="filter-tabs" role="group" aria-label="表格视图">
+        <div
+          className="filter-tabs"
+          role="group"
+          aria-label={t("common.interactive.viewsAriaLabel")}
+        >
           {(["table", "form", "report"] as const).map((mode) => (
             <Button
               unstyled
@@ -198,25 +215,27 @@ export function InteractiveArtifact({
               ) : (
                 <ChartNoAxesColumn />
               )}
-              {{ table: "表格", form: "记录", report: "统计" }[mode]}
+              {viewLabels[mode]}
             </Button>
           ))}
         </div>
         {layout === "table" && (
           <CollectionSearch
             className="interactive-search-field"
-            label="筛选记录"
-            clearLabel="清除记录筛选"
-            placeholder="筛选记录"
+            label={t("common.interactive.filterRecords")}
+            clearLabel={t("common.interactive.clearFilterAriaLabel")}
+            placeholder={t("common.interactive.filterRecords")}
             value={query}
             onChange={setQuery}
           />
         )}
         <span className="muted">
-          {layout === "table" && query.trim()
-            ? `${visible.length} / ${value.rows.length}`
-            : value.rows.length}{" "}
-          条记录
+          {t("common.interactive.recordCount", {
+            count:
+              layout === "table" && query.trim()
+                ? `${visible.length} / ${value.rows.length}`
+                : value.rows.length,
+          })}
         </span>
         {onChange && (
           <Button
@@ -227,16 +246,20 @@ export function InteractiveArtifact({
             onClick={addRow}
           >
             <Plus />
-            添加记录
+            {t("common.interactive.addRecord")}
           </Button>
         )}
       </div>
       {onChange ? (
         <details className="interactive-description">
-          <summary>说明{value.description ? " · 已填写" : " · 可选"}</summary>
+          <summary>
+            {value.description
+              ? t("common.interactive.descriptionFilled")
+              : t("common.interactive.descriptionOptional")}
+          </summary>
           <label className="field">
             <Textarea
-              aria-label="说明"
+              aria-label={t("common.interactive.description")}
               rows={2}
               value={value.description}
               onChange={(e) =>
@@ -250,7 +273,7 @@ export function InteractiveArtifact({
       )}
       {onChange && (
         <details className="interactive-fields">
-          <summary>字段设置</summary>
+          <summary>{t("common.interactive.fieldSettings")}</summary>
           {value.columns.map((column) => (
             <div className="interactive-field" key={column.id}>
               <Input
@@ -259,7 +282,9 @@ export function InteractiveArtifact({
                     ? "interactive-cell-invalid"
                     : undefined
                 }
-                aria-label={`字段名称 ${column.id}`}
+                aria-label={t("common.interactive.fieldNameAriaLabel", {
+                  id: column.id,
+                })}
                 aria-invalid={
                   (showValidation && !column.title.trim()) || undefined
                 }
@@ -273,9 +298,7 @@ export function InteractiveArtifact({
                   })
                 }
               />
-              <span>
-                {{ text: "文本", number: "数字", boolean: "勾选" }[column.type]}
-              </span>
+              <span>{fieldTypeLabels[column.type]}</span>
               <label>
                 <Checkbox
                   checked={column.required}
@@ -290,12 +313,14 @@ export function InteractiveArtifact({
                     })
                   }
                 />
-                必填
+                {t("common.interactive.required")}
               </label>
               <Button
                 variant="ghost"
                 size="icon-sm"
-                aria-label={`删除字段 ${column.title}`}
+                aria-label={t("common.interactive.deleteFieldAriaLabel", {
+                  title: column.title,
+                })}
                 disabled={value.columns.length === 1}
                 onClick={() => setPendingDeleteColumn(column)}
               >
@@ -318,9 +343,13 @@ export function InteractiveArtifact({
                       {
                         id: crypto.randomUUID(),
                         title: {
-                          text: "文本",
-                          number: "数值",
-                          boolean: "完成",
+                          text: t("common.interactive.defaultFieldTitle.text"),
+                          number: t(
+                            "common.interactive.defaultFieldTitle.number",
+                          ),
+                          boolean: t(
+                            "common.interactive.defaultFieldTitle.boolean",
+                          ),
                         }[type],
                         type,
                         required: false,
@@ -330,14 +359,16 @@ export function InteractiveArtifact({
                 }
               >
                 <Plus />
-                添加{{ text: "文本", number: "数字", boolean: "勾选" }[type]}
+                {t("common.interactive.addField", {
+                  type: fieldTypeLabels[type],
+                })}
               </Button>
             ))}
           </div>
           <label className="field interactive-default-layout">
-            默认打开视图
+            {t("common.interactive.defaultLayout")}
             <Select
-              aria-label="默认打开视图"
+              aria-label={t("common.interactive.defaultLayout")}
               value={value.layout}
               onChange={(e) => {
                 const next = e.target.value as InteractiveContent["layout"];
@@ -345,9 +376,9 @@ export function InteractiveArtifact({
                 onChange({ ...value, layout: next });
               }}
             >
-              <option value="table">表格</option>
-              <option value="form">记录</option>
-              <option value="report">统计</option>
+              <option value="table">{viewLabels.table}</option>
+              <option value="form">{viewLabels.form}</option>
+              <option value="report">{viewLabels.report}</option>
             </Select>
           </label>
         </details>
@@ -384,7 +415,9 @@ export function InteractiveArtifact({
                       </Button>
                     </th>
                   ))}
-                  {onChange && <th>操作</th>}
+                  {onChange && (
+                    <th>{t("common.interactive.actionsColumn")}</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -395,7 +428,9 @@ export function InteractiveArtifact({
                         key={c.id}
                         data-column-id={c.id}
                         title={
-                          !onChange && onRequestEdit ? "双击进入编辑" : undefined
+                          !onChange && onRequestEdit
+                            ? t("common.interactive.doubleClickToEdit")
+                            : undefined
                         }
                         onDoubleClick={
                           !onChange && onRequestEdit
@@ -415,7 +450,10 @@ export function InteractiveArtifact({
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          aria-label={`删除记录 ${row.id}`}
+                          aria-label={t(
+                            "common.interactive.deleteRecordAriaLabel",
+                            { id: row.id },
+                          )}
                           onClick={() =>
                             onChange({
                               ...value,
@@ -434,17 +472,17 @@ export function InteractiveArtifact({
             {!visible.length && (
               <p className="interactive-empty">
                 {query.trim()
-                  ? "没有匹配的记录。"
+                  ? t("common.interactive.noMatches")
                   : onChange
-                    ? "暂无记录"
-                    : "暂无记录。"}
+                    ? t("common.interactive.emptyDraft")
+                    : t("common.interactive.empty")}
                 {query.trim() && (
                   <Button
                     variant="secondary"
                     size="sm"
                     onClick={() => setQuery("")}
                   >
-                    清除筛选
+                    {t("common.interactive.clearFilter")}
                   </Button>
                 )}
               </p>
@@ -456,15 +494,20 @@ export function InteractiveArtifact({
         <div className="interactive-form" data-row-id={selected?.id}>
           {!!value.rows.length && (
             <label className="field">
-              记录
+              {t("common.interactive.recordLabel")}
               <Select
-                aria-label="选择记录"
+                aria-label={t("common.interactive.selectRecord")}
                 value={selected?.id ?? ""}
                 onChange={(e) => setRowId(e.target.value)}
               >
                 {value.rows.map((r, i) => (
                   <option value={r.id} key={r.id}>
-                    {String(r.cells[value.columns[0]!.id] ?? `记录 ${i + 1}`)}
+                    {String(
+                      r.cells[value.columns[0]!.id] ??
+                        t("common.interactive.recordFallbackTitle", {
+                          index: i + 1,
+                        }),
+                    )}
                   </option>
                 ))}
               </Select>
@@ -479,30 +522,37 @@ export function InteractiveArtifact({
               </label>
             ))
           ) : (
-            <p className="muted">暂无记录</p>
+            <p className="muted">{t("common.interactive.emptyDraft")}</p>
           )}
         </div>
       )}
       {layout === "report" && (
         <div className="interactive-report">
           <div>
-            <span>记录数</span>
+            <span>{t("common.interactive.totalCount")}</span>
             <strong>{value.rows.length}</strong>
           </div>
           {interactiveSummary(value).map((s) => (
             <div key={s.id}>
-              <span>{s.title} · 合计</span>
-              <strong>{s.sum.toLocaleString()}</strong>
+              <span>
+                {t("common.interactive.sumSuffix", { title: s.title })}
+              </span>
+              <strong>{formatNumber(s.sum)}</strong>
               <small>
-                {s.count} 个有效数值 · 均值{" "}
-                {s.mean?.toLocaleString(undefined, {
-                  maximumFractionDigits: 2,
-                }) ?? "—"}
+                {t("common.interactive.meanStats", {
+                  count: s.count,
+                  mean:
+                    s.mean !== undefined && s.mean !== null
+                      ? formatNumber(s.mean, { maximumFractionDigits: 2 })
+                      : "—",
+                })}
               </small>
             </div>
           ))}
           <p className="muted">
-            根据{onChange ? "当前草稿" : "当前版本"}计算，空值不计入均值。
+            {onChange
+              ? t("common.interactive.reportFootnoteDraft")
+              : t("common.interactive.reportFootnoteVersion")}
           </p>
         </div>
       )}
@@ -520,15 +570,19 @@ export function InteractiveArtifact({
           >
             <DialogHeader>
               <DialogTitle id="delete-column-title">
-                删除字段「{pendingDeleteColumn.title}」？
+                {t("common.interactive.deleteColumnTitle", {
+                  title: pendingDeleteColumn.title,
+                })}
               </DialogTitle>
               <DialogClose onClick={() => setPendingDeleteColumn(null)} />
             </DialogHeader>
             <DialogBody>
               <DialogDescription>
                 {filledCount > 0
-                  ? `当前有 ${filledCount} 条记录包含该字段数据，删除后这些内容将被清空（保存版本前可通过取消编辑恢复）。`
-                  : "该字段当前没有已填数据，确认从表格结构中移除？"}
+                  ? t("common.interactive.deleteColumnFilledDesc", {
+                      count: filledCount,
+                    })
+                  : t("common.interactive.deleteColumnEmptyDesc")}
               </DialogDescription>
             </DialogBody>
             <DialogFooter>
@@ -537,7 +591,7 @@ export function InteractiveArtifact({
                 size="sm"
                 onClick={() => setPendingDeleteColumn(null)}
               >
-                取消
+                {t("common.interactive.cancel")}
               </Button>
               <Button
                 variant="destructive"
@@ -557,7 +611,7 @@ export function InteractiveArtifact({
                   });
                 }}
               >
-                确认删除
+                {t("common.interactive.confirmDelete")}
               </Button>
             </DialogFooter>
           </Dialog>

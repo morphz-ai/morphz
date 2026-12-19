@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Archive, CheckCircle2, RotateCcw, X } from "lucide-react";
 import { Button } from "./components/ui/index.js";
 import { WORKSPACE_ACTION_TOAST_DURATION_MS } from "./WorkspaceNotice.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export type LibraryUndoNotice =
   | {
@@ -30,6 +31,7 @@ export function LibraryUndoToast({
   onUndo: () => void;
   onDismiss: () => void;
 }) {
+  useLocale();
   const [paused, setPaused] = useState(false);
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
@@ -61,10 +63,10 @@ export function LibraryUndoToast({
   if (!notice) return null;
 
   const message = isArchive
-    ? `已归档「${notice.title}」`
+    ? t("common.libraryUndo.archived", { title: notice.title })
     : notice.kind === "rename"
-      ? `已重命名：${notice.title}`
-      : `已设置项目：${notice.title}`;
+      ? t("common.libraryUndo.renamed", { title: notice.title })
+      : t("common.libraryUndo.moved", { title: notice.title });
 
   return (
     <div
@@ -107,14 +109,14 @@ export function LibraryUndoToast({
           onClick={onUndo}
         >
           <RotateCcw className="w-3 h-3" strokeWidth={2} aria-hidden="true" />
-          <span>撤销</span>
+          <span>{t("common.libraryUndo.undo")}</span>
         </Button>
         <Button
           unstyled
           type="button"
           className="library-undo-dismiss-btn"
-          aria-label="关闭操作提示"
-          title="关闭"
+          aria-label={t("common.libraryUndo.dismissAriaLabel")}
+          title={t("common.libraryUndo.dismiss")}
           disabled={busy}
           onClick={onDismiss}
         >

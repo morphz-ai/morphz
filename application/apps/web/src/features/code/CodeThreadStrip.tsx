@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { ActivityThread } from "../../execution-activity.js";
 import { Button, PopoverSurface } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 
 export type CodeThreadStripItem = {
@@ -46,6 +47,7 @@ export function CodeThreadStrip({
   atLatest,
   onLatest,
 }: Props) {
+  useLocale();
   const [treeOpen, setTreeOpen] = useState(false);
   const popoverAnchorRef = useRef<HTMLDivElement>(null);
 
@@ -100,7 +102,11 @@ export function CodeThreadStrip({
   }, [treeOpen]);
 
   return (
-    <div className="code-thread-strip" role="region" aria-label="并发执行线程">
+    <div
+      className="code-thread-strip"
+      role="region"
+      aria-label={t("code.threadStrip.ariaLabel")}
+    >
       <div className="code-thread-strip-pills">
         <Button
           variant={focusedThreadId === null ? "secondary" : "ghost"}
@@ -110,15 +116,17 @@ export function CodeThreadStrip({
             "code-thread-pill",
             focusedThreadId === null && "is-selected",
           )}
-          title="查看并发线程总览"
+          title={t("code.threadStrip.overviewTitle")}
           onClick={() => onSelectThread(null)}
         >
           <Layers size={12} aria-hidden="true" />
-          <span>总览</span>
+          <span>{t("code.threadStrip.overview")}</span>
         </Button>
 
         {orderedThreads.length === 0 ? (
-          <span className="code-thread-empty-label">暂无活动执行线程</span>
+          <span className="code-thread-empty-label">
+            {t("code.threadStrip.empty")}
+          </span>
         ) : (
           orderedThreads.map((item) => {
             const selected = focusedThreadId === item.thread.id;
@@ -149,7 +157,9 @@ export function CodeThreadStrip({
                 )}
                 <span className="max-w-[148px] truncate">{item.title}</span>
                 {item.stepCount > 0 && (
-                  <span className="code-thread-pill-meta">{item.stepCount}步</span>
+                  <span className="code-thread-pill-meta">
+                    {t("code.threadStrip.stepsCount", { count: item.stepCount })}
+                  </span>
                 )}
               </Button>
             );
@@ -164,13 +174,21 @@ export function CodeThreadStrip({
             size="xs"
             type="button"
             aria-expanded={treeOpen}
-            aria-label="展开全部执行线程树"
+            aria-label={t("code.threadStrip.expandTreeAria")}
             onClick={() => setTreeOpen((open) => !open)}
           >
             <span>
-              {orderedThreads.length} 运行
-              {waitingCount > 0 ? ` · ${waitingCount} 待介入` : ""}
-              {recentInactive.length > 0 ? ` · ${recentInactive.length} 近期` : ""}
+              {t("code.threadStrip.runningCount", {
+                count: orderedThreads.length,
+              })}
+              {waitingCount > 0
+                ? t("code.threadStrip.waitingSuffix", { count: waitingCount })
+                : ""}
+              {recentInactive.length > 0
+                ? t("code.threadStrip.recentSuffix", {
+                    count: recentInactive.length,
+                  })
+                : ""}
             </span>
             <ChevronDown size={12} aria-hidden="true" />
           </Button>
@@ -183,27 +201,37 @@ export function CodeThreadStrip({
             disabled={pagingEarlier}
             onClick={onEarlier}
           >
-            {pagingEarlier ? "读取中…" : "更早"}
+            {pagingEarlier
+              ? t("code.common.loading")
+              : t("code.threadStrip.earlier")}
           </Button>
         )}
         <Button
           variant="ghost"
           size="xs"
           type="button"
-          aria-label="回到最新"
+          aria-label={t("code.threadStrip.latestAria")}
           disabled={atLatest}
           onClick={onLatest}
         >
           <ArrowDown size={13} aria-hidden="true" />
-          <span>最新</span>
+          <span>{t("code.threadStrip.latest")}</span>
         </Button>
 
         {treeOpen && (
-          <PopoverSurface className="code-thread-popover" role="dialog" aria-label="线程总览">
+          <PopoverSurface
+            className="code-thread-popover"
+            role="dialog"
+            aria-label={t("code.threadStrip.popoverAria")}
+          >
             <div className="code-thread-popover-section">
-              <div className="code-thread-popover-heading">活动线程</div>
+              <div className="code-thread-popover-heading">
+                {t("code.threadStrip.activeHeading")}
+              </div>
               {orderedThreads.length === 0 ? (
-                <p className="code-thread-popover-empty">当前没有运行中的线程。</p>
+                <p className="code-thread-popover-empty">
+                  {t("code.threadStrip.noRunning")}
+                </p>
               ) : (
                 orderedThreads.map((item) => {
                   const children = allThreadsForTree.filter(
@@ -240,7 +268,9 @@ export function CodeThreadStrip({
             </div>
             {recentInactive.length > 0 && (
               <div className="code-thread-popover-section">
-                <div className="code-thread-popover-heading">近期记录</div>
+                <div className="code-thread-popover-heading">
+                  {t("code.threadStrip.recentHeading")}
+                </div>
                 {recentInactive.map((thread) => (
                   <div key={thread.id} className="code-thread-child-row">
                     <span className="truncate flex-1">{thread.title || thread.id}</span>

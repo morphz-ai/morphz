@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { createObservedRead } from "./observed-read.js";
+import { t } from "./i18n/index.js";
 
 /** Shared workspace notifications already include authenticated Runtime wakes.
  * Each visible projection reads back its own authority, without another stream
@@ -28,7 +29,7 @@ export function useObservedRead<T>(options: {
       invalidation: options.invalidation,
       read: (signal) => {
         if (!currentScope())
-          throw new DOMException("读取范围已变化。", "AbortError");
+          throw new DOMException(t("common_b.observedRead.scopeChanged"), "AbortError");
         return latest.current.read(signal);
       },
       // The render updates latest before passive cleanup. A response that

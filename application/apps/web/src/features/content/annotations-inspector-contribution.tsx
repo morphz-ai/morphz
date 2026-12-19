@@ -9,6 +9,7 @@ import type { InspectorPanelContribution } from "../../host/inspector-contributi
 import type { QuotePoint } from "../../text-quote-dom.js";
 import { objectAnnotationItems, useObjectAnnotations, type ObjectAnnotationResult } from "./ObjectAnnotations.js";
 import { UnifiedAnnotationsView } from "./UnifiedAnnotationsView.js";
+import { t } from "../../i18n/index.js";
 
 export const ANNOTATIONS_INSPECTOR_PANEL_ID = "annotations";
 
@@ -25,15 +26,20 @@ function RetainedAnnotations({ artifact, revision, client, authorName }: Retaine
 
 export function retainedAnnotationsContribution(props: RetainedProps): InspectorPanelContribution {
   return {
-    ...annotationsTab,
+    ...getAnnotationsTab(),
     render: () => <RetainedAnnotations key={props.artifact.id} {...props} />,
   };
 }
 
-const annotationsTab = {
-  id: ANNOTATIONS_INSPECTOR_PANEL_ID,
-  appId: 'core.objects', label: '批注', icon: 'annotations', order: 10,
-} as const;
+function getAnnotationsTab() {
+  return {
+    id: ANNOTATIONS_INSPECTOR_PANEL_ID,
+    appId: 'core.objects',
+    label: t("library.annotations.tabLabel"),
+    icon: 'annotations',
+    order: 10,
+  } as const;
+}
 
 export type AnnotationsInspectorContributionInput = {
   artifact: Artifact;
@@ -62,9 +68,11 @@ export function createAnnotationsInspectorContribution(
 ): InspectorPanelContribution {
   const unreadCount = input.unreadCount ?? 0;
   return {
-    ...annotationsTab,
+    ...getAnnotationsTab(),
     tooltip:
-      unreadCount > 0 ? `批注 · ${unreadCount} 条未读讨论` : "批注",
+      unreadCount > 0
+        ? t("library.annotations.tabTooltipUnread", { count: unreadCount })
+        : t("library.annotations.tabLabel"),
     badgeCount: unreadCount,
     render: () => (
       <UnifiedAnnotationsView

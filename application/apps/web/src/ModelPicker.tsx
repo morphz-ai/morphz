@@ -17,12 +17,13 @@ import {
   type ReasoningEffort,
 } from "../../../packages/core/src/inference.js";
 import { Button, Select } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function ModelPicker({
   value = "",
   onChange,
   disabled = false,
-  label = "本次输入模型",
+  label,
   description,
   compact = false,
   menu = false,
@@ -58,6 +59,12 @@ export function ModelPicker({
     summary: ReturnType<typeof composerSettingsSummary>,
   ) => void;
 }) {
+  useLocale();
+  const effectiveLabel = label ?? t("common.modelPicker.defaultLabel");
+  const isDefaultInputLabel =
+    !label ||
+    label === "本次输入模型" ||
+    label === t("common.modelPicker.defaultLabel");
   const cacheKey = `${applicationIdentity()}:models`;
   const [catalog, setCatalog] = useState<ModelCatalog | null>(() => {
     if (disabled) return null;
@@ -139,27 +146,27 @@ export function ModelPicker({
   const defaultLabel = defaultName
     ? modelLabel(defaultName)
     : hasValidDefault
-      ? catalog?.current || current || "未配置模型"
-      : "未配置模型";
+      ? catalog?.current || current || t("common.modelPicker.unconfigured")
+      : t("common.modelPicker.unconfigured");
   const defaultMenuLabel =
     defaultName?.physical_models?.join(" / ") ||
     defaultName?.label ||
     defaultLabel;
   const reasoningTitle = disabled
-    ? "连接智能体后可设置思考强度。"
+    ? t("common.modelPicker.reasoningDisabled")
     : error
-      ? "暂时无法读取模型设置，请重试。"
+      ? t("common.modelPicker.reasoningError")
       : !catalog
-        ? "正在读取模型设置…"
+        ? t("common.modelPicker.reasoningLoading")
         : !catalog.reasoning
-          ? "当前运行服务不支持思考强度设置。"
+          ? t("common.modelPicker.reasoningUnsupported")
           : description
             ? description
             : reasoning?.label
-              ? "用于这件事项的后续执行，不改变其他事项；档位按所选模型能力提供。"
+              ? t("common.modelPicker.reasoningTaskHint")
               : menu
-                ? "用于后续新输入，不改变已提交工作；档位按所选模型能力提供。"
-                : "仅用于下一次发送；实际支持以所选模型为准。";
+                ? t("common.modelPicker.reasoningMenuHint")
+                : t("common.modelPicker.reasoningNextHint");
   useEffect(() => {
     onSummaryChange?.(
       composerSettingsSummary({
@@ -183,14 +190,18 @@ export function ModelPicker({
     >
       <div className="model-picker-unconfigured-title">
         <AlertCircle aria-hidden="true" />
-        <strong>{!runtimeConnected ? "尚未连接智能体" : "尚未配置模型"}</strong>
+        <strong>
+          {!runtimeConnected
+            ? t("common.modelPicker.disconnectedTitle")
+            : t("common.modelPicker.unconfiguredTitle")}
+        </strong>
       </div>
       <p className="model-picker-unconfigured-desc">
         {!runtimeConnected
-          ? "连接智能体并配置模型后，即可开始对话。"
+          ? t("common.modelPicker.disconnectedDesc")
           : onConfigureModels
-            ? "请先添加模型连接或登录模型账号，配置完成后即可开始对话。"
-            : "当前工作空间尚未配置模型，请联系工作空间管理员完成配置。"}
+            ? t("common.modelPicker.unconfiguredConfigureDesc")
+            : t("common.modelPicker.unconfiguredAdminDesc")}
       </p>
       {runtimeConnected && onConfigureModels && (
         <Button
@@ -200,7 +211,7 @@ export function ModelPicker({
           className="model-picker-configure-action"
           onClick={onConfigureModels}
         >
-          配置模型
+          {t("common.modelPicker.configureModels")}
         </Button>
       )}
       {!runtimeConnected && onOpenConnection && (
@@ -211,7 +222,7 @@ export function ModelPicker({
           className="model-picker-configure-action"
           onClick={onOpenConnection}
         >
-          连接详情
+          {t("common.modelPicker.connectionDetails")}
         </Button>
       )}
     </div>
@@ -222,14 +233,30 @@ export function ModelPicker({
       className={`model-picker${compact ? " model-picker-compact" : ""}${menu ? " model-picker-menu" : ""}`}
     >
       <label className={menu ? "composer-model-selector" : undefined}>
-        {menu ? <span>模型</span> : !compact && label}
+        {menu ? (
+          <span>{t("common.modelPicker.model")}</span>
+        ) : (
+          !compact && effectiveLabel
+        )}
         <Select
           unstyled
           ref={select}
-          aria-label={label}
+          aria-label={effectiveLabel}
           title={
             compact || menu
-              ? `${selected ? modelLabel(selected) : value || defaultLabel} · ${value ? "明确指定" : hasValidDefault ? "跟随默认" : "尚未配置"}，${description ?? (menu ? "用于后续新输入，不改变已提交工作" : "仅用于下一次发送")}`
+              ? t("common.modelPicker.selectTitle", {
+                  model: selected ? modelLabel(selected) : value || defaultLabel,
+                  mode: value
+                    ? t("common.modelPicker.explicit")
+                    : hasValidDefault
+                      ? t("common.modelPicker.followDefault")
+                      : t("common.modelPicker.notConfiguredYet"),
+                  desc:
+                    description ??
+                    (menu
+                      ? t("common.modelPicker.menuDescFallback")
+                      : t("common.modelPicker.compactDescFallback")),
+                })
               : undefined
           }
           value={value}
@@ -239,18 +266,28 @@ export function ModelPicker({
           <option value="">
             {menu
               ? missingDefaultOnly
-                ? "未设置默认模型"
-                : `默认 · ${defaultMenuLabel}`
+                ? t("common.modelPicker.noDefaultModel")
+                : t("common.modelPicker.defaultOption", {
+                    name: defaultMenuLabel,
+                  })
               : compact
                 ? hasValidDefault || catalog === null
-                  ? `默认 · ${defaultLabel}`
-                  : "未配置模型"
+                  ? t("common.modelPicker.defaultOption", {
+                      name: defaultLabel,
+                    })
+                  : t("common.modelPicker.unconfigured")
                 : catalog !== null && !hasValidDefault
-                  ? "未配置默认模型"
-                  : `自动选择${catalog?.current ? " · " + catalog.current : ""}`}
+                  ? t("common.modelPicker.noDefaultModel")
+                  : catalog?.current
+                    ? t("common.modelPicker.autoSelectWithCurrent", {
+                        current: catalog.current,
+                      })
+                    : t("common.modelPicker.autoSelect")}
           </option>
           {value && !catalog?.options.some((m) => m.id === value) && (
-            <option value={value}>{value} · 待确认</option>
+            <option value={value}>
+              {t("common.modelPicker.pendingConfirm", { value })}
+            </option>
           )}
           {catalog?.options.map((m) => (
             <option key={m.id} value={m.id}>
@@ -261,7 +298,7 @@ export function ModelPicker({
       </label>
       {menu && missingDefaultOnly && (
         <small className="model-picker-default-hint">
-          <span>尚未设置默认模型</span>
+          <span>{t("common.modelPicker.noDefaultHint")}</span>
           {onConfigureModels && (
             <Button
               unstyled
@@ -269,14 +306,14 @@ export function ModelPicker({
               className="model-picker-inline-action"
               onClick={onConfigureModels}
             >
-              去设置默认模型
+              {t("common.modelPicker.goSetDefault")}
             </Button>
           )}
         </small>
       )}
       {error && (
         <small role="alert">
-          模型列表暂不可用。
+          {t("common.modelPicker.listUnavailable")}
           <Button
             unstyled
             ref={retryButton}
@@ -286,21 +323,21 @@ export function ModelPicker({
             }}
             title={error}
           >
-            重试
+            {t("common.modelPicker.retry")}
           </Button>
         </small>
       )}
       {!compact && !error && !catalog && !disabled && (
-        <small>读取可用模型…</small>
+        <small>{t("common.modelPicker.loadingModels")}</small>
       )}
       {!compact && !menu && catalog !== null && !hasOptions && !value && (
-        <small>尚未配置可用模型，请先在设置中配置模型。</small>
+        <small>{t("common.modelPicker.emptyHint")}</small>
       )}
       {!compact && !menu && (
         <small>
-          {label === "本次输入模型"
-            ? "仅用于下一次发送，不改变其他工作。"
-            : "用于这件事项的后续执行，不切换正在运行的模型。"}
+          {isDefaultInputLabel
+            ? t("common.modelPicker.hintDefaultInput")
+            : t("common.modelPicker.hintTaskExecution")}
         </small>
       )}
     </div>
@@ -333,13 +370,15 @@ export function ModelPicker({
         >
           <Brain aria-hidden="true" />
           {menu ? (
-            <span>推理</span>
+            <span>{t("common.modelPicker.reasoning")}</span>
           ) : (
             !compact && reasoning.label && <span>{reasoning.label}</span>
           )}
           <Select
             unstyled
-            aria-label={reasoning.label ?? "本次输入推理强度"}
+            aria-label={
+              reasoning.label ?? t("common.modelPicker.reasoningAriaLabel")
+            }
             value={reasoning.value ?? ""}
             disabled={
               disabled ||
@@ -354,10 +393,12 @@ export function ModelPicker({
               )
             }
           >
-            <option value="">默认</option>
+            <option value="">{t("common.modelPicker.reasoningDefault")}</option>
             {invalidEffort && (
               <option value={reasoning.value}>
-                {reasoningLabels[reasoning.value!]} · 不支持
+                {t("common.modelPicker.reasoningNotSupported", {
+                  label: reasoningLabels[reasoning.value!],
+                })}
               </option>
             )}
             {levels.map((level) => (
@@ -366,7 +407,9 @@ export function ModelPicker({
               </option>
             ))}
           </Select>
-          {invalidEffort && <small role="alert">请重新选择推理强度</small>}
+          {invalidEffort && (
+            <small role="alert">{t("common.modelPicker.reasoningInvalid")}</small>
+          )}
         </label>
       )}
     </>

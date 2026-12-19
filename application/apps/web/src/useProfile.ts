@@ -20,9 +20,11 @@ import {
   ProfileAutosave,
   ProfileAutosaveConflictError,
 } from "./profile-autosave.js";
+import { t, useLocale } from "./i18n/index.js";
 
 type AvatarUrls = { original: string; poster: string };
 export function useProfile(client: WorkspaceClient) {
+  useLocale();
   const key = `${client.boot?.centerId}:${client.boot?.principalId}:${client.boot?.csrfToken}`;
   // Bootstrap updates transport before React necessarily renders the new
   // client. Never let this scope's delayed edit borrow the next identity.
@@ -115,7 +117,7 @@ export function useProfile(client: WorkspaceClient) {
           // A transport failure is not proof that revoked access was restored.
           // Only a successful authorized read may reveal the cached editor again.
           accessDenied: accessDenied || s.accessDenied === true,
-          error: error instanceof Error ? error.message : "资料暂时无法读取。",
+          error: error instanceof Error ? error.message : t("common_b.profile.readFailed"),
         }));
         if (accessDenied) setMedia({ key: requestKey });
         throw error;
@@ -215,7 +217,7 @@ export function useProfile(client: WorkspaceClient) {
             signature: avatarSignature,
             attempt: mediaAttempt,
             [subject]: undefined,
-            error: "头像暂时无法读取，请重试。",
+            error: t("common_b.profile.avatarReadFailed"),
           }));
         });
     };
@@ -228,7 +230,7 @@ export function useProfile(client: WorkspaceClient) {
   }, [key, identityGeneration, avatarSignature, client.online, mediaAttempt]);
   const assertScope = (requestKey: string) => {
     if (current.current !== requestKey || !mounted.current)
-      throw new DOMException("身份已切换，旧操作结果已丢弃。", "AbortError");
+      throw new DOMException(t("common_b.profile.identityChanged"), "AbortError");
   };
   async function save(command: ProfileUpdate) {
     command = profileUpdateSchema.parse(command);
@@ -253,21 +255,21 @@ export function useProfile(client: WorkspaceClient) {
           : command.enabled === true &&
             profileHasConfiguredFields(command.data))
     )
-      throw new Error("保存回执不匹配，请用同一次操作重试。");
+      throw new Error(t("common_b.profile.receiptMismatch"));
     const actual = await refresh();
     assertScope(requestKey);
     if (
       !actual ||
       actual[command.subject].revision < command.expectedRevision + 1
     )
-      throw new Error("保存结果待核对，请用同一次操作重试。");
+      throw new Error(t("common_b.profile.savePendingCheck"));
     if (
       JSON.stringify(actual[command.subject].data) !==
         JSON.stringify(command.data) ||
       actual[command.subject].enabled !== receipt.enabled
     )
       throw new ProfileAutosaveConflictError(
-        "资料已再次变化，请重新读取后确认。",
+        t("common_b.profile.changedAgain"),
       );
     return actual;
   }
@@ -360,7 +362,7 @@ export function useProfile(client: WorkspaceClient) {
       !actual ||
       JSON.stringify(actual[subject].avatar) !== JSON.stringify(receipt)
     )
-      throw new Error("头像保存结果待核对，请用同一次操作重试。");
+      throw new Error(t("common_b.profile.avatarSavePendingCheck"));
   }
   async function clearAvatar(
     subject: ProfileSubject,
@@ -389,7 +391,7 @@ export function useProfile(client: WorkspaceClient) {
       !actual ||
       JSON.stringify(actual[subject].avatar) !== JSON.stringify(receipt)
     )
-      throw new Error("头像移除结果待核对，请用同一次操作重试。");
+      throw new Error(t("common_b.profile.avatarRemovePendingCheck"));
   }
   return {
     scope: key,

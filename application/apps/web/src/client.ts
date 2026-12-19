@@ -15,6 +15,7 @@ import {
 } from "../../../packages/core/src/connection.js";
 import { taskRuntimeSchema } from "../../../packages/core/src/task-runtime.js";
 import { retainTaskRuntimeProjections } from "./task-runtime-projection.js";
+import { t } from "./i18n/index.js";
 import {
   migrateLegacyLocalState,
   migrateApplicationLocalState,
@@ -212,7 +213,7 @@ async function scriptDraftForDomain(
   for (const ref of draft.sources) {
     const entry = await source.getContent(ref.artifactId);
     if (entry.appId !== "morphz.objects" || entry.availability !== "available")
-      throw new Error("引用内容不是可读取的原件，请重新选择来源。");
+      throw new Error(t("common_a.client.invalidReferenceSource"));
     sources.push({
       appId: entry.appId,
       instanceId: entry.instanceId,
@@ -299,7 +300,8 @@ export async function executePlatformOperation(
     return done(entityId);
   };
   if (op.type === "record-input") {
-    if (!dispatch) throw new Error("消息必须通过统一 Session 发送。");
+    if (!dispatch)
+      throw new Error(t("common_a.client.requireUnifiedSession"));
     const result = (await applicationCall("platform.message", command, {
       identityGeneration: identity.csrfToken,
       signal: AbortSignal.timeout(op.continuation ? 35000 : 25000),
@@ -335,7 +337,8 @@ export async function executePlatformOperation(
     const changes = contentOrganizationChangesSchema.safeParse(op.changes);
     if (!changes.success)
       throw new UnsentOperationError(
-        changes.error.issues[0]?.message ?? "内容整理参数无效，未修改内容。",
+        changes.error.issues[0]?.message ??
+          t("common_a.client.invalidOrganizeParams"),
       );
     const entry =
       op.target.kind === "script"
@@ -351,7 +354,9 @@ export async function executePlatformOperation(
           entry.appObjectId !== op.target.id
         : entry.appId === "morphz.script-studio")
     )
-      throw new UnsentOperationError("所选内容当前不可整理，未修改目录。");
+      throw new UnsentOperationError(
+        t("common_a.client.contentNotOrganizable"),
+      );
     const contentId = entry.id;
     if (op.changes.title !== undefined) {
       const input = {
@@ -374,7 +379,9 @@ export async function executePlatformOperation(
       });
     } else {
       if (!op.changes.projectId)
-        throw new UnsentOperationError("请选择目标项目。");
+        throw new UnsentOperationError(
+          t("common_a.client.selectTargetProject"),
+        );
       await source.moveContent({
         commandId,
         contentId,
@@ -489,7 +496,7 @@ export async function executePlatformOperation(
       op.content.runRequested !== 0
     )
       throw new UnsentOperationError(
-        "此事项包含尚未接通的初始状态或关联；未创建事项。",
+        t("common_a.client.unsupportedTaskInitialState"),
       );
     const taskId = commandId;
     await source.createTask({
@@ -572,7 +579,7 @@ export async function executePlatformOperation(
   if (op.type === "revise-artifact" && op.content.kind === "task") {
     const previous = await source.taskVersion(op.artifactId);
     if (previous.revision !== op.expectedRevision)
-      throw new Error("事项版本已变化，请刷新后重试。");
+      throw new Error(t("common_a.client.taskVersionChanged"));
     const previousContent = taskContentSchema.parse({
       kind: "task",
       description: previous.description,
@@ -642,12 +649,12 @@ export async function executePlatformOperation(
       op.content.runRequested !==
       (assigneeChanged ? 0 : previousContent.runRequested)
     )
-      throw new Error("请使用事项执行操作调整执行轮次；事项未保存。");
+      throw new Error(t("common_a.client.useTaskExecutionAction"));
     if (
       JSON.stringify(arrangement(op.content)) !==
       JSON.stringify(arrangement(previousContent))
     )
-      throw new Error("此次修改涉及尚未接通的事项安排；事项未保存。");
+      throw new Error(t("common_a.client.unsupportedTaskSchedule"));
     await source.reviseTask({
       commandId,
       taskId: op.artifactId,
@@ -684,7 +691,7 @@ export async function executePlatformOperation(
   }
   if (op.type === "arrange-task") {
     if (op.changes.priority !== undefined)
-      throw new UnsentOperationError("事项优先级由列表顺序决定，请调整顺序。");
+      throw new UnsentOperationError(t("common_a.client.taskPriorityByOrder"));
     await source.reviseTask({
       commandId,
       taskId: op.taskId,
@@ -769,7 +776,7 @@ export async function executePlatformOperation(
     }
     if (script.action === "submit-candidate")
       throw new UnsentOperationError(
-        "候选须由绑定真实生成输入的 Agent 提交；未执行客户端直接提交命令。",
+        t("common_a.client.candidateRequiresAgent"),
       );
     const production = scriptLibraryEntryFromContent(
       await source.resolveContent({
@@ -778,7 +785,9 @@ export async function executePlatformOperation(
       }),
     );
     if (production.id !== script.productionId)
-      throw new UnsentOperationError("剧本目录与所选剧本不一致，未执行操作。");
+      throw new UnsentOperationError(
+        t("common_a.client.scriptCatalogMismatch"),
+      );
     if (script.action === "update-production") {
       await source.updateScript({
         commandId,
@@ -923,7 +932,9 @@ export async function executePlatformOperation(
               !project.deletedAt,
           )
         )
-          throw new UnsentOperationError("原工作空间不可用或无访问权限。");
+          throw new UnsentOperationError(
+          t("common_a.client.workspaceUnavailable"),
+        );
         const instance = launchLocalBuiltinAppView({
           scope,
           currentInstances: identity.workspace.applicationInstances,
@@ -964,7 +975,9 @@ export async function executePlatformOperation(
             !project.deletedAt,
         )
       )
-        throw new UnsentOperationError("原工作空间不可用或无访问权限。");
+        throw new UnsentOperationError(
+          t("common_a.client.workspaceUnavailable"),
+        );
       const instance =
         op.type === "close-application"
           ? closeLocalBuiltinAppView({
@@ -998,7 +1011,7 @@ export async function executePlatformOperation(
     return done(instance.id);
   }
   throw new UnsentOperationError(
-    `「${op.type}」尚未接通新数据模型；操作未写入旧库。`,
+    t("common_a.client.opNotSupported", { op: op.type }),
   );
 }
 
@@ -1645,7 +1658,7 @@ export function useWorkspace() {
         if (!navigationReadStillCurrent(navigation, finalNavigation))
           throw new RequestError(
             409,
-            "目录在读取期间已更新，请重试。",
+            t("common_a.client.directoryUpdatedRetry"),
             "navigation_changed",
           );
         if (
@@ -1672,7 +1685,7 @@ export function useWorkspace() {
         )
           throw new RequestError(
             409,
-            "会话在读取期间已更新，请重试。",
+            t("common_a.client.conversationUpdatedRetry"),
             "navigation_changed",
           );
         // Read at publication time: a refresh may have started before the user
@@ -1984,7 +1997,7 @@ export function useWorkspace() {
           (e.name === "TimeoutError" || e.name === "AbortError");
         if (isStartupTimeout) {
           setErrorCode("startup_timeout");
-          setError("云端工作空间正在唤醒中，正在自动重试…");
+          setError(t("common_a.client.cloudWakingRetry"));
         } else if (e instanceof RequestError) {
           const transientHttpCode =
             (!e.code || e.code === "remote_error") &&
@@ -1996,7 +2009,9 @@ export function useWorkspace() {
         } else {
           setErrorCode("");
           setError(
-            e instanceof Error ? e.message : "暂时无法读取应用数据，请重试。",
+            e instanceof Error
+              ? e.message
+              : t("common_a.client.appDataLoadFailed"),
           );
         }
         return false;
@@ -2120,13 +2135,15 @@ export function useWorkspace() {
       source = platform.current;
     const generation = protectedReadGeneration.current;
     if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-      throw new Error("身份已变化，剧本未读取。");
+      throw new Error(t("common_a.client.identityChangedScriptNotRead"));
     const check = () => {
       if (
         current.current?.csrfToken !== identity.csrfToken ||
         protectedReadGeneration.current !== generation
       )
-        throw new Error("身份或访问范围已变化，剧本未读取。");
+        throw new Error(
+          t("common_a.client.identityOrScopeChangedScriptNotRead"),
+        );
     };
     return { identity, source, check };
   }
@@ -2136,7 +2153,7 @@ export function useWorkspace() {
     const identity = current.current;
     const source = platform.current;
     if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-      throw new Error("身份已变化，剧本未读取。");
+      throw new Error(t("common_a.client.identityChangedScriptNotRead"));
     const key = `${identity.csrfToken}:${entry.contentId}:${entry.catalogRevision}:${entry.activityRevision}`;
     // The visible card came from an authorized scoped page. The owning app
     // rechecks current access when it reads the original; a global startup
@@ -2158,7 +2175,7 @@ export function useWorkspace() {
           overview.title !== entry.title ||
           overview.activityRevision !== entry.activityRevision
         )
-          throw new Error("剧本目录与应用原件不一致，请刷新后重试。");
+          throw new Error(t("common_a.client.scriptCatalogOutOfSync"));
       },
     );
   }
@@ -2452,7 +2469,7 @@ export function useWorkspace() {
     file: File,
   ): Promise<{ assetId: string; mime: string }> {
     const identity = current.current;
-    if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!identity) throw new Error(t("common_a.client.appNotReady"));
     return applicationCall(
       "asset.add",
       new Uint8Array(await file.arrayBuffer()),
@@ -2470,9 +2487,9 @@ export function useWorkspace() {
     mime: import("../../../packages/core/src/model.js").InputAttachment["mime"];
   }> {
     const identity = current.current;
-    if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!identity) throw new Error(t("common_a.client.appNotReady"));
     if (expectedGeneration && identity.csrfToken !== expectedGeneration)
-      throw new Error("当前登录已变化，请重新添加文件。");
+      throw new Error(t("common_a.client.loginChangedReaddFile"));
     return applicationCall(
       "attachment.add",
       {
@@ -2492,14 +2509,14 @@ export function useWorkspace() {
     relativePath: string,
   ): Promise<{ entityId: string }> {
     const identity = current.current;
-    if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!identity) throw new Error(t("common_a.client.appNotReady"));
     const data = new Uint8Array(await file.arrayBuffer());
     return runPendingFileImport(
       { method: "pdf.import", projectId, relativePath, bytes: data },
       scopedStorage(`${identity.centerId}:${identity.principalId}`),
       (commandId) => {
         if (current.current?.csrfToken !== identity.csrfToken)
-          throw new Error("身份已切换，文件未发送。");
+          throw new Error(t("common_a.client.identitySwitchedFileNotSent"));
         return applicationCall(
           "pdf.import",
           { commandId, projectId, relativePath, data },
@@ -2511,9 +2528,11 @@ export function useWorkspace() {
       },
       async () => {
         if (!(await refreshAfterMutation()))
-          throw new Error("导入已提交，但内容目录尚未刷新；请重试同一文件。");
+          throw new Error(t("common_a.client.importCommittedRefreshFailed"));
         if (current.current?.csrfToken !== identity.csrfToken)
-          throw new Error("身份已切换，导入结果尚未确认。");
+          throw new Error(
+            t("common_a.client.identitySwitchedImportUnconfirmed"),
+          );
       },
     );
   }
@@ -2521,7 +2540,7 @@ export function useWorkspace() {
     request: SearchRequest,
     signal?: AbortSignal,
   ): Promise<SearchResult> {
-    if (!current.current) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!current.current) throw new Error(t("common_a.client.appNotReady"));
     return applicationCall("search", request, {
       identityGeneration: current.current.csrfToken,
       signal: signal ?? AbortSignal.timeout(8000),
@@ -2539,7 +2558,7 @@ export function useWorkspace() {
       .parse(await applicationCall("speech.status", undefined, { signal }));
   }
   function createSpeechStream(scope: SpeechScope) {
-    if (!current.current) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!current.current) throw new Error(t("common_a.client.appNotReady"));
     const identityGeneration = current.current.csrfToken,
       id = crypto.randomUUID();
     type Action = SpeechStreamCommand extends infer T
@@ -2561,7 +2580,7 @@ export function useWorkspace() {
     wav: Blob,
     signal: AbortSignal,
   ) {
-    if (!current.current) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!current.current) throw new Error(t("common_a.client.appNotReady"));
     const identityGeneration = current.current.csrfToken;
     return z
       .object({ text: z.string().max(30000) })
@@ -2578,13 +2597,14 @@ export function useWorkspace() {
     text: string,
     signal: AbortSignal,
   ) {
-    if (!current.current) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!current.current) throw new Error(t("common_a.client.appNotReady"));
     const data = await applicationCall(
       "speech.synthesize",
       { scope, text },
       { identityGeneration: current.current.csrfToken, signal },
     );
-    if (!(data instanceof Uint8Array)) throw new Error("语音响应格式无效。");
+    if (!(data instanceof Uint8Array))
+      throw new Error(t("common_a.client.invalidSpeechResponse"));
     return new Blob([new Uint8Array(data)], { type: "audio/wav" });
   }
   // Inert construction preserves the adjacent, already-governed delivery,
@@ -2613,7 +2633,7 @@ export function useWorkspace() {
             expectedRevision: number;
           },
     ) => {
-      if (!current.current) throw new Error("应用尚未就绪，请稍后重试。");
+      if (!current.current) throw new Error(t("common_a.client.appNotReady"));
       return applicationCall(
         command ? "notifications.control" : "notifications.read",
         command,
@@ -2654,7 +2674,7 @@ export function useWorkspace() {
         const identity = current.current;
         const source = platform.current;
         if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-          throw new Error("身份已变化，无法读取事项执行过程。");
+          throw new Error(t("common_a.client.identityChangedTaskTrace"));
         return source.taskRunTrace(taskId, options, signal);
       },
       [],
@@ -2663,7 +2683,7 @@ export function useWorkspace() {
       const identity = current.current;
       const source = platform.current;
       if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-        throw new Error("身份已变化，无法读取事项协作流。");
+        throw new Error(t("common_a.client.identityChangedTaskResponses"));
       const page = await source.taskResponses(
         taskId,
         { limit: 100 },
@@ -2751,7 +2771,8 @@ export function useWorkspace() {
     readProjectUnderstanding: contentReads.readProjectUnderstanding,
     readProjectOverview: async (projectId: string, signal?: AbortSignal) => {
       const source = platform.current;
-      if (!source) throw new Error("项目概览暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.projectOverviewUnavailable"));
       return source.projectOverview(projectId, signal);
     },
     listProjectAppLinks: async (
@@ -2760,7 +2781,8 @@ export function useWorkspace() {
       signal?: AbortSignal,
     ) => {
       const source = platform.current;
-      if (!source) throw new Error("项目关联应用暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.projectAppLinksUnavailable"));
       return source.projectAppLinks(projectId, options, signal);
     },
     upsertProjectAppLink: async (request: {
@@ -2775,7 +2797,8 @@ export function useWorkspace() {
       summary?: string | null;
     }) => {
       const source = platform.current;
-      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
       const link = await source.upsertProjectAppLink(request);
       await refreshAfterMutation();
       return link;
@@ -2789,7 +2812,8 @@ export function useWorkspace() {
       resourceId?: string;
     }) => {
       const source = platform.current;
-      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
       const receipt = await source.removeProjectAppLink(request);
       await refreshAfterMutation();
       return receipt;
@@ -2801,7 +2825,8 @@ export function useWorkspace() {
       confirmProtected?: boolean;
     }) => {
       const source = platform.current;
-      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
       const receipt = await source.archiveContent(request);
       await refreshAfterMutation();
       return receipt;
@@ -2812,7 +2837,8 @@ export function useWorkspace() {
       expectedRevision: number;
     }) => {
       const source = platform.current;
-      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
       const receipt = await source.unarchiveContent(request);
       await refreshAfterMutation();
       return receipt;
@@ -2824,7 +2850,8 @@ export function useWorkspace() {
       pinned: boolean;
     }) => {
       const source = platform.current;
-      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
       const receipt = await source.pinContent(request);
       await refreshAfterMutation();
       return receipt;
@@ -2836,7 +2863,8 @@ export function useWorkspace() {
       starred: boolean;
     }) => {
       const source = platform.current;
-      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
       const receipt = await source.starContent(request);
       await refreshAfterMutation();
       return receipt;
@@ -2847,7 +2875,8 @@ export function useWorkspace() {
       expectedRevision: number;
     }) => {
       const source = platform.current;
-      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
       const receipt = await source.purgeContent(request);
       await refreshAfterMutation();
       return receipt;
@@ -2862,7 +2891,8 @@ export function useWorkspace() {
       options?: { skipRefresh?: boolean },
     ) => {
       const source = platform.current;
-      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
       const movedId = await source.moveContent(request);
       if (!options?.skipRefresh) {
         await refreshAfterMutation();
@@ -2877,7 +2907,8 @@ export function useWorkspace() {
       signal?: AbortSignal,
     ) => {
       const source = platform.current;
-      if (!source) throw new Error("内容目录暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.contentCatalogUnavailable"));
       return source.storageCandidates(options, signal);
     },
     importAttachment: async (request: {
@@ -2889,7 +2920,8 @@ export function useWorkspace() {
       title?: string;
     }) => {
       const source = platform.current;
-      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
       const receipt = await source.importAttachment(request);
       await refreshAfterMutation();
       return receipt;
@@ -2935,13 +2967,13 @@ export function useWorkspace() {
         source = platform.current;
       const generation = protectedReadGeneration.current;
       if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-        throw new Error("身份已变化，请重新查找。");
+        throw new Error(t("common_a.client.identityChangedResearch"));
       const result = await source.searchConversation(request, signal);
       if (
         current.current?.csrfToken !== identity.csrfToken ||
         protectedReadGeneration.current !== generation
       )
-        throw new Error("身份或访问范围已变化，请重新查找。");
+        throw new Error(t("common_a.client.identityOrScopeChangedResearch"));
       return result;
     },
     readConversationHistoryPage: async (
@@ -2954,7 +2986,7 @@ export function useWorkspace() {
         source = platform.current;
       const generation = protectedReadGeneration.current;
       if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
-        throw new Error("身份已变化，请重新读取。");
+        throw new Error(t("common_a.client.identityChangedReload"));
       const result = await source.history(
         projectId,
         conversationId,
@@ -2965,7 +2997,7 @@ export function useWorkspace() {
         current.current?.csrfToken !== identity.csrfToken ||
         protectedReadGeneration.current !== generation
       )
-        throw new Error("身份或访问范围已变化，请重新读取。");
+        throw new Error(t("common_a.client.identityOrScopeChangedReload"));
       return result;
     },
     olderHistoryCursor: conversationHistory.olderCursor,
@@ -3006,7 +3038,8 @@ export function useWorkspace() {
       reason?: string | null;
     }) => {
       const source = platform.current;
-      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
       return source.linkWork({
         commandId: crypto.randomUUID(),
         fromId: input.fromId,
@@ -3021,7 +3054,8 @@ export function useWorkspace() {
       reason?: string | null;
     }) => {
       const source = platform.current;
-      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
       return source.updateWorkRelation({
         commandId: crypto.randomUUID(),
         relationId: input.relationId,
@@ -3041,12 +3075,14 @@ export function useWorkspace() {
       signal?: AbortSignal,
     ) => {
       const source = platform.current;
-      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
       return source.contentGraph(options, signal);
     },
     unlinkWorkRelation: async (relationId: string) => {
       const source = platform.current;
-      if (!source) throw new Error("当前连接暂不可用，请稍后重试。");
+      if (!source)
+        throw new Error(t("common_a.client.connectionUnavailable"));
       return source.unlinkWork({
         commandId: crypto.randomUUID(),
         relationId,
@@ -3071,7 +3107,7 @@ export function useWorkspace() {
     ): DiscardSavedInputOutcome => {
       const latest = current.current;
       if (!latest)
-        return { ok: false, error: "应用尚未就绪，请稍后重试。" };
+        return { ok: false, error: t("common_a.client.appNotReady") };
       const result = discardLocalSavedInput(
         localStorage,
         savedInputScope(latest),
@@ -3101,5 +3137,8 @@ export function useWorkspace() {
 }
 export type WorkspaceClient = ReturnType<typeof useWorkspace>;
 export function actorName(state: Workspace, id: string) {
-  return state.actants.find((a) => a.id === id)?.name ?? "未知参与者";
+  return (
+    state.actants.find((a) => a.id === id)?.name ??
+    t("common_a.client.unknownActor")
+  );
 }

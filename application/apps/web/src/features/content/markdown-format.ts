@@ -1,3 +1,5 @@
+import { t } from "../../i18n/index.js";
+
 export type MarkdownFormatAction =
   | "h1"
   | "h2"
@@ -13,23 +15,25 @@ export type MarkdownFormatAction =
   | "codeBlock"
   | "divider";
 
-export const MARKDOWN_FORMAT_ITEMS: ReadonlyArray<
+export function getMarkdownFormatItems(): ReadonlyArray<
   readonly [MarkdownFormatAction, string, string]
-> = [
-  ["h1", "H1", "一级标题（# + 空格）"],
-  ["h2", "H2", "二级标题（## + 空格）"],
-  ["h3", "H3", "三级标题（### + 空格）"],
-  ["bold", "粗体", "加粗选中文字（⌘B / **文字**）"],
-  ["italic", "斜体", "斜体选中文字（⌘I / *文字*）"],
-  ["strike", "删除线", "删除线（~~文字~~）"],
-  ["inlineCode", "行内代码", "行内代码（`代码`）"],
-  ["bulletList", "无序列表", "无序列表（- + 空格）"],
-  ["orderedList", "有序列表", "有序列表（1. + 空格）"],
-  ["taskList", "待办", "待办清单（[ ] + 空格）"],
-  ["quote", "引用", "引用块（> + 空格）"],
-  ["codeBlock", "代码块", "代码块（``` + 回车）"],
-  ["divider", "分割线", "分割线（---）"],
-];
+> {
+  return [
+    ["h1", t("library.markdown.h1.label"), t("library.markdown.h1.tip")],
+    ["h2", t("library.markdown.h2.label"), t("library.markdown.h2.tip")],
+    ["h3", t("library.markdown.h3.label"), t("library.markdown.h3.tip")],
+    ["bold", t("library.markdown.bold.label"), t("library.markdown.bold.tip")],
+    ["italic", t("library.markdown.italic.label"), t("library.markdown.italic.tip")],
+    ["strike", t("library.markdown.strike.label"), t("library.markdown.strike.tip")],
+    ["inlineCode", t("library.markdown.inlineCode.label"), t("library.markdown.inlineCode.tip")],
+    ["bulletList", t("library.markdown.bulletList.label"), t("library.markdown.bulletList.tip")],
+    ["orderedList", t("library.markdown.orderedList.label"), t("library.markdown.orderedList.tip")],
+    ["taskList", t("library.markdown.taskList.label"), t("library.markdown.taskList.tip")],
+    ["quote", t("library.markdown.quote.label"), t("library.markdown.quote.tip")],
+    ["codeBlock", t("library.markdown.codeBlock.label"), t("library.markdown.codeBlock.tip")],
+    ["divider", t("library.markdown.divider.label"), t("library.markdown.divider.tip")],
+  ];
+}
 
 export function applyMarkdownFormat(
   markdown: string,
@@ -45,10 +49,10 @@ export function applyMarkdownFormat(
     action === "inlineCode"
   ) {
     const config = {
-      bold: { marker: "**", placeholder: "加粗内容" },
-      italic: { marker: "*", placeholder: "斜体内容" },
-      strike: { marker: "~~", placeholder: "删除内容" },
-      inlineCode: { marker: "`", placeholder: "代码" },
+      bold: { marker: "**", placeholder: t("library.markdown.placeholder.bold") },
+      italic: { marker: "*", placeholder: t("library.markdown.placeholder.italic") },
+      strike: { marker: "~~", placeholder: t("library.markdown.placeholder.strike") },
+      inlineCode: { marker: "`", placeholder: t("library.markdown.placeholder.inlineCode") },
     }[action];
     const inner = selected || config.placeholder;
     const inserted = `${config.marker}${inner}${config.marker}`;
@@ -59,7 +63,7 @@ export function applyMarkdownFormat(
     };
   }
   if (action === "codeBlock") {
-    const inner = selected || "代码内容";
+    const inner = selected || t("library.markdown.placeholder.codeBlock");
     const inserted = `\n\`\`\`\n${inner}\n\`\`\`\n`;
     return {
       next: markdown.slice(0, start) + inserted + markdown.slice(end),

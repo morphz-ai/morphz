@@ -7,6 +7,7 @@ import type {
 import type { WorkspaceClient } from "../../client.js";
 import { useModal } from "../../useModal.js";
 import { useObservedRead } from "../../useObservedRead.js";
+import { t } from "../../i18n/index.js";
 
 type InspectionClient = Pick<
   WorkspaceClient,
@@ -69,7 +70,11 @@ export function useExecutionInspection({
       setError("");
     },
     failed: (cause) =>
-      setError(cause instanceof Error ? cause.message : "无法读取执行状态。"),
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : t("execution.inspect.readError"),
+      ),
   });
   useModal(dialog, undefined, !embedded);
   useEffect(() => {
@@ -108,21 +113,21 @@ export function useExecutionInspection({
       if (current())
         setNotice(
           action.type === "pause-thread"
-            ? "已暂停此执行"
+            ? t("execution.inspect.paused")
             : action.type === "resume-thread"
-              ? "已继续此执行"
+              ? t("execution.inspect.resumed")
               : action.type === "supersede-thread"
-                ? "已纠正并继续此执行"
+                ? t("execution.inspect.superseded")
                 : action.type.startsWith("cancel-")
-                  ? "已请求停止"
-                  : "已提交决定",
+                  ? t("execution.inspect.stopRequested")
+                  : t("execution.inspect.decisionSubmitted"),
         );
     } catch (error) {
       if (current())
         setNotice(
           error instanceof Error
             ? error.message
-            : "结果未确认，请核对最新状态。",
+            : t("execution.inspect.unconfirmed"),
         );
     } finally {
       if (current()) {
@@ -187,7 +192,9 @@ export function useExecutionInspection({
     } catch (cause) {
       if (mounted.current && currentScope.current === origin)
         setNotice(
-          cause instanceof Error ? cause.message : "无法载入更多执行记录。",
+          cause instanceof Error
+            ? cause.message
+            : t("execution.inspect.loadMoreError"),
         );
     } finally {
       pageBusy.current = false;
@@ -219,7 +226,9 @@ export function useExecutionInspection({
     } catch (cause) {
       if (mounted.current && currentScope.current === origin)
         setNotice(
-          cause instanceof Error ? cause.message : "无法读取工具参数。",
+          cause instanceof Error
+            ? cause.message
+            : t("execution.inspect.readArgsError"),
         );
     }
   }
@@ -232,7 +241,11 @@ export function useExecutionInspection({
       if (current()) setResult({ id, ...value });
     } catch (error) {
       if (current())
-        setNotice(error instanceof Error ? error.message : "无法读取结果。");
+        setNotice(
+          error instanceof Error
+            ? error.message
+            : t("execution.inspect.readResultError"),
+        );
     } finally {
       if (current()) setBusy("");
     }

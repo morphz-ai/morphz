@@ -16,6 +16,7 @@ import {
   readContentSearchPage,
   type ContentSearchPage,
 } from "./content-search-page.js";
+import { t } from "./i18n/index.js";
 
 const PAGE_SIZE = 50;
 
@@ -238,7 +239,7 @@ export function useContentDirectory(
                 error:
                   error instanceof Error
                     ? error.message
-                    : "内容暂不可用，请重试。",
+                    : t("common_b.contentDir.unavailable"),
               });
             });
           return;
@@ -283,7 +284,7 @@ export function useContentDirectory(
               error:
                 error instanceof Error
                   ? error.message
-                  : "内容暂不可用，请重试。",
+                  : t("common_b.contentDir.unavailable"),
               searchError: "",
               matches: [],
             });
@@ -319,7 +320,7 @@ export function useContentDirectory(
         if (activeKey.current !== key || controller.signal.aborted) return;
         const seen = new Set(visible.items.map((item) => item.id));
         if (page.items.some((item) => seen.has(item.id)))
-          throw new Error("目录在翻页期间发生变化，请刷新后重试。");
+          throw new Error(t("common_b.contentDir.changedDuringPaging"));
         setResult({
           ...visible,
           items: [...visible.items, ...page.items],
@@ -344,7 +345,7 @@ export function useContentDirectory(
       if (activeKey.current !== key || controller.signal.aborted) return;
       const seen = new Set(visible.items.map((item) => item.id));
       if (page.items.some((item) => seen.has(item.id)))
-        throw new Error("目录在翻页期间发生变化，请刷新后重试。");
+        throw new Error(t("common_b.contentDir.changedDuringPaging"));
       const items = [...visible.items, ...page.items];
       if (scopeIdentity) {
         contentDirectoryCache.set(key, {
@@ -367,7 +368,9 @@ export function useContentDirectory(
         ...visible,
         busy: false,
         error:
-          error instanceof Error ? error.message : "更多内容暂未加载，请重试。",
+          error instanceof Error
+            ? error.message
+            : t("common_b.contentDir.loadMoreFailed"),
       });
     } finally {
       if (nextRequest.current === controller) nextRequest.current = null;

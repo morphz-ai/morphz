@@ -4,6 +4,7 @@ import type { ExecutionSnapshot } from "../../../../../packages/core/src/executi
 import { executionCommand } from "./execution-command.js";
 import { copyText } from "../../clipboard-text.js";
 import { Button } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 /** Local disclosure only; never executes, rereads, or rewrites the command. */
 export function ExecutionCommandPreview({
@@ -11,6 +12,7 @@ export function ExecutionCommandPreview({
 }: {
   job: ExecutionSnapshot["jobs"][number];
 }) {
+  useLocale();
   const command = useMemo(
     () => executionCommand(job),
     [job.tool_name, job.request, job.command_preview],
@@ -22,7 +24,7 @@ export function ExecutionCommandPreview({
   if (!command) return null;
   return (
     <div className="execution-command" data-expanded={expanded || undefined}>
-      <pre id={id} aria-label="执行的命令">
+      <pre id={id} aria-label={t("execution.command.ariaLabel")}>
         <code>
           {expanded ? command.value : command.preview}
           {!expanded && command.preview.length < command.value.length
@@ -39,7 +41,9 @@ export function ExecutionCommandPreview({
             aria-controls={id}
             onClick={() => setExpanded(!expanded)}
           >
-            {expanded ? "收起命令" : "展开命令"}
+            {expanded
+              ? t("execution.command.collapse")
+              : t("execution.command.expand")}
           </Button>
         )}
         <Button
@@ -58,11 +62,15 @@ export function ExecutionCommandPreview({
           ) : (
             <Copy size={12} aria-hidden="true" />
           )}
-          <span>{copied ? "已复制命令" : "复制命令"}</span>
+          <span>
+            {copied
+              ? t("execution.command.copied")
+              : t("execution.command.copy")}
+          </span>
         </Button>
       </div>
       {expanded && command.truncated && (
-        <small>命令较长，当前显示前 12,000 个字符；完整参数见技术详情。</small>
+        <small>{t("execution.command.truncated")}</small>
       )}
     </div>
   );

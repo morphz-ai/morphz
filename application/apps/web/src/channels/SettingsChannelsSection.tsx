@@ -5,10 +5,11 @@ import type {
   ChannelKind,
 } from "../../../../packages/core/src/channels.js";
 import { Badge, Button, Input, Switch } from "../components/ui/index.js";
+import { t, useLocale } from "../i18n/index.js";
 import {
-  CHANNEL_UI_META,
   ChannelBrandIcon,
   channelStatusPresentation,
+  getChannelUiMeta,
 } from "./ChannelBrandIcon.js";
 import {
   deleteChannelAccount,
@@ -37,6 +38,7 @@ export function SettingsChannelsSection({
     account?: ChannelAccountView;
   }) => void;
 }) {
+  useLocale();
   const {
     accounts,
     hasMore,
@@ -114,7 +116,9 @@ export function SettingsChannelsSection({
       upsertAccount(updated);
     } catch (err) {
       setActionError(
-        err instanceof Error && err.message ? err.message : "更新通道设置失败。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("channels.error.updateSettings"),
       );
       void refresh();
     } finally {
@@ -136,7 +140,9 @@ export function SettingsChannelsSection({
       setConfirmDeleteId(null);
     } catch (err) {
       setActionError(
-        err instanceof Error && err.message ? err.message : "解除绑定失败。",
+        err instanceof Error && err.message
+          ? err.message
+          : t("channels.error.unbind"),
       );
       void refresh();
     } finally {
@@ -145,12 +151,15 @@ export function SettingsChannelsSection({
   }
 
   return (
-    <section aria-label="消息通道设置面板" className="settings-channels-panel">
+    <section
+      aria-label={t("channels.settings.panelLabel")}
+      className="settings-channels-panel"
+    >
       <header className="settings-channels-header">
         <div>
-          <h2>消息通道</h2>
+          <h2>{t("channels.settings.title")}</h2>
           <p className="settings-description">
-            管理已接入的微信、飞书、企业微信、钉钉、Telegram 与 Discord 账号，支持重命名、同步设置与随时打开对话。
+            {t("channels.settings.description")}
           </p>
         </div>
         {onStartOnboarding && (
@@ -161,7 +170,7 @@ export function SettingsChannelsSection({
             onClick={() => onStartOnboarding()}
           >
             <Plus size={14} aria-hidden="true" />
-            接入消息通道
+            {t("channels.action.connectFull")}
           </Button>
         )}
       </header>
@@ -174,11 +183,11 @@ export function SettingsChannelsSection({
 
       {loading && accounts.length === 0 ? (
         <p className="settings-note" role="status">
-          正在加载已接入的消息通道…
+          {t("channels.settings.loading")}
         </p>
       ) : accounts.length === 0 ? (
         <div className="settings-channels-empty">
-          <p>还没有接入任何外部消息通道。</p>
+          <p>{t("channels.settings.empty")}</p>
           {onStartOnboarding && (
             <Button
               type="button"
@@ -187,14 +196,14 @@ export function SettingsChannelsSection({
               onClick={() => onStartOnboarding()}
             >
               <Plus size={14} aria-hidden="true" />
-              接入第一个通道
+              {t("channels.action.connectFirst")}
             </Button>
           )}
         </div>
       ) : (
         <div className="settings-channel-list">
           {accounts.map((account) => {
-            const meta = CHANNEL_UI_META[account.channel];
+            const meta = getChannelUiMeta(account.channel);
             const status = channelStatusPresentation(account);
             const busy = mutatingId === account.accountId;
             const confirming = confirmDeleteId === account.accountId;
@@ -217,7 +226,7 @@ export function SettingsChannelsSection({
                             ref={renameInputRef}
                             type="text"
                             className="settings-channel-rename-input"
-                            aria-label="重命名通道"
+                            aria-label={t("channels.action.renameChannel")}
                             maxLength={180}
                             value={draftName}
                             onChange={(e) => setDraftName(e.target.value)}
@@ -243,7 +252,7 @@ export function SettingsChannelsSection({
                           <>
                             <strong
                               onDoubleClick={() => beginRename(account)}
-                              title="双击可重命名"
+                              title={t("channels.settings.doubleClickRename")}
                             >
                               {account.displayName}
                             </strong>
@@ -252,7 +261,9 @@ export function SettingsChannelsSection({
                               variant="ghost"
                               size="icon-xs"
                               disabled={busy}
-                              aria-label={`重命名 ${account.displayName}`}
+                              aria-label={t("channels.action.renameAccount", {
+                                name: account.displayName,
+                              })}
                               onClick={() => beginRename(account)}
                             >
                               <Pencil size={12} aria-hidden="true" />
@@ -277,8 +288,8 @@ export function SettingsChannelsSection({
                       </div>
                       <small className="settings-channel-sub">
                         {needsClaim
-                          ? "待本人验证（完成前外部消息不会进入对话）"
-                          : "已验证本人"}
+                          ? t("channels.settings.unverifiedSub")
+                          : t("channels.settings.verifiedSub")}
                         {account.lastError ? ` · ${account.lastError}` : ""}
                       </small>
                     </div>
@@ -292,7 +303,7 @@ export function SettingsChannelsSection({
                         disabled={busy}
                         onClick={() => onStartOnboarding({ account })}
                       >
-                        完成验证
+                        {t("channels.action.completeVerification")}
                       </Button>
                     )}
                     {onOpenConversation && (
@@ -303,7 +314,7 @@ export function SettingsChannelsSection({
                         disabled={busy}
                         onClick={() => onOpenConversation(account)}
                       >
-                        打开对话
+                        {t("channels.action.openChat")}
                       </Button>
                     )}
                   </div>
@@ -311,7 +322,11 @@ export function SettingsChannelsSection({
 
                 <div className="settings-channel-controls">
                   <label className="settings-channel-toggle">
-                    <span>电脑端回复同步到 {meta.name}</span>
+                    <span>
+                      {t("channels.settings.syncDesktopReplies", {
+                        name: meta.name,
+                      })}
+                    </span>
                     <Switch
                       checked={account.syncUiReplies}
                       disabled={busy}
@@ -337,7 +352,9 @@ export function SettingsChannelsSection({
                         })
                       }
                     >
-                      {account.status === "paused" ? "恢复连接" : "暂停连接"}
+                      {account.status === "paused"
+                        ? t("channels.action.resumeConnection")
+                        : t("channels.action.pauseConnection")}
                     </Button>
                     {onStartOnboarding && (
                       <Button
@@ -348,7 +365,7 @@ export function SettingsChannelsSection({
                         onClick={() => onStartOnboarding({ account })}
                       >
                         <RefreshCw size={12} aria-hidden="true" />
-                        重新登录 / 更新凭据
+                        {t("channels.action.reloginOrUpdate")}
                       </Button>
                     )}
                   </div>
@@ -361,7 +378,7 @@ export function SettingsChannelsSection({
                         disabled={busy}
                         onClick={() => void handleDelete(account)}
                       >
-                        确认解绑
+                        {t("channels.action.confirmUnbind")}
                       </Button>
                       <Button
                         type="button"
@@ -370,7 +387,7 @@ export function SettingsChannelsSection({
                         disabled={busy}
                         onClick={() => setConfirmDeleteId(null)}
                       >
-                        取消
+                        {t("channels.action.cancel")}
                       </Button>
                     </div>
                   ) : (
@@ -382,7 +399,7 @@ export function SettingsChannelsSection({
                       onClick={() => setConfirmDeleteId(account.accountId)}
                     >
                       <Trash2 size={12} aria-hidden="true" />
-                      解除绑定
+                      {t("channels.action.unbind")}
                     </Button>
                   )}
                 </div>
@@ -398,7 +415,9 @@ export function SettingsChannelsSection({
                 disabled={loadingMore}
                 onClick={() => void loadMore()}
               >
-                {loadingMore ? "加载中…" : "加载更多通道"}
+                {loadingMore
+                  ? t("channels.action.loadingMore")
+                  : t("channels.action.loadMore")}
               </Button>
             </div>
           )}

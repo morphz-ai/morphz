@@ -22,6 +22,7 @@ import {
   platformContentSchema,
   type PlatformContent,
 } from "../platform-client.js";
+import { t } from "../i18n/index.js";
 
 type OwnerMethod =
   | "content.get"
@@ -44,13 +45,17 @@ const same = (left: unknown, right: unknown) => {
 };
 function active(signal: AbortSignal) {
   if (signal.aborted)
-    throw new ApplicationRequestError(408, "原件读取已取消。", "cancelled");
+    throw new ApplicationRequestError(
+      408,
+      t("common_host.cognitive.originalReadCancelled"),
+      "cancelled",
+    );
 }
 function check(condition: unknown, status = 409) {
   if (!condition)
     throw new ApplicationRequestError(
       status,
-      "原件保存方或窗口范围不一致，结果已丢弃。",
+      t("common_host.cognitive.originalOwnerOrViewMismatch"),
       status === 409 ? "conflict" : "contract",
     );
 }
@@ -60,7 +65,7 @@ function parsed<T>(parse: () => T, status: number): T {
   } catch {
     throw new ApplicationRequestError(
       status,
-      "认知应用原件数据无效。",
+      t("common_host.cognitive.invalidOriginalData"),
       status === 400 ? "invalid" : "contract",
     );
   }

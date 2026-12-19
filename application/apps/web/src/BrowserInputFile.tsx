@@ -12,6 +12,7 @@ import {
 import { RemoteFilePreviewModal } from "./RemoteFilePreviewModal.js";
 import { applicationIdentity } from "./application-transport.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function BrowserInputFile({
   file,
@@ -20,6 +21,7 @@ export function BrowserInputFile({
   file: Extract<ExecutionFile, { kind: "browser" }>;
   conversation: BrowserConversation;
 }) {
+  useLocale();
   const [preview, setPreview] = useState<BrowserFilePreview | null>(null);
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
@@ -62,7 +64,9 @@ export function BrowserInputFile({
           } catch (cause) {
             if (stillCurrent())
               setError(
-                cause instanceof Error ? cause.message : "无法打开文件。",
+                cause instanceof Error
+                  ? cause.message
+                  : t("common.browserInputFile.openFailed"),
               );
           } finally {
             if (stillCurrent()) setLoading(false);

@@ -1,3 +1,5 @@
+import { t } from "./i18n/index.js";
+
 /** Serial ASR with backpressure. Failed audio waits for explicit retry or cancel. */
 export class SpeechQueue {
   private pending: Blob[] = [];
@@ -49,7 +51,7 @@ export class SpeechQueue {
         this.pending.length,
         error instanceof Error
           ? error.message
-          : "语音识别失败，待处理语音仍保留，可重试。",
+          : t("common_b.speechQueue.failed"),
       );
       this.options.pressure();
     } finally {

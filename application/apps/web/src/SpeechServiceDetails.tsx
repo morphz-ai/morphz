@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { WorkspaceClient } from "./client.js";
+import { t, useLocale } from "./i18n/index.js";
 
 /** Service identity is diagnostic/disclosure information, not the feature name. */
 export function SpeechServiceDetails({
@@ -15,6 +16,7 @@ export function SpeechServiceDetails({
   providedStatus?: Awaited<ReturnType<WorkspaceClient["speechStatus"]>> | null;
   providedFailed?: boolean;
 }) {
+  useLocale();
   const [fetchedStatus, setStatus] = useState<Awaited<
     ReturnType<WorkspaceClient["speechStatus"]>
   > | null>(null);
@@ -34,18 +36,25 @@ export function SpeechServiceDetails({
   const failed = useProvided ? providedFailed : fetchedFailed;
   return (
     <details className="speech-service-details">
-      <summary>语音服务与隐私</summary>
+      <summary>{t("conversation.speechService.summary")}</summary>
       <p>
         {status
           ? status.configured
-            ? `当前服务：${status.providerLabel || (status.provider === "doubao" ? "豆包" : status.provider) || "已配置的语音服务"}。`
-            : "尚未配置语音服务。"
+            ? t("conversation.speechService.current", {
+                provider:
+                  status.providerLabel ||
+                  (status.provider === "doubao"
+                    ? t("conversation.speechService.doubao")
+                    : status.provider) ||
+                  t("conversation.speechService.configuredService"),
+              })
+            : t("conversation.speechService.notConfigured")
           : failed
-            ? "暂时无法读取服务信息。"
-            : "正在读取服务信息…"}
+            ? t("conversation.speechService.readFailed")
+            : t("conversation.speechService.reading")}
         {mode === "read"
-          ? "朗读文字发送至该服务，可能消耗服务额度。"
-          : "录音分段发送至该服务，可能消耗服务额度。"}
+          ? t("conversation.speechService.readNote")
+          : t("conversation.speechService.dictateNote")}
       </p>
     </details>
   );

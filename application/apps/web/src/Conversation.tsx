@@ -144,21 +144,24 @@ import {
 } from "./features/exchange/useConversationViewport.js";
 
 export type { ExchangePosition } from "./features/exchange/useConversationViewport.js";
+import { t, useLocale } from "./i18n/index.js";
+import { intlLocale } from "./i18n/format.js";
 
-const DIALOGUE_STARTER_PROMPTS = [
-  {
-    label: "拆解一份工作方案",
-    prompt: "帮我把接下来的目标拆解成清晰的工作方案和优先级：",
-  },
-  {
-    label: "一起起草或润色文档",
-    prompt: "帮我起草一份文档，主题和背景如下：",
-  },
-  {
-    label: "梳理手头资料与待办",
-    prompt: "帮我梳理下面这些信息和资料，提炼重点并列出下一步待办：",
-  },
-] as const;
+const getDialogueStarterPrompts = () =>
+  [
+    {
+      label: t("conversation.starter.planLabel"),
+      prompt: t("conversation.starter.planPrompt"),
+    },
+    {
+      label: t("conversation.starter.draftLabel"),
+      prompt: t("conversation.starter.draftPrompt"),
+    },
+    {
+      label: t("conversation.starter.organizeLabel"),
+      prompt: t("conversation.starter.organizePrompt"),
+    },
+  ] as const;
 
 /** The conversation shares the primary column with objects and the global composer. */
 export function Conversation({
@@ -283,6 +286,7 @@ export function Conversation({
   onSupplement?: (target: InputContinuation) => void;
   onReply?: (thread: ActivityThread) => void;
 }) {
+  useLocale();
   const [allHistory, setAllHistory] = useState(true);
   const personalDeskId = useMemo(
     () =>
@@ -318,7 +322,7 @@ export function Conversation({
           error:
             error instanceof Error
               ? error.message
-              : "重新发送失败，原消息仍保留。",
+              : t("conversation.resendFailed"),
         },
       }));
     } finally {
@@ -476,7 +480,9 @@ export function Conversation({
         [inputId]: {
           pending: false,
           error:
-            cause instanceof Error ? cause.message : "未能确认停止，请重试。",
+            cause instanceof Error
+              ? cause.message
+              : t("conversation.stopUnconfirmed"),
         },
       }));
     }
@@ -696,8 +702,9 @@ export function Conversation({
         inputId: input.id,
         createdAt: input.createdAt,
         ...waiting,
-        ...(latest.reply.kind === "evaluation" && waiting.label === "等待回复…"
-          ? { label: "继续处理中…" }
+        ...(latest.reply.kind === "evaluation" &&
+        waiting.label === t("conversation.waiting.reply")
+          ? { label: t("conversation.continuing") }
           : {}),
       });
       continue;
@@ -711,7 +718,7 @@ export function Conversation({
       continuingResponses.set(latest.id, {
         inputId: input.id,
         createdAt: input.createdAt,
-        label: "继续处理中…",
+        label: t("conversation.continuing"),
         connected: true,
       });
   }
@@ -818,8 +825,12 @@ export function Conversation({
       className="conversation"
       aria-label={
         observationMode
-          ? `${observationPartnerName ?? "伙伴"} 与 ${observationAgentName ?? "Morphz"} 的交流记录`
-          : "当前对话"
+          ? t("conversation.observationLabel", {
+              partner:
+                observationPartnerName ?? t("conversation.partnerFallback"),
+              agent: observationAgentName ?? "Morphz",
+            })
+          : t("conversation.currentLabel")
       }
       data-observation={observationMode || undefined}
       tabIndex={-1}
@@ -843,7 +854,9 @@ export function Conversation({
           disabled={loadingEarlier}
           onClick={() => void loadEarlier()}
         >
-          {loadingEarlier ? "正在读取…" : "查看更早消息"}
+          {loadingEarlier
+            ? t("conversation.loadingEarlier")
+            : t("conversation.loadEarlier")}
         </Button>
       )}
       {earlierError && (
@@ -858,7 +871,7 @@ export function Conversation({
             <div
               className="conversation-scope"
               role="group"
-              aria-label="交流范围"
+              aria-label={t("conversation.scopeGroupLabel")}
             >
               <Button
                 unstyled
@@ -866,15 +879,15 @@ export function Conversation({
                 onClick={() => setAllHistory(false)}
               >
                 {focusedArtifactId || focusedCognitiveObject
-                  ? "当前作品"
-                  : "当前应用"}
+                  ? t("conversation.scopeCurrentWork")
+                  : t("conversation.scopeCurrentApp")}
               </Button>
               <Button
                 unstyled
                 aria-pressed={allHistory}
                 onClick={() => setAllHistory(true)}
               >
-                全部交流
+                {t("conversation.scopeAll")}
               </Button>
             </div>
           </div>,
@@ -883,11 +896,11 @@ export function Conversation({
       {searchToolbarTarget &&
         (timeline.length > 0 || hasEarlierHistory) &&
         createPortal(
-          <Tooltip label="查找对话">
+          <Tooltip label={t("conversation.searchTrigger")}>
             <Button
               unstyled
               className="icon-button conversation-search-trigger"
-              aria-label="查找对话"
+              aria-label={t("conversation.searchTrigger")}
               onFocus={onSearchEngage}
               onClick={() => {
                 onSearchEngage?.();
@@ -903,7 +916,7 @@ export function Conversation({
         <div
           className="conversation-messages"
           role="log"
-          aria-label="对话消息"
+          aria-label={t("conversation.messagesLogLabel")}
           aria-live="polite"
           aria-relevant="additions"
         >
@@ -936,7 +949,7 @@ export function Conversation({
               const replySourceText = reply?.inputId
                 ? (messageSourceSummary(stateInputById.get(reply.inputId)) ??
                   reply.inputPreview ??
-                  "来源内容暂不可用")
+                  t("conversation.sourceUnavailable"))
                 : "";
               const startsTurn =
                 !!previous &&
@@ -959,12 +972,19 @@ export function Conversation({
                 );
                 const label =
                   scriptOutput.kind === "production"
-                    ? "剧本"
+                    ? t("conversation.script.production")
                     : scriptOutput.kind === "candidate"
-                      ? `候选稿 · ${scriptOutput.candidateStatus === "accepted" ? "已采纳" : scriptOutput.candidateStatus === "rejected" ? "已拒绝" : "待决定"}`
+                      ? t("conversation.script.candidate", {
+                          status:
+                            scriptOutput.candidateStatus === "accepted"
+                              ? t("conversation.script.candidateAccepted")
+                              : scriptOutput.candidateStatus === "rejected"
+                                ? t("conversation.script.candidateRejected")
+                                : t("conversation.script.candidatePending"),
+                        })
                       : scriptOutput.kind === "review"
-                        ? "审查意见"
-                        : `${scriptKindLabels[scriptOutput.itemKind!]}${scriptOutput.isEmpty ? " · 空白条目" : ""}`;
+                        ? t("conversation.script.review")
+                        : `${scriptKindLabels[scriptOutput.itemKind!]}${scriptOutput.isEmpty ? t("conversation.script.emptySuffix") : ""}`;
                 return (
                   <Fragment key={id}>
                     {dateDivider}
@@ -977,7 +997,13 @@ export function Conversation({
                         unstyled
                         className="delivery-object"
                         disabled={!catalogEntry || !onOpenScript}
-                        aria-label={`打开${scriptOutput.kind === "production" ? "剧本" : "剧本结果"}：${scriptOutput.title}`}
+                        aria-label={t("conversation.script.openAria", {
+                          kind:
+                            scriptOutput.kind === "production"
+                              ? t("conversation.script.production")
+                              : t("conversation.script.result"),
+                          title: scriptOutput.title,
+                        })}
                         onClick={() => onOpenScript?.(scriptOutput)}
                       >
                         <Film aria-hidden />
@@ -1045,7 +1071,7 @@ export function Conversation({
                 conversationId: discussionId((item ?? reply)!),
                 title: item
                   ? item.author.actantId === client.boot?.actantId
-                    ? "我"
+                    ? t("conversation.author.me")
                     : actorName(state, item.author.actantId)
                   : "Morphz",
                 createdAt: (item ?? reply)!.createdAt,
@@ -1074,7 +1100,7 @@ export function Conversation({
                 ? (client.contentVersionTitle(
                     item.artifactId,
                     item.artifactRevision ?? undefined,
-                  ) ?? "关联资源")
+                  ) ?? t("conversation.linkedResourceFallback"))
                 : "";
               const linkedVersion =
                 item?.artifactRevision != null
@@ -1084,7 +1110,7 @@ export function Conversation({
               const originalTitle = item?.cognitiveObject
                 ? (client.contentCatalog.find(
                     (entry) => entry.id === item.cognitiveObject!.contentId,
-                  )?.title ?? "关联原件")
+                  )?.title ?? t("conversation.linkedOriginalFallback"))
                 : "";
               const { activeBranch, workStatus } =
                 inputExecutionActivityPresentation(
@@ -1146,7 +1172,7 @@ export function Conversation({
               const inspectStatus: ActivityStatus | undefined =
                 recordStatus ??
                 (liveToolExecution
-                  ? { kind: "running", label: "执行中" }
+                  ? { kind: "running", label: t("conversation.status.running") }
                   : undefined);
               const inspectable = !!inspectStatus && !!onInspect;
               const approvals = item
@@ -1169,7 +1195,9 @@ export function Conversation({
                     )
                   : [];
               const directedLabel =
-                item?.continuation?.mode === "reply" ? "回复" : "补充";
+                item?.continuation?.mode === "reply"
+                  ? t("conversation.directed.reply")
+                  : t("conversation.directed.supplement");
               const unsentAction = unsentLocalInputAction({
                 delivery,
                 localInput,
@@ -1178,10 +1206,18 @@ export function Conversation({
               });
               const status = delivery?.supplement
                 ? {
-                    pending: `${directedLabel}待送达`,
-                    delivered: `${directedLabel}已送达`,
-                    rejected: `${directedLabel}未送达`,
-                    unknown: `${directedLabel}送达待确认`,
+                    pending: t("conversation.directed.pending", {
+                      label: directedLabel,
+                    }),
+                    delivered: t("conversation.directed.delivered", {
+                      label: directedLabel,
+                    }),
+                    rejected: t("conversation.directed.rejected", {
+                      label: directedLabel,
+                    }),
+                    unknown: t("conversation.directed.unknown", {
+                      label: directedLabel,
+                    }),
                   }[delivery.supplement]
                 : submission
                   ? ""
@@ -1196,11 +1232,11 @@ export function Conversation({
                           delivery.error ||
                           publishedErrorInputs.has(item?.id ?? "")
                             ? ""
-                            : "执行失败",
+                            : t("conversation.status.failed"),
                         cancelled: itemMessages.some((message) => message.interrupted)
                           ? ""
-                          : "已取消",
-                        merged: "并入后续处理",
+                          : t("conversation.status.cancelled"),
+                        merged: t("conversation.status.merged"),
                       }[delivery.state];
               const control = responseControls.get(id);
               const waiting = waitingResponses.get(id);
@@ -1275,11 +1311,13 @@ export function Conversation({
                     }
                     aria-description={
                       activeBranch
-                        ? "这条消息的后台执行仍在进行"
+                        ? t("conversation.aria.backgroundRunning")
                         : liveToolExecution
-                          ? "这条消息的工具执行仍在进行"
+                          ? t("conversation.aria.toolRunning")
                           : recordStatus
-                            ? `这条消息有关联执行活动：${recordStatus.label}`
+                            ? t("conversation.aria.activity", {
+                                label: recordStatus.label,
+                              })
                             : undefined
                     }
                     data-streaming={reply?.streaming || undefined}
@@ -1322,15 +1360,16 @@ export function Conversation({
                         className="message-source response-source"
                         aria-label={
                           item.continuation.mode === "reply"
-                            ? "查看回复来源"
-                            : "查看补充来源"
+                            ? t("conversation.source.viewReply")
+                            : t("conversation.source.viewSupplement")
                         }
                         onClick={() => onInspect?.(item.continuation!.inputId)}
                       >
                         <span>
                           {stateInputById
                             .get(item.continuation!.inputId)
-                            ?.body.slice(0, 50) || "原工作"}
+                            ?.body.slice(0, 50) ||
+                            t("conversation.source.originalWork")}
                         </span>
                         <ChevronRight size={12} aria-hidden />
                       </Button>
@@ -1343,7 +1382,9 @@ export function Conversation({
                         <Button
                           unstyled
                           className="message-source response-source"
-                          aria-label={"回复：" + replySourceText}
+                          aria-label={t("conversation.source.replyAria", {
+                            text: replySourceText,
+                          })}
                           title={replySourceText}
                           onClick={() => revealMessage(reply.inputId!)}
                         >
@@ -1467,7 +1508,7 @@ export function Conversation({
                           <div
                             className="message-library-refs"
                             role="group"
-                            aria-label="引用的资料"
+                            aria-label={t("conversation.refs.groupLabel")}
                             data-quote-ignore="true"
                           >
                             {leadingRefs.map((ref) => {
@@ -1477,7 +1518,10 @@ export function Conversation({
                                     key={ref.id}
                                     unstyled
                                     className="message-object-link message-library-ref-chip is-draft"
-                                    aria-label={`打开暂存草稿：${ref.title}`}
+                                    aria-label={t(
+                                      "conversation.refs.openDraftAria",
+                                      { title: ref.title },
+                                    )}
                                     onClick={() =>
                                       onOpenStagedDraft?.(ref.draftProjectId!)
                                     }
@@ -1492,7 +1536,7 @@ export function Conversation({
                                       {ref.title}
                                     </span>
                                     <small className="message-resource-badge is-draft">
-                                      草稿
+                                      {t("conversation.refs.draftBadge")}
                                     </small>
                                   </Button>
                                 );
@@ -1546,7 +1590,7 @@ export function Conversation({
                                   {stagedDraftDisplayTitle(file.name)}
                                 </span>
                                 <small className="message-resource-badge is-draft">
-                                  草稿
+                                  {t("conversation.refs.draftBadge")}
                                 </small>
                               </span>
                             ))}
@@ -1558,17 +1602,28 @@ export function Conversation({
                           <div
                             className="message-resources"
                             role="group"
-                            aria-label="关联资源"
+                            aria-label={t("conversation.resources.groupLabel")}
                             data-quote-ignore="true"
                           >
                             {item.artifactId && (
                               <Tooltip
-                                label={`打开${linkedKind ? kindLabel[linkedKind] : "资源"}：${linkedLabel}`}
+                                label={t(
+                                  "conversation.resources.openTooltip",
+                                  {
+                                    kind: linkedKind
+                                      ? kindLabel[linkedKind]
+                                      : t("conversation.resources.genericKind"),
+                                    label: linkedLabel,
+                                  },
+                                )}
                               >
                                 <Button
                                   unstyled
                                   className="message-object-link"
-                                  aria-label={`打开关联资源：${linkedLabel}`}
+                                  aria-label={t(
+                                    "conversation.resources.openAria",
+                                    { label: linkedLabel },
+                                  )}
                                   onClick={() =>
                                     onOpen(
                                       item.artifactId!,
@@ -1606,12 +1661,26 @@ export function Conversation({
                             )}
                             {item.cognitiveObject && onOpenCognitiveObject && (
                               <Tooltip
-                                label={`打开原件：${originalTitle} · ${item.cognitiveObject.object.versionRef}`}
+                                label={t(
+                                  "conversation.resources.openOriginalTooltip",
+                                  {
+                                    title: originalTitle,
+                                    version:
+                                      item.cognitiveObject.object.versionRef,
+                                  },
+                                )}
                               >
                                 <Button
                                   unstyled
                                   className="message-object-link"
-                                  aria-label={`打开关联原件：${originalTitle} · ${item.cognitiveObject.object.versionRef}`}
+                                  aria-label={t(
+                                    "conversation.resources.openOriginalAria",
+                                    {
+                                      title: originalTitle,
+                                      version:
+                                        item.cognitiveObject.object.versionRef,
+                                    },
+                                  )}
                                   onClick={() =>
                                     onOpenCognitiveObject(item.cognitiveObject!)
                                   }
@@ -1634,9 +1703,13 @@ export function Conversation({
                             {item.localFile && (
                               <small
                                 className="message-local-file"
-                                title="本机原文件引用，不是导入副本；读取时校验版本和授权。"
+                                title={t(
+                                  "conversation.resources.localFileTitle",
+                                )}
                               >
-                                原文件：{item.localFile.name}
+                                {t("conversation.resources.localFileLabel", {
+                                  name: item.localFile.name,
+                                })}
                               </small>
                             )}
                           </div>
@@ -1756,7 +1829,9 @@ export function Conversation({
                           ) || undefined
                         }
                       >
-                        {reply?.interrupted && <span>已打断</span>}
+                        {reply?.interrupted && (
+                          <span>{t("conversation.message.interrupted")}</span>
+                        )}
                         {!item &&
                           reply &&
                           reply.kind === "reply" &&
@@ -1768,13 +1843,19 @@ export function Conversation({
                               variant="ghost"
                               size="xs"
                               className="message-forward"
-                              aria-label={forwardReplyLabel || "转发"}
+                              aria-label={
+                                forwardReplyLabel ||
+                                t("conversation.message.forward")
+                              }
                               onClick={() =>
                                 onForwardReply(stripAppInlineBlocks(reply.text))
                               }
                             >
                               <Forward size={13} aria-hidden="true" />
-                              <span>{forwardReplyLabel || "转发"}</span>
+                              <span>
+                                {forwardReplyLabel ||
+                                  t("conversation.message.forward")}
+                              </span>
                             </Button>
                           )}
                         <MessageActions
@@ -1805,7 +1886,7 @@ export function Conversation({
                                 : reply!.text,
                             author: item
                               ? item.author.actantId === client.boot?.actantId
-                                ? "我"
+                                ? t("conversation.author.me")
                                 : actorName(state, item.author.actantId)
                               : "Morphz",
                             createdAt,
@@ -1835,11 +1916,17 @@ export function Conversation({
                               <>
                                 {stopControl}
                                 {resendControl && (
-                                  <Tooltip label="重新发送原消息">
+                                  <Tooltip
+                                    label={t(
+                                      "conversation.message.resendOriginal",
+                                    )}
+                                  >
                                     <Button
                                       unstyled
                                       className="message-copy message-resend"
-                                      aria-label="重新发送原消息"
+                                      aria-label={t(
+                                        "conversation.message.resendOriginal",
+                                      )}
                                       disabled={
                                         !runtime.connected ||
                                         !client.online ||
@@ -1880,8 +1967,10 @@ export function Conversation({
                                 <Tooltip
                                   label={
                                     targets.length === 1
-                                      ? "补充要求"
-                                      : "选择补充分支"
+                                      ? t("conversation.message.supplement")
+                                      : t(
+                                          "conversation.message.chooseSupplementBranch",
+                                        )
                                   }
                                 >
                                   <Button
@@ -1896,8 +1985,10 @@ export function Conversation({
                                     }
                                     aria-label={
                                       targets.length === 1
-                                        ? "补充要求"
-                                        : "选择补充分支"
+                                        ? t("conversation.message.supplement")
+                                        : t(
+                                            "conversation.message.chooseSupplementBranch",
+                                          )
                                     }
                                     onClick={() =>
                                       targets.length === 1
@@ -1925,11 +2016,14 @@ export function Conversation({
                                   unstyled
                                   className="message-execution-link message-work-status"
                                   data-status={workStatus.kind}
-                                  aria-label={"后台工作" + workStatus.label}
-                                  title={
-                                    workStatus.label +
-                                    " · 查看这条消息的执行记录"
-                                  }
+                                  aria-label={t(
+                                    "conversation.message.backgroundWorkAria",
+                                    { label: workStatus.label },
+                                  )}
+                                  title={t(
+                                    "conversation.message.viewExecutionTitle",
+                                    { label: workStatus.label },
+                                  )}
                                   onClick={() => onInspect(item.id)}
                                 >
                                   <WorkStatusIcon
@@ -1941,7 +2035,9 @@ export function Conversation({
                               )}
                             </span>
                           )}
-                        {reply?.truncated && <span>仅保留部分内容</span>}
+                        {reply?.truncated && (
+                          <span>{t("conversation.message.truncated")}</span>
+                        )}
                         {(() => {
                           if (
                             !reply ||
@@ -1963,7 +2059,7 @@ export function Conversation({
                           }
                           const channelLabel = activeChannelKind
                             ? CHANNEL_UI_META[activeChannelKind].name
-                            : "通道";
+                            : t("conversation.channel.fallback");
                           if (
                             matched.state === "pending" ||
                             matched.state === "streaming"
@@ -1973,7 +2069,9 @@ export function Conversation({
                                 className="message-channel-sync"
                                 data-delivery-id={matched.deliveryId}
                               >
-                                正在同步到{channelLabel}…
+                                {t("conversation.channel.syncing", {
+                                  channel: channelLabel,
+                                })}
                               </span>
                             );
                           }
@@ -1989,7 +2087,13 @@ export function Conversation({
                               data-delivery-id={matched.deliveryId}
                             >
                               <span>
-                                {uncertainty ?? `未能同步到${channelLabel} · ${deliveryErrorExplanation(matched.errorClass)}`}
+                                {uncertainty ??
+                                  t("conversation.channel.syncFailed", {
+                                    channel: channelLabel,
+                                    reason: deliveryErrorExplanation(
+                                      matched.errorClass,
+                                    ),
+                                  })}
                               </span>
                               {!uncertainty && onRetryChannelDelivery && (
                                 <Button
@@ -2004,7 +2108,9 @@ export function Conversation({
                                     )
                                   }
                                 >
-                                  {retrying ? "重试中…" : "重试同步"}
+                                  {retrying
+                                    ? t("conversation.channel.retrying")
+                                    : t("conversation.channel.retrySync")}
                                 </Button>
                               )}
                             </span>
@@ -2030,7 +2136,7 @@ export function Conversation({
                       <span
                         className="message-submission"
                         role="status"
-                        aria-label="正在发送消息"
+                        aria-label={t("conversation.submission.sending")}
                       >
                         <LoaderCircle size={16} aria-hidden="true" />
                       </span>
@@ -2040,8 +2146,12 @@ export function Conversation({
                         <Button
                           unstyled
                           className="message-submission retry-submission"
-                          aria-label="重新发送消息"
-                          title={`发送失败：${submission.error ?? "请重试"}`}
+                          aria-label={t("conversation.submission.retryAria")}
+                          title={t("conversation.submission.failedTitle", {
+                            error:
+                              submission.error ??
+                              t("conversation.submission.retryFallback"),
+                          })}
                           disabled={!runtime.configured || !client.online}
                           onClick={() => void onRetry(item.id)}
                         >
@@ -2068,17 +2178,19 @@ export function Conversation({
                                     className="local-submission-action is-primary"
                                     onClick={() => onEditFailedInput(item.id)}
                                   >
-                                    回到输入框修改
+                                    {t("conversation.submission.editFailed")}
                                   </Button>
                                 )}
                                 {onDiscardFailedInput && (
                                   <Button
                                     unstyled
                                     className="local-submission-action"
-                                    aria-label="移除发送失败的消息"
+                                    aria-label={t(
+                                      "conversation.submission.removeFailedAria",
+                                    )}
                                     onClick={() => onDiscardFailedInput(item.id)}
                                   >
-                                    移除
+                                    {t("conversation.submission.removeFailed")}
                                   </Button>
                                 )}
                               </div>
@@ -2164,17 +2276,19 @@ export function Conversation({
           <div className="conversation-empty-emblem" aria-hidden="true">
             <BrandMark />
           </div>
-          <h2 className="conversation-empty-title">今天想推进什么？</h2>
+          <h2 className="conversation-empty-title">
+            {t("conversation.empty.canvasTitle")}
+          </h2>
           <p className="conversation-empty-subtitle">
-            直接说出想法、附带文件或截图，或打开下方工具一起协作。
+            {t("conversation.empty.canvasSubtitle")}
           </p>
           {onPickStarterPrompt && (
             <div
               className="conversation-empty-starters"
               role="group"
-              aria-label="快速开始建议"
+              aria-label={t("conversation.empty.startersLabel")}
             >
-              {DIALOGUE_STARTER_PROMPTS.map((starter) => (
+              {getDialogueStarterPrompts().map((starter) => (
                 <Button
                   key={starter.label}
                   type="button"
@@ -2191,7 +2305,11 @@ export function Conversation({
         </div>
       ) : (
         <div className="conversation-empty">
-          <p>{focused ? "当前范围暂无交流记录" : "暂无交流记录"}</p>
+          <p>
+            {focused
+              ? t("conversation.empty.focused")
+              : t("conversation.empty.default")}
+          </p>
           {focused && hasOtherHistory && (
             <Button
               variant="secondary"
@@ -2199,7 +2317,7 @@ export function Conversation({
               className="secondary-action"
               onClick={() => setAllHistory(true)}
             >
-              查看全部交流
+              {t("conversation.empty.viewAll")}
             </Button>
           )}
         </div>
@@ -2212,7 +2330,9 @@ export function Conversation({
             className="new-exchange"
             onClick={returnLatest}
           >
-            {unread ? "有新内容 · 返回最新" : "返回最新"}
+            {unread
+              ? t("conversation.return.unread")
+              : t("conversation.return.latest")}
           </Button>
         </div>
       )}
@@ -2235,8 +2355,11 @@ export function StopResponse({
   available?: boolean;
   compact?: boolean;
 }) {
+  useLocale();
   const pending = stopping || delivery.cancelRequested;
-  const label = pending ? "已请求停止，等待确认" : "停止这次处理";
+  const label = pending
+    ? t("conversation.stop.pendingAria")
+    : t("conversation.stop.aria");
   const Container = compact ? "span" : "div";
   const stopControl = (
     <Button
@@ -2244,7 +2367,7 @@ export function StopResponse({
       className="stop-response"
       aria-label={label}
       aria-busy={pending || undefined}
-      title={pending ? "正在停止…" : undefined}
+      title={pending ? t("conversation.stop.stopping") : undefined}
       disabled={pending || !available}
       onClick={() => {
         if (!pending) void onStop(delivery.inputId);
@@ -2255,7 +2378,13 @@ export function StopResponse({
       ) : (
         <Square size={12} fill="currentColor" aria-hidden="true" />
       )}
-      {!compact && <span>{pending ? "正在停止…" : "停止"}</span>}
+      {!compact && (
+        <span>
+          {pending
+            ? t("conversation.stop.stopping")
+            : t("conversation.stop.action")}
+        </span>
+      )}
     </Button>
   );
   return (
@@ -2267,7 +2396,7 @@ export function StopResponse({
       {pending || !available ? (
         stopControl
       ) : (
-        <Tooltip label="停止">{stopControl}</Tooltip>
+        <Tooltip label={t("conversation.stop.action")}>{stopControl}</Tooltip>
       )}
       {error && (
         <span className="delivery-error" role="alert">
@@ -2286,7 +2415,7 @@ function deriveDocumentTitleFromReply(text: string): string {
       .trim();
     if (clean) return clean.slice(0, 60);
   }
-  return "智能体回复";
+  return t("conversation.saveDoc.defaultTitle");
 }
 
 export const MessageActions = memo(function MessageActions({
@@ -2299,17 +2428,18 @@ export const MessageActions = memo(function MessageActions({
   onOpen,
   onNotice,
 }: MessageActionProps) {
+  const locale = useLocale();
   // Locale formatting is relatively expensive across a long history. The
   // timestamp is immutable while typing or streaming, unlike the message body.
   const formattedTime = useMemo(
     () =>
-      new Date(createdAt).toLocaleString("zh-CN", {
+      new Date(createdAt).toLocaleString(intlLocale(locale), {
         month: "short",
         day: "numeric",
         hour: "2-digit",
         minute: "2-digit",
       }),
-    [createdAt],
+    [createdAt, locale],
   );
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState(false);
@@ -2339,9 +2469,11 @@ export const MessageActions = memo(function MessageActions({
         content: { kind: "document", markdown: trimmed },
       });
       setSavedDocId(receipt.entityId);
-      onNotice?.(`已保存为文档：${title}`);
+      onNotice?.(t("conversation.saveDoc.saved", { title }));
     } catch (cause) {
-      onNotice?.(cause instanceof Error ? cause.message : "保存为文档失败。");
+      onNotice?.(
+        cause instanceof Error ? cause.message : t("conversation.saveDoc.failed"),
+      );
     } finally {
       setSavingDoc(false);
     }
@@ -2350,11 +2482,21 @@ export const MessageActions = memo(function MessageActions({
     <>
       <span className="message-peek">
         <time dateTime={createdAt}>{formattedTime}</time>
-        <Tooltip label={copied ? "已复制" : "复制消息"}>
+        <Tooltip
+          label={
+            copied
+              ? t("conversation.actions.copied")
+              : t("conversation.actions.copy")
+          }
+        >
           <Button
             unstyled
             className="message-copy"
-            aria-label={copied ? "已复制消息" : "复制消息"}
+            aria-label={
+              copied
+                ? t("conversation.actions.copiedAria")
+                : t("conversation.actions.copy")
+            }
             onClick={async () => {
               setError(false);
               try {
@@ -2373,11 +2515,11 @@ export const MessageActions = memo(function MessageActions({
             )}
           </Button>
         </Tooltip>
-        <Tooltip label="分享图片">
+        <Tooltip label={t("conversation.actions.shareImage")}>
           <Button
             unstyled
             className="message-copy message-share"
-            aria-label="分享图片"
+            aria-label={t("conversation.actions.shareImage")}
             disabled={
               !share.text.trim() &&
               !share.quotes.length &&
@@ -2389,13 +2531,23 @@ export const MessageActions = memo(function MessageActions({
           </Button>
         </Tooltip>
         {saveProjectId && (
-          <Tooltip label={savedDocId ? "打开已保存文档" : "保存为文档"}>
+          <Tooltip
+            label={
+              savedDocId
+                ? t("conversation.actions.openSavedDoc")
+                : t("conversation.actions.saveAsDoc")
+            }
+          >
             <Button
               type="button"
               variant="ghost"
               size="xs"
               className="message-save-doc"
-              aria-label={savedDocId ? "打开已保存文档" : "保存为文档"}
+              aria-label={
+                savedDocId
+                  ? t("conversation.actions.openSavedDoc")
+                  : t("conversation.actions.saveAsDoc")
+              }
               disabled={savingDoc || !client.online}
               onClick={() => void handleSaveAsDocument()}
             >
@@ -2411,7 +2563,7 @@ export const MessageActions = memo(function MessageActions({
       </span>
       {error && (
         <span className="delivery-error" role="alert">
-          复制失败，请重试或选中文字复制。
+          {t("conversation.actions.copyFailed")}
         </span>
       )}
       {sharing && (
@@ -2432,6 +2584,7 @@ export function ToolMessage({
   message: LiveMessage;
   state: Workspace;
 }) {
+  useLocale();
   const tool = message.tool!;
   const presentation = liveToolPresentation(tool, state);
   const [copiedField, setCopiedField] = useState<"args" | "result" | null>(
@@ -2462,7 +2615,9 @@ export function ToolMessage({
         {tool.arguments && (
           <>
             <div className="tool-detail-header">
-              <span className="tool-detail-label">参数</span>
+              <span className="tool-detail-label">
+                {t("conversation.tool.args")}
+              </span>
               <Button
                 unstyled
                 className="inline-pre-copy"
@@ -2473,7 +2628,11 @@ export function ToolMessage({
                 ) : (
                   <Copy size={12} aria-hidden="true" />
                 )}
-                <span>{copiedField === "args" ? "已复制" : "复制"}</span>
+                <span>
+                  {copiedField === "args"
+                    ? t("conversation.tool.copied")
+                    : t("conversation.tool.copy")}
+                </span>
               </Button>
             </div>
             <pre>{tool.arguments}</pre>
@@ -2482,7 +2641,9 @@ export function ToolMessage({
         {tool.result !== undefined && (
           <>
             <div className="tool-detail-header">
-              <span className="tool-detail-label">结果</span>
+              <span className="tool-detail-label">
+                {t("conversation.tool.result")}
+              </span>
               {tool.result && (
                 <Button
                   unstyled
@@ -2494,14 +2655,18 @@ export function ToolMessage({
                   ) : (
                     <Copy size={12} aria-hidden="true" />
                   )}
-                  <span>{copiedField === "result" ? "已复制" : "复制"}</span>
+                  <span>
+                    {copiedField === "result"
+                      ? t("conversation.tool.copied")
+                      : t("conversation.tool.copy")}
+                  </span>
                 </Button>
               )}
             </div>
-            <pre>{tool.result || "无文本输出"}</pre>
+            <pre>{tool.result || t("conversation.tool.noTextOutput")}</pre>
           </>
         )}
-        {tool.truncated && <small>内容已截断</small>}
+        {tool.truncated && <small>{t("conversation.tool.truncated")}</small>}
       </div>
     </details>
   );

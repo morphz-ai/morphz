@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Check, MoreHorizontal } from "lucide-react";
 import { Button, PopoverSurface } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export type ComposerOption = {
   id?: string;
@@ -30,10 +31,10 @@ export function ComposerOptions({
   model,
   unread,
   options,
-  label = "更多输入选项",
+  label: labelProp,
   description,
   triggerTitle,
-  menuLabel = "输入选项",
+  menuLabel: menuLabelProp,
   below = false,
   align = "end",
   horizontalAnchorRef,
@@ -88,6 +89,9 @@ export function ComposerOptions({
   /** Persistent input controls may read only while their popover is open. */
   onOpenChange?(open: boolean): void;
 }) {
+  useLocale();
+  const label = labelProp ?? t("conversation.options.moreLabel");
+  const menuLabel = menuLabelProp ?? t("conversation.options.menuLabel");
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -345,7 +349,7 @@ export function ComposerOptions({
         {triggerIcon}
         {unread && (
           <span className="unread-label" id={`${id}-unread`}>
-            有新回复
+            {t("conversation.options.unread")}
           </span>
         )}
       </Button>
@@ -456,7 +460,7 @@ export function ComposerOptions({
         {open && modelControl}
         {model && !modelControl && (
           <div className="composer-model">
-            <span>当前模型</span>
+            <span>{t("conversation.options.currentModel")}</span>
             <span>{model}</span>
           </div>
         )}

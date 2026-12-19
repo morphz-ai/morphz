@@ -9,6 +9,7 @@ import {
   type CognitiveObjectOwnerPorts,
 } from "./cognitive-object-owner.js";
 import type { NavigationIdentity } from "./use-workspace-navigation-host.js";
+import { t, useLocale, type MessageKey } from "../i18n/index.js";
 
 export type CognitiveOriginal = Awaited<
   ReturnType<ReturnType<typeof createCognitiveObjectOwner>["readOriginal"]>
@@ -20,7 +21,7 @@ type Result = {
   incarnation: number;
 } & (
   | { status: "ready"; value: CognitiveOriginal }
-  | { status: "error"; message: string }
+  | { status: "error"; message: string; messageKey?: MessageKey }
 );
 const ORIGINAL_BYTES = 256 * 1024;
 const READ_DEADLINE_MS = 30_000;
@@ -41,6 +42,7 @@ export function useCognitiveOriginal({
   /** Current-Human transport seam for mounted acceptance, never guest input. */
   call?: CognitiveObjectOwnerPorts["call"];
 }) {
+  useLocale();
   const request = useMemo(() => {
     try {
       const parsed = cognitiveNavigationLocation(location);
@@ -149,7 +151,8 @@ export function useCognitiveOriginal({
           scope,
           incarnation,
           status: "error",
-          message: "原件读取超时，请重试。",
+          message: t("common_host.cognitive.originalReadTimeout"),
+          messageKey: "common_host.cognitive.originalReadTimeout",
         });
       abort.abort();
     };
@@ -179,7 +182,15 @@ export function useCognitiveOriginal({
               incarnation,
               status: "error",
               message:
-                error instanceof Error ? error.message : "原件暂时无法读取。",
+                error instanceof Error
+                  ? error.message
+                  : t("common_host.cognitive.originalReadUnavailable"),
+              ...(error instanceof Error
+                ? {}
+                : {
+                    messageKey:
+                      "common_host.cognitive.originalReadUnavailable" as const,
+                  }),
             });
         },
       )
@@ -209,9 +220,11 @@ export function useCognitiveOriginal({
     blocked: requested && !value,
     value,
     message: request.invalid
-      ? "原件阅读位置无效，请重新打开历史引用。"
+      ? t("common_host.cognitive.invalidReadingLocationReopen")
       : selected?.status === "error"
-        ? selected.message
+        ? selected.messageKey
+          ? t(selected.messageKey)
+          : selected.message
         : "",
     reload() {
       // Invalidate a late continuation synchronously, before effect cleanup.
@@ -229,7 +242,7 @@ export function useCognitiveOriginal({
     ) {
       const life = lifetime.current;
       if (current.current.scope !== scope || !current.current.isCurrent())
-        throw new Error("原件读取范围已改变，请重新打开。");
+        throw new Error(t("common_host.cognitive.originalReadScopeChanged"));
       const abort = new AbortController();
       explicitReads.current.add(abort);
       const combined = AbortSignal.any([signal, abort.signal]);
@@ -237,7 +250,10 @@ export function useCognitiveOriginal({
       const timer = setTimeout(() => abort.abort(), READ_DEADLINE_MS);
       let cancelled!: () => void;
       const cancellation = new Promise<never>((_, reject) => {
-        cancelled = () => reject(new Error("原件读取已取消或超时，请重试。"));
+        cancelled = () =>
+          reject(
+            new Error(t("common_host.cognitive.originalReadCancelledOrTimeout")),
+          );
         combined.addEventListener("abort", cancelled, { once: true });
         if (combined.aborted) cancelled();
       });
@@ -248,7 +264,7 @@ export function useCognitiveOriginal({
         ]);
         if (performance.now() >= expiresAt) {
           abort.abort();
-          throw new Error("原件读取超时，请重试。");
+          throw new Error(t("common_host.cognitive.originalReadTimeout"));
         }
         if (
           combined.aborted ||
@@ -256,7 +272,9 @@ export function useCognitiveOriginal({
           lifetime.current !== life ||
           !current.current.isCurrent()
         )
-          throw new Error("原件读取范围已改变，结果已丢弃。");
+          throw new Error(
+            t("common_host.cognitive.originalReadScopeChangedDiscarded"),
+          );
         authorizedReads.current.set(value, { scope, lifetime: life });
         return value;
       } finally {

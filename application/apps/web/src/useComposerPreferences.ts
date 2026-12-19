@@ -12,12 +12,14 @@ import {
   subscribeWorkspaceDomainChanges,
 } from "./application-transport.js";
 import { scopedStorage } from "./local-preferences.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function useComposerPreferences(
   identity:
     { centerId: string; principalId: string; csrfToken: string } | undefined,
   online: boolean,
 ) {
+  useLocale();
   const generation = identity?.csrfToken ?? "";
   const browserRoutes = useMemo(
     () => identity && browserRoutePreference(identity.centerId, identity.principalId),
@@ -77,7 +79,7 @@ export function useComposerPreferences(
       return true;
     } catch {
       if (current.current.generation === generation)
-        setError("暂时无法读取同步偏好。");
+        setError(t("common_b.composerPrefs.readFailed"));
       return false;
     }
   }, [generation, online]);
@@ -169,7 +171,7 @@ export function useComposerPreferences(
           (!(field in patch) ||
             JSON.stringify(actual.values[field]) ===
               JSON.stringify(patch[field]));
-        if (!confirmed) setError("同步偏好暂未确认，请重新选择。");
+        if (!confirmed) setError(t("common_b.composerPrefs.updateUnconfirmed"));
       })
       .finally(() => {
         setPending((state) =>

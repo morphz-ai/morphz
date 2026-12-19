@@ -19,12 +19,13 @@ import {
   FieldError,
   Input,
 } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 import type { CodeWorkspaceController } from "./useCodeWorkspaceController.js";
 
 function modeTitle(mode: CodeRewindMode): string {
-  if (mode === "fork") return "从此步分叉到新 Worktree";
-  if (mode === "files-only") return "仅回滚工作区文件";
-  return "回滚到此步前";
+  if (mode === "fork") return t("code.rewind.modeTitleFork");
+  if (mode === "files-only") return t("code.rewind.modeTitleFilesOnly");
+  return t("code.rewind.modeTitleDual");
 }
 
 export function CodeRewindDialog({
@@ -42,6 +43,7 @@ export function CodeRewindDialog({
   controller: CodeWorkspaceController;
   onClose: () => void;
 }) {
+  useLocale();
   const [mode, setMode] = useState<CodeRewindMode>(initialMode);
   const [forkBranch, setForkBranch] = useState("");
   const [forkDestinationPath, setForkDestinationPath] = useState("");
@@ -105,12 +107,12 @@ export function CodeRewindDialog({
           setConflicts(res.conflictingThreads ?? []);
           if (checkpoint.isGitRepo) setMode("fork");
         }
-        setError(res.message ?? "当前无法执行该操作。");
+        setError(res.message ?? t("code.rewind.errorUnavailable"));
         return;
       }
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "执行回滚失败。");
+      setError(err instanceof Error ? err.message : t("code.rewind.errorFailed"));
     } finally {
       setSubmitting(false);
     }
@@ -128,7 +130,7 @@ export function CodeRewindDialog({
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <DialogTitle>{modeTitle(mode)}</DialogTitle>
           <DialogDescription className="code-dialog-description">
-            目标轮次：{turnTitle || checkpoint.inputId}
+            {t("code.rewind.targetTurn", { turn: turnTitle || checkpoint.inputId })}
           </DialogDescription>
         </div>
         <DialogClose onClick={onClose} disabled={submitting} />
@@ -138,16 +140,22 @@ export function CodeRewindDialog({
         <div className="code-rewind-summary-bar">
           {checkpoint.isGitRepo ? (
             <>
-              <Badge variant="default">修改 {checkpoint.filesChanged} 个文件</Badge>
+              <Badge variant="default">
+                {t("code.rewind.modifiedFiles", { count: checkpoint.filesChanged })}
+              </Badge>
               <Badge variant="success">+{checkpoint.addedLines}</Badge>
               <Badge variant="destructive">-{checkpoint.removedLines}</Badge>
             </>
           ) : (
-            <Badge variant="default">非 Git 目录</Badge>
+            <Badge variant="default">{t("code.common.nonGitDir")}</Badge>
           )}
         </div>
 
-        <div className="code-segmented-pair self-start" role="group" aria-label="回滚方式">
+        <div
+          className="code-segmented-pair self-start"
+          role="group"
+          aria-label={t("code.rewind.modeGroupAria")}
+        >
           <Button
             variant={mode === "dual" ? "secondary" : "ghost"}
             size="xs"
@@ -155,7 +163,7 @@ export function CodeRewindDialog({
             disabled={hasConflict || cognitiveBlocked}
             onClick={() => setMode("dual")}
           >
-            回滚认知与文件
+            {t("code.rewind.modeDual")}
           </Button>
           <Button
             variant={mode === "fork" ? "secondary" : "ghost"}
@@ -164,7 +172,7 @@ export function CodeRewindDialog({
             disabled={!checkpoint.isGitRepo}
             onClick={() => setMode("fork")}
           >
-            从此步分叉
+            {t("code.rewind.modeFork")}
           </Button>
           <Button
             variant={mode === "files-only" ? "secondary" : "ghost"}
@@ -173,7 +181,7 @@ export function CodeRewindDialog({
             disabled={hasConflict || !checkpoint.isGitRepo}
             onClick={() => setMode("files-only")}
           >
-            仅回滚文件
+            {t("code.rewind.modeFilesOnly")}
           </Button>
         </div>
 
@@ -181,16 +189,16 @@ export function CodeRewindDialog({
           <div className="code-rewind-notice is-warning" role="alert">
             <AlertTriangle size={16} className="shrink-0" aria-hidden="true" />
             <div className="flex flex-col gap-1">
-              <strong>检测到并发或后续改动，已锁定原地覆盖</strong>
-              <p>
-                同一目录在当前轮次之后存在其他线程写入或运行中的任务，原地回滚会覆盖其它工作。请改用「从此步分叉」，在新 Worktree 与独立上下文中继续。
-              </p>
+              <strong>{t("code.rewind.conflictTitle")}</strong>
+              <p>{t("code.rewind.conflictBody")}</p>
               <ul className="code-conflict-list">
                 {conflicts.map((item) => (
                   <li key={item.inputId}>
                     <span>{item.title}</span>
                     <Badge variant="default">
-                      {item.status === "running" ? "运行中" : "已修改文件"}
+                      {item.status === "running"
+                        ? t("code.rewind.conflictRunning")
+                        : t("code.rewind.conflictModified")}
                     </Badge>
                   </li>
                 ))}
@@ -203,10 +211,10 @@ export function CodeRewindDialog({
           <div className="code-rewind-notice">
             <ShieldAlert size={16} className="shrink-0" aria-hidden="true" />
             <div>
-              <strong>认知版本不可用</strong>
+              <strong>{t("code.rewind.cognitiveUnavailableTitle")}</strong>
               <p>
                 {checkpoint.cognitiveReason ??
-                  "该轮次已超出认知版本保留窗口，仅支持回滚文件快照。"}
+                  t("code.rewind.cognitiveUnavailableFallback")}
               </p>
             </div>
           </div>
@@ -216,8 +224,8 @@ export function CodeRewindDialog({
           <div className="code-rewind-notice">
             <ShieldAlert size={16} className="shrink-0" aria-hidden="true" />
             <div>
-              <strong>当前目录不是 Git 仓库</strong>
-              <p>本次回滚仅还原智能体认知记忆，不会改动磁盘文件。</p>
+              <strong>{t("code.rewind.notGitTitle")}</strong>
+              <p>{t("code.rewind.notGitBody")}</p>
             </div>
           </div>
         )}
@@ -226,8 +234,8 @@ export function CodeRewindDialog({
           <div className="code-rewind-notice">
             <RotateCcw size={16} className="shrink-0" aria-hidden="true" />
             <div>
-              <strong>回滚前自动保存安全备份</strong>
-              <p>回滚后可在顶部点击「撤销回滚」，一键恢复回滚前的文件与对话。</p>
+              <strong>{t("code.rewind.backupNoticeTitle")}</strong>
+              <p>{t("code.rewind.backupNoticeBody")}</p>
             </div>
           </div>
         )}
@@ -235,19 +243,19 @@ export function CodeRewindDialog({
         {mode === "fork" && checkpoint.isGitRepo && (
           <div className="flex flex-col gap-3">
             <Field>
-              <span>分叉分支名</span>
+              <span>{t("code.rewind.forkBranchLabel")}</span>
               <Input
                 value={forkBranch}
                 onChange={(e) => setForkBranch(e.target.value)}
-                placeholder="例如 feat/fork-step-1"
+                placeholder={t("code.rewind.forkBranchPlaceholder")}
               />
             </Field>
             <Field>
-              <span>目标目录（可选绝对路径）</span>
+              <span>{t("code.rewind.forkDestLabel")}</span>
               <Input
                 value={forkDestinationPath}
                 onChange={(e) => setForkDestinationPath(e.target.value)}
-                placeholder="留空则放在默认 Worktrees 目录"
+                placeholder={t("code.rewind.forkDestPlaceholder")}
               />
             </Field>
           </div>
@@ -264,7 +272,7 @@ export function CodeRewindDialog({
           disabled={submitting}
           onClick={onClose}
         >
-          取消
+          {t("code.common.cancel")}
         </Button>
         <Button
           variant="primary"
@@ -277,12 +285,12 @@ export function CodeRewindDialog({
           {mode !== "fork" && <RotateCcw size={14} aria-hidden="true" />}
           <span>
             {submitting
-              ? "处理中…"
+              ? t("code.common.processing")
               : mode === "fork"
-                ? "创建分叉 Worktree"
+                ? t("code.rewind.submitFork")
                 : mode === "files-only"
-                  ? "恢复工作区文件"
-                  : "确认回滚到此步前"}
+                  ? t("code.rewind.submitFilesOnly")
+                  : t("code.rewind.submitDual")}
           </span>
         </Button>
       </DialogFooter>

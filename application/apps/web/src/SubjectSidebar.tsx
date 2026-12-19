@@ -61,12 +61,21 @@ import {
   subjectLogoState,
   type SubjectLogoState,
 } from "./subject-sidebar-model.js";
+import { t, useLocale } from "./i18n/index.js";
 
 const intrinsicTabs = [
-  { id: "activity", label: "活动", icon: List },
-  { id: "permissions", label: "授权", icon: ShieldCheck },
-  { id: "schedules", label: "定时任务", icon: Clock3 },
-  { id: "settings", label: "设定", icon: BrandMark },
+  { id: "activity", labelKey: "execution.subject.tabActivity", icon: List },
+  {
+    id: "permissions",
+    labelKey: "execution.subject.tabPermissions",
+    icon: ShieldCheck,
+  },
+  {
+    id: "schedules",
+    labelKey: "execution.subject.tabSchedules",
+    icon: Clock3,
+  },
+  { id: "settings", labelKey: "execution.subject.tabSettings", icon: BrandMark },
 ] as const;
 
 const CONTRIBUTION_ICONS: Record<InspectorContributionIcon, LucideIcon> = {
@@ -141,6 +150,7 @@ export function SubjectSidebar({
   activeContributionId?: string | null;
   onSelectContribution?: (id: string | null) => void;
 }) {
+  useLocale();
   const appPanel = normalizeInspectorContribution(contribution);
   const requestedTabId = activeContributionId ?? view;
   const activeTabId = resolveActiveInspectorTab(requestedTabId, appPanel);
@@ -223,7 +233,7 @@ export function SubjectSidebar({
   }
   const pendingApprovals = attention?.approvals.length ?? 0;
   const approvalHint = pendingApprovals
-    ? `${pendingApprovals} 项等待你的批准${attention?.available ? "" : " · 状态待核对"}`
+    ? `${t("execution.subject.pendingApprovals", { count: pendingApprovals })}${attention?.available ? "" : t("execution.subject.statusUnverifiedSuffix")}`
     : "";
   const name =
     (profile?.snapshot?.agent.available && profile.snapshot.agent.enabled
@@ -244,10 +254,10 @@ export function SubjectSidebar({
   return (
     <InspectorPanel
       className="subject-sidebar"
-      label={`${name} 信息`}
+      label={t("execution.subject.panelLabel", { name })}
       focusOnMount={false}
       title={name}
-      resizeLabel="调整 Morphz 信息栏宽度"
+      resizeLabel={t("execution.subject.resizeLabel")}
       layout={layout}
       onResize={onResize}
       onClose={onClose}
@@ -255,7 +265,7 @@ export function SubjectSidebar({
         <TabsList
           unstyled
           className="subject-tabs"
-          aria-label="Morphz 信息分类"
+          aria-label={t("execution.subject.tabsLabel")}
           ref={bar}
           onKeyDown={(event) => {
             if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
@@ -306,7 +316,8 @@ export function SubjectSidebar({
               />
             </>
           )}
-          {intrinsicTabs.map(({ id, label, icon: Icon }) => {
+          {intrinsicTabs.map(({ id, labelKey, icon: Icon }) => {
+            const label = t(labelKey);
             const tabTitle =
               id === "activity"
                 ? `${label} · ${subjectStatus(withLiveToolActivity(runtime, toolStream), client.online)}`
@@ -370,11 +381,11 @@ export function SubjectSidebar({
                   <Button
                     unstyled
                     className="subject-back"
-                    aria-label="返回活动列表"
+                    aria-label={t("execution.subject.backToActivity")}
                     onClick={onBack}
                   >
                     <ArrowLeft />
-                    活动
+                    {t("execution.subject.tabActivity")}
                   </Button>
                 ) : null,
                 openApproval,
@@ -407,19 +418,19 @@ export function SubjectSidebar({
                     setActivityPageError(
                       error instanceof Error
                         ? error.message
-                        : "未能载入活动，请重试。",
+                        : t("execution.subject.loadActivityError"),
                     ),
                   )
                   .finally(() => setActivityPageLoading(false));
               }}
             >
               {activityPageLoading
-                ? "载入中…"
+                ? t("execution.subject.loading")
                 : activityPageError
-                  ? "重新载入活动"
+                  ? t("execution.subject.reloadActivity")
                   : client.activityPage.retry
-                    ? "重试载入"
-                    : "载入更多活动"}
+                    ? t("execution.subject.retryLoad")
+                    : t("execution.subject.loadMoreActivity")}
             </Button>
             {activityPageError && (
               <p role="alert" className="muted">
@@ -430,13 +441,15 @@ export function SubjectSidebar({
         )}
         {activeTabId === "permissions" && (
           <section className="subject-section" ref={permissionsPanel}>
-            <h3>授权</h3>
+            <h3>{t("execution.subject.tabPermissions")}</h3>
             {approvalNotice && <p role="status">{approvalNotice}</p>}
             {(!client.online ||
               !runtime.connected ||
               !attention?.available) && (
               <div className="subject-permissions-offline">
-                <p className="muted">审批状态待核对</p>
+                <p className="muted">
+                  {t("execution.subject.permissionsUnverified")}
+                </p>
                 {onConnection && (
                   <Button
                     variant="secondary"
@@ -445,7 +458,7 @@ export function SubjectSidebar({
                     className="secondary-action"
                     onClick={onConnection}
                   >
-                    检查智能体连接
+                    {t("execution.subject.checkConnection")}
                   </Button>
                 )}
               </div>
@@ -472,7 +485,9 @@ export function SubjectSidebar({
               runtime.connected &&
               attention?.available &&
               !attention.hasMore ? (
-              <p className="muted">没有待审批请求</p>
+              <p className="muted">
+                {t("execution.subject.noPendingApprovals")}
+              </p>
             ) : null}
             {attention?.hasMore && (
               <Button
@@ -490,12 +505,16 @@ export function SubjectSidebar({
                   void client
                     .refresh({ loadMoreApprovals: true })
                     .catch(() =>
-                      setApprovalPageError("未能载入更多审批，请重试。"),
+                      setApprovalPageError(
+                        t("execution.subject.loadApprovalsError"),
+                      ),
                     )
                     .finally(() => setApprovalPageLoading(false));
                 }}
               >
-                {approvalPageLoading ? "载入中…" : "载入更多审批"}
+                {approvalPageLoading
+                  ? t("execution.subject.loading")
+                  : t("execution.subject.loadMoreApprovals")}
               </Button>
             )}
             {approvalPageError && (
@@ -507,7 +526,7 @@ export function SubjectSidebar({
               <div className="subject-permissions">
                 <h4>
                   <FolderKey />
-                  当前对话的目录权限
+                  {t("execution.subject.directoryPermissions")}
                 </h4>
                 {directoryAvailable ? (
                   <>
@@ -516,14 +535,18 @@ export function SubjectSidebar({
                         directories.grants.map((grant) => (
                           <p key={grant.grantId} title={grant.path}>
                             {grant.name}
-                            <small>可读写</small>
+                            <small>{t("execution.subject.readWrite")}</small>
                           </p>
                         ))
                       ) : (
-                        <p className="muted">尚未授权额外目录</p>
+                        <p className="muted">
+                          {t("execution.subject.noExtraDirectories")}
+                        </p>
                       )
                     ) : (
-                      <p className="muted">正在核对目录权限…</p>
+                      <p className="muted">
+                        {t("execution.subject.checkingDirectories")}
+                      </p>
                     )}
                     <Button
                       variant="secondary"
@@ -536,8 +559,8 @@ export function SubjectSidebar({
                       }}
                     >
                       {directoryManager && managingDirectories
-                        ? "收起目录管理"
-                        : "查看和管理目录授权"}
+                        ? t("execution.subject.hideDirectoryManager")
+                        : t("execution.subject.manageDirectories")}
                     </Button>
                     {directoryManager && managingDirectories && (
                       <div className="subject-directory-manager">
@@ -547,7 +570,7 @@ export function SubjectSidebar({
                   </>
                 ) : (
                   <p className="muted">
-                    发送首条消息并保持对话与项目处于活跃状态后，可管理目录授权。
+                    {t("execution.subject.directoryInactiveHint")}
                   </p>
                 )}
               </div>
@@ -563,7 +586,7 @@ export function SubjectSidebar({
         )}
         {activeTabId === "settings" && (
           <section className="subject-section subject-settings">
-            {!profile && <h3>设定</h3>}
+            {!profile && <h3>{t("execution.subject.tabSettings")}</h3>}
             {profile && (
               <ProfileEditor
                 key={profile.scope}
@@ -584,32 +607,32 @@ export function SubjectSidebar({
               preferenceKey="subject:capabilities"
             >
               <summary>
-                <h4>能力与连接</h4>
+                <h4>{t("execution.subject.capabilitiesAndConnection")}</h4>
                 <ChevronRight size={14} aria-hidden="true" />
               </summary>
               <div className="subject-settings-group">
                 <dl>
                   {!profile && (
                     <>
-                      <dt>名字</dt>
+                      <dt>{t("execution.subject.nameLabel")}</dt>
                       <dd>{subject?.name ?? "Morphz"}</dd>
                     </>
                   )}
-                  <dt>默认模型</dt>
-                  <dd title={runtime.model || "尚未配置"}>
-                    {runtime.model || "尚未配置"}
+                  <dt>{t("execution.subject.defaultModel")}</dt>
+                  <dd title={runtime.model || t("execution.subject.notConfigured")}>
+                    {runtime.model || t("execution.subject.notConfigured")}
                   </dd>
                 </dl>
                 {onModels && (
                   <Button unstyled onClick={onModels}>
                     <Settings2 />
-                    <span>模型与账号</span>
+                    <span>{t("execution.subject.modelsAndAccounts")}</span>
                     <ChevronRight className="subject-settings-chevron" />
                   </Button>
                 )}
                 <Button unstyled onClick={onConnection}>
                   <SlidersHorizontal />
-                  <span>智能体连接</span>
+                  <span>{t("execution.subject.agentConnection")}</span>
                   <ChevronRight className="subject-settings-chevron" />
                 </Button>
                 {runtime.harnesses?.length ||
@@ -625,7 +648,7 @@ export function SubjectSidebar({
                   >
                     <summary>
                       <Blocks />
-                      <span>已安装执行方式</span>
+                      <span>{t("execution.subject.installedHarnesses")}</span>
                       <ChevronRight className="subject-settings-chevron" />
                     </summary>
                     {runtime.harnesses?.map((h) => (
@@ -637,7 +660,7 @@ export function SubjectSidebar({
                     {runtime.retainedHarnesses?.length ? (
                       <div className="subject-harness-retained">
                         <span className="subject-harness-retained-label">
-                          未完成工作仍在使用
+                          {t("execution.subject.retainedHarnesses")}
                         </span>
                         {runtime.retainedHarnesses.map((h) => (
                           <p key={`${h.id}:${h.version}`}>

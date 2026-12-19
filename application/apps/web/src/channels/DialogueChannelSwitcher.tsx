@@ -9,6 +9,7 @@ import {
 import type { ChannelAccountView } from "../../../../packages/core/src/channels.js";
 import { ComposerOptions } from "../ComposerOptions.js";
 import { Button } from "../components/ui/index.js";
+import { t, useLocale } from "../i18n/index.js";
 import {
   ChannelBrandIcon,
   channelStatusPresentation,
@@ -30,6 +31,7 @@ function DialogueChannelSwitcherMenu({
   onAddChannel: () => void;
   onClose: () => void;
 }) {
+  useLocale();
   const { accounts, hasMore, loading, loadingMore, error, loadMore } =
     useChannelAccounts({
       enabled: true,
@@ -52,7 +54,9 @@ function DialogueChannelSwitcherMenu({
         }}
       >
         <MessageSquare size={15} aria-hidden="true" />
-        <span className="dialogue-channel-switcher-name">主对话</span>
+        <span className="dialogue-channel-switcher-name">
+          {t("channels.switcher.mainChat")}
+        </span>
         {!selectedConversationId && (
           <Check
             size={14}
@@ -65,16 +69,20 @@ function DialogueChannelSwitcherMenu({
       <div
         className="dialogue-channel-switcher-list"
         role="region"
-        aria-label="已接入通道"
+        aria-label={t("channels.switcher.connectedRegionLabel")}
       >
         {loading && accounts.length === 0 ? (
-          <p className="dialogue-channel-switcher-empty">正在读取通道…</p>
+          <p className="dialogue-channel-switcher-empty">
+            {t("channels.switcher.loading")}
+          </p>
         ) : error && accounts.length === 0 ? (
           <p className="dialogue-channel-switcher-empty" role="alert">
             {error}
           </p>
         ) : accounts.length === 0 ? (
-          <p className="dialogue-channel-switcher-empty">暂未接入外部通道</p>
+          <p className="dialogue-channel-switcher-empty">
+            {t("channels.list.empty")}
+          </p>
         ) : (
           accounts.map((account) => {
             const status = channelStatusPresentation(account);
@@ -114,7 +122,9 @@ function DialogueChannelSwitcherMenu({
                   <span className="sr-only">{status.label}</span>
                 </span>
                 {account.ownerClaimPending && (
-                  <span className="sidebar-channel-badge">待验证</span>
+                  <span className="sidebar-channel-badge">
+                    {t("channels.status.pendingVerification")}
+                  </span>
                 )}
                 {active && (
                   <Check
@@ -136,7 +146,9 @@ function DialogueChannelSwitcherMenu({
             disabled={loadingMore}
             onClick={() => void loadMore()}
           >
-            {loadingMore ? "加载中…" : "加载更多通道"}
+            {loadingMore
+              ? t("channels.action.loadingMore")
+              : t("channels.action.loadMore")}
           </Button>
         )}
       </div>
@@ -153,7 +165,7 @@ function DialogueChannelSwitcherMenu({
         }}
       >
         <Plus size={15} aria-hidden="true" />
-        <span>接入通道</span>
+        <span>{t("channels.action.connect")}</span>
       </Button>
     </>
   );
@@ -170,7 +182,7 @@ export function DialogueChannelSwitcher({
   onSelectMain,
   onSelectChannel,
   onAddChannel,
-  label = "切换或接入通道",
+  label,
   triggerTitle,
   triggerClassName = "icon-button composer-more dialogue-channel-switcher-trigger",
   triggerContent,
@@ -186,6 +198,8 @@ export function DialogueChannelSwitcher({
   triggerClassName?: string;
   triggerContent?: ReactNode;
 }) {
+  useLocale();
+  const resolvedLabel = label ?? t("channels.switcher.triggerLabel");
   const copy = useCopyReference();
   const mainLink = mainProjectId && !selectedConversationId
     ? copy({ kind: "conversation", projectId: mainProjectId, id: mainProjectId })
@@ -194,15 +208,15 @@ export function DialogueChannelSwitcher({
     <ComposerOptions
       below
       align="start"
-      label={label}
+      label={resolvedLabel}
       triggerTitle={triggerTitle}
-      menuLabel="对话通道"
+      menuLabel={t("channels.switcher.menuLabel")}
       triggerIcon={
         triggerContent ?? <ChevronDown size={15} aria-hidden="true" />
       }
       triggerClassName={triggerClassName}
       menuClassName="dialogue-channel-switcher-menu"
-      options={mainLink ? [{ ...mainLink, label: "复制对话链接" }] : []}
+      options={mainLink ? [{ ...mainLink, label: t("channels.switcher.copyChatLink") }] : []}
       content={(close) => (
         <DialogueChannelSwitcherMenu
           revision={revision}

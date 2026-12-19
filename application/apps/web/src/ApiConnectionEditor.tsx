@@ -5,6 +5,7 @@ import type {
   ModelSettingsAction,
 } from "../../../packages/core/src/model-settings.js";
 import { Button, Checkbox, Input } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 const protocolNames = {
   "openai-responses": "OpenAI Responses",
@@ -26,6 +27,7 @@ export function ApiConnectionEditor({
   onSave: (action: ModelSettingsAction) => Promise<boolean>;
   onReload: () => void;
 }) {
+  useLocale();
   const [baseUrl, setBaseUrl] = useState(connection.baseUrl);
   const [key, setKey] = useState("");
   const [endpointConfirmed, setEndpointConfirmed] = useState(false);
@@ -40,7 +42,7 @@ export function ApiConnectionEditor({
   return (
     <section
       className="model-connection-editor"
-      aria-label={`编辑连接：${label}`}
+      aria-label={t("settings.apiConnection.ariaLabel", { label })}
     >
       <div className="model-settings-section-heading">
         <div>
@@ -56,7 +58,7 @@ export function ApiConnectionEditor({
           onClick={onReload}
         >
           <RefreshCw size={14} />
-          重新载入连接
+          {t("settings.apiConnection.reload")}
         </Button>
       </div>
       <form
@@ -74,7 +76,7 @@ export function ApiConnectionEditor({
           htmlFor="edit-api-base-url"
           className="text-[12px] text-muted-foreground"
         >
-          API 地址（Base URL）
+          {t("settings.apiConnection.baseUrlLabel")}
         </label>
         <div className="model-connection-field">
           <Input
@@ -100,12 +102,12 @@ export function ApiConnectionEditor({
               (connection.endpointAccounts.length > 1 && !endpointConfirmed)
             }
           >
-            保存地址
+            {t("settings.apiConnection.saveEndpoint")}
           </Button>
         </div>
         {baseUrl.trim().replace(/\/$/, "") !== connection.baseUrl && (
           <small className="muted">
-            后续请求会将此连接的密钥发送到新地址，请确认它属于可信服务。
+            {t("settings.apiConnection.endpointWarning")}
           </small>
         )}
         {connection.endpointAccounts.length > 1 && (
@@ -115,7 +117,11 @@ export function ApiConnectionEditor({
               disabled={busy}
               onChange={(e) => setEndpointConfirmed(e.target.checked)}
             />
-            同时更新共用此地址的账号：{connection.endpointAccounts.join("、")}
+            {t("settings.apiConnection.sharedEndpointConfirm", {
+              accounts: connection.endpointAccounts.join(
+                t("settings.listSeparator"),
+              ),
+            })}
           </label>
         )}
       </form>
@@ -149,7 +155,7 @@ export function ApiConnectionEditor({
             maxLength={16384}
             autoComplete="new-password"
             spellCheck={false}
-            placeholder="输入新密钥以替换，留空保持原密钥"
+            placeholder={t("settings.apiConnection.keyPlaceholder")}
             onChange={(e) => setKey(e.target.value)}
           />
           <Button
@@ -163,7 +169,7 @@ export function ApiConnectionEditor({
               (connection.keyAccounts.length > 1 && !keyConfirmed)
             }
           >
-            更新密钥
+            {t("settings.apiConnection.updateKey")}
           </Button>
         </div>
         {connection.keyUnavailableReason && (
@@ -176,12 +182,14 @@ export function ApiConnectionEditor({
               disabled={busy}
               onChange={(e) => setKeyConfirmed(e.target.checked)}
             />
-            同时更新共用此密钥的账号：{connection.keyAccounts.join("、")}
+            {t("settings.apiConnection.sharedKeyConfirm", {
+              accounts: connection.keyAccounts.join(t("settings.listSeparator")),
+            })}
           </label>
         )}
       </form>
       <small className="muted">
-        原密钥不回显。地址和密钥分别保存，不改变已选模型，也不会发起测试或重发消息。
+        {t("settings.apiConnection.footerNote")}
       </small>
     </section>
   );

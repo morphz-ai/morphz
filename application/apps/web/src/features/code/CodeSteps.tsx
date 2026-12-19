@@ -15,6 +15,8 @@ import type {
 } from "../../../../../packages/core/src/execution.js";
 import type { WorkspaceClient } from "../../client.js";
 import { Button } from "../../components/ui/index.js";
+import { formatTime } from "../../i18n/format.js";
+import { t, useLocale } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import {
   executionJobsInReadingOrder,
@@ -25,7 +27,7 @@ import { useExecutionInspection } from "../execution/useExecutionInspection.js";
 import { quoteSource } from "../../text-quote-dom.js";
 import { CodePayload, EditPreview } from "./CodePayload.js";
 import { commandExit, requestedEdits } from "./code-timeline.js";
-import { operation, operationCounts } from "./code-work.js";
+import { operation, operationCounts, operationLabel } from "./code-work.js";
 import { mergeCodeSteps, type StepData } from "./code-step-data.js";
 
 type Job = ExecutionSnapshot["jobs"][number];
@@ -78,6 +80,7 @@ export function Step({
   onInspect: () => void;
   children?: ReactNode;
 }) {
+  useLocale();
   const { tool, job } = step;
   const [expanded, setExpanded] = useState(false);
   const state = client.boot!.workspace;
@@ -119,7 +122,7 @@ export function Step({
           {detail && detail !== title && <code title={detail}>{detail}</code>}
           {saved?.result && <small>{saved.result}</small>}
         </span>
-        {file && <span className="code-review">审阅</span>}
+        {file && <span className="code-review">{t("code.common.review")}</span>}
         <span className="code-status">
           {failed ? (
             <CircleAlert size={13} />
@@ -132,7 +135,7 @@ export function Step({
             ? job?.status === tool.status
               ? saved?.statusLabel
               : live.statusLabel
-            : `退出码 ${exit}`}
+            : t("code.common.exitCode", { code: exit })}
         </span>
         <ChevronRight className="code-caret" size={14} />
       </summary>
@@ -149,14 +152,20 @@ export function Step({
         >
           <div className="code-meta">
             {tool.name} ·{" "}
-            {new Date(step.at).toLocaleTimeString("zh-CN", { hour12: false })}
+            {formatTime(step.at, {
+              hour: "2-digit",
+              minute: "2-digit",
+              second: "2-digit",
+              hour12: false,
+            })}
           </div>
           {file && (
             <div>
-              <strong>写入请求</strong> · 不代表当前文件状态
+              <strong>{t("code.steps.writeRequest")}</strong> ·{" "}
+              {t("code.steps.writeRequestHint")}
               {edits.map((edit, index) => (
                 <div key={index}>
-                  {edit.all && <div>替换全部匹配项</div>}
+                  {edit.all && <div>{t("code.steps.replaceAll")}</div>}
                   <EditPreview edit={edit} args={tool.arguments} />
                 </div>
               ))}
@@ -170,7 +179,7 @@ export function Step({
           />
           {job?.error && <p role="alert">{job.error}</p>}
           {children}
-          {tool.truncated && <p>预览已截断，可从本轮执行记录查看详情。</p>}
+          {tool.truncated && <p>{t("code.steps.truncated")}</p>}
         </div>
       )}
     </details>
@@ -194,16 +203,17 @@ export function StepList({
   inspect?: (job: Job) => void;
   partial?: boolean;
 }) {
-  const [filter, setFilter] = useState("全部");
+  useLocale();
+  const [filter, setFilter] = useState("all");
   const counts = operationCounts(steps.map((s) => s.tool.name));
-  const current = counts.some(([k]) => k === filter) ? filter : "全部";
+  const current = counts.some(([k]) => k === filter) ? filter : "all";
   const visible = steps.filter(
-    (s) => current === "全部" || operation(s.tool.name) === current,
+    (s) => current === "all" || operation(s.tool.name) === current,
   );
   if (!steps.length) return null;
 
   const grouped =
-    current === "全部"
+    current === "all"
       ? groupConsecutiveReadSteps(visible)
       : visible.map((step) => ({ kind: "single" as const, step }));
 
@@ -223,17 +233,21 @@ export function StepList({
   );
 
   return (
-    <section className="code-process" aria-label="执行步骤">
-      <div className="code-categories" role="group" aria-label="筛选执行步骤">
+    <section className="code-process" aria-label={t("code.steps.sectionAria")}>
+      <div
+        className="code-categories"
+        role="group"
+        aria-label={t("code.steps.filterAria")}
+      >
         <Button
-          variant={current === "全部" ? "secondary" : "ghost"}
+          variant={current === "all" ? "secondary" : "ghost"}
           size="xs"
           type="button"
-          className={cn("code-filter-btn", current === "全部" && "is-active")}
-          aria-pressed={current === "全部"}
-          onClick={() => setFilter("全部")}
+          className={cn("code-filter-btn", current === "all" && "is-active")}
+          aria-pressed={current === "all"}
+          onClick={() => setFilter("all")}
         >
-          全部{" "}
+          {t("code.op.all")}{" "}
           <span>
             {steps.length}
             {partial ? " +" : ""}
@@ -249,10 +263,10 @@ export function StepList({
             aria-pressed={current === name}
             onClick={() => {
               stop();
-              setFilter(current === name ? "全部" : name);
+              setFilter(current === name ? "all" : name);
             }}
           >
-            {name} <span>{n}</span>
+            {operationLabel(name)} <span>{n}</span>
           </Button>
         ))}
       </div>
@@ -263,7 +277,9 @@ export function StepList({
           <details key={`read-group-${idx}`} className="code-read-group">
             <summary onClick={stop}>
               <BookOpen size={14} aria-hidden="true" />
-              <span>查阅了 {item.steps.length} 项文件/检索操作</span>
+              <span>
+                {t("code.steps.readGroupSummary", { count: item.steps.length })}
+              </span>
             </summary>
             <div className="code-read-group-items">
               {item.steps.map(renderStep)}
@@ -286,6 +302,7 @@ export function SavedSteps({
   live?: StepData[];
   stop: () => void;
 }) {
+  useLocale();
   const dialog = useRef<HTMLDialogElement>(null);
   const {
     snapshot,
@@ -307,18 +324,18 @@ export function SavedSteps({
   return (
     <>
       {!client.online ? (
-        <p role="status">离线，无法更新执行步骤。</p>
+        <p role="status">{t("code.steps.offline")}</p>
       ) : error ? (
         <p role="alert">
           {error}{" "}
           <Button variant="ghost" size="xs" type="button" onClick={() => void refresh()}>
-            重试
+            {t("code.steps.retry")}
           </Button>
         </p>
       ) : !snapshot && !live.length ? (
-        <p role="status">正在读取执行步骤…</p>
+        <p role="status">{t("code.steps.loading")}</p>
       ) : !steps.length ? (
-        <p className="code-meta">这轮暂无可显示的工具步骤。</p>
+        <p className="code-meta">{t("code.steps.empty")}</p>
       ) : null}
       {notice && <p role="status">{notice}</p>}
       {snapshot?.nextJobCursor && (
@@ -332,7 +349,7 @@ export function SavedSteps({
             void loadMore();
           }}
         >
-          查看更早步骤
+          {t("code.steps.loadEarlier")}
         </Button>
       )}
       <StepList
@@ -348,7 +365,7 @@ export function SavedSteps({
           <>
             {job.request_loaded === false && (
               <Button variant="ghost" size="xs" type="button" onClick={() => void readRequest(job.id)}>
-                读取调用参数
+                {t("code.steps.readRequest")}
               </Button>
             )}
             {job.result_event_id &&
@@ -360,10 +377,10 @@ export function SavedSteps({
                   disabled={!!busy}
                   onClick={() => void readResult(job.id)}
                 >
-                  {busy === job.id ? "读取中…" : "查看输出"}
+                  {busy === job.id ? t("code.common.loading") : t("code.steps.viewOutput")}
                 </Button>
               ) : !result.available ? (
-                <p>没有可读取的输出。</p>
+                <p>{t("code.steps.noOutput")}</p>
               ) : null)}
           </>
         )}

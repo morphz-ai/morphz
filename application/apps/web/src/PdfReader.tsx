@@ -23,6 +23,7 @@ import { SelectionActions } from "./SelectionActions.js";
 import { quoteSource as quoteAttributes } from "./text-quote-dom.js";
 import type { TextQuoteSource } from "../../../packages/core/src/text-quotes.js";
 import { Button, Input, Select } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 type Pdf = Extract<Content, { kind: "pdf" }>;
@@ -35,14 +36,15 @@ export function PdfAttachment({
   data?: string;
   toolbarTarget?: HTMLElement | null;
 }) {
+  useLocale();
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null),
-    [error, setError] = useState(""),
+    [error, setError] = useState(false),
     [page, setPage] = useState(1);
   const root = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(600);
   useEffect(() => {
     setPage(1);
-    setError("");
+    setError(false);
     setPdf(null);
     const task = getDocument({
       ...(data
@@ -59,7 +61,7 @@ export function PdfAttachment({
         if (!stopped) setPdf(p);
       })
       .catch(() => {
-        if (!stopped) setError("无法打开 PDF，请检查文件和连接。");
+        if (!stopped) setError(true);
       });
     const observer = new ResizeObserver((entries) =>
       setWidth(Math.max(200, Math.min(900, entries[0]!.contentRect.width))),
@@ -76,7 +78,11 @@ export function PdfAttachment({
       <Button
         unstyled
         disabled={page <= 1}
-        aria-label={toolbarTarget ? "PDF 上一页" : "附件上一页"}
+        aria-label={
+          toolbarTarget
+            ? t("reader.pdf.prevPage")
+            : t("reader.pdf.attachmentPrevPage")
+        }
         onClick={() => setPage(page - 1)}
       >
         <ChevronLeft />
@@ -87,7 +93,11 @@ export function PdfAttachment({
       <Button
         unstyled
         disabled={page >= pdf.numPages}
-        aria-label={toolbarTarget ? "PDF 下一页" : "附件下一页"}
+        aria-label={
+          toolbarTarget
+            ? t("reader.pdf.nextPage")
+            : t("reader.pdf.attachmentNextPage")
+        }
         onClick={() => setPage(page + 1)}
       >
         <ChevronRight />
@@ -97,7 +107,7 @@ export function PdfAttachment({
   return (
     <div ref={root}>
       {error ? (
-        <p role="alert">{error}</p>
+        <p role="alert">{t("reader.pdf.attachmentOpenFailed")}</p>
       ) : pdf ? (
         <>
           {toolbarTarget ? createPortal(controls, toolbarTarget) : controls}
@@ -109,7 +119,7 @@ export function PdfAttachment({
           />
         </>
       ) : (
-        <p>正在读取 PDF…</p>
+        <p>{t("reader.pdf.loading")}</p>
       )}
     </div>
   );
@@ -125,13 +135,14 @@ export function PdfPage({
   width: number;
   zoom?: number;
 }) {
+  useLocale();
   const canvas = useRef<HTMLCanvasElement>(null),
     layer = useRef<HTMLDivElement>(null);
-  const [error, setError] = useState(""),
+  const [error, setError] = useState(false),
     [ready, setReady] = useState(false);
   useEffect(() => {
     setReady(false);
-    setError("");
+    setError(false);
     layer.current?.replaceChildren();
     let stopped = false,
       render: RenderTask | undefined,
@@ -187,7 +198,7 @@ export function PdfPage({
       if (!stopped) {
         render?.cancel();
         text?.cancel();
-        setError("这一页未能渲染。可切换页码，或使用下方提取文字。");
+        setError(true);
       }
     });
     return () => {
@@ -198,12 +209,14 @@ export function PdfPage({
   }, [pdf, number, width, zoom]);
   return (
     <>
-      {error && <p role="alert">{error}</p>}
-      {!ready && !error && <p role="status">正在渲染第 {number} 页…</p>}
+      {error && <p role="alert">{t("reader.pdf.pageRenderFailed")}</p>}
+      {!ready && !error && (
+        <p role="status">{t("reader.pdf.renderingPage", { page: number })}</p>
+      )}
       <div
         className="pdf-page"
         style={{ width }}
-        aria-label={`PDF 第 ${number} 页`}
+        aria-label={t("reader.pdf.pageAria", { page: number })}
         aria-busy={!ready}
       >
         <canvas ref={canvas} />
@@ -229,10 +242,11 @@ export default function PdfReader({
   toolbarTarget?: HTMLElement | null;
   quoteSource?: Extract<TextQuoteSource, { kind: "artifact" }>;
 }) {
+  useLocale();
   const root = useRef<HTMLDivElement>(null);
   const { readLocal, writeLocal } = useState(() => scopedStorage())[0];
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null),
-    [error, setError] = useState("");
+    [error, setError] = useState(false);
   const [number, setNumber] = useState(() => {
     const saved =
       initialPage ?? readLocal<number>("pdf-page:" + content.assetId, 1);
@@ -272,7 +286,7 @@ export default function PdfReader({
         if (!stopped) setPdf(value);
       })
       .catch(() => {
-        if (!stopped) setError("PDF 原文件暂时无法读取，请重试或重新打开。");
+        if (!stopped) setError(true);
       });
     const observer = new ResizeObserver((entries) => {
       const available = Math.floor(entries[0]?.contentRect.width ?? 600);
@@ -392,11 +406,15 @@ export default function PdfReader({
     return exact.length <= 10000 ? exact : "";
   }
   const controls = (
-    <div className="pdf-controls" role="group" aria-label="PDF 阅读工具">
+    <div
+      className="pdf-controls"
+      role="group"
+      aria-label={t("reader.pdf.toolsAria")}
+    >
       <Button
         variant="ghost"
         size="icon-sm"
-        aria-label="PDF 上一页"
+        aria-label={t("reader.pdf.prevPage")}
         disabled={number === 1}
         onClick={() => go(number - 1)}
       >
@@ -404,7 +422,7 @@ export default function PdfReader({
       </Button>
       <label>
         <Select
-          aria-label="PDF 页码"
+          aria-label={t("reader.pdf.pageNumberAria")}
           className="w-auto"
           value={number}
           onChange={(e) => go(Number(e.target.value))}
@@ -420,7 +438,7 @@ export default function PdfReader({
       <Button
         variant="ghost"
         size="icon-sm"
-        aria-label="PDF 下一页"
+        aria-label={t("reader.pdf.nextPage")}
         disabled={number === content.pages.length}
         onClick={() => go(number + 1)}
       >
@@ -429,8 +447,8 @@ export default function PdfReader({
       <Button
         variant="ghost"
         size="icon-sm"
-        aria-label="缩小"
-        title="缩小"
+        aria-label={t("reader.pdf.zoomOut")}
+        title={t("reader.pdf.zoomOut")}
         disabled={zoomIndex <= 0}
         onClick={() =>
           zoomIndex > 0 && updateZoom(PDF_ZOOM_LEVELS[zoomIndex - 1]!)
@@ -442,8 +460,8 @@ export default function PdfReader({
         variant="ghost"
         size="xs"
         className="pdf-zoom-reset"
-        aria-label="重置缩放"
-        title="点击恢复 100%"
+        aria-label={t("reader.pdf.zoomResetAria")}
+        title={t("reader.pdf.zoomResetTitle")}
         onClick={() => updateZoom(1)}
       >
         {Math.round(zoom * 100)}%
@@ -451,8 +469,8 @@ export default function PdfReader({
       <Button
         variant="ghost"
         size="icon-sm"
-        aria-label="放大"
-        title="放大"
+        aria-label={t("reader.pdf.zoomIn")}
+        title={t("reader.pdf.zoomIn")}
         disabled={zoomIndex >= PDF_ZOOM_LEVELS.length - 1}
         onClick={() =>
           zoomIndex < PDF_ZOOM_LEVELS.length - 1 &&
@@ -464,8 +482,8 @@ export default function PdfReader({
       <Button
         unstyled
         className="pdf-continuous-toggle"
-        aria-label="连续滚动"
-        title="切换单页 / 连续滚动"
+        aria-label={t("reader.pdf.continuousAria")}
+        title={t("reader.pdf.continuousTitle")}
         aria-pressed={continuous}
         onClick={() => {
           const next = !continuous;
@@ -473,12 +491,12 @@ export default function PdfReader({
           writeLocal("pdf-layout:" + content.assetId, next);
         }}
       >
-        连续
+        {t("reader.pdf.continuousLabel")}
       </Button>
       <Button
         unstyled
-        aria-label="查找 PDF 文字"
-        title="查找 PDF 文字 · ⌘F / Ctrl+F"
+        aria-label={t("reader.pdf.findAria")}
+        title={t("reader.pdf.findTitle")}
         aria-pressed={findOpen}
         onClick={() => {
           const next = !findOpen;
@@ -515,7 +533,7 @@ export default function PdfReader({
         <div
           className="pdf-find-bar"
           role="search"
-          aria-label="PDF 页内查找"
+          aria-label={t("reader.pdf.findBarAria")}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               e.preventDefault();
@@ -527,8 +545,8 @@ export default function PdfReader({
           <Input
             unstyled
             ref={findInputRef}
-            aria-label="查找 PDF 关键词"
-            placeholder="查找全文关键词…"
+            aria-label={t("reader.pdf.findInputAria")}
+            placeholder={t("reader.pdf.findPlaceholder")}
             value={findQuery}
             onChange={(e) => setFindQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -551,7 +569,7 @@ export default function PdfReader({
           <Button
             unstyled
             className="icon-button"
-            aria-label="上一个匹配"
+            aria-label={t("reader.pdf.findPrevMatch")}
             disabled={!findMatches.length}
             onClick={() => jumpMatch(-1)}
           >
@@ -560,7 +578,7 @@ export default function PdfReader({
           <Button
             unstyled
             className="icon-button"
-            aria-label="下一个匹配"
+            aria-label={t("reader.pdf.findNextMatch")}
             disabled={!findMatches.length}
             onClick={() => jumpMatch(1)}
           >
@@ -569,7 +587,7 @@ export default function PdfReader({
           <Button
             unstyled
             className="icon-button"
-            aria-label="关闭 PDF 查找"
+            aria-label={t("reader.pdf.findClose")}
             onClick={() => setFindOpen(false)}
           >
             <X />
@@ -578,7 +596,7 @@ export default function PdfReader({
       )}
       {error ? (
         <p role="alert" className="error-banner">
-          {error}
+          {t("reader.pdf.originalReadFailed")}
         </p>
       ) : pdf ? (
         continuous ? (
@@ -605,7 +623,7 @@ export default function PdfReader({
                       className="pdf-page-placeholder"
                       style={{ minHeight: Math.round(width * zoom * 1.3) }}
                     >
-                      第 {p} 页
+                      {t("reader.pdf.pagePlaceholder", { page: p })}
                     </div>
                   )}
                 </div>
@@ -622,13 +640,14 @@ export default function PdfReader({
           />
         )
       ) : (
-        <p role="status">正在打开 PDF…</p>
+        <p role="status">{t("reader.pdf.opening")}</p>
       )}
       <details className="pdf-extracted">
-        <summary>第 {number} 页的提取文字</summary>
+        <summary>
+          {t("reader.pdf.extractedSummary", { page: number })}
+        </summary>
         <p>
-          {content.pages[number - 1] ||
-            "这一页没有可提取文字。可阅读页面图像；暂不提供 OCR。"}
+          {content.pages[number - 1] || t("reader.pdf.extractedEmpty")}
         </p>
       </details>
     </div>

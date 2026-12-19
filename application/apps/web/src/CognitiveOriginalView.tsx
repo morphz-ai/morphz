@@ -4,6 +4,7 @@ import type { Workspace } from "../../../packages/core/src/model.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import type { CognitiveOriginal } from "./host/use-cognitive-original.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 /** Read-only App-owned original. The Host's existing toolbar and composer stay
  * the only owners of navigation/input; no builtin Artifact or numeric version
@@ -23,13 +24,14 @@ export function CognitiveOriginalView({
   state: Workspace;
   onOpen: (id: string) => void;
 }) {
+  useLocale();
   const content = original?.original.content;
   const version = original?.locator.object.versionRef;
   const controls = (
     <div className="editor-actions">
       {version && (
         <span className="muted" title={version}>
-          版本：{version}
+          {t("shell.original.version", { version })}
         </span>
       )}
       {(original || message) && (
@@ -38,12 +40,16 @@ export function CognitiveOriginalView({
           className="secondary-action"
           type="button"
           onClick={onRetry}
-          aria-label={message ? "重试读取原件" : "重新读取原件"}
-          title={message ? "重试读取原件" : "重新读取原件"}
+          aria-label={
+            message ? t("shell.original.retryRead") : t("shell.original.reread")
+          }
+          title={
+            message ? t("shell.original.retryRead") : t("shell.original.reread")
+          }
         >
           <RotateCcw aria-hidden="true" />
           <span className="toolbar-action-label">
-            {message ? "重试" : "重新读取"}
+            {message ? t("shell.original.retry") : t("shell.original.rereadShort")}
           </span>
         </Button>
       )}
@@ -54,12 +60,12 @@ export function CognitiveOriginalView({
       {toolbarTarget && createPortal(controls, toolbarTarget)}
       <article
         className="object-paper"
-        aria-label={original?.original.title ?? "原件"}
+        aria-label={original?.original.title ?? t("shell.original.ariaLabel")}
       >
         {message ? (
           <p role="alert">{message}</p>
         ) : !content ? (
-          <p role="status">正在读取原件…</p>
+          <p role="status">{t("shell.original.loading")}</p>
         ) : (
           <div className="document-body">
             {content.format === "markdown" ? (

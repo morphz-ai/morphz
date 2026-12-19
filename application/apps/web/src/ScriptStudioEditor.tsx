@@ -14,20 +14,14 @@ import { ComposerOptions, type ComposerOption } from "./ComposerOptions.js";
 import type { ScriptLocation } from "../../../packages/core/src/script-delivery.js";
 import { quoteSource } from "./text-quote-dom.js";
 import {
-  scriptAuthorName,
-  scriptDisplayTime,
-  scriptEventLabels,
-  scriptEventNote,
-  scriptStatusLabels,
-} from "../../../packages/core/src/script-studio-presentation.js";
-import {
-  prepareScriptGeneration,
   scriptDraftSchema,
   scriptIssues,
   scriptStructureIssues,
   scriptImpact,
+  prepareScriptGeneration,
   type ScriptDraft,
   type ScriptGeneration,
+  type ScriptItem,
   type ScriptReview,
 } from "../../../packages/core/src/script-studio.js";
 import { quotedText, type Artifact } from "../../../packages/core/src/model.js";
@@ -63,6 +57,68 @@ import {
   TabsTrigger,
   Textarea,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { formatDateTime } from "./i18n/format.js";
+
+const SCRIPT_TIME_FORMAT: Intl.DateTimeFormatOptions = {
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+};
+
+function getScriptStatusLabels() {
+  return {
+    draft: t("script.status.draft"),
+    "in-review": t("script.status.inReview"),
+    approved: t("script.status.approved"),
+    locked: t("script.status.locked"),
+  };
+}
+
+function getScriptEventLabels(): Record<
+  ScriptItem["events"][number]["action"],
+  string
+> {
+  return {
+    submit: t("script.event.submit"),
+    approve: t("script.event.approve"),
+    "request-changes": t("script.event.requestChanges"),
+    lock: t("script.event.lock"),
+    unlock: t("script.event.unlock"),
+    revise: t("script.event.revise"),
+    invalidate: t("script.event.invalidate"),
+  };
+}
+
+function getAuthorName(
+  author: { actantId: string; principalId: string },
+  actants: Array<{ id: string; principalId: string; name: string }>,
+) {
+  return (
+    actants.find(
+      (a) => a.id === author.actantId && a.principalId === author.principalId,
+    )?.name || t("script.common.unnamedParticipant")
+  );
+}
+
+function formatEventNote(
+  resolveTitle: (itemId: string, revision?: number) => string | undefined,
+  event: ScriptItem["events"][number],
+) {
+  // Only translate machine-authored invalidation text, never rewrite a human's note.
+  if (event.action !== "invalidate") return event.note;
+  const match = /^上游 (.+) 更新至 v(\d+)$/.exec(event.note);
+  if (!match) return event.note;
+  const title = resolveTitle(match[1]!, Number(match[2]));
+  return t("script.event.upstreamUpdated", {
+    title: title || t("script.fieldValue.unavailableDoc"),
+    revision: match[2]!,
+  });
+}
 
 type DraftState = { baseRevision: number; draft: ScriptDraft };
 type GenerationDraft = {
@@ -87,6 +143,7 @@ type Props = {
   ) => ScriptComposeResult;
 };
 export function ScriptItemEditor(props: Props) {
+  useLocale();
   const read = useScriptEditorRead(
     `item:${props.client.boot!.csrfToken}:${props.production.id}:${props.item.id}`,
     props.item.revision,
@@ -104,7 +161,7 @@ export function ScriptItemEditor(props: Props) {
   if (!read.value)
     return (
       <p className="script-hint" role={read.error ? "alert" : "status"}>
-        {read.error || "正在读取文稿…"}
+        {read.error || t("script.editor.reading")}
       </p>
     );
   return (
@@ -135,6 +192,9 @@ function ScriptItemEditorView({
   toolbarTarget,
   studioOptions = [],
 }: Props & { version: ScriptEditorVersion }) {
+  useLocale();
+  const scriptStatusLabels = getScriptStatusLabels();
+  const scriptEventLabels = getScriptEventLabels();
   const boot = client.boot!;
   const storage = scopedStorage(`${boot.centerId}:${boot.principalId}`);
   const localKey = draftKey(`script:${production.id}:${item.id}`);
@@ -236,12 +296,12 @@ function ScriptItemEditorView({
     production.reviewerPrincipalIds
       .map((principalId) =>
         principalId === boot.principalId
-          ? "你"
+          ? t("script.common.you")
           : boot.workspace.actants.find(
               (a) => a.principalId === principalId && a.kind === "human",
-            )?.name || "不可用的审阅人",
+            )?.name || t("script.common.unavailableReviewer"),
       )
-      .join("、") || "未指定";
+      .join(t("script.fieldValue.listSep")) || t("script.fieldValue.unassigned");
   const workflow = {
     productionId: production.id,
     itemId: item.id,
@@ -379,7 +439,7 @@ function ScriptItemEditorView({
       storage.writeLocal(`${localKey}:v${next.baseRevision}`, next.draft);
       storage.writeLocal(localKey + ":base", next.baseRevision);
     } catch {
-      setError("本机草稿未能保存，请保留此窗口并复制正文；不要刷新。");
+      setError(t("script.editor.localDraftSaveError"));
     }
   }
   function update(patch: Partial<ScriptDraft>) {
@@ -422,20 +482,20 @@ function ScriptItemEditorView({
         snapshot?.principalId !== boot.principalId ||
         saved.revision <= local.baseRevision
       )
-        throw new Error(
-          "保存回执已返回，但未取得同身份的新文稿；原草稿保留，请刷新核对。",
-        );
+        throw new Error(t("script.editor.saveReceiptMismatch"));
       const next = {
         baseRevision: saved.revision,
         draft: structuredClone(saved.draft),
       };
       setConfirmedBase(next);
       if (editEpoch.current !== pinnedEditEpoch) {
-        setNotice(`已保存 v${saved.revision}；本机新改动已保留，请核对版本。`);
+        setNotice(
+          t("script.editor.savedWithNewLocal", { revision: saved.revision }),
+        );
         return true;
       }
       persist(next);
-      setNotice(`已保存 v${saved.revision}`);
+      setNotice(t("script.editor.saved", { revision: saved.revision }));
       return true;
     } finally {
       saving.current = false;
@@ -471,12 +531,12 @@ function ScriptItemEditorView({
         snapshot?.principalId !== boot.principalId ||
         restored.revision <= item.revision
       )
-        throw new Error(
-          "回退回执已返回，但未取得同身份的新版本；请刷新核对，原草稿已保留。",
-        );
+        throw new Error(t("script.editor.restoreReceiptMismatch"));
       if (editEpoch.current !== pinnedEditEpoch) {
         setNotice(
-          `已回退为 v${restored.revision}；本机新改动已保留，请核对版本。`,
+          t("script.editor.restoredWithNewLocal", {
+            revision: restored.revision,
+          }),
         );
         return;
       }
@@ -486,7 +546,7 @@ function ScriptItemEditorView({
       };
       setConfirmedBase(next);
       persist(next);
-      setNotice(`已回退为 v${restored.revision}`);
+      setNotice(t("script.editor.restored", { revision: restored.revision }));
       setPane("edit");
     } finally {
       pendingFocusReturn.current = restoreFocus;
@@ -510,11 +570,15 @@ function ScriptItemEditorView({
   };
   const controls = (
     <>
-      <TabsList unstyled className="script-tabs" aria-label="剧本文稿视图">
+      <TabsList
+        unstyled
+        className="script-tabs"
+        aria-label={t("script.editor.viewsAria")}
+      >
         {(
           [
-            ["edit", "正文"],
-            ["history", `版本 · v${item.revision}`],
+            ["edit", t("script.editor.tabBody")],
+            ["history", t("script.editor.tabHistory", { revision: item.revision })],
           ] as const
         ).map(([key, label]) => (
           <TabsTrigger
@@ -531,7 +595,11 @@ function ScriptItemEditorView({
             tabIndex={
               pane === key || (key === "edit" && pane !== "history") ? 0 : -1
             }
-            title={key === "history" ? "版本与回退" : "当前正文"}
+            title={
+              key === "history"
+                ? t("script.editor.tabHistoryTitle")
+                : t("script.editor.tabBodyTitle")
+            }
             onClick={() => changePane(key)}
             onKeyDown={(event) => {
               const tabs = Array.from(
@@ -566,15 +634,19 @@ function ScriptItemEditorView({
         size="sm"
         type="button"
         className="script-guide"
-        aria-label={item.hasText ? "指导修改" : "生成正文"}
+        aria-label={
+          item.hasText
+            ? t("script.editor.guideRewrite")
+            : t("script.editor.guideDraft")
+        }
         title={
           item.status === "locked"
-            ? "已锁稿，解锁后可修改"
+            ? t("script.editor.lockedTitle")
             : dirty && canWrite && !stale
-              ? "有未保存修改；点击可先保存再继续"
+              ? t("script.editor.dirtyBeforeGuide")
               : item.hasText
-                ? "指导修改"
-                : "生成正文"
+                ? t("script.editor.guideRewrite")
+                : t("script.editor.guideDraft")
         }
         disabled={!canWrite || stale || item.status === "locked"}
         onClick={() => {
@@ -584,7 +656,11 @@ function ScriptItemEditorView({
         }}
       >
         <Sparkles />
-        <span>{item.hasText ? "指导修改" : "生成正文"}</span>
+        <span>
+          {item.hasText
+            ? t("script.editor.guideRewrite")
+            : t("script.editor.guideDraft")}
+        </span>
       </Button>
       {pane === "edit" && (
         <Button
@@ -592,13 +668,13 @@ function ScriptItemEditorView({
           size="icon"
           type="button"
           className="icon-button script-save"
-          aria-label="保存文稿"
+          aria-label={t("script.editor.saveAria")}
           title={
             savePending
-              ? "正在保存…"
+              ? t("script.editor.savingTitle")
               : dirty
-                ? "保存文稿 · ⌘S / Ctrl+S"
-                : "无未保存修改"
+                ? t("script.editor.saveShortcutTitle")
+                : t("script.editor.noUnsavedChanges")
           }
           disabled={!editable || !dirty || restoring || savePending}
           aria-busy={savePending}
@@ -609,34 +685,40 @@ function ScriptItemEditorView({
           ) : (
             <Save />
           )}
-          <span className="visually-hidden">保存文稿</span>
+          <span className="visually-hidden">
+            {t("script.editor.saveAria")}
+          </span>
         </Button>
       )}
       <ComposerOptions
-        label="文稿选项"
-        menuLabel="文稿选项菜单"
+        label={t("script.editor.options")}
+        menuLabel={t("script.editor.optionsMenu")}
         below
         options={[
           {
-            label: `审阅${item.currentPendingReviewCount ? ` · ${item.currentPendingReviewCount} 条意见` : ""}`,
+            label: item.currentPendingReviewCount
+              ? t("script.editor.menuReviewsWithCount", {
+                  count: item.currentPendingReviewCount,
+                })
+              : t("script.editor.menuReviews"),
             icon: <MessageSquareText />,
             pressed: pane === "reviews",
             onSelect: () => changePane("reviews"),
           },
           {
-            label: "检查与影响",
+            label: t("script.editor.menuChecks"),
             icon: <ListChecks />,
             pressed: pane === "checks",
             onSelect: () => changePane("checks"),
           },
           {
-            label: "连续性检查",
+            label: t("script.editor.menuContinuity"),
             icon: <ListChecks />,
             onSelect: () => setGeneration("continuity"),
             disabled: generationBlocked,
           },
           {
-            label: "影响分析",
+            label: t("script.editor.menuImpact"),
             icon: <ListChecks />,
             onSelect: () => setGeneration("impact"),
             disabled: generationBlocked,
@@ -644,7 +726,11 @@ function ScriptItemEditorView({
           ...(production.totals.candidates > 0
             ? [
                 {
-                  label: `旧候选${item.pendingCandidateCount ? ` · ${item.pendingCandidateCount} 待选` : ""}`,
+                  label: item.pendingCandidateCount
+                    ? t("script.editor.menuCandidatesWithCount", {
+                        count: item.pendingCandidateCount,
+                      })
+                    : t("script.editor.menuCandidates"),
                   icon: <Archive />,
                   pressed: pane === "candidates",
                   onSelect: () => changePane("candidates"),
@@ -660,7 +746,7 @@ function ScriptItemEditorView({
       >
         {item.status !== "draft" && <>{scriptStatusLabels[item.status]} · </>}v
         {item.revision}
-        {dirty ? " · 本机未保存" : ""}
+        {dirty ? t("script.editor.statusUnsavedLocal") : ""}
         {notice ? ` · ${notice}` : ""}
       </small>
     </>
@@ -690,7 +776,7 @@ function ScriptItemEditorView({
             variant="ghost"
             size="xs"
             type="button"
-            aria-label="关闭错误提示"
+            aria-label={t("script.editor.closeErrorAria")}
             onClick={(event) => {
               event.currentTarget
                 .closest(".script-studio, .script-editor")
@@ -699,7 +785,7 @@ function ScriptItemEditorView({
               setError("");
             }}
           >
-            关闭
+            {t("script.common.close")}
           </Button>
         </div>
       )}
@@ -725,7 +811,7 @@ function ScriptItemEditorView({
             unstyled
             type="button"
             className="icon-button"
-            aria-label="关闭状态提示"
+            aria-label={t("script.editor.closeNoticeAria")}
             onClick={() => setNotice("")}
           >
             <X size={14} aria-hidden="true" />
@@ -734,8 +820,10 @@ function ScriptItemEditorView({
       )}
       {stale && dirty && (
         <p role="alert" className="script-warning">
-          中心已有 v{item.revision}；此草稿仍基于 v{local.baseRevision}
-          。保存将进行版本核对，不会覆盖新稿。请在历史中对照，复制需要的改动后再载入最新稿。
+          {t("script.editor.staleNotice", {
+            currentRevision: item.revision,
+            baseRevision: local.baseRevision,
+          })}
           <Button
             variant="secondary"
             size="sm"
@@ -747,18 +835,18 @@ function ScriptItemEditorView({
                 draft: structuredClone(current),
               });
               setNotice(
-                `已载入最新稿；旧 v${local.baseRevision} 的本机草稿仍可恢复。`,
+                t("script.editor.loadedLatestNotice", {
+                  baseRevision: local.baseRevision,
+                }),
               );
             }}
           >
-            保留旧草稿并载入最新稿
+            {t("script.editor.loadLatestButton")}
           </Button>
         </p>
       )}
       {item.status === "locked" && (
-        <p className="script-hint">
-          锁稿正文只读。修改必须先由指定审阅人说明原因解锁。
-        </p>
+        <p className="script-hint">{t("script.editor.lockedHint")}</p>
       )}
       {pane === "edit" && (
         <div
@@ -781,7 +869,7 @@ function ScriptItemEditorView({
         >
           <Input
             unstyled
-            aria-label="文稿标题"
+            aria-label={t("script.editor.itemTitleAria")}
             data-script-focus-anchor={!!toolbarTarget || undefined}
             value={draft.title}
             disabled={!editable}
@@ -791,7 +879,7 @@ function ScriptItemEditorView({
           <Textarea
             unstyled
             className="script-text"
-            aria-label="剧本正文"
+            aria-label={t("script.editor.bodyAria")}
             value={draft.text}
             readOnly={!editable}
             maxLength={100000}
@@ -808,10 +896,10 @@ function ScriptItemEditorView({
             className="script-metadata"
             onToggle={(event) => setMetadataOpen(event.currentTarget.open)}
           >
-            <summary>结构、来源与连续性信息</summary>
+            <summary>{t("script.editor.metadataSummary")}</summary>
             <div className="script-form-grid">
               <label>
-                目录次序
+                {t("script.field.order")}
                 <Input
                   type="number"
                   min={0}
@@ -822,7 +910,7 @@ function ScriptItemEditorView({
                 />
               </label>
               <label>
-                依据
+                {t("script.field.basis")}
                 <Select
                   value={draft.basis}
                   disabled={!editable}
@@ -830,16 +918,22 @@ function ScriptItemEditorView({
                     update({ basis: e.target.value as ScriptDraft["basis"] })
                   }
                 >
-                  <option value="original">原创</option>
-                  <option value="source">原作事实</option>
-                  <option value="adaptation">改编设定</option>
+                  <option value="original">
+                    {t("script.fieldValue.basisOriginal")}
+                  </option>
+                  <option value="source">
+                    {t("script.fieldValue.basisSource")}
+                  </option>
+                  <option value="adaptation">
+                    {t("script.fieldValue.basisAdaptation")}
+                  </option>
                 </Select>
               </label>
               {item.kind === "scene" && (
                 <label>
-                  所属分集
+                  {t("script.editor.parentEpisode")}
                   <Select
-                    aria-label="所属分集"
+                    aria-label={t("script.editor.parentEpisode")}
                     value={draft.parentId ?? ""}
                     disabled={!editable}
                     onChange={(e) => {
@@ -851,7 +945,7 @@ function ScriptItemEditorView({
                     }}
                   >
                     <option value="" disabled>
-                      请选择
+                      {t("script.common.choose")}
                     </option>
                     {production.items
                       .filter((i) => i.kind === "episode")
@@ -866,12 +960,20 @@ function ScriptItemEditorView({
             </div>
             {(
               [
-                ["location", "地点", 500],
-                ["storyTime", "故事时间", 1000],
-                ["audienceKnowledge", "观众已知", 5000],
-                ["characterKnowledge", "人物认知", 5000],
-                ["setupPayoff", "伏笔与兑现", 5000],
-                ["productionNotes", "制作说明", 5000],
+                ["location", t("script.field.location"), 500],
+                ["storyTime", t("script.field.storyTime"), 1000],
+                [
+                  "audienceKnowledge",
+                  t("script.field.audienceKnowledge"),
+                  5000,
+                ],
+                [
+                  "characterKnowledge",
+                  t("script.field.characterKnowledge"),
+                  5000,
+                ],
+                ["setupPayoff", t("script.field.setupPayoff"), 5000],
+                ["productionNotes", t("script.field.productionNotes"), 5000],
               ] as const
             ).map(([key, label, max]) => (
               <label key={key}>
@@ -886,7 +988,7 @@ function ScriptItemEditorView({
               </label>
             ))}
             <fieldset>
-              <legend>出场角色（同步固定依赖版本）</legend>
+              <legend>{t("script.editor.charactersLegend")}</legend>
               {production.items
                 .filter((i) => i.kind === "character")
                 .map((i) => (
@@ -910,8 +1012,8 @@ function ScriptItemEditorView({
                 ))}
             </fieldset>
             <fieldset ref={dependencies} tabIndex={-1}>
-              <legend>版本依赖</legend>
-              <small>更换版本是显式编辑，不会被后台更新自动替换。</small>
+              <legend>{t("script.editor.dependenciesLegend")}</legend>
+              <small>{t("script.editor.dependenciesHint")}</small>
               {production.items
                 .filter((i) => i.id !== item.id)
                 .map((i) => {
@@ -939,7 +1041,9 @@ function ScriptItemEditorView({
                       {ref && (
                         <Select
                           data-dependency-id={i.id}
-                          aria-label={`${i.title}依赖版本`}
+                          aria-label={t("script.editor.dependencyVersionAria", {
+                            title: i.title,
+                          })}
                           disabled={!editable}
                           value={ref.revision}
                           onChange={(e) =>
@@ -959,7 +1063,9 @@ function ScriptItemEditorView({
                           ).map((v) => (
                             <option key={v.revision} value={v.revision}>
                               v{v.revision}
-                              {v.revision === i.revision ? " 当前" : " 历史"}
+                              {v.revision === i.revision
+                                ? t("script.editor.versionCurrent")
+                                : t("script.editor.versionHistory")}
                             </option>
                           ))}
                         </Select>
@@ -969,7 +1075,7 @@ function ScriptItemEditorView({
                 })}
             </fieldset>
             <fieldset>
-              <legend>精确原作引用</legend>
+              <legend>{t("script.editor.sourcesLegend")}</legend>
               {draft.sources.map((s, n) => (
                 <div key={n} className="script-source">
                   <small>
@@ -981,7 +1087,9 @@ function ScriptItemEditorView({
                       s.artifactId}{" "}
                     · v{s.revision}
                   </small>
-                  <blockquote>{s.quote || "整份版本引用"}</blockquote>
+                  <blockquote>
+                    {s.quote || t("script.fieldValue.wholeVersionRef")}
+                  </blockquote>
                   <Button
                     variant="secondary"
                     size="sm"
@@ -993,7 +1101,7 @@ function ScriptItemEditorView({
                       })
                     }
                   >
-                    移除此引用
+                    {t("script.editor.removeSource")}
                   </Button>
                 </div>
               ))}
@@ -1004,11 +1112,9 @@ function ScriptItemEditorView({
                 disabled={!editable || draft.sources.length >= 100}
                 onClick={() => setSourceOpen(true)}
               >
-                引用项目原文
+                {t("script.editor.addSourceRef")}
               </Button>
-              <small>
-                外部原作请通过宿主附件或已授权目录处理；这里仅选择本项目已持久化的确切内容版本。
-              </small>
+              <small>{t("script.editor.sourcesHint")}</small>
             </fieldset>
           </details>
         </div>
@@ -1016,7 +1122,7 @@ function ScriptItemEditorView({
       {pane === "candidates" && (
         <div
           id={`${tabId}-candidates-panel`}
-          aria-label="旧候选"
+          aria-label={t("script.editor.menuCandidates")}
           tabIndex={-1}
           data-script-focus-anchor={!!toolbarTarget || undefined}
           role="tabpanel"
@@ -1038,28 +1144,34 @@ function ScriptItemEditorView({
       {pane === "reviews" && (
         <div
           id={`${tabId}-reviews-panel`}
-          aria-label="审阅"
+          aria-label={t("script.editor.menuReviews")}
           role="tabpanel"
           tabIndex={-1}
           data-script-focus-anchor={!!toolbarTarget || undefined}
         >
-          <section className="script-workflow" aria-label="人工审阅与锁稿">
+          <section
+            className="script-workflow"
+            aria-label={t("script.editor.workflowAria")}
+          >
             <div className="script-review-context">
               <strong>
-                审阅人：{reviewerNames} ·{" "}
-                {item.status === "draft"
-                  ? "未送审"
-                  : scriptStatusLabels[item.status]}{" "}
-                v{item.revision}
+                {t("script.editor.reviewHeader", {
+                  reviewers: reviewerNames,
+                  status:
+                    item.status === "draft"
+                      ? t("script.editor.notSubmitted")
+                      : scriptStatusLabels[item.status],
+                  revision: item.revision,
+                })}
               </strong>
               <p>
                 {item.status === "draft"
-                  ? "可选的人工审阅，不会发起智能体检查或通知他人。日常创作只需保存正文。"
+                  ? t("script.editor.workflowDraftHint")
                   : item.status === "in-review"
-                    ? "此版本等待指定审阅人确认；批准表示认可此版本，不会锁定正文。"
+                    ? t("script.editor.workflowInReviewHint")
                     : item.status === "approved"
-                      ? "此版本已获人工批准。锁稿后正文只读，修改前需要解锁。"
-                      : "正文已锁定。修改前需要指定审阅人说明原因并解锁。"}
+                      ? t("script.editor.workflowApprovedHint")
+                      : t("script.editor.workflowLockedHint")}
               </p>
             </div>
             {item.status === "draft" && (
@@ -1076,7 +1188,7 @@ function ScriptItemEditorView({
                   )
                 }
               >
-                提交审阅
+                {t("script.editor.submitReview")}
               </Button>
             )}
             {reviewer && item.status === "in-review" && (
@@ -1094,7 +1206,7 @@ function ScriptItemEditorView({
                     })
                   }
                 >
-                  批准此版本
+                  {t("script.editor.approveVersion")}
                 </Button>
                 <Button
                   variant="secondary"
@@ -1109,7 +1221,7 @@ function ScriptItemEditorView({
                     })
                   }
                 >
-                  退回修改
+                  {t("script.editor.requestChanges")}
                 </Button>
               </>
             )}
@@ -1123,7 +1235,7 @@ function ScriptItemEditorView({
                   void action(() => run({ action: "lock-item", ...workflow }))
                 }
               >
-                锁稿
+                {t("script.editor.lockItem")}
               </Button>
             )}
             {reviewer && item.status === "locked" && (
@@ -1140,7 +1252,7 @@ function ScriptItemEditorView({
                   })
                 }
               >
-                说明原因并解锁
+                {t("script.editor.unlockWithReason")}
               </Button>
             )}
           </section>
@@ -1165,7 +1277,7 @@ function ScriptItemEditorView({
                 productionId={production.id}
                 run={run}
                 disabled={!canWrite}
-                authorName={scriptAuthorName(r.author, boot.workspace.actants)}
+                authorName={getAuthorName(r.author, boot.workspace.actants)}
               />
             </div>
           ))}
@@ -1181,15 +1293,16 @@ function ScriptItemEditorView({
           className="script-history"
         >
           <label>
-            查看版本
+            {t("script.editor.viewVersion")}
             <Select
               value={historyRevision}
               onChange={(e) => setHistoryRevision(Number(e.target.value))}
             >
               {(historyRead.value?.versions ?? []).map((v) => (
                 <option key={v.revision} value={v.revision}>
-                  v{v.revision} · {scriptDisplayTime(v.createdAt)} ·{" "}
-                  {scriptAuthorName(v.author, boot.workspace.actants)}
+                  v{v.revision} ·{" "}
+                  {formatDateTime(v.createdAt, SCRIPT_TIME_FORMAT)} ·{" "}
+                  {getAuthorName(v.author, boot.workspace.actants)}
                 </option>
               ))}
             </Select>
@@ -1205,13 +1318,13 @@ function ScriptItemEditorView({
               restoring ||
               historyRevision >= item.revision
             }
-            title="保存为新版本，保留全部历史"
+            title={t("script.editor.restoreTitle")}
             onClick={() => void action(restoreVersion)}
           >
-            将此历史稿恢复为新版本
+            {t("script.editor.restoreButton")}
           </Button>
           <details>
-            <summary>本窗口的未提交草稿</summary>
+            <summary>{t("script.editor.localDraftsSummary")}</summary>
             {(historyRead.value?.versions ?? [])
               .toSorted((a, b) => a.revision - b.revision)
               .filter(
@@ -1240,28 +1353,30 @@ function ScriptItemEditorView({
                       }
                     }}
                   >
-                    恢复基于 v{v.revision} 的本机草稿
+                    {t("script.editor.restoreLocalDraft", {
+                      revision: v.revision,
+                    })}
                   </Button>
                 </p>
               ))}
           </details>
           <details>
-            <summary>审阅与锁稿记录</summary>
+            <summary>{t("script.editor.eventsSummary")}</summary>
             {(eventRead.value?.events ?? []).map((event, n) => (
               <div key={n}>
                 <p>
                   v{event.revision} · {scriptEventLabels[event.action]} ·{" "}
-                  {scriptAuthorName(event.author, boot.workspace.actants)} ·{" "}
-                  {scriptDisplayTime(event.createdAt)}
+                  {getAuthorName(event.author, boot.workspace.actants)} ·{" "}
+                  {formatDateTime(event.createdAt, SCRIPT_TIME_FORMAT)}
                   <br />
-                  {scriptEventNote(
+                  {formatEventNote(
                     (id, revision) =>
                       eventRead.value?.titles.get(`${id}:${revision}`),
                     event,
                   )}
                 </p>
                 <details>
-                  <summary>追溯信息</summary>
+                  <summary>{t("script.common.traceInfo")}</summary>
                   <small>
                     {event.author.actantId} · {event.author.principalId}
                   </small>
@@ -1275,14 +1390,12 @@ function ScriptItemEditorView({
       {pane === "checks" && (
         <div
           id={`${tabId}-checks-panel`}
-          aria-label="检查与影响"
+          aria-label={t("script.editor.menuChecks")}
           tabIndex={-1}
           data-script-focus-anchor={!!toolbarTarget || undefined}
           role="tabpanel"
         >
-          <p className="script-hint">
-            以下是确定性结构检查；语义连续性仍需生成检查和人工审阅。
-          </p>
+          <p className="script-hint">{t("script.editor.checksHint")}</p>
           {issues
             .filter((i) => i.itemId === item.id)
             .map((issue, n) => (
@@ -1304,7 +1417,7 @@ function ScriptItemEditorView({
                       const control =
                         issue.code === "missing-parent"
                           ? metadata.current?.querySelector<HTMLSelectElement>(
-                              'select[aria-label="所属分集"]',
+                              `select[aria-label="${t("script.editor.parentEpisode")}"]`,
                             )
                           : Array.from(
                               dependencies.current?.querySelectorAll<HTMLSelectElement>(
@@ -1323,23 +1436,26 @@ function ScriptItemEditorView({
                   }}
                 >
                   {issue.code === "unresolved-review"
-                    ? "处理意见"
+                    ? t("script.editor.handleReview")
                     : editable
-                      ? "查看并更新引用"
-                      : "查看引用"}
+                      ? t("script.editor.editReferences")
+                      : t("script.editor.viewReferences")}
                 </Button>
               </div>
             ))}
           {reviewRead.value && !issues.some((i) => i.itemId === item.id) && (
-            <p>当前未发现结构性问题。</p>
+            <p>{t("script.editor.noStructuralIssues")}</p>
           )}
           <p>
-            修改本条目将影响：
-            {scriptImpact({ head: production, items: production.items }, [
-              item.id,
-            ])
-              .map((id) => production.items.find((i) => i.id === id)!.title)
-              .join("、") || "尚无已登记下游"}
+            {t("script.editor.impactLabel", {
+              items:
+                scriptImpact({ head: production, items: production.items }, [
+                  item.id,
+                ])
+                  .map((id) => production.items.find((i) => i.id === id)!.title)
+                  .join(t("script.fieldValue.listSep")) ||
+                t("script.editor.noDownstream"),
+            })}
           </p>
         </div>
       )}
@@ -1347,17 +1463,19 @@ function ScriptItemEditorView({
         <NoteDialog
           title={
             noteAction.action === "approve"
-              ? "批准此版本"
+              ? t("script.editor.approveVersion")
               : noteAction.action === "unlock"
-                ? "说明原因并解锁"
-                : "退回修改"
+                ? t("script.editor.unlockWithReason")
+                : t("script.editor.requestChanges")
           }
           required={noteAction.action !== "approve"}
-          context={`本次决定：v${noteAction.revision}`}
+          context={t("script.editor.decisionContext", {
+            revision: noteAction.revision,
+          })}
           blocked={
             noteAction.revision !== item.revision ||
             noteAction.workflowRevision !== item.workflowRevision
-              ? "正文或审阅状态已变化，请关闭后重新核对；本次决定不会应用到新版本。"
+              ? t("script.editor.decisionBlocked")
               : undefined
           }
           onClose={() => setNoteAction(null)}
@@ -1428,7 +1546,7 @@ function ScriptItemEditorView({
         >
           <DialogHeader>
             <DialogTitle id="script-save-before-gen-title">
-              先保存当前修改再继续？
+              {t("script.editor.saveBeforeGenTitle")}
             </DialogTitle>
             <DialogClose
               disabled={savePending}
@@ -1437,7 +1555,7 @@ function ScriptItemEditorView({
           </DialogHeader>
           <DialogBody>
             <DialogDescription>
-              AI 指导修改需要基于已保存版本。确认后将先保存当前文稿，再打开生成要求设置。
+              {t("script.editor.saveBeforeGenDesc")}
             </DialogDescription>
           </DialogBody>
           <DialogFooter>
@@ -1447,7 +1565,7 @@ function ScriptItemEditorView({
               disabled={savePending}
               onClick={() => setPendingGenAfterSave(null)}
             >
-              取消
+              {t("script.common.cancel")}
             </Button>
             <Button
               variant="primary"
@@ -1464,7 +1582,9 @@ function ScriptItemEditorView({
                 });
               }}
             >
-              {savePending ? "保存中…" : "保存并继续"}
+              {savePending
+                ? t("script.editor.saving")
+                : t("script.editor.saveAndContinue")}
             </Button>
           </DialogFooter>
         </Dialog>
@@ -1499,6 +1619,7 @@ function NoteDialog({
   context?: string;
   blocked?: string;
 }) {
+  useLocale();
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1531,9 +1652,9 @@ function NoteDialog({
         {context && <p className="script-hint">{context}</p>}
         {blocked && <FieldError>{blocked}</FieldError>}
         <Field>
-          说明
+          {t("script.editor.noteLabel")}
           <Textarea
-            aria-label="决定说明"
+            aria-label={t("script.editor.noteAria")}
             value={note}
             onChange={(e) => setNote(e.target.value)}
             maxLength={5000}
@@ -1543,12 +1664,8 @@ function NoteDialog({
         </Field>
         {error && <FieldError>{error}</FieldError>}
         <DialogFooter>
-          <Button
-            variant="secondary"
-            disabled={busy}
-            onClick={onClose}
-          >
-            取消
+          <Button variant="secondary" disabled={busy} onClick={onClose}>
+            {t("script.common.cancel")}
           </Button>
           <Button
             variant="primary"
@@ -1556,7 +1673,7 @@ function NoteDialog({
             type="submit"
             disabled={busy || !!blocked || (required && !note.trim())}
           >
-            确认
+            {t("script.common.confirm")}
           </Button>
         </DialogFooter>
       </form>
@@ -1576,6 +1693,7 @@ function ReviewForm({
   disabled: boolean;
   quote: string;
 }) {
+  useLocale();
   const [quote, setQuote] = useState(selected);
   const [body, setBody] = useState("");
   const [severity, setSeverity] = useState<ScriptReview["severity"]>("note");
@@ -1603,9 +1721,9 @@ function ReviewForm({
       }}
     >
       <label>
-        引用原文（v{item.revision}）
+        {t("script.editor.reviewQuoteLabel", { revision: item.revision })}
         <Textarea
-          aria-label="审阅引用"
+          aria-label={t("script.editor.reviewQuoteAria")}
           rows={2}
           value={quote}
           onChange={(e) => setQuote(e.target.value)}
@@ -1614,9 +1732,9 @@ function ReviewForm({
         />
       </label>
       <label>
-        审阅意见
+        {t("script.editor.reviewBodyLabel")}
         <Textarea
-          aria-label="审阅意见"
+          aria-label={t("script.editor.reviewBodyLabel")}
           rows={2}
           value={body}
           onChange={(e) => setBody(e.target.value)}
@@ -1627,19 +1745,26 @@ function ReviewForm({
       </label>
       <div className="script-edit-actions">
         <Select
-          aria-label="意见级别"
+          aria-label={t("script.editor.severityAria")}
           value={severity}
           disabled={disabled}
           onChange={(e) =>
             setSeverity(e.target.value as ScriptReview["severity"])
           }
         >
-          <option value="note">建议</option>
-          <option value="warning">警告</option>
-          <option value="blocking">阻断</option>
+          <option value="note">{t("script.editor.severityNote")}</option>
+          <option value="warning">{t("script.editor.severityWarning")}</option>
+          <option value="blocking">
+            {t("script.editor.severityBlocking")}
+          </option>
         </Select>
-        <Button variant="primary" size="sm" type="submit" disabled={disabled || !body.trim()}>
-          添加意见
+        <Button
+          variant="primary"
+          size="sm"
+          type="submit"
+          disabled={disabled || !body.trim()}
+        >
+          {t("script.editor.addReview")}
         </Button>
       </div>
       {error && <p role="alert">{error}</p>}
@@ -1659,39 +1784,53 @@ function ReviewRow({
   disabled: boolean;
   authorName: string;
 }) {
+  useLocale();
   const [resolving, setResolving] = useState(false);
   return (
     <article className="script-review">
       <small>
         v{review.itemRevision}
         {review.contextRevision
-          ? ` · 制作规范 v${review.contextRevision}`
+          ? t("script.editor.reviewContextVersion", {
+              revision: review.contextRevision,
+            })
           : ""}{" "}
         · {authorName} ·{" "}
-        {{ note: "建议", warning: "警告", blocking: "阻断" }[review.severity]} ·{" "}
+        {
+          {
+            note: t("script.editor.severityNote"),
+            warning: t("script.editor.severityWarning"),
+            blocking: t("script.editor.severityBlocking"),
+          }[review.severity]
+        }{" "}
+        ·{" "}
         {review.resolvedAt
-          ? "已解决"
+          ? t("script.editor.reviewResolved")
           : review.historicalOnly
-            ? "历史留档"
-            : "待处理"}
+            ? t("script.editor.reviewHistorical")
+            : t("script.editor.reviewPending")}
       </small>
       <details>
-        <summary>追溯信息</summary>
+        <summary>{t("script.common.traceInfo")}</summary>
         <small>
           {review.author.actantId} · {review.author.principalId}
         </small>
       </details>
       {review.historicalOnly ? (
-        <p className="script-hint">历史意见，不阻断当前稿</p>
+        <p className="script-hint">{t("script.editor.reviewHistoricalHint")}</p>
       ) : !review.resolvedAt && review.severity === "blocking" ? (
         <p className="script-warning">
-          当前阻断意见，须记录解决方式后才能批准锁稿。
+          {t("script.editor.reviewBlockingHint")}
         </p>
       ) : null}
       <blockquote>{review.quote}</blockquote>
       <p>{review.body}</p>
       {review.resolvedAt ? (
-        <p>处理：{review.resolution}</p>
+        <p>
+          {t("script.editor.reviewResolution", {
+            resolution: review.resolution ?? "",
+          })}
+        </p>
       ) : (
         <Button
           variant="secondary"
@@ -1700,12 +1839,12 @@ function ReviewRow({
           disabled={disabled}
           onClick={() => setResolving(true)}
         >
-          记录解决方式
+          {t("script.editor.resolveReviewButton")}
         </Button>
       )}
       {resolving && (
         <NoteDialog
-          title="解决审阅意见"
+          title={t("script.editor.resolveReviewTitle")}
           required
           onClose={() => setResolving(false)}
           onSubmit={async (resolution) => {
@@ -1744,6 +1883,7 @@ function GenerationDialog({
   value: GenerationDraft;
   onChange: (value: GenerationDraft) => void;
 }) {
+  useLocale();
   // Freeze the whole request context at open. A later refresh must not retarget it.
   const [frozen] = useState(() => structuredClone({ production, item }));
   const { selected, characters, instruction } = value;
@@ -1752,13 +1892,16 @@ function GenerationDialog({
   const p = frozen.production,
     target = frozen.item;
   const names = {
-    draft: "生成正文",
-    rewrite: "指导修改",
-    continuity: "连续性检查",
-    impact: "影响分析",
+    draft: t("script.editor.guideDraft"),
+    rewrite: t("script.editor.guideRewrite"),
+    continuity: t("script.editor.menuContinuity"),
+    impact: t("script.editor.menuImpact"),
   };
   return (
-    <StudioDialog title={`准备${names[purpose]}请求`} onClose={onClose}>
+    <StudioDialog
+      title={t("script.editor.genTitle", { purpose: names[purpose] })}
+      onClose={onClose}
+    >
       <form
         onSubmit={async (e) => {
           e.preventDefault();
@@ -1789,17 +1932,32 @@ function GenerationDialog({
                 .draft,
             ];
             if (JSON.stringify({ brief: p.brief, materials }).length > 120000)
-              throw new Error("材料超过 120000 字符，请缩小范围。");
+              throw new Error(t("script.editor.genTooLarge"));
             for (const ref of generation.references) {
               materials.push(
                 (await client.readScriptVersion(p, ref.itemId, ref.revision))
                   .draft,
               );
               if (JSON.stringify({ brief: p.brief, materials }).length > 120000)
-                throw new Error("材料超过 120000 字符，请缩小范围。");
+                throw new Error(t("script.editor.genTooLarge"));
             }
             const result = onCompose(
-              `请对《${p.title}》的「${target.title}」v${target.revision}进行${names[purpose]}。${instruction ? "\n要求：" + instruction : ""}${quote ? "\n限定选区：\n" + quote : ""}\n使用已固定的剧本请求及资料版本，${purpose === "draft" || purpose === "rewrite" ? "直接生成并保存当前正文的新版本，保留历史版本，不需要提出候选或等待采纳。" : "提交带引用的检查意见，不修改正文。"}`,
+              t("script.editor.genPromptBody", {
+                production: p.title,
+                target: target.title,
+                revision: target.revision,
+                purpose: names[purpose],
+                instructionPart: instruction
+                  ? t("script.editor.genPromptInstruction", { instruction })
+                  : "",
+                quotePart: quote
+                  ? t("script.editor.genPromptQuote", { quote })
+                  : "",
+                actionClause:
+                  purpose === "draft" || purpose === "rewrite"
+                    ? t("script.editor.genPromptActionWrite")
+                    : t("script.editor.genPromptActionCheck"),
+              }),
               generation,
             );
             if (!result.ok) setError(result.error);
@@ -1811,13 +1969,17 @@ function GenerationDialog({
         }}
       >
         <p>
-          将基于已保存的「{target.title}」（v{target.revision}）与剧本设定（v
-          {p.revision}）进行{names[purpose]}，相关前文与设定会自动带上。
+          {t("script.editor.genIntro", {
+            target: target.title,
+            targetRevision: target.revision,
+            productionRevision: p.revision,
+            purpose: names[purpose],
+          })}
         </p>
         <Field>
-          本次要求
+          {t("script.editor.genInstructionLabel")}
           <Textarea
-            aria-label="本次要求"
+            aria-label={t("script.editor.genInstructionLabel")}
             rows={3}
             maxLength={5000}
             disabled={busy}
@@ -1829,7 +1991,7 @@ function GenerationDialog({
         </Field>
         {quote && <blockquote>{quote}</blockquote>}
         <details>
-          <summary>补充材料（可选）</summary>
+          <summary>{t("script.editor.genExtrasSummary")}</summary>
           <div className="max-h-48 overflow-y-auto flex flex-col gap-1 mt-1">
             {p.items
               .filter((i) => i.id !== target.id)
@@ -1854,7 +2016,7 @@ function GenerationDialog({
         </details>
         <div className="script-form-grid">
           <Field>
-            可提交字符上限
+            {t("script.editor.genMaxChars")}
             <Input
               type="number"
               min={100}
@@ -1867,18 +2029,11 @@ function GenerationDialog({
             />
           </Field>
         </div>
-        <p className="script-hint">
-          单次参考材料上限 200 项（120000
-          字符）；生成结果会直接保存为新版本（最多执行一轮语义自审），不满意可继续修改或回退历史版本。提示：暂不支持单次费用硬限额。
-        </p>
+        <p className="script-hint">{t("script.editor.genHint")}</p>
         {error && <FieldError>{error}</FieldError>}
         <DialogFooter>
-          <Button
-            variant="secondary"
-            disabled={busy}
-            onClick={onClose}
-          >
-            取消
+          <Button variant="secondary" disabled={busy} onClick={onClose}>
+            {t("script.common.cancel")}
           </Button>
           <Button
             variant="primary"
@@ -1886,7 +2041,7 @@ function GenerationDialog({
             type="submit"
             disabled={busy}
           >
-            准备到输入框
+            {t("script.editor.genSubmit")}
           </Button>
         </DialogFooter>
       </form>
@@ -1906,6 +2061,7 @@ function SourceDialog({
   onClose: () => void;
   onSubmit: (reference: ScriptDraft["sources"][number]) => void;
 }) {
+  useLocale();
   const [query, setQuery] = useState("");
   const directory = useContentDirectory(
     client,
@@ -1960,7 +2116,7 @@ function SourceDialog({
       : Number(selected.observedVersionRef) || 1
     : 0;
   return (
-    <StudioDialog title="引用项目原文" onClose={onClose}>
+    <StudioDialog title={t("script.editor.addSourceRef")} onClose={onClose}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -1968,7 +2124,7 @@ function SourceDialog({
             !version ||
             (quote && !quotedText(version.content).includes(quote))
           ) {
-            setError("引用必须来自这个确切版本的原文，请核对。");
+            setError(t("script.editor.sourceQuoteMismatch"));
             return;
           }
           onSubmit({ artifactId, revision, quote });
@@ -1977,14 +2133,14 @@ function SourceDialog({
         <CollectionSearch
           type="search"
           className="w-full"
-          label="查找项目原文"
-          clearLabel="清除搜索"
-          placeholder="按标题查找项目原文"
+          label={t("script.editor.sourceSearchLabel")}
+          clearLabel={t("script.editor.sourceSearchClear")}
+          placeholder={t("script.editor.sourceSearchPlaceholder")}
           value={query}
           onChange={setQuery}
         />
         <Field>
-          原作对象
+          {t("script.editor.sourceArtifactLabel")}
           <Select
             value={artifactId}
             required
@@ -2005,12 +2161,16 @@ function SourceDialog({
                   .resolveArtifact(chosen.id)
                   .catch((cause) =>
                     setError(
-                      cause instanceof Error ? cause.message : "原作暂不可读。",
+                      cause instanceof Error
+                        ? cause.message
+                        : t("script.editor.sourceUnreadable"),
                     ),
                   );
             }}
           >
-            <option value="">请选择本项目内容</option>
+            <option value="">
+              {t("script.editor.sourceSelectPlaceholder")}
+            </option>
             {artifacts.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.title}
@@ -2022,7 +2182,7 @@ function SourceDialog({
           <FieldError className="flex flex-wrap items-center gap-2">
             <span>{directory.error}</span>
             <Button variant="link" size="xs" onClick={directory.retry}>
-              重试
+              {t("script.common.retry")}
             </Button>
           </FieldError>
         )}
@@ -2034,12 +2194,14 @@ function SourceDialog({
             disabled={directory.busy}
             onClick={() => void directory.loadMore()}
           >
-            {directory.busy ? "正在加载…" : "继续加载"}
+            {directory.busy
+              ? t("script.common.loading")
+              : t("script.common.loadMore")}
           </Button>
         )}
         {selected && (
           <Field>
-            原作版本
+            {t("script.editor.sourceVersionLabel")}
             <Select
               value={revision}
               onChange={(e) => {
@@ -2056,7 +2218,7 @@ function SourceDialog({
                       setError(
                         cause instanceof Error
                           ? cause.message
-                          : "原作版本暂不可读。",
+                          : t("script.editor.sourceVersionUnreadable"),
                       ),
                     );
               }}
@@ -2078,7 +2240,7 @@ function SourceDialog({
           </pre>
         )}
         <Field>
-          准确引文（留空引用整份版本）
+          {t("script.editor.sourceQuoteLabel")}
           <Textarea
             rows={3}
             maxLength={10000}
@@ -2088,11 +2250,8 @@ function SourceDialog({
         </Field>
         {error && <FieldError>{error}</FieldError>}
         <DialogFooter>
-          <Button
-            variant="secondary"
-            onClick={onClose}
-          >
-            取消
+          <Button variant="secondary" onClick={onClose}>
+            {t("script.common.cancel")}
           </Button>
           <Button
             variant="primary"
@@ -2100,7 +2259,7 @@ function SourceDialog({
             type="submit"
             disabled={!version}
           >
-            添加引用
+            {t("script.editor.sourceSubmit")}
           </Button>
         </DialogFooter>
       </form>

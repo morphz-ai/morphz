@@ -1,4 +1,5 @@
 import type { Content } from "../../../packages/core/src/model.js";
+import { t } from "./i18n/index.js";
 
 export type DiffLine = {
   kind: "context" | "removed" | "added";
@@ -23,9 +24,24 @@ export function formatArtifactComparable(title: string, content: Content): strin
     case "interactive": {
       const colNames = new Map(content.columns.map((c) => [c.id, c.title || c.id]));
       const lines: string[] = [
-        `视图：${{ table: "表格", form: "记录", report: "统计" }[content.layout]}`,
-        `说明：${content.description || "无"}`,
-        `字段：${content.columns.map((c) => `${c.title}(${c.type}${c.required ? ",必填" : ""})`).join(" | ")}`,
+        t("common_a.conflictDiff.view", {
+          value: {
+            table: t("common_a.conflictDiff.layoutTable"),
+            form: t("common_a.conflictDiff.layoutForm"),
+            report: t("common_a.conflictDiff.layoutReport"),
+          }[content.layout],
+        }),
+        t("common_a.conflictDiff.description", {
+          value: content.description || t("common_a.conflictDiff.none"),
+        }),
+        t("common_a.conflictDiff.fields", {
+          value: content.columns
+            .map(
+              (c) =>
+                `${c.title}(${c.type}${c.required ? t("common_a.conflictDiff.requiredSuffix") : ""})`,
+            )
+            .join(" | "),
+        }),
       ];
       content.rows.forEach((row, index) => {
         const pairs = content.columns.map((col) => {
@@ -33,39 +49,57 @@ export function formatArtifactComparable(title: string, content: Content): strin
           const text =
             typeof val === "boolean"
               ? val
-                ? "是"
-                : "否"
+                ? t("common_a.conflictDiff.yes")
+                : t("common_a.conflictDiff.no")
               : val === null || val === undefined || val === ""
                 ? "—"
                 : String(val);
           return `${colNames.get(col.id) ?? col.id}: ${text}`;
         });
-        lines.push(`第 ${index + 1} 行：${pairs.join(" · ")}`);
+        lines.push(
+          t("common_a.conflictDiff.row", {
+            index: index + 1,
+            pairs: pairs.join(" · "),
+          }),
+        );
       });
       return lines.join("\n");
     }
     case "task": {
       const executionText =
         {
-          planned: "待处理",
-          active: "进行中",
-          waiting: "等待",
-          completed: "已完成",
-          cancelled: "已取消",
+          planned: t("common_a.conflictDiff.execPlanned"),
+          active: t("common_a.conflictDiff.execActive"),
+          waiting: t("common_a.conflictDiff.execWaiting"),
+          completed: t("common_a.conflictDiff.execCompleted"),
+          cancelled: t("common_a.conflictDiff.execCancelled"),
         }[content.execution] ?? content.execution;
       const lines = [
-        `状态：${executionText}`,
-        `负责人：${content.assigneeId || "未指派"}`,
-        `截止日期：${content.dueDate ?? "未设置"}`,
-        `说明：${content.description || "无"}`,
+        t("common_a.conflictDiff.status", { value: executionText }),
+        t("common_a.conflictDiff.assignee", {
+          value: content.assigneeId || t("common_a.conflictDiff.unassigned"),
+        }),
+        t("common_a.conflictDiff.dueDate", {
+          value: content.dueDate ?? t("common_a.conflictDiff.unset"),
+        }),
+        t("common_a.conflictDiff.description", {
+          value: content.description || t("common_a.conflictDiff.none"),
+        }),
       ];
-      if (content.model) lines.push(`模型：${content.model}`);
+      if (content.model)
+        lines.push(t("common_a.conflictDiff.model", { value: content.model }));
       return lines.join("\n");
     }
     case "image":
-      return `图片资源：${content.assetId}\n描述：${content.alt || "无"}`;
+      return t("common_a.conflictDiff.imageAsset", {
+        assetId: content.assetId,
+        alt: content.alt || t("common_a.conflictDiff.none"),
+      });
     case "website":
-      return `网址：${content.url}\n说明：${content.description || "无"}`;
+      return t("common_a.conflictDiff.website", {
+        url: content.url,
+        description: content.description || t("common_a.conflictDiff.none"),
+      });
     default:
       return `${title}\n${JSON.stringify(content, null, 2)}`;
   }

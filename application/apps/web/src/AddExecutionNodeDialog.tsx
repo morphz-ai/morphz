@@ -42,6 +42,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export type { CloudSandboxQuota, CloudSandboxStatus } from "./desktop.js";
 export {
@@ -54,7 +55,7 @@ export {
 function friendlyCloudError(cause: unknown, fallback: string): string {
   if (cause instanceof Error && cause.message) {
     if (cause.message.includes("No handler registered for 'cloud:")) {
-      return "桌面端主进程尚未更新，请完全退出 Morphz（⌘Q）并重新打开后再试。";
+      return t("common.addExecutionNode.desktopMainOutdated");
     }
     return cause.message;
   }
@@ -84,7 +85,7 @@ async function requestCloudEdgePairing(options: {
     throw new Error(
       payload?.error?.message ||
         payload?.message ||
-        "生成配对命令失败，请稍后重试。",
+        t("common.addExecutionNode.pairingFailed"),
     );
   }
   return payload;
@@ -97,6 +98,7 @@ export function CloudSandboxPanel({
   onChanged?: () => void;
   compact?: boolean;
 }) {
+  useLocale();
   const panelId = useId();
   const [status, setStatus] = useState<CloudSandboxStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -110,7 +112,12 @@ export function CloudSandboxPanel({
       const next = await fetchCloudSandboxStatus();
       setStatus(next);
     } catch (cause) {
-      setError(friendlyCloudError(cause, "读取云端沙盒状态失败。"));
+      setError(
+        friendlyCloudError(
+          cause,
+          t("common.addExecutionNode.sandboxStatusFailed"),
+        ),
+      );
     } finally {
       setLoading(false);
     }
@@ -160,16 +167,36 @@ export function CloudSandboxPanel({
       (!status.quota.sandboxEnabled || status.quota.maxSandboxes <= 0),
   );
   const badge = !status
-    ? { label: loading ? "加载中…" : "未知", variant: "outline" as const }
+    ? {
+        label: loading
+          ? t("common.addExecutionNode.statusLoading")
+          : t("common.addExecutionNode.statusUnknown"),
+        variant: "outline" as const,
+      }
     : !status.available
-      ? { label: "暂不可用", variant: "outline" as const }
+      ? {
+          label: t("common.addExecutionNode.statusUnavailable"),
+          variant: "outline" as const,
+        }
       : quotaDisabled && !status.enabled
-        ? { label: "未开通", variant: "outline" as const }
+        ? {
+            label: t("common.addExecutionNode.statusNotProvisioned"),
+            variant: "outline" as const,
+          }
         : status.enabled && status.running
-          ? { label: "运行中", variant: "accent" as const }
+          ? {
+              label: t("common.addExecutionNode.statusRunning"),
+              variant: "accent" as const,
+            }
           : status.enabled
-            ? { label: "休眠中", variant: "default" as const }
-            : { label: "未开启", variant: "outline" as const };
+            ? {
+                label: t("common.addExecutionNode.statusSleeping"),
+                variant: "default" as const,
+              }
+            : {
+                label: t("common.addExecutionNode.statusOff"),
+                variant: "outline" as const,
+              };
 
   return (
     <div className="space-y-3">
@@ -177,7 +204,7 @@ export function CloudSandboxPanel({
         <div className="flex items-center gap-2">
           <Cloud size={15} aria-hidden="true" />
           <span className="text-sm font-medium text-foreground">
-            云端沙盒
+            {t("common.addExecutionNode.sandboxTitle")}
           </span>
           <Badge variant={badge.variant}>{badge.label}</Badge>
         </div>
@@ -192,13 +219,13 @@ export function CloudSandboxPanel({
             className={`mr-1 ${loading ? "animate-spin" : ""}`}
             aria-hidden="true"
           />
-          刷新
+          {t("common.addExecutionNode.refresh")}
         </Button>
       </div>
 
       {!compact && (
         <p className="text-xs leading-relaxed text-muted-foreground">
-          无需在本地安装软件，开启后即可在云端运行命令和处理文件，闲置一段时间后会自动休眠。
+          {t("common.addExecutionNode.sandboxDesc")}
         </p>
       )}
 
@@ -209,11 +236,11 @@ export function CloudSandboxPanel({
 
       {status && !status.available ? (
         <p className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-          当前暂未开放云端沙盒，你可以接入自己的电脑作为执行节点。
+          {t("common.addExecutionNode.sandboxUnavailableHint")}
         </p>
       ) : status && quotaDisabled && !status.enabled ? (
         <p className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-          当前账号暂未开通云端沙盒，你可以接入自己的电脑作为执行节点。
+          {t("common.addExecutionNode.sandboxNotProvisionedHint")}
         </p>
       ) : status ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2.5 text-xs">
@@ -221,9 +248,9 @@ export function CloudSandboxPanel({
             <div className="font-medium text-foreground">
               {status.enabled
                 ? status.running
-                  ? "已就绪，可在对话中直接使用"
-                  : "当前处于休眠状态，有任务时会自动唤醒"
-                : "开启后可直接在云端运行命令和处理文件"}
+                  ? t("common.addExecutionNode.sandboxReady")
+                  : t("common.addExecutionNode.sandboxSleepingDesc")
+                : t("common.addExecutionNode.sandboxOffDesc")}
             </div>
             {status.nodeId && (
               <div className="font-mono text-[11px] text-muted-foreground break-all">
@@ -239,11 +266,16 @@ export function CloudSandboxPanel({
                 variant="primary"
                 disabled={acting || loading}
                 onClick={() =>
-                  void runSandboxAction("enable", "开启云端沙盒失败。")
+                  void runSandboxAction(
+                    "enable",
+                    t("common.addExecutionNode.sandboxEnableFailed"),
+                  )
                 }
               >
                 <Power size={13} className="mr-1" aria-hidden="true" />
-                {acting ? "开启中…" : "开启"}
+                {acting
+                  ? t("common.addExecutionNode.enabling")
+                  : t("common.addExecutionNode.enable")}
               </Button>
             ) : (
               <>
@@ -253,11 +285,16 @@ export function CloudSandboxPanel({
                     variant="default"
                     disabled={acting || loading}
                     onClick={() =>
-                      void runSandboxAction("wake", "唤醒云端沙盒失败。")
+                      void runSandboxAction(
+                        "wake",
+                        t("common.addExecutionNode.sandboxWakeFailed"),
+                      )
                     }
                   >
                     <Power size={13} className="mr-1" aria-hidden="true" />
-                    {acting ? "唤醒中…" : "唤醒"}
+                    {acting
+                      ? t("common.addExecutionNode.waking")
+                      : t("common.addExecutionNode.wake")}
                   </Button>
                 ) : (
                   <Button
@@ -267,12 +304,14 @@ export function CloudSandboxPanel({
                     onClick={() =>
                       void runSandboxAction(
                         "checkpoint",
-                        "保存沙盒状态失败。",
+                        t("common.addExecutionNode.sandboxCheckpointFailed"),
                       )
                     }
                   >
                     <Save size={13} className="mr-1" aria-hidden="true" />
-                    {acting ? "保存中…" : "保存状态"}
+                    {acting
+                      ? t("common.addExecutionNode.saving")
+                      : t("common.addExecutionNode.saveState")}
                   </Button>
                 )}
                 <Button
@@ -280,10 +319,13 @@ export function CloudSandboxPanel({
                   variant="ghost"
                   disabled={acting || loading}
                   onClick={() =>
-                    void runSandboxAction("disable", "停用云端沙盒失败。")
+                    void runSandboxAction(
+                      "disable",
+                      t("common.addExecutionNode.sandboxDisableFailed"),
+                    )
                   }
                 >
-                  停用
+                  {t("common.addExecutionNode.disable")}
                 </Button>
               </>
             )}
@@ -313,6 +355,7 @@ function CommandCopyBox({
   dimmed?: boolean;
   onCopy(key: string, text: string): void;
 }) {
+  useLocale();
   const copied = copiedKey === copyId;
   return (
     <div className="space-y-1.5">
@@ -328,12 +371,12 @@ function CommandCopyBox({
           {copied ? (
             <>
               <Check size={13} className="mr-1" aria-hidden="true" />
-              已复制
+              {t("common.addExecutionNode.copied")}
             </>
           ) : (
             <>
               <Copy size={13} className="mr-1" aria-hidden="true" />
-              复制命令
+              {t("common.addExecutionNode.copyCommand")}
             </>
           )}
         </Button>
@@ -355,7 +398,7 @@ async function requestLocalEdgePairing(options: {
 }): Promise<EdgePairingResult> {
   const localEdgeBridge = window.morphzDesktop?.localEdge;
   if (!localEdgeBridge?.createPairing) {
-    throw new Error("当前环境不支持添加本机执行节点，请更新桌面端后重试。");
+    throw new Error(t("common.addExecutionNode.localPairingUnsupported"));
   }
   return localEdgeBridge.createPairing(options);
 }
@@ -373,6 +416,7 @@ export function AddExecutionNodeDialog({
   onClose(): void;
   onNodeChanged?(): void;
 }) {
+  useLocale();
   const isLocalMode = mode === "local";
   const titleId = useId();
   const [tab, setTab] = useState<"device" | "sandbox">(
@@ -480,7 +524,9 @@ export function AddExecutionNodeDialog({
       setPairingError(
         friendlyCloudError(
           cause,
-          isLocalMode ? "生成本机配对命令失败。" : "生成配对命令失败。",
+          isLocalMode
+            ? t("common.addExecutionNode.localPairingFailed")
+            : t("common.addExecutionNode.cloudPairingFailed"),
         ),
       );
     } finally {
@@ -540,7 +586,7 @@ export function AddExecutionNodeDialog({
         setCopiedKey((curr) => (curr === key ? null : curr));
       }, 2000);
     } catch {
-      setPairingError("未能访问剪贴板，请手动选中命令复制。");
+      setPairingError(t("common.addExecutionNode.clipboardFailed"));
     }
   }
 
@@ -575,9 +621,9 @@ export function AddExecutionNodeDialog({
     resolveEdgePairingCommands(effectivePairing, { nodeName, workspace });
   const primaryCommand = installCommand || cliCommand;
   const disabledTitle = isExpired
-    ? "配对码已过期，请重新生成"
+    ? t("common.addExecutionNode.pairingExpired")
     : hostAddressInvalid
-      ? "请输入有效的 IP、域名或完整 http(s):// 地址"
+      ? t("common.addExecutionNode.invalidHost")
       : undefined;
 
   async function selectLocalHost(address: string) {
@@ -634,15 +680,20 @@ export function AddExecutionNodeDialog({
       size="lg"
     >
       <DialogHeader>
-        <DialogTitle id={titleId}>添加执行节点</DialogTitle>
-        <DialogClose aria-label="关闭添加执行节点" onClick={onClose} />
+        <DialogTitle id={titleId}>
+          {t("common.addExecutionNode.dialogTitle")}
+        </DialogTitle>
+        <DialogClose
+          aria-label={t("common.addExecutionNode.closeDialog")}
+          onClick={onClose}
+        />
       </DialogHeader>
 
       <DialogBody className="space-y-4">
         {!isLocalMode && (
           <TabsList
             className="inline-flex w-fit rounded-lg border border-border bg-muted/40 p-1"
-            aria-label="执行节点类型"
+            aria-label={t("common.addExecutionNode.nodeTypeLabel")}
           >
             <TabsTrigger
               unstyled
@@ -664,7 +715,7 @@ export function AddExecutionNodeDialog({
               }}
             >
               <Laptop size={14} aria-hidden="true" />
-              我的电脑
+              {t("common.addExecutionNode.tabDevice")}
             </TabsTrigger>
             <TabsTrigger
               unstyled
@@ -677,7 +728,7 @@ export function AddExecutionNodeDialog({
               onClick={() => setTab("sandbox")}
             >
               <Cloud size={14} aria-hidden="true" />
-              云端沙盒
+              {t("common.addExecutionNode.sandboxTitle")}
             </TabsTrigger>
           </TabsList>
         )}
@@ -686,8 +737,8 @@ export function AddExecutionNodeDialog({
           <div className="space-y-3">
             <p className="text-xs leading-relaxed text-muted-foreground">
               {isLocalMode
-                ? "在另一台 Mac 或 Linux 电脑的终端运行下方命令，即可将其连接到当前电脑作为执行节点。请确保两台设备网络互通（如同一局域网、Tailscale 或 VPN）。"
-                : "在 Mac 或 Linux 电脑的终端运行下方命令，即可将这台电脑接入 Morphz。安装后默认在后台运行并随开机启动。"}
+                ? t("common.addExecutionNode.deviceDescLocal")
+                : t("common.addExecutionNode.deviceDescCloud")}
             </p>
 
             {isLocalMode && (
@@ -695,14 +746,16 @@ export function AddExecutionNodeDialog({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-medium text-foreground">
-                      本机接入地址
+                      {t("common.addExecutionNode.localAddress")}
                     </span>
                     <Badge
                       variant={localEdgeState?.running ? "accent" : "outline"}
                     >
                       {localEdgeState?.running && localEdgeState.listeningPort
-                        ? `监听中 :${localEdgeState.listeningPort}`
-                        : "生成时自动开启"}
+                        ? t("common.addExecutionNode.listeningOn", {
+                            port: localEdgeState.listeningPort,
+                          })
+                        : t("common.addExecutionNode.autoStartOnGenerate")}
                     </Badge>
                   </div>
                   <Button
@@ -717,7 +770,7 @@ export function AddExecutionNodeDialog({
                       className={hostRefreshing ? "animate-spin mr-1" : "mr-1"}
                       aria-hidden="true"
                     />
-                    刷新地址
+                    {t("common.addExecutionNode.refreshAddresses")}
                   </Button>
                 </div>
 
@@ -725,7 +778,7 @@ export function AddExecutionNodeDialog({
                   <div
                     className="flex flex-wrap gap-1.5"
                     role="group"
-                    aria-label="检测到的本机地址"
+                    aria-label={t("common.addExecutionNode.detectedAddresses")}
                   >
                     {localEdgeState.hosts.map((host) => {
                       const activeHost = trimmedHost === host.address;
@@ -746,10 +799,10 @@ export function AddExecutionNodeDialog({
 
                 <div className="space-y-1">
                   <Input
-                    aria-label="本机接入地址"
+                    aria-label={t("common.addExecutionNode.localAddress")}
                     value={hostInput}
                     maxLength={256}
-                    placeholder="输入局域网 IP、Tailscale IP 或完整 http(s):// 地址"
+                    placeholder={t("common.addExecutionNode.hostPlaceholder")}
                     onChange={(e) => {
                       setHostInput(e.target.value);
                       setHostDirty(true);
@@ -759,12 +812,14 @@ export function AddExecutionNodeDialog({
                   />
                   {hostAddressInvalid ? (
                     <FieldError>
-                      请输入有效的 IP、域名或完整 http(s):// 地址
+                      {t("common.addExecutionNode.invalidHost")}
                     </FieldError>
                   ) : (
                     previewServerUrl && (
                       <div className="font-mono text-[11px] text-muted-foreground break-all">
-                        节点将连接：{previewServerUrl}
+                        {t("common.addExecutionNode.nodeWillConnect", {
+                          url: previewServerUrl,
+                        })}
                       </div>
                     )
                   )}
@@ -775,12 +830,12 @@ export function AddExecutionNodeDialog({
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <label className="space-y-1 text-xs">
                 <span className="font-medium text-foreground">
-                  设备名称（可选）
+                  {t("common.addExecutionNode.deviceNameOptional")}
                 </span>
                 <Input
                   value={nodeName}
                   maxLength={100}
-                  placeholder="默认使用电脑名称"
+                  placeholder={t("common.addExecutionNode.deviceNamePlaceholder")}
                   onChange={(e) => {
                     setNodeName(e.target.value);
                     setCopiedKey(null);
@@ -789,12 +844,12 @@ export function AddExecutionNodeDialog({
               </label>
               <label className="space-y-1 text-xs">
                 <span className="font-medium text-foreground">
-                  工作目录（可选）
+                  {t("common.addExecutionNode.workspaceOptional")}
                 </span>
                 <Input
                   value={workspace}
                   maxLength={512}
-                  placeholder="默认 ~/.morphz/workspace"
+                  placeholder={t("common.addExecutionNode.workspacePlaceholder")}
                   onChange={(e) => {
                     setWorkspace(e.target.value);
                     setCopiedKey(null);
@@ -819,7 +874,9 @@ export function AddExecutionNodeDialog({
                       className={pairingLoading ? "animate-spin" : undefined}
                       aria-hidden="true"
                     />
-                    {pairingLoading ? "生成中…" : "重新生成"}
+                    {pairingLoading
+                      ? t("common.addExecutionNode.generating")
+                      : t("common.addExecutionNode.regenerate")}
                   </Button>
                 )}
               </div>
@@ -832,14 +889,14 @@ export function AddExecutionNodeDialog({
                   className="animate-spin shrink-0"
                   aria-hidden="true"
                 />
-                <span>正在生成配对命令…</span>
+                <span>{t("common.addExecutionNode.generatingPairing")}</span>
               </div>
             )}
 
             {primaryCommand && (
               <div className="space-y-1.5">
                 <CommandCopyBox
-                  label="终端安装命令"
+                  label={t("common.addExecutionNode.installCommand")}
                   command={primaryCommand}
                   copyId="install"
                   copiedKey={copiedKey}
@@ -873,7 +930,9 @@ export function AddExecutionNodeDialog({
                         className={pairingLoading ? "animate-spin" : undefined}
                         aria-hidden="true"
                       />
-                      {pairingLoading ? "生成中…" : "重新生成"}
+                      {pairingLoading
+                        ? t("common.addExecutionNode.generating")
+                        : t("common.addExecutionNode.regenerate")}
                     </Button>
                   </div>
                 )}
@@ -888,12 +947,12 @@ export function AddExecutionNodeDialog({
                     className="mr-1.5 inline-block"
                     aria-hidden="true"
                   />
-                  其他运行方式
+                  {t("common.addExecutionNode.otherRunModes")}
                 </summary>
                 <div className="mt-2.5 space-y-2.5">
                   {foregroundCommand && (
                     <CommandCopyBox
-                      label="仅前台运行（不安装为后台服务）"
+                      label={t("common.addExecutionNode.foregroundCommand")}
                       command={foregroundCommand}
                       copyId="foreground"
                       copiedKey={copiedKey}
@@ -907,7 +966,7 @@ export function AddExecutionNodeDialog({
                   )}
                   {cliCommand && (
                     <CommandCopyBox
-                      label="已安装 morphz-edge 时直接运行"
+                      label={t("common.addExecutionNode.cliCommand")}
                       command={cliCommand}
                       copyId="cli"
                       copiedKey={copiedKey}
@@ -926,11 +985,10 @@ export function AddExecutionNodeDialog({
             <Separator />
 
             <div className="space-y-1 text-[11px] leading-relaxed text-muted-foreground">
+              <div>{t("common.addExecutionNode.tipReinstall")}</div>
               <div>
-                • 同一台电脑若已接入过，再次运行安装命令会自动直接重启，无需再次配对。
-              </div>
-              <div>
-                • 常用命令：<code>morphz-edge service status</code> /{" "}
+                {t("common.addExecutionNode.tipCommandsPrefix")}
+                <code>morphz-edge service status</code> /{" "}
                 <code>restart</code> / <code>stop</code>
               </div>
             </div>
@@ -948,7 +1006,7 @@ export function AddExecutionNodeDialog({
 
       <DialogFooter>
         <Button size="sm" variant="ghost" onClick={onClose}>
-          关闭
+          {t("common.addExecutionNode.close")}
         </Button>
         {activeTab === "device" && (
           <Button
@@ -961,7 +1019,7 @@ export function AddExecutionNodeDialog({
             }}
           >
             <RefreshCw size={13} className="mr-1" aria-hidden="true" />
-            完成并刷新
+            {t("common.addExecutionNode.doneAndRefresh")}
           </Button>
         )}
       </DialogFooter>

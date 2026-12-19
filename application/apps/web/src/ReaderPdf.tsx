@@ -3,6 +3,7 @@ import { getDocument, type PDFDocumentProxy } from "pdfjs-dist";
 import { PdfPage } from "./PdfReader.js";
 import { retainReaderPdfDocument } from "./cache/workspace-caches.js";
 import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
+import { t, useLocale } from "./i18n/index.js";
 
 /** Lazy: the PDF engine does not increase the normal conversation startup cost. */
 export default function ReaderPdf({
@@ -27,8 +28,9 @@ export default function ReaderPdf({
   const [loaded, setLoaded] = useState<{
     key: string;
     pdf?: PDFDocumentProxy;
-    error?: string;
+    error?: boolean;
   }>();
+  useLocale();
   const { pdf, error } = loaded?.key === key ? loaded : {};
   const root = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(700);
@@ -51,8 +53,7 @@ export default function ReaderPdf({
         if (!stopped) setLoaded({ key, pdf: p });
       })
       .catch(() => {
-        if (!stopped)
-          setLoaded({ key, error: "PDF 原页无法读取，请重新打开。" });
+        if (!stopped) setLoaded({ key, error: true });
       });
     return () => {
       stopped = true;
@@ -73,7 +74,7 @@ export default function ReaderPdf({
   return (
     <div ref={root} className="reader-pdf-page">
       {error ? (
-        <p role="alert">{error}</p>
+        <p role="alert">{t("reader.pdf.sourcePageReadFailed")}</p>
       ) : pdf ? (
         <PdfPage
           key={`${assetId}:${page}:${width}:${zoom}`}
@@ -83,7 +84,7 @@ export default function ReaderPdf({
           zoom={zoom}
         />
       ) : (
-        <p role="status">正在渲染原页…</p>
+        <p role="status">{t("reader.pdf.renderingOriginalPage")}</p>
       )}
       {ocr && ocr.items[line ?? 0] && (
         <svg

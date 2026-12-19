@@ -22,6 +22,7 @@ import {
   workRelationsCache,
   workspaceCacheScope,
 } from "./cache/workspace-caches.js";
+import { t, useLocale } from "./i18n/index.js";
 
 /** Existing relationships stay visible; editing one is an explicit secondary action. */
 export function ObjectRelations({
@@ -35,6 +36,7 @@ export function ObjectRelations({
   client: WorkspaceClient;
   onOpen(id: string): void;
 }) {
+  useLocale();
   const [editing, setEditing] = useState(false);
   const [target, setTarget] = useState("");
   const [relationKind, setRelationKind] =
@@ -112,7 +114,9 @@ export function ObjectRelations({
       (cause) => {
         if (!abort.signal.aborted) {
           setLoadError(
-            cause instanceof Error ? cause.message : "关联读取失败。",
+            cause instanceof Error
+              ? cause.message
+              : t("library.relations.loadFailed"),
           );
           setLoadedScope(scope);
           setLoading(false);
@@ -208,7 +212,9 @@ export function ObjectRelations({
             scope: lookupScope,
             entries,
             error:
-              cause instanceof Error ? cause.message : "关联标题暂不可用。",
+              cause instanceof Error
+                ? cause.message
+                : t("library.relations.titlesUnavailable"),
           });
       }
     })();
@@ -259,10 +265,12 @@ export function ObjectRelations({
   const projectLabelFor = (projectId?: string) => {
     if (!projectId || projectId === artifact.projectId) return undefined;
     const project = state.projects.find((p) => p.id === projectId);
-    if (!project) return "其他项目";
+    if (!project) return t("library.common.otherProject");
     return (
       projectDisplayLabel(project) ??
-      (project.kind === "project" ? project.title : "无项目")
+      (project.kind === "project"
+        ? project.title
+        : t("library.common.noProject"))
     );
   };
   const candidates = [
@@ -332,7 +340,9 @@ export function ObjectRelations({
       setRelations(previousRelations);
       setEditing(true);
       setSubmitError(
-        cause instanceof Error ? cause.message : "关联未保存，请重试。",
+        cause instanceof Error
+          ? cause.message
+          : t("library.relations.saveFailed"),
       );
     } finally {
       setSaving(false);
@@ -356,7 +366,9 @@ export function ObjectRelations({
       setEditingRelationId(null);
     } catch (cause) {
       setSubmitError(
-        cause instanceof Error ? cause.message : "关联更新失败，请重试。",
+        cause instanceof Error
+          ? cause.message
+          : t("library.relations.updateFailed"),
       );
     } finally {
       setUpdatingId(null);
@@ -384,7 +396,9 @@ export function ObjectRelations({
     } catch (cause) {
       setRelations(previousRelations);
       setSubmitError(
-        cause instanceof Error ? cause.message : "移除关联失败，请重试。",
+        cause instanceof Error
+          ? cause.message
+          : t("library.relations.removeFailed"),
       );
     } finally {
       setRemovingId(null);
@@ -401,12 +415,16 @@ export function ObjectRelations({
   return (
     <section
       className={`relations object-relations ${canAdd ? "" : "task-relations"}`}
-      aria-label="关联对象"
+      aria-label={t("library.relations.regionAria")}
     >
       <div className="relation-heading">
         <span>
           <Link2 aria-hidden="true" strokeWidth={1.75} />
-          关联{groupedRelated.length ? ` · ${groupedRelated.length}` : "对象"}
+          {groupedRelated.length
+            ? t("library.relations.headingCount", {
+                count: groupedRelated.length,
+              })
+            : t("library.relations.headingEmpty")}
         </span>
         {canAdd && (
           <Button
@@ -414,8 +432,16 @@ export function ObjectRelations({
             variant="ghost"
             size="icon-xs"
             className="relation-toggle-btn text-muted-foreground hover:bg-hover hover:text-ink"
-            aria-label={editing ? "收起关联工具" : "关联其他对象"}
-            title={editing ? "收起关联工具" : "关联其他对象"}
+            aria-label={
+              editing
+                ? t("library.relations.collapseTool")
+                : t("library.relations.linkOther")
+            }
+            title={
+              editing
+                ? t("library.relations.collapseTool")
+                : t("library.relations.linkOther")
+            }
             aria-expanded={editing}
             onClick={() => {
               setSubmitError("");
@@ -439,8 +465,8 @@ export function ObjectRelations({
               "availability" in object &&
               object.availability === "deleted";
             const label = isDeleted
-              ? `${object.title}（该资料已被彻底清理）`
-              : (object?.title ?? "对象暂不可用");
+              ? t("library.relations.purgedTitle", { title: object.title })
+              : (object?.title ?? t("library.relations.objectUnavailable"));
             const otherProject = projectLabelFor(object?.projectId);
             const fullTitle = otherProject ? `${label} · ${otherProject}` : label;
 
@@ -460,7 +486,14 @@ export function ObjectRelations({
                       disabled={!object || isDeleted}
                       title={
                         relation.reason
-                          ? `${fullTitle} · ${relationDirectionLabel(relation.type, outgoing)}：${relation.reason}`
+                          ? t("library.common.labelWithReason", {
+                              title: fullTitle,
+                              direction: relationDirectionLabel(
+                                relation.type,
+                                outgoing,
+                              ),
+                              reason: relation.reason,
+                            })
                           : fullTitle
                       }
                       onClick={() => onOpen(peerId)}
@@ -495,8 +528,14 @@ export function ObjectRelations({
                         size="icon-xs"
                         className="relation-chip-edit"
                         disabled={saving || updatingId === relation.id}
-                        aria-label={`编辑关联原因：${label}`}
-                        title={relation.reason ? "编辑关联原因" : "补充关联原因"}
+                        aria-label={t("library.relations.editReasonFor", {
+                          label,
+                        })}
+                        title={
+                          relation.reason
+                            ? t("library.relations.editReason")
+                            : t("library.relations.addReason")
+                        }
                         onClick={() =>
                           isEditingThis
                             ? setEditingRelationId(null)
@@ -516,8 +555,8 @@ export function ObjectRelations({
                           removingId === relation.id ||
                           relation.id.startsWith("pending:")
                         }
-                        aria-label={`移除关联：${label}`}
-                        title={`移除关联：${label}`}
+                        aria-label={t("library.relations.removeFor", { label })}
+                        title={t("library.relations.removeFor", { label })}
                         onClick={() => void unlinkRelation(relation)}
                       >
                         <X aria-hidden="true" strokeWidth={1.75} />
@@ -527,7 +566,7 @@ export function ObjectRelations({
                   {isEditingThis && (
                     <div className="relation-inline-editor">
                       <Select
-                        aria-label="编辑关联类型"
+                        aria-label={t("library.relations.editTypeAria")}
                         value={editKind}
                         disabled={updatingId === relation.id}
                         onChange={(e) =>
@@ -541,8 +580,10 @@ export function ObjectRelations({
                         ))}
                       </Select>
                       <Input
-                        aria-label="编辑关联原因"
-                        placeholder="补充或修改关联原因…"
+                        aria-label={t("library.relations.editReason")}
+                        placeholder={t(
+                          "library.relations.editReasonPlaceholder",
+                        )}
                         maxLength={500}
                         value={editReason}
                         disabled={updatingId === relation.id}
@@ -555,7 +596,9 @@ export function ObjectRelations({
                         disabled={updatingId === relation.id}
                         onClick={() => void saveRelationEdit(relation.id)}
                       >
-                        {updatingId === relation.id ? "保存中…" : "保存"}
+                        {updatingId === relation.id
+                          ? t("library.common.saving")
+                          : t("library.common.save")}
                       </Button>
                       <Button
                         type="button"
@@ -564,7 +607,7 @@ export function ObjectRelations({
                         disabled={updatingId === relation.id}
                         onClick={() => setEditingRelationId(null)}
                       >
-                        取消
+                        {t("library.common.cancel")}
                       </Button>
                     </div>
                   )}
@@ -624,8 +667,11 @@ export function ObjectRelations({
                                   disabled={
                                     saving || updatingId === relation.id
                                   }
-                                  aria-label={`编辑关联原因：${relation.reason || meta.label}`}
-                                  title="编辑关联原因"
+                                  aria-label={t(
+                                    "library.relations.editReasonFor",
+                                    { label: relation.reason || meta.label },
+                                  )}
+                                  title={t("library.relations.editReason")}
                                   onClick={() =>
                                     isEditingThis
                                       ? setEditingRelationId(null)
@@ -645,8 +691,11 @@ export function ObjectRelations({
                                   removingId === relation.id ||
                                   relation.id.startsWith("pending:")
                                 }
-                                aria-label={`移除关联：${label} · ${meta.label}`}
-                                title="移除此条关联"
+                                aria-label={t("library.relations.removePair", {
+                                  label,
+                                  kind: meta.label,
+                                })}
+                                title={t("library.relations.removeThis")}
                                 onClick={() => void unlinkRelation(relation)}
                               >
                                 <X className="w-3 h-3" aria-hidden="true" />
@@ -657,7 +706,7 @@ export function ObjectRelations({
                         {isEditingThis && (
                           <div className="relation-inline-editor">
                             <Select
-                              aria-label="编辑关联类型"
+                              aria-label={t("library.relations.editTypeAria")}
                               value={editKind}
                               disabled={updatingId === relation.id}
                               onChange={(e) =>
@@ -671,8 +720,10 @@ export function ObjectRelations({
                               ))}
                             </Select>
                             <Input
-                              aria-label="编辑关联原因"
-                              placeholder="补充或修改关联原因…"
+                              aria-label={t("library.relations.editReason")}
+                              placeholder={t(
+                                "library.relations.editReasonPlaceholder",
+                              )}
                               maxLength={500}
                               value={editReason}
                               disabled={updatingId === relation.id}
@@ -685,7 +736,9 @@ export function ObjectRelations({
                               disabled={updatingId === relation.id}
                               onClick={() => void saveRelationEdit(relation.id)}
                             >
-                              {updatingId === relation.id ? "保存中…" : "保存"}
+                              {updatingId === relation.id
+                                ? t("library.common.saving")
+                                : t("library.common.save")}
                             </Button>
                             <Button
                               type="button"
@@ -694,7 +747,7 @@ export function ObjectRelations({
                               disabled={updatingId === relation.id}
                               onClick={() => setEditingRelationId(null)}
                             >
-                              取消
+                              {t("library.common.cancel")}
                             </Button>
                           </div>
                         )}
@@ -719,9 +772,9 @@ export function ObjectRelations({
             autoFocus
             type="search"
             className="w-full"
-            label="查找关联对象"
-            clearLabel="清除查找"
-            placeholder="按标题查找文档或对象"
+            label={t("library.relations.searchLabel")}
+            clearLabel={t("library.relations.searchClear")}
+            placeholder={t("library.relations.searchPlaceholder")}
             value={query}
             onKeyDown={(event) => {
               if (
@@ -740,7 +793,7 @@ export function ObjectRelations({
           />
           <div className="relation-meta-fields">
             <Select
-              aria-label="关联类型"
+              aria-label={t("library.relations.typeAria")}
               value={relationKind}
               disabled={saving}
               onChange={(e) =>
@@ -754,8 +807,8 @@ export function ObjectRelations({
               ))}
             </Select>
             <Input
-              aria-label="关联原因"
-              placeholder="说明（可选）…"
+              aria-label={t("library.relations.reasonAria")}
+              placeholder={t("library.common.optionalNotePlaceholder")}
               maxLength={500}
               value={relationReason}
               disabled={saving}
@@ -765,12 +818,18 @@ export function ObjectRelations({
           {candidates.length > 0 && (
             <div className="relation-suggestions-wrap">
               <div className="relation-suggestions-header">
-                {query.trim() ? "匹配结果" : "最近文档与对象"}
+                {query.trim()
+                  ? t("library.relations.matchingResults")
+                  : t("library.relations.recentObjects")}
               </div>
               <div
                 className="relation-suggestions"
                 role="list"
-                aria-label={query.trim() ? "快速关联匹配" : "最近文档与对象"}
+                aria-label={
+                  query.trim()
+                    ? t("library.relations.quickMatchAria")
+                    : t("library.relations.recentObjects")
+                }
               >
                 {candidates.slice(0, 10).map((a) => {
                   const otherProject = projectLabelFor(a.projectId);
@@ -786,14 +845,16 @@ export function ObjectRelations({
                           ? `${a.title} · ${otherProject}`
                           : a.title
                       }
-                      aria-label={`立即关联：${a.title}`}
+                      aria-label={t("library.relations.quickLinkAria", {
+                        title: a.title,
+                      })}
                       onClick={() => void linkTarget(a.id)}
                     >
                       <Plus />
                       <span>{a.title}</span>
                       {alreadyLinked && (
                         <small className="relation-suggestions-project">
-                          已关联
+                          {t("library.relations.alreadyLinked")}
                         </small>
                       )}
                       {otherProject && (
@@ -808,28 +869,35 @@ export function ObjectRelations({
             </div>
           )}
           <Select
-            aria-label="要关联的对象"
+            aria-label={t("library.relations.targetAria")}
             value={target}
             disabled={saving}
             onChange={(e) => setTarget(e.target.value)}
           >
-            <option value="">选择要关联的对象…</option>
+            <option value="">{t("library.relations.targetPlaceholder")}</option>
             {candidates.map((a) => {
               const otherProject = projectLabelFor(a.projectId);
               const alreadyLinked = relatedIds.has(a.id);
               const tags = [
                 otherProject,
-                alreadyLinked ? "已关联" : undefined,
+                alreadyLinked ? t("library.relations.alreadyLinked") : undefined,
               ].filter(Boolean);
               return (
                 <option key={a.id} value={a.id}>
-                  {tags.length ? `${a.title}（${tags.join(" · ")}）` : a.title}
+                  {tags.length
+                    ? t("library.common.inParens", {
+                        title: a.title,
+                        extra: tags.join(" · "),
+                      })
+                    : a.title}
                 </option>
               );
             })}
           </Select>
           <Button variant="primary" size="sm" type="submit" disabled={!target || saving}>
-            {saving ? "正在关联…" : "添加关联"}
+            {saving
+              ? t("library.relations.linking")
+              : t("library.relations.addLink")}
           </Button>
           {directory.nextCursor && (
             <Button
@@ -838,17 +906,19 @@ export function ObjectRelations({
               disabled={directory.busy}
               onClick={() => void directory.loadMore()}
             >
-              {directory.busy ? "正在加载…" : "继续加载"}
+              {directory.busy
+                ? t("library.common.loading")
+                : t("library.common.loadMore")}
             </Button>
           )}
           {!directory.busy && !directory.error && !candidates.length && (
-            <small>暂无匹配对象。</small>
+            <small>{t("library.relations.noMatch")}</small>
           )}
           {directory.error && (
             <small role="alert">
               {directory.error}{" "}
               <Button variant="secondary" size="xs" onClick={directory.retry}>
-                重试
+                {t("library.common.retry")}
               </Button>
             </small>
           )}
@@ -859,7 +929,7 @@ export function ObjectRelations({
         <p role="alert">
           {visibleError}{" "}
           <Button variant="secondary" size="xs" onClick={() => setRelationRetry((n) => n + 1)}>
-            重试
+            {t("library.common.retry")}
           </Button>
         </p>
       )}
@@ -867,7 +937,7 @@ export function ObjectRelations({
         <p role="alert">
           {resolved.error}{" "}
           <Button variant="secondary" size="xs" onClick={() => setLookupRetry((n) => n + 1)}>
-            重试
+            {t("library.common.retry")}
           </Button>
         </p>
       )}

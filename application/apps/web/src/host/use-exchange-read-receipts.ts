@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { t } from "../i18n/index.js";
 import {
   acknowledgeReplies,
   readReplyReceipts,
@@ -67,7 +68,7 @@ export function useExchangeReadReceiptCommit(
     try {
       persist(seenReplies);
     } catch {
-      onNotice("已读状态暂时无法保存，重开后可能再次提示。");
+      onNotice(t("conversation.receipts.saveFailed"));
     }
   }, [seenReplies]);
 }

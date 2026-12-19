@@ -2,6 +2,7 @@ import {
   extractAgentRouteFromPathname,
   readWorkspaceAgentMeta,
 } from "./cloud-workspace-agent.js";
+import { t } from "./i18n/index.js";
 
 export interface HostedWebsiteContext {
   pathname: string;
@@ -50,7 +51,7 @@ export async function logoutHostedWebWorkspace(
     credentials: "same-origin",
   });
   if (!response.ok) {
-    throw new Error("退出登录失败，请稍后重试。");
+    throw new Error(t("common_b.hostedNav.logoutFailed"));
   }
   window.location.assign(redirectTarget);
 }

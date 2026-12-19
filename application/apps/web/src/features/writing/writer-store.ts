@@ -6,6 +6,7 @@ import type {
 import { applicationCall, RequestError } from "../../application-transport.js";
 import { scopedStorage } from "../../local-preferences.js";
 import { contentCursorFor, platformContentSchema } from "../../platform-client.js";
+import { t } from "../../i18n/index.js";
 
 const original = z.object({
   contentId: z.string(),
@@ -60,7 +61,7 @@ export function platformWritingStore(
       preferences.removeLocal(stagedKey);
   };
   async function write(draft: WritingDraft) {
-    const title = draft.title.trim() || "未命名文稿";
+    const title = draft.title.trim() || t("script.writing.untitled");
     const parameters = {
       commandId: draft.command,
       title,

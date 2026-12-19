@@ -7,6 +7,7 @@ import {
 } from "../../../../packages/core/src/execution.js";
 import type { Boot } from "../client.js";
 import type { applicationCall } from "../application-transport.js";
+import { t } from "../i18n/index.js";
 
 export type ExecutionInteractionPorts = {
   current: { readonly current: Boot | null };
@@ -30,7 +31,8 @@ export function createExecutionInteractions({
   refreshAfterMutation,
 }: ExecutionInteractionPorts) {
   async function cancelInput(inputId: string) {
-    if (!current.current) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!current.current)
+      throw new Error(t("execution.interactions.notReady"));
     await applicationCall("input.cancel", inputId, {
       identityGeneration: current.current.csrfToken,
       signal: AbortSignal.timeout(8000),
@@ -74,7 +76,8 @@ export function createExecutionInteractions({
       );
   }
   async function controlExecution(command: ExecutionControl) {
-    if (!current.current) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!current.current)
+      throw new Error(t("execution.interactions.notReady"));
     if ("approvalId" in command.action) {
       const key = JSON.stringify([
         current.current.csrfToken,
@@ -82,7 +85,7 @@ export function createExecutionInteractions({
         command.action.fingerprint,
       ]);
       if (approvalSubmissions.current.has(key))
-        throw new Error("本次审批已提交，请核对最新执行状态，不要重复批准。");
+        throw new Error(t("execution.interactions.duplicateApproval"));
       approvalSubmissions.current.add(key);
       updateApprovalSubmissions((version) => version + 1);
     }

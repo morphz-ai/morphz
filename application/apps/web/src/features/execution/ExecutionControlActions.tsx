@@ -16,6 +16,7 @@ import {
   DialogTitle,
   FieldError,
 } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 type Thread = {
   id: string;
@@ -31,7 +32,7 @@ export function ExecutionControlActions({
   disabled,
   onControl,
   onNotice,
-  stopLabel = "停止",
+  stopLabel,
   compact = true,
 }: {
   scope: ExecutionReadScope;
@@ -42,6 +43,8 @@ export function ExecutionControlActions({
   stopLabel?: string;
   compact?: boolean;
 }) {
+  useLocale();
+  const resolvedStopLabel = stopLabel ?? t("execution.control.stop");
   const [confirmation, setConfirmation] = useState(false);
   const [busy, setBusy] = useState(false),
     [notice, setNotice] = useState(""),
@@ -81,7 +84,7 @@ export function ExecutionControlActions({
         const message =
           cause instanceof Error
             ? cause.message
-            : "操作未确认，请核对最新状态。";
+            : t("execution.control.unconfirmed");
         setDialogError(message);
         if (onNotice) onNotice(message);
         else setNotice(message);
@@ -97,12 +100,22 @@ export function ExecutionControlActions({
   return (
     <span className="execution-control-actions">
       {knownControl && (
-        <Tooltip label={paused ? "继续此执行" : "暂停此执行"}>
+        <Tooltip
+          label={
+            paused
+              ? t("execution.control.resume")
+              : t("execution.control.pause")
+          }
+        >
           <Button
             unstyled
             type="button"
             className="icon-button"
-            aria-label={paused ? "继续此执行" : "暂停此执行"}
+            aria-label={
+              paused
+                ? t("execution.control.resume")
+                : t("execution.control.pause")
+            }
             disabled={
               unavailable ||
               !["active", "paused"].includes(thread.controlState ?? "")
@@ -122,21 +135,23 @@ export function ExecutionControlActions({
       <Tooltip
         label={
           stopping
-            ? "正在请求停止"
+            ? t("execution.control.stopping")
             : stopRequested
-              ? "停止请求已发送"
+              ? t("execution.control.stopSent")
               : delegated
-                ? "停止子智能体"
+                ? t("execution.control.stopSubagent")
                 : compact
-                  ? "停止当前执行"
-                  : stopLabel
+                  ? t("execution.control.stopCurrent")
+                  : resolvedStopLabel
         }
       >
         <Button
           unstyled
           type="button"
           className={`${compact ? "icon-button " : ""}execution-stop-thread`}
-          aria-label={delegated ? "停止子智能体" : stopLabel}
+          aria-label={
+            delegated ? t("execution.control.stopSubagent") : resolvedStopLabel
+          }
           disabled={unavailable}
           aria-busy={busy}
           onClick={() => {
@@ -153,12 +168,14 @@ export function ExecutionControlActions({
           }}
         >
           <Square aria-hidden="true" />
-          {!compact && <span>{stopLabel}</span>}
+          {!compact && <span>{resolvedStopLabel}</span>}
         </Button>
       </Tooltip>
       {(stopping || stopRequested) && (
         <span className="sr-only" role="status">
-          {stopping ? "正在请求停止" : "停止请求已发送"}
+          {stopping
+            ? t("execution.control.stopping")
+            : t("execution.control.stopSent")}
         </span>
       )}
       {notice && (
@@ -197,34 +214,41 @@ function DelegationCancellationConfirmation({
   onClose(): void;
   onSubmit(): Promise<unknown>;
 }) {
+  useLocale();
   return (
     <Dialog
       className="execution-control-dialog"
-      aria-label="停止子智能体"
+      aria-label={t("execution.control.stopSubagent")}
       busy={busy}
       onClose={onClose}
       size="sm"
     >
       <DialogHeader>
-        <DialogTitle>停止子智能体</DialogTitle>
-        <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
+        <DialogTitle>{t("execution.control.stopSubagent")}</DialogTitle>
+        <DialogClose
+          aria-label={t("execution.control.close")}
+          disabled={busy}
+          onClick={onClose}
+        />
       </DialogHeader>
       <DialogBody>
         <DialogDescription>
-          停止此子智能体及其下属子智能体。已完成的操作会保留。
+          {t("execution.control.stopSubagentDesc")}
         </DialogDescription>
         {error && <FieldError>{error}</FieldError>}
       </DialogBody>
       <DialogFooter>
         <Button variant="secondary" disabled={busy} onClick={onClose}>
-          取消
+          {t("execution.control.cancel")}
         </Button>
         <Button
           variant="destructive"
           disabled={disabled}
           onClick={() => void onSubmit()}
         >
-          {busy ? "正在提交…" : "停止子智能体"}
+          {busy
+            ? t("execution.control.submitting")
+            : t("execution.control.stopSubagent")}
         </Button>
       </DialogFooter>
     </Dialog>

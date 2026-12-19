@@ -2,6 +2,7 @@ import { BrandMark } from "./BrandMark.js";
 import { ProfileAvatar } from "./ProfileAvatar.js";
 import { Button } from "./components/ui/index.js";
 import type { SubjectLogoState, SubjectView } from "./subject-sidebar-model.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function SubjectLogo({
   presence,
@@ -20,7 +21,11 @@ export function SubjectLogo({
   avatarAnimated?: boolean;
   allowMotion?: boolean;
 }) {
-  const action = presence.view === "permissions" ? "授权" : "活动";
+  useLocale();
+  const action =
+    presence.view === "permissions"
+      ? t("common_a.subjectLogo.actionPermissions")
+      : t("common_a.subjectLogo.actionActivity");
   return (
     <Button
       unstyled
@@ -28,8 +33,15 @@ export function SubjectLogo({
       data-state={presence.state}
       data-working={presence.working}
       data-processing={presence.processing || undefined}
-      aria-label={`${name} · ${presence.label} · 查看${action}`}
-      title={`${presence.label} · 查看${action}`}
+      aria-label={t("common_a.subjectLogo.ariaLabel", {
+        name,
+        label: presence.label,
+        action,
+      })}
+      title={t("common_a.subjectLogo.title", {
+        label: presence.label,
+        action,
+      })}
       onClick={() => onOpen(presence.view)}
     >
       <span className="agent-presence-mark" aria-hidden="true">

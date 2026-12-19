@@ -24,6 +24,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import type { CodeWorkspaceController } from "./useCodeWorkspaceController.js";
 
@@ -49,6 +50,7 @@ export function CodeInspectorPanel({
 }: {
   controller: CodeWorkspaceController;
 }) {
+  useLocale();
   const [tab, setTab] = useState<InspectorTab>("changes");
   const [changesFilter, setChangesFilter] = useState<ChangesFilter>("all");
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set());
@@ -138,7 +140,7 @@ export function CodeInspectorPanel({
             hasMore: prev[relativePath]?.hasMore ?? false,
             nextCursor: prev[relativePath]?.nextCursor ?? null,
             loading: false,
-            error: error instanceof Error ? error.message : "读取目录失败。",
+            error: error instanceof Error ? error.message : t("code.inspector.errorReadDir"),
           },
         }));
       }
@@ -204,8 +206,8 @@ export function CodeInspectorPanel({
     return (
       <div className="code-inspector">
         <EmptyState
-          title="工作区暂不可用"
-          description="当前会话所在节点或客户端环境暂不支持直接浏览工作区文件与变更。"
+          title={t("code.inspector.unavailableTitle")}
+          description={t("code.inspector.unavailableDescription")}
         />
       </div>
     );
@@ -217,13 +219,13 @@ export function CodeInspectorPanel({
         <EmptyState
           title={
             controller.isProjectWorkspace
-              ? "项目尚未配置代码目录"
-              : "尚未添加代码项目"
+              ? t("code.inspector.emptyProjectTitle")
+              : t("code.inspector.emptyCodeTitle")
           }
           description={
             controller.isProjectWorkspace
-              ? "为当前项目添加一个或多个本地目录后，即可在右侧查看 Git 变更、文件树，并直接在主画布审阅 Diff。"
-              : "新建或关联已有项目并绑定本机目录后，即可在右侧查看 Git 变更、文件树与分支。"
+              ? t("code.inspector.emptyProjectDescription")
+              : t("code.inspector.emptyCodeDescription")
           }
           action={
             controller.canChooseDirectory || !controller.isProjectWorkspace ? (
@@ -239,10 +241,10 @@ export function CodeInspectorPanel({
                 }
               >
                 {controller.choosingDirectory
-                  ? "选择中…"
+                  ? t("code.common.choosing")
                   : controller.isProjectWorkspace
-                    ? "添加项目目录"
-                    : "添加项目到 Code"}
+                    ? t("code.inspector.addProjectDir")
+                    : t("code.common.addProjectToCode")}
               </Button>
             ) : undefined
           }
@@ -279,7 +281,7 @@ export function CodeInspectorPanel({
     if (!node.loading && node.entries.length === 0) {
       return (
         <p className="code-inspector-hint" style={{ paddingLeft: `${depth * 14 + 8}px` }}>
-          空目录
+          {t("code.inspector.emptyDir")}
         </p>
       );
     }
@@ -326,7 +328,10 @@ export function CodeInspectorPanel({
                 ) : null}
                 <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                 {touched && (
-                  <span className="code-touched-dot" title="当前线程改动过" />
+                  <span
+                    className="code-touched-dot"
+                    title={t("code.inspector.touchedByThread")}
+                  />
                 )}
                 {gitEntry && (
                   <Badge
@@ -343,7 +348,7 @@ export function CodeInspectorPanel({
         })}
         {node.loading && (
           <p className="code-inspector-hint" style={{ paddingLeft: `${depth * 14 + 8}px` }}>
-            载入中…
+            {t("code.common.loadingAlt")}
           </p>
         )}
         {node.hasMore && node.nextCursor && !node.loading && (
@@ -354,7 +359,7 @@ export function CodeInspectorPanel({
             className="code-tree-more"
             onClick={() => void loadDirectory(relativePath, node.nextCursor!)}
           >
-            加载更多
+            {t("code.common.loadMore")}
           </Button>
         )}
       </div>
@@ -366,7 +371,7 @@ export function CodeInspectorPanel({
       <div className="code-inspector-header">
         {controller.grants.length > 1 ? (
           <Select
-            aria-label="切换授权工作区"
+            aria-label={t("code.inspector.switchGrantAria")}
             value={selectedGrantId ?? ""}
             onChange={(e) => controller.selectGrant(e.target.value || null)}
           >
@@ -389,7 +394,7 @@ export function CodeInspectorPanel({
           variant="ghost"
           size="icon-xs"
           type="button"
-          aria-label="刷新工作区状态"
+          aria-label={t("code.inspector.refreshAria")}
           disabled={controller.gitLoading}
           onClick={() => {
             if (tab === "files") void loadDirectory("");
@@ -423,7 +428,7 @@ export function CodeInspectorPanel({
             onClick={() => setTab("changes")}
             className="flex-1"
           >
-            变更 ({gitEntries.length})
+            {t("code.inspector.tabChanges", { count: gitEntries.length })}
           </TabsTrigger>
           <TabsTrigger
             value="files"
@@ -431,7 +436,7 @@ export function CodeInspectorPanel({
             onClick={() => setTab("files")}
             className="flex-1"
           >
-            文件
+            {t("code.inspector.tabFiles")}
           </TabsTrigger>
         </TabsList>
 
@@ -445,8 +450,8 @@ export function CodeInspectorPanel({
 
           {controller.gitStatus && !controller.gitStatus.isGitRepo ? (
             <EmptyState
-              title="当前目录不是 Git 仓库"
-              description="无 Git 仓库状态。你可以切换到「文件」页签直接浏览和轻编辑工作区文件。"
+              title={t("code.inspector.notGitTitle")}
+              description={t("code.inspector.notGitDescription")}
               action={
                 <Button
                   variant="secondary"
@@ -454,31 +459,39 @@ export function CodeInspectorPanel({
                   type="button"
                   onClick={() => setTab("files")}
                 >
-                  查看文件树
+                  {t("code.inspector.viewFileTree")}
                 </Button>
               }
             />
           ) : (
             <>
               <div className="code-changes-toolbar">
-                <div className="code-segmented-pair" role="group" aria-label="变更筛选">
+                <div
+                  className="code-segmented-pair"
+                  role="group"
+                  aria-label={t("code.inspector.filterAria")}
+                >
                   <Button
                     variant={changesFilter === "all" ? "secondary" : "ghost"}
                     size="xs"
                     type="button"
                     onClick={() => setChangesFilter("all")}
                   >
-                    全部变更
+                    {t("code.inspector.filterAll")}
                   </Button>
                   <Button
                     variant={changesFilter === "thread" ? "secondary" : "ghost"}
                     size="xs"
                     type="button"
                     disabled={!focusedThreadId}
-                    title={focusedThreadId ? "仅显示当前线程触及的文件" : "选中一条线程后可按线程过滤"}
+                    title={
+                      focusedThreadId
+                        ? t("code.inspector.filterThreadTitle")
+                        : t("code.inspector.filterThreadDisabledTitle")
+                    }
                     onClick={() => setChangesFilter("thread")}
                   >
-                    当前线程
+                    {t("code.inspector.filterThread")}
                   </Button>
                   {controller.selectedCheckpointId && (
                     <Button
@@ -487,7 +500,7 @@ export function CodeInspectorPanel({
                       type="button"
                       onClick={() => setChangesFilter("turn")}
                     >
-                      本轮变更
+                      {t("code.inspector.filterTurn")}
                     </Button>
                   )}
                 </div>
@@ -498,12 +511,15 @@ export function CodeInspectorPanel({
                     type="button"
                     onClick={() => controller.clearTurnChanges()}
                   >
-                    清除筛选
+                    {t("code.inspector.clearFilter")}
                   </Button>
                 ) : (
                   filteredChanges.length > 0 && (
                     <span className="code-review-progress">
-                      已审阅 {reviewedCount}/{filteredChanges.length}
+                      {t("code.inspector.reviewedProgress", {
+                        reviewed: reviewedCount,
+                        total: filteredChanges.length,
+                      })}
                     </span>
                   )
                 )}
@@ -511,9 +527,13 @@ export function CodeInspectorPanel({
 
               {changesFilter === "turn" && controller.selectedCheckpointId ? (
                 controller.turnDiffLoading ? (
-                  <p className="code-inspector-hint">正在加载本轮变更清单…</p>
+                  <p className="code-inspector-hint">
+                    {t("code.inspector.turnDiffLoading")}
+                  </p>
                 ) : controller.turnDiffFiles.length === 0 ? (
-                  <p className="code-inspector-hint">当前轮次没有文件快照变更。</p>
+                  <p className="code-inspector-hint">
+                    {t("code.inspector.turnDiffEmpty")}
+                  </p>
                 ) : (
                   <div className="code-changes-list">
                     {controller.turnDiffFiles.map((file) => {
@@ -560,10 +580,10 @@ export function CodeInspectorPanel({
               ) : filteredChanges.length === 0 ? (
                 <p className="code-inspector-hint">
                   {controller.gitLoading
-                    ? "正在检查工作区变更…"
+                    ? t("code.inspector.checkingChanges")
                     : changesFilter === "thread"
-                      ? "当前线程尚未直接改动文件。"
-                      : "工作区干净，暂无未提交变更。"}
+                      ? t("code.inspector.threadNoChanges")
+                      : t("code.inspector.cleanWorkspace")}
                 </p>
               ) : (
                 <div className="code-changes-list">
@@ -582,7 +602,9 @@ export function CodeInspectorPanel({
                         )}
                       >
                         <Checkbox
-                          aria-label={`标记已审阅 ${entry.path}`}
+                          aria-label={t("code.inspector.markReviewedAria", {
+                            path: entry.path,
+                          })}
                           checked={reviewed}
                           onChange={() => controller.toggleReviewed(entry.path)}
                         />
@@ -613,7 +635,9 @@ export function CodeInspectorPanel({
                       disabled={controller.loadingMoreChanges}
                       onClick={() => void controller.loadMoreChanges()}
                     >
-                      {controller.loadingMoreChanges ? "加载中…" : "加载更多变更"}
+                      {controller.loadingMoreChanges
+                        ? t("code.common.loadingShort")
+                        : t("code.inspector.loadMoreChanges")}
                     </Button>
                   )}
                 </div>

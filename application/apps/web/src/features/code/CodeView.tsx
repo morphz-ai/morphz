@@ -34,6 +34,8 @@ import { RuntimeMessageError } from "../../RuntimeMessageError.js";
 import { actorName, type WorkspaceClient } from "../../client.js";
 import { quoteSource } from "../../text-quote-dom.js";
 import { Badge, Button, Card } from "../../components/ui/index.js";
+import { formatDateTime } from "../../i18n/format.js";
+import { t, useLocale } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import {
   executionActivityScope,
@@ -53,6 +55,7 @@ import {
   extractPreviewUrls,
   isCodingWorkItem,
   operationCounts,
+  operationLabel,
   workItems,
   type WorkItem,
 } from "./code-work.js";
@@ -81,7 +84,7 @@ function workTitle({ input }: WorkItem) {
     input.selection ||
     input.attachments?.[0]?.name ||
     input.textQuotes?.[0]?.text ||
-    "无文字输入"
+    t("code.view.noTextInput")
   )
     .replace(/\s+/g, " ")
     .slice(0, 76);
@@ -96,6 +99,7 @@ function Output({
   onOpen: Props["onOpen"];
   reply: LiveMessage;
 }) {
+  useLocale();
   const boot = client.boot!;
   const renderText = (value: string) => (
     <SafeMarkdown
@@ -132,11 +136,11 @@ function Output({
       data-kind={reply.kind}
     >
       {reply.interrupted
-        ? "已中断"
+        ? t("code.view.replyInterrupted")
         : reply.incomplete
-          ? "未完成"
+          ? t("code.view.replyIncomplete")
           : reply.streaming
-            ? "输出中"
+            ? t("code.view.replyStreaming")
             : null}
       <div className="code-prose-body" {...quoteSource(replySource)}>
         {reply.kind === "evaluation" ? (
@@ -176,6 +180,7 @@ function Run({
   onRequestRewind?: (checkpoint: CodeTurnCheckpoint, mode: CodeRewindMode, title: string) => void;
   stop: () => void;
 }) {
+  useLocale();
   const { input, status, replies } = work;
   const [inspect, setInspect] = useState(false);
   const scope = work.thread
@@ -208,7 +213,7 @@ function Run({
     conversationId: discussionId(input),
     title:
       input.author.actantId === client.boot?.actantId
-        ? "我"
+        ? t("code.common.me")
         : actorName(client.boot!.workspace, input.author.actantId),
     createdAt: input.createdAt,
   };
@@ -244,11 +249,11 @@ function Run({
         ) : steps.length ? (
           <>
             <ListTree size={16} />
-            <strong>执行过程</strong>
+            <strong>{t("code.view.executionProcess")}</strong>
           </>
         ) : null}
         <time dateTime={input.createdAt}>
-          {new Date(input.createdAt).toLocaleString("zh-CN", {
+          {formatDateTime(input.createdAt, {
             month: "numeric",
             day: "numeric",
             hour: "2-digit",
@@ -265,7 +270,7 @@ function Run({
               onClick={() => onSupplement(continuation)}
             >
               <MessageSquareReply size={13} aria-hidden="true" />
-              <span>追问此线程</span>
+              <span>{t("code.view.followUpThread")}</span>
             </Button>
           )}
           {!local && (
@@ -280,7 +285,11 @@ function Run({
               }}
             >
               <History size={14} aria-hidden="true" />
-              <span>{inspect ? "收起记录" : "执行记录"}</span>
+              <span>
+                {inspect
+                  ? t("code.view.hideRecords")
+                  : t("code.view.showRecords")}
+              </span>
             </Button>
           )}
         </div>
@@ -297,7 +306,9 @@ function Run({
         <>
           {progress.length > 1 && (
             <details className="code-prior">
-              <summary onClick={stop}>此前进度 · {progress.length - 1}</summary>
+              <summary onClick={stop}>
+                {t("code.view.priorProgress", { count: progress.length - 1 })}
+              </summary>
               {progress.slice(0, -1).map(output)}
             </details>
           )}
@@ -326,7 +337,7 @@ function Run({
         <footer
           className="code-checkpoint-bar"
           role="region"
-          aria-label="轮次检查点"
+          aria-label={t("code.view.checkpointAria")}
         >
           <div className="code-checkpoint-meta">
             {checkpoint.isGitRepo ? (
@@ -337,18 +348,28 @@ function Run({
                   type="button"
                   onClick={() => onOpenTurnChanges(checkpoint.checkpointId)}
                 >
-                  <span>修改 {checkpoint.filesChanged} 文件</span>
+                  <span>
+                    {t("code.view.checkpointChangedFiles", {
+                      count: checkpoint.filesChanged,
+                    })}
+                  </span>
                   <span className="code-git-added">+{checkpoint.addedLines}</span>
                   <span className="code-git-deleted">-{checkpoint.removedLines}</span>
                 </Button>
               ) : (
-                <span className="code-checkpoint-label">无工作区文件改动</span>
+                <span className="code-checkpoint-label">
+                  {t("code.view.checkpointNoChanges")}
+                </span>
               )
             ) : (
-              <span className="code-checkpoint-label">非 Git 目录</span>
+              <span className="code-checkpoint-label">
+                {t("code.common.nonGitDir")}
+              </span>
             )}
             {checkpoint.concurrentConflict && (
-              <Badge variant="default">存在并发改动</Badge>
+              <Badge variant="default">
+                {t("code.view.checkpointConflict")}
+              </Badge>
             )}
           </div>
           <div className="code-checkpoint-actions">
@@ -361,7 +382,7 @@ function Run({
               }
             >
               <RotateCcw size={12} aria-hidden="true" />
-              <span>回滚到此步前</span>
+              <span>{t("code.rewind.modeTitleDual")}</span>
             </Button>
             {checkpoint.isGitRepo && (
               <Button
@@ -373,7 +394,7 @@ function Run({
                 }
               >
                 <GitBranch size={12} aria-hidden="true" />
-                <span>从此步分叉</span>
+                <span>{t("code.rewind.modeFork")}</span>
               </Button>
             )}
             {checkpoint.isGitRepo && checkpoint.hasChanges && (
@@ -385,7 +406,7 @@ function Run({
                   onRequestRewind(checkpoint, "files-only", workTitle(work))
                 }
               >
-                <span>仅回滚文件</span>
+                <span>{t("code.rewind.modeFilesOnly")}</span>
               </Button>
             )}
           </div>
@@ -405,6 +426,7 @@ export function CodeView({
   onSupplement,
   onOpenTerminal,
 }: Props) {
+  useLocale();
   const [selectionMode, setSelectionMode] = useState<"auto" | "overview" | "thread">("auto");
   const [picked, pick] = useState<string>();
   const [paging, setPaging] = useState(false);
@@ -618,7 +640,7 @@ export function CodeView({
                     onClick={() => void workspace.chooseDirectory()}
                   >
                     <FolderOpen size={13} aria-hidden="true" />
-                    <span>添加目录</span>
+                    <span>{t("code.common.addDirectory")}</span>
                   </Button>
                 )}
               </div>
@@ -635,7 +657,11 @@ export function CodeView({
                 }
               >
                 <FolderOpen size={13} aria-hidden="true" />
-                <span>{workspace.isProjectWorkspace ? "添加目录" : "添加项目"}</span>
+                <span>
+                  {workspace.isProjectWorkspace
+                    ? t("code.common.addDirectory")
+                    : t("code.common.addProject")}
+                </span>
               </Button>
             ) : null}
 
@@ -653,7 +679,11 @@ export function CodeView({
                 }}
               >
                 <RotateCcw size={13} aria-hidden="true" />
-                <span>{undoingRewind ? "撤销中…" : "撤销回滚"}</span>
+                <span>
+                  {undoingRewind
+                    ? t("code.view.undoing")
+                    : t("code.view.undoRewind")}
+                </span>
               </Button>
             )}
 
@@ -669,7 +699,7 @@ export function CodeView({
                 }}
               >
                 <PanelRight size={13} aria-hidden="true" />
-                <span>审阅</span>
+                <span>{t("code.common.review")}</span>
                 {dirtyCount > 0 && (
                   <Badge variant="default">{dirtyCount}</Badge>
                 )}
@@ -683,18 +713,24 @@ export function CodeView({
                   size="xs"
                   type="button"
                   disabled={workspace.verifyRunning}
-                  title={`运行 ${activeVerifyCmd.command}`}
+                  title={t("code.view.runVerifyTitle", {
+                    command: activeVerifyCmd.command,
+                  })}
                   onClick={() => void workspace.runVerifyCommand(activeVerifyCmd.command)}
                 >
                   <Play size={12} aria-hidden="true" />
-                  <span>{workspace.verifyRunning ? "验证中…" : activeVerifyCmd.label}</span>
+                  <span>
+                    {workspace.verifyRunning
+                      ? t("code.view.verifying")
+                      : activeVerifyCmd.label}
+                  </span>
                 </Button>
                 {verifyCommands.length > 1 && (
                   <Button
                     variant="ghost"
                     size="xs"
                     type="button"
-                    aria-label="切换验证命令"
+                    aria-label={t("code.view.switchVerifyAria")}
                     onClick={() =>
                       setSelectedVerifyIdx((prev) => (prev + 1) % verifyCommands.length)
                     }
@@ -712,7 +748,9 @@ export function CodeView({
                     onClick={() => setVerifyOutputOpen((v) => !v)}
                   >
                     <span>
-                      {workspace.lastVerifyResult.ok ? "通过" : "未通过"}{" "}
+                      {workspace.lastVerifyResult.ok
+                        ? t("code.view.verifyPassed")
+                        : t("code.view.verifyFailed")}{" "}
                       {workspace.lastVerifyResult.durationMs >= 1000
                         ? `${(workspace.lastVerifyResult.durationMs / 1000).toFixed(1)}s`
                         : `${workspace.lastVerifyResult.durationMs}ms`}
@@ -728,10 +766,10 @@ export function CodeView({
                 size="xs"
                 type="button"
                 aria-pressed={workspace.codingOnlyFilter}
-                title="仅显示编码记录"
+                title={t("code.view.codingOnlyTitle")}
                 onClick={workspace.toggleCodingOnlyFilter}
               >
-                <span>仅编码</span>
+                <span>{t("code.view.codingOnly")}</span>
               </Button>
             )}
 
@@ -742,13 +780,15 @@ export function CodeView({
                 type="button"
                 title={
                   workspace?.selectedGrant
-                    ? `在终端打开 ${workspace.selectedGrant.name}`
-                    : "打开终端"
+                    ? t("code.view.openGrantInTerminal", {
+                        name: workspace.selectedGrant.name,
+                      })
+                    : t("code.view.openTerminal")
                 }
                 onClick={onOpenTerminal}
               >
                 <Terminal size={13} aria-hidden="true" />
-                <span>终端</span>
+                <span>{t("code.view.terminal")}</span>
               </Button>
             )}
 
@@ -756,10 +796,10 @@ export function CodeView({
               <Badge
                 variant="success"
                 className="code-harness-badge"
-                title="已启用编码规范"
+                title={t("code.view.harnessReadyTitle")}
               >
                 <ShieldCheck size={12} aria-hidden="true" />
-                <span>编码模式</span>
+                <span>{t("code.view.harnessReady")}</span>
               </Badge>
             )}
           </div>,
@@ -801,19 +841,29 @@ export function CodeView({
       />
 
       {verifyOutputOpen && workspace?.lastVerifyResult && (
-        <div className="code-verify-output" role="region" aria-label="验证输出">
+        <div
+          className="code-verify-output"
+          role="region"
+          aria-label={t("code.view.verifyOutputAria")}
+        >
           <div>
             <strong>{workspace.lastVerifyResult.command}</strong> ·{" "}
             {workspace.lastVerifyResult.ok
-              ? "通过"
-              : `未通过 · 退出码 ${workspace.lastVerifyResult.exitCode ?? 1}`}
+              ? t("code.view.verifyPassed")
+              : t("code.view.verifyFailedExit", {
+                  exitCode: workspace.lastVerifyResult.exitCode ?? 1,
+                })}
           </div>
           <pre className="m-0 whitespace-pre-wrap">{workspace.lastVerifyResult.outputTail}</pre>
         </div>
       )}
 
       {previewUrls.length > 0 && (
-        <div className="code-preview-links px-3.5" role="region" aria-label="本地预览地址">
+        <div
+          className="code-preview-links px-3.5"
+          role="region"
+          aria-label={t("code.view.previewUrlsAria")}
+        >
           {previewUrls.map((url) => (
             <Button
               key={url}
@@ -829,7 +879,7 @@ export function CodeView({
               }}
             >
               <ExternalLink size={12} aria-hidden="true" />
-              <span>预览 {url}</span>
+              <span>{t("code.view.previewUrl", { url })}</span>
             </Button>
           ))}
         </div>
@@ -848,15 +898,19 @@ export function CodeView({
             }}
           >
             <div className="code-list" ref={list}>
-              {pageError && <p role="alert">无法读取更早消息，请重试。</p>}
-              {stream.loading && <p role="status">正在载入对话…</p>}
+              {pageError && (
+                <p role="alert">{t("code.view.loadEarlierError")}</p>
+              )}
+              {stream.loading && (
+                <p role="status">{t("code.view.loadingConversation")}</p>
+              )}
 
               {selectionMode === "overview" ? (
                 <div className="code-overview">
                   {model.threads.length === 0 && model.recent.length === 0 ? (
                     <div className="code-empty">
                       <Terminal size={24} />
-                      <span>从下方输入框开始，编程步骤与并发任务将在这里展开。</span>
+                      <span>{t("code.view.emptyOverview")}</span>
                     </div>
                   ) : (
                     <>
@@ -889,7 +943,7 @@ export function CodeView({
                                     onClick={() => onSupplement(continuation)}
                                   >
                                     <MessageSquareReply size={13} aria-hidden="true" />
-                                    <span>追问</span>
+                                    <span>{t("code.view.followUp")}</span>
                                   </Button>
                                 )}
                                 <Button
@@ -902,7 +956,7 @@ export function CodeView({
                                     setFollowing(true);
                                   }}
                                 >
-                                  <span>进入线程</span>
+                                  <span>{t("code.view.enterThread")}</span>
                                   <ArrowRight size={12} aria-hidden="true" />
                                 </Button>
                               </div>
@@ -913,13 +967,21 @@ export function CodeView({
                               </p>
                             )}
                             <div className="code-live-card-meta">
-                              <span>{toolMsgs.length} 个步骤</span>
+                              <span>
+                                {t("code.view.cardSteps", {
+                                  count: toolMsgs.length,
+                                })}
+                              </span>
                               {touchedFiles > 0 && (
-                                <span>{touchedFiles} 次文件修改</span>
+                                <span>
+                                  {t("code.view.cardTouchedFiles", {
+                                    count: touchedFiles,
+                                  })}
+                                </span>
                               )}
                               {counts.map(([name, n]) => (
                                 <span key={name}>
-                                  {name} {n}
+                                  {operationLabel(name)} {n}
                                 </span>
                               ))}
                             </div>
@@ -956,13 +1018,15 @@ export function CodeView({
                   {!stream.loading && !work && !model.separate.length && (
                     <div className="code-empty">
                       <Terminal size={24} />
-                      <span>从下方输入框开始，编程步骤将在这里展开。</span>
+                      <span>{t("code.view.emptyFocus")}</span>
                     </div>
                   )}
                   {model.separate.length > 0 && (
                     <details className="code-prior">
                       <summary onClick={stop}>
-                        未归入当前请求的记录 · {model.separate.length}
+                        {t("code.view.separateRecords", {
+                          count: model.separate.length,
+                        })}
                       </summary>
                       {model.separate
                         .filter((m) => !m.tool)

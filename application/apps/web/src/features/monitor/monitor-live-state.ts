@@ -1,4 +1,5 @@
 import { summarizeMonitorAttempts } from "../../../../../packages/core/src/monitor.js";
+import { t } from "../../i18n/index.js";
 import type {
   MonitorCockpitSnapshot,
   MonitorControlAction,
@@ -428,46 +429,46 @@ export function phasePresentation(
   toolName?: string | null,
 ): { label: string; tone: MonitorProcessRow["phaseTone"] } {
   const p = phase.toLowerCase();
-  if (p === "reasoning") return { label: "推理中", tone: "reasoning" };
-  if (p === "streaming_text" || p === "text") return { label: "输出中", tone: "streaming" };
+  if (p === "reasoning") return { label: t("monitor.phase.reasoning"), tone: "reasoning" };
+  if (p === "streaming_text" || p === "text") return { label: t("monitor.phase.streaming"), tone: "streaming" };
   if (p === "generating_tool_call" || p === "tool") {
-    return { label: toolName ? `调用 ${toolName}` : "调用工具", tone: "tool" };
+    return { label: toolName ? t("monitor.phase.callingTool", { tool: toolName }) : t("monitor.phase.tool"), tone: "tool" };
   }
-  if (p === "starting") return { label: "连接模型", tone: "streaming" };
-  if (p === "settling" || p === "waiting_final_output") return { label: "收尾中", tone: "streaming" };
+  if (p === "starting") return { label: t("monitor.phase.starting"), tone: "streaming" };
+  if (p === "settling" || p === "waiting_final_output") return { label: t("monitor.phase.settling"), tone: "streaming" };
   if (p === "running" || p === "open" || p === "in_progress" || p === "active" || p === "leased") {
-    return { label: "执行中", tone: "streaming" };
+    return { label: t("monitor.phase.running"), tone: "streaming" };
   }
   if (p === "queued" || p === "runnable" || p === "pending" || p === "scheduled") {
-    return { label: "排队中", tone: "queued" };
+    return { label: t("monitor.phase.queued"), tone: "queued" };
   }
   if (p === "waiting") {
-    return { label: "等待中", tone: "paused" };
+    return { label: t("monitor.phase.waiting"), tone: "paused" };
   }
   if (p === "suspended") {
-    return { label: "已挂起", tone: "paused" };
+    return { label: t("monitor.phase.suspended"), tone: "paused" };
   }
   if (p === "blocked") {
-    return { label: "已阻塞", tone: "paused" };
+    return { label: t("monitor.phase.blocked"), tone: "paused" };
   }
   if (p === "paused" || p === "waiting_approval" || p === "deferred") {
-    return { label: p === "waiting_approval" ? "待审批" : "已暂停", tone: "paused" };
+    return { label: p === "waiting_approval" ? t("monitor.phase.waitingApproval") : t("monitor.phase.paused"), tone: "paused" };
   }
   if (p === "idle") {
-    return { label: "空闲", tone: "idle" };
+    return { label: t("monitor.phase.idle"), tone: "idle" };
   }
   if (p.includes("fail") || p.includes("error") || p.includes("cancel")) {
-    return { label: "已中断", tone: "warn" };
+    return { label: t("monitor.phase.interrupted"), tone: "warn" };
   }
-  if (p === "completed") return { label: "已完成", tone: "idle" };
+  if (p === "completed") return { label: t("monitor.phase.completed"), tone: "idle" };
   return { label: phase, tone: "idle" };
 }
 
 export function formatThreadKindLabel(kind: string | null): string {
-  if (!kind) return "线程";
-  if (kind === "dialogue_turn") return "对话线程";
-  if (kind === "execution") return "执行线程";
-  if (kind === "objective_evaluation") return "目标评估";
+  if (!kind) return t("monitor.threadKind.default");
+  if (kind === "dialogue_turn") return t("monitor.threadKind.dialogue");
+  if (kind === "execution") return t("monitor.threadKind.execution");
+  if (kind === "objective_evaluation") return t("monitor.threadKind.objectiveEval");
   return kind;
 }
 
@@ -505,7 +506,7 @@ export function buildUnifiedProcessRows(
     const title =
       matchingThread?.title ??
       (live.sessionId ? sessionTitles.get(live.sessionId) : null) ??
-      "实时推理线程";
+      t("monitor.liveInferenceThread");
     const { label, tone } = phasePresentation(live.phase, live.toolName);
     // Deltas count reasoning separately. A provider's final output already includes it.
     const outTok = live.exactOutputTokens ??
@@ -543,7 +544,7 @@ export function buildUnifiedProcessRows(
             controlAction: {
               action: "job-cancel",
               targetId: matchingJob.id,
-              label: "停止",
+              label: t("monitor.action.stop"),
             },
           }
         : {}),
@@ -562,7 +563,7 @@ export function buildUnifiedProcessRows(
         title: obj.title || obj.id,
         subtitle: obj.sessionId ? (sessionTitles.get(obj.sessionId) ?? obj.id) : obj.id,
         phase: obj.status,
-        phaseLabel: obj.readiness === "waiting" ? "等待前置" : pres.label,
+        phaseLabel: obj.readiness === "waiting" ? t("monitor.phase.waitingPrerequisite") : pres.label,
         phaseTone: pres.tone,
         live: isLive,
         estimated: false,
@@ -579,9 +580,9 @@ export function buildUnifiedProcessRows(
         requestMs: null,
         streamMs: null,
         ...(obj.canPause
-          ? { controlAction: { action: "objective-pause", targetId: obj.id, label: "暂停" } }
+          ? { controlAction: { action: "objective-pause", targetId: obj.id, label: t("monitor.action.pause") } }
           : obj.canResume
-            ? { controlAction: { action: "objective-resume", targetId: obj.id, label: "恢复" } }
+            ? { controlAction: { action: "objective-resume", targetId: obj.id, label: t("monitor.action.resume") } }
             : {}),
       });
     }
@@ -653,7 +654,7 @@ export function buildUnifiedProcessRows(
         requestMs: null,
         streamMs: null,
         ...(job.canCancel
-          ? { controlAction: { action: "job-cancel", targetId: job.id, label: "停止" } }
+          ? { controlAction: { action: "job-cancel", targetId: job.id, label: t("monitor.action.stop") } }
           : {}),
       });
     }
@@ -665,7 +666,7 @@ export function buildUnifiedProcessRows(
         id: `del:${del.id}`,
         tier: isLive ? 1 : 2,
         kind: "delegation",
-        title: del.title || `子智能体 ${del.id.slice(0, 12)}`,
+        title: del.title || t("monitor.delegationDefaultTitle", { id: del.id.slice(0, 12) }),
         subtitle: del.childContextId ?? del.id,
         phase: del.status,
         phaseLabel: pres.label,
@@ -685,7 +686,7 @@ export function buildUnifiedProcessRows(
         requestMs: null,
         streamMs: null,
         ...(del.canCancel
-          ? { controlAction: { action: "delegation-cancel", targetId: del.id, label: "取消" } }
+          ? { controlAction: { action: "delegation-cancel", targetId: del.id, label: t("monitor.action.cancel") } }
           : {}),
       });
     }
@@ -693,16 +694,16 @@ export function buildUnifiedProcessRows(
     // 5. Schedules
     for (const sched of cockpit.processes.schedules) {
       const eff = sched.effectiveStatus ?? sched.status;
-      const intervalSub = sched.intervalSeconds ? `每 ${sched.intervalSeconds}s 执行` : "定时触发";
+      const intervalSub = sched.intervalSeconds ? t("monitor.scheduleInterval", { seconds: sched.intervalSeconds }) : t("monitor.scheduleTrigger");
       if (eff === "rejected") {
         rows.push({
           id: `sched:${sched.id}`,
           tier: 3,
           kind: "schedule",
-          title: sched.intent || `定时计划 ${sched.id.slice(0, 12)}`,
-          subtitle: "原线程已结束 · 不会再调度",
+          title: sched.intent || t("monitor.scheduleDefaultTitle", { id: sched.id.slice(0, 12) }),
+          subtitle: t("monitor.scheduleRejectedSubtitle"),
           phase: "rejected",
-          phaseLabel: "已失效",
+          phaseLabel: t("monitor.phase.expired"),
           phaseTone: "idle",
           live: false,
           estimated: false,
@@ -720,14 +721,14 @@ export function buildUnifiedProcessRows(
           streamMs: null,
           detailNote:
             sched.rejectionMessage ??
-            "原任务线程已结束，一次性计划无法派发，不会再自动调度",
+            t("monitor.scheduleRejectedNote"),
           ...(sched.canCancel !== false
             ? {
                 controlAction: {
                   action: "schedule-cancel",
                   targetId: sched.id,
                   expectedRevision: sched.revision ?? 1,
-                  label: "清除",
+                  label: t("monitor.action.clear"),
                 },
               }
             : {}),
@@ -739,10 +740,10 @@ export function buildUnifiedProcessRows(
           id: `sched:${sched.id}`,
           tier: 2,
           kind: "schedule",
-          title: sched.intent || `定时计划 ${sched.id.slice(0, 12)}`,
-          subtitle: sched.intervalSeconds ? `${intervalSub}（已暂停）` : "已暂停计划",
+          title: sched.intent || t("monitor.scheduleDefaultTitle", { id: sched.id.slice(0, 12) }),
+          subtitle: sched.intervalSeconds ? t("monitor.schedulePausedInterval", { interval: intervalSub }) : t("monitor.schedulePausedSubtitle"),
           phase: "paused",
-          phaseLabel: "已暂停",
+          phaseLabel: t("monitor.phase.paused"),
           phaseTone: "paused",
           live: false,
           estimated: false,
@@ -764,7 +765,7 @@ export function buildUnifiedProcessRows(
                   action: "schedule-cancel",
                   targetId: sched.id,
                   expectedRevision: sched.revision ?? 1,
-                  label: "取消",
+                  label: t("monitor.action.cancel"),
                 },
               }
             : {}),
@@ -776,10 +777,10 @@ export function buildUnifiedProcessRows(
           id: `sched:${sched.id}`,
           tier: 2,
           kind: "schedule",
-          title: sched.intent || `定时计划 ${sched.id.slice(0, 12)}`,
+          title: sched.intent || t("monitor.scheduleDefaultTitle", { id: sched.id.slice(0, 12) }),
           subtitle: intervalSub,
           phase: "queued",
-          phaseLabel: "等待触发",
+          phaseLabel: t("monitor.phase.awaitingTrigger"),
           phaseTone: "queued",
           live: false,
           estimated: false,
@@ -801,7 +802,7 @@ export function buildUnifiedProcessRows(
                   action: "schedule-cancel",
                   targetId: sched.id,
                   expectedRevision: sched.revision ?? 1,
-                  label: "取消",
+                  label: t("monitor.action.cancel"),
                 },
               }
             : {}),
@@ -813,16 +814,16 @@ export function buildUnifiedProcessRows(
         id: `sched:${sched.id}`,
         tier: 3,
         kind: "schedule",
-        title: sched.intent || `定时计划 ${sched.id.slice(0, 12)}`,
+        title: sched.intent || t("monitor.scheduleDefaultTitle", { id: sched.id.slice(0, 12) }),
         subtitle: intervalSub,
         phase: eff,
         phaseLabel:
           eff === "completed"
-            ? "已完成"
+            ? t("monitor.phase.completed")
             : eff === "cancelled"
-              ? "已取消"
+              ? t("monitor.phase.cancelled")
               : eff === "dispatched"
-                ? "已派发"
+                ? t("monitor.phase.dispatched")
                 : terminalPres.label,
         phaseTone: "idle",
         live: false,
@@ -868,7 +869,7 @@ export function buildUnifiedProcessRows(
         title: sessionName ?? attempt.model,
         subtitle: `${attempt.model}${attempt.threadId ? ` · ${attempt.threadId.slice(0, 14)}` : ""}`,
         phase: "completed",
-        phaseLabel: "已完成",
+        phaseLabel: t("monitor.phase.completed"),
         phaseTone: "idle",
         live: false,
         estimated: false,

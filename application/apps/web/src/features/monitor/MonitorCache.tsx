@@ -7,6 +7,7 @@ import {
   type MonitorThreadCacheSnapshot,
 } from "../../../../../packages/core/src/monitor.js";
 import { applicationCall } from "../../application-transport.js";
+import { t, useLocale } from "../../i18n/index.js";
 import { Tooltip } from "../../ui/Tooltip.js";
 
 const count = new Intl.NumberFormat("en-US");
@@ -30,10 +31,11 @@ export function CacheRead({
   cached: number | null;
   format: (tokens: number) => string;
 }) {
+  useLocale();
   const ratio = monitorCacheRatio(cached, input);
   if (ratio === null || cached === null)
     return (
-      <span className="monitor-muted" aria-label="未报告缓存用量">
+      <span className="monitor-muted" aria-label={t("monitor.cacheUnreportedAria")}>
         —
       </span>
     );
@@ -53,6 +55,7 @@ function CacheDetails({
   totals: MonitorCacheTotals;
   inTooltip?: boolean;
 }) {
+  useLocale();
   const unknown = c.attempts - c.reportedAttempts;
   const misses = c.reportedAttempts - c.hitAttempts;
   return (
@@ -60,53 +63,56 @@ function CacheDetails({
       {c.reportedAttempts > 0 && (
         <>
           <span>
-            <span>命中量 / {unknown ? "已统计输入" : "输入量"}</span>{" "}
+            <span>{unknown ? t("monitor.cacheRatioReportedLabel") : t("monitor.cacheRatioInputLabel")}</span>{" "}
             <b>
               {count.format(c.cachedInputTokens)} /{" "}
               {count.format(c.reportedInputTokens)}
             </b>
           </span>
           <span>
-            <span>命中请求</span>{" "}
+            <span>{t("monitor.cacheHitRequests")}</span>{" "}
             <b>
-              {c.hitAttempts} / {c.reportedAttempts} 次
+              {t("monitor.ratioTimes", { hits: c.hitAttempts, total: c.reportedAttempts })}
             </b>
           </span>
           <span>
-            <span>零命中</span> <b>{misses} 次</b>
+            <span>{t("monitor.cacheZeroHit")}</span> <b>{t("monitor.countTimes", { count: misses })}</b>
           </span>
         </>
       )}
       {unknown > 0 && (
         <>
           <span>
-            <span>缺少统计，未计入</span> <b>{unknown} 次</b>
+            <span>{t("monitor.cacheMissingExcluded")}</span> <b>{t("monitor.countTimes", { count: unknown })}</b>
           </span>
           <span>
-            <span>全部输入</span> <b>{count.format(c.inputTokens)}</b>
+            <span>{t("monitor.cacheTotalInput")}</span> <b>{count.format(c.inputTokens)}</b>
           </span>
         </>
       )}
       {c.hitAttempts > 0 && misses > 0 && (
         <span className={inTooltip ? "monitor-cache-overall" : undefined}>
-          <span>复用率（仅命中请求）</span> <b>{percent(c.cacheReuseRatio)}</b>
+          <span>{t("monitor.cacheReuseHitsOnly")}</span> <b>{percent(c.cacheReuseRatio)}</b>
         </span>
       )}
     </>
   );
 }
 
-const cacheExplanation = (
-  <span className="monitor-cache-explanation">
-    <span>Morphz 的上下文管理以降低长期运行的综合成本为目标，而非最大化缓存命中率。</span>
-    <span>智能体会根据需要主动调整上下文结构，减少后续推理的输入量。因此，即使缓存命中率有所下降，完成同一任务的综合成本仍可能更低。</span>
-  </span>
-);
+function renderCacheExplanation() {
+  return (
+    <span className="monitor-cache-explanation">
+      <span>{t("monitor.cacheExplanation1")}</span>
+      <span>{t("monitor.cacheExplanation2")}</span>
+    </span>
+  );
+}
 
 export function CacheHint() {
+  useLocale();
   return (
-    <Tooltip label={cacheExplanation} className="monitor-cache-tooltip" preferLeftOf=".monitor-mini">
-      <Button variant="ghost" size="xs" className="monitor-cache-hint" aria-label="缓存命中率说明">
+    <Tooltip label={renderCacheExplanation()} className="monitor-cache-tooltip" preferLeftOf=".monitor-mini">
+      <Button variant="ghost" size="xs" className="monitor-cache-hint" aria-label={t("monitor.cacheHintAria")}>
         <Info size={14} aria-hidden="true" />
       </Button>
     </Tooltip>
@@ -114,24 +120,25 @@ export function CacheHint() {
 }
 
 export function CacheMetric({ totals }: { totals?: MonitorCacheTotals }) {
+  const locale = useLocale();
   const detail = useMemo(
     () => (
       <>
-        {cacheExplanation}
+        {renderCacheExplanation()}
         <span className="monitor-cache-detail">
           {totals && totals.attempts > 0 ? (
             <span className="monitor-cache-breakdown">
               <span>
-                <span>最近 {totals.attempts} 次请求</span>
-                <b>命中率 {percent(totals.cacheHitRatio)}</b>
+                <span>{t("monitor.recentRequests", { count: totals.attempts })}</span>
+                <b>{t("monitor.hitRateValue", { rate: percent(totals.cacheHitRatio) })}</b>
               </span>
               <CacheDetails totals={totals} inTooltip />
             </span>
-          ) : "暂无请求记录"}
+          ) : t("monitor.noRequests")}
         </span>
       </>
     ),
-    [totals],
+    [totals, locale],
   );
   return (
     <Tooltip label={detail} className="monitor-cache-tooltip">
@@ -140,7 +147,7 @@ export function CacheMetric({ totals }: { totals?: MonitorCacheTotals }) {
         role="group"
         tabIndex={0}
       >
-        <span className="monitor-cache-label">缓存命中率<Info size={13} aria-hidden="true" /></span>
+        <span className="monitor-cache-label">{t("monitor.cacheHitRate")}<Info size={13} aria-hidden="true" /></span>
         <strong>{percent(totals?.cacheHitRatio ?? null)}</strong>
       </div>
     </Tooltip>
@@ -162,6 +169,7 @@ export function ThreadCacheDetails({
   snapshotAt: string;
   latest?: number;
 }) {
+  useLocale();
   const [totals, setTotals] = useState<MonitorCacheTotals | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   useEffect(() => {
@@ -193,15 +201,15 @@ export function ThreadCacheDetails({
   }, [projectId, contextId, threadId, snapshotAt, latest]);
 
   if (unavailable)
-    return <div className="monitor-muted">暂时无法读取线程统计</div>;
-  if (!totals) return <div className="monitor-muted">正在读取线程统计…</div>;
+    return <div className="monitor-muted">{t("monitor.threadCacheReadError")}</div>;
+  if (!totals) return <div className="monitor-muted">{t("monitor.threadCacheLoading")}</div>;
   if (!totals.attempts)
-    return <div className="monitor-muted">当前线程暂无用量记录</div>;
+    return <div className="monitor-muted">{t("monitor.threadCacheEmpty")}</div>;
   return (
-    <div className="monitor-thread-cache" aria-label="线程缓存统计">
-      <strong>本线程累计 · {totals.attempts} 次请求</strong>
+    <div className="monitor-thread-cache" aria-label={t("monitor.threadCacheAria")}>
+      <strong>{t("monitor.threadTotalRequests", { count: totals.attempts })}</strong>
       <span>
-        缓存命中率 <b>{percent(totals.cacheHitRatio)}</b>
+        {t("monitor.cacheHitRate")} <b>{percent(totals.cacheHitRatio)}</b>
       </span>
       <CacheDetails totals={totals} />
     </div>

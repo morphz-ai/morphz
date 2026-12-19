@@ -6,6 +6,7 @@ import {
   type CognitiveAppViewUi,
 } from "../../../../packages/core/src/cognitive-app-view-api.js";
 import type { CallOptions } from "../../../../packages/core/src/http-application-client.js";
+import { t } from "../i18n/index.js";
 
 export interface CognitiveViewOwnerPorts {
   /** Actual current-Human transport only; never a guest-supplied authority. */
@@ -36,7 +37,7 @@ function freeze<T>(value: T): T {
   return value;
 }
 function requireMatch(value: unknown): asserts value {
-  if (!value) throw new Error("应用窗口位置已有变化，请重新打开。");
+  if (!value) throw new Error(t("common_host.cognitive.viewLocationChanged"));
 }
 function immutableOwner(source: CognitiveAppViewUi) {
   const { view, binding } = source;

@@ -9,6 +9,7 @@ import {
   observedSurface,
   siblingTabs,
 } from "./computer-viewer.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 export function ComputerViewButton({
   group,
@@ -21,6 +22,7 @@ export function ComputerViewButton({
   disabled: boolean;
   onOpen?: () => void;
 }) {
+  useLocale();
   const { thread } = group;
   if (
     thread?.lifecycle !== "open" ||
@@ -44,7 +46,7 @@ export function ComputerViewButton({
     thread: thread.id,
     target:
       executionTargetLabel(entry.execution_target ?? thread.executionTarget) ||
-      "执行节点",
+      t("execution.target.node"),
   });
   return (
     <>
@@ -58,7 +60,9 @@ export function ComputerViewButton({
         }}
       >
         <Icon size={16} aria-hidden="true" />
-        {browser ? "查看任务页" : "查看电脑画面"}
+        {browser
+          ? t("execution.computer.viewTab")
+          : t("execution.computer.viewScreen")}
       </Button>
       {tabs.length > 1 && (
         <Button
@@ -71,7 +75,7 @@ export function ComputerViewButton({
           }}
         >
           <Columns2 size={16} aria-hidden="true" />
-          并排查看 {tabs.length} 页
+          {t("execution.computer.viewSideBySide", { count: tabs.length })}
         </Button>
       )}
     </>

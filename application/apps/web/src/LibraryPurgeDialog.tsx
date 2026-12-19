@@ -13,6 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export type PurgeOutcome = {
   purgedIds: string[];
@@ -33,6 +34,7 @@ export function LibraryPurgeDialog({
   onClose: () => void;
   onCompleted: (outcome: PurgeOutcome) => void;
 }) {
+  useLocale();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -72,7 +74,8 @@ export function LibraryPurgeDialog({
       } catch (e) {
         failed.push({
           title: item.title,
-          message: e instanceof Error ? e.message : "彻底删除失败。",
+          message:
+            e instanceof Error ? e.message : t("common.libraryPurge.failed"),
         });
       }
     }
@@ -96,7 +99,11 @@ export function LibraryPurgeDialog({
     <Dialog
       className="library-dialog library-purge-dialog"
       size="sm"
-      aria-label={isSingle ? "彻底删除资料" : `彻底删除 ${items.length} 项资料`}
+      aria-label={
+        isSingle
+          ? t("common.libraryPurge.titleSingle")
+          : t("common.libraryPurge.titleMultiple", { count: items.length })
+      }
       initialFocus={cancelRef}
       busy={busy}
       onClose={onClose}
@@ -108,16 +115,22 @@ export function LibraryPurgeDialog({
             aria-hidden="true"
           />
           <DialogTitle>
-            {isSingle ? "彻底删除资料" : `彻底删除 ${items.length} 项资料`}
+            {isSingle
+              ? t("common.libraryPurge.titleSingle")
+              : t("common.libraryPurge.titleMultiple", { count: items.length })}
           </DialogTitle>
         </div>
-        <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
+        <DialogClose
+          aria-label={t("common.libraryPurge.close")}
+          disabled={busy}
+          onClick={onClose}
+        />
       </DialogHeader>
       <DialogBody className="gap-2.5 pt-1">
         <DialogDescription className="text-[13px] text-foreground">
           {isSingle
-            ? `确定要彻底删除「${items[0]!.title}」吗？此操作不可撤销。`
-            : `确定要彻底删除选中的 ${items.length} 项已归档资料吗？此操作不可撤销。`}
+            ? t("common.libraryPurge.confirmSingle", { title: items[0]!.title })
+            : t("common.libraryPurge.confirmMultiple", { count: items.length })}
         </DialogDescription>
         {!isSingle && (
           <ul className="library-purge-list">
@@ -133,19 +146,22 @@ export function LibraryPurgeDialog({
               );
             })}
             {remainingCount > 0 && (
-              <li className="text-muted-foreground">另有 {remainingCount} 项…</li>
+              <li className="text-muted-foreground">
+                {t("common.libraryPurge.moreItems", { count: remainingCount })}
+              </li>
             )}
           </ul>
         )}
         {formattedBytes && (
           <p className="text-[12px] text-muted-foreground m-0">
-            预计释放存储空间：<strong className="text-foreground">{formattedBytes}</strong>
+            {t("common.libraryPurge.estimatedStoragePrefix")}
+            <strong className="text-foreground">{formattedBytes}</strong>
           </p>
         )}
         <p className="text-[12px] text-muted-foreground m-0">
           {hasTaskLinks
-            ? "部分资料曾关联历史事项：正文与附件将被彻底清除以释放空间，历史事项中将保留「已删除」占位记录，不会破坏事项记录。"
-            : "若资料曾关联历史事项，正文与附件将被彻底清除并释放空间，历史事项中仅保留「已删除」占位记录。"}
+            ? t("common.libraryPurge.descWithTaskLinks")
+            : t("common.libraryPurge.descGeneral")}
         </p>
         {error && (
           <p className="form-error error" role="alert">
@@ -160,7 +176,7 @@ export function LibraryPurgeDialog({
           disabled={busy}
           onClick={onClose}
         >
-          取消
+          {t("common.libraryPurge.cancel")}
         </Button>
         <Button
           variant="destructive"
@@ -168,10 +184,12 @@ export function LibraryPurgeDialog({
           onClick={() => void confirmPurge()}
         >
           {busy
-            ? "正在删除…"
+            ? t("common.libraryPurge.deleting")
             : isSingle
-              ? "彻底删除"
-              : `彻底删除 ${items.length} 项`}
+              ? t("common.libraryPurge.actionSingle")
+              : t("common.libraryPurge.actionMultiple", {
+                  count: items.length,
+                })}
         </Button>
       </DialogFooter>
     </Dialog>

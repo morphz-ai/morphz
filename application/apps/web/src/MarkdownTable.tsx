@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { Element } from "hast";
+import { t, useLocale } from "./i18n/index.js";
 
 /** Prose wraps to the reading surface; exceptional wide content still scrolls
  * locally and remains reachable with the keyboard. */
@@ -10,6 +11,7 @@ export function MarkdownTable({
   children?: ReactNode;
   node?: Element;
 }) {
+  useLocale();
   // GFM's parsed header owns its column count. Do not rescan or spread every
   // body row on each streamed render of a long table.
   const header = node?.children.find(
@@ -36,7 +38,7 @@ export function MarkdownTable({
     <div
       className="markdown-table-scroll"
       role="region"
-      aria-label="表格"
+      aria-label={t("conversation.markdown.tableLabel")}
       tabIndex={0}
     >
       <table style={style}>{children}</table>

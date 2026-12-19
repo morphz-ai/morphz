@@ -2,6 +2,7 @@ import type {
   ChannelAccountView,
   ChannelKind,
 } from "../../../../packages/core/src/channels.js";
+import { t } from "../i18n/index.js";
 
 export type ChannelCredentialField = {
   key:
@@ -29,118 +30,147 @@ export type ChannelUiMeta = {
   ownerClaimGuide: string;
 };
 
+export function getChannelUiMeta(channel: ChannelKind): ChannelUiMeta {
+  switch (channel) {
+    case "wechat":
+      return {
+        kind: "wechat",
+        name: t("channels.brand.wechat.name"),
+        tierLabel: t("channels.brand.wechat.tierLabel"),
+        summary: t("channels.brand.wechat.summary"),
+        defaultLoginMode: "qr",
+        supportsManualCredentials: false,
+        credentialFields: [],
+        ownerClaimGuide: t("channels.brand.wechat.ownerClaimGuide"),
+      };
+    case "feishu":
+      return {
+        kind: "feishu",
+        name: t("channels.brand.feishu.name"),
+        tierLabel: t("channels.brand.feishu.tierLabel"),
+        summary: t("channels.brand.feishu.summary"),
+        defaultLoginMode: "qr",
+        supportsManualCredentials: true,
+        credentialFields: [
+          {
+            key: "app_id",
+            label: "App ID",
+            placeholder: "cli_...",
+          },
+          {
+            key: "app_secret",
+            label: "App Secret",
+            placeholder: t("channels.brand.feishu.appSecretPlaceholder"),
+            secret: true,
+          },
+        ],
+        ownerClaimGuide: t("channels.brand.feishu.ownerClaimGuide"),
+      };
+    case "wecom":
+      return {
+        kind: "wecom",
+        name: t("channels.brand.wecom.name"),
+        tierLabel: t("channels.brand.wecom.tierLabel"),
+        summary: t("channels.brand.wecom.summary"),
+        defaultLoginMode: "qr",
+        supportsManualCredentials: true,
+        credentialFields: [
+          {
+            key: "bot_id",
+            label: "Bot ID",
+            placeholder: t("channels.brand.wecom.botIdPlaceholder"),
+          },
+          {
+            key: "secret",
+            label: "Secret",
+            placeholder: t("channels.brand.wecom.secretPlaceholder"),
+            secret: true,
+          },
+        ],
+        ownerClaimGuide: t("channels.brand.wecom.ownerClaimGuide"),
+      };
+    case "dingtalk":
+      return {
+        kind: "dingtalk",
+        name: t("channels.brand.dingtalk.name"),
+        tierLabel: t("channels.brand.dingtalk.tierLabel"),
+        summary: t("channels.brand.dingtalk.summary"),
+        defaultLoginMode: "qr",
+        supportsManualCredentials: true,
+        credentialFields: [
+          {
+            key: "client_id",
+            label: "Client ID (AppKey)",
+            placeholder: "ding...",
+          },
+          {
+            key: "client_secret",
+            label: "Client Secret (AppSecret)",
+            placeholder: t("channels.brand.dingtalk.clientSecretPlaceholder"),
+            secret: true,
+          },
+        ],
+        ownerClaimGuide: t("channels.brand.dingtalk.ownerClaimGuide"),
+      };
+    case "telegram":
+      return {
+        kind: "telegram",
+        name: "Telegram",
+        tierLabel: "Telegram Bot",
+        summary: t("channels.brand.telegram.summary"),
+        defaultLoginMode: "credentials",
+        supportsManualCredentials: true,
+        credentialFields: [
+          {
+            key: "bot_token",
+            label: "Bot Token",
+            placeholder: "123456789:AA...",
+            secret: true,
+            hint: t("channels.brand.telegram.botTokenHint"),
+          },
+        ],
+        ownerClaimGuide: t("channels.brand.telegram.ownerClaimGuide"),
+      };
+    case "discord":
+      return {
+        kind: "discord",
+        name: "Discord",
+        tierLabel: "Discord Bot",
+        summary: t("channels.brand.discord.summary"),
+        defaultLoginMode: "credentials",
+        supportsManualCredentials: true,
+        credentialFields: [
+          {
+            key: "bot_token",
+            label: "Bot Token",
+            placeholder: t("channels.brand.discord.botTokenPlaceholder"),
+            secret: true,
+            hint: t("channels.brand.discord.botTokenHint"),
+          },
+        ],
+        ownerClaimGuide: t("channels.brand.discord.ownerClaimGuide"),
+      };
+  }
+}
+
 export const CHANNEL_UI_META: Record<ChannelKind, ChannelUiMeta> = {
-  wechat: {
-    kind: "wechat",
-    name: "微信",
-    tierLabel: "扫码登录 · OpenClaw 协议",
-    summary: "用手机微信直接与智能体对话，支持文字与图片消息。",
-    defaultLoginMode: "qr",
-    supportsManualCredentials: false,
-    credentialFields: [],
-    ownerClaimGuide: "请用你的微信给刚绑定的账号发送以下验证码，确认这是你本人：",
+  get wechat() {
+    return getChannelUiMeta("wechat");
   },
-  feishu: {
-    kind: "feishu",
-    name: "飞书",
-    tierLabel: "飞书机器人",
-    summary: "在飞书里与智能体私聊，回复实时流式呈现。",
-    defaultLoginMode: "qr",
-    supportsManualCredentials: true,
-    credentialFields: [
-      {
-        key: "app_id",
-        label: "App ID",
-        placeholder: "cli_...",
-      },
-      {
-        key: "app_secret",
-        label: "App Secret",
-        placeholder: "输入飞书应用 App Secret",
-        secret: true,
-      },
-    ],
-    ownerClaimGuide: "在飞书中找到该机器人并发送以下验证码，确认这是你本人：",
+  get feishu() {
+    return getChannelUiMeta("feishu");
   },
-  wecom: {
-    kind: "wecom",
-    name: "企业微信",
-    tierLabel: "企业微信机器人",
-    summary: "在企业微信中与智能体对话，随时同步工作内容。",
-    defaultLoginMode: "qr",
-    supportsManualCredentials: true,
-    credentialFields: [
-      {
-        key: "bot_id",
-        label: "Bot ID",
-        placeholder: "输入智能机器人 Bot ID",
-      },
-      {
-        key: "secret",
-        label: "Secret",
-        placeholder: "输入智能机器人 Secret",
-        secret: true,
-      },
-    ],
-    ownerClaimGuide: "在企业微信中向该机器人发送以下验证码，确认这是你本人：",
+  get wecom() {
+    return getChannelUiMeta("wecom");
   },
-  dingtalk: {
-    kind: "dingtalk",
-    name: "钉钉",
-    tierLabel: "钉钉机器人",
-    summary: "在钉钉中直接私聊智能体，支持实时流式回复。",
-    defaultLoginMode: "qr",
-    supportsManualCredentials: true,
-    credentialFields: [
-      {
-        key: "client_id",
-        label: "Client ID (AppKey)",
-        placeholder: "ding...",
-      },
-      {
-        key: "client_secret",
-        label: "Client Secret (AppSecret)",
-        placeholder: "输入钉钉应用 Client Secret",
-        secret: true,
-      },
-    ],
-    ownerClaimGuide: "在钉钉中向该机器人发送以下验证码，确认这是你本人：",
+  get dingtalk() {
+    return getChannelUiMeta("dingtalk");
   },
-  telegram: {
-    kind: "telegram",
-    name: "Telegram",
-    tierLabel: "Telegram Bot",
-    summary: "通过 Telegram 随时随地与智能体私聊。",
-    defaultLoginMode: "credentials",
-    supportsManualCredentials: true,
-    credentialFields: [
-      {
-        key: "bot_token",
-        label: "Bot Token",
-        placeholder: "123456789:AA...",
-        secret: true,
-        hint: "可在 Telegram @BotFather 通过 /newbot 获取。",
-      },
-    ],
-    ownerClaimGuide: "在 Telegram 中打开你的机器人，发送以下验证码确认身份：",
+  get telegram() {
+    return getChannelUiMeta("telegram");
   },
-  discord: {
-    kind: "discord",
-    name: "Discord",
-    tierLabel: "Discord Bot",
-    summary: "在 Discord 私信中与智能体对话。",
-    defaultLoginMode: "credentials",
-    supportsManualCredentials: true,
-    credentialFields: [
-      {
-        key: "bot_token",
-        label: "Bot Token",
-        placeholder: "输入 Discord Bot Token",
-        secret: true,
-        hint: "请确保已在 Developer Portal 启用 Message Content Intent。",
-      },
-    ],
-    ownerClaimGuide: "在 Discord 中向你的机器人发送以下验证码确认身份：",
+  get discord() {
+    return getChannelUiMeta("discord");
   },
 };
 
@@ -156,64 +186,64 @@ export function channelStatusPresentation(account: ChannelAccountView): {
   tone: ChannelStatusTone;
 } {
   if (!account.ownerPeerId || account.ownerClaimPending) {
-    return { label: "待验证", tone: "warning" };
+    return { label: t("channels.status.pendingVerification"), tone: "warning" };
   }
   switch (account.status) {
     case "online":
-      return { label: "已连接", tone: "online" };
+      return { label: t("channels.status.online"), tone: "online" };
     case "connecting":
-      return { label: "连接中", tone: "reconnecting" };
+      return { label: t("channels.status.connecting"), tone: "reconnecting" };
     case "reconnecting":
-      return { label: "重连中", tone: "reconnecting" };
+      return { label: t("channels.status.reconnecting"), tone: "reconnecting" };
     case "auth_expired":
-      return { label: "登录已过期", tone: "error" };
+      return { label: t("channels.status.authExpired"), tone: "error" };
     case "error":
-      return { label: "连接异常", tone: "error" };
+      return { label: t("channels.status.error"), tone: "error" };
     case "paused":
-      return { label: "已暂停", tone: "muted" };
+      return { label: t("channels.status.paused"), tone: "muted" };
     case "stopped":
-      return { label: "已停止", tone: "muted" };
+      return { label: t("channels.status.stopped"), tone: "muted" };
   }
 }
 
 export function deliveryErrorExplanation(errorClass: string | null): string {
   if (errorClass && /^send-rejected:ilink=-14(?::|$)/.test(errorClass))
-    return "微信登录已过期，请重新扫码登录";
+    return t("channels.deliveryError.wechatAuthExpired");
   if (errorClass?.startsWith("send-rejected:"))
-    return "微信接口拒绝了这条消息";
+    return t("channels.deliveryError.wechatRejected");
   if (errorClass?.startsWith("send-connect-failed"))
-    return "未连接到微信，请检查网络";
+    return t("channels.deliveryError.wechatConnectFailed");
   switch (errorClass) {
     case "dispatch-disabled":
-      return "发送前通道设置已变化，消息未发送";
+      return t("channels.deliveryError.dispatchDisabled");
     case "reply-context-unavailable":
     case "context_token_missing":
     case "context_token_expired":
     case "no_context_token":
-      return "请先在微信发一条消息，恢复同步后再试";
+      return t("channels.deliveryError.replyContextUnavailable");
     case "wecom_window_expired":
     case "active_window_expired":
-      return "回复窗口已超过 24 小时，请在对方发送新消息后再试";
+      return t("channels.deliveryError.windowExpired");
     case "channel_stopped":
     case "account_offline":
-      return "通道当前未连接";
+      return t("channels.deliveryError.offline");
     case "paused":
-      return "通道连接已暂停";
+      return t("channels.deliveryError.paused");
     case "unauthorized":
     case "auth_expired":
-      return "登录已过期，请重新扫码登录";
+      return t("channels.deliveryError.authExpired");
     case "rate_limited":
-      return "发送过于频繁，请稍后重试";
+      return t("channels.deliveryError.rateLimited");
     case "network":
-      return "网络连接不稳定，请稍后重试";
+      return t("channels.deliveryError.network");
     case "permission_denied":
-      return "机器人权限不足，请检查配置";
+      return t("channels.deliveryError.permissionDenied");
     case "payload_too_large":
-      return "回复内容过长，超出该平台单条消息限制";
+      return t("channels.deliveryError.payloadTooLarge");
     case "runtime_event_missing":
-      return "原回复内容已不可用";
+      return t("channels.deliveryError.runtimeEventMissing");
     default:
-      return "暂时无法同步，请稍后重试";
+      return t("channels.deliveryError.default");
   }
 }
 

@@ -13,6 +13,7 @@ import type { WorkspaceClient } from "../../client.js";
 import type { ComposerOption } from "../../ComposerOptions.js";
 import { FileText, ListChecks, Play, X } from "lucide-react";
 import { useObservedRead } from "../../useObservedRead.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 type TaskRunPanelClient = Pick<
   WorkspaceClient,
@@ -44,6 +45,7 @@ export function useTaskRunPanel({
   runtimeObserved: boolean;
   runtimeReadError?: string;
 }) {
+  useLocale();
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -105,7 +107,9 @@ export function useTaskRunPanel({
     },
     failed: (cause) =>
       setReadError(
-        cause instanceof Error ? cause.message : "无法读取执行状态。",
+        cause instanceof Error
+          ? cause.message
+          : t("tasks.common.statusReadError"),
       ),
   });
   useObservedRead({
@@ -124,7 +128,9 @@ export function useTaskRunPanel({
     },
     failed: (cause) =>
       setReadError(
-        cause instanceof Error ? cause.message : "无法读取事项回应。",
+        cause instanceof Error
+          ? cause.message
+          : t("tasks.run.responsesReadError"),
       ),
   });
   if (!isTask) return null;
@@ -174,7 +180,9 @@ export function useTaskRunPanel({
       await action();
       await client.refresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "操作尚未确认，请核对状态。");
+      setError(
+        e instanceof Error ? e.message : t("tasks.run.actionUnconfirmed"),
+      );
     } finally {
       pending.current = false;
       setBusy(false);
@@ -183,15 +191,15 @@ export function useTaskRunPanel({
   const start: ComposerOption = {
     label:
       run?.threadState === "failed"
-        ? "重试"
+        ? t("tasks.run.actionRetry")
         : run || ["completed", "cancelled"].includes(task.execution)
-          ? "重新执行"
-          : "开始",
+          ? t("tasks.run.actionRerun")
+          : t("tasks.run.actionStart"),
     icon: <Play />,
     disabled: busy || !connected,
     title: !connected
-      ? "连接智能体后可以开始执行"
-      : "按当前事项开始一次新的执行，已有结果保留",
+      ? t("tasks.run.connectAgentTitle")
+      : t("tasks.run.startRunTitle"),
     onSelect: () =>
       void perform(() =>
         client.execute({
@@ -202,18 +210,18 @@ export function useTaskRunPanel({
       ),
   };
   const records: ComposerOption = {
-    label: "执行记录",
+    label: t("tasks.run.records"),
     icon: <ListChecks />,
     onSelect: () => setInspect(true),
   };
   const results: ComposerOption = {
-    label: "查看结果",
+    label: t("tasks.run.viewResults"),
     icon: <FileText />,
     onSelect: () =>
       onOpen?.(task.resultIds.length === 1 ? task.resultIds[0]! : artifact.id),
   };
   const detail: ComposerOption = {
-    label: "查看事项",
+    label: t("tasks.run.viewTask"),
     icon: <FileText />,
     onSelect: () => onOpen?.(artifact.id),
   };
@@ -224,16 +232,19 @@ export function useTaskRunPanel({
     run?.threadState === "open" &&
     !run.stopRequested
   )
-    primary = { ...records, label: `处理确认 (${attention.length})` };
+    primary = {
+      ...records,
+      label: t("tasks.run.handleApprovals", { count: attention.length }),
+    };
   else if (dependencies.length && onOpen)
     primary = {
       ...detail,
-      label: "查看前置事项",
+      label: t("tasks.run.viewBlocker"),
       onSelect: () => onOpen(dependencies[0]!.taskId),
     };
   else if (active)
     primary = threadId
-      ? { ...records, label: "查看进度" }
+      ? { ...records, label: t("tasks.run.viewProgress") }
       : compact
         ? detail
         : undefined;
@@ -241,7 +252,9 @@ export function useTaskRunPanel({
   else if (task.resultIds.length && onOpen) primary = results;
   else if (run?.threadState === "completed" && threadId) primary = records;
   else if (status.state === "waiting")
-    primary = compact ? { ...detail, label: "查看原因" } : undefined;
+    primary = compact
+      ? { ...detail, label: t("tasks.run.viewReason") }
+      : undefined;
   else if (task.execution !== "cancelled" && task.execution !== "completed")
     primary = start;
   const secondary: ComposerOption[] = [];
@@ -252,7 +265,7 @@ export function useTaskRunPanel({
     secondary.push(results);
   if (!active && !["cancelled", "completed"].includes(task.execution))
     secondary.push({
-      label: "取消事项",
+      label: t("tasks.run.cancelTask"),
       icon: <X />,
       disabled: busy || !client.online,
       onSelect: () =>

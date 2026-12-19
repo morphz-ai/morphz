@@ -39,6 +39,7 @@ import type { WorkspaceClient } from "./client.js";
 import { messageAttachmentSizeIssue } from "../../../packages/core/src/message-attachment-policy.js";
 import { Button } from "./components/ui/index.js";
 import { composerFileLimit } from "../../../packages/core/src/execution-files.js";
+import { t, useLocale } from "./i18n/index.js";
 
 type Destination = "attachment" | "local";
 type DropHint = {
@@ -128,6 +129,7 @@ export function MessageAttachments({
   libraryReference?: { disabled?: boolean; onSelect(): void };
   fileDrop?: ComposerFileDrop;
 }) {
+  useLocale();
   const file = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const adding = useRef(false);
@@ -160,7 +162,7 @@ export function MessageAttachments({
       return;
     }
     if (adding.current || (disabled && !selecting)) {
-      onError("正在处理输入，请稍后再添加附件。");
+      onError(t("common.messageAttachments.busyAdding"));
       return;
     }
     if (
@@ -168,7 +170,7 @@ export function MessageAttachments({
       composerFileLimit
     ) {
       finishSelection(fromPicker);
-      onError("一条消息最多附加 8 个文件或文件夹。");
+      onError(t("common.messageAttachments.tooManyFiles"));
       return;
     }
     adding.current = true;
@@ -183,7 +185,8 @@ export function MessageAttachments({
         | { files: File[]; directories: DataTransferItem[] }
         | null = null;
       if (destination === "local") {
-        if (!fileDrop?.addLocal) throw new Error("当前无法添加本地文件。");
+        if (!fileDrop?.addLocal)
+          throw new Error(t("common.messageAttachments.localUnsupported"));
         const { persistent, transient } = partitionLocalDropFiles(
           files,
           fileDrop.isTransientLocalFile,
@@ -212,7 +215,13 @@ export function MessageAttachments({
           added.push({ assetId, mime, name: value.name.slice(0, 180) });
         } catch (error) {
           errors.push(
-            `${value.name}：${error instanceof Error ? error.message : "添加失败，请重试。"}`,
+            t("common.messageAttachments.itemFailed", {
+              name: value.name,
+              message:
+                error instanceof Error
+                  ? error.message
+                  : t("common.messageAttachments.addFailed"),
+            }),
           );
         }
       }
@@ -224,7 +233,9 @@ export function MessageAttachments({
       }
     } catch (error) {
       errors.push(
-        error instanceof Error ? error.message : "添加文件失败，请重试。",
+        error instanceof Error
+          ? error.message
+          : t("common.messageAttachments.addFilesFailed"),
       );
     } finally {
       // These callbacks belong to the originating draft, even if the user has
@@ -248,7 +259,7 @@ export function MessageAttachments({
       if (!files.length) return; // Keep native text insertion and undo intact.
       event.preventDefault();
       if (!allowAdd) {
-        onError("当前输入不支持附件。");
+        onError(t("common.messageAttachments.pasteUnsupported"));
         return;
       }
       void addFiles(files);
@@ -275,28 +286,30 @@ export function MessageAttachments({
   const explainUnavailableDrop = useEffectEvent(() =>
     onError(
       !client.online
-        ? "应用连接已断开，请在连接恢复后重试。"
+        ? t("common.messageAttachments.offline")
         : allowAdd
-          ? "正在处理输入，请稍后再添加文件。"
-          : "当前输入无法添加文件。",
+          ? t("common.messageAttachments.busyAddingFiles")
+          : t("common.messageAttachments.cannotAddFiles"),
     ),
   );
   const hasLocalDestination = Boolean(fileDrop?.addLocal);
   const cloud = Boolean(client.boot?.capabilities.cloudWorkspaceProjection);
-  const attachmentLabel = cloud ? "上传到云端" : "上传到会话";
-  const localLabel = "访问本地文件";
+  const attachmentLabel = cloud
+    ? t("common.messageAttachments.uploadToCloud")
+    : t("common.messageAttachments.uploadToSession");
+  const localLabel = t("common.messageAttachments.accessLocal");
   const desktopFile = fileDrop?.localSource === "desktop";
   const acceptsDirectories = Boolean(fileDrop?.acceptsDirectories);
   const LocalIcon = desktopFile ? Monitor : AppWindow;
   const AttachmentIcon = cloud ? CloudUpload : Upload;
   const localDetail = desktopFile
     ? cloud
-      ? "只添加本机路径，不上传内容"
-      : "不上传文件，文件夹仅供本次任务读写"
+      ? t("common.messageAttachments.localDetailDesktopCloud")
+      : t("common.messageAttachments.localDetailDesktopLocal")
     : acceptsDirectories
-      ? "文件暂存在浏览器，文件夹按需读取"
-      : "文件仅暂存在当前浏览器";
-  const attachmentDetail = "完整文件将保存为消息附件";
+      ? t("common.messageAttachments.localDetailBrowserDirs")
+      : t("common.messageAttachments.localDetailBrowser");
+  const attachmentDetail = t("common.messageAttachments.attachmentDetail");
   useEffect(() => {
     const input = inputRef.current;
     const composer = input?.closest<HTMLElement>(".composer") ?? input;
@@ -399,7 +412,7 @@ export function MessageAttachments({
         (item) => item.kind === "file",
       );
       if (items.length > composerFileLimit) {
-        explainDropFailure("一条消息最多附加 8 个文件或文件夹。");
+        explainDropFailure(t("common.messageAttachments.tooManyFiles"));
         return;
       }
       const directories = items.filter(
@@ -409,16 +422,14 @@ export function MessageAttachments({
         explainDropFailure(
           acceptsDirectories
             ? desktopFile && !cloud
-              ? "上传附件不支持文件夹。拖到输入框即可授权本次任务读写。"
-              : "上传附件不支持文件夹。请将文件夹拖到输入框，供 AI 在本地读取。"
-            : "上传附件不支持文件夹，请选择文件。",
+              ? t("common.messageAttachments.dirUploadDesktopLocal")
+              : t("common.messageAttachments.dirUploadLocalRead")
+            : t("common.messageAttachments.dirUploadUnsupported"),
         );
         return;
       }
       if (directories.length && !acceptsDirectories) {
-        explainDropFailure(
-          "当前环境无法直接读取文件夹，请使用已连接的桌面端。",
-        );
+        explainDropFailure(t("common.messageAttachments.dirUnsupported"));
         return;
       }
       // Electron needs the original File objects, including the directory
@@ -435,7 +446,7 @@ export function MessageAttachments({
         (directories.length &&
           selected.length + browserFolders.length !== items.length)
       ) {
-        explainDropFailure("无法读取拖入的文件或文件夹，请重新拖入。");
+        explainDropFailure(t("common.messageAttachments.dropReadFailed"));
         return;
       }
       input?.focus({ preventScroll: true });
@@ -475,7 +486,11 @@ export function MessageAttachments({
       file.current?.click();
     } catch (error) {
       finishSelection(true);
-      onError(error instanceof Error ? error.message : "无法打开文件选择器。");
+      onError(
+        error instanceof Error
+          ? error.message
+          : t("common.messageAttachments.pickerFailed"),
+      );
     }
   }
   async function uploadLocal(entry: ComposerFileDrop["references"][number]) {
@@ -487,7 +502,11 @@ export function MessageAttachments({
     try {
       await entry.upload();
     } catch (error) {
-      onError(error instanceof Error ? error.message : "上传失败，请重试。");
+      onError(
+        error instanceof Error
+          ? error.message
+          : t("common.messageAttachments.uploadFailed"),
+      );
     } finally {
       adding.current = false;
       setUploadingKey(undefined);
@@ -538,7 +557,7 @@ export function MessageAttachments({
               <span className="composer-drop-copy">
                 <strong>
                   {acceptsDirectories
-                    ? "访问本地文件或文件夹"
+                    ? t("common.messageAttachments.accessLocalFilesOrDirs")
                     : localLabel}
                 </strong>
                 <small>{localDetail}</small>
@@ -550,7 +569,10 @@ export function MessageAttachments({
       {previewTarget &&
         (attachments.length > 0 || referenceCount > 0 || busy) &&
         createPortal(
-          <div className="message-attachments" aria-label="消息附件">
+          <div
+            className="message-attachments"
+            aria-label={t("common.messageAttachments.groupAriaLabel")}
+          >
             {fileDrop?.references.map((entry) => (
               <div
                 className="message-attachment message-file-chip"
@@ -565,9 +587,16 @@ export function MessageAttachments({
                     unstyled
                     className="composer-file-upload"
                     disabled={disabled || busy || !!uploadingKey}
-                    aria-label={`转为附件 ${entry.name}`}
+                    aria-label={t(
+                      "common.messageAttachments.convertToAttachment",
+                      { name: entry.name },
+                    )}
                     title={
-                      cloud ? "上传到云端并转为附件" : "上传到会话并转为附件"
+                      cloud
+                        ? t("common.messageAttachments.uploadToCloudAndAttach")
+                        : t(
+                            "common.messageAttachments.uploadToSessionAndAttach",
+                          )
                     }
                     onClick={() => {
                       inputRef.current?.focus({ preventScroll: true });
@@ -586,7 +615,13 @@ export function MessageAttachments({
                   className="remove-attachment"
                   disabled={disabled || busy || !!uploadingKey}
                   aria-label={
-                    (entry.directory ? "移除文件夹 " : "移除文件 ") + entry.name
+                    entry.directory
+                      ? t("common.messageAttachments.removeFolder", {
+                          name: entry.name,
+                        })
+                      : t("common.messageAttachments.removeFile", {
+                          name: entry.name,
+                        })
                   }
                   onClick={entry.remove}
                 >
@@ -601,7 +636,9 @@ export function MessageAttachments({
                   unstyled
                   className="remove-attachment"
                   disabled={disabled || busy}
-                  aria-label={`移除附件 ${a.name}`}
+                  aria-label={t("common.messageAttachments.removeAttachment", {
+                    name: a.name,
+                  })}
                   onClick={() => {
                     // This focused button is about to unmount. Keep the
                     // user's next keystroke in the same, unsent draft.
@@ -621,7 +658,7 @@ export function MessageAttachments({
                 role="status"
               >
                 <LoaderCircle size={12} className="spin" aria-hidden="true" />
-                正在添加文件…
+                {t("common.messageAttachments.addingFiles")}
               </span>
             )}
           </div>,
@@ -630,8 +667,16 @@ export function MessageAttachments({
       {allowAdd && variant === "menu" && (
         <ComposerOptions
           align="start"
-          label={creation ? "新建或添加" : "添加输入内容"}
-          menuLabel={creation ? "新建与添加" : "添加到这条消息"}
+          label={
+            creation
+              ? t("common.messageAttachments.createOrAdd")
+              : t("common.messageAttachments.addContent")
+          }
+          menuLabel={
+            creation
+              ? t("common.messageAttachments.createAndAddMenu")
+              : t("common.messageAttachments.addToMessageMenu")
+          }
           mobileSheet={Boolean(creation)}
           triggerIcon={<Plus />}
           triggerClassName="icon-button composer-add"
@@ -679,7 +724,12 @@ export function MessageAttachments({
                 title:
                   creation?.disabled || creation?.cognitiveDisabled?.(choice)
                     ? creation.disabledReason
-                    : `${choice.intent.label} · ${choice.application} · 数据连接：${choice.connectionLabel} · ${choice.target.connectionId}`,
+                    : t("common.messageAttachments.cognitiveChoiceTitle", {
+                        label: choice.intent.label,
+                        app: choice.application,
+                        connection: choice.connectionLabel,
+                        connectionId: choice.target.connectionId,
+                      }),
                 onSelect: () => creation?.onCognitive(choice),
               }))}
               attachments={
@@ -695,14 +745,18 @@ export function MessageAttachments({
                       }}
                     >
                       <Link2 />
-                      <span>关联当前页面</span>
+                      <span>
+                        {t("common.messageAttachments.linkCurrentPage")}
+                      </span>
                     </Button>
                   )}
                   {libraryReference && (
                     <Button
                       unstyled
                       className="composer-creation-attachment composer-file-destination"
-                      aria-label="引用资料"
+                      aria-label={t(
+                        "common.messageAttachments.referenceLibrary",
+                      )}
                       disabled={disabled || libraryReference.disabled}
                       onClick={() => {
                         close();
@@ -710,15 +764,21 @@ export function MessageAttachments({
                       }}
                     >
                       <BookMarked />
-                      <span>引用资料</span>
-                      <small>关联已有文档或文件</small>
+                      <span>
+                        {t("common.messageAttachments.referenceLibrary")}
+                      </span>
+                      <small>
+                        {t("common.messageAttachments.referenceLibraryHint")}
+                      </small>
                     </Button>
                   )}
                   {capture && (
                     <Button
                       unstyled
                       className="composer-capture-action composer-creation-attachment"
-                      aria-label="截图输入"
+                      aria-label={t(
+                        "common.messageAttachments.captureAriaLabel",
+                      )}
                       title={capture.title}
                       disabled={capture.disabled}
                       onClick={(event) => {
@@ -729,7 +789,7 @@ export function MessageAttachments({
                       }}
                     >
                       <SquareBottomDashedScissors />
-                      <span>截图</span>
+                      <span>{t("common.messageAttachments.capture")}</span>
                     </Button>
                   )}
                   {fileDrop?.addLocal && (
@@ -747,7 +807,9 @@ export function MessageAttachments({
                       <LocalIcon />
                       <span>{localLabel}</span>
                       <small>
-                        {desktopFile ? "引用本机路径" : "暂存到浏览器"}
+                        {desktopFile
+                          ? t("common.messageAttachments.localShortDesktop")
+                          : t("common.messageAttachments.localShortBrowser")}
                       </small>
                     </Button>
                   )}
@@ -764,7 +826,7 @@ export function MessageAttachments({
                   >
                     <AttachmentIcon />
                     <span>{attachmentLabel}</span>
-                    <small>作为消息附件</small>
+                    <small>{t("common.messageAttachments.attachShort")}</small>
                   </Button>
                   {fileDrop?.selectBrowserWorkspace && (
                     <Button
@@ -776,7 +838,10 @@ export function MessageAttachments({
                         fileDrop.selectBrowserWorkspace!();
                       }}
                     >
-                      <FolderOpen /> <span>使用浏览器工作区</span>
+                      <FolderOpen />{" "}
+                      <span>
+                        {t("common.messageAttachments.useBrowserWorkspace")}
+                      </span>
                     </Button>
                   )}
                   {fileDrop?.mountBrowserDirectory && (
@@ -796,13 +861,18 @@ export function MessageAttachments({
                             onError(
                               error instanceof Error
                                 ? error.message
-                                : "无法连接本机文件夹。",
+                                : t(
+                                    "common.messageAttachments.connectFolderFailed",
+                                  ),
                             );
                           },
                         );
                       }}
                     >
-                      <FolderOpen /> <span>连接本机文件夹</span>
+                      <FolderOpen />{" "}
+                      <span>
+                        {t("common.messageAttachments.connectLocalFolder")}
+                      </span>
                     </Button>
                   )}
                 </>
@@ -820,9 +890,9 @@ export function MessageAttachments({
           disabled={fileDisabled}
           title={
             selecting
-              ? "正在选择文件…"
+              ? t("common.messageAttachments.selectingFile")
               : busy
-                ? "正在添加…"
+                ? t("common.messageAttachments.adding")
                 : hasLocalDestination
                   ? localDetail
                   : attachmentDetail
@@ -837,7 +907,7 @@ export function MessageAttachments({
       {allowAdd && variant !== "drop" && (
         <input
           className="hidden-file"
-          aria-label="消息附件文件"
+          aria-label={t("common.messageAttachments.fileInputAriaLabel")}
           type="file"
           ref={file}
           multiple

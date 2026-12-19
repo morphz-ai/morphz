@@ -12,6 +12,8 @@ import {
   syncWorkspaceCacheScope,
   workspaceCacheScope,
 } from "./cache/workspace-caches.js";
+import { t, useLocale } from "./i18n/index.js";
+import { intlLocale } from "./i18n/format.js";
 
 /** Public, committed understanding; inspecting it never submits an input. */
 export function useProjectUnderstanding(
@@ -110,6 +112,7 @@ export function UnderstandingBody({
   showActions?: boolean;
   stateOverride?: ReturnType<typeof useProjectUnderstanding>;
 }) {
+  useLocale();
   const state = client.boot!.workspace;
   const internal = useProjectUnderstanding(client, projectId, !stateOverride);
   const { understanding, status, retry } = stateOverride ?? internal;
@@ -119,9 +122,12 @@ export function UnderstandingBody({
       {understanding ? (
         <>
           <div className="understanding-meta">
-            更新于{" "}
-            {new Date(understanding.publishedAt).toLocaleString("zh-CN")} · v
-            {understanding.revision}
+            {t("shell.understanding.updatedAt", {
+              time: new Date(understanding.publishedAt).toLocaleString(
+                intlLocale(),
+              ),
+              revision: understanding.revision,
+            })}
           </div>
           <article className="understanding-content">
             <SafeMarkdown
@@ -134,7 +140,11 @@ export function UnderstandingBody({
           </article>
           {!!understanding.sources.length && (
             <details className="understanding-sources">
-              <summary>参考内容 · {understanding.sources.length}</summary>
+              <summary>
+                {t("shell.understanding.sourcesSummary", {
+                  count: understanding.sources.length,
+                })}
+              </summary>
               {understanding.sources.map((ref) => {
                 const revision = Number(ref.versionRef);
                 const canOpenExact =
@@ -148,15 +158,17 @@ export function UnderstandingBody({
                     disabled={!canOpenExact}
                     title={
                       !ref.title
-                        ? "内容已不可用"
+                        ? t("shell.understanding.contentUnavailable")
                         : canOpenExact
                           ? undefined
-                          : "此类内容暂不能从这里打开指定版本"
+                          : t("shell.understanding.versionUnavailable")
                     }
                     onClick={() => onOpen(ref.contentId, revision)}
                   >
                     <BookOpen size={14} />
-                    <span>{ref.title ?? "内容已不可用"}</span>
+                    <span>
+                      {ref.title ?? t("shell.understanding.contentUnavailable")}
+                    </span>
                     <small>v{ref.versionRef}</small>
                   </Button>
                 );
@@ -166,21 +178,21 @@ export function UnderstandingBody({
         </>
       ) : status === "loading" ? (
         <div className="understanding-skeleton" role="status">
-          <span className="sr-only">正在读取项目理解…</span>
+          <span className="sr-only">{t("shell.understanding.loading")}</span>
           <div className="skeleton-line skeleton-line-short" />
           <div className="skeleton-line skeleton-line-long" />
           <div className="skeleton-line skeleton-line-mid" />
         </div>
       ) : status === "error" ? (
         <p className="understanding-empty" role="status">
-          暂时无法读取当前理解。{" "}
+          {t("shell.understanding.loadFailed")}{" "}
           <Button variant="secondary" size="xs" onClick={retry}>
-            重试
+            {t("shell.understanding.retry")}
           </Button>
         </p>
       ) : (
         <p className="understanding-empty">
-          暂无项目理解，可在对话中让智能体帮你梳理沉淀。
+          {t("shell.understanding.empty")}
         </p>
       )}
       {showActions && (
@@ -190,13 +202,11 @@ export function UnderstandingBody({
               variant="secondary"
               size="sm"
               onClick={() =>
-                onCompose(
-                  "请更新当前工作空间的公开理解。需要纠正或补充的内容：",
-                )
+                onCompose(t("shell.understanding.composeCorrect"))
               }
             >
               <MessageSquarePlus />
-              纠正或补充
+              {t("shell.understanding.correctBtn")}
             </Button>
           )}
           <Button
@@ -205,13 +215,15 @@ export function UnderstandingBody({
             onClick={() =>
               onCompose(
                 understanding
-                  ? "请根据最新进展更新当前工作空间的公开理解。"
-                  : "请梳理当前工作空间的公开理解，包括目标、约束和已确认的事实。",
+                  ? t("shell.understanding.composeUpdate")
+                  : t("shell.understanding.composeCreate"),
               )
             }
           >
             <RefreshCw />
-            {understanding ? "更新理解" : "梳理理解"}
+            {understanding
+              ? t("shell.understanding.updateBtn")
+              : t("shell.understanding.createBtn")}
           </Button>
         </div>
       )}
@@ -238,6 +250,7 @@ export function UnderstandingPanel({
   onResize: (width: number) => void;
   viewOptions?: ComposerOption[];
 }) {
+  useLocale();
   const state = client.boot!.workspace;
   const project = state.projects.find((p) => p.id === projectId);
   const understandingState = useProjectUnderstanding(client, projectId);
@@ -245,10 +258,10 @@ export function UnderstandingPanel({
   return (
     <InspectorPanel
       className="understanding-panel"
-      label="当前理解"
-      title="当前理解"
+      label={t("shell.understanding.panelTitle")}
+      title={t("shell.understanding.panelTitle")}
       context={project?.title}
-      resizeLabel="调整当前理解宽度"
+      resizeLabel={t("shell.understanding.resizeLabel")}
       layout={layout}
       onResize={onResize}
       onClose={onClose}
@@ -260,13 +273,11 @@ export function UnderstandingPanel({
               variant="secondary"
               size="sm"
               onClick={() =>
-                onCompose(
-                  "请更新当前工作空间的公开理解。需要纠正或补充的内容：",
-                )
+                onCompose(t("shell.understanding.composeCorrect"))
               }
             >
               <MessageSquarePlus />
-              纠正或补充
+              {t("shell.understanding.correctBtn")}
             </Button>
           )}
           <Button
@@ -275,13 +286,15 @@ export function UnderstandingPanel({
             onClick={() =>
               onCompose(
                 understanding
-                  ? "请根据最新进展更新当前工作空间的公开理解。"
-                  : "请梳理当前工作空间的公开理解，包括目标、约束和已确认的事实。",
+                  ? t("shell.understanding.composeUpdate")
+                  : t("shell.understanding.composeCreate"),
               )
             }
           >
             <RefreshCw />
-            {understanding ? "更新理解" : "梳理理解"}
+            {understanding
+              ? t("shell.understanding.updateBtn")
+              : t("shell.understanding.createBtn")}
           </Button>
         </footer>
       }

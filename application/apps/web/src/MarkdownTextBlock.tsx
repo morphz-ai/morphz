@@ -22,6 +22,7 @@ import {
 } from "./code-highlight.js";
 import { maxHtmlPreviewLength } from "../../../packages/core/src/resource-policy.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 import {
   HtmlPreviewDialog,
   triggerHtmlDownload,
@@ -60,9 +61,6 @@ const LANGUAGE_LABELS: Record<string, string> = {
   shell: "Shell",
   sql: "SQL",
   diff: "Diff",
-  text: "文本",
-  txt: "文本",
-  plaintext: "文本",
 };
 
 function extractRawCodeLanguage(children: ReactNode): string {
@@ -78,7 +76,9 @@ function extractRawCodeLanguage(children: ReactNode): string {
 }
 
 function formatLanguageLabel(raw: string): string {
-  if (!raw) return "代码";
+  if (!raw) return t("conversation.markdown.langCode");
+  if (raw === "text" || raw === "txt" || raw === "plaintext")
+    return t("conversation.markdown.langText");
   return (
     LANGUAGE_LABELS[raw] ??
     (raw.length <= 4 ? raw.toUpperCase() : raw)
@@ -127,6 +127,7 @@ export function MarkdownTextBlock({
   children?: ReactNode;
   copyable?: boolean;
 }) {
+  useLocale();
   const content = useRef<HTMLPreElement>(null);
   const [status, setStatus] = useState<"idle" | "copying" | "copied" | "error">(
     "idle",
@@ -218,14 +219,22 @@ export function MarkdownTextBlock({
   }
 
   const copyLabel =
-    status === "copied" ? "已复制" : status === "error" ? "重试" : "复制";
+    status === "copied"
+      ? t("conversation.markdown.copied")
+      : status === "error"
+        ? t("conversation.markdown.retry")
+        : t("conversation.markdown.copy");
   const footerCopyLabel =
-    status === "copied" ? "已复制代码" : status === "error" ? "复制失败 · 重试" : "复制代码";
+    status === "copied"
+      ? t("conversation.markdown.copiedCode")
+      : status === "error"
+        ? t("conversation.markdown.copyFailedRetry")
+        : t("conversation.markdown.copyCode");
   const statusAnnouncement =
     status === "copied"
-      ? "已复制"
+      ? t("conversation.markdown.copied")
       : status === "error"
-        ? "复制失败，请点击重试"
+        ? t("conversation.markdown.copyFailedAnnouncement")
         : "";
 
   return (
@@ -239,7 +248,9 @@ export function MarkdownTextBlock({
           <div className="markdown-code-meta">
             <span className="markdown-code-lang">{languageLabel}</span>
             {lineCount >= 10 && (
-              <span className="markdown-code-lines">{lineCount} 行</span>
+              <span className="markdown-code-lines">
+                {t("conversation.markdown.lineCount", { count: lineCount })}
+              </span>
             )}
           </div>
           <div className="markdown-code-actions">
@@ -254,7 +265,7 @@ export function MarkdownTextBlock({
                     onClick={() => setPreviewOpen(true)}
                   >
                     <Play size={13} aria-hidden="true" />
-                    <span>预览</span>
+                    <span>{t("conversation.markdown.preview")}</span>
                   </Button>
                 )}
                 <Button
@@ -262,11 +273,11 @@ export function MarkdownTextBlock({
                   size="xs"
                   type="button"
                   className="markdown-code-download"
-                  aria-label="下载 HTML 文件"
+                  aria-label={t("conversation.markdown.downloadHtml")}
                   onClick={() => triggerHtmlDownload(renderedText)}
                 >
                   <Download size={13} aria-hidden="true" />
-                  <span>下载</span>
+                  <span>{t("conversation.markdown.download")}</span>
                 </Button>
               </>
             )}
@@ -283,7 +294,11 @@ export function MarkdownTextBlock({
                 ) : (
                   <ChevronUp size={14} aria-hidden="true" />
                 )}
-                <span>{collapsed ? "展开" : "收起"}</span>
+                <span>
+                  {collapsed
+                    ? t("conversation.markdown.expand")
+                    : t("conversation.markdown.collapse")}
+                </span>
               </Button>
             )}
             <Button
@@ -336,7 +351,7 @@ export function MarkdownTextBlock({
               onClick={() => setPreviewOpen(true)}
             >
               <Play size={13} aria-hidden="true" />
-              <span>运行预览</span>
+              <span>{t("conversation.markdown.runPreview")}</span>
             </Button>
           )}
           <Button
@@ -366,7 +381,7 @@ export function MarkdownTextBlock({
             className="markdown-code-expand-button"
             onClick={() => setCollapsed(false)}
           >
-            展开全部 {lineCount} 行
+            {t("conversation.markdown.expandAllLines", { count: lineCount })}
           </Button>
         </div>
       )}

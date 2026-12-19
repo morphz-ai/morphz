@@ -1,4 +1,5 @@
 import type { Boot, executePlatformOperation } from "../client.js";
+import { t } from "../i18n/index.js";
 import type { PlatformClient } from "../platform-client.js";
 import {
   operationSchema,
@@ -97,7 +98,7 @@ export function createLocalInputDelivery({
     if (pending) return pending;
     const source = platform.current;
     if (!source || current.current?.csrfToken !== identity.csrfToken)
-      throw new Error("身份已变化，消息未发送。");
+      throw new Error(t("common_data.input.identityChanged"));
     const staged = { ...entry, submission: { state: "sending" as const } };
     // Persist the frozen payload before transport; retries never use the editor.
     saveInputLocally(storage(), scope, staged);
@@ -139,7 +140,9 @@ export function createLocalInputDelivery({
           submission: {
             state: "failed",
             error:
-              error instanceof Error ? error.message : "发送失败，点击重试。",
+              error instanceof Error
+                ? error.message
+                : t("common_data.input.sendFailedRetry"),
           },
         });
       throw error;
@@ -169,7 +172,7 @@ export function createLocalInputDelivery({
           input.operation.newConversation,
       )
     )
-      throw new Error("请先发送这段对话中已保存的第一条消息。");
+      throw new Error(t("common_data.input.sendFirstSavedFirst"));
     const commandId = externalCommandId ?? crypto.randomUUID();
     const existing = readSavedInputs(storage(), savedInputScope(identity)).find(
       (input) => input.commandId === commandId,
@@ -194,13 +197,13 @@ export function createLocalInputDelivery({
   }
   async function dispatchInput(inputId: string) {
     const identity = current.current;
-    if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!identity) throw new Error(t("common_data.appNotReady"));
     const scope = savedInputScope(identity);
     const saved = readSavedInputs(storage(), scope);
     const local = saved.find((item) => item.commandId === inputId);
     if (local) {
       if (!identity.runtime.configured)
-        throw new Error("连接 Agent 后才能发送这条本机保存的消息。");
+        throw new Error(t("common_data.input.connectAgentRequired"));
       if (
         local.operation.conversationId &&
         saved.some(
@@ -210,7 +213,7 @@ export function createLocalInputDelivery({
             item.operation.newConversation,
         )
       )
-        throw new Error("请先发送这段对话中已保存的第一条消息。");
+        throw new Error(t("common_data.input.sendFirstSavedFirst"));
       await submitSavedInput(identity, local);
     } else
       await applicationCall("input.send", inputId, {

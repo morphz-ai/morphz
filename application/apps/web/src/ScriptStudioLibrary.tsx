@@ -2,7 +2,6 @@ import { CollectionSearch } from "./CollectionSearch.js";
 import { Clapperboard } from "lucide-react";
 import { useLayoutEffect } from "react";
 import type { ScriptLibraryEntry } from "./platform-client.js";
-import { scriptDisplayTime } from "../../../packages/core/src/script-studio-presentation.js";
 import type { Workspace } from "../../../packages/core/src/model.js";
 import { contentOwnershipTitle } from "../../../packages/core/src/content.js";
 import type { WorkspaceClient } from "./client.js";
@@ -10,6 +9,18 @@ import { useVisibleScriptOverview } from "./useVisibleScriptOverview.js";
 import { useContentDirectory } from "./useContentDirectory.js";
 import { scriptLibraryEntryFromContent } from "./platform-workspace-view.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { formatDateTime } from "./i18n/format.js";
+
+const SCRIPT_TIME_FORMAT: Intl.DateTimeFormatOptions = {
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+};
 
 /** A view of this workspace's existing scripts, never a second object store. */
 export function ScriptStudioLibrary({
@@ -37,6 +48,7 @@ export function ScriptStudioLibrary({
   onOpen: (id: string) => void;
   disabled: boolean;
 }) {
+  useLocale();
   const directory = useContentDirectory(
     client,
     {
@@ -62,35 +74,44 @@ export function ScriptStudioLibrary({
         <CollectionSearch
           type="search"
           className="script-library-search"
-          label="查找剧本"
+          label={t("script.library.searchLabel")}
           maxLength={200}
           value={query}
           onChange={onQuery}
         />
         <span role="status">
           {directory.busy && !matches.length
-            ? "正在读取…"
-            : `${directory.count ?? matches.length} 部剧本`}
+            ? t("script.library.reading")
+            : t("script.library.count", {
+                count: directory.count ?? matches.length,
+              })}
         </span>
       </div>
       {directory.error && (
         <p className="script-error" role="alert">
           {directory.error}{" "}
           <Button variant="secondary" size="xs" onClick={directory.retry}>
-            重试
+            {t("script.common.retry")}
           </Button>
         </p>
       )}
       {matches.length ? (
         <ul
           className="script-library-list"
-          aria-label={global ? "全部剧本" : "项目剧本"}
+          aria-label={
+            global
+              ? t("script.library.allScripts")
+              : t("script.library.projectScripts")
+          }
         >
           {matches.map((p) => (
             <ScriptLibraryCard
               key={p.id}
               production={p}
-              ownerTitle={ownerTitles.get(p.projectId) ?? "所属项目不可用"}
+              ownerTitle={
+                ownerTitles.get(p.projectId) ??
+                t("script.library.ownerUnavailable")
+              }
               client={client}
               activeView={activeView}
               global={global}
@@ -103,7 +124,11 @@ export function ScriptStudioLibrary({
       ) : !directory.busy && !directory.error ? (
         <div className="script-empty">
           <Clapperboard aria-hidden="true" />
-          <p>{query.trim() ? "没有找到符合条件的剧本" : "这里还没有剧本"}</p>
+          <p>
+            {query.trim()
+              ? t("script.library.emptyFiltered")
+              : t("script.library.empty")}
+          </p>
         </div>
       ) : null}
       {directory.nextCursor && (
@@ -115,7 +140,7 @@ export function ScriptStudioLibrary({
           disabled={directory.busy}
           onClick={() => void directory.loadMore()}
         >
-          继续加载
+          {t("script.common.loadMore")}
         </Button>
       )}
     </div>
@@ -141,6 +166,7 @@ function ScriptLibraryCard({
   disabled: boolean;
   onOpen: (id: string) => void;
 }) {
+  useLocale();
   const { element, overview, error } = useVisibleScriptOverview<HTMLLIElement>(
     client,
     p,
@@ -163,7 +189,7 @@ function ScriptLibraryCard({
         className="script-library-card"
         data-production-id={p.id}
         data-recent={p.id === lastOpenedId}
-        aria-label={`打开剧本：${p.title}`}
+        aria-label={t("script.library.openAria", { title: p.title })}
         title={p.title}
         disabled={disabled}
         onClick={() => onOpen(p.id)}
@@ -175,26 +201,28 @@ function ScriptLibraryCard({
         <span className="script-card-meta">
           {global && <span>{ownerTitle} · </span>}
           {overview
-            ? `${overview.brief.mode === "adaptation" ? "改编" : "原创"}${overview.brief.genre.trim() ? ` · ${overview.brief.genre}` : ""}`
+            ? `${overview.brief.mode === "adaptation" ? t("script.library.modeAdaptation") : t("script.library.modeOriginal")}${overview.brief.genre.trim() ? ` · ${overview.brief.genre}` : ""}`
             : error
-              ? "详情暂不可用"
-              : "读取详情中…"}
+              ? t("script.library.detailUnavailable")
+              : t("script.library.detailLoading")}
         </span>
         <span className="script-card-progress">
           {overview
             ? episodes || scenes
-              ? `${episodes} 集 · ${scenes} 场`
-              : "尚无分集或分场"
+              ? t("script.library.progress", { episodes, scenes })
+              : t("script.library.noEpisodesOrScenes")
             : "\u00a0"}
           {pending > 0 && (
             <span className="script-awaiting-choice">
-              {pending} 个候选待决定
+              {t("script.library.pendingCandidates", { count: pending })}
             </span>
           )}
         </span>
         <span className="script-card-footer">
-          <time dateTime={p.updatedAt}>{scriptDisplayTime(p.updatedAt)}</time>
-          {p.id === lastOpenedId && <span>上次打开</span>}
+          <time dateTime={p.updatedAt}>
+            {formatDateTime(p.updatedAt, SCRIPT_TIME_FORMAT)}
+          </time>
+          {p.id === lastOpenedId && <span>{t("script.library.lastOpened")}</span>}
         </span>
       </Button>
     </li>

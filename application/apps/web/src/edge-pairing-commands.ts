@@ -1,3 +1,5 @@
+import { t } from "./i18n/index.js";
+
 export type EdgePairingResult = {
   code: string;
   expiresAt: string;
@@ -158,16 +160,18 @@ export function formatPairingCountdown(
 } {
   const target = Date.parse(expiresAt);
   if (!Number.isFinite(target)) {
-    return { expired: false, text: "10 分钟内有效" };
+    return { expired: false, text: t("common_a.edgePairing.validTenMinutes") };
   }
   const diffSec = Math.max(0, Math.floor((target - nowMs) / 1000));
   if (diffSec <= 0) {
-    return { expired: true, text: "配对码已过期" };
+    return { expired: true, text: t("common_a.edgePairing.expired") };
   }
   const min = Math.floor(diffSec / 60);
   const sec = diffSec % 60;
   return {
     expired: false,
-    text: `${min}:${String(sec).padStart(2, "0")} 后过期`,
+    text: t("common_a.edgePairing.expiresIn", {
+      time: `${min}:${String(sec).padStart(2, "0")}`,
+    }),
   };
 }

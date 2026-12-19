@@ -103,6 +103,8 @@ import {
   Select,
   Textarea,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { intlLocale } from "./i18n/format.js";
 
 const AUTOSAVE_PREF_KEY = "morphz:doc-autosave";
 
@@ -159,6 +161,7 @@ export function ArtifactEditor({
   titleInToolbar?: boolean;
   autoOpenWebsite?: boolean;
 }) {
+  useLocale();
   const { readLocal, writeLocal } = useState(() => scopedStorage())[0];
   const selectionRoot = useRef<HTMLDivElement>(null);
   const richEditorRef = useRef<RichMarkdownEditorHandle>(null);
@@ -302,7 +305,9 @@ export function ArtifactEditor({
     } catch (error) {
       if (request !== historyRequest.current) return;
       setHistoryError(
-        error instanceof Error ? error.message : "版本目录读取失败。",
+        error instanceof Error
+          ? error.message
+          : t("library.artifact.versionDirFailed"),
       );
     } finally {
       if (request === historyRequest.current) setHistoryLoading(false);
@@ -347,12 +352,14 @@ export function ArtifactEditor({
         (resolved.revision !== revision &&
           !resolved.versions.some((version) => version.revision === revision))
       )
-        throw new Error("指定版本暂时不可用，请稍后重试。");
+        throw new Error(t("library.artifact.versionTempUnavailable"));
       setHistory(revision);
     } catch (error) {
       if (request !== historyRequest.current) return;
       setHistoryError(
-        error instanceof Error ? error.message : "指定版本读取失败。",
+        error instanceof Error
+          ? error.message
+          : t("library.artifact.versionLoadFailed"),
       );
     } finally {
       if (request === historyRequest.current) setHistoryLoading(false);
@@ -469,7 +476,7 @@ export function ArtifactEditor({
     try {
       writeLocal(key, value);
     } catch {
-      onNotice("无法保存本地草稿，请不要刷新页面。");
+      onNotice(t("library.artifact.localDraftSaveFailed"));
     }
   }
   function start() {
@@ -502,7 +509,10 @@ export function ArtifactEditor({
       const parsed = interactiveSchema.safeParse(draft.content);
       if (!parsed.success) {
         setShowValidation(true);
-        setError(parsed.error.issues[0]?.message ?? "请补全必填字段后再保存。");
+        setError(
+          parsed.error.issues[0]?.message ??
+            t("library.artifact.requiredFields"),
+        );
         requestAnimationFrame(() =>
           paper.current
             ?.querySelector<HTMLElement>('[aria-invalid="true"]')
@@ -529,14 +539,20 @@ export function ArtifactEditor({
         if (latest) {
           update({ ...latest, baseRevision: nextRevision });
         }
-        setAutosaveNote(`已自动保存 v${nextRevision}`);
+        setAutosaveNote(
+          t("library.artifact.autosaved", { revision: nextRevision }),
+        );
       } else {
-        onNotice(`已保存 v${artifact.revision + 1}`);
+        onNotice(
+          t("library.artifact.savedNotice", { revision: artifact.revision + 1 }),
+        );
         setConfirmAction(null);
         update(null);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "保存失败。");
+      setError(
+        e instanceof Error ? e.message : t("library.artifact.saveFailed"),
+      );
     } finally {
       setSaving(false);
     }
@@ -581,11 +597,18 @@ export function ArtifactEditor({
       });
       setConfirmAction(null);
       setHistory(null);
-      onNotice(`已恢复 v${old.revision} 为 v${artifact.revision + 1}`);
+      onNotice(
+        t("library.artifact.restoredNotice", {
+          from: old.revision,
+          to: artifact.revision + 1,
+        }),
+      );
       onOpen(artifact.id);
     } catch (e) {
       setConfirmAction(null);
-      setError(e instanceof Error ? e.message : "恢复版本失败。");
+      setError(
+        e instanceof Error ? e.message : t("library.artifact.restoreFailed"),
+      );
     } finally {
       setSaving(false);
     }
@@ -638,12 +661,15 @@ export function ArtifactEditor({
         <>
           <span className="document-save-state" role="status">
             {saving
-              ? "正在保存…"
+              ? t("library.artifact.statusSaving")
               : conflict
-                ? "存在版本冲突"
+                ? t("library.artifact.statusConflict")
                 : dirty
-                  ? "草稿已暂存"
-                  : autosaveNote || `已保存 v${artifact.revision}`}
+                  ? t("library.artifact.statusStaged")
+                  : autosaveNote ||
+                    t("library.artifact.statusSaved", {
+                      revision: artifact.revision,
+                    })}
           </span>
           <Button
             type="button"
@@ -651,13 +677,15 @@ export function ArtifactEditor({
             size="sm"
             className={`h-7 px-2.5 max-sm:w-7 max-sm:min-w-7 max-sm:px-0 max-sm:gap-0 gap-1.5 text-[12px] rounded-[7px] ${autosaveEnabled ? "bg-brand-soft text-brand border border-brand/25 hover:bg-brand-soft" : "text-ink-secondary hover:bg-hover hover:text-ink"}`}
             aria-pressed={autosaveEnabled}
-            aria-label="自动保存"
-            title="开启后停笔 650ms 自动提交新版本"
+            aria-label={t("library.artifact.autosave")}
+            title={t("library.artifact.autosaveTip")}
             onClick={toggleAutosave}
           >
             <Save className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="toolbar-action-label">
-              自动保存{autosaveEnabled ? " · 开" : ""}
+              {autosaveEnabled
+                ? t("library.artifact.autosaveOn")
+                : t("library.artifact.autosave")}
             </span>
           </Button>
         </>
@@ -667,8 +695,8 @@ export function ArtifactEditor({
         size="sm"
         className="h-7 px-2.5 max-sm:w-7 max-sm:min-w-7 max-sm:px-0 max-sm:gap-0 gap-1.5 text-[12px] rounded-[7px] text-ink-secondary hover:bg-hover hover:text-ink"
         disabled={saving}
-        aria-label="取消编辑"
-        title="取消编辑 · Esc"
+        aria-label={t("library.artifact.cancelEdit")}
+        title={t("library.artifact.cancelEditTip")}
         onClick={() => {
           if (!dirty) {
             update(null);
@@ -679,17 +707,21 @@ export function ArtifactEditor({
         }}
       >
         <X className="w-3.5 h-3.5" aria-hidden="true" />
-        <span className="toolbar-action-label">取消编辑</span>
+        <span className="toolbar-action-label">
+          {t("library.artifact.cancelEdit")}
+        </span>
       </Button>
       <Button
         variant="ghost"
         size="sm"
         className="library-header-primary-btn h-7 px-2.5 max-sm:w-7 max-sm:min-w-7 max-sm:px-0 max-sm:gap-0 gap-1.5 text-[12px] font-medium rounded-[7px] text-ink border border-brand/25 [background:color-mix(in_oklab,var(--studio-accent)_12%,var(--studio-segment-active))] hover:[background:color-mix(in_oklab,var(--studio-accent)_18%,var(--studio-segment-active))] hover:border-brand/40 shadow-none"
-        aria-label={saving ? "保存中…" : "保存版本"}
+        aria-label={
+          saving ? t("library.common.saving") : t("library.artifact.saveVersion")
+        }
         aria-busy={saving}
         disabled={saving || !dirty || !draft.title.trim() || conflict}
         onClick={() => void save()}
-        title="保存版本 · ⌘S / Ctrl+S"
+        title={t("library.artifact.saveVersionTip")}
       >
         {saving ? (
           <LoaderCircle className="w-3.5 h-3.5 text-brand spin" aria-hidden="true" />
@@ -697,7 +729,7 @@ export function ArtifactEditor({
           <Check className="w-3.5 h-3.5 text-brand" aria-hidden="true" />
         )}
         <span className="toolbar-action-label">
-          {saving ? "保存中…" : "保存版本"}
+          {saving ? t("library.common.saving") : t("library.artifact.saveVersion")}
         </span>
       </Button>
     </div>
@@ -711,13 +743,13 @@ export function ArtifactEditor({
   const sourceOption = useSourceOption();
   const link = { kind: "content" as const, id: artifact.id };
   const taskAction = {
-    label: "基于此新建事项",
+    label: t("library.common.createTaskFromContent"),
     icon: <CalendarPlus className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />,
     onSelect: () => setTaskDialogOpen(true),
     disabled: !client.online || lifecycleBusy,
   };
   const starAction = {
-    label: isStarred ? "取消收藏" : "收藏",
+    label: isStarred ? t("library.common.unstar") : t("library.common.star"),
     icon: <Star className="w-4 h-4" fill={isStarred ? "currentColor" : "none"} strokeWidth={1.75} aria-hidden="true" />,
     onSelect: () => void toggleStarCurrent(),
     disabled: !client.online || lifecycleBusy,
@@ -732,7 +764,7 @@ export function ArtifactEditor({
     ...(artifact.content.kind === "document" && onOpenReader
       ? [
           {
-            label: "阅读模式",
+            label: t("library.artifact.readMode"),
             icon: <BookOpen />,
             onSelect: () => onOpenReader(),
           },
@@ -741,7 +773,7 @@ export function ArtifactEditor({
     ...(artifact.content.kind === "document" && !isUnderstandingDoc && onOpenWriting
       ? [
           {
-            label: "在写作中打开",
+            label: t("library.common.openInWriting"),
             icon: <PenLine />,
             onSelect: () => onOpenWriting(),
           },
@@ -750,7 +782,7 @@ export function ArtifactEditor({
     ...(catalogEntry
       ? [
           {
-            label: isPinned ? "取消置顶" : "置顶",
+            label: isPinned ? t("library.common.unpin") : t("library.common.pin"),
             icon: isPinned ? <PinOff /> : <Pin />,
             disabled: !client.online || lifecycleBusy,
             onSelect: () => void togglePinCurrent(),
@@ -760,7 +792,7 @@ export function ArtifactEditor({
     ...(!isUnderstandingDoc
       ? [
           {
-            label: "归档资料",
+            label: t("library.artifact.archiveLibrary"),
             icon: <Archive />,
             disabled: !client.online || lifecycleBusy,
             onSelect: () => void archiveCurrent(),
@@ -779,9 +811,18 @@ export function ArtifactEditor({
         expectedRevision: catalogEntry.revision,
         starred: !isStarred,
       });
-      onNotice(isStarred ? `已取消收藏：${artifact.title}` : `已收藏：${artifact.title}`);
+      onNotice(
+        t(
+          isStarred
+            ? "library.artifact.unstarredNotice"
+            : "library.artifact.starredNotice",
+          { title: artifact.title },
+        ),
+      );
     } catch (e) {
-      onNotice(e instanceof Error ? e.message : "收藏操作失败。");
+      onNotice(
+        e instanceof Error ? e.message : t("library.artifact.starFailed"),
+      );
     } finally {
       setLifecycleBusy(false);
     }
@@ -797,9 +838,18 @@ export function ArtifactEditor({
         expectedRevision: catalogEntry.revision,
         pinned: !isPinned,
       });
-      onNotice(isPinned ? `已取消置顶：${artifact.title}` : `已置顶：${artifact.title}`);
+      onNotice(
+        t(
+          isPinned
+            ? "library.artifact.unpinnedNotice"
+            : "library.artifact.pinnedNotice",
+          { title: artifact.title },
+        ),
+      );
     } catch (e) {
-      onNotice(e instanceof Error ? e.message : "置顶操作失败。");
+      onNotice(
+        e instanceof Error ? e.message : t("library.artifact.pinFailed"),
+      );
     } finally {
       setLifecycleBusy(false);
     }
@@ -820,7 +870,9 @@ export function ArtifactEditor({
         revision: receipt.revision,
       });
     } else {
-      onNotice(`已归档：${artifact.title}`);
+      onNotice(
+        t("library.artifact.archivedNotice", { title: artifact.title }),
+      );
     }
   }
 
@@ -843,7 +895,7 @@ export function ArtifactEditor({
         )?.revision;
       }
       if (currentExpectedRevision === undefined) {
-        throw new Error("未能确认资料当前目录版本，请刷新后重试。");
+        throw new Error(t("library.artifact.catalogVersionUnknown"));
       }
       await performArchive(currentExpectedRevision, confirmProtected);
     } catch (e) {
@@ -858,7 +910,9 @@ export function ArtifactEditor({
           message: e.message,
         });
       } else {
-        onNotice(e instanceof Error ? e.message : "归档失败。");
+        onNotice(
+          e instanceof Error ? e.message : t("library.artifact.archiveFailed"),
+        );
       }
     } finally {
       setLifecycleBusy(false);
@@ -872,8 +926,8 @@ export function ArtifactEditor({
           {kindLabel[artifact.content.kind]}{" "}
           <span className="muted">
             · v{shown.revision}
-            {draft ? " · 编辑中" : ""}
-            {old ? " · 历史版本" : ""}
+            {draft ? t("library.artifact.editingSuffix") : ""}
+            {old ? t("library.artifact.historySuffix") : ""}
           </span>
         </span>
       )}
@@ -886,9 +940,9 @@ export function ArtifactEditor({
               variant="ghost"
               size="icon-sm"
               className="doc-toolbar-icon-btn hover:bg-hover hover:text-ink"
-              aria-label="朗读对象"
+              aria-label={t("library.artifact.readAloudAria")}
               data-compact-doc-action
-              title="朗读"
+              title={t("library.artifact.readAloudTitle")}
               onClick={() => {
                 const full = contentText(shown.content),
                   selected = window.getSelection()?.toString().trim() ?? "";
@@ -908,9 +962,9 @@ export function ArtifactEditor({
             size="icon-sm"
             className="doc-toolbar-icon-btn hover:bg-hover hover:text-ink"
             onClick={() => setHistory(artifact.revision)}
-            aria-label="版本历史"
+            aria-label={t("library.artifact.versionHistory")}
             data-compact-doc-action
-            title="版本历史"
+            title={t("library.artifact.versionHistory")}
             aria-expanded={history !== null}
           >
             <History className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
@@ -920,7 +974,7 @@ export function ArtifactEditor({
           <div className="version-controls">
             <Select
               unstyled
-              aria-label="查看版本"
+              aria-label={t("library.artifact.viewVersionAria")}
               value={history}
               disabled={historyLoading}
               onChange={(e) => void selectVersion(Number(e.target.value))}
@@ -944,17 +998,17 @@ export function ArtifactEditor({
                   }
                 >
                   {historyLoading
-                    ? "读取中…"
+                    ? t("library.artifact.loadingEllipsis")
                     : historyError
-                      ? "重试读取版本"
-                      : "更早版本"}
+                      ? t("library.artifact.retryVersions")
+                      : t("library.artifact.olderVersions")}
                 </Button>
               )}
             <Button
               unstyled
               className="icon-button"
-              aria-label="回到当前版本"
-              title="结束版本查看，回到当前版本"
+              aria-label={t("library.artifact.backToCurrentAria")}
+              title={t("library.artifact.backToCurrentTitle")}
               onClick={() => {
                 setHistory(null);
                 // The head may have changed on another Host while a historical
@@ -998,8 +1052,10 @@ export function ArtifactEditor({
             {detailMoreOptions.length > 0 && (
               <ComposerOptions
                 below
-                label={`资料操作：${artifact.title}`}
-                menuLabel="资料操作"
+                label={t("library.common.libraryActionsFor", {
+                  title: artifact.title,
+                })}
+                menuLabel={t("library.common.libraryActions")}
                 options={detailMoreOptions}
               />
             )}
@@ -1020,17 +1076,17 @@ export function ArtifactEditor({
               data-compact-doc-action
               aria-label={
                 old
-                  ? "编辑当前版本"
+                  ? t("library.artifact.editCurrent")
                   : artifact.content.kind === "task"
-                    ? "手动编辑"
-                    : "编辑"
+                    ? t("library.artifact.editManual")
+                    : t("library.common.edit")
               }
               title={
                 old
-                  ? "编辑当前版本"
+                  ? t("library.artifact.editCurrent")
                   : artifact.content.kind === "task"
-                    ? "手动编辑"
-                    : "编辑"
+                    ? t("library.artifact.editManual")
+                    : t("library.common.edit")
               }
             >
               <Pencil className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
@@ -1041,19 +1097,25 @@ export function ArtifactEditor({
             variant="ghost"
             size="icon-sm"
             className="doc-toolbar-icon-btn text-brand hover:bg-hover hover:text-brand"
-            aria-label="创建可编辑副本"
-            title="创建可编辑副本"
+            aria-label={t("library.artifact.createCopy")}
+            title={t("library.artifact.createCopy")}
             onClick={async () => {
               try {
                 const receipt = await client.execute({
                   type: "create-artifact",
                   projectId: artifact.projectId,
-                  title: shown.title.slice(0, 174) + "（副本）",
+                  title: t("library.artifact.copyTitle", {
+                    title: shown.title.slice(0, 174),
+                  }),
                   content: shown.content,
                 });
                 onOpen(receipt.entityId);
               } catch (e) {
-                onNotice(e instanceof Error ? e.message : "创建副本失败。");
+                onNotice(
+                  e instanceof Error
+                    ? e.message
+                    : t("library.artifact.createCopyFailed"),
+                );
               }
             }}
           >
@@ -1098,9 +1160,16 @@ export function ArtifactEditor({
         content: { kind: "document", markdown: nextMarkdown },
       });
       setRewriteQuote(null);
-      onNotice(`已保存局部修改 v${artifact.revision + 1}`);
+      onNotice(
+        t("library.artifact.partialSavedNotice", {
+          revision: artifact.revision + 1,
+        }),
+      );
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "局部修改保存失败。";
+      const msg =
+        e instanceof Error
+          ? e.message
+          : t("library.artifact.partialSaveFailed");
       setError(msg);
       throw new Error(msg);
     } finally {
@@ -1137,11 +1206,13 @@ export function ArtifactEditor({
       {conflict && (
         <div className="conflict-banner" role="alert">
           <p>
-            当前已保存 v{artifact.revision}。下方保留的是基于 v
-            {draft.baseRevision} 的草稿，不会自动覆盖新版本。
+            {t("library.artifact.conflictNotice", {
+              latest: artifact.revision,
+              base: draft.baseRevision,
+            })}
           </p>
           <details>
-            <summary>对照最新内容</summary>
+            <summary>{t("library.artifact.compareLatest")}</summary>
             {(() => {
               const titleChanged = draft.title !== artifact.title;
               const diff = computeLineDiff(
@@ -1149,22 +1220,39 @@ export function ArtifactEditor({
                 formatArtifactComparable(draft.title, draft.content),
               );
               return (
-                <div className="conflict-diff" aria-label="版本差异对照">
+                <div
+                  className="conflict-diff"
+                  aria-label={t("library.artifact.diffAria")}
+                >
                   <p className="conflict-diff-meta">
-                    最新 v{artifact.revision} 对照当前草稿（基于 v
-                    {draft.baseRevision}）：+{diff.added} / -{diff.removed} 行
-                    {titleChanged ? " · 标题有变化" : ""}
-                    {diff.truncated ? " · 长文档简化块对照" : ""}
+                    {t("library.artifact.diffSummary", {
+                      latest: artifact.revision,
+                      base: draft.baseRevision,
+                      added: diff.added,
+                      removed: diff.removed,
+                    })}
+                    {titleChanged
+                      ? t("library.artifact.diffTitleChanged")
+                      : ""}
+                    {diff.truncated ? t("library.artifact.diffTruncated") : ""}
                   </p>
                   {titleChanged && (
                     <>
                       <div className="conflict-diff-line removed">
                         <span>-</span>
-                        <code>标题：{artifact.title}</code>
+                        <code>
+                          {t("library.artifact.diffTitlePrefix", {
+                            title: artifact.title,
+                          })}
+                        </code>
                       </div>
                       <div className="conflict-diff-line added">
                         <span>+</span>
-                        <code>标题：{draft.title}</code>
+                        <code>
+                          {t("library.artifact.diffTitlePrefix", {
+                            title: draft.title,
+                          })}
+                        </code>
                       </div>
                     </>
                   )}
@@ -1193,14 +1281,14 @@ export function ArtifactEditor({
               size="sm"
               onClick={() => setConfirmAction("conflict-apply")}
             >
-              已对照，继续使用这份草稿
+              {t("library.artifact.keepDraftAfterCompare")}
             </Button>
             <Button
               variant="secondary"
               size="sm"
               onClick={() => setConfirmAction("discard")}
             >
-              放弃草稿并加载最新版
+              {t("library.artifact.discardAndLoadLatest")}
             </Button>
           </div>
         </div>
@@ -1234,7 +1322,10 @@ export function ArtifactEditor({
         {old && !draft && (
           <div className="version-history-banner" role="status">
             <span>
-              正在查看历史版本 v{old.revision}（当前最新为 v{artifact.revision}）
+              {t("library.artifact.viewingHistory", {
+                old: old.revision,
+                latest: artifact.revision,
+              })}
             </span>
             {canRestoreOld && (
               <Button
@@ -1245,7 +1336,7 @@ export function ArtifactEditor({
                 onClick={() => setConfirmAction("restore")}
               >
                 <RotateCcw />
-                恢复此版本
+                {t("library.artifact.restoreThisVersion")}
               </Button>
             )}
           </div>
@@ -1255,8 +1346,8 @@ export function ArtifactEditor({
             <Input
               unstyled
               className="draft-title-input"
-              aria-label="对象标题"
-              placeholder="无标题文档"
+              aria-label={t("library.artifact.titleAria")}
+              placeholder={t("library.artifact.untitledDoc")}
               value={draft.title}
               maxLength={180}
               onChange={(e) => update({ ...draft, title: e.target.value })}
@@ -1273,9 +1364,9 @@ export function ArtifactEditor({
             />
           ) : (
             <label className="field">
-              标题
+              {t("library.artifact.titleLabel")}
               <Input
-                aria-label="对象标题"
+                aria-label={t("library.artifact.titleAria")}
                 value={draft.title}
                 maxLength={180}
                 onChange={(e) => update({ ...draft, title: e.target.value })}
@@ -1289,26 +1380,30 @@ export function ArtifactEditor({
           <div className="byline">
             {actorName(state, artifact.createdBy.actantId)}
             <span>·</span>
-            <time>{new Date(shown.createdAt).toLocaleDateString("zh-CN")}</time>
+            <time>
+              {new Date(shown.createdAt).toLocaleDateString(intlLocale())}
+            </time>
           </div>
         )}
         {artifact.source && !isPdf && (
           <details className="source-strip">
             <summary>
               {artifact.source.mode === "linked"
-                ? "旧同步副本 · 自动同步已停用"
-                : "导入副本"}
+                ? t("library.artifact.legacySyncCopy")
+                : t("library.common.importedCopy")}
               {" · "}
               {artifact.source.relativePath}
               {artifact.source.connection?.status === "paused" &&
-                " · 同步已暂停"}
+                t("library.artifact.syncPaused")}
               {artifact.source.connection?.status === "unavailable" &&
-                " · 来源暂不可用，保留上次版本"}
+                t("library.artifact.sourceUnavailable")}
             </summary>
             <small>
               {artifact.source.mode === "linked"
-                ? "保留已有副本和历史版本；不会继续读取或同步原文件。"
-                : `原始内容保存在 v${artifact.source.importedRevision} · 不自动同步原文件`}
+                ? t("library.artifact.legacySyncHint")
+                : t("library.artifact.importedRevisionHint", {
+                    revision: artifact.source.importedRevision,
+                  })}
             </small>
           </details>
         )}
@@ -1317,7 +1412,7 @@ export function ArtifactEditor({
             ref={richEditorRef}
             value={draft.content.markdown}
             onChange={(next) => content({ kind: "document", markdown: next })}
-            ariaLabel="文档正文"
+            ariaLabel={t("library.artifact.bodyAria")}
             disabled={saving}
           />
         ) : shown.content.kind === "document" ? (
@@ -1382,7 +1477,7 @@ export function ArtifactEditor({
                 onOpen={onOpen}
                 documentTitle={shown.title}
               >
-                {shown.content.markdown || "尚未填写正文。"}
+                {shown.content.markdown || t("library.artifact.emptyBody")}
               </SafeMarkdown>
             </div>
             <DocumentMarksBar
@@ -1500,9 +1595,9 @@ export function ArtifactEditor({
             />
             {draft?.content.kind === "image" && (
               <label className="field">
-                图片描述
+                {t("library.artifact.imageAltLabel")}
                 <Textarea
-                  aria-label="图片描述"
+                  aria-label={t("library.artifact.imageAltLabel")}
                   value={draft.content.alt}
                   onChange={(e) =>
                     content({
@@ -1541,9 +1636,9 @@ export function ArtifactEditor({
           (draft?.content.kind === "website" ? (
             <>
               <label className="field">
-                网站地址
+                {t("library.artifact.websiteUrlLabel")}
                 <Input
-                  aria-label="编辑网站地址"
+                  aria-label={t("library.artifact.websiteUrlEditAria")}
                   value={draft.content.url}
                   onChange={(e) =>
                     content({
@@ -1557,7 +1652,7 @@ export function ArtifactEditor({
                 />
               </label>
               <label className="field">
-                说明
+                {t("library.artifact.descriptionLabel")}
                 <Textarea
                   value={draft.content.description}
                   onChange={(e) =>
@@ -1573,7 +1668,11 @@ export function ArtifactEditor({
               </label>
             </>
           ) : old ? (
-            <p>历史网站地址：{shown.content.url}。打开当前版本后可访问网页。</p>
+            <p>
+              {t("library.artifact.historyWebsite", {
+                url: shown.content.url,
+              })}
+            </p>
           ) : (
             <BrowserHost
               client={client}
@@ -1583,7 +1682,9 @@ export function ArtifactEditor({
             />
           ))}
         {shown.content.kind === "pdf" && (
-          <Suspense fallback={<p role="status">正在准备 PDF 阅读器…</p>}>
+          <Suspense
+            fallback={<p role="status">{t("library.artifact.pdfLoading")}</p>}
+          >
             <PdfReader
               key={shown.content.assetId}
               content={shown.content}
@@ -1612,29 +1713,35 @@ export function ArtifactEditor({
         {isPdf && (
           <details className="pdf-file-info">
             <summary>
-              文件信息{old ? ` · 正在查看历史版本 v${shown.revision}` : ""}
+              {old
+                ? t("library.artifact.fileInfoHistory", {
+                    revision: shown.revision,
+                  })
+                : t("library.artifact.fileInfo")}
             </summary>
             <p>
               {shown.title} · v{shown.revision}
             </p>
             <p>
               {actorName(state, artifact.createdBy.actantId)} ·{" "}
-              {new Date(shown.createdAt).toLocaleDateString("zh-CN")}
+              {new Date(shown.createdAt).toLocaleDateString(intlLocale())}
             </p>
             {artifact.source && (
               <p>
                 {artifact.source.mode === "linked"
-                  ? "旧同步副本 · 自动同步已停用"
-                  : "导入副本"}
+                  ? t("library.artifact.legacySyncCopy")
+                  : t("library.common.importedCopy")}
                 {" · "}
                 {artifact.source.relativePath}
                 {artifact.source.connection?.status === "paused" &&
-                  " · 同步已暂停"}
+                  t("library.artifact.syncPaused")}
                 {artifact.source.connection?.status === "unavailable" &&
-                  " · 来源暂不可用，保留上次版本"}
+                  t("library.artifact.sourceUnavailable")}
                 {artifact.source.mode === "linked"
-                  ? " · 保留已有副本和历史版本"
-                  : ` · 原始内容保存在 v${artifact.source.importedRevision}，不自动同步原文件`}
+                  ? t("library.artifact.legacySyncHintShort")
+                  : t("library.artifact.importedRevisionHintShort", {
+                      revision: artifact.source.importedRevision,
+                    })}
               </p>
             )}
           </details>
@@ -1673,7 +1780,9 @@ export function ArtifactEditor({
       {shown.content.kind === "document" && shown.content.understanding && (
         <section className="understanding-sources">
           <p className="muted">
-            摘要版本 v{shown.content.understanding.frameRevision}
+            {t("library.artifact.summaryRevision", {
+              revision: shown.content.understanding.frameRevision,
+            })}
           </p>
           {shown.content.understanding.sources.map((ref) => (
             <Button
@@ -1685,7 +1794,7 @@ export function ArtifactEditor({
                 client.contentCatalog.find(
                   (entry) => entry.id === ref.artifactId,
                 )?.title ??
-                "内容已不可用"}{" "}
+                t("library.artifact.contentUnavailable")}{" "}
               · v{ref.revision}
             </Button>
           ))}
@@ -1708,10 +1817,12 @@ export function ArtifactEditor({
           <DialogHeader>
             <DialogTitle id="artifact-confirm-title">
               {confirmAction === "discard"
-                ? "放弃尚未保存的草稿？"
+                ? t("library.artifact.confirmDiscardTitle")
                 : confirmAction === "restore"
-                  ? `恢复历史版本 v${old?.revision}？`
-                  : "基于最新版本继续使用草稿？"}
+                  ? t("library.artifact.confirmRestoreTitle", {
+                      revision: old?.revision ?? "",
+                    })
+                  : t("library.artifact.confirmRebaseTitle")}
             </DialogTitle>
             <DialogClose
               disabled={saving}
@@ -1721,10 +1832,17 @@ export function ArtifactEditor({
           <DialogBody>
             <DialogDescription>
               {confirmAction === "discard"
-                ? `当前编辑内容尚未保存，放弃后将恢复到已保存的 v${artifact.revision}。`
+                ? t("library.artifact.confirmDiscardDesc", {
+                    revision: artifact.revision,
+                  })
                 : confirmAction === "restore"
-                  ? `将使用 v${old?.revision} 的标题和内容创建新版本 v${artifact.revision + 1}，原有历史记录不会被删除。`
-                  : `请确认已对照 v${artifact.revision} 的最新内容。确认后，你可以将当前草稿保存为下一个版本。`}
+                  ? t("library.artifact.confirmRestoreDesc", {
+                      old: old?.revision ?? "",
+                      next: artifact.revision + 1,
+                    })
+                  : t("library.artifact.confirmRebaseDesc", {
+                      revision: artifact.revision,
+                    })}
             </DialogDescription>
           </DialogBody>
           <DialogFooter>
@@ -1735,10 +1853,10 @@ export function ArtifactEditor({
               onClick={() => setConfirmAction(null)}
             >
               {confirmAction === "discard"
-                ? "继续编辑"
+                ? t("library.artifact.continueEditing")
                 : confirmAction === "restore"
-                  ? "取消"
-                  : "再对照一下"}
+                  ? t("library.common.cancel")
+                  : t("library.artifact.compareAgain")}
             </Button>
             {confirmAction === "discard" ? (
               <Button
@@ -1751,7 +1869,7 @@ export function ArtifactEditor({
                   setError("");
                 }}
               >
-                放弃草稿
+                {t("library.artifact.discardDraft")}
               </Button>
             ) : confirmAction === "restore" ? (
               <Button
@@ -1760,7 +1878,9 @@ export function ArtifactEditor({
                 disabled={saving}
                 onClick={() => void restoreOldVersion()}
               >
-                {saving ? "恢复中…" : "确认恢复"}
+                {saving
+                  ? t("library.artifact.restoring")
+                  : t("library.artifact.confirmRestore")}
               </Button>
             ) : (
               <Button
@@ -1774,7 +1894,7 @@ export function ArtifactEditor({
                   setConfirmAction(null);
                 }}
               >
-                确认继续使用
+                {t("library.artifact.confirmContinue")}
               </Button>
             )}
           </DialogFooter>
@@ -1806,7 +1926,7 @@ export function ArtifactEditor({
         >
           <DialogHeader>
             <DialogTitle id="artifact-protected-archive-title">
-              确认归档受引用资料？
+              {t("library.common.confirmArchiveReferencedTitle")}
             </DialogTitle>
             <DialogClose
               disabled={lifecycleBusy}
@@ -1823,7 +1943,7 @@ export function ArtifactEditor({
               disabled={lifecycleBusy}
               onClick={() => setProtectedArchive(null)}
             >
-              取消
+              {t("library.common.cancel")}
             </Button>
             <Button
               variant="primary"
@@ -1831,7 +1951,9 @@ export function ArtifactEditor({
               disabled={lifecycleBusy}
               onClick={() => void archiveCurrent(true)}
             >
-              {lifecycleBusy ? "归档中…" : "仍要归档"}
+              {lifecycleBusy
+                ? t("library.common.archiving")
+                : t("library.common.archiveAnyway")}
             </Button>
           </DialogFooter>
         </Dialog>
@@ -1856,6 +1978,7 @@ export function TaskFields({
   projectId: string;
   onChange: (c: TaskContent) => void;
 }) {
+  useLocale();
   const project = state.projects.find((p) => p.id === projectId);
   const assigneeOptions = buildTaskAssigneeOptions({
     actants: state.actants,
@@ -1866,18 +1989,18 @@ export function TaskFields({
   return (
     <div className="task-fields">
       <label className="field wide">
-        工作要求
+        {t("library.artifact.taskDescription")}
         <Textarea
-          aria-label="工作要求"
+          aria-label={t("library.artifact.taskDescription")}
           value={value.description}
           readOnly={!editable}
           onChange={(e) => onChange({ ...value, description: e.target.value })}
         />
       </label>
       <label className="field">
-        负责人
+        {t("library.artifact.taskAssignee")}
         <Select
-          aria-label="事项负责人"
+          aria-label={t("library.artifact.taskAssigneeAria")}
           disabled={!editable}
           value={value.assigneeId ?? ""}
           onChange={(e) =>
@@ -1900,14 +2023,17 @@ export function TaskFields({
             })
           }
         >
-          <option value="">未指派</option>
+          <option value="">{t("library.common.unassigned")}</option>
           {assigneeOptions.members.map((a) => (
             <option key={a.id} value={a.id}>
-              {a.name} · {a.kind === "human" ? "人" : "智能体"}
+              {a.name} ·{" "}
+              {a.kind === "human"
+                ? t("library.artifact.actorHuman")
+                : t("library.artifact.actorAgent")}
             </option>
           ))}
           {assigneeOptions.collaborators.length > 0 && (
-            <optgroup label="协作伙伴">
+            <optgroup label={t("library.common.collaborators")}>
               {assigneeOptions.collaborators.map((a) => (
                 <option key={a.id} value={a.id} disabled={a.disabled}>
                   {a.name}
@@ -1919,7 +2045,7 @@ export function TaskFields({
       </label>
       {isBuiltinMorphzAgent(value.assigneeId ?? "") && (
         <ModelPicker
-          label="执行模型"
+          label={t("library.artifact.executionModel")}
           value={value.model ?? ""}
           disabled={!editable}
           onChange={(model) => onChange({ ...value, model: model || null })}
@@ -1927,15 +2053,15 @@ export function TaskFields({
             value: value.reasoningEffort ?? undefined,
             onChange: (reasoningEffort) =>
               onChange({ ...value, reasoningEffort: reasoningEffort ?? null }),
-            label: "事项思考深度",
+            label: t("library.artifact.reasoningEffort"),
           }}
         />
       )}
       <label className="field">
-        截止日期
+        {t("library.artifact.dueDate")}
         <Input
           type="date"
-          aria-label="截止日期"
+          aria-label={t("library.artifact.dueDate")}
           disabled={!editable}
           value={value.dueDate ? dueDateDay(value.dueDate) : ""}
           onChange={(e) =>
@@ -1950,10 +2076,10 @@ export function TaskFields({
         />
       </label>
       <label className="field">
-        截止时间
+        {t("library.artifact.dueTime")}
         <Input
           type="time"
-          aria-label="截止时间"
+          aria-label={t("library.artifact.dueTime")}
           disabled={!editable}
           value={value.dueDate ? dueDateTimePart(value.dueDate) : ""}
           onChange={(e) =>
@@ -1968,9 +2094,9 @@ export function TaskFields({
         />
       </label>
       <label className="field">
-        分派状态
+        {t("library.artifact.assignmentStatus")}
         <Select
-          aria-label="分派状态"
+          aria-label={t("library.artifact.assignmentStatus")}
           disabled={!editable || !value.assigneeId}
           value={value.assignment}
           onChange={(e) =>
@@ -1980,15 +2106,23 @@ export function TaskFields({
             })
           }
         >
-          <option value="proposed">{!value.assigneeId ? "未指派" : "待接受"}</option>
-          <option value="accepted">已接受</option>
-          <option value="declined">已拒绝</option>
+          <option value="proposed">
+            {!value.assigneeId
+              ? t("library.common.unassigned")
+              : t("library.artifact.assignmentProposed")}
+          </option>
+          <option value="accepted">
+            {t("library.artifact.assignmentAccepted")}
+          </option>
+          <option value="declined">
+            {t("library.artifact.assignmentDeclined")}
+          </option>
         </Select>
       </label>
       <label className="field">
-        执行进度
+        {t("library.artifact.executionProgress")}
         <Select
-          aria-label="执行进度"
+          aria-label={t("library.artifact.executionProgress")}
           disabled={
             !editable ||
             !value.assigneeId ||
@@ -2003,20 +2137,24 @@ export function TaskFields({
             })
           }
         >
-          <option value="planned">待处理</option>
-          <option value="active">进行中</option>
-          <option value="waiting">等待</option>
-          <option value="completed">已完成</option>
-          <option value="cancelled">已取消</option>
+          <option value="planned">{t("library.artifact.execPlanned")}</option>
+          <option value="active">{t("library.artifact.execActive")}</option>
+          <option value="waiting">{t("library.artifact.execWaiting")}</option>
+          <option value="completed">
+            {t("library.artifact.execCompleted")}
+          </option>
+          <option value="cancelled">
+            {t("library.artifact.execCancelled")}
+          </option>
         </Select>
       </label>
       {isBuiltinMorphzAgent(value.assigneeId ?? "") && (
         <>
           <label className="field">
-            开始时间
+            {t("library.artifact.startTime")}
             <Input
               type="datetime-local"
-              aria-label="开始时间"
+              aria-label={t("library.artifact.startTime")}
               disabled={!editable}
               value={
                 value.notBefore
@@ -2039,14 +2177,14 @@ export function TaskFields({
             />
           </label>
           <label className="field">
-            持续关注间隔（分钟）
+            {t("library.artifact.intervalLabel")}
             <Input
               type="number"
               min="1"
               max="525600"
-              aria-label="持续关注间隔"
+              aria-label={t("library.artifact.intervalAria")}
               disabled={!editable}
-              placeholder="留空为单次工作"
+              placeholder={t("library.artifact.intervalPlaceholder")}
               value={value.everySeconds === null ? "" : value.everySeconds / 60}
               onChange={(e) =>
                 onChange({
@@ -2059,10 +2197,10 @@ export function TaskFields({
             />
           </label>
           <label className="field">
-            依赖事项
+            {t("library.artifact.dependsOn")}
             <Select
               multiple
-              aria-label="依赖事项"
+              aria-label={t("library.artifact.dependsOn")}
               disabled={!editable}
               value={value.dependsOnIds}
               onChange={(e) =>
@@ -2087,10 +2225,10 @@ export function TaskFields({
             </Select>
           </label>
           <label className="field">
-            关注来源变化
+            {t("library.artifact.watchSources")}
             <Select
               multiple
-              aria-label="关注来源变化"
+              aria-label={t("library.artifact.watchSources")}
               disabled={!editable}
               value={value.watchSourceIds}
               onChange={(e) =>

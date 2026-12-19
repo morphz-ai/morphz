@@ -15,6 +15,7 @@ import {
   cognitiveWorkSurfaceKey,
   type CognitiveWorkSurface,
 } from "./work-surface.js";
+import { t } from "../i18n/index.js";
 
 type Drafts = Record<string, InputDraft>;
 type Writer = ReturnType<typeof createExchangeDraftCommands>["writeInputs"];
@@ -92,7 +93,7 @@ export function createCognitiveDraftWriter({
       const current = captureScope();
       scope = current ? snapshotScope(current) : undefined;
     } catch {
-      report("原件工作范围无效，原草稿已保留。");
+      report(t("common_host.cognitive.invalidOriginalScope"));
       return;
     }
     if (!scope) return writeInputs(update);
@@ -155,7 +156,7 @@ export function createCognitiveDraftWriter({
             }) !==
               cognitiveWorkSurfaceKey({ kind: "original", locator: original })
           )
-            return refuse("原件工作范围已有变化，原草稿已保留。");
+            return refuse(t("common_host.cognitive.originalScopeChanged"));
           prepared = { ...candidate, cognitiveObject: original };
         }
         const result = pinCognitiveDraftOriginal(prepared, captured.surface);
@@ -163,7 +164,7 @@ export function createCognitiveDraftWriter({
         if (result.draft === candidate) return next;
         return { ...next, [captured.key]: result.draft };
       } catch {
-        return refuse("原件引用无效，原草稿已保留。");
+        return refuse(t("common_host.cognitive.invalidOriginalReference"));
       }
     });
   };

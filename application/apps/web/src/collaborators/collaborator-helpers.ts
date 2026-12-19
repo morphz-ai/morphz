@@ -8,6 +8,7 @@ import type {
   OwnerTokenScope,
 } from "../../../../packages/core/src/collaborators.js";
 import type { Project } from "../../../../packages/core/src/projects.js";
+import { t } from "../i18n/index.js";
 
 export type CollaboratorWorkbenchTab = "chat" | "tasks" | "settings";
 
@@ -141,7 +142,7 @@ export function buildTaskAssigneeOptions(params: {
     const existing = actants.find((a) => a.id === currentAssigneeId);
     collaboratorOptions.push({
       id: currentAssigneeId,
-      name: existing?.name ?? "已撤销协作者",
+      name: existing?.name ?? t("collaborators.assignee.revoked"),
       kind: existing?.kind ?? "agent",
       isCollaborator: true,
       disabled: true,
@@ -151,78 +152,103 @@ export function buildTaskAssigneeOptions(params: {
   return { members, collaborators: collaboratorOptions };
 }
 
-export const collaboratorScopeLabels: Record<CollaboratorScope, string> = {
-  "tasks:read": "查看事项",
-  "tasks:comment": "评论事项",
-  "tasks:deliver": "交付事项",
-  "tasks:write": "编辑事项",
-  "docs:read": "查看资料",
-  "docs:write": "编辑资料",
-  "chat:send": "发送消息",
-  "chat:read": "查看对话",
-  "projects:read": "查看项目",
-};
+export function getCollaboratorScopeLabels(): Record<CollaboratorScope, string> {
+  return {
+    "tasks:read": t("collaborators.scope.tasksRead"),
+    "tasks:comment": t("collaborators.scope.tasksComment"),
+    "tasks:deliver": t("collaborators.scope.tasksDeliver"),
+    "tasks:write": t("collaborators.scope.tasksWrite"),
+    "docs:read": t("collaborators.scope.docsRead"),
+    "docs:write": t("collaborators.scope.docsWrite"),
+    "chat:send": t("collaborators.scope.chatSend"),
+    "chat:read": t("collaborators.scope.chatRead"),
+    "projects:read": t("collaborators.scope.projectsRead"),
+  };
+}
 
-export const ownerTokenScopeLabels: Record<OwnerTokenScope, string> = {
-  ...collaboratorScopeLabels,
-  "tasks:admin": "验收事项",
-  "collaborators:admin": "管理伙伴",
-  "tokens:admin": "管理令牌",
-};
+export function getOwnerTokenScopeLabels(): Record<OwnerTokenScope, string> {
+  return {
+    ...getCollaboratorScopeLabels(),
+    "tasks:admin": t("collaborators.scope.tasksAdmin"),
+    "collaborators:admin": t("collaborators.scope.collaboratorsAdmin"),
+    "tokens:admin": t("collaborators.scope.tokensAdmin"),
+  };
+}
 
-export const unfiledTaskAccessLabels: Record<
+export function getUnfiledTaskAccessLabels(): Record<
   CollaboratorUnfiledTaskAccess,
   string
-> = {
-  assigned: "仅指派的事项",
-  all: "全部未归类事项",
-  none: "不开放",
-};
+> {
+  return {
+    assigned: t("collaborators.access.unfiledTask.assigned"),
+    all: t("collaborators.access.unfiledTask.all"),
+    none: t("collaborators.access.unfiledTask.none"),
+  };
+}
 
-export const unfiledDocAccessLabels: Record<
+export function getUnfiledDocAccessLabels(): Record<
   CollaboratorUnfiledDocAccess,
   string
-> = {
-  linked: "仅事项关联资料",
-  read: "只读未归类资料",
-  write: "读写未归类资料",
-  none: "不开放",
-};
+> {
+  return {
+    linked: t("collaborators.access.unfiledDoc.linked"),
+    read: t("collaborators.access.unfiledDoc.read"),
+    write: t("collaborators.access.unfiledDoc.write"),
+    none: t("collaborators.access.unfiledDoc.none"),
+  };
+}
 
-export const projectAccessLabels: Record<CollaboratorProjectAccess, string> = {
-  none: "不开放",
-  selected: "指定项目",
-  all: "全部项目",
-};
+export function getProjectAccessLabels(): Record<
+  CollaboratorProjectAccess,
+  string
+> {
+  return {
+    none: t("collaborators.access.project.none"),
+    selected: t("collaborators.access.project.selected"),
+    all: t("collaborators.access.project.all"),
+  };
+}
 
-export const contextSharingLabels: Record<CollaboratorContextSharing, string> = {
-  shared: "共享主记忆",
-  isolated: "独立记忆",
-};
+export function getContextSharingLabels(): Record<
+  CollaboratorContextSharing,
+  string
+> {
+  return {
+    shared: t("collaborators.access.context.shared"),
+    isolated: t("collaborators.access.context.isolated"),
+  };
+}
 
 export function summarizeCollaboratorAccess(collab: CollaboratorView): string {
   const parts: string[] = [];
   if (collab.unfiledTaskAccess === "assigned") {
-    parts.push("指派事项");
+    parts.push(t("collaborators.summary.assignedTasks"));
   } else if (collab.unfiledTaskAccess === "all") {
-    parts.push("全部未归类事项");
+    parts.push(t("collaborators.summary.allUnfiledTasks"));
   }
   if (collab.projectAccess === "all") {
-    parts.push("全部项目");
+    parts.push(t("collaborators.summary.allProjects"));
   } else if (collab.projectAccess === "selected") {
-    parts.push(`${collab.projectIds.length} 个项目`);
+    parts.push(
+      t(
+        collab.projectIds.length === 1
+          ? "collaborators.summary.selectedProjectOne"
+          : "collaborators.summary.selectedProjects",
+        { count: collab.projectIds.length },
+      ),
+    );
   }
   if (collab.unfiledDocAccess === "write") {
-    parts.push("读写资料");
+    parts.push(t("collaborators.summary.docsWrite"));
   } else if (collab.unfiledDocAccess === "read") {
-    parts.push("只读资料");
+    parts.push(t("collaborators.summary.docsRead"));
   } else if (collab.unfiledDocAccess === "linked") {
-    parts.push("关联资料");
+    parts.push(t("collaborators.summary.docsLinked"));
   }
   if (collab.contextSharing === "isolated") {
-    parts.push("独立记忆");
+    parts.push(t("collaborators.summary.isolatedMemory"));
   }
-  return parts.join(" · ") || "仅对话";
+  return parts.join(" · ") || t("collaborators.summary.chatOnly");
 }
 
 export type CollaboratorPresetId =
@@ -247,95 +273,93 @@ export type CollaboratorPresetSpec = {
   boundary: CollaboratorBoundaryDraft;
 };
 
-export const COLLABORATOR_PRESETS: readonly CollaboratorPresetSpec[] = [
-  {
-    id: "full-collab",
-    title: "自由协作",
-    badge: "推荐",
-    description:
-      "查看所有项目、主动创建和跟进事项与资料，在共享上下文中自由协同。",
-    boundary: {
-      unfiledTaskAccess: "all",
-      unfiledDocAccess: "write",
-      projectAccess: "all",
-      contextSharing: "shared",
-      scopes: [
-        "tasks:read",
-        "tasks:write",
-        "tasks:comment",
-        "tasks:deliver",
-        "docs:read",
-        "docs:write",
-        "chat:send",
-        "chat:read",
-        "projects:read",
-      ],
+export function getCollaboratorPresets(): readonly CollaboratorPresetSpec[] {
+  return [
+    {
+      id: "full-collab",
+      title: t("collaborators.preset.fullCollab.title"),
+      badge: t("collaborators.preset.fullCollab.badge"),
+      description: t("collaborators.preset.fullCollab.description"),
+      boundary: {
+        unfiledTaskAccess: "all",
+        unfiledDocAccess: "write",
+        projectAccess: "all",
+        contextSharing: "shared",
+        scopes: [
+          "tasks:read",
+          "tasks:write",
+          "tasks:comment",
+          "tasks:deliver",
+          "docs:read",
+          "docs:write",
+          "chat:send",
+          "chat:read",
+          "projects:read",
+        ],
+      },
     },
-  },
-  {
-    id: "focused",
-    title: "专注执行",
-    description:
-      "只查看指派事项与关联资料，在专属对话中沟通并交付。",
-    boundary: {
-      unfiledTaskAccess: "assigned",
-      unfiledDocAccess: "linked",
-      projectAccess: "none",
-      contextSharing: "shared",
-      scopes: [
-        "tasks:read",
-        "tasks:comment",
-        "tasks:deliver",
-        "docs:read",
-        "chat:send",
-        "chat:read",
-      ],
+    {
+      id: "focused",
+      title: t("collaborators.preset.focused.title"),
+      description: t("collaborators.preset.focused.description"),
+      boundary: {
+        unfiledTaskAccess: "assigned",
+        unfiledDocAccess: "linked",
+        projectAccess: "none",
+        contextSharing: "shared",
+        scopes: [
+          "tasks:read",
+          "tasks:comment",
+          "tasks:deliver",
+          "docs:read",
+          "chat:send",
+          "chat:read",
+        ],
+      },
     },
-  },
-  {
-    id: "project-partner",
-    title: "项目搭档",
-    description:
-      "读写指定项目中的事项与资料，深度协同推进。",
-    boundary: {
-      unfiledTaskAccess: "assigned",
-      unfiledDocAccess: "linked",
-      projectAccess: "selected",
-      contextSharing: "shared",
-      scopes: [
-        "tasks:read",
-        "tasks:write",
-        "tasks:comment",
-        "tasks:deliver",
-        "docs:read",
-        "docs:write",
-        "chat:send",
-        "chat:read",
-        "projects:read",
-      ],
+    {
+      id: "project-partner",
+      title: t("collaborators.preset.projectPartner.title"),
+      description: t("collaborators.preset.projectPartner.description"),
+      boundary: {
+        unfiledTaskAccess: "assigned",
+        unfiledDocAccess: "linked",
+        projectAccess: "selected",
+        contextSharing: "shared",
+        scopes: [
+          "tasks:read",
+          "tasks:write",
+          "tasks:comment",
+          "tasks:deliver",
+          "docs:read",
+          "docs:write",
+          "chat:send",
+          "chat:read",
+          "projects:read",
+        ],
+      },
     },
-  },
-  {
-    id: "readonly-advisor",
-    title: "只读顾问",
-    description:
-      "查看资料与事项并参与讨论，不修改任何内容。",
-    boundary: {
-      unfiledTaskAccess: "assigned",
-      unfiledDocAccess: "read",
-      projectAccess: "none",
-      contextSharing: "shared",
-      scopes: [
-        "tasks:read",
-        "tasks:comment",
-        "docs:read",
-        "chat:send",
-        "chat:read",
-        "projects:read",
-      ],
+    {
+      id: "readonly-advisor",
+      title: t("collaborators.preset.readonlyAdvisor.title"),
+      description: t("collaborators.preset.readonlyAdvisor.description"),
+      boundary: {
+        unfiledTaskAccess: "assigned",
+        unfiledDocAccess: "read",
+        projectAccess: "none",
+        contextSharing: "shared",
+        scopes: [
+          "tasks:read",
+          "tasks:comment",
+          "docs:read",
+          "chat:send",
+          "chat:read",
+          "projects:read",
+        ],
+      },
     },
-  },
-];
+  ];
+}
 
 function equalScopeSets(
   a: readonly CollaboratorScope[],
@@ -355,35 +379,20 @@ export function buildAgentOnboardingPrompt(params: {
   const { partnerName, token, isDesktop, remoteOrigin } = params;
   const useRemote = !isDesktop && Boolean(remoteOrigin);
   const mcpEnv = useRemote
-    ? `环境变量 MORPHZ_URL="${remoteOrigin}" 和 MORPHZ_TOKEN="${token}"`
-    : `环境变量 MORPHZ_TOKEN="${token}"`;
+    ? t("collaborators.prompt.mcpEnvRemote", { remoteOrigin, token })
+    : t("collaborators.prompt.mcpEnvLocal", { token });
   const cliLogin = useRemote
     ? `morphz login --url "${remoteOrigin}" --token "${token}"`
     : `morphz login --token "${token}"`;
-  return [
-    `请将你自己接入我的 Morphz 工作空间，作为协作者「${partnerName}」与我的 Morphz 协作。`,
-    "",
-    "接入方式二选一即可，优先配置 MCP：",
-    `1. MCP 服务配置：在你的 MCP 配置中添加 morphz 服务，命令为 morphz，参数为 ["mcp"]，${mcpEnv}。`,
-    "2. 命令行登录：如果你支持直接执行终端命令，运行：",
+  return t("collaborators.prompt.agentOnboarding", {
+    partnerName,
+    mcpEnv,
     cliLogin,
-    "",
-    "接入完成后，请立即做两件事确认连通：",
-    "1. 调用 morphz_whoami 或运行 morphz whoami 确认当前身份。",
-    "2. 调用 morphz_tasks_list 查看指派给你的事项，并用 morphz_chat_send 向 Morphz 打个招呼。",
-  ].join("\n");
+  });
 }
 
 export function buildAntigravityBridgeEnablePrompt(): string {
-  return [
-    "请帮我在 Antigravity 启用已安装的 Morphz Bridge Sidecar，使 Morphz 可以直接把协作消息发入 Antigravity 桌面端会话：",
-    "",
-    "1. 检查 ~/.gemini/config/sidecars/morphz-bridge/sidecar.json 是否存在；如果不存在，请提醒我先在 Morphz「协作」页面对 Antigravity 点击「接入」或「同步配置」。",
-    "2. 获取我当前 Antigravity 项目的 ANTIGRAVITY_PROJECT_ID；若当前会话未关联项目，请先询问我想绑定到哪个项目。",
-    "3. 读取 ~/.gemini/config/config.json，保留其中所有现有配置不变，仅在 sidecars 字段下合并启用：",
-    '   "morphz-bridge": { "enabled": true, "projectId": "<ANTIGRAVITY_PROJECT_ID>" }',
-    "4. 修改保存后告诉我需要重启一次 Antigravity App 以启动 Morphz Bridge，重启完成后回到 Morphz 即可看到「桌面端已桥接」状态。",
-  ].join("\n");
+  return t("collaborators.prompt.antigravityBridgeEnable");
 }
 
 export function selectPartnerLocalTools<T extends { id: string; name: string }>(
@@ -405,7 +414,7 @@ export function selectPartnerLocalTools<T extends { id: string; name: string }>(
 export function detectCollaboratorPreset(
   draft: CollaboratorBoundaryDraft,
 ): CollaboratorPresetId | "custom" {
-  for (const preset of COLLABORATOR_PRESETS) {
+  for (const preset of getCollaboratorPresets()) {
     const b = preset.boundary;
     if (
       draft.unfiledTaskAccess === b.unfiledTaskAccess &&

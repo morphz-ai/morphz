@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import type { ChannelAccountView } from "../../../../packages/core/src/channels.js";
 import { Button, Input } from "../components/ui/index.js";
+import { t, useLocale } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import {
   ChannelBrandIcon,
@@ -29,6 +30,7 @@ export function DialogueChannelList({
   onAccountsChanged?: (accounts: ChannelAccountView[]) => void;
   onAccountUpdated?: (account: ChannelAccountView) => void;
 }) {
+  useLocale();
   const {
     accounts,
     hasMore,
@@ -89,7 +91,7 @@ export function DialogueChannelList({
       onAccountUpdated?.(updated);
     } catch (err) {
       setRenameError(
-        err instanceof Error && err.message ? err.message : "重命名失败。",
+        err instanceof Error && err.message ? err.message : t("channels.error.rename"),
       );
     } finally {
       savingRenameRef.current = false;
@@ -98,15 +100,15 @@ export function DialogueChannelList({
 
   if (loading && accounts.length === 0) {
     return (
-      <div className="sidebar-channel-list" role="region" aria-label="消息通道列表">
-        <p className="sidebar-channel-empty">正在读取消息通道…</p>
+      <div className="sidebar-channel-list" role="region" aria-label={t("channels.list.regionLabel")}>
+        <p className="sidebar-channel-empty">{t("channels.list.loading")}</p>
       </div>
     );
   }
 
   if (error && accounts.length === 0) {
     return (
-      <div className="sidebar-channel-list" role="region" aria-label="消息通道列表">
+      <div className="sidebar-channel-list" role="region" aria-label={t("channels.list.regionLabel")}>
         <p className="sidebar-channel-empty" role="alert">
           {error}
         </p>
@@ -116,8 +118,8 @@ export function DialogueChannelList({
 
   if (accounts.length === 0) {
     return (
-      <div className="sidebar-channel-list" role="region" aria-label="消息通道列表">
-        <p className="sidebar-channel-empty">暂未接入外部通道</p>
+      <div className="sidebar-channel-list" role="region" aria-label={t("channels.list.regionLabel")}>
+        <p className="sidebar-channel-empty">{t("channels.list.empty")}</p>
         <Button
           variant="ghost"
           size="xs"
@@ -125,14 +127,14 @@ export function DialogueChannelList({
           onClick={onAddChannel}
         >
           <Plus size={14} aria-hidden="true" />
-          接入通道
+          {t("channels.action.connect")}
         </Button>
       </div>
     );
   }
 
   return (
-    <div className="sidebar-channel-list" role="region" aria-label="消息通道列表">
+    <div className="sidebar-channel-list" role="region" aria-label={t("channels.list.regionLabel")}>
       {accounts.map((account) => {
         const status = channelStatusPresentation(account);
         const active = selectedConversationId === account.conversationId;
@@ -162,7 +164,7 @@ export function DialogueChannelList({
                 ref={renameInputRef}
                 type="text"
                 className="sidebar-channel-rename-input"
-                aria-label="重命名通道"
+                aria-label={t("channels.action.renameChannel")}
                 maxLength={180}
                 value={draftName}
                 onChange={(event) => setDraftName(event.target.value)}
@@ -219,7 +221,9 @@ export function DialogueChannelList({
               <span className="sr-only">{status.label}</span>
             </span>
             {account.ownerClaimPending && (
-              <span className="sidebar-channel-badge">待验证</span>
+              <span className="sidebar-channel-badge">
+                {t("channels.status.pendingVerification")}
+              </span>
             )}
           </Button>
         );
@@ -237,7 +241,9 @@ export function DialogueChannelList({
           disabled={loadingMore}
           onClick={() => void loadMore()}
         >
-          {loadingMore ? "加载中…" : "加载更多通道"}
+          {loadingMore
+            ? t("channels.action.loadingMore")
+            : t("channels.action.loadMore")}
         </Button>
       )}
       <Button
@@ -247,7 +253,7 @@ export function DialogueChannelList({
         onClick={onAddChannel}
       >
         <Plus size={14} aria-hidden="true" />
-        接入通道
+        {t("channels.action.connect")}
       </Button>
     </div>
   );

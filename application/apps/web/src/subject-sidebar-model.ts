@@ -5,6 +5,7 @@ import { isPendingResponse } from "./conversation-presentation.js";
 import { objectiveIsTerminal } from "../../../../sdk/typescript/src/runtime-state.js";
 import { executionWaitLabel } from "./execution-wait-label.js";
 import { isExecutionActivityThread } from "./execution-activity.js";
+import { t } from "./i18n/index.js";
 
 export { objectiveIsTerminal };
 
@@ -53,7 +54,7 @@ export function subjectLogoState(
     view: state === "approval" ? "permissions" : "activity",
   });
   if (!online || !runtime.connected)
-    return result("unknown", "暂无法读取工作状态");
+    return result("unknown", t("common_b.sidebarStatus.cannotRead"));
   const activity = runtime.activity;
   const open = activity?.available
     ? activity.threads.filter((thread) => thread.lifecycle === "open")
@@ -106,50 +107,52 @@ export function subjectLogoState(
     return result(
       "approval",
       running.length || responding
-        ? "有操作等待你的批准，其他工作仍在进行"
-        : "有操作等待你的批准",
+        ? t("common_b.sidebarStatus.approvalAndWorking")
+        : t("common_b.sidebarStatus.approvalWaiting"),
       running.length > 0 || responding,
       processing,
     );
-  if (responding) return result("working", "正在回应你", true);
+  if (responding) return result("working", t("common_b.sidebarStatus.responding"), true);
   if (running.length) {
     const paused = running.filter((thread) => thread.controlState === "paused");
     return result(
       "working",
       paused.length === running.length
-        ? "当前步骤仍在执行，后续已暂停"
+        ? t("common_b.sidebarStatus.currentStepRunningPaused")
         : paused.length
-          ? "正在工作，部分后续步骤已暂停"
+          ? t("common_b.sidebarStatus.workingPartiallyPaused")
           : running.every((thread) => thread.kind === "dialogue_turn")
-            ? "正在回应你"
-            : "正在工作",
+            ? t("common_b.sidebarStatus.responding")
+            : t("common_b.sidebarStatus.working"),
       true,
     );
   }
-  if (processing) return result("processing", "正在处理你的输入", false, true);
+  if (processing)
+    return result("processing", t("common_b.sidebarStatus.processingInput"), false, true);
   if (pending.length)
     return result(
       "waiting",
       pending.some((delivery) => delivery.state === "sending")
-        ? "正在发送你的输入"
-        : "输入等待处理",
+        ? t("common_b.sidebarStatus.sendingInput")
+        : t("common_b.sidebarStatus.inputPending"),
     );
-  if (!activity?.available) return result("unknown", "工作状态待核对");
+  if (!activity?.available)
+    return result("unknown", t("common_b.sidebarStatus.workPendingCheck"));
   const advancing = known.filter((thread) => thread.controlState !== "paused");
   if (advancing.some((thread) => thread.phase === "runnable"))
-    return result("waiting", "工作待推进");
+    return result("waiting", t("common_b.sidebarStatus.workPending"));
   if (advancing.some((thread) => ["waiting", "idle"].includes(thread.phase)))
-    return result("waiting", "等待后续条件");
+    return result("waiting", t("common_b.sidebarStatus.waitingConditions"));
   if (open.length !== known.length || advancing.length)
-    return result("unknown", "工作状态待核对");
-  if (known.length) return result("paused", "有工作已暂停");
+    return result("unknown", t("common_b.sidebarStatus.workPendingCheck"));
+  if (known.length) return result("paused", t("common_b.sidebarStatus.somePaused"));
   const objectives = activity.objectives ?? [];
   if (
     objectives.some((goal) =>
       ["active", "paused", "blocked"].includes(goal.status),
     )
   )
-    return result("waiting", "有目标等待推进或处理");
+    return result("waiting", t("common_b.sidebarStatus.objectivePending"));
   if (
     (activity.openWorkComplete === undefined
       ? activity.truncated || activity.objectivesTruncated
@@ -157,26 +160,26 @@ export function subjectLogoState(
     !runtime.attention?.available ||
     objectives.some((goal) => !objectiveIsTerminal(goal.status))
   )
-    return result("unknown", "工作状态待核对");
-  return result("idle", "目前没有进行中的工作");
+    return result("unknown", t("common_b.sidebarStatus.workPendingCheck"));
+  return result("idle", t("common_b.sidebarStatus.noActiveWork"));
 }
 
 export function subjectStatus(runtime: ConversationRuntime, online: boolean) {
-  if (!online || !runtime.connected) return "暂未连接";
+  if (!online || !runtime.connected) return t("common_b.sidebarStatus.disconnected");
   if (runtime.attention?.available && runtime.attention.approvals.length)
-    return "等待你的批准";
+    return t("common_b.sidebarStatus.awaitingApproval");
   const threads =
     runtime.activity?.threads.filter(
       (t) => t.lifecycle === "open" && isExecutionActivityThread(t),
     ) ?? [];
   const count = threads.length;
-  if (!runtime.activity?.available) return "状态待核对";
+  if (!runtime.activity?.available) return t("common_b.statusPendingCheck");
   const incomplete =
     runtime.activity.openWorkComplete === undefined
       ? runtime.activity.truncated
       : !runtime.activity.openWorkComplete;
   if (count) {
-    const prefix = incomplete ? "至少 " : "";
+    const prefix = incomplete ? t("common_b.sidebarStatus.atLeast") : "";
     const running = threads.filter(
       (t) =>
         t.phase === "running" ||
@@ -184,22 +187,26 @@ export function subjectStatus(runtime: ConversationRuntime, online: boolean) {
     ).length;
     const paused = threads.every((t) => t.controlState === "paused");
     if (running)
-      return `${prefix}${running} 项工作正在推进${paused ? "，后续已暂停" : ""}`;
+      return paused
+        ? t("common_b.sidebarStatus.runningPaused", { prefix, count: running })
+        : t("common_b.sidebarStatus.running", { prefix, count: running });
     return paused
-      ? `${prefix}${count} 项工作已暂停`
-      : `${prefix}${count} 项工作等待后续条件`;
+      ? t("common_b.sidebarStatus.pausedCount", { prefix, count })
+      : t("common_b.sidebarStatus.waitingCount", { prefix, count });
   }
-  return incomplete ? "状态待核对" : "目前没有进行中的执行";
+  return incomplete
+    ? t("common_b.statusPendingCheck")
+    : t("common_b.sidebarStatus.noActiveExecution");
 }
 export const objectiveStatus = (status: string) =>
   ({
-    active: "推进中",
-    paused: "已暂停",
-    blocked: "需要处理",
-    completed: "已完成",
-    cancelled: "已停止",
-    failed: "失败",
-  })[status] ?? "状态待核对";
+    active: t("common_b.objectiveStatus.active"),
+    paused: t("common_b.paused"),
+    blocked: t("common_b.needsAttention"),
+    completed: t("common_b.completed"),
+    cancelled: t("common_b.objectiveStatus.cancelled"),
+    failed: t("common_b.objectiveStatus.failed"),
+  })[status] ?? t("common_b.statusPendingCheck");
 
 /** Use the scheduler's structured state, never parse its diagnostic prose or
  * rewrite the persisted Agent intent. The original reason remains inspectable. */
@@ -212,12 +219,12 @@ export function objectiveDetailStatus(
   if (readiness === "waiting") return executionWaitLabel(waitKinds);
   return (
     {
-      runnable: "等待推进",
-      leased: "正在评估进展",
-      suspended: "等待恢复推进",
-      paused: "已暂停",
-      blocked: "需要处理",
-    }[readiness] ?? "状态待核对"
+      runnable: t("common_b.objectiveDetail.runnable"),
+      leased: t("common_b.objectiveDetail.leased"),
+      suspended: t("common_b.objectiveDetail.suspended"),
+      paused: t("common_b.paused"),
+      blocked: t("common_b.needsAttention"),
+    }[readiness] ?? t("common_b.statusPendingCheck")
   );
 }
 

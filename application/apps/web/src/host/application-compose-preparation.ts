@@ -7,6 +7,7 @@ import type {
   InputDraft,
 } from "./exchange-drafts.js";
 import { composeArtifactDrafts } from "../composer-drafts.js";
+import { t } from "../i18n/index.js";
 
 type PreparedInputResult = { ok: true } | { ok: false; error: string };
 
@@ -74,7 +75,7 @@ export function createApplicationComposePreparation({
       ) {
         return {
           ok: false,
-          error: "剧本引用已有变化，请关闭后重新准备请求；原草稿保留。",
+          error: t("common_host.compose.scriptReferenceChanged"),
         };
       }
       if (
@@ -91,8 +92,7 @@ export function createApplicationComposePreparation({
       ) {
         return {
           ok: false,
-          error:
-            "输入框中已有未发送的内容或请求。请先处理原输入，再准备本次请求；这里填写的要求已保留。",
+          error: t("common_host.compose.existingUnsentInput"),
         };
       }
       setDraft(contextKey, {
@@ -111,7 +111,10 @@ export function createApplicationComposePreparation({
         (entry) => entry.id === artifactId && entry.projectId === project.id,
       );
       if (!target && !catalogTarget)
-        return { ok: false, error: "引用的内容已不可用。" };
+        return {
+          ok: false,
+          error: t("common_host.compose.referencedContentUnavailable"),
+        };
       const key = conversationId + ":" + artifactId;
       const observedRevision =
         target?.revision ?? Number(catalogTarget?.observedVersionRef);
@@ -141,7 +144,7 @@ export function createApplicationComposePreparation({
       if (!composed || !composed.ok)
         return {
           ok: false,
-          error: composed?.error ?? "暂时无法准备输入，原草稿已保留。",
+          error: composed?.error ?? t("common_host.compose.prepareFailed"),
         };
       if (key === currentContext.current && composed.bodyChanged)
         dictationControls.current?.interrupt();

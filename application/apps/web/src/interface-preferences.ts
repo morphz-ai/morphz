@@ -1,5 +1,6 @@
 import type { InputDispatchMode } from "../../../packages/core/src/model.js";
 import { sanitizeUninstalledApplications } from "./application-management-model.js";
+import { DEFAULT_LOCALE, normalizeAppLocale, type AppLocale } from "./i18n/types.js";
 
 export const sendGestures = ["primary", "option", "modifier"] as const;
 export type SendGesture = (typeof sendGestures)[number];
@@ -40,6 +41,7 @@ export const BACKDROP_INTENSITY_DEFAULT = 1;
 export type InterfacePreferences = {
   appearance: "system" | "light" | "dark";
   accent: "cyan" | "iris" | "coral" | "mono";
+  locale: AppLocale;
   textSize: "standard" | "large" | "larger";
   motion: "system" | "reduce";
   ambientBackdrop: "scenery" | "butterfly" | "solid";
@@ -117,6 +119,7 @@ export function interfacePreferences(value: unknown): InterfacePreferences {
       p.accent === "iris" || p.accent === "coral" || p.accent === "mono"
         ? p.accent
         : "cyan",
+    locale: normalizeAppLocale(p.locale) ?? DEFAULT_LOCALE,
     textSize:
       p.textSize === "large" || p.textSize === "larger"
         ? p.textSize

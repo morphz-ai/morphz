@@ -5,6 +5,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 export function StudioDialog({
   title,
@@ -17,6 +18,7 @@ export function StudioDialog({
   onClose: () => void;
   compact?: boolean;
 }) {
+  useLocale();
   return (
     <Dialog
       className={`script-dialog${compact ? " script-dialog-compact" : ""}`}
@@ -26,7 +28,7 @@ export function StudioDialog({
     >
       <DialogHeader className="items-center">
         <DialogTitle>{title}</DialogTitle>
-        <DialogClose aria-label="关闭" onClick={onClose} />
+        <DialogClose aria-label={t("script.common.close")} onClick={onClose} />
       </DialogHeader>
       {children}
     </Dialog>

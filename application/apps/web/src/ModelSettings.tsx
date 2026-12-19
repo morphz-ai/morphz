@@ -35,6 +35,7 @@ import {
   Select,
   Switch,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 function AgentModelAccess({
   catalog,
@@ -47,27 +48,36 @@ function AgentModelAccess({
   busy: boolean;
   save: (models: string[]) => void;
 }) {
+  useLocale();
   const { current, options } = catalog;
   const [draft, setDraft] = useState<string[] | null>(null);
   const selected = draft ?? allowed;
   const choices = new Map(options.map((option) => [option.id, modelLabel(option)]));
   for (const id of [current, ...allowed]) {
-    if (!choices.has(id)) choices.set(id, id + "（当前不可用）");
+    if (!choices.has(id)) {
+      choices.set(id, t("settings.model.unavailableOption", { id }));
+    }
   }
   const dirty = allowed.some((id) => !selected.includes(id)) ||
     selected.some((id) => !allowed.includes(id));
   return (
     <details>
       <summary className="cursor-pointer py-2">
-        Agent 可用模型
+        {t("settings.model.agentAccess.summary")}
         <small className="muted ml-2">
-          {dirty ? "未保存" : `已授权 ${new Set([current, ...allowed]).size} 个`}
+          {dirty
+            ? t("settings.model.agentAccess.unsaved")
+            : t("settings.model.agentAccess.authorizedCount", {
+                count: new Set([current, ...allowed]).size,
+              })}
         </small>
       </summary>
-      <small className="muted">
-        Agent 可主动选择勾选的模型。调用子智能体时，未指定模型就沿用本次请求的模型。
-      </small>
-      <div className="model-enabled-list" role="group" aria-label="Agent 可用模型">
+      <small className="muted">{t("settings.model.agentAccess.help")}</small>
+      <div
+        className="model-enabled-list"
+        role="group"
+        aria-label={t("settings.model.agentAccess.summary")}
+      >
         {Array.from(choices, ([id, label]) => (
           <label key={id}>
             <Checkbox
@@ -77,17 +87,20 @@ function AgentModelAccess({
                 setDraft(e.target.checked ? [...selected, id] : selected.filter((item) => item !== id))
               }
             />
-            <span title={id}>{label}{id === current && "（默认）"}</span>
+            <span title={id}>
+              {label}
+              {id === current && t("settings.model.agentAccess.defaultBadge")}
+            </span>
           </label>
         ))}
       </div>
       <div className="dialog-actions">
         <Button variant="secondary" disabled={busy || !dirty} onClick={() => setDraft(null)}>
-          取消修改
+          {t("settings.model.agentAccess.cancel")}
         </Button>
         <Button variant="primary" className="primary" disabled={busy || !dirty}
           onClick={() => save(selected.filter((id) => id !== current))}>
-          保存授权
+          {t("settings.model.agentAccess.save")}
         </Button>
       </div>
     </details>
@@ -113,6 +126,7 @@ export function ModelSettings({
   embedded?: boolean;
   isCloudWorkspace?: boolean;
 }) {
+  useLocale();
   const [snapshot, setSnapshot] = useState<ModelSettingsSnapshot | null>(null);
   const [view, setView] = useState<
     "main" | "add" | "models" | "connection" | "delete"
@@ -215,7 +229,9 @@ export function ModelSettings({
       return await action(controller.signal);
     } catch (e) {
       if (!controller.signal.aborted)
-        setError(e instanceof Error ? e.message : "操作未完成，请重试。");
+        setError(
+          e instanceof Error ? e.message : t("settings.model.error.generic"),
+        );
     } finally {
       if (pending.current === controller) pending.current = null;
       if (!controller.signal.aborted) {
@@ -287,12 +303,12 @@ export function ModelSettings({
         signal,
       );
       if (result.kind !== "removed" || result.accountId !== target.id)
-        throw new Error("未能确认账号删除，请刷新设置后检查。");
+        throw new Error(t("settings.model.error.deleteUnconfirmed"));
       changed();
       returnFocus.current = true;
       setRemoval(null);
       setView("main");
-      setNotice("账号已从此应用删除。");
+      setNotice(t("settings.model.notice.deleted"));
       await load(signal, true);
     });
   }
@@ -309,7 +325,7 @@ export function ModelSettings({
         await window.morphzDesktop.openExternal(current.url);
       else window.open(current.url, "_blank", "noopener,noreferrer");
     } catch {
-      setError("浏览器未能打开，请点击「前往授权」重试。");
+      setError(t("settings.model.error.openBrowser"));
     }
   }
   async function finishLogin(id: string, signal: AbortSignal) {
@@ -318,7 +334,7 @@ export function ModelSettings({
     setLogin(null);
     setCallback("");
     setCopiedCode(false);
-    setNotice("账号已连接，请选择要使用的模型。");
+    setNotice(t("settings.model.notice.connected"));
     changed();
     const next = await load(signal);
     editAccount(next, id);
@@ -332,7 +348,7 @@ export function ModelSettings({
     async function poll() {
       if (stopped) return;
       if (Date.now() >= Date.parse(login!.expiresAt)) {
-        setError("授权已过期，请取消后重新登录。");
+        setError(t("settings.model.error.authExpired"));
         setPolling(false);
         return;
       }
@@ -378,7 +394,7 @@ export function ModelSettings({
         },
         signal,
       );
-      setNotice("默认模型已保存。");
+      setNotice(t("settings.model.notice.defaultSaved"));
       changed();
       await load(signal);
     });
@@ -410,18 +426,18 @@ export function ModelSettings({
       false,
     );
   const headingTitle = login
-    ? "连接账号"
+    ? t("settings.model.title.login")
     : view === "add"
-      ? "添加账号"
+      ? t("settings.model.title.add")
       : view === "models"
-        ? "选择模型"
+        ? t("settings.model.title.models")
         : view === "connection"
-          ? "编辑 API 连接"
+          ? t("settings.model.title.connection")
           : view === "delete"
-            ? "删除账号"
+            ? t("settings.model.title.delete")
             : embedded
-              ? "模型与账号"
-              : "模型设置";
+              ? t("settings.model.title.embedded")
+              : t("settings.model.title.dialog");
   const headingLeft = (
     <div className="model-settings-heading">
       {!login && (view !== "main" || onBack) && (
@@ -429,8 +445,16 @@ export function ModelSettings({
           variant="ghost"
           size="icon"
           disabled={exitLocked}
-          aria-label={view === "main" ? "返回连接详情" : "返回模型设置"}
-          title={view === "main" ? "返回连接详情" : "返回模型设置"}
+          aria-label={
+            view === "main"
+              ? t("settings.model.backToConnection")
+              : t("settings.model.backToSettings")
+          }
+          title={
+            view === "main"
+              ? t("settings.model.backToConnection")
+              : t("settings.model.backToSettings")
+          }
           onClick={() => {
             if (view === "main") onBack?.();
             else if (view === "delete") cancelRemoval();
@@ -458,7 +482,7 @@ export function ModelSettings({
           {headingLeft}
           <DialogClose
             ref={closeButton}
-            aria-label="关闭模型设置"
+            aria-label={t("settings.model.closeAria")}
             disabled={exitLocked}
             onClick={onClose}
           />
@@ -469,7 +493,9 @@ export function ModelSettings({
         {notice && <p role="status">{notice}</p>}
         {!snapshot && (
           <p className="muted">
-            {busy ? "正在读取模型设置…" : "暂时无法读取模型设置。"}
+            {busy
+              ? t("settings.model.loading")
+              : t("settings.model.loadFailed")}
           </p>
         )}
         {!snapshot && !busy && (
@@ -478,7 +504,7 @@ export function ModelSettings({
             className="secondary-action"
             onClick={() => void run(load, true, false)}
           >
-            重新加载
+            {t("settings.model.reload")}
           </Button>
         )}
         {snapshot && view === "main" && (
@@ -494,25 +520,27 @@ export function ModelSettings({
                 <CollectionSearch
                   type="search"
                   className="col-span-full w-full"
-                  label="筛选默认模型"
-                  clearLabel="清除筛选"
-                  placeholder="按名称或 ID 筛选模型…"
+                  label={t("settings.model.filterDefaultLabel")}
+                  clearLabel={t("settings.model.clearFilter")}
+                  placeholder={t("settings.model.filterDefaultPlaceholder")}
                   value={defaultFilter}
                   disabled={busy}
                   onChange={setDefaultFilter}
                 />
               )}
               <Field>
-                默认模型
+                {t("settings.model.defaultModel")}
                 <Select
-                  aria-label="默认模型"
+                  aria-label={t("settings.model.defaultModel")}
                   value={model}
                   disabled={busy || !snapshot.catalog.options.length}
                   onChange={(e) => setModel(e.target.value)}
                 >
                   {!snapshot.catalog.options.some((m) => m.id === model) && (
                     <option value={model}>
-                      {model ? "当前模型不可用" : "尚无可用模型"}
+                      {model
+                        ? t("settings.model.currentUnavailable")
+                        : t("settings.model.noModelsAvailable")}
                     </option>
                   )}
                   {snapshot.catalog.options
@@ -537,15 +565,15 @@ export function ModelSettings({
                 className="primary"
                 disabled={busy || !model || model === snapshot.catalog.current}
               >
-                设为默认
+                {t("settings.model.setDefault")}
               </Button>
               {model && model !== snapshot.catalog.current && (
                 <small className="model-unsaved-hint">
-                  已选新默认模型，点击「设为默认」后生效。
+                  {t("settings.model.unsavedDefaultHint")}
                 </small>
               )}
               <small className="muted">
-                新消息默认使用此模型，也可在输入框中单独选择。
+                {t("settings.model.defaultModelHelp")}
               </small>
             </form>
             {snapshot.catalog.current && snapshot.agentModels && (
@@ -565,22 +593,26 @@ export function ModelSettings({
                       expectedModels,
                     }, signal);
                     if (signal.aborted) return;
-                    if (receipt.kind !== "saved") throw new Error("未能确认授权，请刷新模型设置。");
+                    if (receipt.kind !== "saved") {
+                      throw new Error(
+                        t("settings.model.agentAccess.confirmError"),
+                      );
+                    }
                     setSnapshot({ ...snapshot, agentModels: models });
-                    setNotice("Agent 模型授权已保存。");
+                    setNotice(t("settings.model.agentAccess.savedNotice"));
                   });
                 }}
               />
             )}
             <label className="settings-row model-annotations-setting">
               <span>
-                响应注解
+                {t("settings.model.annotations.title")}
                 <small id="response-annotations-help">
-                  为执行补充简短说明；未提供时显示原记录。仅影响新请求。
+                  {t("settings.model.annotations.help")}
                 </small>
               </span>
               <Switch
-                aria-label="响应注解"
+                aria-label={t("settings.model.annotations.title")}
                 aria-describedby="response-annotations-help"
                 checked={snapshot.responseAnnotations === "on"}
                 disabled={busy}
@@ -603,7 +635,9 @@ export function ModelSettings({
                     if (!signal.aborted) {
                       setSnapshot(saved);
                       setNotice(
-                        next === "on" ? "响应注解已开启。" : "响应注解已关闭。",
+                        next === "on"
+                          ? t("settings.model.annotations.enabled")
+                          : t("settings.model.annotations.disabled"),
                       );
                       changed();
                     }
@@ -611,25 +645,23 @@ export function ModelSettings({
                 }}
               />
             </label>
-            <section aria-label="已连接账号">
+            <section aria-label={t("settings.model.connectedAccounts")}>
               <div className="model-settings-section-heading">
-                <h3>已连接账号</h3>
+                <h3>{t("settings.model.connectedAccounts")}</h3>
                 <Button
                   ref={refreshButton}
                   variant="ghost"
                   size="icon"
                   disabled={busy}
                   onClick={() => void run(load, true, false)}
-                  aria-label="刷新模型设置"
-                  title="刷新模型设置"
+                  aria-label={t("settings.model.refreshAria")}
+                  title={t("settings.model.refreshAria")}
                 >
                   <RefreshCw size={16} aria-hidden="true" />
                 </Button>
               </div>
               {!snapshot.accounts.length && (
-                <p className="muted">
-                  还没有账号。登录已有订阅，或填写 API Key。
-                </p>
+                <p className="muted">{t("settings.model.noAccounts")}</p>
               )}
               <ul className="model-account-list">
                 {snapshot.accounts.map((a) => (
@@ -637,16 +669,26 @@ export function ModelSettings({
                     <div>
                       <strong title={a.label}>{a.label}</strong>
                       <small className="muted">
-                        {a.kind === "oauth" ? "账号登录" : "API Key"} ·{" "}
+                        {a.kind === "oauth"
+                          ? t("settings.model.kind.oauth")
+                          : t("settings.model.kind.api")}{" "}
+                        ·{" "}
                         {
                           {
-                            ready: "已连接",
-                            disabled: "已停用",
-                            "needs-login": "需要登录",
-                            configured: "已配置",
+                            ready: t("settings.model.accountState.ready"),
+                            disabled: t("settings.model.accountState.disabled"),
+                            "needs-login": t(
+                              "settings.model.accountState.needsLogin",
+                            ),
+                            configured: t(
+                              "settings.model.accountState.configured",
+                            ),
                           }[a.state]
                         }{" "}
-                        · {a.models.filter((m) => m.enabled).length} 个模型
+                        ·{" "}
+                        {t("settings.model.accountModelsCount", {
+                          count: a.models.filter((m) => m.enabled).length,
+                        })}
                       </small>
                     </div>
                     <div className="model-account-actions">
@@ -655,8 +697,12 @@ export function ModelSettings({
                           type="button"
                           variant="ghost"
                           size="icon-sm"
-                          aria-label={`编辑连接：${a.label}`}
-                          title={`编辑连接：${a.label}`}
+                          aria-label={t("settings.model.editConnectionAria", {
+                            label: a.label,
+                          })}
+                          title={t("settings.model.editConnectionAria", {
+                            label: a.label,
+                          })}
                           disabled={busy}
                           onClick={() => {
                             setAccountId(a.id);
@@ -672,8 +718,12 @@ export function ModelSettings({
                         type="button"
                         variant="ghost"
                         size="icon-sm"
-                        aria-label={`选择模型：${a.label}`}
-                        title={`选择模型：${a.label}`}
+                        aria-label={t("settings.model.selectModelsAria", {
+                          label: a.label,
+                        })}
+                        title={t("settings.model.selectModelsAria", {
+                          label: a.label,
+                        })}
                         disabled={busy || a.state === "disabled"}
                         onClick={() => {
                           editAccount(snapshot, a.id);
@@ -687,8 +737,12 @@ export function ModelSettings({
                         type="button"
                         variant="destructive-ghost"
                         size="icon-sm"
-                        aria-label={`删除账号：${a.label}`}
-                        title={`删除账号：${a.label}`}
+                        aria-label={t("settings.model.deleteAccountAria", {
+                          label: a.label,
+                        })}
+                        title={t("settings.model.deleteAccountAria", {
+                          label: a.label,
+                        })}
                         disabled={busy}
                         ref={(button) => {
                           if (button) deleteButtons.current.set(a.id, button);
@@ -724,23 +778,22 @@ export function ModelSettings({
               }}
             >
               <Plus size={14} aria-hidden="true" />
-              添加账号
+              {t("settings.model.addAccount")}
             </Button>
           </>
         )}
         {view === "delete" && removal && (
-          <section className="model-account-removal" aria-label="确认删除账号">
+          <section
+            className="model-account-removal"
+            aria-label={t("settings.model.deleteConfirmAria")}
+          >
             <p>
-              确定从此应用删除 <strong>{removal.label}</strong> 吗？
+              {t("settings.model.deleteConfirmPrefix")}
+              <strong>{removal.label}</strong>
+              {t("settings.model.deleteConfirmSuffix")}
             </p>
-            <p>
-              将移除此账号及仅由它使用的模型配置和凭据，共用配置会保留。
-              不会注销服务商账号，也不会删除对话或文件。
-            </p>
-            <p className="muted">
-              仍在使用此账号的任务可能受影响，请先切换模型或等任务完成。
-              删除后需要重新连接才能再次使用。
-            </p>
+            <p>{t("settings.model.deleteConfirmDetail")}</p>
+            <p className="muted">{t("settings.model.deleteConfirmNote")}</p>
             <div className="dialog-actions">
               <Button
                 ref={deleteCancel}
@@ -749,7 +802,7 @@ export function ModelSettings({
                 disabled={busy}
                 onClick={cancelRemoval}
               >
-                取消
+                {t("settings.model.cancel")}
               </Button>
               <Button
                 variant="destructive"
@@ -757,7 +810,9 @@ export function ModelSettings({
                 disabled={busy}
                 onClick={() => void removeAccount()}
               >
-                {busy ? "正在删除…" : "删除账号"}
+                {busy
+                  ? t("settings.model.deleting")
+                  : t("settings.model.deleteConfirmButton")}
               </Button>
             </div>
           </section>
@@ -767,7 +822,7 @@ export function ModelSettings({
             <div
               className="model-connection-modes"
               role="group"
-              aria-label="账号连接方式"
+              aria-label={t("settings.model.connectionModesAria")}
             >
               <Button
                 unstyled
@@ -779,7 +834,7 @@ export function ModelSettings({
                   setError("");
                 }}
               >
-                账号登录
+                {t("settings.model.kind.oauth")}
               </Button>
               <Button
                 unstyled
@@ -790,15 +845,15 @@ export function ModelSettings({
                   setError("");
                 }}
               >
-                API Key
+                {t("settings.model.kind.api")}
               </Button>
             </div>
             {mode === "oauth" ? (
               <>
-                <p className="muted">选择服务商，在浏览器完成授权。</p>
+                <p className="muted">{t("settings.model.oauthHint")}</p>
                 {snapshot.servicesUnavailable && (
                   <FieldError className="flex flex-wrap items-center gap-2">
-                    暂时无法读取登录方式。
+                    {t("settings.model.servicesUnavailable")}
                     <Button
                       variant="secondary"
                       size="sm"
@@ -806,26 +861,29 @@ export function ModelSettings({
                       disabled={busy}
                       onClick={() => void run(load, true, false)}
                     >
-                      重试
+                      {t("settings.model.retry")}
                     </Button>
                   </FieldError>
                 )}
                 {!snapshot.servicesUnavailable && !snapshot.services.length && (
-                  <p className="muted">
-                    当前运行服务未提供账号登录，可使用 API Key。
-                  </p>
+                  <p className="muted">{t("settings.model.noOauthServices")}</p>
                 )}
                 <div
                   className="model-service-list"
                   role="group"
-                  aria-label="可连接的账号"
+                  aria-label={t("settings.model.connectableAccountsAria")}
                 >
                   {snapshot.services.map((s) => (
                     <Button
                       unstyled
                       key={s.id}
                       className="secondary-action model-service-button"
-                      aria-label={`登录并连接 ${s.label}${s.experimental ? "（实验性）" : ""}`}
+                      aria-label={t("settings.model.serviceButtonAria", {
+                        label: s.label,
+                        experimental: s.experimental
+                          ? t("settings.model.experimentalSuffix")
+                          : "",
+                      })}
                       disabled={busy}
                       onClick={() =>
                         void run(async (signal) => {
@@ -850,13 +908,15 @@ export function ModelSettings({
                       <span className="model-service-name">
                         {s.label}
                         {s.experimental && (
-                          <small className="muted">实验性</small>
+                          <small className="muted">
+                            {t("settings.model.experimentalBadge")}
+                          </small>
                         )}
                       </span>
                       <span className="model-service-action">
                         {connectingService === s.id
-                          ? "正在连接…"
-                          : "登录并连接"}
+                          ? t("settings.model.connecting")
+                          : t("settings.model.signInAndConnect")}
                         <ArrowUpRight size={14} aria-hidden="true" />
                       </span>
                     </Button>
@@ -876,7 +936,7 @@ export function ModelSettings({
                     if (result.kind === "saved") {
                       resetApi();
                       setView("main");
-                      setNotice("API 连接已保存，可在上方设为默认模型。");
+                      setNotice(t("settings.model.notice.apiSaved"));
                       changed();
                       await load(signal);
                     }
@@ -884,20 +944,20 @@ export function ModelSettings({
                 }}
               >
                 <Field>
-                  名称
+                  {t("settings.model.api.name")}
                   <Input
                     value={api.label}
                     required
                     maxLength={100}
                     disabled={busy}
-                    placeholder="例如：我的 API"
+                    placeholder={t("settings.model.api.namePlaceholder")}
                     onChange={(e) => setApi({ ...api, label: e.target.value })}
                   />
                 </Field>
                 <Field>
-                  API 协议
+                  {t("settings.model.api.protocol")}
                   <Select
-                    aria-label="API 协议"
+                    aria-label={t("settings.model.api.protocol")}
                     value={api.protocol}
                     disabled={busy}
                     onChange={(e) => {
@@ -917,13 +977,13 @@ export function ModelSettings({
                   </Select>
                 </Field>
                 <Field>
-                  API 地址
+                  {t("settings.model.api.baseUrl")}
                   <Input
                     type="url"
                     value={api.baseUrl}
                     required
                     disabled={busy}
-                    placeholder="服务商提供的 API 地址"
+                    placeholder={t("settings.model.api.baseUrlPlaceholder")}
                     onChange={(e) => {
                       setApi({ ...api, baseUrl: e.target.value });
                       setDiscovered([]);
@@ -946,13 +1006,13 @@ export function ModelSettings({
                   />
                 </Field>
                 <Field>
-                  模型
+                  {t("settings.model.api.model")}
                   <Input
                     value={api.model}
                     required
                     list="model-settings-discovered"
                     disabled={busy}
-                    placeholder="填写模型 ID，或先读取列表"
+                    placeholder={t("settings.model.api.modelPlaceholder")}
                     onChange={(e) => setApi({ ...api, model: e.target.value })}
                   />
                 </Field>
@@ -967,9 +1027,11 @@ export function ModelSettings({
                       <CollectionSearch
                         type="search"
                         className="w-full"
-                        label="筛选读取到的模型"
-                        clearLabel="清除筛选"
-                        placeholder="筛选读取到的模型…"
+                        label={t("settings.model.api.filterDiscoveredLabel")}
+                        clearLabel={t("settings.model.clearFilter")}
+                        placeholder={t(
+                          "settings.model.api.filterDiscoveredPlaceholder",
+                        )}
                         value={discoveredFilter}
                         disabled={busy}
                         onChange={setDiscoveredFilter}
@@ -978,7 +1040,7 @@ export function ModelSettings({
                     <div
                       className="model-discovered-list"
                       role="group"
-                      aria-label="已读取到的模型"
+                      aria-label={t("settings.model.api.discoveredListAria")}
                     >
                       {discovered
                         .filter((m) =>
@@ -1009,7 +1071,7 @@ export function ModelSettings({
                   </div>
                 )}
                 <small className="muted">
-                  凭据由运行服务保存，不会放进对话。保存配置不会发起模型推理。
+                  {t("settings.model.api.securityNote")}
                 </small>
                 <div className="dialog-actions">
                   <Button
@@ -1034,8 +1096,10 @@ export function ModelSettings({
                             setDiscoveredFilter("");
                             setNotice(
                               result.models.length
-                                ? `已读取 ${result.models.length} 个模型，可在下方点选或输入。`
-                                : "服务未返回模型列表，可以直接填写模型 ID。",
+                                ? t("settings.model.api.discoveredCount", {
+                                    count: result.models.length,
+                                  })
+                                : t("settings.model.api.discoveredEmpty"),
                             );
                           }
                         },
@@ -1044,7 +1108,7 @@ export function ModelSettings({
                       )
                     }
                   >
-                    读取模型
+                    {t("settings.model.api.discover")}
                   </Button>
                   <Button
                     type="submit"
@@ -1058,7 +1122,9 @@ export function ModelSettings({
                       !api.model.trim()
                     }
                   >
-                    {busy ? "处理中…" : "保存连接"}
+                    {busy
+                      ? t("settings.model.api.processing")
+                      : t("settings.model.api.saveConnection")}
                   </Button>
                 </div>
               </form>
@@ -1081,8 +1147,8 @@ export function ModelSettings({
                   setConnection(result.connection);
                   setNotice(
                     action.action === "api-key"
-                      ? "密钥已更新。"
-                      : "API 地址已保存。",
+                      ? t("settings.model.connection.keyUpdated")
+                      : t("settings.model.connection.endpointSaved"),
                   );
                   changed();
                   return true;
@@ -1092,7 +1158,9 @@ export function ModelSettings({
           ) : (
             <>
               <p className="muted">
-                {busy ? "正在读取连接…" : "暂时无法读取连接设置。"}
+                {busy
+                  ? t("settings.model.connection.loading")
+                  : t("settings.model.connection.loadFailed")}
               </p>
               <Button
                 variant="secondary"
@@ -1100,24 +1168,27 @@ export function ModelSettings({
                 disabled={busy}
                 onClick={() => void readConnection(account.id)}
               >
-                重新载入连接
+                {t("settings.model.connection.reload")}
               </Button>
             </>
           ))}
         {login && (
-          <section className="model-login" aria-label="账号授权">
-            <h3>等待账号授权</h3>
+          <section
+            className="model-login"
+            aria-label={t("settings.model.login.aria")}
+          >
+            <h3>{t("settings.model.login.heading")}</h3>
             <p className="muted">
               {login.userCode
-                ? "请点击「前往授权」，在打开的页面中输入下方配对码完成登录，这里会自动同步结果。"
+                ? t("settings.model.login.hintUserCode")
                 : login.manualResponse && isRemoteHost
-                  ? "云端工作空间无法直接接收本地回调。完成授权后，如果浏览器跳转到 localhost 显示无法访问，复制地址栏完整网址或页内显示的 code#state 字符串粘贴到下方即可。"
-                  : "请在浏览器中完成登录，这里会自动接收结果。"}
+                  ? t("settings.model.login.hintRemoteManual")
+                  : t("settings.model.login.hintDefault")}
             </p>
             {login.userCode && (
               <p className="flex items-center gap-2">
                 <span>
-                  授权码：
+                  {t("settings.model.login.codeLabel")}
                   <strong className="model-user-code">{login.userCode}</strong>
                 </span>
                 <Button
@@ -1136,7 +1207,7 @@ export function ModelSettings({
                         }, 2000);
                       })
                       .catch(() => {
-                        setError("无法自动复制配对码，请手动选中复制。");
+                        setError(t("settings.model.login.copyError"));
                       });
                   }}
                 >
@@ -1145,7 +1216,9 @@ export function ModelSettings({
                   ) : (
                     <Copy size={14} aria-hidden="true" />
                   )}
-                  {copiedCode ? "已复制" : "复制配对码"}
+                  {copiedCode
+                    ? t("settings.model.login.copied")
+                    : t("settings.model.login.copyCode")}
                 </Button>
               </p>
             )}
@@ -1169,7 +1242,7 @@ export function ModelSettings({
                   });
                 }}
               >
-                取消登录
+                {t("settings.model.login.cancel")}
               </Button>
               {!polling && (
                 <Button
@@ -1181,7 +1254,7 @@ export function ModelSettings({
                     setPolling(true);
                   }}
                 >
-                  继续检查
+                  {t("settings.model.login.continueCheck")}
                 </Button>
               )}
               <Button
@@ -1190,13 +1263,15 @@ export function ModelSettings({
                 disabled={busy}
                 onClick={() => void openAuthorization(login)}
               >
-                前往授权
+                {t("settings.model.login.goAuthorize")}
               </Button>
             </div>
             {login.manualResponse && (
               <details open={isRemoteHost}>
                 <summary>
-                  {isRemoteHost ? "手动完成云端授权" : "浏览器没有自动返回？"}
+                  {isRemoteHost
+                    ? t("settings.model.login.manualSummaryRemote")
+                    : t("settings.model.login.manualSummaryLocal")}
                 </summary>
                 <form
                   onSubmit={(e) => {
@@ -1218,13 +1293,15 @@ export function ModelSettings({
                   }}
                 >
                   <Field>
-                    授权结果
+                    {t("settings.model.login.authResult")}
                     <Input
                       type="password"
                       autoComplete="off"
                       value={callback}
                       disabled={busy}
-                      placeholder="粘贴浏览器返回的完整地址或 code#state"
+                      placeholder={t(
+                        "settings.model.login.authResultPlaceholder",
+                      )}
                       onChange={(e) => setCallback(e.target.value)}
                     />
                   </Field>
@@ -1234,7 +1311,7 @@ export function ModelSettings({
                     className="primary"
                     disabled={busy || !callback.trim()}
                   >
-                    完成授权
+                    {t("settings.model.login.complete")}
                   </Button>
                 </form>
               </details>
@@ -1242,7 +1319,7 @@ export function ModelSettings({
           </section>
         )}
         {snapshot && view === "models" && account && (
-          <section aria-label="账号模型">
+          <section aria-label={t("settings.model.accountModels.aria")}>
             <div className="model-settings-section-heading">
               <h3 title={account.label}>{account.label}</h3>
               <Button
@@ -1257,29 +1334,35 @@ export function ModelSettings({
                     );
                     editAccount(await load(signal), accountId);
                     changed();
-                    if (result.kind === "saved")
-                      setNotice(result.warning ?? "模型列表已更新。");
+                    if (result.kind === "saved") {
+                      setNotice(
+                        result.warning ??
+                          t("settings.model.accountModels.updated"),
+                      );
+                    }
                   })
                 }
               >
                 <RefreshCw size={14} aria-hidden="true" />
-                读取并测试
+                {t("settings.model.accountModels.refreshAndTest")}
               </Button>
             </div>
-            <p className="muted">选择可供对话和事项使用的模型。</p>
+            <p className="muted">{t("settings.model.accountModels.desc")}</p>
             <small className="muted">
-              读取并测试会向服务商获取模型列表并发起少量测试请求，不发送对话内容。
+              {t("settings.model.accountModels.note")}
             </small>
             {!account.models.length && (
-              <p>尚未读取模型，请点击「读取并测试」。</p>
+              <p>{t("settings.model.accountModels.empty")}</p>
             )}
             {account.models.length > 8 && (
               <CollectionSearch
                 type="search"
                 className="w-full"
-                label="筛选账号模型"
-                clearLabel="清除筛选"
-                placeholder="筛选模型名称或 ID…"
+                label={t("settings.model.accountModels.filterLabel")}
+                clearLabel={t("settings.model.clearFilter")}
+                placeholder={t(
+                  "settings.model.accountModels.filterPlaceholder",
+                )}
                 value={accountModelFilter}
                 disabled={busy}
                 onChange={setAccountModelFilter}
@@ -1324,14 +1407,14 @@ export function ModelSettings({
                       },
                       signal,
                     );
-                    setNotice("可用模型已保存。");
+                    setNotice(t("settings.model.accountModels.savedNotice"));
                     setView("main");
                     changed();
                     await load(signal);
                   })
                 }
               >
-                保存模型
+                {t("settings.model.accountModels.save")}
               </Button>
             </div>
           </section>

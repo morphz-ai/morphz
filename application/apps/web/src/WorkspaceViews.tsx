@@ -22,8 +22,14 @@ import {
 import { spaceKind, type Workspace } from "../../../packages/core/src/model.js";
 import type { PlatformContentCount } from "./platform-client.js";
 import { Badge, Button, Card, EmptyState, Select } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import {
+  compareLocaleStrings,
+  formatShortDate,
+  intlLocale,
+} from "./i18n/format.js";
 const dateLabel = (value: string) =>
-  new Date(value).toLocaleDateString("zh-CN", {
+  formatShortDate(value, {
     month: "short",
     day: "numeric",
   });
@@ -44,6 +50,7 @@ export function ProjectDirectory({
   onManage: (project: Project, action: ProjectAction) => void;
   metrics: ReturnType<typeof projectDirectoryMetrics>;
 }) {
+  useLocale();
   const [storage] = useState(() => scopedStorage());
   const [saved] = useState(() =>
     storage.readLocal<{ query: string; sort: string; status: ProjectStatus }>(
@@ -67,24 +74,24 @@ export function ProjectDirectory({
       storage.writeLocal("project-directory", { query, sort, status });
       setStorageError("");
     } catch {
-      setStorageError("筛选暂时无法保存，当前页面仍可使用。");
+      setStorageError(t("common_a.projects.storageError"));
     }
   }, [query, sort, status, storage]);
   const statusLabel =
     status === "active"
-      ? "使用中"
+      ? t("common_a.projects.statusActive")
       : status === "archived"
-        ? "已归档"
-        : "已删除";
+        ? t("common_a.projects.statusArchived")
+        : t("common_a.projects.statusDeleted");
   const scopeControl = (label: string) => (
     <Select
       aria-label={label}
       value={status}
       onChange={(e) => setStatus(e.target.value as ProjectStatus)}
     >
-      <option value="active">使用中</option>
-      <option value="archived">已归档</option>
-      <option value="deleted">已删除</option>
+      <option value="active">{t("common_a.projects.statusActive")}</option>
+      <option value="archived">{t("common_a.projects.statusArchived")}</option>
+      <option value="deleted">{t("common_a.projects.statusDeleted")}</option>
     </Select>
   );
   const sortControl = (label: string) => (
@@ -93,8 +100,8 @@ export function ProjectDirectory({
       value={sort}
       onChange={(e) => setSort(e.target.value)}
     >
-      <option value="recent">最近活动</option>
-      <option value="name">名称</option>
+      <option value="recent">{t("common_a.projects.sortRecent")}</option>
+      <option value="name">{t("common_a.projects.sortName")}</option>
     </Select>
   );
   const countsByProject = useMemo(
@@ -112,36 +119,44 @@ export function ProjectDirectory({
     )
     .sort((a, b) =>
       sort === "name"
-        ? a.title.localeCompare(b.title, "zh-CN")
+        ? compareLocaleStrings(a.title, b.title)
         : updated(b.id).localeCompare(updated(a.id)) ||
-          a.title.localeCompare(b.title, "zh-CN"),
+          compareLocaleStrings(a.title, b.title),
     );
   return (
-    <section className="collection project-directory" aria-label="项目目录">
+    <section
+      className="collection project-directory"
+      aria-label={t("common_a.projects.directoryLabel")}
+    >
       {toolbarTarget &&
         createPortal(
           <div className="project-directory-toolbar">
             <span className="project-scope-count">
-              {statusLabel} · {projects.length} 项
+              {t("common_a.projects.scopeCount", {
+                status: statusLabel,
+                count: projects.length,
+              })}
             </span>
             <div className="project-directory-wide">
-              {scopeControl("项目范围")}
+              {scopeControl(t("common_a.projects.scopeSelectLabel"))}
             </div>
             <CollectionSearch
-              label="搜索项目"
-              clearLabel="清除项目搜索"
+              label={t("common_a.projects.searchLabel")}
+              clearLabel={t("common_a.projects.clearSearchAria")}
               inputRef={searchInput}
               value={query}
               onChange={setQuery}
             />
             <div className="project-directory-wide">
-              {sortControl("项目排序")}
+              {sortControl(t("common_a.projects.sortSelectLabel"))}
             </div>
             <div className="project-directory-narrow">
               <ComposerOptions
                 below
-                label={`筛选项目：${statusLabel}`}
-                menuLabel="筛选项目"
+                label={t("common_a.projects.filterLabel", {
+                  status: statusLabel,
+                })}
+                menuLabel={t("common_a.projects.filterMenuLabel")}
                 triggerIcon={
                   <>
                     <SlidersHorizontal />
@@ -151,13 +166,26 @@ export function ProjectDirectory({
                 options={[]}
                 content={() => (
                   <div className="task-filter-panel">
-                    <label>范围{scopeControl("筛选项目范围")}</label>
-                    <label>排序{sortControl("筛选项目排序")}</label>
+                    <label>
+                      {t("common_a.projects.scopeField")}
+                      {scopeControl(
+                        t("common_a.projects.filterScopeSelectLabel"),
+                      )}
+                    </label>
+                    <label>
+                      {t("common_a.projects.sortField")}
+                      {sortControl(
+                        t("common_a.projects.filterSortSelectLabel"),
+                      )}
+                    </label>
                   </div>
                 )}
               />
             </div>
-            <CollectionCreateButton label="创建项目" onClick={onCreate} />
+            <CollectionCreateButton
+              label={t("common_a.projects.create")}
+              onClick={onCreate}
+            />
           </div>,
           toolbarTarget,
         )}
@@ -179,7 +207,9 @@ export function ProjectDirectory({
               <Button
                 unstyled
                 className="project-card-open"
-                aria-label={`打开项目：${p.title}`}
+                aria-label={t("common_a.projects.openProject", {
+                  title: p.title,
+                })}
                 title={p.title}
                 onClick={() => onOpen(p.id)}
               >
@@ -188,7 +218,7 @@ export function ProjectDirectory({
                   <h2>{p.title}</h2>
                   {p.contextMode === "isolated" && (
                     <Badge variant="outline" className="project-context-badge">
-                      独立上下文
+                      {t("common_a.projects.isolatedContext")}
                     </Badge>
                   )}
                 </div>
@@ -196,11 +226,24 @@ export function ProjectDirectory({
                   <p className="project-card-desc">{p.description}</p>
                 )}
                 <span className="project-card-facts">
-                  <span>{countsByProject.get(p.id) ?? 0} 项内容</span>
-                  {todo > 0 && <strong>{todo} 项待推进</strong>}
-                  <time dateTime={latest} title={new Date(latest).toLocaleString("zh-CN")}>
+                  <span>
+                    {t("common_a.projects.contentCount", {
+                      count: countsByProject.get(p.id) ?? 0,
+                    })}
+                  </span>
+                  {todo > 0 && (
+                    <strong>
+                      {t("common_a.projects.todoCount", { count: todo })}
+                    </strong>
+                  )}
+                  <time
+                    dateTime={latest}
+                    title={new Date(latest).toLocaleString(intlLocale())}
+                  >
                     <Clock3 aria-hidden="true" />
-                    {"最近活动 " + dateLabel(latest)}
+                    {t("common_a.projects.recentActivityDate", {
+                      date: dateLabel(latest),
+                    })}
                   </time>
                 </span>
               </Button>
@@ -208,10 +251,13 @@ export function ProjectDirectory({
                 {status === "deleted" ? (
                   <Button
                     size="sm"
-                    aria-label={`恢复项目：${p.title}`}
+                    aria-label={t("common_a.projects.restoreProject", {
+                      title: p.title,
+                    })}
                     onClick={() => onManage(p, "restore")}
                   >
-                    <ArchiveRestore className="size-4" />恢复
+                    <ArchiveRestore className="size-4" />
+                    {t("common_a.projects.restore")}
                   </Button>
                 ) : (
                   <ProjectMenu project={p} onAction={onManage} />
@@ -227,12 +273,12 @@ export function ProjectDirectory({
           icon={<Search className="w-4 h-4" />}
           title={
             query.trim()
-              ? `在${statusLabel}项目中未找到结果`
+              ? t("common_a.projects.emptySearch", { status: statusLabel })
               : status === "archived"
-                ? "没有已归档项目"
+                ? t("common_a.projects.emptyArchived")
                 : status === "deleted"
-                  ? "没有已删除项目"
-                  : "还没有项目"
+                  ? t("common_a.projects.emptyDeleted")
+                  : t("common_a.projects.emptyActive")
           }
           action={
             <div className="empty-state-actions flex items-center gap-2">
@@ -246,7 +292,7 @@ export function ProjectDirectory({
                     searchInput.current?.focus();
                   }}
                 >
-                  清除搜索
+                  {t("common_a.projects.clearSearch")}
                 </Button>
               )}
               {status !== "active" ? (
@@ -260,12 +306,12 @@ export function ProjectDirectory({
                     searchInput.current?.focus();
                   }}
                 >
-                  查看使用中的项目
+                  {t("common_a.projects.viewActive")}
                 </Button>
               ) : !query.trim() ? (
                 <Button variant="secondary" size="sm" className="secondary-action" onClick={onCreate}>
                   <Plus className="w-3.5 h-3.5" />
-                  新建项目
+                  {t("common_a.projects.newProject")}
                 </Button>
               ) : null}
             </div>

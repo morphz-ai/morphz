@@ -22,13 +22,13 @@ import { applicationCall, RequestError } from "./application-transport.js";
 import type { ActivityThread } from "./execution-activity.js";
 import { UserInputDialog } from "./UserInputDialog.js";
 import { LegacyUserInputDialog } from "./LegacyUserInputDialog.js";
+import { t, useLocale } from "./i18n/index.js";
 
 type InputOperation = Extract<Operation, { type: "record-input" }>;
 function questionFailure(error: unknown, fallback: string): string {
   const detail = error instanceof Error ? error.message : fallback;
   return error instanceof RequestError && [401, 403].includes(error.status)
-    ? "当前无权回复此任务，草稿已保留。恢复访问权限后，请关闭并重新打开核对。 " +
-        detail
+    ? t("shell.userInputHost.permissionDenied", { detail })
     : detail;
 }
 export type QuestionObjective = {
@@ -86,6 +86,7 @@ export const UserInputDialogHost = forwardRef<
   { client, container, onEngage, onRelease },
   ref,
 ) {
+  useLocale();
   const [active, setActive] = useState<{
     identity: string;
     key: string;
@@ -161,7 +162,7 @@ export const UserInputDialogHost = forwardRef<
                 origin.continuation.generation
             : target.legacyRequestId !== origin.requestId
         )
-          throw new Error("问题的执行身份已变化，未切换到其他问题。");
+          throw new Error(t("shell.userInputHost.identityChanged"));
         const current = draftsRef.current[key]!;
         update(key, {
           target,
@@ -183,7 +184,7 @@ export const UserInputDialogHost = forwardRef<
             reading: false,
             error: questionFailure(
               error,
-              "暂时无法读取这个问题，请关闭后重试。",
+              t("shell.userInputHost.readFailed"),
             ),
           });
       });
@@ -372,11 +373,19 @@ export const UserInputDialogHost = forwardRef<
                   : { target: undefined }),
               }
             : {}),
-          error:
-            questionFailure(error, "投递结果尚未确认。") +
-            (definitive
-              ? " 答案已保留。"
-              : " 答案和本次投递已保留，核对不会另发一条回复。"),
+          error: definitive
+            ? t("shell.userInputHost.answerSaved", {
+                message: questionFailure(
+                  error,
+                  t("shell.userInputHost.deliveryUnconfirmed"),
+                ),
+              })
+            : t("shell.userInputHost.answerAndDeliverySaved", {
+                message: questionFailure(
+                  error,
+                  t("shell.userInputHost.deliveryUnconfirmed"),
+                ),
+              }),
         });
       }
     }
@@ -389,7 +398,11 @@ export const UserInputDialogHost = forwardRef<
     origin.kind === "question" && question ? (
       <UserInputDialog
         key={key}
-        title={origin.title || draft.target?.title || "原工作"}
+        title={
+          origin.title ||
+          draft.target?.title ||
+          t("shell.userInputHost.originalWork")
+        }
         request={question}
         answers={draft.answers}
         available={!!available}
@@ -398,11 +411,11 @@ export const UserInputDialogHost = forwardRef<
         error={draft.error}
         status={
           draft.reading
-            ? "正在读取问题…"
+            ? t("shell.userInputHost.reading")
             : question.reply_allowed === false
-              ? "当前工作不可回复，恢复任务并刷新后再试。"
+              ? t("shell.userInputHost.replyNotAllowed")
               : currentThread?.controlState === "paused"
-                ? "任务已暂停，恢复任务后可以回复。"
+                ? t("shell.userInputHost.paused")
                 : undefined
         }
         onChange={(answers) => update(key, { answers })}

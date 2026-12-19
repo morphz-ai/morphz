@@ -11,6 +11,7 @@ import {
   coreSurfaceEntries,
   coreSurfaceForKey,
 } from "./core-surface-applications.js";
+import { t } from "./i18n/index.js";
 
 export type SidebarNavigationAction = Readonly<{
   id: string;
@@ -141,7 +142,7 @@ export function sidebarCapabilityForKey(
       maxDepth: 2,
       primaryAction: {
         id: "create-project",
-        label: "新建项目",
+        label: t("common_b.create.newProject"),
         icon: "plus",
       },
     };
@@ -152,7 +153,7 @@ export function sidebarCapabilityForKey(
       maxDepth: 2,
       primaryAction: {
         id: "add-collaborator",
-        label: "添加伙伴",
+        label: t("common_b.sidebarNav.addCollaborator"),
         icon: "plus",
       },
     };
@@ -163,7 +164,7 @@ export function sidebarCapabilityForKey(
       maxDepth: 2,
       primaryAction: {
         id: "add-code-project",
-        label: "添加项目",
+        label: t("common_b.sidebarNav.addCodeProject"),
         icon: "plus",
       },
     };

@@ -5,6 +5,7 @@ import type { WorkspaceClient } from "./client.js";
 import type { InputAttachment } from "../../../packages/core/src/model.js";
 import { syncNativeBrowserLayout } from "./native-browser-layout.js";
 import { useImagePreviewSize } from "./useImagePreviewSize.js";
+import { t, useLocale } from "./i18n/index.js";
 import {
   Button,
   Dialog,
@@ -33,6 +34,7 @@ export function CaptureDialog({
   onClose(): void;
   onSaved(id: string): void;
 }) {
+  useLocale();
   const selectButton = useRef<HTMLButtonElement>(null),
     epoch = useRef(0),
     [picture, setPicture] = useState<{
@@ -42,7 +44,7 @@ export function CaptureDialog({
     [busy, setBusy] = useState(!!window.morphzDesktop?.capture),
     [saving, setSaving] = useState(false),
     [error, setError] = useState(""),
-    [title, setTitle] = useState("现场截图");
+    [title, setTitle] = useState(() => t("conversation.capture.defaultTitle"));
   const created = useRef<string | null>(null);
   const contentUpload = useRef<string | null>(null);
   const attachmentUpload = useRef<string | null>(null);
@@ -110,7 +112,9 @@ export function CaptureDialog({
       }
     } catch (e) {
       if (request === epoch.current)
-        setError(e instanceof Error ? e.message : "截图失败。");
+        setError(
+          e instanceof Error ? e.message : t("conversation.capture.failed"),
+        );
     } finally {
       await restore(request);
       // Restore the invoking controls before the modal returns their focus.
@@ -122,7 +126,9 @@ export function CaptureDialog({
     setSaving(true);
     setError("");
     try {
-      const attachmentName = title.trim() ? title.trim() + ".png" : "截图.png";
+      const attachmentName = title.trim()
+        ? title.trim() + ".png"
+        : t("conversation.capture.defaultFileName");
       const upload =
         asAttachment && onAttach ? attachmentUpload : contentUpload;
       if (!upload.current) {
@@ -157,8 +163,11 @@ export function CaptureDialog({
             kind: "image",
             assetId: upload.current,
             alt: artifactId
-              ? `围绕对象 ${artifactId} v${artifactRevision} 手动选择的截图`
-              : "手动选择的现场截图",
+              ? t("conversation.capture.altObject", {
+                  artifactId,
+                  artifactRevision: artifactRevision ?? "",
+                })
+              : t("conversation.capture.altDefault"),
           },
         });
         created.current = receipt.entityId;
@@ -173,7 +182,7 @@ export function CaptureDialog({
       onSaved(created.current);
     } catch (e) {
       setError(
-        e instanceof Error ? e.message : "保存失败，预览仍保留，可重试。",
+        e instanceof Error ? e.message : t("conversation.capture.saveFailed"),
       );
     } finally {
       setSaving(false);
@@ -184,7 +193,7 @@ export function CaptureDialog({
       className={`capture-dialog${picture ? " image-preview-dialog" : ""}`}
       style={picture ? imageSize.style : undefined}
       data-capturing={busy ? "true" : undefined}
-      aria-label="截图输入"
+      aria-label={t("conversation.capture.dialogLabel")}
       size="lg"
       onCancel={(e) => {
         e.preventDefault();
@@ -195,10 +204,12 @@ export function CaptureDialog({
     >
       <DialogHeader>
         <div className="flex items-baseline gap-2 min-w-0">
-          <DialogTitle>截图</DialogTitle>
+          <DialogTitle>{t("conversation.capture.title")}</DialogTitle>
           {artifactId && (
             <small className="text-muted-foreground">
-              当前对象 · v{artifactRevision}
+              {t("conversation.capture.currentObject", {
+                revision: artifactRevision ?? "",
+              })}
             </small>
           )}
         </div>
@@ -209,23 +220,35 @@ export function CaptureDialog({
             size="sm"
             className="capture-start"
             disabled={!window.morphzDesktop?.capture || busy || saving}
-            title={`按住 ${/Mac/.test(navigator.platform) ? "Option" : "Alt"} 点击隐藏 Morphz`}
+            title={t("conversation.capture.hideMorphzHint", {
+              modifier: /Mac/.test(navigator.platform) ? "Option" : "Alt",
+            })}
             onClick={(event) => void select(false, event.altKey)}
           >
             <Scan className="w-4 h-4" aria-hidden="true" />
-            {busy ? "截图中…" : picture ? "重新划区" : "开始划区"}
+            {busy
+              ? t("conversation.capture.capturing")
+              : picture
+                ? t("conversation.capture.recapture")
+                : t("conversation.capture.startCapture")}
           </Button>
-          <DialogClose aria-label="关闭截图输入" disabled={saving} onClick={onClose} />
+          <DialogClose
+            aria-label={t("conversation.capture.closeLabel")}
+            disabled={saving}
+            onClick={onClose}
+          />
         </div>
       </DialogHeader>
       {!window.morphzDesktop?.capture && (
-        <p className="text-xs text-muted-foreground">请在桌面应用中截图，或使用导入图片。</p>
+        <p className="text-xs text-muted-foreground">
+          {t("conversation.capture.desktopOnlyHint")}
+        </p>
       )}
       {picture && (
         <div className="image-preview-frame">
           <img
             className="capture-preview"
-            alt="待确认的截图"
+            alt={t("conversation.capture.previewAlt")}
             src={preview || undefined}
             onLoad={imageSize.onLoad}
           />
@@ -239,9 +262,9 @@ export function CaptureDialog({
       <DialogFooter>
         {picture && (
           <label className="capture-title">
-            <span>名称</span>
+            <span>{t("conversation.capture.nameLabel")}</span>
             <Input
-              aria-label="截图标题"
+              aria-label={t("conversation.capture.titleInputLabel")}
               maxLength={180}
               value={title}
               disabled={saving || !!created.current}
@@ -255,14 +278,16 @@ export function CaptureDialog({
             disabled={saving}
             onClick={onClose}
           >
-            取消
+            {t("conversation.capture.cancel")}
           </Button>
           <Button
             variant={onAttach ? "secondary" : "primary"}
             disabled={!picture || busy || saving || !title.trim()}
             onClick={() => void save()}
           >
-            {saving ? "保存中…" : "保存到内容"}
+            {saving
+              ? t("conversation.capture.saving")
+              : t("conversation.capture.saveToLibrary")}
           </Button>
           {onAttach && (
             <Button
@@ -270,7 +295,7 @@ export function CaptureDialog({
               disabled={!picture || busy || saving}
               onClick={() => void save(true)}
             >
-              添加到消息
+              {t("conversation.capture.addToMessage")}
             </Button>
           )}
         </div>

@@ -17,10 +17,11 @@ import StarterKit from "@tiptap/starter-kit";
 import { Code2 } from "lucide-react";
 import { Button, Textarea } from "../../components/ui/index.js";
 import {
-  MARKDOWN_FORMAT_ITEMS,
+  getMarkdownFormatItems,
   applyMarkdownFormat,
   type MarkdownFormatAction,
 } from "./markdown-format.js";
+import { t, useLocale } from "../../i18n/index.js";
 import {
   GHOST_TEXT_PLUGIN_KEY,
   GhostTextExtension,
@@ -145,7 +146,7 @@ export const RichMarkdownEditor = forwardRef<
     value,
     onChange,
     ariaLabel,
-    placeholder = "开始写作，输入 # 标题、- 列表或直接粘贴 Markdown…",
+    placeholder,
     disabled = false,
     className = "",
     autoFocus = false,
@@ -158,6 +159,9 @@ export const RichMarkdownEditor = forwardRef<
   },
   ref,
 ) {
+  useLocale();
+  const resolvedPlaceholder = placeholder ?? t("library.editor.placeholder");
+  const formatItems = getMarkdownFormatItems();
   const [sourceMode, setSourceMode] = useState(false);
   const sourceTextareaRef = useRef<HTMLTextAreaElement>(null);
   const pendingSourceSelectionRef = useRef<{ start: number; end: number } | null>(
@@ -193,14 +197,14 @@ export const RichMarkdownEditor = forwardRef<
       TaskList,
       TaskItem.configure({ nested: true }),
       TableKit,
-      Placeholder.configure({ placeholder }),
+      Placeholder.configure({ placeholder: resolvedPlaceholder }),
       Markdown.configure({
         markedOptions: { gfm: true, breaks: false },
       }),
       CJK_MARKDOWN_INPUT_RULES,
       GhostTextExtension,
     ],
-    [placeholder],
+    [resolvedPlaceholder],
   );
 
   function computeSnapshot(
@@ -578,9 +582,9 @@ export const RichMarkdownEditor = forwardRef<
       <div
         className="rich-format-bar draft-format-bar"
         role="toolbar"
-        aria-label="Markdown 格式"
+        aria-label={t("library.editor.toolbarAria")}
       >
-        {MARKDOWN_FORMAT_ITEMS.map(([action, label, tip]) => {
+        {formatItems.map(([action, label, tip]) => {
           const pressed =
             !sourceMode &&
             action !== "divider" &&
@@ -616,12 +620,16 @@ export const RichMarkdownEditor = forwardRef<
           className="rich-source-toggle"
           disabled={disabled}
           aria-pressed={sourceMode}
-          title={sourceMode ? "切回所见即所得排版" : "查看或编辑 Markdown 源码"}
+          title={
+            sourceMode
+              ? t("library.editor.switchToRich")
+              : t("library.editor.switchToSource")
+          }
           onMouseDown={(e) => e.preventDefault()}
           onClick={toggleSourceMode}
         >
           <Code2 className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-          <span>源码</span>
+          <span>{t("library.editor.source")}</span>
         </Button>
       </div>
 
@@ -663,7 +671,7 @@ export const RichMarkdownEditor = forwardRef<
               e.preventDefault();
             }
           }}
-          placeholder={placeholder}
+          placeholder={resolvedPlaceholder}
         />
       ) : (
         <div className="rich-markdown-editor document-body">

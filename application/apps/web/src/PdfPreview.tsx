@@ -3,6 +3,7 @@ import { getDocument, GlobalWorkerOptions, type RenderTask } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { readerBookCache } from "./cache/workspace-caches.js";
 import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
+import { t, useLocale } from "./i18n/index.js";
 GlobalWorkerOptions.workerSrc = workerUrl;
 
 const MAX_PDF_PREVIEW_CONCURRENCY = 3;
@@ -38,6 +39,7 @@ export default function PdfPreview({
   assetId: string;
   url?: string;
 }) {
+  useLocale();
   const targetUrl = url ? scopeCloudApiUrl(url) : scopeCloudApiUrl(`/api/assets/${assetId}`);
   const cachedThumb = readerBookCache.pdfThumbnails.get(targetUrl);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -115,10 +117,10 @@ export default function PdfPreview({
     };
   }, [targetUrl]);
   return error ? (
-    <span>预览暂不可用，仍可打开阅读</span>
+    <span>{t("reader.preview.unavailable")}</span>
   ) : thumbSrc ? (
-    <img src={thumbSrc} alt="PDF 首页预览" />
+    <img src={thumbSrc} alt={t("reader.preview.firstPageAlt")} />
   ) : (
-    <canvas ref={canvas} aria-label="PDF 首页预览" role="img" />
+    <canvas ref={canvas} aria-label={t("reader.preview.firstPageAlt")} role="img" />
   );
 }

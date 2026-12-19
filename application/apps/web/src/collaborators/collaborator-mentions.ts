@@ -2,6 +2,7 @@ import type {
   CollaboratorOutboundDriver,
   CollaboratorView,
 } from "../../../../packages/core/src/collaborators.js";
+import { t } from "../i18n/index.js";
 
 export type MentionCandidate =
   | {
@@ -52,7 +53,7 @@ export function collaboratorDriverLabel(
     case "cursor-cli":
       return "Cursor CLI";
     default:
-      return driver ? String(driver) : "外部伙伴";
+      return driver ? String(driver) : t("collaborators.mentions.externalPartner");
   }
 }
 
@@ -80,7 +81,7 @@ export function buildMentionCandidates(params: {
     kind: "morphz",
     id: "morphz",
     name: resolvedAgentName,
-    subtitle: "本机智能体 · 仅在此对话协作",
+    subtitle: t("collaborators.mentions.morphzSubtitle"),
     aliases: uniqueAliases([resolvedAgentName, "Morphz", "智能体"]),
     callable: true,
   };
@@ -103,7 +104,7 @@ export function buildMentionCandidates(params: {
       id: collab.id,
       name: collab.name,
       collaborator: collab,
-      subtitle: isCurrent ? "当前伙伴" : driverText,
+      subtitle: isCurrent ? t("collaborators.mentions.currentPartner") : driverText,
       aliases: uniqueAliases([
         collab.name,
         collab.outboundDriver ? driverText : null,

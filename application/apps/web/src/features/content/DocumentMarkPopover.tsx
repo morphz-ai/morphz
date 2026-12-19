@@ -12,13 +12,16 @@ import {
   Input,
   PopoverSurface,
 } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
-const COLOR_OPTIONS: Array<{ value: MarkColor; label: string }> = [
-  { value: "yellow", label: "琥珀黄" },
-  { value: "green", label: "薄荷绿" },
-  { value: "blue", label: "晴空蓝" },
-  { value: "pink", label: "珊瑚粉" },
-];
+function getColorOptions(): Array<{ value: MarkColor; label: string }> {
+  return [
+    { value: "yellow", label: t("library.marks.colorYellow") },
+    { value: "green", label: t("library.marks.colorGreen") },
+    { value: "blue", label: t("library.marks.colorBlue") },
+    { value: "pink", label: t("library.marks.colorPink") },
+  ];
+}
 
 export type DocumentMarkPopoverTarget =
   | {
@@ -46,6 +49,8 @@ export function DocumentMarkPopover({
   online: boolean;
   onClose: () => void;
 }) {
+  useLocale();
+  const colorOptions = getColorOptions();
   const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const closeRef = useRef(onClose);
@@ -111,20 +116,26 @@ export function DocumentMarkPopover({
       ref={panelRef}
       className="doc-mark-popover"
       role="dialog"
-      aria-label={target.mode === "edit" ? "编辑高亮笔记" : "添加高亮笔记"}
+      aria-label={
+        target.mode === "edit"
+          ? t("library.marks.popoverEditAria")
+          : t("library.marks.popoverAddAria")
+      }
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div className="doc-mark-popover-header">
         <span className="doc-mark-popover-title">
-          {target.mode === "edit" ? "高亮与笔记" : "记录笔记"}
+          {target.mode === "edit"
+            ? t("library.marks.sectionTitle")
+            : t("library.marks.recordNote")}
         </span>
         <div className="doc-mark-popover-header-tools">
           <div
             className="doc-mark-color-row"
             role="group"
-            aria-label="选择高亮颜色"
+            aria-label={t("library.marks.chooseColor")}
           >
-            {COLOR_OPTIONS.map((c) => (
+            {colorOptions.map((c) => (
               <Button
                 key={c.value}
                 type="button"
@@ -157,7 +168,7 @@ export function DocumentMarkPopover({
             variant="ghost"
             size="icon-xs"
             className="doc-mark-close-btn"
-            aria-label="关闭笔记弹窗"
+            aria-label={t("library.marks.closePopoverAria")}
             disabled={busy}
             onClick={onClose}
           >
@@ -173,8 +184,8 @@ export function DocumentMarkPopover({
           ref={inputRef}
           unstyled
           className="doc-mark-note-input"
-          aria-label="高亮笔记内容"
-          placeholder="写一条笔记（回车保存）…"
+          aria-label={t("library.marks.noteContentAria")}
+          placeholder={t("library.marks.popoverPlaceholder")}
           value={note}
           disabled={busy || !online}
           onChange={(e) => setNote(e.target.value)}
@@ -203,7 +214,7 @@ export function DocumentMarkPopover({
             }}
           >
             <Trash2 size={13} aria-hidden="true" />
-            移除高亮
+            {t("library.marks.removeHighlight")}
           </Button>
         ) : (
           <span />
@@ -217,7 +228,7 @@ export function DocumentMarkPopover({
             disabled={busy}
             onClick={onClose}
           >
-            取消
+            {t("library.common.cancel")}
           </Button>
           <Button
             type="button"
@@ -227,7 +238,7 @@ export function DocumentMarkPopover({
             disabled={busy || !online}
             onClick={() => void handleSave()}
           >
-            {busy ? "保存中…" : "保存"}
+            {busy ? t("library.common.saving") : t("library.common.save")}
           </Button>
         </div>
       </div>

@@ -3,6 +3,7 @@ import type { ExecutionReadScope } from "../../../../packages/core/src/execution
 import type { Workspace } from "../../../../packages/core/src/model.js";
 import type { WorkspaceClient } from "../client.js";
 import type { SubjectView } from "../subject-sidebar-model.js";
+import { t } from "../i18n/index.js";
 
 type InspectorSelection =
   | { view: "execution"; scope: ExecutionReadScope }
@@ -95,10 +96,10 @@ export function subjectInspectorPresentation({
   conversationId: string;
 }) {
   const inspectorTitle = understandingOpen
-    ? "已发布摘要"
+    ? t("common_host.inspector.publishedSummary")
     : collaborationVisible
-      ? "批注"
-      : "Morphz 信息";
+      ? t("common_host.inspector.annotations")
+      : t("common_host.inspector.morphzInfo");
   const activityScope = executions ?? {
     projectId: conversationProjectId,
     conversationId,
@@ -282,13 +283,15 @@ export function createSubjectInspectorCommands({
             ?.workspace.inputs.find((i) => i.id === id);
       } catch (error) {
         setNotice(
-          error instanceof Error ? error.message : "原消息暂时无法读取。",
+          error instanceof Error
+            ? error.message
+            : t("common_host.inspector.originalMessageUnavailable"),
         );
         return;
       }
     }
     if (!source) {
-      setNotice("原消息暂时不在已加载的记录中。");
+      setNotice(t("common_host.inspector.originalMessageNotLoaded"));
       return;
     }
     keepExchangeOpen();

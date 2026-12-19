@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { CollaboratorView } from "../../../../packages/core/src/collaborators.js";
 import { listCollaborators } from "./collaborator-client.js";
+import { t } from "../i18n/index.js";
 
 export function useCollaborators(options: {
   enabled: boolean;
@@ -30,7 +31,11 @@ export function useCollaborators(options: {
       })
       .catch((err) => {
         if (abort.signal.aborted) return;
-        setError(err instanceof Error && err.message ? err.message : "加载伙伴失败。");
+        setError(
+          err instanceof Error && err.message
+            ? err.message
+            : t("collaborators.error.loadList"),
+        );
       })
       .finally(() => {
         if (!abort.signal.aborted) setLoading(false);

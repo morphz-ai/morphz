@@ -7,6 +7,7 @@ import {
   interfacePreferences,
   type InterfacePreferences,
 } from "../interface-preferences.js";
+import { getQueryLocale, setLocale, t, useLocale } from "../i18n/index.js";
 import { sidebarPreference } from "../sidebar-layout.js";
 import type { SubjectView } from "../subject-sidebar-model.js";
 import type { TaskListOptions } from "../task-list.js";
@@ -78,13 +79,18 @@ const defaultPrefs: Preferences = {
 
 // A synchronous witness evaluated afresh, not a retained Boot or request queue.
 export type { CurrentDestination } from "./use-workspace-navigation.js";
-const persistenceMessages = {
-  settings: "设置暂时无法持久保存。",
-  position: "当前位置暂时无法持久保存。",
-  recent: "最近打开记录暂时无法保存，内容不受影响。",
-} as const;
-type PersistenceNotice =
-  "" | (typeof persistenceMessages)[keyof typeof persistenceMessages];
+type PersistenceFailure = "settings" | "position" | "recent";
+function getPersistenceMessage(failure: PersistenceFailure): string {
+  switch (failure) {
+    case "settings":
+      return t("common_host.persistence.settingsFailed");
+    case "position":
+      return t("common_host.persistence.positionFailed");
+    case "recent":
+      return t("common_host.persistence.recentFailed");
+  }
+}
+type PersistenceNotice = "" | PersistenceFailure;
 
 export function useWorkspaceNavigationHost({
   identity,
@@ -93,6 +99,7 @@ export function useWorkspaceNavigationHost({
   identity: NavigationIdentity;
   getSnapshot: WorkspaceClient["getSnapshot"];
 }) {
+  useLocale();
   const [scope] = useState<NavigationIdentity>(() => ({ ...identity }));
   const [storage] = useState(() =>
     scopedStorage(`${scope.centerId}:${scope.principalId}`),
@@ -103,10 +110,16 @@ export function useWorkspaceNavigationHost({
   );
   const [prefs, setPrefs] = useState<Preferences>(() => {
     const p = readLocal<Partial<Preferences>>("preferences", {});
+    const queryLocale = getQueryLocale();
+    const resolvedPrefs = interfacePreferences({
+      ...p,
+      ...(queryLocale ? { locale: queryLocale } : {}),
+    });
+    setLocale(resolvedPrefs.locale, { persist: Boolean(queryLocale) });
     return {
       ...defaultPrefs,
       ...p,
-      ...interfacePreferences(p),
+      ...resolvedPrefs,
       ...sidebarPreference(p.sidebarWidth, p.sidebarCompact),
       subjectOpen:
         p.subjectOpen === true || (p.subjectOpen === undefined && p.collaboration === true),
@@ -131,7 +144,7 @@ export function useWorkspaceNavigationHost({
         : defaultPrefs.view,
     };
   });
-  const [persistenceNotice, setPersistenceNotice] =
+  const [persistenceFailure, setPersistenceFailure] =
     useState<PersistenceNotice>("");
   const state = useWorkspaceNavigationState();
   const lifetime = useRef({ active: false, incarnation: 0 });
@@ -185,7 +198,7 @@ export function useWorkspaceNavigationHost({
         writeLocal("preferences", next);
       } catch {
         // This feedback belongs to this same Host, never an unmounted child.
-        setPersistenceNotice(persistenceMessages[failure]);
+        setPersistenceFailure(failure);
       }
       return next;
     });
@@ -199,15 +212,17 @@ export function useWorkspaceNavigationHost({
       try {
         writeLocal("recent-content", next);
       } catch {
-        setPersistenceNotice(persistenceMessages.recent);
+        setPersistenceFailure("recent");
       }
       return next;
     });
   }
   return {
     prefs,
-    persistenceNotice,
-    dismissPersistenceNotice: () => setPersistenceNotice(""),
+    persistenceNotice: persistenceFailure
+      ? getPersistenceMessage(persistenceFailure)
+      : "",
+    dismissPersistenceNotice: () => setPersistenceFailure(""),
     storage,
     recentContentVisits,
     // The original state/intent/trail methods remain the sole navigation owner.

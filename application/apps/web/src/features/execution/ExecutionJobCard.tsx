@@ -13,6 +13,8 @@ import {
   ExecutionTargetIcon,
 } from "../../execution-target.js";
 import { Button } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
+import { intlLocale } from "../../i18n/format.js";
 
 /** Display only. The inspection controller/caller owns scope, authorization,
  * requests and receipts. Only explicit disclosure opens physical arguments. */
@@ -41,6 +43,7 @@ export function ExecutionJobCard({
   onStop: () => void;
   children?: ReactNode;
 }) {
+  useLocale();
   const [technical, setTechnical] = useState(false);
   const [resultExpanded, setResultExpanded] = useState(false);
   const technicalId = useId();
@@ -86,7 +89,7 @@ export function ExecutionJobCard({
       {presentation.result && (
         <p
           className="execution-step-result"
-          aria-label="返回结果解读"
+          aria-label={t("execution.job.resultSummary")}
           title={presentation.result}
         >
           {presentation.result}
@@ -95,9 +98,10 @@ export function ExecutionJobCard({
       <div className="execution-step-meta">
         <div className="execution-step-meta-info">
           <small className="execution-step-time">
-            {branchNumber !== undefined && <>分支 {branchNumber} · </>}
+            {branchNumber !== undefined &&
+              t("execution.job.branchPrefix", { number: branchNumber })}
             <time dateTime={job.created_at}>
-              {new Date(job.created_at).toLocaleString("zh-CN")}
+              {new Date(job.created_at).toLocaleString(intlLocale())}
             </time>
           </small>
           {target && (
@@ -111,11 +115,11 @@ export function ExecutionJobCard({
           )}
         </div>
         <div className="execution-step-actions">
-          <Tooltip label="技术详情">
+          <Tooltip label={t("execution.job.technicalDetails")}>
             <Button
               unstyled
               type="button"
-              aria-label="技术详情"
+              aria-label={t("execution.job.technicalDetails")}
               aria-expanded={technical}
               aria-controls={technicalId}
               onClick={() => {
@@ -128,11 +132,11 @@ export function ExecutionJobCard({
             </Button>
           </Tooltip>
           {job.result_event_id && (
-            <Tooltip label="查看结果">
+            <Tooltip label={t("execution.job.viewResult")}>
               <Button
                 unstyled
                 type="button"
-                aria-label="查看结果"
+                aria-label={t("execution.job.viewResult")}
                 aria-expanded={resultVisible}
                 aria-controls={resultId}
                 disabled={busy}
@@ -151,12 +155,12 @@ export function ExecutionJobCard({
             </Tooltip>
           )}
           {stoppable && !readOnly && (
-            <Tooltip label="停止此项执行">
+            <Tooltip label={t("execution.job.stopJob")}>
               <Button
                 unstyled
                 type="button"
                 className="execution-step-stop"
-                aria-label="停止此项执行"
+                aria-label={t("execution.job.stopJob")}
                 disabled={stopDisabled}
                 onClick={onStop}
               >
@@ -167,13 +171,15 @@ export function ExecutionJobCard({
         </div>
       </div>
       {job.exit_code != null && job.exit_code !== 0 && (
-        <small className="execution-exit-code">退出码 {job.exit_code}</small>
+        <small className="execution-exit-code">
+          {t("execution.job.exitCode", { code: job.exit_code })}
+        </small>
       )}
       {technical && (
         <div className="execution-technical" id={technicalId}>
           {job.request_loaded === false ? (
             <p role="status" className="muted">
-              正在读取参数…
+              {t("execution.job.loadingArgs")}
             </p>
           ) : (
             <ExecutionRequestDetails job={job} />
@@ -186,7 +192,7 @@ export function ExecutionJobCard({
           className="execution-result"
           id={resultId}
           role="region"
-          aria-label="返回结果"
+          aria-label={t("execution.job.returnedResult")}
         >
           {children}
         </div>

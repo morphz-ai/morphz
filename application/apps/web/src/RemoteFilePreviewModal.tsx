@@ -31,6 +31,7 @@ import {
   DialogTitle,
   Select,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 const SAFE_IMAGE_MEDIA_TYPES = new Set([
   "image/png",
@@ -134,6 +135,7 @@ export function RemoteFilePreviewModal({
   onClose,
   onRetry,
 }: RemoteFilePreviewModalProps) {
+  useLocale();
   const open = Boolean(file || loading || error);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -246,7 +248,11 @@ export function RemoteFilePreviewModal({
     } catch {}
   };
 
-  const title = file ? file.name : loading ? "正在打开文件…" : "无法打开文件";
+  const title = file
+    ? file.name
+    : loading
+      ? t("common.remoteFilePreview.opening")
+      : t("common.remoteFilePreview.openFailed");
   const path =
     file && !("blob" in file)
       ? file.resolvedPath
@@ -286,7 +292,7 @@ export function RemoteFilePreviewModal({
           <div className="file-preview-meta">
             {selectableTargets.length > 1 && onSelectTarget ? (
               <Select
-                aria-label="切换执行节点"
+                aria-label={t("common.remoteFilePreview.switchTargetAriaLabel")}
                 className="max-w-[180px]"
                 disabled={Boolean(loading)}
                 value={activeTargetId}
@@ -299,14 +305,14 @@ export function RemoteFilePreviewModal({
               >
                 {!activeTargetId ? (
                   <option value="" disabled>
-                    选择执行节点…
+                    {t("common.remoteFilePreview.selectTargetPlaceholder")}
                   </option>
                 ) : null}
                 {selectableTargets.map((target) => (
                   <option key={target.id} value={target.id}>
                     {target.name}
                     {target.status && target.status !== "online"
-                      ? "（离线）"
+                      ? t("common.remoteFilePreview.offlineSuffix")
                       : ""}
                   </option>
                 ))}
@@ -337,7 +343,7 @@ export function RemoteFilePreviewModal({
           <div
             className="file-preview-loading"
             role="status"
-            aria-label="正在读取文件"
+            aria-label={t("common.remoteFilePreview.loadingAriaLabel")}
           >
             <LoaderCircle
               className="motion-safe:animate-spin"
@@ -347,11 +353,13 @@ export function RemoteFilePreviewModal({
           </div>
         ) : error ? (
           <div className="rounded-lg border border-destructive/30 bg-destructive/8 p-4 text-sm text-destructive">
-            <p className="font-medium">读取失败</p>
+            <p className="font-medium">
+              {t("common.remoteFilePreview.readFailedTitle")}
+            </p>
             <p className="mt-1 text-ink-secondary">{error.message}</p>
             {selectableTargets.length > 1 && onSelectTarget ? (
               <p className="mt-2 text-xs text-ink-tertiary">
-                如果该文件位于其他执行节点，可在上方切换执行节点后重试。
+                {t("common.remoteFilePreview.switchTargetHint")}
               </p>
             ) : null}
           </div>
@@ -393,8 +401,7 @@ export function RemoteFilePreviewModal({
                   className="file-preview-document w-full"
                 />
                 <p className="text-[11px] text-ink-tertiary">
-                  如当前浏览器未内联显示
-                  PDF，请点击下方“下载文件”在本地阅读器中查看。
+                  {t("common.remoteFilePreview.pdfFallbackHint")}
                 </p>
               </div>
             ) : null}
@@ -418,8 +425,7 @@ export function RemoteFilePreviewModal({
             {previewKind.kind === "source-safe" ? (
               <div className="flex flex-col gap-2">
                 <div className="rounded-md border border-warning/25 bg-warning/8 px-3 py-1.5 text-[11px] text-ink-secondary">
-                  为避免脚本执行风险，HTML / SVG
-                  文件在浏览器中以源码只读视图展示；如需渲染可下载后查看。
+                  {t("common.remoteFilePreview.sourceSafeHint")}
                 </div>
                 <pre className="file-preview-text">{previewKind.text}</pre>
               </div>
@@ -432,14 +438,20 @@ export function RemoteFilePreviewModal({
             {previewKind.kind === "binary" ? (
               <div className="rounded-lg border border-border/50 bg-surface-subtle/40 p-4 text-xs text-ink-secondary">
                 <p className="text-sm font-medium text-ink">
-                  暂不支持在线直接预览该文件格式
+                  {t("common.remoteFilePreview.binaryUnsupported")}
                 </p>
                 <dl className="mt-3 grid grid-cols-[88px_1fr] gap-y-1.5 font-mono text-[11px]">
-                  <dt className="text-ink-tertiary">文件名</dt>
+                  <dt className="text-ink-tertiary">
+                    {t("common.remoteFilePreview.fileName")}
+                  </dt>
                   <dd className="truncate text-ink">{file.name}</dd>
-                  <dt className="text-ink-tertiary">媒体类型</dt>
+                  <dt className="text-ink-tertiary">
+                    {t("common.remoteFilePreview.mediaType")}
+                  </dt>
                   <dd className="truncate text-ink">{file.mediaType}</dd>
-                  <dt className="text-ink-tertiary">大小</dt>
+                  <dt className="text-ink-tertiary">
+                    {t("common.remoteFilePreview.size")}
+                  </dt>
                   <dd className="text-ink">{formatBytes(file.sizeBytes)}</dd>
                   {file.sha256 ? (
                     <>
@@ -458,7 +470,7 @@ export function RemoteFilePreviewModal({
         <DialogFooter className="file-preview-toolbar">
           {showRetry ? (
             <Button variant="primary" size="sm" onClick={onRetry}>
-              重试
+              {t("common.remoteFilePreview.retry")}
             </Button>
           ) : null}
           {canCopy ? (
@@ -468,13 +480,15 @@ export function RemoteFilePreviewModal({
               ) : (
                 <Copy size={15} aria-hidden="true" />
               )}
-              {copied ? "已复制" : "复制内容"}
+              {copied
+                ? t("common.remoteFilePreview.copied")
+                : t("common.remoteFilePreview.copyContent")}
             </Button>
           ) : null}
           {canDownload ? (
             <Button variant="secondary" size="sm" onClick={handleDownload}>
               <Download size={16} aria-hidden="true" />
-              下载文件
+              {t("common.remoteFilePreview.downloadFile")}
             </Button>
           ) : null}
         </DialogFooter>

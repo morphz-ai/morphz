@@ -5,6 +5,7 @@ import {
 } from "../../../../packages/core/src/bookmarks.js";
 import { RequestError } from "../application-transport.js";
 import type { applicationCall } from "../application-transport.js";
+import { t } from "../i18n/index.js";
 import { draftKey, scopedStorage } from "../local-preferences.js";
 
 export type BookmarkInteractionIdentity = {
@@ -41,9 +42,9 @@ export function createBookmarkInteractions(options: BookmarkInteractionPorts) {
     } = {},
   ) {
     const identity = current.current;
-    if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!identity) throw new Error(t("common_data.appNotReady"));
     if (!identity.capabilities.browserBookmarks)
-      throw new Error("浏览器收藏尚未接通新数据模型。");
+      throw new Error(t("common_data.bookmark.notConnected"));
     return z.array(bookmarkSchema).parse(
       await applicationCall("bookmarks.list", request, {
         identityGeneration: identity.csrfToken,
@@ -53,9 +54,9 @@ export function createBookmarkInteractions(options: BookmarkInteractionPorts) {
   }
   async function bookmarkCommand(operation: BookmarkOperation) {
     const identity = current.current;
-    if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (!identity) throw new Error(t("common_data.appNotReady"));
     if (!identity.capabilities.browserBookmarks)
-      throw new Error("浏览器收藏尚未接通新数据模型。");
+      throw new Error(t("common_data.bookmark.notConnected"));
     const scope = savedInputScope(identity);
     const { readLocal, writeLocal } = scopedStorage(scope);
     const hash = await crypto.subtle.digest(
@@ -69,7 +70,7 @@ export function createBookmarkInteractions(options: BookmarkInteractionPorts) {
         ).join(""),
     );
     if (current.current?.csrfToken !== identity.csrfToken)
-      throw new Error("身份已切换，操作未发送。");
+      throw new Error(t("common_data.operation.identitySwitched"));
     const command = readLocal<{
       commandId: string;
       operation: BookmarkOperation;

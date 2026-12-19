@@ -14,6 +14,7 @@ import {
   DialogTitle,
   FieldError,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 const PdfAttachment = lazy(() =>
   import("./PdfReader.js").then((m) => ({ default: m.PdfAttachment })),
 );
@@ -104,6 +105,7 @@ export function AttachmentPreview({
   onOpen?: (id: string) => void;
   onNotice?: (text: string) => void;
 }) {
+  useLocale();
   const [open, setOpen] = useState(false);
   const image = isRasterImageMime(a.mime);
   const url = scopeCloudApiUrl(
@@ -118,9 +120,11 @@ export function AttachmentPreview({
             ? "attachment-preview-button"
             : "attachment-preview-button message-file-chip"
         }
-        aria-description="已上传"
+        aria-description={t("common.attachmentPreview.uploaded")}
         title={a.name}
-        aria-label={`预览附件 ${a.name}`}
+        aria-label={t("common.attachmentPreview.previewAttachment", {
+          name: a.name,
+        })}
         onClick={() => setOpen(true)}
       >
         {image ? (
@@ -161,6 +165,7 @@ function Preview({
   onOpen?: (id: string) => void;
   onNotice?: (text: string) => void;
 }) {
+  useLocale();
   const imageSize = useImagePreviewSize();
   const isImage = isRasterImageMime(a.mime);
   const isPdf = a.mime?.toLowerCase() === "application/pdf";
@@ -182,7 +187,7 @@ function Preview({
     const abort = new AbortController();
     void fetch(url, { signal: abort.signal })
       .then(async (r) => {
-        if (!r.ok) throw new Error("附件不可读取，请检查连接与访问权限。");
+        if (!r.ok) throw new Error(t("common.attachmentPreview.unreadable"));
         setText(await r.text());
       })
       .catch((e) => {
@@ -198,7 +203,7 @@ function Preview({
     try {
       const response = await fetch(url);
       if (!response.ok) {
-        throw new Error("附件下载失败，请检查连接与访问权限。");
+        throw new Error(t("common.attachmentPreview.downloadFailedWithHint"));
       }
       const blob = await response.blob();
       const blobUrl = URL.createObjectURL(blob);
@@ -210,7 +215,11 @@ function Preview({
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "附件下载失败。");
+      setError(
+        e instanceof Error
+          ? e.message
+          : t("common.attachmentPreview.downloadFailed"),
+      );
     } finally {
       setDownloading(false);
     }
@@ -229,9 +238,15 @@ function Preview({
         assetId: a.assetId,
       });
       setSavedContent({ contentId: result.contentId, title: result.title });
-      onNotice?.(`已存入资料：${result.title}`);
+      onNotice?.(
+        t("common.attachmentPreview.savedNotice", { title: result.title }),
+      );
     } catch (e) {
-      setError(e instanceof Error ? e.message : "存入资料失败，请重试。");
+      setError(
+        e instanceof Error
+          ? e.message
+          : t("common.attachmentPreview.saveFailed"),
+      );
     } finally {
       setSavingToLibrary(false);
     }
@@ -241,7 +256,7 @@ function Preview({
     <Dialog
       className={`attachment-preview-dialog${isImage ? " image-preview-dialog" : ""}`}
       style={isImage ? imageSize.style : undefined}
-      aria-label={`附件预览：${a.name}`}
+      aria-label={t("common.attachmentPreview.dialogLabel", { name: a.name })}
       lightDismiss
       size="lg"
       onClose={onClose}
@@ -261,7 +276,7 @@ function Preview({
                 }}
               >
                 <ExternalLink size={13} aria-hidden="true" />
-                <span>打开资料</span>
+                <span>{t("common.attachmentPreview.openLibraryItem")}</span>
               </Button>
             ) : (
               <Button
@@ -272,7 +287,11 @@ function Preview({
                 onClick={() => void handleSaveToLibrary()}
               >
                 <BookmarkPlus size={13} aria-hidden="true" />
-                <span>{savingToLibrary ? "正在存入…" : "存入资料"}</span>
+                <span>
+                  {savingToLibrary
+                    ? t("common.attachmentPreview.savingToLibrary")
+                    : t("common.attachmentPreview.saveToLibrary")}
+                </span>
               </Button>
             ))}
           {isText && text !== null && (
@@ -292,7 +311,11 @@ function Preview({
               ) : (
                 <Copy size={13} aria-hidden="true" />
               )}
-              <span>{copied ? "已复制" : "复制内容"}</span>
+              <span>
+                {copied
+                  ? t("common.attachmentPreview.copied")
+                  : t("common.attachmentPreview.copyContent")}
+              </span>
             </Button>
           )}
           <Button
@@ -303,24 +326,33 @@ function Preview({
             onClick={() => void handleDownload()}
           >
             <Download size={13} aria-hidden="true" />
-            <span>{downloading ? "下载中…" : "下载"}</span>
+            <span>
+              {downloading
+                ? t("common.attachmentPreview.downloading")
+                : t("common.attachmentPreview.download")}
+            </span>
           </Button>
         </div>
-        <DialogClose aria-label="关闭附件预览" onClick={onClose} />
+        <DialogClose
+          aria-label={t("common.attachmentPreview.closePreview")}
+          onClick={onClose}
+        />
       </DialogHeader>
       {error ? (
         <FieldError>{error}</FieldError>
       ) : isPdf ? (
         <Suspense
           fallback={
-            <p className="text-xs text-muted-foreground py-4">正在打开 PDF…</p>
+            <p className="text-xs text-muted-foreground py-4">
+              {t("common.attachmentPreview.openingPdf")}
+            </p>
           }
         >
           <PdfAttachment url={url} />
         </Suspense>
       ) : isText ? (
         <pre className="max-h-[calc(100dvh-112px)] overflow-auto rounded-control border border-border bg-surface-subtle p-3 text-xs whitespace-pre-wrap break-words">
-          {text ?? "正在读取…"}
+          {text ?? t("common.attachmentPreview.loading")}
         </pre>
       ) : isImage ? (
         <img
@@ -328,7 +360,7 @@ function Preview({
           alt={a.name}
           className="w-auto rounded-control object-contain"
           onLoad={imageSize.onLoad}
-          onError={() => setError("图片不可读取，请检查连接与访问权限。")}
+          onError={() => setError(t("common.attachmentPreview.imageUnreadable"))}
         />
       ) : (
         <div className="flex flex-col gap-3 rounded-control border border-border bg-surface-subtle p-4 text-xs">
@@ -337,7 +369,9 @@ function Preview({
             <span className="truncate">{a.name}</span>
           </div>
           <p className="text-muted-foreground">
-            文件类型：{a.mime ?? "application/octet-stream"}
+            {t("common.attachmentPreview.fileType", {
+              mime: a.mime ?? "application/octet-stream",
+            })}
           </p>
           <div>
             <Button
@@ -348,7 +382,11 @@ function Preview({
               onClick={() => void handleDownload()}
             >
               <Download size={14} aria-hidden="true" />
-              <span>{downloading ? "下载中…" : "下载文件"}</span>
+              <span>
+                {downloading
+                  ? t("common.attachmentPreview.downloading")
+                  : t("common.attachmentPreview.downloadFile")}
+              </span>
             </Button>
           </div>
         </div>

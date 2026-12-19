@@ -25,6 +25,7 @@ import { applicationCall, RequestError } from "./application-transport.js";
 import { createCognitiveAppClient } from "./cognitive-app-client.js";
 import { parseCognitiveAppCatalog } from "../../../packages/core/src/cognitive-app-api.js";
 import { storageScope } from "./local-preferences.js";
+import { t, useLocale } from "./i18n/index.js";
 import {
   morphzAgentAccess,
   browserReferenceSchema,
@@ -564,13 +565,13 @@ async function collectPages<T, C>(
     const page = await read(after);
     for (const item of page.items) {
       const key = identity(item);
-      if (seen.has(key)) throw new Error("目录分页重复返回同一对象，请重试。");
+      if (seen.has(key)) throw new Error(t("common_b.platform.duplicatePageItem"));
       seen.add(key);
       items.push(item);
     }
     if (!page.nextCursor) return items;
     if (!page.items.length || items.length > maximum)
-      throw new Error("目录超出当前界面的加载范围，请使用筛选或分页入口。");
+      throw new Error(t("common_b.platform.directoryLimitExceeded"));
     after = page.nextCursor;
   }
 }
@@ -826,7 +827,7 @@ export class PlatformClient {
       .catch((error: unknown) => {
         if (error instanceof RequestError) throw error;
         throw new Error(
-          `platform.bootstrap: ${error instanceof Error ? error.message : "请求失败"}`,
+          `platform.bootstrap: ${error instanceof Error ? error.message : t("common_b.requestFailed")}`,
           { cause: error },
         );
       });
@@ -997,7 +998,7 @@ export class PlatformClient {
       .catch((error: unknown) => {
         if (error instanceof RequestError) throw error;
         throw new Error(
-          `${method}: ${error instanceof Error ? error.message : "请求失败"}`,
+          `${method}: ${error instanceof Error ? error.message : t("common_b.requestFailed")}`,
           { cause: error },
         );
       });
@@ -1823,7 +1824,7 @@ export class PlatformClient {
   ) {
     const unique = [...new Set(contentIds)];
     if (unique.length > 200)
-      throw new Error("单次读取的内容引用过多，请缩小范围。");
+      throw new Error(t("common_b.platform.tooManyContentRefs"));
     const chunks: string[][] = [];
     for (let offset = 0; offset < unique.length; offset += 50) {
       chunks.push(unique.slice(offset, offset + 50));
@@ -1911,11 +1912,11 @@ export class PlatformClient {
         for (const entry of page.items) {
           const prior = found.get(entry.appObjectId);
           if (prior && prior.id !== entry.id)
-            throw new Error("同名应用对象来自多个实例，无法确定原件。");
+            throw new Error(t("common_b.platform.ambiguousAppObject"));
           found.set(entry.appObjectId, entry);
         }
         read += page.items.length;
-        if (read > 500) throw new Error("应用对象引用过多，请缩小读取范围。");
+        if (read > 500) throw new Error(t("common_b.platform.tooManyAppObjectRefs"));
         before = page.nextCursor ?? undefined;
       } while (before);
     }
@@ -2519,6 +2520,7 @@ export class PlatformClient {
  * never downloads project, app, Runtime or message history into one snapshot.
  */
 export function usePlatformConnection() {
+  useLocale();
   const [client, setClient] = useState<PlatformClient | null>(null);
   const [authenticationRequired, setAuthenticationRequired] = useState(false);
   const [error, setError] = useState("");
@@ -2544,7 +2546,7 @@ export function usePlatformConnection() {
         setAuthenticationRequired(true);
       }
       setError(
-        cause instanceof Error ? cause.message : "暂时无法连接，请重试。",
+        cause instanceof Error ? cause.message : t("common_b.platform.connectionFailed"),
       );
     }
   }, []);

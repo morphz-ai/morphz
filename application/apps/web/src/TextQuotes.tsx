@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { t, useLocale } from "./i18n/index.js";
 import { MessageSquarePlus, MessageCircle, X, ArrowUpLeft } from "lucide-react";
 import type { InputDispatchMode } from "../../../packages/core/src/model.js";
 import {
@@ -103,6 +104,7 @@ export function TextQuoteProvider({
   discussionPanel?: ReactNode;
   children?: ReactNode;
 }) {
+  useLocale();
   const latest = useRef({
     quotes,
     disabled,
@@ -169,9 +171,7 @@ export function TextQuoteProvider({
     const timeout = setTimeout(() => {
       observer.disconnect();
       if (!finished)
-        latest.current.onNotice(
-          "已打开来源；原文位置暂时无法精确定位，引用内容仍保留。",
-        );
+        latest.current.onNotice(t("conversation.quotes.openImprecise"));
     }, 5000);
     return () => {
       clearTimeout(timeout);
@@ -214,7 +214,7 @@ export function TextQuoteProvider({
     if (existing) return existing.id;
     const result = textQuotesSchema.safeParse([...current.quotes, quote]);
     if (!result.success) {
-      current.onNotice("引用内容过长，请分次发送。");
+      current.onNotice(t("conversation.quotes.tooLong"));
       return;
     }
     current.quotes = result.data;
@@ -496,7 +496,7 @@ export function TextQuoteProvider({
                 data-quote-ui="true"
                 className="text-quote-select"
                 role="toolbar"
-                aria-label="选文操作"
+                aria-label={t("conversation.quotes.toolbarLabel")}
                 onPointerDown={(e) => e.preventDefault()}
               >
                 <Button
@@ -505,7 +505,7 @@ export function TextQuoteProvider({
                   onClick={() => comment(offer)}
                 >
                   <MessageSquarePlus size={14} />
-                  加入对话
+                  {t("conversation.quotes.addToChat")}
                 </Button>
                 {!discussionDisabled && (
                   <Button
@@ -517,7 +517,7 @@ export function TextQuoteProvider({
                     }}
                   >
                     <MessageCircle size={14} />
-                    讨论
+                    {t("conversation.quotes.discuss")}
                   </Button>
                 )}
               </PopoverSurface>
@@ -530,7 +530,9 @@ export function TextQuoteProvider({
                 key={m.id}
                 className="text-quote-marker"
                 style={{ left: m.point.x, top: m.point.y }}
-                aria-label={`编辑引用 ${m.index + 1} 的评论`}
+                aria-label={t("conversation.quotes.editCommentAria", {
+                  index: m.index + 1,
+                })}
                 aria-expanded={editing?.id === m.id}
                 disabled={disabled}
                 onPointerDown={(e) => e.preventDefault()}
@@ -553,7 +555,14 @@ export function TextQuoteProvider({
               const isMac =
                 typeof navigator !== "undefined" &&
                 /Mac|iPhone|iPad/.test(navigator.platform);
-              const hintText = `${sendShortcut === "mod-enter" ? (isMac ? "⌘↵" : "Ctrl+↵") : "Enter"} 发送 · 点空白保留`;
+              const hintText = t("conversation.quotes.editorHint", {
+                shortcut:
+                  sendShortcut === "mod-enter"
+                    ? isMac
+                      ? "⌘↵"
+                      : "Ctrl+↵"
+                    : "Enter",
+              });
               const submitFromEditor = (mode: InputDispatchMode) => {
                 if (
                   latest.current.disabled ||
@@ -570,7 +579,9 @@ export function TextQuoteProvider({
                   data-quote-ui="true"
                   className="text-quote-editor"
                   role="dialog"
-                  aria-label={`引用 ${index} 的评论`}
+                  aria-label={t("conversation.quotes.commentDialogAria", {
+                    index,
+                  })}
                   onBlur={(event) => {
                     if (
                       !panel.current?.contains(
@@ -594,13 +605,15 @@ export function TextQuoteProvider({
                     key={quote.id}
                     autoFocus
                     rows={2}
-                    aria-label={`引用 ${index} 的评论（可选）`}
+                    aria-label={t("conversation.quotes.commentOptionalAria", {
+                      index,
+                    })}
                     aria-keyshortcuts={
                       sendShortcut === "mod-enter"
                         ? "Control+Enter Meta+Enter Alt+Enter"
                         : "Enter Alt+Enter"
                     }
-                    placeholder="写下评论…"
+                    placeholder={t("conversation.quotes.commentPlaceholder")}
                     maxLength={10000}
                     disabled={disabled}
                     value={quote.comment}
@@ -671,6 +684,7 @@ function QuoteEditorSendButton({
   bindings?: SendBindings;
   onSend: (mode: InputDispatchMode) => void;
 }) {
+  useLocale();
   const [gesture, setGesture] = useState<SendGesture>("primary");
   useEffect(() => {
     const update = (event: KeyboardEvent) => {
@@ -693,14 +707,14 @@ function QuoteEditorSendButton({
   const mode = bindings[gesture];
   const label =
     mode === "parallel"
-      ? "并发发送"
+      ? t("conversation.send.parallel")
       : mode === "follow_up"
-        ? "跟进发送"
+        ? t("conversation.send.followUp")
         : mode === "interrupt" && gesture !== "primary"
-          ? "打断发送"
+          ? t("conversation.send.interrupt")
           : hasExtraDraft
-            ? "连同草稿一起发送"
-            : "发送";
+            ? t("conversation.quotes.sendWithDraft")
+            : t("conversation.quotes.send");
   const unavailable = disabled ? disabledReason : undefined;
   return (
     <Tooltip label={unavailable ? "" : label}>
@@ -735,13 +749,14 @@ export function TextQuoteDrafts({
   quotes: TextQuote[];
   disabled: boolean;
 }) {
+  useLocale();
   const actions = useTextQuotes();
   return (
     <div
       className="text-quote-drafts"
       data-quote-ui="true"
       role="group"
-      aria-label="选文与评论"
+      aria-label={t("conversation.quotes.draftsGroupLabel")}
     >
       {quotes.map((q, index) => (
         <div className="text-quote-chip" key={q.id}>
@@ -750,7 +765,9 @@ export function TextQuoteDrafts({
               unstyled
               className="text-quote-reply"
               title={q.discussionReply.text}
-              aria-label={`查看引用 ${index + 1} 的原文和讨论回复`}
+              aria-label={t("conversation.quotes.viewReplyAria", {
+                index: index + 1,
+              })}
               onClick={() => actions?.open(q.id)}
             >
               <span className="text-quote-number">{index + 1}</span>
@@ -763,8 +780,13 @@ export function TextQuoteDrafts({
               <Button
                 unstyled
                 className="text-quote-source"
-                title={`查看原文 · ${quoteSourceLabel(q.source)}${q.draft ? " · 编辑中" : ""}`}
-                aria-label={`查看引用 ${index + 1} 的原文`}
+                title={t("conversation.quotes.viewSourceTitle", {
+                  source: quoteSourceLabel(q.source),
+                  editing: q.draft ? t("conversation.quotes.editingSuffix") : "",
+                })}
+                aria-label={t("conversation.quotes.viewSourceAria", {
+                  index: index + 1,
+                })}
                 onClick={() => actions?.open(q.id)}
               >
                 <span className="text-quote-number">{index + 1}</span>
@@ -773,8 +795,10 @@ export function TextQuoteDrafts({
                 unstyled
                 className="text-quote-edit"
                 disabled={disabled}
-                title={`${quoteSourceLabel(q.source)}${q.draft ? " · 编辑中" : ""}\n${q.text}${q.comment ? `\n${q.comment}` : ""}`}
-                aria-label={`编辑引用 ${index + 1} 的评论`}
+                title={`${quoteSourceLabel(q.source)}${q.draft ? t("conversation.quotes.editingSuffix") : ""}\n${q.text}${q.comment ? `\n${q.comment}` : ""}`}
+                aria-label={t("conversation.quotes.editCommentAria", {
+                  index: index + 1,
+                })}
                 onClick={(e) => {
                   const r = e.currentTarget.getBoundingClientRect();
                   actions?.edit(q.id, { x: r.right, y: r.top, above: true });
@@ -784,7 +808,7 @@ export function TextQuoteDrafts({
                 {q.comment && (
                   <span
                     className="text-quote-comment-dot"
-                    aria-label="已评论"
+                    aria-label={t("conversation.quotes.commentedAria")}
                   />
                 )}
               </Button>
@@ -794,7 +818,9 @@ export function TextQuoteDrafts({
             unstyled
             className="text-quote-remove"
             disabled={disabled}
-            aria-label={`移除引用 ${index + 1}`}
+            aria-label={t("conversation.quotes.removeAria", {
+              index: index + 1,
+            })}
             onClick={() => actions?.remove(q.id)}
           >
             <X size={13} />
@@ -813,11 +839,15 @@ export function SentTextQuotes({
   onOpen: (q: TextQuote) => void;
   message?: { source: TextQuoteSource; body: string };
 }) {
+  useLocale();
   const comments = message
     ? authoredMessageText({ body: message.body, textQuotes: quotes }).comments
     : [];
   return (
-    <div className="sent-text-quotes" aria-label="引用与评论">
+    <div
+      className="sent-text-quotes"
+      aria-label={t("conversation.quotes.sentGroupLabel")}
+    >
       {quotes.map((q, index) => (
         <SentTextQuote
           key={q.id}
@@ -845,6 +875,7 @@ function SentTextQuote({
   onOpen: (quote: TextQuote) => void;
   commentSource?: ReturnType<typeof quoteSource>;
 }) {
+  useLocale();
   const [open, setOpen] = useState(false);
   const id = useId();
   const entry = useRef<HTMLDivElement>(null);
@@ -945,8 +976,17 @@ function SentTextQuote({
           unstyled
           className="sent-text-quote"
           ref={trigger}
-          title={`查看原文 · ${quoteSourceLabel(quote.source)}`}
-          aria-label={`查看引用 ${index + 1} 的原文${quote.discussionReply ? "和讨论回复" : ""}`}
+          title={t("conversation.quotes.viewSourceTitle", {
+            source: quoteSourceLabel(quote.source),
+            editing: "",
+          })}
+          aria-label={
+            quote.discussionReply
+              ? t("conversation.quotes.viewSourceWithReplyAria", {
+                  index: index + 1,
+                })
+              : t("conversation.quotes.viewSourceAria", { index: index + 1 })
+          }
           aria-controls={open ? id : undefined}
           onClick={() => {
             cancelClose();
@@ -966,7 +1006,9 @@ function SentTextQuote({
         <Button
           unstyled
           className="sent-text-quote-preview-toggle"
-          aria-label={`阅读引用 ${index + 1} 的全文`}
+          aria-label={t("conversation.quotes.readFullAria", {
+            index: index + 1,
+          })}
           aria-expanded={open}
           aria-controls={id}
           onPointerDown={(event) => event.preventDefault()}
@@ -975,7 +1017,7 @@ function SentTextQuote({
             setOpen(!open);
           }}
         >
-          全文
+          {t("conversation.quotes.fullText")}
         </Button>
       </div>
       <PopoverSurface
@@ -985,7 +1027,9 @@ function SentTextQuote({
         popover="manual"
         inert={!open}
         role="region"
-        aria-label={`引用 ${index + 1} 全文`}
+        aria-label={t("conversation.quotes.fullRegionAria", {
+          index: index + 1,
+        })}
         tabIndex={0}
         data-quote-ignore="true"
         onPointerEnter={cancelClose}
@@ -1002,7 +1046,7 @@ function SentTextQuote({
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label="关闭引用全文"
+            aria-label={t("conversation.quotes.closeFullAria")}
             onClick={closeToTrigger}
           >
             <X size={14} aria-hidden="true" />

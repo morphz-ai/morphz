@@ -1,4 +1,5 @@
 import type { Boot } from "../client.js";
+import { t } from "../i18n/index.js";
 import type { createOperationDelivery } from "./operation-delivery.js";
 
 type Delivery = ReturnType<typeof createOperationDelivery>;
@@ -46,7 +47,7 @@ export function createApplicationViewDelivery(options: {
     );
     const captured = capturedView && { ...capturedView };
     if (!identity || !captured)
-      return Promise.reject(new Error("原应用窗口已不可用或无访问权限。"));
+      return Promise.reject(new Error(t("common_data.appView.unavailable")));
     const earlier = options.pending.get(operation.instanceId);
     const previous =
       earlier && sameIdentity(earlier.identity, identity)
@@ -68,7 +69,7 @@ export function createApplicationViewDelivery(options: {
         view.applicationVersion !== captured.applicationVersion ||
         view.status !== "open"
       )
-        throw new Error("原应用窗口已不可用或无访问权限。");
+        throw new Error(t("common_data.appView.unavailable"));
       const base = confirmed?.base ?? operation.expectedRevision;
       const expectedRevision = confirmed?.next ?? operation.expectedRevision;
       if (
@@ -78,7 +79,7 @@ export function createApplicationViewDelivery(options: {
         view.revision < base ||
         view.revision > expectedRevision
       )
-        throw new Error("应用窗口已变化，请刷新后重试。");
+        throw new Error(t("common_data.appView.changed"));
       const ordered = [...args] as Parameters<Delivery["execute"]>;
       ordered[0] = { ...operation, expectedRevision };
       receipt = await options.execute(...ordered);

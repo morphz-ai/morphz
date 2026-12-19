@@ -20,19 +20,25 @@ import type { PlatformContent } from "./platform-client.js";
 import { TaskArrangement } from "./TaskArrangement.js";
 import { reasoningLabels } from "../../../packages/core/src/inference.js";
 import { Button } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
+import { intlLocale } from "./i18n/format.js";
 
-const executionLabel = {
-  planned: "待处理",
-  active: "进行中",
-  waiting: "等待",
-  completed: "已完成",
-  cancelled: "已取消",
-};
-const assignmentLabel = {
-  proposed: "待接受",
-  accepted: "已接受",
-  declined: "已拒绝",
-};
+function getExecutionLabels() {
+  return {
+    planned: t("tasks.status.planned"),
+    active: t("tasks.status.active"),
+    waiting: t("tasks.status.waiting"),
+    completed: t("tasks.status.completed"),
+    cancelled: t("tasks.status.cancelled"),
+  };
+}
+function getAssignmentLabels() {
+  return {
+    proposed: t("tasks.assignment.proposed"),
+    accepted: t("tasks.assignment.accepted"),
+    declined: t("tasks.assignment.declined"),
+  };
+}
 
 /** Reading a task is not editing its database fields. */
 export function TaskSummary({
@@ -52,6 +58,9 @@ export function TaskSummary({
   onOpen: (id: string) => void;
   client?: WorkspaceClient;
 }) {
+  useLocale();
+  const executionLabel = getExecutionLabels();
+  const assignmentLabel = getAssignmentLabels();
   const assignee = state.actants.find((a) => a.id === value.assigneeId);
   const StatusIcon =
     value.execution === "completed"
@@ -156,9 +165,9 @@ export function TaskSummary({
         (id) =>
           state.artifacts.find((a) => a.id === id)?.title ??
           client?.contentCatalog.find((entry) => entry.id === id)?.title ??
-          "不可用对象",
+          t("tasks.common.unavailableObject"),
       )
-      .join("、");
+      .join(t("tasks.common.listSeparator"));
   return (
     <div className="task-summary">
       {client && artifact.content.kind === "task" ? (
@@ -168,31 +177,38 @@ export function TaskSummary({
           client={client}
         />
       ) : (
-        <dl className="task-properties" aria-label="事项属性">
+        <dl
+          className="task-properties"
+          aria-label={t("tasks.summary.propertiesAria")}
+        >
           <div className="task-state" data-state={value.execution}>
-            <dt className="sr-only">执行进度</dt>
+            <dt className="sr-only">{t("tasks.summary.progress")}</dt>
             <dd>
               <StatusIcon size={15} />
               {value.assignment === "declined" &&
               !["completed", "cancelled"].includes(value.execution)
-                ? "待重新安排"
+                ? t("tasks.status.needsReschedule")
                 : value.execution === "planned" && assignee?.kind === "human"
-                  ? "待处理"
+                  ? t("tasks.status.planned")
                   : executionLabel[value.execution]}
             </dd>
           </div>
           <div>
             <dt>
               <UserRound size={14} />
-              <span className="sr-only">负责人</span>
+              <span className="sr-only">{t("tasks.summary.assignee")}</span>
             </dt>
-            <dd>{!value.assigneeId ? "未指派" : actorName(state, value.assigneeId)}</dd>
+            <dd>
+              {!value.assigneeId
+                ? t("tasks.common.unassigned")
+                : actorName(state, value.assigneeId)}
+            </dd>
           </div>
           {value.dueDate && (
             <div>
               <dt>
                 <CalendarDays size={14} />
-                <span className="sr-only">截止日期</span>
+                <span className="sr-only">{t("tasks.summary.dueDate")}</span>
               </dt>
               <dd>{value.dueDate}</dd>
             </div>
@@ -201,23 +217,30 @@ export function TaskSummary({
             <div>
               <dt>
                 <Cpu size={14} />
-                <span className="sr-only">执行模型</span>
+                <span className="sr-only">
+                  {t("tasks.summary.executionModel")}
+                </span>
               </dt>
               <dd>
-                {value.model || "自动选择模型"}
+                {value.model || t("tasks.summary.autoModel")}
                 {value.reasoningEffort
-                  ? ` · 思考深度：${reasoningLabels[value.reasoningEffort]}`
+                  ? ` · ${t("tasks.summary.reasoningEffort", {
+                      value: reasoningLabels[value.reasoningEffort],
+                    })}`
                   : ""}
               </dd>
             </div>
           )}
         </dl>
       )}
-      <div className="task-description" aria-label="事项说明">
+      <div
+        className="task-description"
+        aria-label={t("tasks.summary.descriptionAria")}
+      >
         {value.description ? (
           <TaskMarkdown source={value.description} />
         ) : (
-          <p className="muted">还没有补充说明。</p>
+          <p className="muted">{t("tasks.summary.noDescription")}</p>
         )}
       </div>
       {onCompose && (
@@ -225,17 +248,20 @@ export function TaskSummary({
           variant="secondary"
           size="sm"
           className="task-compose-action secondary-action"
-          aria-label="补充或调整"
-          title="补充或调整这项工作"
+          aria-label={t("tasks.summary.composeAria")}
+          title={t("tasks.summary.composeTitle")}
           onClick={onCompose}
         >
           <MessageCircle aria-hidden="true" />
-          补充
+          {t("tasks.summary.compose")}
         </Button>
       )}
       {results.length > 0 && (
-        <section className="task-results" aria-label="事项成果">
-          <h2>成果</h2>
+        <section
+          className="task-results"
+          aria-label={t("tasks.summary.resultsAria")}
+        >
+          <h2>{t("tasks.summary.resultsHeading")}</h2>
           {results.map(({ id, entry }) => {
             const isDeleted =
               !!entry &&
@@ -244,14 +270,19 @@ export function TaskSummary({
             if (!entry) {
               return (
                 <Button unstyled key={id} disabled>
-                  {resolvingResults ? "成果加载中…" : "成果暂不可用"}
+                  {resolvingResults
+                    ? t("tasks.summary.resultsLoading")
+                    : t("tasks.summary.resultUnavailable")}
                 </Button>
               );
             }
             if (isDeleted) {
+              const deletedLabel = t("tasks.common.deletedLibrarySuffix", {
+                title: entry.title,
+              });
               return (
-                <Button unstyled key={id} disabled title={`${entry.title}（该资料已被彻底清理）`}>
-                  {entry.title}（该资料已被彻底清理）
+                <Button unstyled key={id} disabled title={deletedLabel}>
+                  {deletedLabel}
                 </Button>
               );
             }
@@ -264,60 +295,70 @@ export function TaskSummary({
         </section>
       )}
       <details className="task-metadata">
-        <summary>安排详情</summary>
+        <summary>{t("tasks.summary.detailsSummary")}</summary>
         <dl>
           <div>
-            <dt>执行进度</dt>
+            <dt>{t("tasks.summary.progress")}</dt>
             <dd>{executionLabel[value.execution]}</dd>
           </div>
           <div>
-            <dt>分派状态</dt>
-            <dd>{!value.assigneeId ? "未指派" : assignmentLabel[value.assignment]}</dd>
+            <dt>{t("tasks.summary.assignmentStatus")}</dt>
+            <dd>
+              {!value.assigneeId
+                ? t("tasks.common.unassigned")
+                : assignmentLabel[value.assignment]}
+            </dd>
           </div>
           <div>
-            <dt>交付验收</dt>
+            <dt>{t("tasks.summary.deliveryReview")}</dt>
             <dd>
               {
-                { none: "尚未交付", ready: "待验收", accepted: "已验收" }[
-                  value.delivery
-                ]
+                {
+                  none: t("tasks.delivery.none"),
+                  ready: t("tasks.delivery.ready"),
+                  accepted: t("tasks.delivery.accepted"),
+                }[value.delivery]
               }
             </dd>
           </div>
           {value.notBefore && (
             <div>
-              <dt>开始时间</dt>
-              <dd>{new Date(value.notBefore).toLocaleString("zh-CN")}</dd>
+              <dt>{t("tasks.summary.startTime")}</dt>
+              <dd>{new Date(value.notBefore).toLocaleString(intlLocale())}</dd>
             </div>
           )}
           {value.everySeconds !== null && (
             <div>
-              <dt>重复安排</dt>
-              <dd>每 {value.everySeconds / 60} 分钟</dd>
+              <dt>{t("tasks.summary.recurrence")}</dt>
+              <dd>
+                {t("tasks.summary.everyMinutes", {
+                  count: value.everySeconds / 60,
+                })}
+              </dd>
             </div>
           )}
           {value.dependsOnIds.length > 0 && (
             <div>
-              <dt>依赖事项</dt>
+              <dt>{t("tasks.summary.dependencies")}</dt>
               <dd>{relatedNames(value.dependsOnIds)}</dd>
             </div>
           )}
           {value.watchSourceIds.length > 0 && (
             <div>
-              <dt>关注来源</dt>
+              <dt>{t("tasks.summary.watchSources")}</dt>
               <dd>{relatedNames(value.watchSourceIds)}</dd>
             </div>
           )}
           <div>
-            <dt>创建者</dt>
+            <dt>{t("tasks.summary.creator")}</dt>
             <dd>{actorName(state, artifact.createdBy.actantId)}</dd>
           </div>
           <div>
-            <dt>创建时间</dt>
-            <dd>{new Date(artifact.createdAt).toLocaleString("zh-CN")}</dd>
+            <dt>{t("tasks.summary.createdAt")}</dt>
+            <dd>{new Date(artifact.createdAt).toLocaleString(intlLocale())}</dd>
           </div>
           <div>
-            <dt>当前查看</dt>
+            <dt>{t("tasks.summary.currentVersion")}</dt>
             <dd>v{revision}</dd>
           </div>
         </dl>

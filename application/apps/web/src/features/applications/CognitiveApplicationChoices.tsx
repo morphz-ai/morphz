@@ -18,6 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 
 /** The same explicit option content is used by Workbench, Launcher/Dock and
  * input association. It selects no first/default connection and performs no IO. */
@@ -34,12 +35,13 @@ export function CognitiveApplicationChoices({
   purpose?: "input" | "view";
   onChoose(target: CognitiveAppApplicationTarget): void;
 }) {
+  useLocale();
   return (
     <div className="cognitive-application-choices">
       <p className="cognitive-application-choices-help">
         {purpose === "view"
-          ? "明确选择此界面的数据连接；不会授权新访问、开始任务或发送输入。"
-          : "选择应用和数据连接，仅用于本次输入；不会打开界面或开始工作。"}
+          ? t("applications.choices.helpView")
+          : t("applications.choices.helpInput")}
       </p>
       {disabledReason && (
         <p role="status" className="text-xs text-muted-foreground">
@@ -48,7 +50,7 @@ export function CognitiveApplicationChoices({
       )}
       {entries.length === 0 && (
         <p role="status" className="text-xs text-muted-foreground">
-          当前没有可选择的应用，原草稿和应用目标仍保留。
+          {t("applications.choices.empty")}
         </p>
       )}
       {entries.map((entry) => {
@@ -69,10 +71,10 @@ export function CognitiveApplicationChoices({
                 </h3>
                 <p>
                   {entry.gui === "absent"
-                    ? "此应用没有独立界面。"
+                    ? t("applications.choices.guiAbsent")
                     : entry.gui === "available"
-                      ? "可打开独立界面，也可用于本次输入。"
-                      : "应用界面尚未开放，仍可用于本次输入。"}
+                      ? t("applications.choices.guiAvailable")
+                      : t("applications.choices.guiUnavailable")}
                 </p>
               </div>
             </header>
@@ -95,16 +97,24 @@ export function CognitiveApplicationChoices({
                     <Button
                       unstyled
                       type="button"
-                      aria-label={`${purpose === "view" ? "打开" : "使用"}${entry.metadata.title} ${entry.metadata.version}，数据连接 ${connection.connectionId}`}
+                      aria-label={t("applications.choices.connectionAria", {
+                        action:
+                          purpose === "view"
+                            ? t("applications.choices.actionOpen")
+                            : t("applications.choices.actionUse"),
+                        title: entry.metadata.title,
+                        version: entry.metadata.version,
+                        connectionId: connection.connectionId,
+                      })}
                       aria-pressed={selected}
                       disabled={!!reason || !target}
                       title={
                         reason ||
                         (connection.state === "active"
                           ? purpose === "view"
-                            ? "打开已获权的独立界面，不发送或开始执行"
-                            : "仅指定下一次输入，不发送或开始执行"
-                          : "此数据连接已停用或不可用")
+                            ? t("applications.choices.titleViewActive")
+                            : t("applications.choices.titleInputActive")
+                          : t("applications.choices.titleConnectionUnavailable"))
                       }
                       onClick={() => {
                         if (target && !reason) onChoose(target);
@@ -114,12 +124,14 @@ export function CognitiveApplicationChoices({
                         <strong>{connection.dataAuthorityId}</strong>
                         <small>{connection.serviceId}</small>
                         <small>
-                          数据连接 {connection.connectionId}
+                          {t("applications.choices.connectionLabel", {
+                            connectionId: connection.connectionId,
+                          })}
                           {connection.state === "active"
-                            ? " · 已启用"
+                            ? t("applications.choices.stateActiveSuffix")
                             : connection.state === "disabled"
-                              ? " · 已停用"
-                              : " · 不可用"}
+                              ? t("applications.choices.stateDisabledSuffix")
+                              : t("applications.choices.stateUnavailableSuffix")}
                         </small>
                       </span>
                       {selected && <Check aria-hidden="true" />}
@@ -154,6 +166,7 @@ export function CognitiveApplicationPicker({
   onClear?(): void;
   onClose(): void;
 }) {
+  useLocale();
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   return (
@@ -167,9 +180,14 @@ export function CognitiveApplicationPicker({
     >
       <DialogHeader>
         <DialogTitle id={id} ref={heading} tabIndex={-1}>
-          {purpose === "view" ? "打开应用界面" : "本次输入使用的应用"}
+          {purpose === "view"
+            ? t("applications.choices.pickerTitleView")
+            : t("applications.choices.pickerTitleInput")}
         </DialogTitle>
-        <DialogClose aria-label="关闭应用选择" onClick={onClose} />
+        <DialogClose
+          aria-label={t("applications.choices.pickerCloseAria")}
+          onClick={onClose}
+        />
       </DialogHeader>
       <div className="cognitive-application-picker-body">
         <CognitiveApplicationChoices
@@ -183,7 +201,7 @@ export function CognitiveApplicationPicker({
       {purpose === "input" && current && onClear && (
         <DialogFooter className="cognitive-application-picker-footer">
           <Button variant="secondary" onClick={onClear}>
-            不使用应用
+            {t("applications.choices.clearSelection")}
           </Button>
         </DialogFooter>
       )}

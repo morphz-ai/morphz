@@ -7,6 +7,8 @@ import {
   useState,
   type Ref,
 } from "react";
+import { t, useLocale } from "./i18n/index.js";
+import { formatNumber } from "./i18n/format.js";
 import { createPortal } from "react-dom";
 import {
   Mic,
@@ -76,6 +78,7 @@ export function SpeechDialog({
   onClose(): void;
   onInsert(text: string): void;
 }) {
+  useLocale();
   const capture = useRef<SpeechCapture | null>(null),
     timer = useRef<ReturnType<typeof setInterval> | null>(null),
     alive = useRef(true),
@@ -128,9 +131,7 @@ export function SpeechDialog({
       },
       pressure: () => {
         if (alive.current && capture.current) {
-          setNotice(
-            "识别暂时跟不上，已暂停采集；待处理语音和文字保留，处理完成后可继续。",
-          );
+          setNotice(t("conversation.speech.pressureNotice"));
           void finish();
         }
       },
@@ -165,7 +166,11 @@ export function SpeechDialog({
     } catch (e) {
       session?.cancel();
       if (alive.current && token === epoch.current)
-        setError(e instanceof Error ? e.message : "语音输入结束失败。");
+        setError(
+          e instanceof Error
+            ? e.message
+            : t("conversation.speech.finishFailed"),
+        );
     } finally {
       if (alive.current && token === epoch.current) setPhase("idle");
     }
@@ -178,7 +183,7 @@ export function SpeechDialog({
       if (phase === "idle") return;
       cancel();
       setPhase("idle");
-      setNotice("已停止听写，继续编辑即可。");
+      setNotice(t("conversation.speech.stoppedEdit"));
     },
     toggle() {
       if (phase === "permission") {
@@ -196,9 +201,9 @@ export function SpeechDialog({
         if (inlineTarget) {
           cancel();
           setPhase("idle");
-          setNotice("窗口已隐藏，听写已停止；已识别文字保留。");
+          setNotice(t("conversation.speech.hiddenStopped"));
         } else {
-          setNotice("窗口已隐藏，麦克风已停止；正在收尾已采集的语音。");
+          setNotice(t("conversation.speech.hiddenFinishing"));
           void finish();
         }
       }
@@ -227,13 +232,16 @@ export function SpeechDialog({
         );
         if (!s.configured || !s.provider) return;
         if (inlineTarget && !s.streaming) {
-          setError("当前语音服务不支持实时听写，请检查服务配置。");
+          setError(t("conversation.speech.noStreaming"));
           return;
         }
         const next = {
           provider: s.provider,
           label:
-            s.providerLabel || (s.provider === "doubao" ? "豆包" : s.provider),
+            s.providerLabel ||
+            (s.provider === "doubao"
+              ? t("conversation.speechService.doubao")
+              : s.provider),
         };
         setService(next);
         if (inlineTarget && !capture.current && !live.current?.active) {
@@ -246,7 +254,7 @@ export function SpeechDialog({
       .catch(() => {
         if (!controller.signal.aborted) {
           setStatusFailed(true);
-          setError("无法读取语音配置，请重试。");
+          setError(t("conversation.speech.configReadFailed"));
         }
       });
     return () => {
@@ -274,7 +282,7 @@ export function SpeechDialog({
         call = client.createSpeechStream(scope);
       } catch {
         setPhase("idle");
-        setError("应用连接已变化，请重新开始听写。");
+        setError(t("conversation.speech.connectionChanged"));
         return;
       }
       session = new LiveDictation(
@@ -282,9 +290,7 @@ export function SpeechDialog({
         (value, previous) => {
           if (!alive.current || token !== epoch.current) return;
           if (value.length > transcriptLimit)
-            throw new Error(
-              "输入框已达长度上限，听写已停止；已显示文字保留，请先发送或整理。",
-            );
+            throw new Error(t("conversation.speech.lengthLimitReached"));
           onTranscript?.(value, previous);
           setAttempt((old) => ({ ...old, hasText: !!value.trim() }));
         },
@@ -354,7 +360,9 @@ export function SpeechDialog({
         session?.cancel();
         capture.current = null;
         setPhase("idle");
-        setError(e instanceof Error ? e.message : "无法开始语音输入。");
+        setError(
+          e instanceof Error ? e.message : t("conversation.speech.startFailed"),
+        );
       }
     }
   }
@@ -370,7 +378,7 @@ export function SpeechDialog({
     return (
       <Dialog
         className="dictation-consent"
-        aria-label="语音输入授权"
+        aria-label={t("conversation.speech.consentDialogLabel")}
         size="sm"
         onClose={() => {
           setConsentOpen(false);
@@ -379,9 +387,13 @@ export function SpeechDialog({
         }}
       >
         <DialogHeader>
-          <DialogTitle>使用{service?.label}识别录音</DialogTitle>
+          <DialogTitle>
+            {t("conversation.speech.consentTitle", {
+              service: service?.label ?? "",
+            })}
+          </DialogTitle>
           <DialogClose
-            aria-label="关闭语音输入授权"
+            aria-label={t("conversation.speech.consentCloseLabel")}
             onClick={() => {
               setConsentOpen(false);
               if (consentInfoOnly) setConsentInfoOnly(false);
@@ -391,8 +403,9 @@ export function SpeechDialog({
         </DialogHeader>
         <DialogBody>
           <DialogDescription>
-            录音持续分段发送至{service?.label}，可能消耗服务额度。
-            停止、关闭或离开输入区后结束收音。授权将记在本机，可随时撤销。
+            {t("conversation.speech.consentDesc", {
+              service: service?.label ?? "",
+            })}
           </DialogDescription>
           {service && storage.readLocal(consentKey(service.provider), false) && (
             <div>
@@ -403,7 +416,7 @@ export function SpeechDialog({
                   try {
                     storage.writeLocal(consentKey(service.provider), false);
                   } catch {
-                    setError("无法撤销语音授权，请检查本机存储。");
+                    setError(t("conversation.speech.revokeFailed"));
                     return;
                   }
                   setConsentOpen(false);
@@ -411,7 +424,7 @@ export function SpeechDialog({
                   onClose();
                 }}
               >
-                撤销一键听写授权
+                {t("conversation.speech.revokeAction")}
               </Button>
             </div>
           )}
@@ -426,7 +439,9 @@ export function SpeechDialog({
               else onClose();
             }}
           >
-            {consentInfoOnly ? "关闭" : "暂不启用"}
+            {consentInfoOnly
+              ? t("conversation.speech.close")
+              : t("conversation.speech.notNow")}
           </Button>
           {!consentInfoOnly && (
             <Button
@@ -437,7 +452,7 @@ export function SpeechDialog({
                 try {
                   storage.writeLocal(consentKey(service.provider), true);
                 } catch {
-                  setError("无法保存语音授权，尚未开启麦克风。");
+                  setError(t("conversation.speech.saveConsentFailed"));
                   return;
                 }
                 setConsentOpen(false);
@@ -445,7 +460,7 @@ export function SpeechDialog({
                 void start();
               }}
             >
-              允许并开始听写
+              {t("conversation.speech.allowAndStart")}
             </Button>
           )}
         </DialogFooter>
@@ -455,30 +470,32 @@ export function SpeechDialog({
     return createPortal(
       <section
         className="inline-dictation"
-        aria-label="听写"
+        aria-label={t("conversation.speech.dictationLabel")}
         data-recording={phase === "recording"}
       >
         <div className="dictation-controls">
           <Mic aria-hidden="true" />
           <span role="status">
             {phase === "recording"
-              ? `正在听写 ${seconds}s`
+              ? t("conversation.speech.dictatingSeconds", { seconds })
               : phase === "permission"
-                ? "正在连接麦克风与语音服务…"
+                ? t("conversation.speech.connectingMic")
                 : phase === "finishing"
-                  ? "正在结束听写…"
+                  ? t("conversation.speech.finishing")
                   : pending
-                    ? `正在识别 ${pending} 段`
+                    ? t("conversation.speech.recognizingChunks", {
+                        count: pending,
+                      })
                     : emptyResult
-                      ? "未识别到文字，可重新听写"
+                      ? t("conversation.speech.emptyDictation")
                       : configured === null
-                        ? "正在连接语音服务…"
-                        : "听写已停止"}
+                        ? t("conversation.speech.connectingService")
+                        : t("conversation.speech.dictationStopped")}
           </span>
           {phase === "recording" && (
             <meter
               className="dictation-level"
-              aria-label="麦克风音量"
+              aria-label={t("conversation.speech.micLevelLabel")}
               min={0}
               max={1}
               value={level}
@@ -487,7 +504,7 @@ export function SpeechDialog({
           {phase === "recording" ? (
             <Button variant="secondary" size="xs" onClick={() => void finish()}>
               <Square />
-              停止听写
+              {t("conversation.speech.stopDictation")}
             </Button>
           ) : (
             <Button
@@ -496,14 +513,16 @@ export function SpeechDialog({
               disabled={busy || configured !== true}
               onClick={requestStart}
             >
-              开始听写
+              {t("conversation.speech.startDictation")}
             </Button>
           )}
           <Button
             variant="ghost"
             size="icon-xs"
-            aria-label="语音服务与授权"
-            title={`语音服务：${service?.label ?? "未配置"} · 管理授权`}
+            aria-label={t("conversation.speech.serviceConsentAria")}
+            title={t("conversation.speech.serviceConsentTitle", {
+              service: service?.label ?? t("conversation.speech.unconfigured"),
+            })}
             disabled={busy || !service}
             onClick={() => {
               setError("");
@@ -522,14 +541,14 @@ export function SpeechDialog({
                 queue.current!.retry();
               }}
             >
-              重试识别
+              {t("conversation.speech.retryRecognition")}
             </Button>
           )}
           <Button
             variant="ghost"
             size="icon-xs"
-            aria-label="关闭听写"
-            title="停止采集；已识别文字保留，未识别语音丢弃"
+            aria-label={t("conversation.speech.closeDictation")}
+            title={t("conversation.speech.closeDictationTitle")}
             onClick={() => {
               cancel();
               onClose();
@@ -545,12 +564,12 @@ export function SpeechDialog({
             size="sm"
             onClick={() => setStatusAttempt((n) => n + 1)}
           >
-            重试读取配置
+            {t("conversation.speech.retryConfig")}
           </Button>
         )}
         {notice && <p role="status">{notice}</p>}
         {configured === false && !error && (
-          <p role="status">尚未配置语音服务。</p>
+          <p role="status">{t("conversation.speech.notConfigured")}</p>
         )}
       </section>,
       inlineTarget,
@@ -593,7 +612,7 @@ export function SpeechDialog({
       <Dialog
         ref={voiceDialogRef}
         className="voice-dialog"
-        aria-label="录音转文字"
+        aria-label={t("conversation.speech.voiceDialogLabel")}
         size="lg"
         busy={saving}
         onCancel={(event) => {
@@ -609,14 +628,14 @@ export function SpeechDialog({
       >
         <DialogHeader>
           <div className="flex items-baseline gap-2 min-w-0">
-            <DialogTitle>录音转文字</DialogTitle>
+            <DialogTitle>{t("conversation.speech.voiceDialogTitle")}</DialogTitle>
             <small className="text-muted-foreground truncate">
               {title}
               {scope.revision ? " · v" + scope.revision : ""}
             </small>
           </div>
           <DialogClose
-            aria-label="关闭录音转文字"
+            aria-label={t("conversation.speech.voiceCloseLabel")}
             disabled={saving}
             onClick={requestClose}
           />
@@ -628,21 +647,23 @@ export function SpeechDialog({
           providedStatus={speechStatus}
           providedFailed={statusFailed}
         />
-      {configured === false && <p role="status">尚未配置语音服务。</p>}
+      {configured === false && (
+        <p role="status">{t("conversation.speech.notConfigured")}</p>
+      )}
       <div className="voice-recorder" data-recording={phase === "recording"}>
         <Mic aria-hidden="true" />
         <strong>
           {phase === "recording"
-            ? "正在录音"
+            ? t("conversation.speech.recording")
             : phase === "permission"
-              ? "等待麦克风授权"
+              ? t("conversation.speech.waitingMic")
               : phase === "finishing"
-                ? "正在结束采集"
+                ? t("conversation.speech.endingCapture")
                 : pending
-                  ? "正在转为文字"
+                  ? t("conversation.speech.transcribing")
                   : emptyResult
-                    ? "未识别到文字，可重新录音"
-                    : "未录音"}
+                    ? t("conversation.speech.emptyRecording")
+                    : t("conversation.speech.idle")}
         </strong>
         <span>
           {String(Math.floor(seconds / 60)).padStart(2, "0")}:
@@ -653,7 +674,7 @@ export function SpeechDialog({
         {phase === "recording" ? (
           <Button variant="destructive" onClick={() => void finish()}>
             <Square size={14} aria-hidden="true" />
-            结束录音
+            {t("conversation.speech.stopRecording")}
           </Button>
         ) : (
           <Button
@@ -662,7 +683,9 @@ export function SpeechDialog({
             onClick={() => void start()}
           >
             <Mic size={14} aria-hidden="true" />
-            {seconds ? "继续输入" : "开始录音"}
+            {seconds
+              ? t("conversation.speech.continueInput")
+              : t("conversation.speech.startRecording")}
           </Button>
         )}
         {error && pending > 0 && !active && (
@@ -673,7 +696,7 @@ export function SpeechDialog({
               queue.current!.retry();
             }}
           >
-            重试识别
+            {t("conversation.speech.retryRecognition")}
           </Button>
         )}
         {pending > 0 && !active && (
@@ -685,19 +708,23 @@ export function SpeechDialog({
               setPending(0);
               setError("");
               setAttempt({ finished: false, hasText: false });
-              setNotice("已放弃待识别语音，已识别的文字保留。");
+              setNotice(t("conversation.speech.discardedPending"));
             }}
           >
-            放弃待识别语音
+            {t("conversation.speech.discardPending")}
           </Button>
         )}
-        {pending > 0 && <small role="status">待识别 {pending} 段</small>}
+        {pending > 0 && (
+          <small role="status">
+            {t("conversation.speech.pendingChunks", { count: pending })}
+          </small>
+        )}
       </div>
       <Field>
-        确认文字
+        {t("conversation.speech.confirmText")}
         <Textarea
-          aria-label="语音识别文字"
-          placeholder="转写文字"
+          aria-label={t("conversation.speech.transcriptAria")}
+          placeholder={t("conversation.speech.transcriptPlaceholder")}
           rows={7}
           value={text}
           disabled={busy}
@@ -717,17 +744,17 @@ export function SpeechDialog({
           className="self-start"
           onClick={() => setStatusAttempt((n) => n + 1)}
         >
-          重试读取配置
+          {t("conversation.speech.retryConfig")}
         </Button>
       )}
       <DialogFooter>
         {!!text.trim() && (
           <small className="mr-auto text-xs text-muted-foreground">
-            关闭将丢弃未保存的转写
+            {t("conversation.speech.closeWillDiscard")}
           </small>
         )}
         <Button variant="secondary" disabled={saving} onClick={requestClose}>
-          取消
+          {t("conversation.speech.cancel")}
         </Button>
         <Button
           variant="secondary"
@@ -740,16 +767,21 @@ export function SpeechDialog({
               await client.execute({
                 type: "create-artifact",
                 projectId: scope.projectId,
-                title: title.slice(0, 160) + " · 语音记录",
+                title:
+                  title.slice(0, 160) + t("conversation.speech.docTitleSuffix"),
                 content: { kind: "document", markdown: text },
               });
               if (!alive.current) return;
-              onNotice?.("已保存为语音记录文档");
+              onNotice?.(t("conversation.speech.savedDocNotice"));
               cancel();
               onClose();
             } catch (e) {
               if (alive.current)
-                setError(e instanceof Error ? e.message : "保存失败。");
+                setError(
+                  e instanceof Error
+                    ? e.message
+                    : t("conversation.speech.saveFailed"),
+                );
             } finally {
               if (alive.current) setSaving(false);
             }
@@ -758,10 +790,10 @@ export function SpeechDialog({
           {saving ? (
             <>
               <LoaderCircle className="spin" size={14} aria-hidden="true" />
-              保存中…
+              {t("conversation.speech.saving")}
             </>
           ) : (
-            "保存为文档"
+            t("conversation.speech.saveAsDoc")
           )}
         </Button>
         <Button
@@ -771,11 +803,15 @@ export function SpeechDialog({
             try {
               onInsert(text);
             } catch (e) {
-              setError(e instanceof Error ? e.message : "无法放入输入框。");
+              setError(
+                e instanceof Error
+                  ? e.message
+                  : t("conversation.speech.insertFailed"),
+              );
             }
           }}
         >
-          放入输入框
+          {t("conversation.speech.insertToComposer")}
         </Button>
       </DialogFooter>
     </Dialog>
@@ -788,13 +824,13 @@ export function SpeechDialog({
         >
           <DialogHeader>
             <DialogTitle id={discardTitleId}>
-              放弃尚未保存的转写文字？
+              {t("conversation.speech.discardConfirmTitle")}
             </DialogTitle>
             <DialogClose onClick={closeConfirmDiscard} />
           </DialogHeader>
           <DialogBody>
             <DialogDescription>
-              当前语音转写文字尚未放入输入框或保存为文档，关闭后将被清空。
+              {t("conversation.speech.discardConfirmBody")}
             </DialogDescription>
           </DialogBody>
           <DialogFooter>
@@ -802,7 +838,7 @@ export function SpeechDialog({
               variant="secondary"
               onClick={closeConfirmDiscard}
             >
-              继续编辑
+              {t("conversation.speech.continueEditing")}
             </Button>
             <Button
               variant="destructive"
@@ -812,7 +848,7 @@ export function SpeechDialog({
                 onClose();
               }}
             >
-              放弃并关闭
+              {t("conversation.speech.discardAndClose")}
             </Button>
           </DialogFooter>
         </Dialog>
@@ -838,6 +874,7 @@ export function ReadAloudDialog({
   onOpenSource?: () => void;
   onClose(): void;
 }) {
+  const locale = useLocale();
   const player = useRef<ReadAloud | null>(null);
   const chunks = useMemo(() => readingChunks(source), [source]);
   const chapters = useMemo(
@@ -888,7 +925,7 @@ export function ReadAloudDialog({
             storage.writeLocal(key, progress);
           } catch {
             if (!cancelled)
-              setStorageError("无法保存本机朗读进度，本次仍可继续听。");
+              setStorageError(t("conversation.readAloud.saveProgressFailed"));
           }
         },
       });
@@ -896,7 +933,8 @@ export function ReadAloudDialog({
       setState({ ...reader.state });
       setReady(true);
     })().catch(() => {
-      if (!cancelled) setStorageError("无法准备朗读，请重新打开。");
+      if (!cancelled)
+        setStorageError(t("conversation.readAloud.prepareFailed"));
     });
     // Switching applications is normal while listening; closing saves and stops.
     return () => {
@@ -925,18 +963,21 @@ export function ReadAloudDialog({
   const time = (seconds: number) =>
     `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
   const playLabel = state.complete
-    ? "从头朗读"
+    ? t("conversation.readAloud.restart")
     : state.phase === "paused" || state.index > 0 || state.seconds > 0
-      ? "继续朗读"
-      : "朗读";
+      ? t("conversation.readAloud.resume")
+      : t("conversation.readAloud.play");
   return (
-    <section className="read-aloud-player" aria-label="朗读对象">
+    <section
+      className="read-aloud-player"
+      aria-label={t("conversation.readAloud.playerLabel")}
+    >
       <div className="reading-transport">
         <Button
           unstyled
           className="reading-play"
-          aria-label={active ? "暂停朗读" : playLabel}
-          title={active ? "暂停朗读" : playLabel}
+          aria-label={active ? t("conversation.readAloud.pause") : playLabel}
+          title={active ? t("conversation.readAloud.pause") : playLabel}
           disabled={!ready || !source.trim()}
           onClick={() =>
             active ? player.current?.pause() : void player.current?.play()
@@ -954,19 +995,23 @@ export function ReadAloudDialog({
           <div className="reading-status-line">
             <span role="status">
               {state.phase === "loading"
-                ? "正在准备声音…"
+                ? t("conversation.readAloud.loadingAudio")
                 : state.complete
-                  ? "已读完"
+                  ? t("conversation.readAloud.completed")
                   : state.phase === "playing"
-                    ? "正在朗读"
+                    ? t("conversation.readAloud.playing")
                     : state.phase === "paused"
-                      ? "已暂停"
+                      ? t("conversation.readAloud.paused")
                       : state.phase === "error"
-                        ? "朗读未完成"
-                        : "未播放"}
+                        ? t("conversation.readAloud.incomplete")
+                        : t("conversation.readAloud.notPlaying")}
             </span>
             <span className="reading-time">
-              {!single && `${state.index + 1}/${chunks.length} 段 · `}
+              {!single &&
+                t("conversation.readAloud.chunkShort", {
+                  current: state.index + 1,
+                  total: chunks.length,
+                })}
               {time(
                 state.complete
                   ? (state.duration ?? state.seconds)
@@ -980,19 +1025,23 @@ export function ReadAloudDialog({
               unstyled
               type="button"
               className="read-aloud-source-link"
-              title={`回到《${title}》`}
+              title={t("conversation.readAloud.backToSource", { title })}
               onClick={onOpenSource}
             >
-              正在朗读：{title}
+              {t("conversation.readAloud.nowReading", { title })}
             </Button>
           )}
           <Slider
             unstyled
-            aria-label="朗读进度"
+            aria-label={t("conversation.readAloud.progressLabel")}
             aria-valuetext={
               single
-                ? `${time(state.seconds)} / ${state.duration ? time(state.duration) : "尚未加载"}`
-                : `第 ${state.index + 1} / ${chunks.length} 段，本段 ${time(state.seconds)}`
+                ? `${time(state.seconds)} / ${state.duration ? time(state.duration) : t("conversation.readAloud.notLoaded")}`
+                : t("conversation.readAloud.chunkProgress", {
+                    current: state.index + 1,
+                    total: chunks.length,
+                    time: time(state.seconds),
+                  })
             }
             min={0}
             max={progressMax}
@@ -1016,8 +1065,8 @@ export function ReadAloudDialog({
         </div>
         <Select
           className="reading-rate w-auto"
-          aria-label="朗读语速"
-          title="朗读语速"
+          aria-label={t("conversation.readAloud.rateLabel")}
+          title={t("conversation.readAloud.rateLabel")}
           value={state.rate}
           disabled={!ready}
           onChange={(e) => player.current?.rate(Number(e.target.value))}
@@ -1032,9 +1081,9 @@ export function ReadAloudDialog({
           variant="ghost"
           size="icon-sm"
           className="reading-details-toggle"
-          aria-label="朗读内容与章节"
+          aria-label={t("conversation.readAloud.chaptersLabel")}
           aria-expanded={detailsOpen}
-          title="朗读内容与章节"
+          title={t("conversation.readAloud.chaptersLabel")}
           onClick={() => setDetailsOpen(!detailsOpen)}
         >
           <ListMusic />
@@ -1042,8 +1091,8 @@ export function ReadAloudDialog({
         <Button
           variant="ghost"
           size="icon-sm"
-          aria-label="关闭朗读"
-          title="停止朗读并关闭，保留位置"
+          aria-label={t("conversation.readAloud.closeLabel")}
+          title={t("conversation.readAloud.closeTitle")}
           onClick={onClose}
         >
           <X />
@@ -1055,7 +1104,9 @@ export function ReadAloudDialog({
             <span title={title}>{title}</span>
             <small>
               {scope.revision ? `v${scope.revision} · ` : ""}
-              {source.length.toLocaleString()} 字符
+              {t("conversation.readAloud.charCount", {
+                count: formatNumber(source.length, undefined, locale),
+              })}
             </small>
           </div>
           {(chapters.length > 0 ||
@@ -1065,13 +1116,13 @@ export function ReadAloudDialog({
             <div className="reading-navigation">
               {chapters.length > 0 && (
                 <Select
-                  aria-label="朗读章节"
+                  aria-label={t("conversation.readAloud.chapterSelect")}
                   value=""
                   disabled={!ready}
                   onChange={(e) => seek(Number(e.target.value))}
                 >
                   <option value="" disabled>
-                    跳转章节
+                    {t("conversation.readAloud.jumpChapter")}
                   </option>
                   {chapters.map((c, i) => (
                     <option key={i} value={c.chunk}>
@@ -1085,7 +1136,7 @@ export function ReadAloudDialog({
                   <Button
                     variant="secondary"
                     size="icon-sm"
-                    aria-label="上一段"
+                    aria-label={t("conversation.readAloud.prevChunk")}
                     disabled={!ready || state.index === 0}
                     onClick={() => seek(state.index - 1)}
                   >
@@ -1094,7 +1145,7 @@ export function ReadAloudDialog({
                   <Button
                     variant="secondary"
                     size="icon-sm"
-                    aria-label="下一段"
+                    aria-label={t("conversation.readAloud.nextChunk")}
                     disabled={!ready || state.index + 1 >= chunks.length}
                     onClick={() => seek(state.index + 1)}
                   >
@@ -1110,12 +1161,15 @@ export function ReadAloudDialog({
                   onClick={() => player.current?.stop()}
                 >
                   <Square />
-                  停止朗读
+                  {t("conversation.readAloud.stop")}
                 </Button>
               )}
             </div>
           )}
-          <p className="reading-passage" aria-label="朗读文字">
+          <p
+            className="reading-passage"
+            aria-label={t("conversation.readAloud.passageLabel")}
+          >
             {chunk ? source.slice(chunk.start, chunk.end) : ""}
           </p>
           <SpeechServiceDetails client={client} mode="read" />

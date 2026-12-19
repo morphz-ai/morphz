@@ -3,6 +3,7 @@ import type { Link, Parent, Root, Text } from "mdast";
 import type { Plugin } from "unified";
 import { SKIP, visit } from "unist-util-visit";
 import { location } from "vfile-location";
+import { t } from "./i18n/index.js";
 
 export type ContentLink = { id: string; revision?: number };
 export type TargetFileLink = { targetId: string; path: string };
@@ -16,7 +17,7 @@ export function resourceLinkError(cause: unknown): string {
         /^Error invoking remote method '(?:open-local-file|application:open-session-file|open-external)': (?:Error: )?/,
         "",
       )
-    : "链接未打开，请重试。";
+    : t("common_b.resourceLink.openFailed");
 }
 
 /** Navigation references only, never delivery receipts or access grants. */

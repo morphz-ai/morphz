@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { t } from '../../i18n/index.js';
 import type {
   MonitorCockpitSnapshot, MonitorContextSnapshot, MonitorLiveEvent, MonitorTokenAttempt, MonitorTokensSnapshot,
 } from '../../../../../packages/core/src/monitor.js';
@@ -104,14 +105,14 @@ function createSource(projectId: string) {
       if (!dashboard) void readMemory();
       const result = await resultPromise as MonitorCockpitSnapshot | MonitorTokensSnapshot;
       if (controller.signal.aborted) return;
-      if (result.tab !== tab) throw new Error('未收到对应的监控数据。');
+      if (result.tab !== tab) throw new Error(t('monitor.errorUnexpectedData'));
       let tokens = result.tab === 'cockpit' ? result.tokens : result;
       for (const row of pending.values()) {
         if (row.contextId === tokens.contextId) tokens = mergeTokenWindow(tokens, row.attempt);
       }
       publish({ tokens, cockpit: result.tab === 'cockpit' ? { ...result, tokens } : null, loading: false });
     } catch (err) {
-      if (!controller.signal.aborted) publish({ loading: false, error: err instanceof Error ? err.message : '无法读取活动监视器数据。' });
+      if (!controller.signal.aborted) publish({ loading: false, error: err instanceof Error ? err.message : t('monitor.errorReadFailed') });
     } finally {
       if (request === controller) {
         request = undefined;
@@ -247,7 +248,7 @@ export function useMonitorMemory(conversationId?: string) {
 
 export function useMonitorSource(projectId: string, enabled: boolean, demand?: Demand) {
   const source = useContext(Source);
-  if (!source || source.projectId !== projectId) throw new Error('监控视图与工作区不匹配。');
+  if (!source || source.projectId !== projectId) throw new Error(t('monitor.errorWorkspaceMismatch'));
   const subscribe = useCallback((notify: () => void) => enabled ? source.subscribe(notify, demand) : () => {}, [source, enabled, demand]);
   const state = useSyncExternalStore(subscribe, enabled ? source.snapshot : () => empty);
   return { ...state, refresh: source.refresh };

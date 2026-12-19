@@ -16,6 +16,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./components/ui/index.js";
+import { t, useLocale } from "./i18n/index.js";
 
 export function triggerHtmlDownload(code: string, filename?: string): void {
   if (typeof document === "undefined") return;
@@ -80,6 +81,7 @@ export function HtmlPreviewDialog({
   html: string;
   onClose: () => void;
 }) {
+  useLocale();
   const [run, setRun] = useState({ key: 0, html });
   const title = useMemo(() => extractHtmlTitle(run.html), [run.html]);
   const filename = useMemo(
@@ -108,7 +110,7 @@ export function HtmlPreviewDialog({
             }
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>重新运行</span>
+            <span>{t("common.htmlPreview.rerun")}</span>
           </Button>
           <Button
             type="button"
@@ -117,7 +119,7 @@ export function HtmlPreviewDialog({
             onClick={() => triggerHtmlDownload(run.html, filename)}
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>下载 .html</span>
+            <span>{t("common.htmlPreview.downloadHtml")}</span>
           </Button>
           <DialogClose onClick={onClose} />
         </div>
