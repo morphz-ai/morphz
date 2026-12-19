@@ -405,6 +405,13 @@ impl ProtocolClient {
             tools,
             self.prompt_cache_wire_mode(model),
         );
+        if self.protocol_for_model(model) == ModelProtocol::OpenaiResponses
+            && self.prompt_cache_wire_mode(model) == PromptCacheWireMode::ImplicitContentBoundaries
+            && matches!(messages, [system, seed] if system.role == "system"
+                && seed.name.as_deref() == Some(crate::llm::MODEL_RETIRED_SEED_NAME))
+        {
+            self.first_retirement_boundary(&mut request);
+        }
         if self.protocol_for_model(model) == ModelProtocol::AnthropicMessages {
             if let Some(thinking) = self
                 .model_profiles
@@ -416,6 +423,57 @@ impl ProtocolClient {
             }
         }
         request
+    }
+
+    // A history that starts at retirement has not necessarily sent a
+    // two-item seed yet. Our GPT control recovered the closed Mind item
+    // after one such write, but lost Inbox hits on the following user turn
+    // if *every* retirement folded in the receipt. Consult only bounded
+    // physical dispatch history. A dry token count cannot prime it.
+    fn first_retirement_boundary(&self, request: &mut Value) -> Option<()> {
+        let key = request.get("prompt_cache_key")?.as_str()?;
+        let items = request.get("input")?.as_array()?;
+        let [system, mind, history, tail] = items.as_slice() else {
+            return None;
+        };
+        if system["role"] != "system"
+            || [mind, history, tail].iter().any(|i| i["role"] != "user")
+            || mind["content"].as_array()?.len() != 1
+            || history["content"].as_array()?.len() < 2
+        {
+            return None;
+        }
+        let [receipt] = tail["content"].as_array()?.as_slice() else {
+            return None;
+        };
+        if receipt["type"] != "input_text"
+            || !receipt["text"]
+                .as_str()?
+                .starts_with("\n(current-response-annotations ")
+        {
+            return None;
+        }
+        let digest = super::errors_and_cache::sha256_json(mind);
+        if self
+            .prompt_cache_wire_audits
+            .lock()
+            .ok()?
+            .histories
+            .get(key)
+            .is_some_and(|seen| {
+                seen.iter().any(|previous| {
+                    matches!(previous.input_items.as_slice(), [_, head, rest]
+                    if head.digest == digest && rest.kind == "user")
+                })
+            })
+        {
+            return None;
+        }
+        let receipt = receipt.clone();
+        let input = request.get_mut("input")?.as_array_mut()?;
+        input[2]["content"].as_array_mut()?.push(receipt);
+        input.pop();
+        Some(())
     }
 
     pub(in crate::provider) fn record_prompt_cache_wire_audit(

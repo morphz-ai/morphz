@@ -880,6 +880,53 @@ fn structured_delta_cache_emits_one_user_item_with_multiple_text_blocks() {
         assert_eq!(grouped["input"][0], fresh["input"][0]);
         assert_eq!(grouped["input"][1]["content"].as_array().unwrap().len(), 4);
         assert_eq!(grouped["input"][2]["content"][0]["text"], receipt);
+        let at_boundary = |seed: Message, system: &str| {
+            let messages = vec![
+                Message {
+                    role: "system".into(),
+                    content: system.into(),
+                    name: None,
+                    tool_call_id: None,
+                    tool_calls: None,
+                },
+                seed,
+            ];
+            let prepared = client
+                .prepare_prompt_cache_messages("proxied-chatgpt", messages, &[], None, false)
+                .unwrap();
+            client.request_for_model("proxied-chatgpt", &prepared, &[])
+        };
+        let cold = at_boundary(long.clone(), "primer");
+        assert_eq!(cold["input"].as_array().unwrap().len(), 3);
+        assert_eq!(cold["input"][2]["content"][4]["text"], receipt);
+        // Planning, including repeated budget checks, is read-only.
+        assert_eq!(at_boundary(long.clone(), "primer"), cold);
+        client
+            .record_prompt_cache_wire_audit("proxied-chatgpt", &cold)
+            .unwrap();
+        let warm = at_boundary(long.clone(), "primer");
+        assert_eq!(warm["input"].as_array().unwrap().len(), 4);
+        assert_eq!(warm["input"][1], cold["input"][1]);
+        assert_eq!(warm["input"][2], grouped["input"][1]);
+        assert_eq!(warm["input"][3], grouped["input"][2]);
+        assert_eq!(
+            at_boundary(long.clone(), "other")["input"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        let mut changed = long.clone();
+        let mut other = long_seed.clone();
+        other.parts[0].text.push_str("revised");
+        changed.content = serde_json::to_string(&other).unwrap();
+        assert_eq!(
+            at_boundary(changed, "primer")["input"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
         long_seed.parts.pop();
         let mut delta = long_seed.parts[1].clone();
         delta.cache_boundary_candidate_after = true;

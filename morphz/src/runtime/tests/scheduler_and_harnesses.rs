@@ -3855,6 +3855,12 @@ async fn check_delta_commit(extra: &'static str, add_only: bool, counter: DeltaC
             .unwrap();
     }
 
+    let canonical = session.inspect_context().await.unwrap().to_string();
+    // Only the additive scenario later derives "next" from "note".
+    assert_eq!(
+        canonical.contains("(referenced-by-active-frames 1)"),
+        add_only
+    );
     let captured = requests
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3866,7 +3872,11 @@ async fn check_delta_commit(extra: &'static str, add_only: bool, counter: DeltaC
     let after_first = wire[2].visible_text();
     assert!(after_first.contains("(frame (id note)"));
     assert!(after_first.contains("(relation (subject fact) (type supports) (object note)"));
-    assert!(after_first.contains("(referenced-by-active-frames 1)"));
+    // The reference graph remains authoritative in Runtime. Neither Full
+    // nor Delta should send the redundant counter along with its edges.
+    assert!(!after_first.contains("(referenced-by-active-frames "));
+    assert!(after_first.contains("(frame (id fact)"));
+    assert!(after_first.contains("(sources @e"));
     let followup = wire.last().unwrap().visible_text();
     if extra.contains("(checkpoint ") {
         for text in [&after_first, &followup] {
