@@ -593,6 +593,7 @@ export const settingsMessages = defineMessages({
     "settings.profile.error.readUnavailable": "资料暂时无法读取，请重试。",
     "settings.profile.notice.avatarReloaded": "已读取最新头像，请确认后重试。",
     "settings.profile.error.readFailed": "读取失败，请重试。",
+    "settings.profile.error.serviceUnavailable": "Profile 服务暂不可用。",
     "settings.profile.defaultHumanName": "我",
     "settings.profile.usage.agent": "使用人格设定",
     "settings.profile.usage.human": "使用个人资料",
@@ -1446,6 +1447,8 @@ export const settingsMessages = defineMessages({
     "settings.profile.notice.avatarReloaded":
       "Loaded latest avatar. Confirm and retry.",
     "settings.profile.error.readFailed": "Failed to load. Try again.",
+    "settings.profile.error.serviceUnavailable":
+      "Profile service is temporarily unavailable.",
     "settings.profile.defaultHumanName": "Me",
     "settings.profile.usage.agent": "Use persona",
     "settings.profile.usage.human": "Use profile",

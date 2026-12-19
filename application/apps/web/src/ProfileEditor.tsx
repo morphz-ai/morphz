@@ -30,7 +30,7 @@ import {
   Slider,
   Textarea,
 } from "./components/ui/index.js";
-import { t, useLocale } from "./i18n/index.js";
+import { t, translate, useLocale } from "./i18n/index.js";
 
 function getTraits() {
   return [
@@ -550,7 +550,10 @@ export function ProfileEditor({
           </div>
         )}
         <div className="personality-read-error" role="status">
-          {profile.error || t("settings.profile.accessRevoked")}
+          {(profile.error ===
+          translate("zh-CN", "settings.profile.error.serviceUnavailable")
+            ? t("settings.profile.error.serviceUnavailable")
+            : profile.error) || t("settings.profile.accessRevoked")}
           <Button
             variant="secondary"
             size="sm"
@@ -934,7 +937,10 @@ export function ProfileEditor({
         <div className="personality-read-error" role="status">
           {profile.loading
             ? t("settings.profile.loading")
-            : profile.error ||
+            : (profile.error ===
+              translate("zh-CN", "settings.profile.error.serviceUnavailable")
+                ? t("settings.profile.error.serviceUnavailable")
+                : profile.error) ||
               profile.media.error ||
               t("settings.profile.connectToEdit")}
           <Button

@@ -461,6 +461,7 @@
 
   /* Settings Dialog: Fixed-height shell on desktop, single-row scrollable nav at <= 560px */
   .app .settings-dialog {
+    --ui-dialog-width: 800px;
     container-type: inline-size;
   }
 
@@ -524,7 +525,7 @@
 
   .settings-layout {
     display: grid;
-    grid-template-columns: 144px minmax(0, 1fr);
+    grid-template-columns: 196px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     gap: 20px;
     min-height: 0;
@@ -552,6 +553,7 @@
     gap: 8px;
     flex-shrink: 0;
     width: 100%;
+    min-width: 0;
     min-height: 32px;
     padding: 6px 10px;
     border: 0;
@@ -561,9 +563,20 @@
     font-size: 13px;
     text-align: left;
     white-space: nowrap;
+    overflow: hidden;
     transition:
       background var(--motion-feedback) var(--motion-ease),
       color var(--motion-feedback) var(--motion-ease);
+  }
+
+  .settings-navigation > button svg {
+    flex-shrink: 0;
+  }
+
+  .settings-navigation > button > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .settings-navigation > button:hover {

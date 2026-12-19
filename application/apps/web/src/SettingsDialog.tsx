@@ -311,12 +311,13 @@ export function SettingsDialog({
             <Button
               unstyled
               key={id}
+              title={label}
               aria-current={active === id ? "page" : undefined}
               disabled={busy}
               onClick={() => select(id)}
             >
-              <Icon size={16} />
-              {label}
+              <Icon size={16} aria-hidden="true" />
+              <span>{label}</span>
             </Button>
           ))}
         </nav>

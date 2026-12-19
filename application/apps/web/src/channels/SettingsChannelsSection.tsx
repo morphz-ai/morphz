@@ -5,7 +5,7 @@ import type {
   ChannelKind,
 } from "../../../../packages/core/src/channels.js";
 import { Badge, Button, Input, Switch } from "../components/ui/index.js";
-import { t, useLocale } from "../i18n/index.js";
+import { t, translate, useLocale } from "../i18n/index.js";
 import {
   ChannelBrandIcon,
   channelStatusPresentation,
@@ -177,7 +177,10 @@ export function SettingsChannelsSection({
 
       {(error || actionError) && (
         <p className="form-error" role="alert">
-          {actionError || error}
+          {(actionError || error) ===
+          translate("zh-CN", "channels.error.serviceNotEnabled")
+            ? t("channels.error.serviceNotEnabled")
+            : actionError || error}
         </p>
       )}
 

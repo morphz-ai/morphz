@@ -4721,7 +4721,7 @@ body:has(dialog[open]) .cognitive-application-frame {
 }
 .connection-facts {
   display: grid;
-  grid-template-columns: 75px minmax(0, 1fr);
+  grid-template-columns: minmax(104px, max-content) minmax(0, 1fr);
   gap: 12px 16px;
   margin: 12px 0 18px;
   font-size: 13px;
@@ -5680,7 +5680,8 @@ summary:focus-visible {
 }
 .appearance-settings .mode-options {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 2px;
   padding: 2px;
   margin: 0 0 10px;
@@ -5921,7 +5922,7 @@ summary:focus-visible {
   }
 }
 .app .appearance-menu {
-  width: min(244px, calc(100vw - 16px));
+  width: min(260px, calc(100vw - 16px));
   padding: 10px;
 }
 .appearance-menu .appearance-more {
@@ -6700,7 +6701,7 @@ summary:focus-visible {
 }
 .task-metadata dl > div {
   display: grid;
-  grid-template-columns: 90px 1fr;
+  grid-template-columns: minmax(96px, 128px) minmax(0, 1fr);
   gap: 12px;
 }
 .task-metadata dd {
@@ -13330,7 +13331,7 @@ summary:focus-visible {
 }
 .execution-data-field {
   display: grid;
-  grid-template-columns: minmax(0, 80px) minmax(0, 1fr);
+  grid-template-columns: minmax(88px, 120px) minmax(0, 1fr);
   align-items: start;
   gap: 4px 12px;
   margin: 0 0 8px;
@@ -13415,7 +13416,7 @@ summary:focus-visible {
   margin-bottom: 8px;
 }
 .execution-data-identity > .execution-data-field {
-  grid-template-columns: 80px minmax(0, 1fr);
+  grid-template-columns: minmax(88px, 120px) minmax(0, 1fr);
   font-size: 11px;
 }
 .execution-job pre.execution-data-raw {
@@ -15449,7 +15450,7 @@ button.needs-input::before,
 }
 .cognitive-app-manager-connection dl > div {
   display: grid;
-  grid-template-columns: 76px minmax(0, 1fr);
+  grid-template-columns: minmax(96px, 128px) minmax(0, 1fr);
   gap: 8px;
 }
 .cognitive-app-manager-connection dt {
@@ -15546,7 +15547,7 @@ button.needs-input::before,
 }
 .cognitive-app-manager-uncertain dl > div {
   display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
+  grid-template-columns: minmax(100px, 132px) minmax(0, 1fr);
   gap: 8px;
 }
 .cognitive-app-manager-uncertain dd {
@@ -17285,7 +17286,7 @@ button.needs-input::before,
   padding: 12px;
 }
 .app .composer-settings-menu {
-  width: 336px;
+  width: 396px;
   max-width: calc(100vw - 16px);
   padding: 12px;
   border-radius: 14px;
@@ -17349,7 +17350,7 @@ button.needs-input::before,
   .composer-settings-menu
   :is(.composer-setting-row, .composer-directory-settings > summary) {
   display: grid;
-  grid-template-columns: 18px 56px minmax(0, 1fr);
+  grid-template-columns: 18px minmax(76px, max-content) minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -21232,7 +21233,7 @@ button.needs-input::before,
 
 .cognition-field-row {
   display: grid;
-  grid-template-columns: 74px minmax(0, 1fr);
+  grid-template-columns: minmax(92px, 124px) minmax(0, 1fr);
   gap: 8px;
   align-items: start;
   font-size: 12px;

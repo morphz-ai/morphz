@@ -112,6 +112,7 @@ export const channelsMessages = defineMessages({
     "channels.error.updateStatus": "更新通道状态失败。",
     "channels.error.updateSettings": "更新通道设置失败。",
     "channels.error.unbind": "解除绑定失败。",
+    "channels.error.serviceNotEnabled": "消息通道服务尚未启用。",
     "channels.error.resumeSync": "恢复同步失败。",
 
     // QR code component
@@ -364,6 +365,8 @@ export const channelsMessages = defineMessages({
     "channels.error.updateStatus": "Failed to update channel status.",
     "channels.error.updateSettings": "Failed to update channel settings.",
     "channels.error.unbind": "Failed to disconnect channel.",
+    "channels.error.serviceNotEnabled":
+      "Messaging channels service is not enabled yet.",
     "channels.error.resumeSync": "Failed to resume sync.",
 
     // QR code component

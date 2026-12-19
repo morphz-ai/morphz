@@ -741,7 +741,7 @@ export const commonMessages = defineMessages({
   en: {
     "common.default": "Default",
     "appearance.language": "Language",
-    "appearance.mode": "Appearance",
+    "appearance.mode": "Theme",
     "appearance.modeSystem": "System",
     "appearance.modeLight": "Light",
     "appearance.modeDark": "Dark",
