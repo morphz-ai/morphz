@@ -526,3 +526,164 @@ test("runtime.navigation HTTP映射及真实GET支持strict只读刷新，scope/
     await x.f.close();
   }
 });
+
+test("托管定时日常会话投影 deferredSchedule、跳过无效查源且不误报 schedulesTruncated，保存时剥离", async () => {
+  const x = await fixture();
+  try {
+    const routineSessionId = "mw-routine-session-1";
+    const routineId = "routine_test_1";
+    const routineRoot = `client-schedule-${routineId}`;
+    const state = x.internal.state as Internals["state"] & {
+      sessions: Record<string, unknown>;
+    };
+    state.sessions[routineSessionId] = {
+      id: routineSessionId,
+      projectId: x.f.projectId,
+      conversationId: x.f.projectId,
+      artifactId: null,
+      scope: "workspace",
+      sharedDefault: false,
+      platform: true,
+      cursor: 0,
+      events: [],
+      runtimePrincipalId: null,
+      turnControl: false,
+      schedules: true,
+      hasWork: false,
+    };
+
+    const routineSchedule = (overrides: Record<string, unknown> = {}) => ({
+      id: routineId,
+      thread_id: "routine-thread-1",
+      source_turn_id: routineRoot,
+      intent: "每天定时检查",
+      status: "queued",
+      revision: 2,
+      not_before: due,
+      interval_seconds: 86400,
+      dependency_thread_ids: [],
+      updated_at: stamp,
+      ...overrides,
+    });
+    const routineThread = (
+      phase: string,
+      waitKinds: string[],
+      schedules = [routineSchedule()],
+    ) => ({
+      source: null,
+      intent: "每天定时检查",
+      phase,
+      wait_head: {
+        thread_id: "routine-thread-1",
+        generation: 1,
+        revision: 1,
+        kinds: waitKinds,
+        resources: [],
+        resources_truncated: false,
+        until: waitKinds.includes("timer") ? due : null,
+      },
+      schedules,
+      thread: {
+        id: "routine-thread-1",
+        kind: "execution",
+        session_id: routineSessionId,
+        context_id: x.contextId,
+        root_turn_id: routineRoot,
+        initiating_principal_id: localAccess.principalId,
+        generation: 1,
+        lifecycle: "open",
+        control_state: "active",
+        revision: 1,
+        updated_at: stamp,
+      },
+    });
+
+    const calls: string[] = [];
+    let currentPhase = "waiting";
+    let currentWaitKinds = ["timer"];
+    let includeSchedules = true;
+    x.internal.request = async (path) => {
+      calls.push(path);
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [], has_more: false };
+      if (path.includes("include_terminal=true"))
+        return {
+          detail_bounds: x.bounds,
+          threads: [],
+          schedules: [],
+          objectives: [],
+        };
+      return {
+        detail_bounds: x.bounds,
+        threads: [
+          routineThread(
+            currentPhase,
+            currentWaitKinds,
+            includeSchedules ? [routineSchedule()] : [],
+          ),
+        ],
+        ...(includeSchedules ? { schedules: [routineSchedule()] } : {}),
+        objectives: [],
+      };
+    };
+
+    await x.internal.refreshActivity();
+    const act = x.read();
+    const projectedThread = act.threads.find((t) => t.id === "routine-thread-1");
+    assert.ok(projectedThread);
+    assert.deepEqual(projectedThread.deferredSchedule, {
+      scheduleId: routineId,
+      status: "queued",
+      revision: 2,
+    });
+    assert.deepEqual(act.schedules, []);
+    assert.equal(act.schedulesAvailable, true);
+    assert.equal(act.schedulesTruncated, false);
+    assert.equal(
+      calls.some((p) => p.includes("/events/client-schedule-")),
+      false,
+    );
+
+    // Stripped on SQLite save
+    x.internal.save();
+    const saved = x.f.store.runtimeState() as { activity: ExecutionActivity };
+    const savedThread = saved.activity.threads.find(
+      (t) => t.id === "routine-thread-1",
+    );
+    assert.ok(savedThread);
+    assert.equal(savedThread.deferredSchedule, undefined);
+
+    // Omitted when running
+    currentPhase = "running";
+    await x.internal.refreshActivity();
+    assert.equal(
+      x.read().threads.find((t) => t.id === "routine-thread-1")
+        ?.deferredSchedule,
+      undefined,
+    );
+
+    // Omitted when wait_head includes permission
+    currentPhase = "waiting";
+    currentWaitKinds = ["timer", "permission"];
+    await x.internal.refreshActivity();
+    assert.equal(
+      x.read().threads.find((t) => t.id === "routine-thread-1")
+        ?.deferredSchedule,
+      undefined,
+    );
+
+    // Omitted when active.schedules is absent (schedulesAvailable === false)
+    currentWaitKinds = ["timer"];
+    includeSchedules = false;
+    await x.internal.refreshActivity();
+    const unavailable = x.read();
+    assert.equal(unavailable.schedulesAvailable, false);
+    assert.equal(
+      unavailable.threads.find((t) => t.id === "routine-thread-1")
+        ?.deferredSchedule,
+      undefined,
+    );
+  } finally {
+    await x.f.close();
+  }
+});

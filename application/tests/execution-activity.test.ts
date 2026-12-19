@@ -818,3 +818,172 @@ test("时间排序比较真实时刻，而非不同时区的时间字符串", ()
     ["newer", "older"],
   );
 });
+
+test("托管定时日常等待触发时从进行中过滤，运行/待执行/需批准或有子任务时仍可见", () => {
+  const routineThread = (
+    overrides: Partial<ActivityThread> = {},
+  ): ActivityThread =>
+    thread({
+      id: "routine-thread",
+      projectId: null,
+      conversationId: null,
+      inputId: null,
+      rootId: "client-schedule-routine_1",
+      sessionId: "routine-session",
+      contextId: "context-one",
+      phase: "waiting",
+      waitKinds: ["timer"],
+      deferredSchedule: {
+        scheduleId: "routine_1",
+        status: "queued",
+        revision: 1,
+      },
+      ...overrides,
+    });
+  const baseRuntime = (threads: ActivityThread[]): ConversationRuntime => ({
+    ...disconnectedRuntime,
+    configured: true,
+    connected: true,
+    activity: {
+      available: true,
+      truncated: false,
+      schedulesAvailable: true,
+      threads,
+      schedules: [],
+    },
+  });
+
+  // Excluded from active & recent (kept in activityThreads) across waiting/idle, queued/paused, timer/schedule_resume/undefined
+  for (const phase of ["waiting", "idle"] as const) {
+    for (const status of ["queued", "paused"] as const) {
+      for (const waitKinds of [
+        ["timer"],
+        ["schedule_resume"],
+        undefined,
+      ] as const) {
+        const item = routineThread({
+          phase,
+          waitKinds: waitKinds ? [...waitKinds] : undefined,
+          deferredSchedule: { scheduleId: "routine_1", status, revision: 1 },
+        });
+        const rt = baseRuntime([item]);
+        assert.equal(executionActivityIsDeferred(item, rt), true);
+        const overview = executionActivityOverview(
+          state(),
+          [item],
+          scope,
+          true,
+          false,
+          rt,
+        );
+        assert.equal(overview.activeCount, 0);
+        assert.deepEqual(overview.active, []);
+        assert.deepEqual(overview.recent, []);
+        assert.deepEqual(
+          overview.activityThreads.map((t) => t.id),
+          ["routine-thread"],
+        );
+      }
+    }
+  }
+
+  // Must remain visible when running, runnable, root mismatch, non-timer wait, userInputRequest, offline, or schedules unavailable
+  const runningItem = routineThread({ phase: "running" });
+  assert.equal(
+    executionActivityIsDeferred(runningItem, baseRuntime([runningItem])),
+    false,
+  );
+  const runnableItem = routineThread({ phase: "runnable" });
+  assert.equal(
+    executionActivityIsDeferred(runnableItem, baseRuntime([runnableItem])),
+    false,
+  );
+  const mismatchedRoot = routineThread({ rootId: "client-schedule-other" });
+  assert.equal(
+    executionActivityIsDeferred(mismatchedRoot, baseRuntime([mismatchedRoot])),
+    false,
+  );
+  const permissionWait = routineThread({ waitKinds: ["timer", "permission"] });
+  assert.equal(
+    executionActivityIsDeferred(permissionWait, baseRuntime([permissionWait])),
+    false,
+  );
+  const userInputWait = routineThread({ waitKinds: ["user_input"] });
+  assert.equal(
+    executionActivityIsDeferred(userInputWait, baseRuntime([userInputWait])),
+    false,
+  );
+  const withQuestion = routineThread({
+    userInputRequest: {
+      request_id: "evt-q",
+      session_id: "routine-session",
+      context_id: "context-one",
+      thread_id: "routine-thread",
+      thread_generation: 1,
+      requested_at: stamp,
+      questions: [
+        {
+          id: "q1",
+          question: "请确认",
+          options: [{ id: "yes", label: "确认" }],
+          multi_select: false,
+        },
+      ],
+      reply_allowed: true,
+    },
+  });
+  assert.equal(
+    executionActivityIsDeferred(withQuestion, baseRuntime([withQuestion])),
+    false,
+  );
+  const plainWaiting = routineThread();
+  assert.equal(
+    executionActivityIsDeferred(plainWaiting, {
+      ...baseRuntime([plainWaiting]),
+      connected: false,
+    }),
+    false,
+  );
+  assert.equal(
+    executionActivityIsDeferred(plainWaiting, {
+      ...baseRuntime([plainWaiting]),
+      activity: { ...baseRuntime([plainWaiting]).activity!, available: false },
+    }),
+    false,
+  );
+  assert.equal(
+    executionActivityIsDeferred(plainWaiting, {
+      ...baseRuntime([plainWaiting]),
+      activity: {
+        ...baseRuntime([plainWaiting]).activity!,
+        schedulesAvailable: false,
+      },
+    }),
+    false,
+  );
+
+  // Open non-deferred child keeps parent visible in active
+  const child = thread({
+    id: "routine-child",
+    parentThreadId: plainWaiting.id,
+    projectId: null,
+    conversationId: null,
+    inputId: null,
+    rootId: plainWaiting.rootId,
+    sessionId: plainWaiting.sessionId,
+    contextId: plainWaiting.contextId,
+    phase: "running",
+  });
+  const withChild = executionActivityOverview(
+    state(),
+    [plainWaiting, child],
+    scope,
+    true,
+    false,
+    baseRuntime([plainWaiting, child]),
+  );
+  assert.deepEqual(
+    withChild.active.map((t) => t.id),
+    ["routine-thread"],
+  );
+});

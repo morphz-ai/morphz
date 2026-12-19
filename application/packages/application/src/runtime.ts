@@ -5240,7 +5240,17 @@ export class RuntimeBridge {
       ...persistedActivity
     } = activity ?? {};
     this.store.saveRuntimeBridgeState(
-      activity ? { ...this.state, activity: persistedActivity } : this.state,
+      activity
+        ? {
+            ...this.state,
+            activity: {
+              ...persistedActivity,
+              threads: activity.threads.map(
+                ({ deferredSchedule: _deferredSchedule, ...thread }) => thread,
+              ),
+            },
+          }
+        : this.state,
       this.dirtyDeliveries,
     );
     // Keep the dirty set if SQLite fails; a later save retries the same queue
@@ -12228,6 +12238,20 @@ export class RuntimeBridge {
       // Current timers have the same source-lookup priority as open work.
       // Terminal history must not exhaust the bounded Event budget before a
       // future reminder's exact initiating root has been verified.
+      const isHostManagedSchedule = (
+        record: { id: string; thread_id: string; source_turn_id: string },
+        thread: { id: string; session_id: string; root_turn_id: string } | undefined,
+      ) => {
+        if (!thread) return false;
+        const session = sessionsById.get(thread.session_id);
+        return (
+          !!session?.platform &&
+          !session.sharedDefault &&
+          record.thread_id === thread.id &&
+          record.source_turn_id === `client-schedule-${record.id}` &&
+          thread.root_turn_id === record.source_turn_id
+        );
+      };
       for (const { contextId, active, history } of snapshots) {
         const owners = new Map(
           [...history.threads, ...active.threads].flatMap(({ thread }) =>
@@ -12241,6 +12265,7 @@ export class RuntimeBridge {
           const owner = owners.get(record.thread_id);
           if (
             owner &&
+            !isHostManagedSchedule(record, owner) &&
             (["queued", "paused"].includes(record.status ?? "") ||
               (record.status === "dispatched" &&
                 record.interval_seconds != null))
@@ -12298,6 +12323,7 @@ export class RuntimeBridge {
         historyRetained,
         hasCachedHistory,
         historyLastPageFull,
+        currentSchedulesAvailable,
       } of snapshots) {
         if (!historyAvailable && !(historyRetained && hasCachedHistory)) {
           activity.truncated = true;
@@ -12328,6 +12354,61 @@ export class RuntimeBridge {
               value.thread.updated_at === previous.thread.updated_at)
           )
             threads.set(value.thread.id, value);
+        }
+        const ownerThreads = new Map(
+          [...history.threads, ...active.threads].flatMap(({ thread }) =>
+            sessionsById.has(thread.session_id) &&
+            thread.context_id === contextId
+              ? [[thread.id, thread] as const]
+              : [],
+          ),
+        );
+        const records = new Map<string, z.infer<typeof scheduleLink>>();
+        const conflictingIds = new Set<string>();
+        for (const record of [
+          ...(history.schedules ?? []),
+          ...(active.schedules ?? []),
+          ...[...history.threads, ...active.threads].flatMap((value) =>
+            (value.schedules ?? []).filter(
+              (schedule) => schedule.thread_id === value.thread.id,
+            ),
+          ),
+        ]) {
+          if (!scheduleRecord.safeParse(record).success)
+            activity.schedulesTruncated = true;
+          const previous = records.get(record.id);
+          if (
+            previous &&
+            (previous.thread_id !== record.thread_id ||
+              previous.source_turn_id !== record.source_turn_id)
+          )
+            conflictingIds.add(record.id);
+          if (!previous || (record.revision ?? 0) >= (previous.revision ?? 0))
+            records.set(record.id, record);
+        }
+        const deferredScheduleByThreadId = new Map<
+          string,
+          { scheduleId: string; status: "queued" | "paused"; revision: number }
+        >();
+        if (currentSchedulesAvailable) {
+          for (const raw of records.values()) {
+            if (conflictingIds.has(raw.id)) continue;
+            const parsed = scheduleRecord.safeParse(raw);
+            if (!parsed.success) continue;
+            const record = parsed.data;
+            if (record.status !== "queued" && record.status !== "paused")
+              continue;
+            const ownerThread = ownerThreads.get(record.thread_id);
+            if (!isHostManagedSchedule(record, ownerThread)) continue;
+            const prev = deferredScheduleByThreadId.get(record.thread_id);
+            if (!prev || record.revision >= prev.revision) {
+              deferredScheduleByThreadId.set(record.thread_id, {
+                scheduleId: record.id,
+                status: record.status,
+                revision: record.revision,
+              });
+            }
+          }
         }
         const primaryObjectives = new Map<
           string,
@@ -12362,6 +12443,20 @@ export class RuntimeBridge {
             t.executor_kind === "plan_infer"
               ? ""
               : activityIntentTitle(value.intent, source) || "后台执行";
+          const wait = threadWaitProjection(value);
+          const deferredCandidate = deferredScheduleByThreadId.get(t.id);
+          const verifiedDeferred =
+            !route &&
+            t.lifecycle === "open" &&
+            ["idle", "waiting"].includes(value.phase) &&
+            !value.user_input_request &&
+            !wait.waitKinds?.some(
+              (k) => k !== "timer" && k !== "schedule_resume",
+            ) &&
+            deferredCandidate &&
+            t.root_turn_id === `client-schedule-${deferredCandidate.scheduleId}`
+              ? deferredCandidate
+              : undefined;
           activity.threads.push({
             id: t.id,
             kind: t.kind,
@@ -12389,7 +12484,8 @@ export class RuntimeBridge {
               ? { toolActivity: true as const }
               : {}),
             phase: value.phase,
-            ...threadWaitProjection(value),
+            ...wait,
+            ...(verifiedDeferred ? { deferredSchedule: verifiedDeferred } : {}),
             ...(value.user_input_request
               ? { userInputRequest: value.user_input_request }
               : {}),
@@ -12573,37 +12669,6 @@ export class RuntimeBridge {
             updatedAt: objective.updated_at,
           });
         }
-        const ownerThreads = new Map(
-          [...history.threads, ...active.threads].flatMap(({ thread }) =>
-            sessionsById.has(thread.session_id) &&
-            thread.context_id === contextId
-              ? [[thread.id, thread] as const]
-              : [],
-          ),
-        );
-        const records = new Map<string, z.infer<typeof scheduleLink>>();
-        const conflictingIds = new Set<string>();
-        for (const record of [
-          ...(history.schedules ?? []),
-          ...(active.schedules ?? []),
-          ...[...history.threads, ...active.threads].flatMap((value) =>
-            (value.schedules ?? []).filter(
-              (schedule) => schedule.thread_id === value.thread.id,
-            ),
-          ),
-        ]) {
-          if (!scheduleRecord.safeParse(record).success)
-            activity.schedulesTruncated = true;
-          const previous = records.get(record.id);
-          if (
-            previous &&
-            (previous.thread_id !== record.thread_id ||
-              previous.source_turn_id !== record.source_turn_id)
-          )
-            conflictingIds.add(record.id);
-          if (!previous || (record.revision ?? 0) >= (previous.revision ?? 0))
-            records.set(record.id, record);
-        }
         activity.schedulesTruncated ||=
           !active.schedules ||
           active.detail_bounds?.has_more_schedules !== false ||
@@ -12622,6 +12687,7 @@ export class RuntimeBridge {
             continue;
           }
           const record = parsed.data;
+          if (isHostManagedSchedule(record, thread)) continue;
           // Each schedule carries its own immutable caller root. Several
           // enqueues to one Thread must not be guessed into one input/project.
           const route = await resolveRoot(
