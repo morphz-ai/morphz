@@ -424,6 +424,7 @@ test("右栏缓存监控复用前台快照、加权、重连并在关闭应用�
       win.__emitMonitorEvent(event);
     }, { type: "model-usage", contextId, attempt: { ...tokensSnapshot(100).attempts[0]!,
       sequence, eventId: `model_usage_${sequence}`, cachedInputTokens: cached,
+      reasoningTokens: cached === null ? 100 : 0,
       uncachedInputTokens: 600 - (cached ?? 0) } } as const);
   const area = panel.locator('svg.monitor-mini-ratio');
   await expect(area).toBeVisible();
@@ -492,6 +493,10 @@ test("右栏缓存监控复用前台快照、加权、重连并在关闭应用�
   await expect(expense).toContainText('—');
   await expect(recent.first()).toHaveAttribute('aria-pressed','true');
   await expect(ratio).toHaveText('未报告');
+  await expect(panel.locator('dd')).toHaveText(['600', '150', '100']);
+  await expect(note).toContainText('输出 150（含推理 100）');
+  await expect(note).toContainText('模型未报告缓存明细');
+  await expect(stack.last().locator('i.input')).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('monitor-missing.png') });
   await page.mouse.move(0, 0);
   await expect(note).toBeVisible();

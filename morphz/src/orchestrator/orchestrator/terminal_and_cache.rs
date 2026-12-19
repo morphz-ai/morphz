@@ -809,7 +809,22 @@ pub(in crate::orchestrator::orchestrator) fn retain_pending_continuation_calls(
     calls: Vec<crate::llm::ToolCall>,
     outputs: &HashMap<(String, String), Event>,
     retired_observation_ids: &BTreeSet<String>,
+    native: Option<&ProviderContinuation>,
 ) -> Vec<crate::llm::ToolCall> {
+    // A signed Gemini response is one ordered batch. If a sibling needs a
+    // response, its committed context_tx must travel with it. Never restore
+    // a retired/missing result or retain a maintenance-only batch.
+    let signed_batch = matches!(native, Some(ProviderContinuation::GeminiContent { parts, .. }) if !parts.is_empty())
+        && calls.len() > 1
+        && calls.iter().any(|call| call.function.name != "context_tx")
+        && calls.iter().all(|call| {
+            outputs
+                .get(&(attempt_id.to_string(), call.id.clone()))
+                .is_some_and(|output| !retired_observation_ids.contains(&output.id))
+        });
+    if signed_batch {
+        return calls;
+    }
     calls
         .into_iter()
         .filter(|call| {

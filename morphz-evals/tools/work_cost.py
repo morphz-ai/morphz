@@ -224,7 +224,11 @@ class Meter(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         s = self.server
-        if (
+        if s.offline_gemini:
+            if (self.path != "/v1internal:streamGenerateContent?alt=sse"
+                    or self.headers.get("x-goog-api-key") != s.token):
+                return self.send_error(403)
+        elif (
             self.path != "/v1/responses"
             or self.headers.get("Authorization") != "Bearer " + s.token
         ):
@@ -234,6 +238,12 @@ class Meter(http.server.BaseHTTPRequestHandler):
             return self.send_error(400)
         body = self.rfile.read(n)
         q = json.loads(body)
+        if s.offline_gemini:
+            if q.get("model") != s.model or q.get("userAgent") != "antigravity":
+                return self.send_error(400)
+            row = {}
+            s.rows.append(row)
+            return s.script(self, q["request"], row)
         if (
             q.get("model") != s.model
             or (q.get("reasoning") or {}).get("effort")
@@ -352,7 +362,10 @@ def environment(
     short_idle=False,
     gateway_principal=None,
     offline_window=None,
+    offline_gemini=False,
 ):
+    if offline_gemini:
+        require(script is not None, "Gemini fixtures require an offline responder")
     if offline_window is not None:
         require(
             script is not None and type(offline_window) is int and offline_window > 0,
@@ -383,6 +396,7 @@ def environment(
         meter.rows = []
         meter.previous = []
         meter.script = script
+        meter.offline_gemini = offline_gemini
         meter.max_requests = max_requests
         meter.token = secrets.token_hex(32)
         meter.model = model
@@ -433,9 +447,9 @@ model="{model}"
 reasoning_effort="high"
 max_retries=0
 [services.evaluation]
-adapter="protocol-compatible"
-protocol="openai-responses"
-base_url="http://127.0.0.1:{meter.server_port}/v1"
+adapter="{'google-antigravity' if offline_gemini else 'protocol-compatible'}"
+protocol="{'gemini-content' if offline_gemini else 'openai-responses'}"
+base_url="http://127.0.0.1:{meter.server_port}{'' if offline_gemini else '/v1'}"
 accounts=["bench"]
 [services.evaluation.models."{model}"]
 {attachment_config}[accounts.bench]

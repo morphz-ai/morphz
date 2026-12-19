@@ -280,6 +280,16 @@ pub struct AcknowledgeAttentionCommand {
 
 pub(in crate::runtime) fn model_usage_record_from_event(event: Event) -> Option<ModelUsageRecord> {
     let payload = &event.payload;
+    let model_binding: Option<ModelAttemptBinding> = payload
+        .get("model_binding")
+        .and_then(|value| serde_json::from_value(value.clone()).ok());
+    let mut usage: ModelUsage = serde_json::from_value(payload.get("usage")?.clone()).ok()?;
+    if model_binding
+        .as_ref()
+        .is_some_and(|b| b.protocol == "gemini-content")
+    {
+        crate::provider::gemini_usage::GeminiUsage::project_record(&mut usage);
+    }
     Some(ModelUsageRecord {
         root_turn_id: payload
             .get("root_turn_id")
@@ -302,10 +312,8 @@ pub(in crate::runtime) fn model_usage_record_from_event(event: Event) -> Option<
             .get("model")
             .and_then(Value::as_str)
             .map(str::to_string),
-        model_binding: payload
-            .get("model_binding")
-            .and_then(|value| serde_json::from_value(value.clone()).ok()),
-        usage: serde_json::from_value(payload.get("usage")?.clone()).ok()?,
+        model_binding,
+        usage,
         predicted_input_tokens: payload
             .get("predicted_input_tokens")
             .and_then(Value::as_u64),

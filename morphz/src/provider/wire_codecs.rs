@@ -884,7 +884,7 @@ pub(in crate::provider) fn validate_gemini_native_parts(
                     )
                 {
                     return Err(boxed_model_failure(ModelFailure::new(
-                        ModelFailureKind::InvalidModelOrRequest,
+                        ModelFailureKind::InvalidContinuation,
                         "Gemini native thought signature belongs to a different assistant response; refusing to replay modified signed Parts",
                     )));
                 }

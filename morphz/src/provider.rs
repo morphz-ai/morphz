@@ -31,6 +31,7 @@ mod chat_token_limit;
 mod claude_oauth;
 pub mod control;
 pub(crate) mod gemini_schema;
+pub(crate) mod gemini_usage;
 mod media;
 pub(crate) fn media_endpoint_hash(endpoint: &str) -> String {
     format!(

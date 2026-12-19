@@ -1147,6 +1147,7 @@ fn retired_tool_outputs_are_removed_with_their_assistant_calls() {
         vec![call("call-retired", "read"), call("call-active", "read")],
         &outputs,
         &retired,
+        None,
     );
 
     assert_eq!(retained, vec![call("call-active", "read")]);
@@ -1174,10 +1175,46 @@ fn committed_context_transactions_are_not_added_to_provider_continuation() {
     );
     let outputs = HashMap::from([(("attempt-1".to_string(), call.id.clone()), output)]);
 
-    let retained =
-        retain_pending_continuation_calls("attempt-1", vec![call], &outputs, &BTreeSet::new());
-
-    assert!(retained.is_empty());
+    let native = ProviderContinuation::GeminiContent {
+        function_calls: vec![],
+        parts: vec![json!({"thoughtSignature":"opaque"})],
+    };
+    let mut outputs = outputs;
+    let mut sibling = call.clone();
+    sibling.id = "read-call".into();
+    sibling.function.name = "read".into();
+    outputs.insert(
+        ("attempt-1".into(), sibling.id.clone()),
+        Event::new(
+            "read-output".into(),
+            "System-Executor".into(),
+            TYPE_TOOL_OUTPUT.into(),
+            "chat/tool_output".into(),
+            Default::default(),
+        ),
+    );
+    let select = |calls, retired: &[&str], envelope| {
+        retain_pending_continuation_calls(
+            "attempt-1",
+            calls,
+            &outputs,
+            &retired.iter().map(|s| s.to_string()).collect(),
+            envelope,
+        )
+    };
+    assert!(select(vec![call.clone()], &[], Some(&native)).is_empty());
+    for calls in [
+        vec![call.clone(), sibling.clone()],
+        vec![sibling.clone(), call.clone()],
+    ] {
+        assert_eq!(select(calls.clone(), &[], None), vec![sibling.clone()]);
+        assert_eq!(select(calls.clone(), &[], Some(&native)), calls);
+        assert!(select(calls.clone(), &["read-output"], Some(&native)).is_empty());
+        assert_eq!(
+            select(calls, &["context-output"], Some(&native)),
+            vec![sibling.clone()]
+        );
+    }
 }
 
 #[test]

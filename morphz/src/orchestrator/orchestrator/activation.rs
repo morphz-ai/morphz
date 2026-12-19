@@ -2016,23 +2016,22 @@ impl Orchestrator {
             let Some(calls_value) = calls_value else {
                 continue;
             };
+            let native = event
+                .payload
+                .get("provider_continuation")
+                .and_then(|v| serde_json::from_value::<ProviderContinuation>(v.clone()).ok());
             let calls = retain_pending_continuation_calls(
                 attempt_id,
                 serde_json::from_value::<Vec<crate::llm::ToolCall>>(calls_value.clone())?,
                 &outputs,
                 retired_observation_ids,
+                native.as_ref(),
             );
             if calls.is_empty() {
                 continue;
             }
 
-            if let Some(provider_continuation) = event
-                .payload
-                .get("provider_continuation")
-                .and_then(|value| {
-                    serde_json::from_value::<ProviderContinuation>(value.clone()).ok()
-                })
-            {
+            if let Some(provider_continuation) = native {
                 continuation
                     .messages
                     .push(provider_continuation_message(provider_continuation)?);
@@ -2054,6 +2053,18 @@ impl Orchestrator {
                 let Some(output) = outputs.get(&(attempt_id.to_string(), call.id.clone())) else {
                     continue;
                 };
+                if context_tx_output_succeeded(output) {
+                    // Only the signed handshake needs this acknowledgment. Mind already
+                    // contains the commit. Do not inject the transaction as a new Delta.
+                    continuation.messages.push(Message {
+                        role: "tool".into(),
+                        content: r#"{"status":"committed"}"#.into(),
+                        name: None,
+                        tool_call_id: Some(call.id),
+                        tool_calls: None,
+                    });
+                    continue;
+                }
                 continuation.delivered_output_ids.insert(output.id.clone());
                 continuation.delivered_output_sequence_upper_bound = continuation
                     .delivered_output_sequence_upper_bound
@@ -2696,6 +2707,7 @@ impl Orchestrator {
                 calls,
                 &outputs,
                 req.retired_observation_ids,
+                None,
             );
             for call in calls {
                 let Some(output) = outputs.get(&(attempt_id.to_string(), call.id.clone())) else {

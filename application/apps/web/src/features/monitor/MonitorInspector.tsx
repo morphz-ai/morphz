@@ -185,8 +185,12 @@ function RequestDetails({ projectId, contextId, row, anchor, dismiss }: {
     <div className="monitor-mini-note-head"><time>{time(row)}</time><b>{row.model}</b>
       <Button variant="ghost" size="xs" aria-label={t('monitor.closeRequestDetail')} onClick={close}><X size={14}/></Button>
     </div>
-    <div>{t('monitor.requestDetailLine1', { ratio: row.ratio === null ? t('monitor.notReported') : percent(row.ratio), cached: display(row.cached), missed: display(row.missed) })}<br/>
-      {t('monitor.requestDetailLine2', { input: display(row.inputTokens), output: display(row.outputTokens) })}</div>
+    <div>
+      {t('monitor.requestDetailLine2', { input: display(row.inputTokens), output: display(row.outputTokens) })}
+      {row.reasoningTokens > 0 && t('monitor.includingReasoning', { count: display(row.reasoningTokens) })}<br/>
+      {row.ratio === null ? t('monitor.noCacheBreakdown') :
+        t('monitor.requestDetailLine1', { ratio: percent(row.ratio), cached: display(row.cached), missed: display(row.missed) })}
+    </div>
     <span data-muted={!detail?.annotation}>{text}</span>
     {detail?.transport && <small>{t('monitor.localPolicy', { transport: detail.transport })}</small>}
     <span className="monitor-mini-quote">{t('monitor.costLine', { cost: formatCost(row.cost) })}<br/>{rateHint(row.rates)}</span>
@@ -258,6 +262,8 @@ function CacheWindow({ data, projectId, conversationId }: { data: MonitorTokensS
   const misses = inspected ? inspected.missed : hits === null ? null : totals.reportedInputTokens - hits;
   const input = inspected?.inputTokens ?? totals.inputTokens;
   const output = inspected?.outputTokens ?? totals.outputTokens;
+  const total = inspected?.totalTokens ?? totals.totalTokens;
+  const reasoning = inspected?.reasoningTokens ?? totals.reasoningTokens;
   const scale = (value:number) => ({height:`${value/peak*100}%`});
   const cards: Record<Metric, React.ReactNode> = {
     memory: <MetricCard key="memory" id="memory"><MemoryCard conversationId={conversationId}/></MetricCard>,
@@ -278,16 +284,23 @@ function CacheWindow({ data, projectId, conversationId }: { data: MonitorTokensS
       </div>
     </>}
     </MetricCard>,
-    usage: current && <MetricCard key="usage" id="usage" extra={<span>{t('monitor.usageExtra', { input: formatCompact(input), output: formatCompact(output) })}</span>}>
+    usage: current && <MetricCard key="usage" id="usage" extra={<span>{hits === null ? t('monitor.total') + ' ' + formatCompact(total) :
+      t('monitor.usageExtra', { input: formatCompact(input), output: formatCompact(output) })}</span>}>
       <div className="monitor-mini-grid"><div className="monitor-mini-stack" style={track}>
         {rows.map(a => <Button unstyled key={a.eventId} type="button" {...inspect(a)}>
-          {a.cached===null ? <i className="unknown" style={scale(a.inputTokens)}/> : <><i className="cached" style={scale(a.cached)}/><i className="missed" style={scale(a.missed!)}/></>}
+          {a.cached===null ? <i className="input" style={scale(a.inputTokens)}/> : <><i className="cached" style={scale(a.cached)}/><i className="missed" style={scale(a.missed!)}/></>}
           <i className="output" style={scale(a.outputTokens)}/>
         </Button>)}
       </div></div>
-      <dl><div><dt><i className="cached"/>{t('monitor.cacheHit')}</dt><dd>{display(hits)}</dd></div>
+      <dl>{hits === null ? <>
+        <div><dt><i className="input"/>{t('monitor.input')}</dt><dd>{display(input)}</dd></div>
+        <div><dt><i className="output"/>{t('monitor.output')}</dt><dd>{display(output)}</dd></div>
+        <div><dt>{t('monitor.ofWhichReasoning')}</dt><dd>{display(reasoning)}</dd></div>
+      </> : <>
+        <div><dt><i className="cached"/>{t('monitor.cacheHit')}</dt><dd>{display(hits)}</dd></div>
         <div><dt><i className="missed"/>{t('monitor.cacheMiss')}</dt><dd>{display(misses)}</dd></div>
-        <div><dt><i className="output"/>{t('monitor.output')}</dt><dd>{display(output)}</dd></div></dl>
+        <div><dt><i className="output"/>{t('monitor.output')}</dt><dd>{display(output)}</dd></div>
+      </>}</dl>
     </MetricCard>,
     cost: current && <MetricCard key="cost" id="cost" extra={<>
       <PriceSettings models={models} current={current.model} pricing={pricing} />

@@ -2864,6 +2864,7 @@ impl Orchestrator {
                 failure.kind,
                 ModelFailureKind::ProviderConfiguration
                     | ModelFailureKind::InvalidModelOrRequest
+                    | ModelFailureKind::InvalidContinuation
                     | ModelFailureKind::QuotaExhausted
                     | ModelFailureKind::OutputLimit
                     | ModelFailureKind::IncompleteResponse
@@ -2964,6 +2965,9 @@ impl Orchestrator {
                 format!(
                     "Model Provider configuration is incomplete. The Runtime stopped this turn and preserved the Session; health probes cannot repair Agent account bindings or model routes. Configure the Agent's Provider accounts or model route, then send a new message.\n\nOriginal error: {error_text}"
                 )
+            }
+            ModelFailureKind::InvalidContinuation => {
+                "Morphz could not safely match the signed model response to the tool calls. The follow-up request was not sent. Completed actions are preserved. Check their results before retrying.".to_string()
             }
             ModelFailureKind::InvalidModelOrRequest => {
                 format!(

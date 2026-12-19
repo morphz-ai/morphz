@@ -103,7 +103,8 @@
 .app .monitor-mini i.cached { background: var(--hit); }
 .app .monitor-mini i.missed { background: var(--miss); }
 .app .monitor-mini i.output { background: var(--out); border-radius: 2px 2px 0 0; }
-.app .monitor-mini i.unknown, .app .monitor-mini-cost > button[data-unknown="true"],
+.app .monitor-mini i.input { background: color-mix(in oklab, var(--hit) 40%, var(--out)); }
+.app .monitor-mini-cost > button[data-unknown="true"],
 .app .monitor-mini-meter[data-unknown="true"] { background: var(--hatch); }
 .app .monitor-mini-stack button:not([data-active="true"]) i { opacity: .7; }
 .app .monitor-mini dl { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 4px; margin: 7px 0 0; }

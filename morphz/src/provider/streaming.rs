@@ -27,6 +27,7 @@ pub(in crate::provider) struct StreamAccumulator {
     pub(in crate::provider) gemini_function_calls: BTreeMap<usize, GeminiFunctionCallContinuation>,
     pub(in crate::provider) gemini_native_parts: Vec<Value>,
     pub(in crate::provider) gemini_tool_index: usize,
+    pub(in crate::provider) gemini_usage: gemini_usage::GeminiUsage,
     pub(in crate::provider) terminal: bool,
     pub(in crate::provider) responses_completed: bool,
     pub(in crate::provider) responses_incomplete_reason: Option<String>,
@@ -1318,24 +1319,8 @@ impl StreamAccumulator {
         stream: &ModelStreamSender,
     ) -> Result<(), ProviderError> {
         if let Some(usage) = event.get("usageMetadata") {
-            self.usage(
-                ModelUsage {
-                    input_tokens: usage.get("promptTokenCount").and_then(Value::as_u64),
-                    cached_input_tokens: usage
-                        .get("cachedContentTokenCount")
-                        .and_then(Value::as_u64),
-                    uncached_input_tokens: subtract_optional(
-                        usage.get("promptTokenCount").and_then(Value::as_u64),
-                        usage.get("cachedContentTokenCount").and_then(Value::as_u64),
-                    ),
-                    output_tokens: usage.get("candidatesTokenCount").and_then(Value::as_u64),
-                    reasoning_tokens: usage.get("thoughtsTokenCount").and_then(Value::as_u64),
-                    total_tokens: usage.get("totalTokenCount").and_then(Value::as_u64),
-                    raw: vec![usage.clone()],
-                    ..ModelUsage::default()
-                },
-                stream,
-            );
+            let snapshot = self.gemini_usage.update(usage);
+            self.usage(snapshot, stream);
         }
         if let Err(error) = gemini_finish_failure(&event) {
             // Gemini can put the last visible text in the MAX_TOKENS event

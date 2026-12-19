@@ -2485,6 +2485,65 @@ async fn interrupted_or_malformed_tool_stream_never_replays_after_visible_output
 }
 
 #[test]
+fn gemini_reports_cumulative_generation_including_thoughts_and_unknown_cache() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut stream = StreamAccumulator::default();
+    for (meta, expected) in [
+        (
+            json!({"promptTokenCount":229082, "thoughtsTokenCount":5759, "candidatesTokenCount":17}),
+            5776,
+        ),
+        (
+            json!({"candidatesTokenCount":1638, "totalTokenCount":236479}),
+            7397,
+        ),
+    ] {
+        stream
+            .apply_gemini(json!({"usageMetadata":meta}), &tx)
+            .unwrap();
+        let ModelStreamEvent::Usage { usage } = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(usage.output_tokens, Some(expected));
+        assert_eq!(usage.reasoning_tokens, Some(5759));
+        assert_eq!(usage.uncached_input_tokens, None);
+        assert_eq!(usage.cached_input_tokens, None);
+        assert_eq!(usage.raw, vec![meta]);
+    }
+    assert_eq!(stream.usage.total_tokens, Some(236479));
+    assert_eq!(stream.usage.output_tokens, Some(7397));
+    assert_eq!(stream.usage.raw.len(), 2);
+}
+
+#[test]
+fn gemini_history_uses_original_counters_once_and_distinguishes_cache_zero() {
+    for cached in [None, Some(0_u64), Some(630)] {
+        let mut meta = json!({"promptTokenCount":1200, "candidatesTokenCount":42,
+            "thoughtsTokenCount":81, "totalTokenCount":1323});
+        if let Some(n) = cached {
+            meta["cachedContentTokenCount"] = json!(n);
+        }
+        let mut usage = ModelUsage {
+            input_tokens: Some(1200),
+            uncached_input_tokens: Some(1200),
+            output_tokens: Some(42),
+            reasoning_tokens: Some(81),
+            raw: vec![meta.clone()],
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            gemini_usage::GeminiUsage::project_record(&mut usage);
+            assert_eq!(usage.output_tokens, Some(123));
+            assert_eq!(usage.reasoning_tokens, Some(81));
+            assert_eq!(usage.total_tokens, Some(1323));
+            assert_eq!(usage.cached_input_tokens, cached);
+            assert_eq!(usage.uncached_input_tokens, cached.map(|n| 1200 - n));
+            assert_eq!(usage.raw, vec![meta.clone()]);
+        }
+    }
+}
+
+#[test]
 fn gemini_parallel_calls_preserve_native_ids_in_both_directions() {
     let parsed = parse_gemini_response(json!({
         "candidates": [{
@@ -2724,6 +2783,9 @@ fn gemini_replays_signed_text_and_thought_parts_in_native_order() {
         ..assistant
     };
     let error = validate_gemini_native_parts(&modified).unwrap_err();
+    let kind = error.downcast_ref::<ModelFailure>().unwrap().kind;
+    assert_eq!(kind, ModelFailureKind::InvalidContinuation);
+    assert!(!kind.uses_provider_recovery() && !kind.requires_configuration());
     assert!(error
         .to_string()
         .contains("refusing to replay modified signed Parts"));

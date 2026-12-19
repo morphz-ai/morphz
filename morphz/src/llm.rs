@@ -25,6 +25,8 @@ pub enum ModelFailureKind {
     /// Endpoint health cannot resolve this pre-request admission failure.
     ProviderConfiguration,
     InvalidModelOrRequest,
+    /// Local validation of a signed tool continuation failed before send.
+    InvalidContinuation,
     /// HTTP response headers were accepted, but the Provider emitted no body
     /// bytes before the first-byte deadline. This is request-local latency,
     /// not evidence that the shared Provider is unavailable.
@@ -77,6 +79,7 @@ impl ModelFailureKind {
             Self::Authentication => "authentication",
             Self::ProviderConfiguration => "provider_configuration",
             Self::InvalidModelOrRequest => "invalid_model_or_request",
+            Self::InvalidContinuation => "invalid_continuation",
             Self::FirstByteTimeout => "first_byte_timeout",
             Self::StreamStalled => "stream_stalled",
             Self::HardDeadlineExceeded => "hard_deadline_exceeded",
@@ -135,6 +138,7 @@ impl ModelFailureKind {
             Self::ContextLimit
                 | Self::ProviderConfiguration
                 | Self::InvalidModelOrRequest
+                | Self::InvalidContinuation
                 | Self::QuotaExhausted
                 | Self::HardDeadlineExceeded
                 | Self::ProviderQueueTimeout

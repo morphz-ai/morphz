@@ -264,10 +264,74 @@ def pending_child(binary):
         print("PASS pending child", flush=True)
 
 
+def gemini_joint(binary, reverse):
+    """Use a signed first Part and synthetic IDs, as in Antigravity SSE."""
+    key = secrets.token_hex(10)
+    parts = [
+        {"functionCall": {"name": name, "args": args}}
+        for name, args in ([READ, tx()] if reverse else [tx(), READ])
+    ]
+    parts[0]["thoughtSignature"] = "opaque-test-signature"
+
+    def script(handler, request, meta):
+        first = len(handler.server.rows) == 1
+        if not first:
+            contents = request["contents"]
+            at = next(i for i, c in enumerate(contents) if c["role"] == "model")
+            replies = [
+                p["functionResponse"] for p in contents[at + 1]["parts"]
+                if "functionResponse" in p
+            ]
+            meta["match"] = (
+                contents[at]["parts"] == parts
+                and [r["name"] for r in replies] == [p["functionCall"]["name"] for p in parts]
+                and all("id" not in r for r in replies)
+                and key in json.dumps(replies)
+                and "committed" in json.dumps(replies)
+                and "initial planning done" not in json.dumps(replies)
+            )
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.end_headers()
+        for packet in (
+            {"usageMetadata": {"promptTokenCount": 1313, "candidatesTokenCount": 3,
+                               "thoughtsTokenCount": 67}},
+            {"candidates": [{"finishReason": "STOP", "content": {
+                "role": "model", "parts": parts if first else [{"text": key}]}}],
+             "usageMetadata": {"candidatesTokenCount": 11, "totalTokenCount": 1391}},
+        ):
+            handler.wfile.write(("data: " + json.dumps({"response": packet}) + "\n\n").encode())
+
+    with TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        with environment(binary, "gemini-4-neon-xhigh", "registered", home, script,
+                         max_requests=2, offline_gemini=True) as env:
+            meter, ipc, conn, api, sid = env
+            (home / "work/ledger.txt").write_text(key)
+            msg = ipc({"text": "保存阶段结果并核对文件", "id": "joint", "posture": "work"})
+            events, replies, wire, state = run_turn(env, msg, timeout=45)
+            require(len(wire) == 2 and wire[1]["match"], "invalid signed tool handshake")
+            require(state["maintenance"] == 1 and [p["text"] for p in replies] == [key],
+                    "missing or repeated commit or delivery")
+            usage = [p["usage"] for k, p in events if k == "runtime/model_usage"]
+            require(len(usage) == 2 and all(u["output_tokens"] == 78
+                    and u["reasoning_tokens"] == 67 and u["total_tokens"] == 1391
+                    and u.get("cached_input_tokens") is None
+                    and u.get("uncached_input_tokens") is None for u in usage),
+                    "incorrect Gemini counters")
+            context = conn.execute("SELECT context_id FROM sessions WHERE id=?", (sid,)).fetchone()[0]
+            page = api(f"admin/contexts/{context}/model-usage?limit=2")
+            require(page["totals"]["output_tokens"] == 156
+                    and page["totals"]["total_tokens"] == 2782, "incorrect history")
+            print("PASS Gemini signed batch", "reverse" if reverse else "forward")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", required=True, type=Path)
     binary = parser.parse_args().bin.resolve(strict=True)
+    gemini_joint(binary, False)
+    gemini_joint(binary, True)
     reply = tx({"reply": "保存成功"})
     silent = tx({"silent": True})
     check(binary, "answer", [reply], "保存成功", restart=True)
