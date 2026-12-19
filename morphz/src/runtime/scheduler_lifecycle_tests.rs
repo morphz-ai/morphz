@@ -882,6 +882,18 @@ async fn invoke(
     tool: &str,
     args: Value,
 ) -> Value {
+    try_invoke(runtime, parent, activation, tool, args)
+        .await
+        .unwrap()
+}
+
+async fn try_invoke(
+    runtime: &MorphzRuntime,
+    parent: &ThreadRecord,
+    activation: &str,
+    tool: &str,
+    args: Value,
+) -> Result<Value, RuntimeError> {
     let route = ToolCausalRoute {
         thread_id: parent.id.clone(),
         root_turn_id: parent.root_turn_id.clone(),
@@ -902,9 +914,378 @@ async fn invoke(
                 ),
             ),
         )
+        .await?;
+    Ok(serde_json::from_str(&output)?)
+}
+
+#[tokio::test]
+async fn schedule_tx_rejects_contradictions_without_creating_partial_work() {
+    let (_file, runtime) = fixture().await;
+    let store = &runtime.inner.store;
+    let parent = store
+        .ensure_thread(thread(&runtime, "parent"))
         .await
         .unwrap();
-    serde_json::from_str(&output).unwrap()
+    let tool = runtime
+        .inner
+        .registry
+        .get("schedule_tx")
+        .unwrap()
+        .definition();
+    let fields = &tool.parameters["properties"]["operations"]["items"]["properties"];
+    assert_eq!(
+        fields["lifetime"]["enum"],
+        json!(["attached", "detached", "durable"])
+    );
+    assert!(!tool.description.contains("disposable"));
+    assert!(tool.description.contains(r#""lifetime":"detached""#));
+    for (invalid, hint) in [
+        (json!({"lifetime":"durable"}), "create"),
+        (
+            json!({"lifetime":"durable","objective":{"mode":"current"}}),
+            "detached",
+        ),
+        (
+            json!({"lifetime":"disposable","completion":{"required":false}}),
+            "detached",
+        ),
+        (
+            json!({"lifetime":"detached","objective":{"mode":"existing","objective_id":"x"}}),
+            "durable",
+        ),
+        (
+            json!({"lifetime":"detached","objective":{"mode":"create","stated_objective":"x","completion_criteria":"y"}}),
+            "durable",
+        ),
+        (
+            json!({"lifetime":"detached","completion":{"required":false}}),
+            "completion.required",
+        ),
+    ] {
+        let mut child = json!({"op":"spawn","intent":"reject this sibling","client_id":"bad"});
+        child
+            .as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
+        let args = json!({"operations":[
+            {"op":"spawn","lifetime":"detached","intent":"must not start","client_id":"first"},
+            child
+        ]});
+        let error = try_invoke(&runtime, &parent, "invalid", "schedule_tx", args)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(hint), "{error}");
+    }
+    let args = json!({"operations":[{"op":"spawn","intent":"independent","lifetime":"detached"}],"group":{"policy":"all"}});
+    let err = try_invoke(&runtime, &parent, "bad-group", "schedule_tx", args)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("omit group"));
+    assert!(store.list_schedules(None, None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn schedule_tx_detached_replay_inspection_and_cancellation_are_independent() {
+    let (_file, runtime) = fixture().await;
+    let store = &runtime.inner.store;
+    let mut owner = thread(&runtime, "parent");
+    owner.initiating_principal_id = Some(runtime.identity().principal_id.clone());
+    owner.model_alias = Some("fixture-model".into());
+    owner.reasoning_effort = Some("high".into());
+    let parent = store.ensure_thread(owner).await.unwrap();
+    let args = json!({"operations":[
+        {"op":"spawn","lifetime":"attached","client_id":"joined","intent":"join","delay_seconds":300},
+        {"op":"spawn","lifetime":"detached","client_id":"independent","intent":"run after","after":["$joined"],"delay_seconds":300}
+    ]});
+    let created = invoke(&runtime, &parent, "mixed", "schedule_tx", args.clone()).await;
+    let replay = invoke(&runtime, &parent, "mixed", "schedule_tx", args).await;
+    assert_eq!(created["created_thread_ids"], replay["created_thread_ids"]);
+    assert_eq!(store.list_schedules(None, None).await.unwrap().len(), 2);
+    let ids = &created["created_thread_ids"];
+    assert_eq!(
+        created["thread_groups"][0]["member_thread_ids"],
+        json!([ids[0]])
+    );
+    assert_eq!(created["detached_thread_ids"], json!([ids[1]]));
+    assert_eq!(created["created_objective_ids"], json!([]));
+    let schedule = &created["operations"][1];
+    assert_eq!(schedule["dependency_thread_ids"], json!([ids[0]]));
+    let child = store
+        .get_thread(ids[1].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        child.initiating_principal_id,
+        parent.initiating_principal_id
+    );
+    assert_eq!(child.model_alias, parent.model_alias);
+    assert_eq!(child.reasoning_effort, parent.reasoning_effort);
+    assert_eq!(child.supervision, ThreadSupervision::detached("mixed"));
+    let inspect = json!({"op":"inspect","schedule_id":schedule["id"]});
+    let view = invoke(
+        &runtime,
+        &parent,
+        "inspect",
+        "schedule_tx",
+        json!({"operations":[inspect]}),
+    )
+    .await;
+    assert_eq!(view["thread"]["supervision"]["lifetime"], "detached");
+    let cancel = json!({"action":"cancel","thread_id":child.id,"expected_revision":child.revision,"reason":"cancel the independent work"});
+    let receipt = invoke(&runtime, &parent, "cancel", "thread_control", cancel).await;
+    assert_eq!(receipt["thread"]["supervision"]["lifetime"], "detached");
+    assert_eq!(receipt["thread"]["lifecycle"], "cancelled");
+    assert_eq!(
+        store
+            .get_schedule(schedule["id"].as_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        ScheduleStatus::Cancelled
+    );
+    assert_eq!(
+        store
+            .get_thread_group(created["thread_groups"][0]["group_id"].as_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        ThreadGroupStatus::Open
+    );
+}
+
+#[tokio::test]
+async fn schedule_tx_detached_parent_finishes_before_single_session_delivery() {
+    #[derive(Default)]
+    struct Background {
+        parents: AtomicUsize,
+        children: AtomicUsize,
+        release: tokio::sync::Notify,
+    }
+    #[async_trait::async_trait]
+    impl Client for Background {
+        async fn create_completion(
+            &self,
+            messages: Vec<Message>,
+            tools: Vec<ToolDefinition>,
+        ) -> Result<Response, RuntimeError> {
+            let text = messages
+                .iter()
+                .map(crate::llm::model_visible_message_text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let current = text.rsplit("(evaluate ").next().unwrap();
+            if current.contains("(root-kind chat/schedule_due)") {
+                assert!(current.contains("DETACHED_REPORT"));
+                assert_eq!(self.children.fetch_add(1, Ordering::SeqCst), 0);
+                self.release.notified().await;
+                return Ok(Response {
+                    content: "independent result".into(),
+                    tool_calls: vec![],
+                });
+            }
+            match self.parents.fetch_add(1, Ordering::SeqCst) {
+                0 => {
+                    let def = tools.iter().find(|t| t.name == "schedule_tx").unwrap();
+                    assert!(def.description.contains("detached"));
+                    let args = json!({"operations":[{"op":"spawn","lifetime":"detached","intent":"DETACHED_REPORT"}]});
+                    Ok(Response {
+                        content: String::new(),
+                        tool_calls: vec![ToolCallRepr {
+                            id: "schedule-background".into(),
+                            r#type: "function".into(),
+                            func_name: "schedule_tx".into(),
+                            arguments: args.to_string(),
+                        }],
+                    })
+                }
+                1 => Ok(Response {
+                    content: "accepted".into(),
+                    tool_calls: vec![],
+                }),
+                _ => panic!("unexpected parent wake or extra model delivery"),
+            }
+        }
+    }
+    let client = Arc::new(Background::default());
+    let (_file, runtime) = fixture_with_client(client.clone()).await;
+    runtime.start().await.unwrap();
+    let session = "session-cancel-chain";
+    let mut replies = runtime.subscribe("chat/reply", 8);
+    let input = runtime
+        .session(session)
+        .send(
+            "Acknowledge now and report later",
+            "User",
+            Some("background".into()),
+        )
+        .await
+        .unwrap();
+    let timeout = std::time::Duration::from_secs(15);
+    let ack = tokio::time::timeout(timeout, replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ack.payload["text"], "accepted");
+    let parent = runtime
+        .session_thread_by_root(session, &input.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(parent.lifecycle, ThreadLifecycle::Completed);
+    let schedules = runtime
+        .inner
+        .store
+        .list_schedules(None, None)
+        .await
+        .unwrap();
+    assert_eq!(schedules.len(), 1);
+    assert_eq!(schedules[0].source_turn_id, input.event_id);
+    let id = &schedules[0].thread_id;
+    let child = runtime
+        .session_thread_by_id(session, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(child.supervision.is_detached());
+    assert_eq!(child.lifecycle, ThreadLifecycle::Open);
+    assert_eq!(
+        child.initiating_principal_id,
+        parent.initiating_principal_id
+    );
+    client.release.notify_one();
+    let result = tokio::time::timeout(timeout, replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.payload["session_id"], session);
+    assert_eq!(result.payload["text"], "independent result");
+    assert_eq!(result.payload["covers"], json!([id]));
+    let settled = runtime
+        .session_thread_by_id(session, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.delivery_status, DeliveryStatus::Delivered);
+    assert_eq!(
+        settled.delivery_event_id.as_deref(),
+        Some(result.id.as_str())
+    );
+    assert_eq!(
+        result.payload["result_event_ids"],
+        json!([settled.result_event_id])
+    );
+    assert!(
+        matches!(runtime.session_thread_input_source(session,id).await.unwrap().unwrap().source,
+        Some(ThreadInputSource::Input{input_event,..}) if input_event.id==input.event_id)
+    );
+    assert_eq!(client.parents.load(Ordering::SeqCst), 2);
+    assert_eq!(client.children.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn schedule_tx_detached_survives_restart_without_parent_or_user_wake() {
+    detached_restart(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires MORPHZ_TEST_POSTGRES_URL and a private schema"]
+async fn postgres_schedule_tx_detached_restart() {
+    super::tests::isolated_storage_builder_case(
+        "runtime::scheduler_lifecycle_tests::postgres_schedule_tx_detached_restart",
+        "detached-restart",
+    )
+    .await;
+}
+
+pub(super) async fn detached_restart(postgres: bool) {
+    struct Recovered(AtomicUsize);
+    #[async_trait::async_trait]
+    impl Client for Recovered {
+        async fn create_completion(
+            &self,
+            messages: Vec<Message>,
+            _: Vec<ToolDefinition>,
+        ) -> Result<Response, RuntimeError> {
+            let text = messages
+                .iter()
+                .map(crate::llm::model_visible_message_text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("RESUME_DETACHED"));
+            assert_eq!(self.0.fetch_add(1, Ordering::SeqCst), 0);
+            Ok(Response {
+                content: "recovered report".into(),
+                tool_calls: vec![],
+            })
+        }
+    }
+    // Persist the plan with no running dispatcher. Only the reopened Runtime
+    // can claim it and deliver it, without a new input or a live parent.
+    let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
+    if postgres {
+        config.storage.backend = StorageBackend::Postgres;
+        config.storage.postgres.url_env = "MORPHZ_TEST_POSTGRES_URL".into();
+    }
+    let client = Arc::new(Recovered(AtomicUsize::new(0)));
+    let (file, first) = fixture_with_config(client.clone(), config.clone()).await;
+    let mut owner = thread(&first, "old-parent");
+    owner.initiating_principal_id = Some(first.identity().principal_id.clone());
+    let parent = first.inner.store.ensure_thread(owner).await.unwrap();
+    let args =
+        json!({"operations":[{"op":"spawn","lifetime":"detached","intent":"RESUME_DETACHED"}]});
+    let receipt = invoke(&first, &parent, "durable-origin", "schedule_tx", args).await;
+    let child_id = receipt["created_thread_ids"][0].as_str().unwrap();
+    assert_eq!(receipt["thread_groups"], json!([]));
+    assert_eq!(receipt["created_objective_ids"], json!([]));
+    let schedule: ScheduleRecord =
+        serde_json::from_value(receipt["operations"][0].clone()).unwrap();
+    let timer = first
+        .inner
+        .store
+        .get_runtime_timer(&schedule.timer().id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(timer.owner_id, schedule.id);
+    assert_eq!(timer.generation, schedule.revision);
+    assert_eq!(timer.status, RuntimeTimerStatus::Pending);
+    drop(first);
+    let runtime = MorphzRuntime::builder(config, client.clone())
+        .database_path(file.path().to_string_lossy())
+        .build()
+        .await
+        .unwrap();
+    let mut replies = runtime.subscribe("chat/reply", 8);
+    runtime.start().await.unwrap();
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(15), replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.payload["text"], "recovered report");
+    assert_eq!(reply.payload["covers"], json!([child_id]));
+    let store = &runtime.inner.store;
+    let child = store.get_thread(child_id).await.unwrap().unwrap();
+    assert_eq!(
+        child.supervision,
+        ThreadSupervision::detached("durable-origin")
+    );
+    assert_eq!(child.delivery_status, DeliveryStatus::Delivered);
+    assert!(store
+        .next_pending_thread_signal(&parent.id)
+        .await
+        .unwrap()
+        .is_none());
+    runtime.inner.thread_scheduler.recover().await.unwrap();
+    assert!(store
+        .next_pending_thread_signal(child_id)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(client.0.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

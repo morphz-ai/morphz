@@ -2048,6 +2048,72 @@ async fn scheduler_store_with_threads(
 }
 
 #[tokio::test]
+async fn schedule_tx_detached_first_timer_failure_rolls_back_the_whole_batch() {
+    let db = TempSqliteDb::new().unwrap();
+    let store = scheduler_store_with_threads(&db, &[("parent", "root-parent")]).await;
+    // Reject only the second timer. This would leave two queued threads and
+    // a live first timer if scheduling and arming were separate transactions.
+    sqlx::query(
+        "CREATE TRIGGER reject_second_wake BEFORE INSERT ON runtime_timers
+        WHEN EXISTS(SELECT 1 FROM runtime_timers LIMIT 1)
+        BEGIN SELECT RAISE(ABORT, 'second wake failed'); END",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let (scheduler, _timers) =
+        build_test_scheduler(Arc::new(InMemoryEventBus::new()), store.clone());
+    let tool = ScheduleTxTool::new(scheduler, store.clone());
+    let args = serde_json::json!({"operations":[
+        {"op":"spawn","lifetime":"detached","client_id":"a","intent":"first"},
+        {"op":"spawn","lifetime":"detached","client_id":"b","intent":"second","after":["$a"]}
+    ]})
+    .to_string();
+    let route = ToolCausalRoute {
+        thread_id: "parent".into(),
+        root_turn_id: "root-parent".into(),
+        activation_id: "timer-fault".into(),
+        model_attempt_id: Some("call".into()),
+        trigger_event_id: "input".into(),
+        trigger_sequence: 1,
+    };
+    let error = CURRENT_SESSION_ID
+        .scope(
+            "session-scheduler-test".into(),
+            CURRENT_CONTEXT_ID.scope(
+                "context-scheduler-test".into(),
+                CURRENT_ATTEMPT_ID.scope(
+                    "timer-fault".into(),
+                    CURRENT_CAUSAL_ROUTE.scope(Some(route), tool.execute(&args)),
+                ),
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("second wake failed"), "{error}");
+    for table in [
+        "runtime_timers",
+        "schedules",
+        "schedule_dependencies",
+        "objectives",
+        "thread_groups",
+    ] {
+        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "partial {table} commit");
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM threads")
+            .fetch_one(store.pool())
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn scheduler_terminal_one_shot_retains_intent_and_diagnostic_without_retry_or_revival() {
     for lifecycle in [
         ThreadLifecycle::Completed,
@@ -2091,7 +2157,7 @@ async fn scheduler_terminal_one_shot_retains_intent_and_diagnostic_without_retry
         let (scheduler, timers) =
             build_test_scheduler(Arc::new(InMemoryEventBus::new()), Arc::clone(&store));
         scheduler.arm(intent.clone()).await.unwrap();
-        let timer_id = schedule_timer_id(&intent.id);
+        let timer_id = ScheduleRecord::timer_id(&intent.id);
         let mut exception_before_retry = None;
         if lifecycle == ThreadLifecycle::Failed {
             let now = chrono::Utc::now();

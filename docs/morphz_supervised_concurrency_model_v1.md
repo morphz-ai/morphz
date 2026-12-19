@@ -67,17 +67,17 @@ Dialogue Turn Evaluation
 
 最重要的不变量是：
 
-> 任何在创建它的 Evaluation 结束后仍要继续运行、恢复或交付的 Thread，都必须绑定一个 Objective。
+> 每条新 Thread 都要有明确的负责人。Runtime 可以负责一次独立执行的恢复与交付；是否需要持续检查目标、失败后重做或变更计划，由模型显式决定。
 
 因此 Thread 的运行寿命只能属于三类之一：
 
 ```text
-attached       由当前 Evaluation 监督；Evaluation 必须检查其结果
-durable        由一个 Objective 监督；可跨 Evaluation 和 Runtime 重启
-disposable     明确允许无人监督、丢失或不交付的尽力执行
+attached       父轮等待并验收
+detached       独立后台执行，Runtime 负责恢复与结果交付，父轮可先结束
+durable        由显式绑定的 Objective 持续监督并验收
 ```
 
-`durable` 是模型在调度接口中表达的生命周期意图；Runtime 内部将它物化为 `ObjectiveBound` 监督关系。
+`detached` 和 `durable` 在存储上都是持久线程，区别是监督者。Runtime 不从 `intent` 推断或自动创建 Objective。
 
 ## 3. 领域边界
 
@@ -239,16 +239,18 @@ Objective Supervisor 根据这些 Thread 的 Outcome 和完成契约决定下一
 - 同时推进两个互不依赖、各自可验收的项目；
 - 创建一个长期定时监测目标。
 
-### 4.4 尽力执行：disposable
+### 4.4 独立后台执行：detached
 
-`disposable` 只适用于调用方明确接受以下事实的工作：
+例如先接单、再独立整理资料，完成后回到原会话。不要求用户再发一条消息：
 
-- Runtime 不保证跨重启恢复；
-- 不保证结果交付；
-- 不保证失败后继续；
-- 不允许它成为 Objective 完成所必需的证据。
+```json
+{"operations":[{"op":"spawn","lifetime":"detached","intent":"整理指定资料，完成后报告保存位置和未解决问题"}]}
+```
 
-典型用途是遥测、预取、缓存预热等 Runtime 内部优化。模型默认不应把用户要求的工作标成 `disposable`。
+- 等调度提交回执后父轮即可确认受理，不要把接单当作任务完成。两条线程并发，接单与结果并非强制排序。
+- 不传 `objective`、`group` 或 `completion.required`。同批多个 spawn 各给一个唯一 `client_id`；可用 `after` 指定先后关系。自动等待组只包括非 detached 成员。
+- 沿用原 Session、发起 Principal 和模型继承规则。Schedule 的 `source_turn_id` 保留来源，但不建立父线程监督边，也不继承父 Objective 的授权。
+- 任务有确定终态，不自动验收或重做。需要持续监督时选择 `durable`，明确指定已有目标，或由模型提供新目标和验收标准。
 
 ## 5. 监督关系
 
@@ -264,7 +266,7 @@ ThreadSupervision
 │   ├── objective_id
 │   ├── origin_evaluation_id
 │   └── objective_generation_at_bind
-└── Disposable
+└── RuntimeDetached
     └── origin_evaluation_id
 ```
 
@@ -273,10 +275,10 @@ ThreadSupervision
 1. 一个 Thread 同一时刻最多只有一个权威监督者；
 2. `attached` Thread 必须拥有可恢复的父 Evaluation 路由；
 3. `durable` Thread 必须绑定 Objective；
-4. `disposable` Thread 不得成为强依赖；
+4. `detached` 不占用父轮或 Objective 的等待组；
 5. 监督绑定必须在 Thread 创建事务中完成，不能先创建孤立 Thread 再补写；
 6. attached Thread 可以原子提升为 Objective-bound Thread；
-7. Objective-bound Thread 不能静默降级为 disposable；
+7. Objective-bound Thread 不能静默降级为 detached；
 8. 迟到的旧监督信号必须受 generation/revision fencing 约束。
 
 ### 5.1 attached 到 durable 的提升
@@ -482,9 +484,9 @@ Objective Supervisor creates next Evaluation
 
 Objective 可以选择等待一组 Thread、立即检查单条失败，或继续推进其他分支。
 
-### 9.3 disposable Thread
+### 9.3 detached Thread
 
-disposable Thread 的终态可以记录审计 Event，但默认不生成监督唤醒和用户 Delivery。
+有正文的执行结果以 `runtime/thread_result` 进入 Session Delivery。单条结果直接交付，多条遵循现有合并规则。按结果 ID 和覆盖范围去重，终态通知不唤醒父线程重述结果。显式静默、取消和失败按各自的终态记录，不把失败当成功，也不自动重试未知的外部副作用。Session 交付不等于第三方通道已送达。
 
 ### 9.4 幂等与 fencing
 
@@ -606,9 +608,9 @@ durable + current/existing
 durable + create
   → 原子创建 Objective、初始 Evaluation/监督绑定与 Thread
 
-disposable
-  → 显式 best-effort
-  → 禁止作为 required dependency
+detached
+  → Runtime 监督，Thread、Schedule 和首次唤醒 Timer 原子提交
+  → 复用 Schedule 恢复、ThreadOutcome 和 Session Delivery
 ```
 
 ### 10.4 模型提示与默认值
@@ -619,7 +621,7 @@ disposable
 2. 普通短任务优先建议 `attached`；
 3. 当前存在 active Objective 且新工作属于同一目标时，建议 `durable + current`；
 4. 只有独立生命周期才建议 `objective.mode=create`；
-5. 模型对用户工作选择 `disposable` 时必须给出理由；
+5. 父轮需要先结束且不需持续语义验收时选 `detached`；
 6. Runtime 对不合法组合在物理执行前拒绝，并返回可修正的结构化错误。
 
 ## 11. Evaluation 终态规则
@@ -659,7 +661,7 @@ Runtime 需要周期验证以下不变量：
 4. attached Thread 仍 open，但 owner Evaluation 已终态：
    - 若存在合法 promotion 则重绑定；
    - 否则取消并记录 invariant violation；
-5. durable Thread 没有 Objective：
+5. 声明由 Objective 监督的 Thread 缺少所属 Objective：
    - 禁止继续派发，进入需要 Runtime 修复的孤儿状态；
 6. Objective active、无 wait、无 Evaluation、无 runnable Signal：
    - 生成唯一 continuation Signal；
@@ -716,7 +718,7 @@ cancel/pause
 本文定义的 v1 监督协议已经落到统一 Scheduler Kernel，而不是形成第二套并发系统：
 
 1. `ThreadRecord` 持久保存 `lifetime`、监督者、监督 generation、父 Evaluation/Thread、Group 与完成契约；
-2. `schedule_tx.spawn` 显式接受 `attached`、`durable`、`disposable`，并在物理执行前拒绝非法组合；
+2. `schedule_tx.spawn` 显式接受 `attached`、`detached`、`durable`，并在物理执行前拒绝非法组合；
 3. `durable` Thread 必须绑定当前、既有或原子新建的 Objective；
 4. attached Thread 可以通过 revision-fenced 事务提升为 Objective-bound Thread；
 5. SQLite 与 PostgreSQL 都持久化 Thread Group、成员、结构化 Outcome 和唯一 generation barrier；
@@ -738,7 +740,7 @@ v1 的边界是单 Runtime 内核与现有多存储后端的一致监督语义�
 
 ## 14. 持久化设计
 
-建议在现有表上增加最小监督字段，而不是另建平行 Scheduler。
+复用现有表，不为 detached 新增字段、表、索引或迁移。旧 disposable 记录按原语义读取，模型不能再提交它，也不自动转换或重放。
 
 ### 14.1 `threads`
 
@@ -746,7 +748,7 @@ v1 的边界是单 Runtime 内核与现有多存储后端的一致监督语义�
 
 ```text
 lifetime                       attached | durable | disposable
-supervisor_kind                evaluation | objective | none
+supervisor_kind                thread | evaluation | objective | runtime | none | legacy
 supervisor_id
 supervision_generation
 origin_evaluation_id
@@ -758,9 +760,10 @@ completion_contract_json
 约束：
 
 ```text
-lifetime=attached  → supervisor_kind=evaluation
-lifetime=durable   → supervisor_kind=objective
-lifetime=disposable→ supervisor_kind=none
+模型 attached   → lifetime=attached, supervisor_kind=thread
+模型 detached   → lifetime=durable, supervisor_kind=runtime, supervisor_id=schedule-detached
+模型 durable    → lifetime=durable, supervisor_kind=objective
+历史 disposable → lifetime=disposable, supervisor_kind=none
 ```
 
 ### 14.2 `thread_groups`
@@ -958,6 +961,13 @@ ThreadOutcome 与 Outbox 已提交、进程在 Signal materialize 前崩溃。�
 
 Objective 和 durable Thread 并发工作期间，当前 Session 仍可创建 Dialogue Turn。普通对话能只读观察状态，但不会因看见 Objective 就接管它。
 
+### 16.11 detached 接单、交付与恢复
+
+1. 无 Objective 时，父轮派发独立任务并回复接单。父轮结束后再放行后台任务；结果只覆盖对应线程，可追溯到发起输入，无需再调用模型汇总。
+2. 重放同一次提交不重复建线程。混合批次中的 detached 不加入 attached 的自动等待组，单独取消不影响该组。
+3. 批量创建时模拟第二次写入 Timer 失败，整批回滚；成功提交但尚未派发时重启 Runtime，SQLite / PostgreSQL 均能恢复且无须新输入。
+4. 旧 `disposable` 只保留历史读取语义。新请求若使用旧名称、遗漏 durable 的目标绑定或给 detached 指定目标，均不能静默改用另一种生命周期、创建目标或启动部分工作。
+
 ## 17. 设计纪律
 
 本模型固定以下纪律：
@@ -969,7 +979,7 @@ Objective 和 durable Thread 并发工作期间，当前 Session 仍可创建 Di
 5. 每条非对话 Thread 都必须声明寿命和监督者；
 6. durable 工作必须由 Objective 监督；
 7. attached 工作必须回到父 Evaluation 检查；
-8. disposable 工作不能成为必需证据；
+8. detached 由 Runtime 负责执行与结果路由，不负责目标验收；
 9. Thread 终态、结果检查和用户交付是三个不同维度；
 10. 失败也是必须唤醒监督者的终态事实；
 11. Runtime 保证推进机会和结构完整，模型负责语义判断；

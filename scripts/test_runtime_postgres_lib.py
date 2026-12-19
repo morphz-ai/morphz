@@ -28,6 +28,7 @@ CASES = (
     "memory::postgres::tests::update_session_concurrent_title_and_isolation_postgres",
     "memory::prompt_cache_page::tests::postgres_prompt_cache_windows_seek_and_enforce_budget",
     "runtime::session_approval::tests::session_approval_postgres_contract",
+    "runtime::scheduler_lifecycle_tests::postgres_schedule_tx_detached_restart",
     "memory::thread_cache::tests::postgres_counts_only_the_selected_thread_and_uses_its_index",
     "provider::routing::tests::observed_media_postgres",
     "runtime::tests::cognitive_versions::postgres_cognitive_versions",

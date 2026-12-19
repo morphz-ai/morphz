@@ -116,7 +116,7 @@ impl ScheduleTxTool {
                 "schedule_id": schedule_id,
                 "status": if schedule.is_some() { "ok" } else { "not_found" },
                 "thread": match schedule.as_ref() {
-                    Some(schedule) => self.sessions.get_thread(&schedule.thread_id).await?,
+                    Some(schedule) => self.sessions.get_thread(&schedule.thread_id).await?.as_ref().map(model_thread_receipt),
                     None => None,
                 },
                 "schedule": schedule,
@@ -213,7 +213,7 @@ impl ScheduleTxTool {
                     "status": if inspected.is_some() { "ok" } else { "not_found" },
                     "operation": "inspect",
                     "thread": match inspected.as_ref() {
-                        Some(schedule) => self.sessions.get_thread(&schedule.thread_id).await?,
+                        Some(schedule) => self.sessions.get_thread(&schedule.thread_id).await?.as_ref().map(model_thread_receipt),
                         None => None,
                     },
                     "schedule": inspected,
@@ -283,8 +283,13 @@ impl ScheduleTxTool {
         };
         let mut receipt = schedule_mutation_receipt(operation_name, mutation);
         if let Some(schedule) = &inspected {
-            receipt["thread"] =
-                serde_json::to_value(self.sessions.get_thread(&schedule.thread_id).await?)?;
+            receipt["thread"] = self
+                .sessions
+                .get_thread(&schedule.thread_id)
+                .await?
+                .as_ref()
+                .map(model_thread_receipt)
+                .unwrap_or_default();
         }
         Ok(receipt.to_string())
     }
@@ -576,6 +581,14 @@ impl ScheduleTxTool {
     }
 }
 
+/// The model must see the same spelling on inspect/control as on spawn.
+/// Leave the canonical ThreadRecord used by stores and SDKs untouched.
+pub(crate) fn model_thread_receipt(thread: &ThreadRecord) -> serde_json::Value {
+    let mut value = serde_json::json!(thread);
+    value["supervision"]["lifetime"] = thread.supervision.model_lifetime().into();
+    value
+}
+
 pub(in crate::tool) fn schedule_mutation_receipt(
     operation: &str,
     mutation: ScheduleMutation,
@@ -735,6 +748,16 @@ impl Default for ScheduleCompletionArgs {
     }
 }
 
+/// Keep the model's choice separate from durable storage: detached and
+/// Objective work both survive a restart but have different owners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::tool) enum SpawnLifetime {
+    Attached,
+    Detached,
+    Durable,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::tool) enum ScheduleOperation {
@@ -767,7 +790,7 @@ pub(in crate::tool) enum ScheduleOperation {
         after: Vec<String>,
         #[serde(default)]
         target: Option<String>,
-        lifetime: ThreadLifetime,
+        lifetime: SpawnLifetime,
         #[serde(default)]
         objective: Option<ScheduleObjectiveBinding>,
         #[serde(default)]
@@ -838,7 +861,7 @@ impl ScheduleOperation {
 pub(in crate::tool) fn schedule_objective_binding_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
-        "description": "current | existing(objective_id) | create(stated_objective,completion_criteria,token_budget?,model?,reasoning_effort?)",
+        "description": "Required only for durable spawn or promote. mode: current (bound Objective) | existing(objective_id) | create(stated_objective,completion_criteria,token_budget?,model?,reasoning_effort?). Only create starts a new Objective.",
         "properties": {
             "mode": {"type": "string", "enum": ["current", "existing", "create"]},
             "objective_id": {"type": "string"},
@@ -877,7 +900,7 @@ impl Tool for ScheduleTxTool {
         });
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Atomic Thread schedule tx (sole call). Concurrent unless `after` orders them; >=2 spawns require unique `client_id` (`$client_id`). `spawn` lifetime: `attached` blocks parent, `durable` binds Objective (use for delayed monitors), `disposable` is best-effort. Optional `group(all|any)`. `promote` moves attached child to `current`/`existing`/`create` Objective. Batch `inspect`; submit `promote`/`pause`/`resume`/`reschedule`/`cancel` alone with `expected_revision`. Cancel Thread work via `thread_control(action=cancel)`.".to_string(),
+            description: r#"Atomic schedule; call alone. For independent background work: {"operations":[{"op":"spawn","lifetime":"detached","intent":"..."}]}. Concurrent unless ordered by after; multiple spawns need unique client_id. Batch inspect only; promote (attached to Objective), pause/resume/reschedule/cancel each alone with expected_revision. Cancel work via thread_control(action=cancel), not schedule cancel."#.to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -898,7 +921,8 @@ impl Tool for ScheduleTxTool {
                                 "expected_revision": {"type": "integer", "minimum": 1},
                                 "client_id": {"type": "string"},
                                 "intent": {"type": "string"},
-                                "lifetime": {"type": "string", "enum": ["attached", "durable", "disposable"]},
+                                "lifetime": {"type": "string", "enum": ["attached", "detached", "durable"],
+                                    "description": "Required for spawn. attached: parent waits and reviews. detached: parent may finish; Runtime recovers and delivers results to this Session, no Objective or group. durable: Objective reviews and continues; supply objective.mode."},
                                 "not_before": {"type": "string", "description": "Local RFC3339 (prefer delay_seconds)"},
                                 "delay_seconds": {"type": "integer", "minimum": 0},
                                 "every_seconds": {"type": "integer", "minimum": 1},
@@ -907,6 +931,7 @@ impl Tool for ScheduleTxTool {
                                 "objective": objective_binding_schema,
                                 "completion": {
                                     "type": "object",
+                                    "description": "Optional. required controls group membership (default true); omit for detached.",
                                     "properties": {
                                         "required": {"type": "boolean", "default": true},
                                         "contract": {"type": "object"}
@@ -927,7 +952,7 @@ impl Tool for ScheduleTxTool {
                             "completion_contract": {"type": "object"}
                         },
                         "additionalProperties": false,
-                        "description": "Join barrier"
+                        "description": "Optional barrier for spawns with the same parent or Objective. Not for detached."
                     }
                 },
                 "required": ["operations"],
@@ -1168,7 +1193,7 @@ impl Tool for ScheduleTxTool {
             else {
                 continue;
             };
-            if *lifetime != ThreadLifetime::Durable {
+            if *lifetime != SpawnLifetime::Durable {
                 return Err("objective.mode=create can be used only with lifetime=durable".into());
             }
             let stated_objective = stated_objective.trim();
@@ -1228,10 +1253,17 @@ impl Tool for ScheduleTxTool {
                 ..
             } = operation
             {
-                let seed = format!(
+                let mut seed = format!(
                     "{attempt_id}\0{index}\0{}",
                     client_id.as_deref().unwrap_or("")
                 );
+                // Multiple model turns of one Activation can each submit a
+                // schedule. Keep retries stable without adopting an earlier
+                // attached/Objective child or another detached call's slot.
+                if *lifetime == SpawnLifetime::Detached {
+                    seed.push_str("\0detached\0");
+                    seed.push_str(route.model_attempt_id.as_deref().unwrap_or(&attempt_id));
+                }
                 let digest = sha256_hex(seed.as_bytes());
                 let thread_id = format!("thread_{}", &digest[..24]);
                 let root_turn_id = format!("scheduled_root_{}", &digest[..24]);
@@ -1242,7 +1274,7 @@ impl Tool for ScheduleTxTool {
                     local_refs.insert(client_id.clone(), thread_id.clone());
                 }
                 let mut supervision = match lifetime {
-                    ThreadLifetime::Attached => {
+                    SpawnLifetime::Attached => {
                         if objective.is_some() {
                             return Err(
                                 "lifetime=attached is supervised by the current parent Thread generation and cannot carry an objective"
@@ -1255,9 +1287,9 @@ impl Tool for ScheduleTxTool {
                             route.activation_id.clone(),
                         )
                     }
-                    ThreadLifetime::Durable => {
+                    SpawnLifetime::Durable => {
                         let binding = objective.as_ref().ok_or(
-                            "lifetime=durable must explicitly bind objective=current or objective=existing",
+                            "lifetime=durable requires objective.mode=current, existing (+objective_id), or create (+stated_objective, completion_criteria). For independent background work use lifetime=detached without objective.",
                         )?;
                         let objective_id = match binding {
                             ScheduleObjectiveBinding::Current => {
@@ -1265,7 +1297,7 @@ impl Tool for ScheduleTxTool {
                                     .try_with(Clone::clone)
                                     .ok()
                                     .flatten()
-                                    .ok_or("Current Evaluation is not bound to an Objective, so objective.mode=current cannot be used")?
+                                    .ok_or("No current Objective. Use lifetime=detached without objective for background work, or explicitly choose objective.mode=existing or create for supervision.")?
                             }
                             ScheduleObjectiveBinding::Existing { objective_id } => {
                                 objective_id.trim().to_string()
@@ -1320,20 +1352,23 @@ impl Tool for ScheduleTxTool {
                             Some(route.thread_id.clone()),
                         )
                     }
-                    ThreadLifetime::Disposable => {
+                    SpawnLifetime::Detached => {
                         if objective.is_some() {
                             return Err(
-                                "lifetime=disposable is not supervised by an Objective and cannot carry an objective"
+                                "lifetime=detached takes no objective; use lifetime=durable for Objective supervision"
                                     .into(),
                             );
                         }
-                        if completion.required {
+                        if args.group.is_some() {
                             return Err(
-                                "a disposable Thread does not guarantee recovery or delivery, so completion.required must be false"
+                                "detached work is independent; omit group or submit grouped spawns separately"
                                     .into(),
                             );
                         }
-                        ThreadSupervision::disposable(route.activation_id.clone())
+                        if !completion.required {
+                            return Err("detached work has no optional group membership; omit completion.required".into());
+                        }
+                        ThreadSupervision::detached(route.activation_id.clone())
                     }
                 };
                 supervision.completion_contract = completion.contract.clone();
@@ -1395,7 +1430,12 @@ impl Tool for ScheduleTxTool {
         let spawn_indices = prepared_supervisions
             .iter()
             .enumerate()
-            .filter_map(|(index, supervision)| supervision.as_ref().map(|_| index))
+            .filter_map(|(index, supervision)| {
+                supervision
+                    .as_ref()
+                    .filter(|s| !s.is_detached())
+                    .map(|_| index)
+            })
             .collect::<Vec<_>>();
         let attached_spawned = spawn_indices.iter().any(|index| {
             prepared_supervisions[*index]
@@ -1406,7 +1446,7 @@ impl Tool for ScheduleTxTool {
             prepared_required[*index]
                 && prepared_supervisions[*index]
                     .as_ref()
-                    .is_some_and(|supervision| supervision.lifetime == ThreadLifetime::Durable)
+                    .is_some_and(|s| s.supervisor_kind == ThreadSupervisorKind::Objective)
         });
         let create_group = args.group.is_some()
             || attached_spawned
@@ -1430,9 +1470,6 @@ impl Tool for ScheduleTxTool {
                 .as_ref()
                 .expect("spawn supervision")
                 .clone();
-            if first.lifetime == ThreadLifetime::Disposable {
-                return Err("A disposable Thread cannot join a supervised Thread Group".into());
-            }
             for index in &spawn_indices {
                 let supervision = prepared_supervisions[*index]
                     .as_ref()
@@ -1787,7 +1824,15 @@ impl Tool for ScheduleTxTool {
                 )
                 .await?
         };
+        // Detached timers are already durable. Notify the dispatcher before
+        // any unrelated post-commit work; never rearm a replayed terminal row.
+        if records.iter().any(|r| r.spawns_detached(&threads)) {
+            self.scheduler.timers.notify_schedule_changed();
+        }
         for record in &mut records {
+            if record.spawns_detached(&threads) {
+                continue;
+            }
             let continues_current_thread = record.thread_id == route.thread_id
                 && record.not_before.is_none()
                 && record.interval_seconds.is_none()
@@ -1825,6 +1870,7 @@ impl Tool for ScheduleTxTool {
             "operations": records,
             "client_receipts": client_receipts,
             "created_thread_ids": threads.iter().map(|thread| &thread.id).collect::<Vec<_>>(),
+            "detached_thread_ids": threads.iter().filter(|t| t.supervision.is_detached()).map(|t| &t.id).collect::<Vec<_>>(),
             "created_objective_ids": scheduled_objectives.iter().map(|objective| &objective.objective.id).collect::<Vec<_>>(),
             "thread_groups": group_plans.iter().map(|plan| serde_json::json!({
                 "group_id": plan.group.id,
@@ -1833,8 +1879,10 @@ impl Tool for ScheduleTxTool {
                 "supervisor_id": plan.group.supervisor_id,
                 "member_thread_ids": plan.members.iter().map(|member| &member.thread_id).collect::<Vec<_>>()
             })).collect::<Vec<_>>(),
-            "guidance": if group_plans.is_empty() {
-                "The scheduling plan was persisted atomically. A durable Thread's terminal state will wake its bound Objective; a disposable Thread does not guarantee recovery or delivery."
+            "guidance": if threads.iter().any(|t| t.supervision.is_detached()) {
+                "Committed, not completed. Detached work continues independently and returns results to this Session. Acknowledge now; do not wait for or repeat those results. Any attached group still requires parent review."
+            } else if group_plans.is_empty() {
+                "Committed, not completed. Objective-bound work signals its Objective on termination."
             } else {
                 "The scheduling plan and Thread Group were persisted atomically. The Group emits one barrier when its all/any condition is reached; attached wakes the parent Thread and durable wakes its bound Objective."
             }

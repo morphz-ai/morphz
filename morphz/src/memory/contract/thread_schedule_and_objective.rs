@@ -33,10 +33,9 @@ impl ThreadKind {
     }
 }
 
-/// Declared lifetime of one Thread relative to the Evaluation which created it.
-///
-/// This is control-plane authority, not a UI hint. In particular, a durable
-/// Thread is invalid unless it is supervised by an Objective.
+/// Storage lifetime, not the model's spawn policy. Both Runtime-owned work
+/// and Objective-owned work are durable. Keep old disposable rows readable
+/// without promoting them to restartable work.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadLifetime {
@@ -57,7 +56,7 @@ impl ThreadLifetime {
 
 /// Authority responsible for consuming the terminal outcome of a Thread.
 ///
-/// `Runtime` is reserved for kernel-owned lanes such as Delivery. `Legacy`
+/// `Runtime` owns lanes such as Delivery and detached schedules. `Legacy`
 /// is a migration marker for rows created before supervision became
 /// first-class; new model-authored Threads must never use it.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,6 +106,30 @@ pub struct ThreadSupervision {
 }
 
 impl ThreadSupervision {
+    const DETACHED_ROUTER: &'static str = "schedule-detached";
+
+    /// The Schedule's source_turn_id and this origin identify the caller.
+    /// No parent supervision link: it would also inherit Objective leases.
+    pub(crate) fn detached(origin_evaluation_id: impl Into<String>) -> Self {
+        Self {
+            origin_evaluation_id: Some(origin_evaluation_id.into()),
+            ..Self::runtime(Self::DETACHED_ROUTER)
+        }
+    }
+
+    pub(crate) fn is_detached(&self) -> bool {
+        self.supervisor_kind == ThreadSupervisorKind::Runtime
+            && self.supervisor_id.as_deref() == Some(Self::DETACHED_ROUTER)
+    }
+
+    pub(crate) fn model_lifetime(&self) -> &'static str {
+        if self.is_detached() {
+            "detached"
+        } else {
+            self.lifetime.as_str()
+        }
+    }
+
     pub fn attached(
         parent_thread_id: impl Into<String>,
         parent_thread_generation: u64,
@@ -206,6 +229,20 @@ impl ThreadSupervision {
     pub fn validate(&self, kind: ThreadKind) -> Result<(), String> {
         if self.generation == 0 {
             return Err("Thread supervision generation must be greater than zero".to_string());
+        }
+        if self.is_detached()
+            && (kind != ThreadKind::Execution
+                || self
+                    .origin_evaluation_id
+                    .as_deref()
+                    .is_none_or(str::is_empty)
+                || self.parent_thread_id.is_some()
+                || self.thread_group_id.is_some())
+        {
+            return Err(
+                "detached requires an independent Execution Thread with an origin Evaluation"
+                    .into(),
+            );
         }
         match (self.lifetime, self.supervisor_kind) {
             (ThreadLifetime::Attached, ThreadSupervisorKind::Thread)
@@ -574,6 +611,29 @@ pub struct ScheduleRecord {
     pub dependency_thread_ids: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl ScheduleRecord {
+    pub(crate) fn timer_id(id: &str) -> String {
+        format!("schedule:{id}")
+    }
+
+    pub(crate) fn spawns_detached(&self, threads: &[NewThread]) -> bool {
+        threads
+            .iter()
+            .any(|t| t.id == self.thread_id && t.supervision.is_detached())
+    }
+
+    pub(crate) fn timer(&self) -> NewRuntimeTimer {
+        NewRuntimeTimer {
+            id: Self::timer_id(&self.id),
+            generation: self.revision,
+            kind: RuntimeTimerKind::Schedule,
+            owner_id: self.id.clone(),
+            due_at: self.not_before.unwrap_or_else(Utc::now),
+            payload: serde_json::json!({"schedule_id": self.id, "revision": self.revision}),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

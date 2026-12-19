@@ -231,8 +231,8 @@ pub use self::filesystem::{EditFileTool, ListFilesTool, ReadFileTool, SearchTool
 pub use self::git::{GitDiffTool, GitLogTool, GitStatusTool};
 pub use self::messaging::{SendMessageTool, SessionSignalTool};
 pub use self::patch::ApplyPatchTool;
-pub(crate) use self::schedule_tx::scheduled_occurrence_root;
 pub use self::schedule_tx::ScheduleTxTool;
+pub(crate) use self::schedule_tx::{model_thread_receipt, scheduled_occurrence_root};
 pub use self::tasks_and_discovery::{
     CheckTaskAfterTool, DelegateTool, KillTaskTool, ListSecretsTool, ListSkillsTool, ListTasksTool,
     TaskStatusTool, WaitTaskTool,
@@ -289,8 +289,6 @@ pub(in crate::tool) use self::tasks_and_discovery::parse_skill_frontmatter;
 pub(in crate::tool) use self::tasks_and_discovery::tail_chars;
 #[cfg(test)]
 pub(in crate::tool) use self::tasks_and_discovery::CheckTaskAfterArgs;
-#[cfg(test)]
-pub(in crate::tool) use self::thread_scheduler::schedule_timer_id;
 
 #[cfg(test)]
 mod tests;

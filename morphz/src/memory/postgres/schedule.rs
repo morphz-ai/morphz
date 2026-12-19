@@ -756,7 +756,11 @@ impl ScheduleStore for PostgresStore {
                 .bind(&intent.id)
                 .fetch_one(&mut *tx)
                 .await?;
-            records.push(schedule_from_row(&row)?);
+            let record = schedule_from_row(&row)?;
+            if record.status == ScheduleStatus::Queued && record.spawns_detached(threads) {
+                Self::write_timer(&mut *tx, &record.timer()).await?;
+            }
+            records.push(record);
         }
         tx.commit().await?;
         Ok(records)

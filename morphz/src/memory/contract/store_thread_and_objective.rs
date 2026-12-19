@@ -1185,7 +1185,8 @@ pub trait ScheduleStore: Send + Sync {
         id: &str,
         expected_revision: u64,
     ) -> Result<ScheduleMutation, Box<dyn std::error::Error + Send + Sync>>;
-    /// Atomically creates any new Threads and their queued intents.
+    /// Atomically creates new Threads and queued intents, including the
+    /// initial Schedule timer of each newly spawned detached Thread.
     /// Validation happens before commit, so a failed multi-operation
     /// schedule_tx never leaves a partially-created scheduling plan.
     async fn commit_schedule_transaction(

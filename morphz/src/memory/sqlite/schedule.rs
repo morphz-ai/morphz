@@ -792,15 +792,19 @@ impl ScheduleStore for SqliteStore {
                 .await?;
             }
         }
-        tx.commit().await?;
         let mut records = Vec::with_capacity(intents.len());
         for intent in intents {
-            records.push(
-                self.get_schedule(&intent.id)
-                    .await?
-                    .ok_or_else(|| format!("Schedule '{}' 提交后不存在", intent.id))?,
-            );
+            let row = sqlx::query("SELECT * FROM schedules WHERE id = ?")
+                .bind(&intent.id)
+                .fetch_one(&mut *tx)
+                .await?;
+            let record = schedule_from_row(&row)?;
+            if record.status == ScheduleStatus::Queued && record.spawns_detached(threads) {
+                Self::write_timer(&mut *tx, &record.timer()).await?;
+            }
+            records.push(record);
         }
+        tx.commit().await?;
         Ok(records)
     }
 

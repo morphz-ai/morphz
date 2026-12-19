@@ -45,9 +45,13 @@ async fn runtime_builder_keeps_sqlite_when_only_postgres_url_is_present() {
 // The public builder deliberately reads a named environment credential.
 // Exercise that path in a private process instead of mutating the global
 // environment of concurrent tests or injecting a Store that bypasses it.
-async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
+pub(super) async fn isolated_storage_builder_case(test_name: &str, scenario: &str) {
     const CHILD_ENV: &str = "MORPHZ_STORAGE_BUILDER_TEST_CHILD";
     if std::env::var(CHILD_ENV).as_deref() == Ok(test_name) {
+        if scenario == "detached-restart" {
+            Box::pin(super::scheduler_lifecycle_tests::detached_restart(true)).await;
+            return;
+        }
         if scenario.starts_with("fork-restart-") {
             let unknown = scenario == "fork-restart-uncertain";
             tokio::task::spawn_blocking(move || cognitive_fork::restart_case(true, unknown))

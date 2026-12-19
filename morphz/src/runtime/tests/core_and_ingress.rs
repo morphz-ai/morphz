@@ -1928,16 +1928,29 @@ async fn every_production_tool_schema_projects_to_gemini_and_antigravity() {
             .iter()
             .find(|declaration| declaration["name"] == "schedule_tx")
             .expect("production Registry must expose schedule_tx");
-        let operation =
-            &schedule[schema_key]["properties"]["operations"]["items"]["properties"]["op"];
+        let fields = &schedule[schema_key]["properties"]["operations"]["items"]["properties"];
+        let operation = &fields["op"];
+        let lifetime = &fields["lifetime"];
+        assert!(!lifetime.to_string().contains("disposable"));
+        assert!(lifetime["description"]
+            .as_str()
+            .unwrap()
+            .contains("objective.mode"));
         match dialect {
             crate::provider::gemini_schema::GeminiToolSchemaDialect::PublicApi => {
+                assert_eq!(
+                    lifetime["enum"],
+                    serde_json::json!(["attached", "detached", "durable"])
+                );
                 let values = operation["enum"].as_array().unwrap();
                 for expected in ["enqueue", "spawn", "inspect", "pause", "cancel"] {
                     assert!(values.iter().any(|value| value == expected));
                 }
             }
             crate::provider::gemini_schema::GeminiToolSchemaDialect::Antigravity => {
+                for choice in ["attached", "detached", "durable"] {
+                    assert!(lifetime["description"].as_str().unwrap().contains(choice));
+                }
                 let description = operation["description"].as_str().unwrap();
                 for expected in ["enqueue", "spawn", "inspect", "pause", "cancel"] {
                     assert!(description.contains(expected));

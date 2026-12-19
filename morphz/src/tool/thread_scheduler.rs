@@ -221,7 +221,9 @@ impl ThreadScheduler {
         if intent.status == ScheduleStatus::Queued {
             self.arm(intent.clone()).await?;
         } else {
-            self.timers.cancel(&schedule_timer_id(&intent.id)).await?;
+            self.timers
+                .cancel(&ScheduleRecord::timer_id(&intent.id))
+                .await?;
         }
         Ok(())
     }
@@ -230,20 +232,7 @@ impl ThreadScheduler {
         &self,
         intent: ScheduleRecord,
     ) -> Result<RuntimeTimerRecord, Box<dyn std::error::Error + Send + Sync>> {
-        let due_at = intent.not_before.unwrap_or_else(chrono::Utc::now);
-        self.timers
-            .schedule(NewRuntimeTimer {
-                id: schedule_timer_id(&intent.id),
-                generation: intent.revision,
-                kind: RuntimeTimerKind::Schedule,
-                owner_id: intent.id.clone(),
-                due_at,
-                payload: serde_json::json!({
-                    "schedule_id": intent.id,
-                    "revision": intent.revision,
-                }),
-            })
-            .await
+        self.timers.schedule(intent.timer()).await
     }
 
     /// Event-driven dependency wake. The store uses a persistent reverse index
@@ -521,8 +510,4 @@ impl ThreadScheduler {
         }
         Ok(TimerDisposition::Complete)
     }
-}
-
-pub(in crate::tool) fn schedule_timer_id(schedule_id: &str) -> String {
-    format!("schedule:{schedule_id}")
 }

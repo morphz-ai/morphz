@@ -83,8 +83,8 @@ impl Tool for ThreadControlTool {
             )
             .await?;
         Ok(match mutation {
-            ThreadMutation::Updated(thread) => json!({"status":"ok","scope":"thread","thread":thread,"guidance":"Thread lifecycle control committed. Cancellation is a terminal result, not successful completion of the original task."}),
-            ThreadMutation::Conflict { current } => json!({"status":"revision_conflict","current":current,"guidance":"Use current authoritative state; do not replay a stale revision."}),
+            ThreadMutation::Updated(thread) => json!({"status":"ok","scope":"thread","thread":crate::tool::model_thread_receipt(&thread),"guidance":"Thread lifecycle control committed. Cancellation is a terminal result, not successful completion of the original task."}),
+            ThreadMutation::Conflict { current } => json!({"status":"revision_conflict","current":crate::tool::model_thread_receipt(&current),"guidance":"Use current authoritative state; do not replay a stale revision."}),
             ThreadMutation::NotFound => json!({"status":"not_found"}),
         }.to_string())
     }

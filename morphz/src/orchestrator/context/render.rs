@@ -697,7 +697,7 @@ pub(in crate::orchestrator::context) fn render_thread_scheduler(
                 list(
                     "supervision",
                     vec![
-                        pair("lifetime", atom(thread.supervision.lifetime.as_str())),
+                        pair("lifetime", atom(thread.supervision.model_lifetime())),
                         pair(
                             "supervisor-kind",
                             atom(thread.supervision.supervisor_kind.as_str()),

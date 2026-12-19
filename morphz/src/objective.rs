@@ -192,7 +192,7 @@ impl Tool for ObjectiveCreateTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "objective_create".to_string(),
-            description: "Create a durable first-class Objective for work spanning multiple Evaluations, async waits, or restarts (not for ordinary one-shot tasks or todos). Child Objectives must set parent_objective_id to the active Objective ID.".to_string(),
+            description: "Create an Objective only for ongoing review and follow-up across Evaluations. For independent background work use schedule_tx spawn detached. Child Objectives require the active parent_objective_id.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
