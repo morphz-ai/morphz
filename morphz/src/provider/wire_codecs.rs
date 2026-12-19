@@ -366,23 +366,25 @@ pub(in crate::provider) fn build_openai_responses_request(
                 && segmented.mind_prefix
                 && crate::llm::is_delta_envelope(message)
                 && segmented.has_split_seed()
+                // An already two-part seed keeps its existing rebase policy.
+                && segmented.parts.get(2).is_some_and(|p| {
+                    p.cache_boundary_after && !p.cache_boundary_candidate_after
+                })
             {
                 // Keep one closed Mind item. Sending each old Inbox chunk as
                 // another item can cost the next rebase its entire Mind hit.
                 // Keep the original blocks, in order, in a single second item.
-                // Only a fresh snapshot's ephemeral receipt can join it, never
-                // a Delta, an evaluation patch, or anything across an image.
+                // Never attach a temporary receipt to either closed item.
+                // Removing it on the very next user turn would otherwise
+                // invalidate the whole Inbox item again.
                 let fixed = segmented
                     .parts
                     .iter()
                     .take_while(|p| p.cache_boundary_after && !p.cache_boundary_candidate_after)
                     .count();
-                let receipt = matches!(&segmented.parts[fixed..], [p]
-                    if !p.cache_boundary_after && !p.cache_boundary_candidate_after
-                    && p.text.starts_with("\n(current-response-annotations "));
                 let mut seed = segmented
                     .parts
-                    .drain(..fixed + usize::from(receipt))
+                    .drain(..fixed)
                     .map(|part| json!({"type":"input_text","text":part.text}));
                 let head = seed.next().expect("split seed has at least two parts");
                 input.push(json!({"role": message.role, "content": [head]}));

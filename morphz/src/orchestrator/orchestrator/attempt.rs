@@ -2230,12 +2230,12 @@ impl Orchestrator {
                 context_message_prefix,
                 "observation-state",
             )?;
-            let ordinary_turn = thread.executor_kind == "self"
+            let independent = thread.executor_kind == "self"
                 && thread.kind != ThreadKind::Delivery
                 && context.objectives.is_empty()
-                && context.schedules.is_empty()
                 && context.thread_groups.is_empty()
                 && context.work_assignments.is_empty();
+            let ordinary_turn = independent && context.schedules.is_empty();
             // Do not conflate eligibility to *omit* scheduler state with
             // eligibility to replace that state in a new evaluation tail.
             let (allow_cross_turn, allow_bound_turn) = schedule_permissions(
@@ -2309,7 +2309,12 @@ impl Orchestrator {
                     context_message_prefix,
                 })
                 .await?;
-            append_execution = split_state && ordinary_turn
+            // Keep adoption policy above unchanged. Scheduled work can only
+            // share a step if the actual immutable seed already describes it.
+            append_execution = split_state && independent
+                && (ordinary_turn || (active_posture == SessionPosture::Work
+                    && allow_cross_turn && context.schedules.iter().all(|s|
+                        s.thread_id != thread.id && s.source_turn_id != activation.root_turn_id)))
                 && (active_posture == SessionPosture::Work || thread.kind == ThreadKind::DialogueTurn)
                 && continuation.media.is_empty() && context.concurrent_activations.is_empty()
                 && context.background_tasks.is_empty();
@@ -2338,6 +2343,7 @@ impl Orchestrator {
                 }
             };
             if let Some((structured, mut patch)) = candidate {
+                append_execution &= patch.as_ref().is_some_and(|p| p.stable_schedule);
                 let seed = structured
                     .prompt_cache_transport_seed
                     .as_ref()

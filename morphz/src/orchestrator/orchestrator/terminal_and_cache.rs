@@ -1789,6 +1789,7 @@ pub(super) fn split_state_with_activity(
 /// second copy of a large Mind just to compress the volatile item.
 pub(super) struct EvaluationPatch {
     pub(super) peers: Option<IdleActivity>,
+    pub(super) stable_schedule: bool,
     activity: Option<SExpr>,
     evaluation: SExpr,
     activation: Option<SExpr>,
@@ -1841,12 +1842,6 @@ fn evaluation_patch(
     view: &SExpr,
     refreshed_directory: bool,
 ) -> Option<EvaluationPatch> {
-    // An empty queue can be a material clear. Keep the complete evaluation
-    // on *every* queue change, including a first insertion or removal.
-    let queue = &["kernel", "thread-scheduler", "queue"];
-    if base.get_path(queue) != view.get_path(queue) {
-        return None;
-    }
     // On a verified directory refresh send the full current directory,
     // without also repeating identical evaluation instructions.
     let activity = if refreshed_directory {
@@ -1890,6 +1885,7 @@ fn evaluation_patch(
     };
     let same_model_selection = selection(base).is_some_and(|old| selection(view) == Some(old));
     Some(EvaluationPatch {
+        stable_schedule: delta_execution::stable_schedule(base, view),
         peers: if refreshed_directory {
             IdleActivity::between(base, view)
         } else {

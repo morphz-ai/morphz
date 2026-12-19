@@ -91,12 +91,78 @@ fn turn_start(control: &SExpr, patch: bool) -> Option<SExpr> {
     Some(delta_pair("turn-start", delta_atom(left)))
 }
 
+// Compare complete authorized rows before encoding any seed references.
+// A queue change, cancellation, a newly active peer, or a dropped waiting
+// thread must keep its own explicit evaluation, even on a later empty queue.
+pub(super) fn stable_schedule(seed: &SExpr, now: &SExpr) -> bool {
+    fn queue(view: &SExpr) -> Option<&SExpr> {
+        named_form(
+            named_form(named_form(view, "kernel")?, "thread-scheduler")?,
+            "queue",
+        )
+    }
+    fn waiting<'a>(view: &'a SExpr, scheduled: &HashSet<&str>) -> Option<Vec<&'a SExpr>> {
+        let scheduler = named_form(named_form(view, "kernel")?, "thread-scheduler")?;
+        only(scheduler, &["threads", "thread-groups", "queue"])?;
+        if !children(named_form(scheduler, "thread-groups")?)?.is_empty() {
+            return None;
+        }
+        let active = atom(view, &["evaluate", "thread", "id"])?;
+        let mut found = false;
+        let mut peers = Vec::new();
+        for row in children(named_form(scheduler, "threads")?)? {
+            let id = scheduler_thread_id(row)?;
+            if id == active
+                && !found
+                && !scheduled.contains(id)
+                && atom(row, &["phase"])? == "running"
+            {
+                found = true;
+            } else if id != active
+                && atom(row, &["delivery"])? == "none"
+                && matches!(
+                    (
+                        scheduled.contains(id),
+                        atom(row, &["lifecycle"])?,
+                        atom(row, &["phase"])?
+                    ),
+                    (true, "open", "waiting") | (false, "completed", "idle")
+                )
+            {
+                // A completed row may be the sole copy of an outcome. It
+                // stays in the seed; compare its full text and all metadata.
+                peers.push(row);
+            } else {
+                return None;
+            }
+        }
+        found.then_some(peers)
+    }
+    if queue(seed) != queue(now) {
+        return false;
+    }
+    let Some(items) = queue(now).and_then(children) else {
+        return true;
+    };
+    if items.is_empty() {
+        return true;
+    }
+    let mut ids = HashSet::new();
+    for item in items {
+        if form_name(item) != Some("scheduled") || atom(item, &["status"]) != Some("queued") {
+            return false;
+        }
+        let Some(id) = atom(item, &["thread"]) else {
+            return false;
+        };
+        ids.insert(id);
+    }
+    waiting(seed, &ids).is_some_and(|before| waiting(now, &ids) == Some(before))
+}
+
 fn one_thread(kernel: &SExpr, patch: bool) -> Option<(&SExpr, bool)> {
     let scheduler = named_form(kernel, "thread-scheduler")?;
     only(scheduler, &["threads", "thread-groups", "queue"])?;
-    let [row] = children(named_form(scheduler, "threads")?)? else {
-        return None;
-    };
     let queue = children(named_form(scheduler, "queue")?)?;
     let scheduled = match queue {
         [] => false,
@@ -105,6 +171,15 @@ fn one_thread(kernel: &SExpr, patch: bool) -> Option<(&SExpr, bool)> {
         rows if !patch && rows.iter().all(|r| form_name(r) == Some("scheduled")) => true,
         _ => return None,
     };
+    // compact_thread_scheduler only emits seed-threads for byte-identical
+    // rows. The caller checks membership against the original snapshot too.
+    let mut live = children(named_form(scheduler, "threads")?)?
+        .iter()
+        .filter(|r| !scheduled || form_name(r) != Some("seed-threads"));
+    let row = live.next()?;
+    if live.next().is_some() {
+        return None;
+    }
     if !children(named_form(scheduler, "thread-groups")?)?.is_empty()
         || atom(row, &["phase"])? != "running"
         || atom(row, &["lifecycle"])? != "open"
@@ -578,6 +653,7 @@ fn verify_current(
         current,
         &[
             "patch-encoding",
+            "thread-encoding",
             "operation",
             "patch-session",
             "kernel",
@@ -734,6 +810,39 @@ mod inheritance_tests {
         ))
         .unwrap()
     }
+    #[test]
+    fn waiting_schedule_inherits_only_unchanged_peers_and_outcomes() {
+        let text = "(context (kernel (thread-scheduler (threads
+            (thread (id alarm) (lifecycle open) (phase waiting) (delivery none))
+            (thread (id t) (phase running))
+            (thread (id old) (lifecycle completed) (phase idle) (delivery none) (result ok)))
+            (thread-groups) (queue (scheduled (id x) (status queued) (thread alarm)))))
+            (evaluate (thread (id t))))";
+        let seed = crate::sexpr::parse(text).unwrap();
+        let matches = |from: &str, to: &str| {
+            stable_schedule(
+                &seed,
+                &crate::sexpr::parse(&text.replace(from, to)).unwrap(),
+            )
+        };
+        assert!(matches("(id t)", "(id new)"));
+        for (from, to) in [
+            ("waiting", "running"),
+            ("delivery none", "delivery pending"),
+            ("result ok", "result changed"),
+            ("thread alarm", "thread t"),
+            ("(id x)", "(id y)"),
+            ("(scheduled (id x) (status queued) (thread alarm))", ""),
+            ("(thread-groups)", "(thread-groups (group (id x)))"),
+            (
+                "(thread (id alarm) (lifecycle open) (phase waiting) (delivery none))",
+                "",
+            ),
+        ] {
+            assert!(!matches(from, to), "{from}");
+        }
+    }
+
     #[test]
     fn only_authorized_idle_peer_time_can_be_folded() {
         let seed = row("2026-01-01T00:00:01Z");

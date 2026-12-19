@@ -876,9 +876,10 @@ fn structured_delta_cache_emits_one_user_item_with_multiple_text_blocks() {
         long_seed.parts.push(r);
         long.content = serde_json::to_string(&long_seed).unwrap();
         let grouped = send(long.clone());
-        assert_eq!(grouped["input"].as_array().unwrap().len(), 2);
+        assert_eq!(grouped["input"].as_array().unwrap().len(), 3);
         assert_eq!(grouped["input"][0], fresh["input"][0]);
-        assert_eq!(grouped["input"][1]["content"][4]["text"], receipt);
+        assert_eq!(grouped["input"][1]["content"].as_array().unwrap().len(), 4);
+        assert_eq!(grouped["input"][2]["content"][0]["text"], receipt);
         long_seed.parts.pop();
         let mut delta = long_seed.parts[1].clone();
         delta.cache_boundary_candidate_after = true;
@@ -892,10 +893,7 @@ fn structured_delta_cache_emits_one_user_item_with_multiple_text_blocks() {
             long.name = Some(tag.into());
             let next = send(long.clone());
             assert_eq!(next["input"][0], grouped["input"][0]);
-            assert_eq!(
-                next["input"][1]["content"].as_array().unwrap(),
-                &grouped["input"][1]["content"].as_array().unwrap()[..4]
-            );
+            assert_eq!(next["input"][1], grouped["input"][1]);
             assert_eq!(next["input"][2]["content"][0]["text"], "new event");
         }
         assert_eq!(fresh["input"].as_array().unwrap().len(), 2);
